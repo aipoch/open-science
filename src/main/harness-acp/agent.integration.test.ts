@@ -9,6 +9,7 @@ import type { ScheduleManagement } from '../schedules/management'
 import { SCHEDULE_TURN_META, type ScheduleCreateRequest } from '../../shared/session-schedules'
 import * as acp from '@agentclientprotocol/sdk'
 import { flushLogs, initLogger } from '@aipoch/diagnostics/node'
+import { createHash, randomUUID } from 'node:crypto'
 import { createServer, type ServerResponse } from 'node:http'
 import { once } from 'node:events'
 import { mkdtemp, rm, readFile, readdir, writeFile } from 'node:fs/promises'
@@ -21,9 +22,13 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { afterEach, expect, it, vi } from 'vitest'
 import { createJournalAgentStore } from '@aipoch/agent-harness'
 import { createHarnessAcpAgent } from './agent'
+import { contextOwnerIndexPath } from './context-owner-index'
 import { createHarnessTracing, type HarnessTracing } from './tracing'
 import {
   HARNESS_AUTH_METHOD,
+  HARNESS_CHECKPOINT_LOCK_META,
+  HARNESS_CHECKPOINT_LOCK_METHOD,
+  harnessCheckpointLockSchema,
   HARNESS_EPHEMERAL_SESSION,
   HARNESS_INSTRUCTIONS,
   HARNESS_OWNER,
@@ -323,14 +328,19 @@ async function fixture(
   initialization: { agentCapabilities?: { promptCapabilities?: { audio?: boolean } } }
   updates: acp.SessionNotification[]
   approvals: acp.RequestPermissionRequest[]
+  checkpointLockEvents: (typeof harnessCheckpointLockSchema)['_output'][]
 }> {
   const directory = existing ?? (await mkdtemp(join(tmpdir(), 'harness-acp-')))
   if (!existing) cleanup.push(() => rm(directory, { recursive: true, force: true }))
   const owner = createHarnessAcpAgent(directory, tracing)
   const updates: acp.SessionNotification[] = [],
     approvals: acp.RequestPermissionRequest[] = []
+  const checkpointLockEvents: (typeof harnessCheckpointLockSchema)['_output'][] = []
   const connection = acp
     .client({ name: 'host-test' })
+    .onNotification(HARNESS_CHECKPOINT_LOCK_METHOD, harnessCheckpointLockSchema, (context) => {
+      checkpointLockEvents.push(context.params)
+    })
     .onNotification(acp.methods.client.session.update, (context) => {
       updates.push(context.params)
     })
@@ -381,7 +391,7 @@ async function fixture(
       }
     }
   })
-  return { directory, owner, connection, initialization, updates, approvals }
+  return { directory, owner, connection, initialization, updates, approvals, checkpointLockEvents }
 }
 
 it('does not advertise audio before the authenticated protocol is known', async () => {
@@ -462,29 +472,33 @@ async function mcpServer(
   waitForCall?: Promise<void>,
   image = false,
   outputText = 'receipt',
-  nestedInput = false
+  nestedInput = false,
+  beforeListTools?: () => Promise<void>
 ): Promise<{ config: acp.McpServer; calls: string[] }> {
   const calls: string[] = []
   const http = createServer(async (request, response) => {
     const server = new Server({ name: 'managed', version: '1' }, { capabilities: { tools: {} } })
-    server.setRequestHandler(ListToolsRequestSchema, async () => ({
-      tools: [
-        {
-          name: 'append',
-          description: 'Append a receipt',
-          inputSchema: {
-            type: 'object',
-            properties: {
-              value: nestedInput
-                ? { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] }
-                : { type: 'integer' }
-            },
-            required: ['value'],
-            additionalProperties: false
+    server.setRequestHandler(ListToolsRequestSchema, async () => {
+      await beforeListTools?.()
+      return {
+        tools: [
+          {
+            name: 'append',
+            description: 'Append a receipt',
+            inputSchema: {
+              type: 'object',
+              properties: {
+                value: nestedInput
+                  ? { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] }
+                  : { type: 'integer' }
+              },
+              required: ['value'],
+              additionalProperties: false
+            }
           }
-        }
-      ]
-    }))
+        ]
+      }
+    })
     server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
       calls.push(params.name)
       await waitForCall
@@ -1337,6 +1351,39 @@ it('sends task-only instructions without a tool catalog on the provider wire', a
   expect(JSON.stringify(model.requests[0].messages)).toContain('Translate faithfully.')
 })
 
+it('keeps ephemeral contexts out of durable owner membership', async () => {
+  const model = await modelServer()
+  const f = await fixture(model.endpoint)
+  const owner = { projectId: 'project', sessionId: 'app-session' }
+  const scoped = { cwd: f.directory, mcpServers: [], _meta: { [HARNESS_OWNER]: owner } }
+  const transient = { ...scoped, _meta: { [HARNESS_EPHEMERAL_SESSION]: true } }
+  const { sessionId } = await f.connection.agent.request<
+    acp.NewSessionResponse,
+    acp.NewSessionRequest
+  >(acp.methods.agent.session.new, transient)
+  await f.connection.agent.request(acp.methods.agent.session.close, { sessionId })
+  await expect(
+    f.connection.agent.request(acp.methods.agent.session.new, {
+      ...scoped,
+      _meta: { ...scoped._meta, ...transient._meta }
+    })
+  ).rejects.toThrow()
+  await expect(
+    f.connection.agent.request(acp.methods.agent.session.resume, { ...transient, sessionId })
+  ).rejects.toThrow()
+  expect(await readdir(f.directory)).toEqual([])
+
+  const durable = await f.connection.agent.request<acp.NewSessionResponse, acp.NewSessionRequest>(
+    acp.methods.agent.session.new,
+    scoped
+  )
+  expect(
+    (await readdir(contextOwnerIndexPath(f.directory, owner))).filter(
+      (entry) => entry !== '.migrated'
+    )
+  ).toEqual([durable.sessionId])
+})
+
 it.each(['max_tokens', 'model_context_window_exceeded'])(
   'reports a Messages %s stop as output truncation to the host',
   async (reason) => {
@@ -1589,7 +1636,9 @@ it('acknowledges cancellation during an MCP effect without replaying its uncerta
     })
   )
   const model = await modelServer((body, response) =>
-    finish(response, '', body.tools![0].function.name)
+    JSON.stringify(body.messages).includes('unverified')
+      ? finish(response, 'Independent analysis continues')
+      : finish(response, '', body.tools![0].function.name)
   )
   const f = await fixture(model.endpoint)
   const { sessionId } = await f.connection.agent.request(acp.methods.agent.session.new, {
@@ -1606,9 +1655,9 @@ it('acknowledges cancellation during an MCP effect without replaying its uncerta
     }).load(sessionId)
     expect(checkpoint?.run?.status).toBe('blocked')
     expect(checkpoint?.pending.some((entry) => entry.status === 'unknown')).toBe(true)
-    await expect(prompt(f.connection, sessionId)).rejects.toThrow()
+    expect((await prompt(f.connection, sessionId)).stopReason).toBe('end_turn')
     expect(managed.calls).toHaveLength(1)
-    expect(model.requests).toHaveLength(1)
+    expect(model.requests).toHaveLength(2)
   } finally {
     release()
   }
@@ -2061,29 +2110,172 @@ it('classifies a rejected response from a bounded prefix without waiting for its
   await expect(prompt(f.connection, sessionId)).rejects.toThrow()
 })
 
-it('does not retry an MCP side effect after its response connection is lost', async () => {
-  const managed = await mcpServer(true)
-  const model = await modelServer((body, response) =>
-    finish(response, '', body.tools![0].function.name)
-  )
-  const f = await fixture(model.endpoint)
-  const { sessionId } = await f.connection.agent.request(acp.methods.agent.session.new, {
-    cwd: f.directory,
-    mcpServers: [managed.config]
+it.each(['resume', 'replacement-started', 'replacement-legacy'] as const)(
+  'sets aside an uncertain MCP effect and continues independent work after %s',
+  async (mode) => {
+    const managed = await mcpServer(true)
+    let attempts = 0
+    const model = await modelServer((body, response) => {
+      attempts += 1
+      if (attempts <= 2) finish(response, '', body.tools![0].function.name)
+      else finish(response, 'Independent analysis can continue.')
+    })
+    const f = await fixture(model.endpoint)
+    const identity = { projectId: 'project', sessionId: 'app-session' }
+    const { sessionId } = await f.connection.agent.request(acp.methods.agent.session.new, {
+      cwd: f.directory,
+      mcpServers: [managed.config],
+      _meta: { [HARNESS_OWNER]: identity }
+    })
+    await expect(prompt(f.connection, sessionId)).rejects.toThrow(
+      'Built-in Agent tool outcome is unknown:'
+    )
+    const store = createJournalAgentStore({ directory: join(f.directory, 'checkpoints') })
+    const unknown = (await store.load(sessionId))!.pending[0]
+    expect(unknown.status).toBe('unknown')
+    await f.connection.agent.request(acp.methods.agent.session.close, { sessionId })
+    const reopened = await fixture(model.endpoint, f.directory)
+    let target = sessionId
+    if (mode === 'resume') {
+      await reopened.connection.agent.request(acp.methods.agent.session.resume, {
+        sessionId,
+        cwd: f.directory,
+        mcpServers: [managed.config],
+        _meta: { [HARNESS_OWNER]: identity }
+      })
+    } else {
+      // A crashed checkpoint may retain started rather than unknown. New contexts must fence both.
+      const previous = (await store.load(sessionId))!
+      const started = structuredClone(previous)
+      started.pending[0].status = 'started'
+      started.revision += 1
+      expect(await store.commit(sessionId, previous.revision, started)).toBe(true)
+      if (mode === 'replacement-legacy')
+        await rm(contextOwnerIndexPath(f.directory, identity), { recursive: true })
+      target = (
+        await reopened.connection.agent.request(acp.methods.agent.session.new, {
+          cwd: f.directory,
+          mcpServers: [managed.config],
+          _meta: { [HARNESS_OWNER]: identity }
+        })
+      ).sessionId
+    }
+    expect(
+      (await prompt(reopened.connection, target, 'continue independent analysis')).stopReason
+    ).toBe('end_turn')
+    expect(managed.calls).toEqual(['append'])
+    expect(model.requests).toHaveLength(3)
+    const recovered = (await store.load(target))!
+    expect(recovered.pending).toEqual([])
+    expect(recovered.deferred).toMatchObject([
+      { invocationId: unknown.invocationId, status: 'unknown', call: unknown.call }
+    ])
+    expect(JSON.stringify(model.requests.at(-1))).toContain('unverified')
+  }
+)
+
+it('inherits uncertain effects from both overlapping context opens for the same owner', async () => {
+  let listing = 0
+  const discovery = Promise.withResolvers<void>()
+  const managed = await mcpServer(true, undefined, false, 'receipt', false, async () => {
+    listing++
+    await discovery.promise
   })
-  await expect(prompt(f.connection, sessionId)).rejects.toThrow(
-    'Built-in Agent tool outcome is unknown:'
+  const model = await modelServer((body, response) => {
+    const attempt = model.requests.length
+    const inputs = [1, 1, undefined, 2, 1, 2]
+    const value = inputs[attempt - 1]
+    if (value === undefined) finish(response, 'Independent work completed.')
+    else finish(response, '', body.tools![0].function.name, { value })
+  })
+  const first = await fixture(model.endpoint)
+  const second = await fixture(model.endpoint, first.directory)
+  const identity = { projectId: 'project', sessionId: 'app-session' }
+  const open = (connection: acp.ClientConnection): Promise<acp.NewSessionResponse> =>
+    connection.agent.request(acp.methods.agent.session.new, {
+      cwd: first.directory,
+      mcpServers: [managed.config],
+      _meta: { [HARNESS_OWNER]: identity }
+    })
+  const opening = Promise.all([open(first.connection), open(second.connection)])
+  try {
+    // Both agents have read their predecessors and are waiting before publishing themselves.
+    await vi.waitFor(() => expect(listing).toBe(2))
+  } finally {
+    discovery.resolve()
+  }
+  const [one, two] = await opening
+  const store = createJournalAgentStore({ directory: join(first.directory, 'checkpoints') })
+  const uncertainInvocations: string[] = []
+  for (const [agent, sessionId] of [
+    [first, one.sessionId],
+    [second, two.sessionId]
+  ] as const) {
+    if (agent === second) {
+      expect((await prompt(agent.connection, sessionId, 'Check the first effect')).stopReason).toBe(
+        'end_turn'
+      )
+      expect(managed.calls).toEqual(['append'])
+      expect(JSON.stringify(model.requests.at(-1))).toContain('unverified')
+    }
+    await expect(prompt(agent.connection, sessionId)).rejects.toThrow(
+      'Built-in Agent tool outcome is unknown:'
+    )
+    uncertainInvocations.push((await store.load(sessionId))!.pending[0].invocationId)
+    await agent.connection.agent.request(acp.methods.agent.session.close, { sessionId })
+  }
+
+  const replacement = await fixture(model.endpoint, first.directory)
+  const { sessionId } = await open(replacement.connection)
+  expect((await prompt(replacement.connection, sessionId)).stopReason).toBe('end_turn')
+  expect(managed.calls).toEqual(['append', 'append'])
+  expect(model.requests).toHaveLength(7)
+  expect(
+    (await store.load(sessionId))?.deferred?.map((entry) => entry.invocationId).sort()
+  ).toEqual(uncertainInvocations.sort())
+})
+
+it('correlates a predecessor journal lock with the current resume operation', async () => {
+  const model = await modelServer()
+  const agent = await fixture(model.endpoint)
+  const owner = { projectId: 'project', sessionId: 'app-session' }
+  const parameters: acp.NewSessionRequest = {
+    cwd: agent.directory,
+    mcpServers: [],
+    _meta: { [HARNESS_OWNER]: owner }
+  }
+  const predecessor = await agent.connection.agent.request(
+    acp.methods.agent.session.new,
+    parameters
   )
-  const checkpoint = await createJournalAgentStore({
-    directory: join(f.directory, 'checkpoints')
-  }).load(sessionId)
-  expect(checkpoint!.pending).toHaveLength(1)
-  expect(checkpoint!.pending[0].status).toBe('unknown')
-  await expect(prompt(f.connection, sessionId, 'try again')).rejects.toThrow(
-    'Built-in Agent tool outcome is unknown:'
+  const replacement = await agent.connection.agent.request(
+    acp.methods.agent.session.new,
+    parameters
   )
-  expect(managed.calls).toEqual(['append'])
-  expect(model.requests).toHaveLength(1)
+  await agent.connection.agent.request(acp.methods.agent.session.close, {
+    sessionId: replacement.sessionId
+  })
+  const digest = createHash('sha256').update(predecessor.sessionId).digest('hex')
+  const lock = join(agent.directory, 'checkpoints', `${digest}.journal.lock`)
+  await writeFile(lock, '', { flag: 'wx' })
+  const operationId = randomUUID()
+  const resuming = agent.connection.agent.request(acp.methods.agent.session.resume, {
+    ...parameters,
+    sessionId: replacement.sessionId,
+    _meta: { ...parameters._meta, [HARNESS_CHECKPOINT_LOCK_META]: operationId }
+  })
+  try {
+    await vi.waitFor(() =>
+      expect(agent.checkpointLockEvents).toMatchObject([{ operationId, status: 'waiting' }])
+    )
+  } finally {
+    await rm(lock, { force: true })
+    await resuming
+  }
+  expect(agent.checkpointLockEvents).toMatchObject([
+    { operationId, status: 'waiting' },
+    { operationId, status: 'acquired' }
+  ])
 })
 
 it('closes an active session before acknowledging release and rejects further prompts', async () => {
@@ -2112,9 +2304,17 @@ it('closes an active session before acknowledging release and rejects further pr
   ).rejects.toThrow()
 })
 
-it.each(['notebook', 'plan', 'web'] as const)(
-  'recovers a lost %s receipt after helper reattachment without executing twice',
-  async (kind) => {
+it.each([
+  ['notebook', 'verified'],
+  ['plan', 'verified'],
+  ['web', 'verified'],
+  ['notebook', 'unverified'],
+  ['plan', 'unverified'],
+  ['web', 'unverified'],
+  ['web', 'replacement']
+] as const)(
+  'continues after a lost %s receipt with %s evidence without executing twice',
+  async (kind, evidence) => {
     const root = await mkdtemp(join(tmpdir(), 'host-tool-recovery-'))
     cleanup.push(() => rm(root, { recursive: true, force: true }))
     let executions = 0
@@ -2235,6 +2435,11 @@ it.each(['notebook', 'plan', 'web'] as const)(
     const model = await modelServer((body, response) => {
       if (JSON.stringify(body.messages).includes('RECOVERED_EFFECT'))
         finish(response, 'Recovered without replay')
+      else if (
+        JSON.stringify(body.messages).includes('unverified') &&
+        !JSON.stringify(body.messages.at(-1)).includes('Check the earlier tool result')
+      )
+        finish(response, 'Continue independent analysis')
       else
         finish(
           response,
@@ -2244,10 +2449,16 @@ it.each(['notebook', 'plan', 'web'] as const)(
         )
     })
     const a = await fixture(model.endpoint, undefined, true, 262144)
-    const { sessionId } = await a.connection.agent.request(acp.methods.agent.session.new, {
+    const owner = { projectId: 'project', sessionId: 'app-session' }
+    const sessionRequest: acp.NewSessionRequest = {
       cwd: a.directory,
-      mcpServers: [mcp]
-    })
+      mcpServers: [mcp],
+      _meta: { [HARNESS_OWNER]: owner }
+    }
+    const { sessionId } = await a.connection.agent.request(
+      acp.methods.agent.session.new,
+      sessionRequest
+    )
     await expect(prompt(a.connection, sessionId)).rejects.toThrow()
     const store = createJournalAgentStore({ directory: join(a.directory, 'checkpoints') })
     expect((await store.load(sessionId))?.pending[0].status).toBe('unknown')
@@ -2257,26 +2468,49 @@ it.each(['notebook', 'plan', 'web'] as const)(
     route = 'new-route'
     register(route)
     const b = await fixture(model.endpoint, a.directory, true, 262144)
-    await b.connection.agent.request(acp.methods.agent.session.resume, {
-      sessionId,
-      cwd: a.directory,
-      mcpServers: [mcp]
-    })
-    host.registerReceiptScope(route, 'other-session', kind)
-    await expect(
-      prompt(b.connection, sessionId, 'Continue without matching evidence')
-    ).rejects.toThrow()
-    expect(executions).toBe(1)
-    expect(model.requests).toHaveLength(1)
-    expect((await store.load(sessionId))?.pending[0].status).toBe('unknown')
-    host.registerReceiptScope(route, 'app-session', kind)
+    const targetId =
+      evidence === 'replacement'
+        ? (await b.connection.agent.request(acp.methods.agent.session.new, sessionRequest))
+            .sessionId
+        : sessionId
+    if (evidence !== 'replacement')
+      await b.connection.agent.request(acp.methods.agent.session.resume, {
+        ...sessionRequest,
+        sessionId
+      })
+    if (evidence === 'unverified') host.registerReceiptScope(route, 'other-session', kind)
     expect(
-      (await prompt(b.connection, sessionId, 'Continue the interrupted task')).stopReason
+      (
+        await prompt(
+          b.connection,
+          targetId,
+          evidence === 'replacement'
+            ? 'Check the earlier tool result'
+            : 'Continue the interrupted task'
+        )
+      ).stopReason
     ).toBe('end_turn')
     expect(executions).toBe(1)
-    expect((await store.load(sessionId))?.pending).toEqual([])
-    expect(model.requests).toHaveLength(2)
-    expect(JSON.stringify(model.requests[1].messages)).toContain('RECOVERED_EFFECT')
+    expect(model.requests).toHaveLength(evidence === 'replacement' ? 3 : 2)
+    const checkpoint = await store.load(targetId)
+    expect(checkpoint?.pending).toEqual([])
+    if (evidence === 'unverified') {
+      expect(checkpoint?.deferred?.[0].status).toBe('unknown')
+      expect(JSON.stringify(model.requests[1].messages)).toContain('unverified')
+      expect(JSON.stringify(model.requests[1].messages)).not.toContain('RECOVERED_EFFECT')
+    } else {
+      if (evidence === 'verified') expect(checkpoint?.deferred).toBeUndefined()
+      else expect(checkpoint?.deferred?.[0].status).toBe('unknown')
+      expect(JSON.stringify(model.requests.at(-1)?.messages)).toContain('RECOVERED_EFFECT')
+    }
+    host.registerReceiptScope(route, 'app-session', kind)
+    if (evidence === 'unverified') {
+      expect(
+        (await prompt(b.connection, targetId, 'Check the earlier tool result')).stopReason
+      ).toBe('end_turn')
+      expect(JSON.stringify(model.requests.at(-1)?.messages)).toContain('RECOVERED_EFFECT')
+      expect(executions).toBe(1)
+    }
     const client = new Client({ name: 'receipt-check', version: '1' })
     await client.connect(
       new StreamableHTTPClientTransport(new URL(host.urlFor(kind, route)), {
@@ -3217,5 +3451,32 @@ it.each(['chat-completions', 'messages', 'responses'] as const)(
         content: { type: 'text', text: citation }
       })
     )
+  }
+)
+
+it.each(['own', 'unrelated'] as const)(
+  'keeps indexed uncertainty safe when an %s context binding is corrupted',
+  async (which) => {
+    const model = await modelServer()
+    const f = await fixture(model.endpoint)
+    const identity = { projectId: 'project', sessionId: 'app-session' }
+    const created = await f.connection.agent.request(acp.methods.agent.session.new, {
+      cwd: f.directory,
+      mcpServers: [],
+      _meta: { [HARNESS_OWNER]: identity }
+    })
+    await f.connection.agent.request(acp.methods.agent.session.close, {
+      sessionId: created.sessionId
+    })
+    const corruptedId = which === 'own' ? created.sessionId : '00000000-0000-0000-0000-000000000000'
+    await writeFile(join(f.directory, `${corruptedId}.json`), '{damaged')
+    const opening = f.connection.agent.request(acp.methods.agent.session.new, {
+      cwd: f.directory,
+      mcpServers: [],
+      _meta: { [HARNESS_OWNER]: identity }
+    })
+    if (which === 'own') await expect(opening).rejects.toThrow()
+    else expect((await opening).sessionId).toBeTruthy()
+    expect(model.requests).toHaveLength(0)
   }
 )

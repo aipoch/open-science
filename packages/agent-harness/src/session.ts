@@ -91,6 +91,8 @@ export type AgentSession = {
   respond(invocationId: string, result: ToolResult): Promise<void>
   /** Only after verifying the external effect. Never automatically re-executes a tool. */
   reconcile(invocationId: string, result: ToolResult): Promise<void>
+  /** Set aside an unverified effect; identical operations stay blocked across restarts. */
+  defer(invocationId: string): Promise<void>
   /** Explicit takeover after the host has stopped the previous worker. Fences its late commits. */
   recover(expectedRunId: string): Promise<void>
   readToolResult(invocationId: string, offset?: number, limit?: number): Promise<ToolResultPage>
@@ -194,6 +196,14 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
       tools: [...(input.tools ?? []), ...(resultReader ? [resultReader] : [])]
     })
   let config = withResultReader(options)
+  const deferredTools = await options.loadDeferredTools?.()
+  const unseenDeferredTools = (
+    checkpoint: AgentCheckpoint,
+    tools: readonly PendingTool[]
+  ): PendingTool[] => {
+    const known = new Set(checkpoint.deferred?.map((entry) => entry.invocationId))
+    return tools.filter((entry) => !known.has(entry.invocationId))
+  }
   let state = await store.load(sessionId)
   if (!state) {
     state = {
@@ -204,12 +214,24 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
       compactions: [],
       requests: [],
       pending: [],
-      inbox: []
+      inbox: [],
+      ...(deferredTools?.length ? { deferred: structuredClone([...deferredTools]) } : {})
     }
+    checkState(state, sessionId)
     if (!(await store.commit(sessionId, null, frozen(state))))
       throw new Error('Session creation conflict')
   }
   checkState(state, sessionId)
+  const inherited = unseenDeferredTools(state, deferredTools ?? [])
+  if (inherited.length) {
+    const next = draftCheckpoint(state)
+    next.deferred = [...(next.deferred ?? []), ...structuredClone(inherited)]
+    next.revision += 1
+    checkState(next, sessionId)
+    if (!(await store.commit(sessionId, state.revision, frozen(next))))
+      throw new Error('Unverified tool inheritance conflict')
+    state = next
+  }
   state = immutableCheckpoint(state, sessionId)
   state = seal({ ...state, inbox: state.inbox ?? [] })
   let disposed = false
@@ -299,7 +321,11 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
       (page) => measureTool([{ type: 'text', text: JSON.stringify(page) }]) <= budget
     )
   }
-  const finishTool = async (invocationId: string, result: ToolResult): Promise<void> => {
+  const finishTool = async (
+    invocationId: string,
+    result: ToolResult,
+    deferred?: PendingTool
+  ): Promise<void> => {
     content(result.content)
     json(result)
     if (result.isError !== undefined && typeof result.isError !== 'boolean')
@@ -323,6 +349,8 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
         ...(result.isError !== undefined ? { isError: result.isError } : {})
       })
       next.pending = next.pending.filter((tool) => tool.invocationId !== invocationId)
+      if (deferred && !next.deferred?.some((entry) => entry.invocationId === invocationId))
+        next.deferred = [...(next.deferred ?? []), deferred]
     })
   }
   const checkMedia = (blocks: ContentBlock[]): void => {
@@ -355,7 +383,53 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
       ...(options.useProviderOutputDefault ? { useProviderOutputDefault: true as const } : {})
     })
   }
+  const canonical = (value: Json): string => {
+    if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`
+    if (value !== null && typeof value === 'object')
+      return `{${Object.keys(value)
+        .sort()
+        .map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`)
+        .join(',')}}`
+    return JSON.stringify(value)
+  }
   const processTools = async (signal: AbortSignal): Promise<'waiting' | 'blocked' | undefined> => {
+    if (options.loadDeferredTools && state!.pending.some((entry) => entry.status === 'planned')) {
+      // A predecessor may have started an effect after this provider context opened.
+      const current = await options.loadDeferredTools()
+      signal.throwIfAborted()
+      const newTools = unseenDeferredTools(state!, current)
+      if (newTools.length)
+        await write((next) => {
+          next.deferred = [...(next.deferred ?? []), ...structuredClone(newTools)]
+        })
+    }
+    // A fresh model call ID cannot grant permission to replay an unresolved external effect.
+    for (const pending of [...state!.pending]) {
+      if (pending.status !== 'planned' || !state!.deferred?.length) continue
+      const args = canonical(pending.call.arguments)
+      const matches = state!.deferred.filter(
+        (deferred) =>
+          deferred.call.name === pending.call.name && canonical(deferred.call.arguments) === args
+      )
+      if (!matches.length) continue
+
+      const [previous] = matches
+      // Only a unique, currently visible capability can supply historical receipt evidence.
+      const receipt =
+        matches.length === 1 &&
+        pending.definition &&
+        previous.definition?.version === pending.definition.version
+          ? await options.recoverDeferredTool?.(previous, signal)
+          : undefined
+      signal.throwIfAborted()
+      await finishTool(
+        pending.invocationId,
+        receipt ??
+          failureResult(
+            'This operation was set aside because its earlier effect is unverified. Check the existing result; do not repeat the operation. Independent work may continue.'
+          )
+      )
+    }
     const planned = state!.pending.filter((entry) => entry.status === 'planned')
     const parallel = planned.slice(0, maxParallelTools).map((pending) => ({
       pending,
@@ -1050,6 +1124,7 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
         revision: checkpoint.revision,
         ...(checkpoint.run ? { run: checkpoint.run } : {}),
         pending: checkpoint.pending,
+        ...(checkpoint.deferred ? { deferred: checkpoint.deferred } : {}),
         requestCount: checkpoint.requests.length,
         requests: requestsFrom === undefined ? [] : checkpoint.requests.slice(requestsFrom)
       })
@@ -1143,6 +1218,20 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
     continue: () => turn(),
     respond: (id, result) => answer(id, frozen(result), 'waiting'),
     reconcile: (id, result) => answer(id, frozen(result), 'unknown'),
+    defer: (invocationId) =>
+      exclusive(async () => {
+        const pending = state!.pending.find((entry) => entry.invocationId === invocationId)
+        if (!pending && state!.deferred?.some((entry) => entry.invocationId === invocationId))
+          return
+        if (pending?.status !== 'unknown') throw new Error('Unknown tool identity changed')
+        await finishTool(
+          invocationId,
+          failureResult(
+            'The result of this operation is unverified. It has been set aside without repeating it. Check the affected resource before attempting it again; continue independent work.'
+          ),
+          pending
+        )
+      }),
     configure(next) {
       available()
       config = withResultReader(next)
@@ -1192,7 +1281,7 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
       }, expectedRunId),
     fork: (id, throughMessageId) =>
       exclusive(async () => {
-        if (!id.trim() || id === sessionId || state!.pending.length)
+        if (!id.trim() || id === sessionId || state!.pending.length || state!.deferred?.length)
           throw new Error('Cannot fork unresolved history')
         const end =
           throughMessageId === undefined

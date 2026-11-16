@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { providerErrorExcerpt } from '@aipoch/providers/errors'
 import { SCHEDULE_TURN_META } from '../../shared/session-schedules'
 import * as acp from '@agentclientprotocol/sdk'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, writeFile, rename } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -41,6 +42,7 @@ import {
   harnessConfigSchema,
   type HarnessConfig
 } from './config'
+import { openContextOwnerIndex } from './context-owner-index'
 import { connectHarnessMcp } from './mcp'
 import type { HarnessSessionTracing, HarnessTracing } from './tracing'
 import { classifyFailure } from '../../shared/failure/classify'
@@ -315,11 +317,15 @@ export function createHarnessAcpAgent(
   const entries = new Map<string, Entry>()
   const opening = new Set<string>()
   const pending = new Set<Promise<unknown>>()
-  const checkpointLockTraces = new Map<string, { operationId: string; context: acp.AgentContext }>()
+  const checkpointLockTrace = new AsyncLocalStorage<{
+    operationId: string
+    context: acp.AgentContext
+  }>()
   const store = createJournalAgentStore({
     directory: join(directory, 'checkpoints'),
     onLockWait: ({ sessionId, ...event }) => {
-      const trace = checkpointLockTraces.get(sessionId)
+      void sessionId
+      const trace = checkpointLockTrace.getStore()
       if (!trace) return undefined
       return trace.context.notify(HARNESS_CHECKPOINT_LOCK_METHOD, {
         operationId: trace.operationId,
@@ -385,13 +391,6 @@ export function createHarnessAcpAgent(
       return closing
     }
     try {
-      if (resume) {
-        const operation = harnessCheckpointLockOperationSchema.safeParse(
-          params._meta?.[HARNESS_CHECKPOINT_LOCK_META]
-        )
-        if (operation.success)
-          checkpointLockTraces.set(id, { operationId: operation.data, context })
-      }
       const ephemeral = params._meta?.[HARNESS_EPHEMERAL_SESSION] === true
       const bindingFile = join(directory, `${id}.json`)
       const rawOwner = params._meta?.[HARNESS_OWNER]
@@ -427,6 +426,9 @@ export function createHarnessAcpAgent(
           await rename(temporary, bindingFile)
         }
       }
+      const ownerIndex = binding.owner
+        ? await openContextOwnerIndex(directory, binding.owner, store)
+        : undefined
       const instructions = params._meta?.[HARNESS_INSTRUCTIONS] ?? ''
       if (typeof instructions !== 'string') throw new Error('Invalid host instructions')
       const toolLess = params._meta?.[HARNESS_TOOL_LESS] === true
@@ -650,6 +652,8 @@ export function createHarnessAcpAgent(
       session = await openAgentSession({
         sessionId: id,
         store: ephemeral ? createMemoryAgentStore() : store,
+        loadDeferredTools: ownerIndex ? () => ownerIndex.deferredTools(id) : undefined,
+        recoverDeferredTool: mcp.recoverTool,
         model: sessionModel,
         tools: sessionTracing ? mcp.tools.map(sessionTracing.wrapTool) : mcp.tools,
         // Original results are already authorized evidence in this exact session; no external access.
@@ -688,6 +692,8 @@ export function createHarnessAcpAgent(
         // The host process owner stops the previous helper before reattaching this provider session.
         if (checkpoint.run?.status === 'running') await session.recover(checkpoint.run.id)
       }
+      signal.throwIfAborted()
+      await ownerIndex?.register(id)
       signal.throwIfAborted()
       entries.set(id, {
         model: target.model,
@@ -735,7 +741,6 @@ export function createHarnessAcpAgent(
       }
       throw error
     } finally {
-      checkpointLockTraces.delete(id)
       opening.delete(id)
     }
   }
@@ -776,12 +781,24 @@ export function createHarnessAcpAgent(
     .onRequest(acp.methods.agent.session.resume, (context) =>
       track(
         (async () => {
-          await open(
-            context.params.sessionId,
-            { ...context.params, mcpServers: context.params.mcpServers ?? [] },
-            context.client,
-            true
+          const resume = (): Promise<void> =>
+            open(
+              context.params.sessionId,
+              { ...context.params, mcpServers: context.params.mcpServers ?? [] },
+              context.client,
+              true
+            )
+          const operation = harnessCheckpointLockOperationSchema.safeParse(
+            context.params._meta?.[HARNESS_CHECKPOINT_LOCK_META]
           )
+          // The resume may read several predecessor journals for the same application Session.
+          // Correlate all their lock waits to this operation, including concurrent resumes.
+          await (operation.success
+            ? checkpointLockTrace.run(
+                { operationId: operation.data, context: context.client },
+                resume
+              )
+            : resume())
           return modelState()
         })()
       )
@@ -855,7 +872,10 @@ export function createHarnessAcpAgent(
                 )
             }
             const before = await entry.session.inspect()
-            assertKnown(before)
+            // Receipt reconciliation above is authoritative when available. Otherwise defer only
+            // the uncertain effects, retaining a durable replay guard while allowing other work.
+            for (const pending of before.pending)
+              if (pending.status === 'unknown') await entry.session.defer(pending.invocationId)
             entry.takeOverflow()
             entry.takeOutputTruncation()
             // A provider context overflow already lowered the meter's estimate. Continue the same turn

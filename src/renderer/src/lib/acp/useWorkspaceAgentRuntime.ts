@@ -196,6 +196,7 @@ type WorkspaceAgentRuntime = {
       expectedFrameworkId?: AgentFrameworkId
     }
   ) => Promise<AcpSteerFollowUpResult>
+  retryMessage: (sessionId: string, promptMessageId: string) => Promise<void>
   resumeInterruptedSession: (
     sessionId: string
   ) => Promise<{ continued: boolean; resumeRecovery: ChatSession['resumeRecovery'] }>
@@ -496,6 +497,7 @@ const useOwnedWorkspaceAgentRuntime = (
     ): Promise<{ continued: boolean; resumeRecovery: ChatSession['resumeRecovery'] }> => {
       const selected = getSessionRuntimeSelection(sessionId)
       return lifecycleOwner.resume(runtime, sessionId, drainRuntimeEvents, {
+        rejectOnFailure: true,
         historyReplayDescriptor: getSessionHistoryReplayDescriptor(sessionId),
         supportsImageInput: selected.supportsImageInput || visionRelayAvailable,
         agentTarget: selected.agentTarget
@@ -523,6 +525,28 @@ const useOwnedWorkspaceAgentRuntime = (
         handleSendPreparationStateChange
       ),
     [getSessionAgentTarget, handleSendPreparationStateChange, resumeInterruptedSession, runtime]
+  )
+  const retryMessage = useCallback(
+    async (sessionId: string, promptMessageId: string): Promise<void> => {
+      const selected = getSessionRuntimeSelection(sessionId)
+      const recovery = await lifecycleOwner.resume(runtime, sessionId, drainRuntimeEvents, {
+        promptMessageId,
+        rejectOnFailure: true,
+        historyReplayDescriptor: getSessionHistoryReplayDescriptor(sessionId),
+        supportsImageInput: selected.supportsImageInput || visionRelayAvailable,
+        agentTarget: selected.agentTarget
+      })
+      if (!recovery.continued)
+        throw new Error('Recovery no longer matches the active conversation turn.')
+    },
+    [
+      drainRuntimeEvents,
+      getSessionHistoryReplayDescriptor,
+      getSessionRuntimeSelection,
+      lifecycleOwner,
+      runtime,
+      visionRelayAvailable
+    ]
   )
   const cancelRun = useCallback(
     (sessionId: string): Promise<void> => lifecycleOwner.cancel(runtime, sessionId),
@@ -690,6 +714,7 @@ const useOwnedWorkspaceAgentRuntime = (
     steerFollowUp,
     resumeInterruptedSession,
     recoverCodexSession,
+    retryMessage,
     respondToPermission,
     setPermissionProfile,
     revokePermissionGrant,

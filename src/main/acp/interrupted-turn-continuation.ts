@@ -1,3 +1,7 @@
+import {
+  recoverableConversationPrompt,
+  canResendConversationPrompt
+} from '../../shared/conversation-recovery'
 import { isDeepStrictEqual } from 'node:util'
 
 import type {
@@ -8,8 +12,10 @@ import type {
 import { prepareAnnotationsForAgent } from '../../shared/annotations'
 import {
   getActiveConversationContext,
+  resolveActiveConversationActivities,
   resolveActiveConversationMessages
 } from '../../shared/conversation-graph'
+import { hasDurableRuntimeSessionAdmission } from '../../shared/runtime-session-admission'
 import { buildSessionHistoryReplay } from '../../shared/session-history-replay'
 import { buildSaveAsSkillHistoryReplay } from './save-as-skill-history'
 import { sessionPdfContextToFileReferences } from '../../shared/session-pdf-context'
@@ -78,21 +84,12 @@ const requireInterruptedTurn = (
   session: PersistedChatSession,
   request: AcpContinueInterruptedTurnRequest
 ): NonNullable<PersistedChatSession['messages'][number]> => {
-  if (
-    session.resumeRecovery?.kind !== 'resume-required' ||
-    session.resumeRecovery.promptMessageId !== request.promptMessageId
-  ) {
+  const prompt = recoverableConversationPrompt(session, request.promptMessageId)
+  if (!prompt)
     throw new Error(
       'Resume no longer matches the interrupted turn on the active Conversation Branch.'
     )
-  }
 
-  const prompt = session.messages.find((message) => message.id === request.promptMessageId)
-  if (prompt?.role !== 'user') {
-    throw new Error(
-      'Resume no longer matches the interrupted turn on the active Conversation Branch.'
-    )
-  }
   return prompt
 }
 
@@ -105,7 +102,19 @@ const resolveProvenanceContext = (
 
   const provenance = getActiveConversationContext(graph, request.promptMessageId)
   const contextReset = request.contextReset
-  if (!contextReset) return provenance
+  if (!contextReset) {
+    // A previous Retry may already have replayed history into the attached provider context.
+    // Keep the original Message provenance and use the admitted execution Segment for this attempt.
+    const current = graph.runtimeSegments.findLast(
+      (candidate) => candidate.agentFrameId === provenance.agentFrameId
+    )
+    if (current && current.endedAt === undefined && current.id !== provenance.runtimeSegmentId) {
+      const execution = { ...provenance, runtimeSegmentId: current.id }
+      if (hasDurableRuntimeSessionAdmission(session, execution, provenance.runtimeSegmentId))
+        return execution
+    }
+    return provenance
+  }
 
   const segment = graph.runtimeSegments.find(
     (candidate) => candidate.id === contextReset.runtimeSegmentId
@@ -123,12 +132,36 @@ const resolveProvenanceContext = (
   return { ...provenance, runtimeSegmentId: segment.id }
 }
 
+const completedRecoveryTools = (session: PersistedChatSession, promptMessageId: string): string => {
+  const graph = session.conversationGraph
+  const visible = graph
+    ? new Set(resolveActiveConversationActivities(graph).activities.map(({ id }) => id))
+    : undefined
+  const tools = (graph?.activities ?? session.activities ?? [])
+    .filter(
+      (activity) =>
+        activity.promptMessageId === promptMessageId &&
+        activity.kind === 'tool' &&
+        activity.status === 'completed' &&
+        !activity.appOwned &&
+        !activity.toolDisposition &&
+        (!visible || visible.has(activity.id))
+    )
+    .slice(-12)
+    .map((activity) => (activity.providerToolName ?? activity.title).slice(0, 120))
+  return tools.length
+    ? `\n\nRecorded completed tool calls for this request: ${JSON.stringify(tools)}. Check the existing results before attempting the same operation again.`
+    : ''
+}
+
 const buildContinuationRequest = (
   session: PersistedChatSession,
   prompt: PersistedChatSession['messages'][number],
   request: AcpContinueInterruptedTurnRequest,
   livePrompt: AcpPromptRequest | undefined
 ): AcpPromptRequest => {
+  const resendOriginal =
+    prompt.turnIntent !== 'save-as-skill' && canResendConversationPrompt(session, prompt)
   const skillIds = prompt.parts?.flatMap((part) => (part.type === 'skill' ? [part.id] : []))
   const referencedArtifacts = (prompt.parts ?? []).reduce<
     NonNullable<AcpPromptRequest['referencedArtifacts']>
@@ -175,8 +208,14 @@ const buildContinuationRequest = (
       }
     }
   }
+  const completedTools =
+    request.contextReset && prompt.turnIntent !== 'save-as-skill'
+      ? completedRecoveryTools(session, prompt.id)
+      : ''
   const preparedAnnotations = prepareAnnotationsForAgent(
-    buildContinuationPrompt(prompt, Boolean(request.contextReset)),
+    resendOriginal
+      ? prompt.content
+      : buildContinuationPrompt(prompt, Boolean(request.contextReset)) + completedTools,
     prompt.annotations ?? [],
     livePrompt?.referencedArtifacts?.length ? livePrompt.referencedArtifacts : referencedArtifacts
   )
@@ -188,7 +227,10 @@ const buildContinuationRequest = (
         ? resolveActiveConversationMessages(session.conversationGraph)
         : session.messages
       )
-        .filter((message) => !isHiddenControlMessage(message))
+        .filter(
+          (message) =>
+            !isHiddenControlMessage(message) && !(resendOriginal && message.id === prompt.id)
+        )
         .map((message) =>
           message.role === 'agent' &&
           message.responseToMessageId === request.promptMessageId &&
@@ -219,15 +261,16 @@ const buildContinuationRequest = (
             contextReset.supportsImageInput
           )
       : undefined
-  if (contextReset && !replay) {
+  if (contextReset && !replay && !resendOriginal) {
     throw new Error('Interrupted conversation history could not be replayed after context reset.')
   }
-  const attachments = contextReset
-    ? undefined
-    : livePrompt?.attachments?.length
-      ? livePrompt.attachments
-      : prompt.uploads?.map((upload) => toRuntimeUploadedAttachment(upload, session.projectId))
-  const retainedPromptImages = contextReset ? undefined : prompt.images
+  const attachments =
+    contextReset && !resendOriginal
+      ? undefined
+      : livePrompt?.attachments?.length
+        ? livePrompt.attachments
+        : prompt.uploads?.map((upload) => toRuntimeUploadedAttachment(upload, session.projectId))
+  const retainedPromptImages = contextReset && !resendOriginal ? undefined : prompt.images
 
   return {
     sessionId: request.sessionId,
@@ -260,11 +303,13 @@ const buildContinuationRequest = (
     ...(preparedAnnotations.images?.length ? { currentImages: preparedAnnotations.images } : {}),
     ...(replay?.historyPreamble ? { historyPreamble: replay.historyPreamble } : {}),
     ...(replay?.historyAttachments.length ? { historyAttachments: replay.historyAttachments } : {}),
-    ...(replay?.historyImages.length
-      ? { historyImages: replay.historyImages }
-      : retainedPromptImages?.length
-        ? { historyImages: retainedPromptImages }
-        : {}),
+    ...(resendOriginal && retainedPromptImages?.length
+      ? { historyImages: [...(replay?.historyImages ?? []), ...retainedPromptImages] }
+      : replay?.historyImages.length
+        ? { historyImages: replay.historyImages }
+        : retainedPromptImages?.length
+          ? { historyImages: retainedPromptImages }
+          : {}),
     ...(contextReset ? { contextReset: true } : {})
   }
 }

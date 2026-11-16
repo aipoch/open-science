@@ -4,7 +4,7 @@ import { methods } from '@agentclientprotocol/sdk'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv'
-import type { AgentTool, AgentSession, PendingTool, Json } from '@aipoch/agent-harness'
+import type { AgentTool, AgentSession, PendingTool, Json, ToolResult } from '@aipoch/agent-harness'
 import { ToolValidationError } from '@aipoch/agent-harness'
 import { loadMcpTools, mcpToolResult } from '@aipoch/agent-harness/mcp'
 import {
@@ -75,6 +75,7 @@ export async function connectHarnessMcp(input: {
   toolNames: ReadonlyMap<string, string>
   close(): Promise<void>
   reconcile(session: AgentSession): Promise<void>
+  recoverTool(tool: PendingTool, signal: AbortSignal): Promise<ToolResult | undefined>
 }> {
   let scheduleTurn: string | undefined
   const scheduleInvocations = new Map<string, string>()
@@ -83,8 +84,12 @@ export async function connectHarnessMcp(input: {
   const toolNames = new Map<string, string>()
   const recoveries = new Map<
     string,
-    (pending: PendingTool, session: AgentSession) => Promise<void>
+    (pending: PendingTool, signal: AbortSignal) => Promise<ToolResult | undefined>
   >()
+  const recoverTool = async (
+    pending: PendingTool,
+    signal: AbortSignal
+  ): Promise<ToolResult | undefined> => recoveries.get(pending.call.name)?.(pending, signal)
   const close = async (): Promise<void> => {
     const results = await Promise.allSettled(clients.map((client) => client.close()))
     const errors = results.flatMap((result) =>
@@ -308,7 +313,7 @@ export async function connectHarnessMcp(input: {
         toolNames.set(name, canonical)
         tools.push({ ...tool, name })
         if (receipts)
-          recoveries.set(name, async (pending, session) => {
+          recoveries.set(name, async (pending, signal) => {
             if (pending.definition?.version !== tool.version) return
             const receipt = await client.request(
               {
@@ -320,18 +325,17 @@ export async function connectHarnessMcp(input: {
                 }
               },
               receiptResponseSchema,
-              { signal: input.signal }
+              { signal }
             )
-            if (receipt.status === 'completed' && receipt.result) {
-              tool.validate(pending.call.arguments)
-              const validateOutput = outputValidators.get(tool.name)
-              if (validateOutput && !receipt.result.isError) {
-                if (receipt.result.structuredContent === undefined)
-                  throw new Error('Missing MCP structured output')
-                validateOutput(receipt.result.structuredContent as Json)
-              }
-              await session.reconcile(pending.invocationId, mcpToolResult(receipt.result))
+            if (receipt.status !== 'completed' || !receipt.result) return undefined
+            tool.validate(pending.call.arguments)
+            const validateOutput = outputValidators.get(tool.name)
+            if (validateOutput && !receipt.result.isError) {
+              if (receipt.result.structuredContent === undefined)
+                throw new Error('Missing MCP structured output')
+              validateOutput(receipt.result.structuredContent as Json)
             }
+            return mcpToolResult(receipt.result)
           })
       }
     }
@@ -343,10 +347,12 @@ export async function connectHarnessMcp(input: {
       tools,
       toolNames,
       close,
+      recoverTool,
       async reconcile(session) {
         for (const pending of (await session.inspect()).pending) {
-          if (pending.status === 'unknown')
-            await recoveries.get(pending.call.name)?.(pending, session)
+          if (pending.status !== 'unknown') continue
+          const receipt = await recoverTool(pending, input.signal)
+          if (receipt) await session.reconcile(pending.invocationId, receipt)
         }
       }
     }
