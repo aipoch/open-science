@@ -42,6 +42,8 @@ export type PreviewFileItem = PreviewItemBase & {
   fromNotebookDataLink?: boolean
   // Available when the Film owner opened a saved presentation.
   researchFilmDuration?: number
+  /** This open originated from a generated-file link/card in the live conversation. */
+  fromThreadArtifact?: boolean
   path: string
   format: PreviewFileFormat
   name: string

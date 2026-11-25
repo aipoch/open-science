@@ -1,0 +1,48 @@
+.ms-block-handle {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  left: 0;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 24px;
+  border-radius: 0.25rem;
+  color: var(--muted-foreground);
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+  pointer-events: none;
+  opacity: 0;
+}
+.ms-block-handle[data-visible] {
+  pointer-events: auto;
+  opacity: 1;
+}
+.ms-block-handle:is(:hover, :focus-visible, [data-state='open'], [data-dragging]) {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+.ms-block-handle[data-dragging] {
+  cursor: grabbing;
+}
+.ms-block-menu [role='menuitem'] {
+  gap: 0.5rem;
+}
+.ms-block-drop-indicator {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  height: 2px;
+  background: var(--ring);
+}
+.ms-block-history {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}

@@ -1,0 +1,377 @@
+.manuscript-editor {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  height: 100%;
+  background: var(--background);
+  color: var(--foreground);
+}
+.ms-editor-viewport {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.ms-editor-tools {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  width: max-content;
+  max-width: calc(100% - 12px);
+  max-height: calc(100% - 12px);
+  overflow: auto;
+  padding-inline: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: var(--shadow-md);
+}
+.ms-editor-tools[hidden],
+.ms-editor-placeholder[hidden] {
+  display: none;
+}
+.ms-editor-tools {
+  gap: 0.125rem;
+  padding-block: 0.25rem;
+}
+.ms-tool-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+.ms-tool-row > button,
+.ms-link-dialog button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 1.875rem;
+  padding-inline: 0.25rem;
+  border-radius: 0.25rem;
+  font-size: 0.8125rem;
+}
+.ms-tool-row > button:hover,
+.ms-tool-row > button[data-state='open'] {
+  background: var(--muted);
+}
+.ms-tool-row > button[data-state='open'] .lucide-chevron-down {
+  transform: rotate(180deg);
+}
+.ms-tool-divider {
+  height: 1rem;
+  width: 1px;
+  margin-inline: 2px;
+  background: var(--border);
+}
+.ms-tool-ai {
+  color: var(--primary);
+  font-weight: 600;
+}
+.ms-tool-popup {
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: var(--shadow-menu);
+  outline: none;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.ms-tool-menu {
+  width: min(13.75rem, var(--radix-dropdown-menu-content-available-width));
+  max-height: var(--radix-dropdown-menu-content-available-height);
+  padding: 0.25rem;
+}
+.ms-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 2rem;
+  padding: 0.375rem 0.625rem;
+  border-radius: 0.3rem;
+  font-size: 0.8125rem;
+  cursor: pointer;
+  outline: none;
+  user-select: none;
+}
+.ms-menu-item span:first-of-type {
+  flex: 1;
+}
+.ms-menu-item svg {
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+}
+.ms-menu-item[data-state='checked'] {
+  color: var(--primary);
+}
+.ms-menu-item[data-highlighted],
+.ms-menu-item[data-state='open'] {
+  background: var(--muted);
+}
+.ms-menu-item[data-disabled],
+.ms-editor-tools button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.ms-menu-sep {
+  height: 1px;
+  margin: 0.25rem -0.25rem;
+  background: var(--border);
+}
+.ms-editor-tools[data-link-dialog] {
+  padding: 0.75rem;
+  width: min(25rem, calc(100% - 12px));
+}
+.ms-link-dialog {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+}
+.ms-link-dialog input {
+  min-width: 0;
+  flex: 1;
+  border: 1px solid var(--border);
+  border-radius: 0.3rem;
+  padding: 0.35rem 0.55rem;
+  font-size: 0.8125rem;
+}
+.ms-link-dialog input:focus {
+  border-color: var(--primary);
+  outline: 1px solid var(--primary);
+}
+.ms-link-dialog button {
+  padding-inline: 0.75rem;
+  background: var(--muted);
+}
+.ms-link-dialog button[type='submit']:enabled {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.ms-color-popup {
+  width: min(16rem, var(--radix-popover-content-available-width));
+  max-height: var(--radix-popover-content-available-height);
+  padding: 0.7rem;
+}
+.ms-palette-heading {
+  margin-bottom: 0.4rem;
+  font-size: 0.75rem;
+}
+.ms-palette-group + .ms-palette-group {
+  margin-top: 0.8rem;
+}
+.ms-palette-grid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 0.25rem;
+}
+.ms-palette-grid button {
+  min-width: 0;
+  aspect-ratio: 1;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  display: grid;
+  place-items: center;
+}
+.ms-palette-grid button[aria-pressed='true'],
+.ms-palette-grid button:hover {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+.ms-no-fill {
+  background-image: linear-gradient(
+    -45deg,
+    transparent 48%,
+    var(--muted-foreground) 49% 51%,
+    transparent 52%
+  );
+}
+.ms-glyph-a::before {
+  content: 'A';
+  font: 500 1rem/1 system-ui;
+}
+.ms-reset-colors {
+  width: 100%;
+  margin-top: 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 0.25rem;
+  padding: 0.25rem;
+  font-size: 0.8125rem;
+}
+.ms-reset-colors:hover {
+  background: var(--muted);
+}
+.ms-link-hover {
+  position: absolute;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  max-width: calc(100% - 8px);
+  padding: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+  color: var(--popover-foreground);
+  background: var(--popover);
+  box-shadow: var(--shadow-menu);
+}
+.ms-hover-address {
+  min-width: 0;
+  max-width: 21rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0.2rem 0.5rem;
+  border-radius: 0.25rem;
+  background: var(--muted);
+  font-size: 0.8125rem;
+}
+.ms-link-hover button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 1.875rem;
+  height: 1.875rem;
+  border-radius: 0.25rem;
+}
+.ms-link-hover button:hover {
+  background: var(--muted);
+  color: var(--primary);
+}
+.ms-editor-body [data-markdown-link] {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+.ms-editor-commands [role='option']:hover {
+  background: var(--muted);
+}
+.ms-tool-row > button[aria-expanded='true'],
+.ms-tool-row > button[aria-pressed='true'],
+.ms-editor-commands [aria-selected='true'] {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 14%, var(--popover));
+}
+.manuscript-editor :is(button, select):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.ms-editor-scroll {
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.ms-editor-sheet {
+  position: relative;
+  max-width: 52rem;
+  min-height: 100%;
+  margin: auto;
+  display: flex;
+}
+.ms-editor-body {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 14rem;
+  padding: clamp(1.25rem, 4%, 3rem);
+  outline: none;
+  font-size: 0.9375rem;
+  line-height: 1.72;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  cursor: text;
+}
+/* The caret indicates editor focus; keep rings on the individual toolbar controls. */
+.ms-editor-body:focus,
+.ms-editor-body:focus-visible {
+  outline: 0 none;
+}
+.ms-editor-body p {
+  margin-block: 0.45em;
+}
+.ms-editor-body :is(h1, h2, h3, h4, h5, h6) {
+  margin-block: 1em 0.35em;
+  line-height: 1.35;
+  font-weight: 650;
+}
+.ms-editor-body h1 {
+  font-size: 2em;
+}
+.ms-editor-body h2 {
+  font-size: 1.6em;
+}
+.ms-editor-body h3 {
+  font-size: 1.35em;
+}
+.ms-editor-body h4 {
+  font-size: 1.18em;
+}
+.ms-editor-body h5 {
+  font-size: 1.08em;
+}
+.ms-editor-body > :first-child {
+  margin-top: 0;
+}
+.ms-editor-body ul,
+.ms-editor-body ol {
+  padding-inline-start: 1.75em;
+}
+.ms-editor-body ul {
+  list-style: disc;
+}
+.ms-editor-body ol {
+  list-style: decimal;
+}
+.ms-editor-body blockquote {
+  border-inline-start: 3px solid var(--border);
+  padding-inline-start: 1em;
+  color: var(--muted-foreground);
+}
+.ms-editor-body pre,
+.ms-editor-body code {
+  background: var(--muted);
+  border-radius: 0.25rem;
+}
+.ms-editor-body pre {
+  padding: 0.75em 1em;
+  white-space: pre-wrap;
+}
+.ms-editor-body hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin-block: 1em;
+}
+.ms-editor-commands {
+  position: absolute;
+  z-index: 1;
+  width: min(13.75rem, 100%);
+  max-height: 13rem;
+  overflow: auto;
+  padding: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 4px 16px var(--border);
+  font-size: 0.8125rem;
+}
+.ms-editor-commands [role='option'] {
+  border-radius: 0.25rem;
+  padding: 0.375rem 0.625rem;
+  cursor: pointer;
+}
+.ms-editor-placeholder {
+  position: absolute;
+  pointer-events: none;
+  user-select: none;
+  color: var(--muted-foreground);
+  font-size: 0.9375rem;
+  line-height: 1.72;
+}

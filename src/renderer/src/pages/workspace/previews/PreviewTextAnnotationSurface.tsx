@@ -255,7 +255,13 @@ const belongsToPreview = (
   annotationVersionId?: string
 ): boolean => {
   const source = annotation.source
-  if (source.kind !== 'project-file' || !item.projectId) return false
+  // Editor snapshots can refer to unsaved text. Never paint them as ranges in the saved preview.
+  if (
+    source.kind !== 'project-file' ||
+    source.quoteOrigin === 'manuscript-editor' ||
+    !item.projectId
+  )
+    return false
   const versionId = projectFileVersionId(item, annotationVersionId)
   const managedIdentity = resolveManagedProjectFileAnnotationIdentity(source)
   if (managedIdentity === null) return false

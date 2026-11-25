@@ -1,0 +1,42 @@
+/* Keep task text in an ordinary editable paragraph. The native checkbox occupies the gutter
+   instead of becoming text that can be saved or mistaken for a Markdown character. */
+.ms-editor-body li:has(> input[data-task-checkbox]) {
+  list-style: none;
+  position: relative;
+}
+.ms-editor-body li > input[data-task-checkbox] {
+  appearance: auto;
+  accent-color: var(--primary);
+  cursor: pointer;
+  position: absolute;
+  inset-inline-end: calc(100% + 0.35em);
+  inset-block-start: 0.4em;
+  width: 1em;
+  height: 1em;
+}
+
+/* Explicit levels: do not serialize indentation as a semantic Markdown block quote. */
+.ms-editor-body [data-manuscript-indent='1'] {
+  margin-inline-start: 2em;
+}
+.ms-editor-body [data-manuscript-indent='2'] {
+  margin-inline-start: 4em;
+}
+.ms-editor-body [data-manuscript-indent='3'] {
+  margin-inline-start: 6em;
+}
+.ms-editor-body [data-manuscript-indent='4'] {
+  margin-inline-start: 8em;
+}
+.ms-editor-body [data-manuscript-indent='5'] {
+  margin-inline-start: 10em;
+}
+.ms-editor-body [data-manuscript-indent='6'] {
+  margin-inline-start: 12em;
+}
+.ms-editor-body [data-manuscript-indent='7'] {
+  margin-inline-start: 14em;
+}
+.ms-editor-body [data-manuscript-indent='8'] {
+  margin-inline-start: 16em;
+}

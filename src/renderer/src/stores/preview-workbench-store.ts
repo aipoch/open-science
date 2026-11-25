@@ -217,7 +217,9 @@ const changesActiveFileSelection = (
     current &&
     (current.path !== item.path ||
       current.selectedVersionId !== item.selectedVersionId ||
-      current.managedFileId !== item.managedFileId)
+      current.managedFileId !== item.managedFileId ||
+      Boolean(current.fromThreadArtifact || current.fromNotebookDataLink) !==
+        Boolean(item.fromThreadArtifact || item.fromNotebookDataLink))
   )
 }
 

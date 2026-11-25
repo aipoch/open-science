@@ -213,6 +213,8 @@ test('opens positioned shared preview actions from DOM, HTML, PDF, and Office co
   await page.keyboard.press('Escape')
 
   await page.getByRole('button', { name: 'Preview generated file context-menu.docx' }).click()
+  await expect(page.getByRole('textbox', { name: 'context-menu.docx' })).toBeVisible()
+  await page.getByRole('button', { name: 'Show original preview', exact: true }).click()
   const officeHost = page.locator('[data-office-preview-state="ready"]')
   await expect(officeHost).toBeVisible({ timeout: 90_000 })
   const officeFrame = page.frameLocator('iframe[data-office-preview-frame]')

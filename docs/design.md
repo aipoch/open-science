@@ -711,6 +711,15 @@ The upper-right pin toggles the current Session through the shared Session contr
 - A monochrome language icon is prepended to each code block's action chip by `install-streamdown.ts` (`installCodeLanguageBadges`, MutationObserver-based, same pattern as the other Streamdown DOM adapters); the language label rides on the badge's native `title` attribute. Icons come from `language-icons.ts`, a bundled map of simple-icons (CC0) path data keyed by slug with fence-language aliases; unmapped languages fall back to a generic stroke code glyph. Blocks without a language get no badge.
 - Inline code in prose uses the Streamdown inline code token.
 
+### Thread manuscript editor
+
+- Open a Markdown or Word output from the live thread to work on a copy beside the conversation. **Show original preview** switches to the existing reader for layout and content that the editor cannot represent. Other file types and read-only surfaces keep their normal viewers.
+- Selecting text reveals a formatting toolbar near the selection, inside the editor viewport. A focused empty paragraph shows an inline `/` hint instead of persistent footer copy. Type `/`, then use the arrow keys and Enter to choose a block. Neither overlay is part of the editable or exported document. React owns the controls; Chromium owns the editable document, selection, IME composition and undo stack. Ordinary typing must not reparse Markdown, replace the document DOM, or serialize the whole draft.
+- The selection toolbar groups paragraph, six heading levels, lists (including tasks), quote and code into one block-style picker. Alignment/indentation, links and text/background colors expand on demand. Formatting toggles use the theme primary color. Undo and redo remain keyboard/native editing commands, not toolbar buttons. Send to chat attaches the selected text as removable context for the current conversation and focuses the composer, without changing its body or sending a message. Tab/Shift+Tab indent paragraphs and nest or unnest lists. An empty task marker can be deleted in one keystroke; typing `- [ ] ` or `- [x] ` creates a task. Hover an inert link to inspect, edit or remove it without navigating. Block style and alignment use checked menus, links use a standalone URL form, and foreground/background colors share a swatch palette.
+- The file header contains the original-preview/editor toggle alongside the existing file actions. Manuscript edits stay in the open editor; there is no separate export, automatic publication, or write-back. Leaving a changed manuscript requires confirmation. Download always refers to the original file.
+- Markdown shortcuts act on the current text or block. GFM tables and simple Word tables render as editable cells; original Word layout and review metadata remain in the original preview. Use the gutter handle to move a whole block without selecting its text.
+- CLI/MCP boundary: this is an interactive Desktop editing surface, not a new agent file operation. Existing artifact read/download capabilities are unchanged.
+
 ### Composer
 
 - Outer shell: `mx-auto w-full max-w-[520px] px-6 pb-4`.

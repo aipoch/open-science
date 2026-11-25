@@ -375,6 +375,7 @@ const sanitizeTextSource = (value: unknown): TextAnnotationSource | undefined =>
       projectId,
       path,
       ...(name ? { name } : {}),
+      ...(value.quoteOrigin === 'manuscript-editor' ? { quoteOrigin: 'manuscript-editor' } : {}),
       ...(fileSource && sourceFileId ? { fileSource, sourceFileId } : {}),
       ...(versionId ? { versionId } : {}),
       ...(trimmed(value.sessionId) ? { sessionId: trimmed(value.sessionId) } : {})
@@ -1075,6 +1076,8 @@ const textAnnotationFileReferences = (annotations: readonly Annotation[]): Artif
   annotations.flatMap((annotation): ArtifactReference[] => {
     if (annotation.kind !== 'text' || annotation.source.kind !== 'project-file') return []
     const source = annotation.source
+    // The file identifies where the editor started, not evidence for the selected draft text.
+    if (source.quoteOrigin === 'manuscript-editor') return []
     const identity = resolveManagedProjectFileAnnotationIdentity(source)
     const sessionId =
       source.sessionId ??

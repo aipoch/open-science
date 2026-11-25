@@ -194,6 +194,26 @@ describe('annotations', () => {
     ).toEqual([])
   })
 
+  it('retains manuscript selection provenance without attaching the backing file Version', () => {
+    const annotation = textAnnotation({
+      quote: 'Only present in the editor',
+      source: {
+        kind: 'project-file',
+        quoteOrigin: 'manuscript-editor',
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        name: 'results.md',
+        path: 'artifact-version:project-1/session-1/artifact-1/version-1',
+        versionId: 'version-1'
+      }
+    })
+    expect(sanitizeAnnotations([annotation])).toEqual([annotation])
+    const prepared = prepareAnnotationsForAgent('', [annotation])
+    expect(prepared.promptText).toContain('Only present in the editor')
+    expect(prepared.promptText).toContain('"quoteOrigin":"manuscript-editor"')
+    expect(prepared.referencedArtifacts ?? []).toEqual([])
+  })
+
   it('includes deduplicated immutable file references for ordinary text quotes', () => {
     const annotation = textAnnotation({
       source: {

@@ -562,6 +562,33 @@ const verifyActualInflatedSizes = async (
   }
 }
 
+// Draft import consumes only this part, never relationships, media, or embedded packages. Read it
+// directly from the checked index (not a second ZIP parser), bounding measured as well as declared
+// output before handing any XML to the importer.
+export const readDocxDocumentXml = async (bytes: Uint8Array): Promise<Uint8Array> => {
+  if (bytes.length > OFFICE_PREVIEW_MAX_COMPRESSED_BYTES) {
+    throw resourceLimit('This Office file is too large to preview safely')
+  }
+  const { entries, names } = inspectOoxmlPackage(bytes, 'docx')
+  const documents = entries.filter((entry) => entry.name === 'word/document.xml')
+  if (!names.has('[Content_Types].xml') || documents.length !== 1) throw invalidPackage()
+  const entry = documents[0]
+  const tooLargeError = (): Error =>
+    resourceLimit('This Word document is too complex to preview safely')
+  if (entry.declaredUncompressedSize > MAX_DOCX_DOCUMENT_XML_BYTES) throw tooLargeError()
+  const { data, size } = await measureInflatedEntry(
+    bytes,
+    entry,
+    0,
+    MAX_DOCX_TOTAL_BYTES,
+    MAX_DOCX_DOCUMENT_XML_BYTES,
+    { maxBytes: MAX_DOCX_DOCUMENT_XML_BYTES, tooLargeError }
+  )
+  if (!data || size !== entry.declaredUncompressedSize) throw invalidPackage()
+  assertDocxXmlComplexity(data)
+  return data
+}
+
 // Performs format, resource, relationship, and XML-complexity preflight before renderer dispatch.
 export const validateOfficePackage = async (
   bytes: Uint8Array,
