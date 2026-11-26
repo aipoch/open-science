@@ -118,7 +118,17 @@ function render(node: RootContent, taskLabel?: string): Node | null {
       return container('blockquote', node.children)
     case 'listItem': {
       const li = container('li', node.children)
-      if (li && node.checked != null) addTaskCheckbox(li, node.checked, taskLabel)
+      if (li && node.checked != null) {
+        const body = li.firstElementChild
+        if (
+          body?.matches('p') &&
+          body.firstChild instanceof Text &&
+          body.textContent === ' ' &&
+          body.childNodes.length === 1
+        )
+          body.replaceChildren(element('br'))
+        addTaskCheckbox(li, node.checked, taskLabel)
+      }
       if (li && node.spread) li.dataset.spread = ''
       return li
     }
@@ -389,6 +399,14 @@ function blocks(parent: Element): BlockContent[] {
 function normalize(node: RootContent): void {
   if (!('children' in node)) return
   for (const child of node.children) normalize(child)
+  // GFM requires content after the checkbox. The writer encodes one space as &#x20;,
+  // keeping an empty task valid Markdown; render restores the editable placeholder BR.
+  if (node.type === 'listItem' && node.checked != null) {
+    const body = node.children[0]
+    if (!body || body.type !== 'paragraph')
+      node.children.unshift({ type: 'paragraph', children: [{ type: 'text', value: ' ' }] })
+    else if (!body.children.length) body.children.push({ type: 'text', value: ' ' })
+  }
   if (
     node.type !== 'paragraph' &&
     node.type !== 'tableCell' &&

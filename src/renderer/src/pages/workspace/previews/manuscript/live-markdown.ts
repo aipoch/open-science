@@ -64,9 +64,12 @@ function plainLine(host: HTMLElement, text: Node): Node | null {
         node.matches('p,div,h1,h2,h3,h4,h5,h6,pre,ul,ol,hr,blockquote,table'))
     return blockLike(prev) && blockLike(next) ? leaf : null
   }
+  // Leaving a task list can leave empty text nodes before the next paragraph's typed marker.
+  let before = leaf.previousSibling
+  while (before instanceof Text && !before.length) before = before.previousSibling
   return block?.parentElement === host &&
     block.matches('p,div') &&
-    block.firstChild === leaf &&
+    !before &&
     (!leaf.nextSibling || (leaf.nextSibling.nodeName === 'BR' && !leaf.nextSibling.nextSibling))
     ? block
     : null
@@ -131,7 +134,7 @@ function typedTask(host: HTMLElement, text: Text): boolean {
   const parent = text.parentElement,
     item = parent?.closest('li')
   let old: Node | null = null
-  if (match[1]) old = plainLine(host, text)
+  if (!item && match[1]) old = plainLine(host, text)
   else if (
     item &&
     item.parentElement?.matches('ul') &&

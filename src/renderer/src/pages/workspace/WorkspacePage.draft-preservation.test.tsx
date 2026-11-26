@@ -1419,6 +1419,32 @@ describe('WorkspacePage draft preservation', () => {
     expect(conversationProps.composer.view.annotations).toEqual([annotation])
   })
 
+  it('restores the manuscript quote with its draft and sends the full selection separately from text', async () => {
+    await renderPage()
+    const attachment = createAttachment('supporting-file')
+    await stageAttachment(attachment)
+    const text = 'What does this mean?'
+    const quote = 'Selected first paragraph.\n\nSelected second paragraph.'
+    await act(async () => {
+      conversationProps.composer.actions.changeDoc(textDoc(text))
+      askFromManuscript!(quote)
+    })
+    await openSession('sess-b')
+    expect(conversationProps.composer.view.annotations).toEqual([])
+    await openSession('sess-a')
+    await act(async () => {
+      conversationProps.conversation.actions.submit.draft({ forcedSkillIds: [] })
+    })
+    expect(runtime.sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text,
+        annotations: [expect.objectContaining({ quote })],
+        attachments: [attachment]
+      })
+    )
+    expect(conversationProps.composer.view.annotations).toEqual([])
+  })
+
   it('revokes Ask AI across session switches, including before the preview re-renders', async () => {
     await renderPage()
     const original = askFromManuscript!

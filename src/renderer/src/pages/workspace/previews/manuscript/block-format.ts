@@ -324,7 +324,7 @@ export function applyBlockStyle(
   if (!host.contains(range.commonAncestorContainer)) return false
   if (
     options.removeTrigger &&
-    (range.toString() !== '/' ||
+    (!/^\/[^/\r\n]{0,64}$/u.test(range.toString()) ||
       range.startContainer !== range.endContainer ||
       !(range.startContainer instanceof Text))
   )
@@ -363,7 +363,7 @@ export function applyBlockStyle(
       for (const index of path.reverse()) leaf = leaf.childNodes[index]
       afterEndpoints[i] = [leaf, options.removeTrigger ? beforeStart[1] : offset]
       if (options.removeTrigger && i === 0 && leaf instanceof Text)
-        leaf.deleteData(beforeStart[1], 1)
+        leaf.deleteData(beforeStart[1], beforeEnd[1] - beforeStart[1])
     })
     return copy
   }

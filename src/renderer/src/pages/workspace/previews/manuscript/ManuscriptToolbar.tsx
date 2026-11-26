@@ -10,23 +10,12 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  CodeXml,
   Heading,
-  Heading1,
-  Heading2,
-  Heading3,
-  Heading4,
-  Heading5,
-  Heading6,
   IndentDecrease,
   IndentIncrease,
   Italic,
   Link2,
-  List,
-  ListOrdered,
-  Quote,
   Sparkles,
-  SquareCheck,
   Strikethrough,
   Type,
   Underline,
@@ -36,25 +25,12 @@ import { useTranslation } from 'react-i18next'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import type { ManuscriptBlockStyle } from './block-format'
 import { ManuscriptLinkForm } from './ManuscriptLinkForm'
+import { blockIcons as icons } from './block-icons'
 import { alignCommands, markCommands } from './toolbar-commands'
 import { ManuscriptColors } from './ManuscriptColors'
 
 export type ToolbarPanel = 'format' | 'layout' | 'link' | 'color' | null
 export type StyleChoice = { label: string; value: ManuscriptBlockStyle }
-const icons: Record<ManuscriptBlockStyle, LucideIcon> = {
-  p: Type,
-  h1: Heading1,
-  h2: Heading2,
-  h3: Heading3,
-  h4: Heading4,
-  h5: Heading5,
-  h6: Heading6,
-  task: SquareCheck,
-  ul: List,
-  ol: ListOrdered,
-  blockquote: Quote,
-  pre: CodeXml
-}
 const alignIcons = [AlignLeft, AlignCenter, AlignRight, AlignJustify]
 const markIcons = [Bold, Strikethrough, Italic, Underline]
 type Props = {

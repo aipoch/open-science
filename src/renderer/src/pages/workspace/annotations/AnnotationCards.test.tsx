@@ -123,6 +123,43 @@ describe('AnnotationCards image projection', () => {
     else delete (globalThis as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver
   })
 
+  it('shows a manuscript selection once as a removable one-line quote alongside ordinary chips', async () => {
+    const manuscript: Annotation = {
+      kind: 'text',
+      target: 'agent',
+      id: 'manuscript',
+      quote: 'First paragraph.\n\nSecond paragraph.',
+      source: {
+        kind: 'project-file',
+        projectId: 'project-1',
+        path: 'draft.md',
+        quoteOrigin: 'manuscript-editor'
+      }
+    }
+    const onRemove = vi.fn()
+    await act(async () =>
+      root.render(
+        <AnnotationDraftCards
+          annotations={[manuscript, annotations[0]!]}
+          disabled={false}
+          onUpdateNote={vi.fn()}
+          onRemove={onRemove}
+        />
+      )
+    )
+    const [bar, chip] = container.querySelectorAll('article')
+    expect(bar.textContent).toBe(manuscript.quote)
+    expect(bar.querySelector('[data-annotation-quote]')?.classList.contains('truncate')).toBe(true)
+    expect(bar.querySelector('[aria-label="Edit annotation note"]')).toBeNull()
+    expect(container.textContent).not.toContain('draft.md')
+    expect(container.querySelectorAll('[data-annotation-draft-chip]')).toHaveLength(1)
+    expect(chip.textContent).toContain('Compare this sentence.')
+    await act(async () =>
+      bar.querySelector<HTMLButtonElement>('[aria-label="Remove annotation"]')!.click()
+    )
+    expect(onRemove).toHaveBeenCalledExactlyOnceWith(manuscript.id)
+  })
+
   it('presents replay references without exposing their transport payload in drafts or sent messages', async () => {
     const annotation = createSessionDiscussionAnnotation({
       projectId: 'source-project',

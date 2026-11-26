@@ -20,6 +20,25 @@ describe('Markdown editor codec', () => {
     expect(editorDomToMarkdown(editor(source))).toBe(source)
   })
 
+  it.each([false, true])(
+    'round-trips an empty task (checked: %s) between ordinary bullets',
+    (checked) => {
+      const root = editor('- Before\n- [x] Label\n- After')
+      const item = root.querySelectorAll('li')[1]
+      item.querySelector('input')!.checked = checked
+      item.querySelector('p')!.replaceChildren(document.createElement('br'))
+      const saved = editorDomToMarkdown(root)
+      const reopened = editor(saved)
+      const items = reopened.querySelectorAll('li')
+      expect(Array.from(items, (li) => li.textContent)).toEqual(['Before', '', 'After'])
+      expect(items[1].querySelector('input')?.checked).toBe(checked)
+      items[1].querySelector('p')!.textContent = 'Edited'
+      expect(editorDomToMarkdown(reopened)).toBe(
+        `- Before\n- [${checked ? 'x' : ' '}] Edited\n- After`
+      )
+    }
+  )
+
   it('renders supported blocks and inline formats and preserves unrelated source after edits', () => {
     const source =
       '## Methods ##\r\n\r\n> __keep__ _this_ ~~style~~ and `code`\r\n\r\n7. First\r\n   - Nested\r\n\r\n~~~~js info\r\nexample\r\n~~~~\r\n'

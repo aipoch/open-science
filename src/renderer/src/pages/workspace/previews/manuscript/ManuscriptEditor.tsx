@@ -21,7 +21,9 @@ import {
 } from './live-markdown'
 import './manuscript-tables.css'
 import { markdownToEditorDom } from './markdown-codec'
-import { blockAt, editorRange, positionPlaceholder, positionToolbar } from './selection-overlays'
+import { blockIcons } from './block-icons'
+import { slashRange, slashGroups, positionSlashMenu } from './slash-commands'
+import { editorRange, positionPlaceholder, positionToolbar } from './selection-overlays'
 import './ManuscriptEditor.css'
 
 type Props = {
@@ -33,24 +35,6 @@ type Props = {
 
 const headings = [1, 2, 3, 4, 5, 6] as const
 const stateCommands = [...markCommands, ...alignCommands]
-
-// Keep the slash as ordinary, undoable text until a command is actually chosen.
-function slashRange(host: HTMLElement): Range | null {
-  const range = editorRange(host)
-  if (!range?.collapsed || range.startContainer.nodeType !== Node.TEXT_NODE) return null
-  const text = range.startContainer
-  const offset = range.startOffset
-  if (text.textContent?.slice(offset - 1, offset) !== '/') return null
-  const block = blockAt(host, range)
-  if (block.closest('li, blockquote, pre') || !block.matches('p, div')) return null
-  // A browser may leave the first line as a direct text child. Never read the whole host.
-  if (block === host ? text !== host.firstChild || text.nextSibling : block.childElementCount > 1)
-    return null
-  if ((block === host ? text : block).textContent?.trim() !== '/') return null
-  const slash = range.cloneRange()
-  slash.setStart(text, offset - 1)
-  return slash
-}
 
 function placeSelection(host: HTMLElement, range: Range): void {
   host.focus({ preventScroll: true })
@@ -85,13 +69,30 @@ export default function ManuscriptEditor({
   const [indentState, setIndentState] = useState({ indent: true, outdent: false })
   const [colors, setColors] = useState({ ink: '', fill: '', dark: false })
   const [marks, setMarks] = useState('')
-  const [menu, setMenu] = useState<{ top: number; left: number; index: number } | null>(null)
+  const [menu, setMenu] = useState<
+    (ReturnType<typeof positionSlashMenu> & { query: string; index: number }) | null
+  >(null)
 
   useLayoutEffect(() => {
     const host = editor.current!
     host.replaceChildren(markdownToEditorDom(initial.current, host.dataset.taskLabel))
     baseline.current = host.innerHTML
   }, [])
+
+  // Focusing the URL field stops Chromium painting the native editor selection. Paint
+  // the retained range without adding markup to the manuscript or stealing input focus.
+  useLayoutEffect(() => {
+    const range = savedRange.current
+    if (panel !== 'link' || !range || !globalThis.CSS?.highlights) return
+    const name = 'manuscript-link-selection'
+    const highlight = CSS.highlights.get(name) ?? new Highlight()
+    highlight.add(range)
+    CSS.highlights.set(name, highlight)
+    return () => {
+      highlight.delete(range)
+      if (!highlight.size) CSS.highlights.delete(name)
+    }
+  }, [panel])
 
   const captureSelection = useCallback(() => {
     const host = editor.current
@@ -265,12 +266,33 @@ export default function ManuscriptEditor({
     { label: t('Block quote'), value: 'blockquote' },
     { label: t('Code block'), value: 'pre' }
   ]
-  const choices = [...styles, { label: t('Table'), value: 'table' as const }]
+  const query = menu?.query.trim().toLocaleLowerCase() ?? ''
+  const groups = slashGroups.map((values) =>
+    values.flatMap((value) => {
+      const label =
+        value === 'p'
+          ? t('Text')
+          : value === 'table'
+            ? t('Table')
+            : styles.find((s) => s.value === value)!.label
+      return !query || label.toLocaleLowerCase().includes(query) || value.includes(query)
+        ? [{ value, label }]
+        : []
+    })
+  )
+  const choices = groups.flat()
   function choose(index: number): void {
     const host = editor.current
     const range = host && slashRange(host)
     setMenu(null)
-    if (!host || !range || composing.current) return
+    if (
+      !host ||
+      !range ||
+      composing.current ||
+      !choices[index] ||
+      range.toString().slice(1) !== menu?.query
+    )
+      return
     const style = choices[index].value
     if (
       style === 'table'
@@ -332,28 +354,30 @@ export default function ManuscriptEditor({
     }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
+      if (!choices.length) return
       const index =
         (menu.index + (event.key === 'ArrowDown' ? 1 : -1) + choices.length) % choices.length
       setMenu({ ...menu, index })
       document.getElementById(`${id}-cmd-${index}`)?.scrollIntoView?.({ block: 'nearest' })
-    } else if (event.key === 'Enter' && !event.shiftKey) {
+    } else if (event.key === 'Enter' && !event.shiftKey && choices.length) {
       event.preventDefault()
       choose(menu.index)
     } else if (event.key === 'Escape') {
       event.preventDefault()
       event.stopPropagation()
       setMenu(null)
-    } else setMenu(null)
+    } else if (event.key === 'Tab' || event.key === 'Enter') setMenu(null)
   }
 
   function showSlashMenu(host: HTMLElement): void {
     const slash = slashRange(host)
-    if (!slash || !sheet.current) return
-    const bounds = sheet.current.getBoundingClientRect()
-    const anchor = slash.getBoundingClientRect?.() ?? bounds
+    if (!slash || !sheet.current || !viewport.current) {
+      setMenu(null)
+      return
+    }
     setMenu({
-      top: anchor.bottom - bounds.top + 4,
-      left: Math.max(0, Math.min(anchor.left - bounds.left, bounds.width - 220)),
+      ...positionSlashMenu(slash, sheet.current, viewport.current),
+      query: slash.toString().slice(1),
       index: 0
     })
   }
@@ -375,7 +399,7 @@ export default function ManuscriptEditor({
               aria-label={documentName}
               aria-describedby={`${id}-hint`}
               aria-controls={menu ? `${id}-commands` : undefined}
-              aria-activedescendant={menu ? `${id}-cmd-${menu.index}` : undefined}
+              aria-activedescendant={menu && choices.length ? `${id}-cmd-${menu.index}` : undefined}
               onPointerDown={() => {
                 setPanel(null)
                 selecting.current = true
@@ -385,10 +409,10 @@ export default function ManuscriptEditor({
               onCompositionStart={() => {
                 composing.current = true
                 scheduleSelection()
-                setMenu(null)
               }}
-              onCompositionEnd={() => {
+              onCompositionEnd={(event) => {
                 composing.current = false
+                if (menu) showSlashMenu(event.currentTarget)
                 scheduleSelection()
               }}
               onInput={(event) => {
@@ -401,12 +425,8 @@ export default function ManuscriptEditor({
                     ? host.innerHTML !== baseline.current
                     : true
                 )
-                if (
-                  !composing.current &&
-                  !input.isComposing &&
-                  input.inputType === 'insertText' &&
-                  input.data === '/'
-                )
+                if (composing.current || input.isComposing) return
+                if (menu || (input.inputType === 'insertText' && input.data === '/'))
                   showSlashMenu(host)
                 else setMenu(null)
               }}
@@ -438,26 +458,63 @@ export default function ManuscriptEditor({
               }}
             />
             {menu && (
-              <div
-                className="ms-editor-commands"
-                role="listbox"
-                aria-label={t('Block commands')}
-                id={`${id}-commands`}
-                style={{ top: menu.top, left: menu.left }}
-              >
-                {choices.map((item, index) => (
-                  <div
-                    role="option"
-                    aria-selected={index === menu.index}
-                    id={`${id}-cmd-${index}`}
-                    key={item.label}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => choose(index)}
+              <>
+                {!menu.query && (
+                  <span
+                    aria-hidden="true"
+                    className="ms-slash-hint"
+                    style={{ top: menu.hintTop, left: menu.hintLeft }}
                   >
-                    {item.label}
-                  </div>
-                ))}
-              </div>
+                    {t('Type a keyword')}
+                  </span>
+                )}
+                <div
+                  className="ms-editor-commands"
+                  role="listbox"
+                  aria-label={t('Block commands')}
+                  id={`${id}-commands`}
+                  style={{
+                    top: menu.top,
+                    left: menu.left,
+                    maxHeight: `min(26rem, ${menu.maxHeight}px)`,
+                    transform: menu.flip ? 'translateY(-100%)' : undefined
+                  }}
+                  onMouseDown={(event) => event.preventDefault()}
+                >
+                  {groups.map(
+                    (items, group) =>
+                      items.length > 0 && (
+                        <div role="group" aria-labelledby={`${id}-group-${group}`} key={group}>
+                          <div className="ms-command-label" id={`${id}-group-${group}`}>
+                            {group === 0 ? t('Basic blocks') : t('More blocks')}
+                          </div>
+                          {items.map((item) => {
+                            const index = choices.indexOf(item)
+                            const Icon = blockIcons[item.value]
+                            return (
+                              <div
+                                role="option"
+                                aria-selected={index === menu.index}
+                                id={`${id}-cmd-${index}`}
+                                key={item.value}
+                                data-command={item.value}
+                                onClick={() => choose(index)}
+                              >
+                                <Icon aria-hidden="true" />
+                                {item.label}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )
+                  )}
+                  {!choices.length && (
+                    <div className="ms-command-label" role="status">
+                      {t('No matching commands')}
+                    </div>
+                  )}
+                </div>
+              </>
             )}
           </div>
         </div>
