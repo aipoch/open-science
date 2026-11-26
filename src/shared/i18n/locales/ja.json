@@ -9077,7 +9077,6 @@
     "Show original preview": "元のファイルをプレビュー",
     "Open manuscript editor": "原稿エディターを開く",
     "Block actions": "ブロックの操作",
-    "Move block up": "ブロックを上に移動",
-    "Move block down": "ブロックを下に移動"
+    "Add below": "下に追加"
   }
 }

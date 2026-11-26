@@ -283,7 +283,9 @@
   box-sizing: border-box;
   width: 100%;
   min-height: 14rem;
-  padding: clamp(1.25rem, 4%, 3rem);
+  /* Leave room for the block handle and keep the manuscript readable at wide widths. */
+  padding-block: clamp(1.25rem, 4%, 3rem);
+  padding-inline: clamp(2.75rem, 8%, 5rem);
   outline: none;
   font-size: 0.9375rem;
   line-height: 1.72;
@@ -380,13 +382,7 @@
   flex: none;
   width: 1.1rem;
   height: 1.1rem;
-  color: var(--color-blue-500);
-}
-.ms-editor-commands :is([data-command='ol'], [data-command='ul'], [data-command='task']) svg {
-  color: var(--color-indigo-500);
-}
-.ms-editor-commands :is([data-command='pre'], [data-command='table']) svg {
-  color: var(--color-green-600);
+  color: inherit;
 }
 .ms-command-label {
   padding: 0.6rem 0.55rem 0.3rem;

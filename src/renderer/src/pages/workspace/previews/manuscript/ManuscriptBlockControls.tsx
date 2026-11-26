@@ -1,11 +1,29 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
-import { ArrowDown, ArrowUp, GripVertical } from 'lucide-react'
+import {
+  AlignCenter,
+  AlignJustify,
+  AlignLeft,
+  AlignRight,
+  Clipboard,
+  Copy,
+  GripVertical,
+  IndentDecrease,
+  IndentIncrease,
+  Plus,
+  Quote,
+  Scissors,
+  Trash2,
+  Type
+} from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { blockMoveHistory, focusBlock } from './block-move-history'
@@ -18,7 +36,7 @@ type Props = {
 }
 
 const blockTags = 'p,div,h1,h2,h3,h4,h5,h6,pre,blockquote,ul,ol,table,hr'
-const styleTags = 'p,h1,h2,h3,h4,h5,h6'
+const styleTags = 'p,h1,h2,h3,h4,h5,h6,pre,blockquote'
 
 function rootBlock(host: HTMLElement, node: EventTarget | null): HTMLElement | null {
   if (!(node instanceof Node) || !host.contains(node)) return null
@@ -121,7 +139,9 @@ export default function ManuscriptBlockControls({
       const base = frame.getBoundingClientRect()
       target.current = block
       button.dataset.visible = ''
-      button.style.left = `${Math.max(0, rect.left - base.left - button.offsetWidth)}px`
+      // Keep the gutter control visually separate from the manuscript text instead of
+      // pinning it directly to the padded content edge.
+      button.style.left = `${Math.max(0, rect.left - base.left - button.offsetWidth - 8)}px`
       button.style.top = `${Math.max(bounds.top, Math.min(rect.top, bounds.bottom - button.offsetHeight)) - base.top}px`
     }
     function destination(
@@ -305,20 +325,36 @@ export default function ManuscriptBlockControls({
     return () => observer.disconnect()
   }, [editor, menu])
 
-  function apply(action: 'up' | 'down' | 'style', tag?: string): void {
+  function apply(action: 'style' | 'command', value?: string): void {
     const host = editor.current
     if (!host || menu?.parentNode !== host || composing.current) return
     if (action === 'style') {
       if (!menu.matches(styleTags)) return
       focusBlock(host, menu)
-      edited.current = host.ownerDocument.execCommand('formatBlock', false, tag)
-    } else {
-      const sibling = action === 'up' ? menu.previousSibling : menu.nextSibling
-      if (sibling && history.current?.move(menu, action === 'up' ? sibling : sibling.nextSibling)) {
-        edited.current = true
-        changed.current()
-      }
+      edited.current = host.ownerDocument.execCommand('formatBlock', false, value)
+      return
     }
+    if (value === 'copy' || value === 'cut') {
+      host.focus({ preventScroll: true })
+      const range = host.ownerDocument.createRange()
+      range.selectNodeContents(menu)
+      const selection = host.ownerDocument.getSelection()
+      selection?.removeAllRanges()
+      selection?.addRange(range)
+    } else focusBlock(host, menu)
+    edited.current = host.ownerDocument.execCommand(value ?? '', false)
+    if (value === 'cut') changed.current()
+  }
+
+  function addBelow(): void {
+    const host = editor.current
+    if (!host || menu?.parentNode !== host || composing.current) return
+    const paragraph = host.ownerDocument.createElement('p')
+    paragraph.append(host.ownerDocument.createElement('br'))
+    menu.after(paragraph)
+    focusBlock(host, paragraph)
+    edited.current = true
+    changed.current()
   }
 
   return (
@@ -353,34 +389,114 @@ export default function ManuscriptBlockControls({
             })
           }}
         >
-          <DropdownMenuItem disabled={!menu?.previousSibling} onSelect={() => apply('up')}>
-            <ArrowUp size={15} />
-            {t('Move block up')}
-          </DropdownMenuItem>
-          <DropdownMenuItem disabled={!menu?.nextSibling} onSelect={() => apply('down')}>
-            <ArrowDown size={15} />
-            {t('Move block down')}
-          </DropdownMenuItem>
-          {menu?.matches(styleTags) && (
-            <>
-              <DropdownMenuSeparator />
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>
+              <Type size={15} />
+              {t('Block style')}
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
               <DropdownMenuItem
-                disabled={menu.localName === 'p'}
+                disabled={!menu?.matches(styleTags) || menu.localName === 'p'}
                 onSelect={() => apply('style', 'p')}
               >
+                <Type size={15} />
                 {t('Paragraph')}
               </DropdownMenuItem>
-              {[1, 2, 3].map((level) => (
+              {[1, 2, 3, 4, 5, 6].map((level) => (
                 <DropdownMenuItem
                   key={level}
-                  disabled={menu.localName === `h${level}`}
+                  disabled={!menu?.matches(styleTags) || menu.localName === `h${level}`}
                   onSelect={() => apply('style', `h${level}`)}
                 >
                   {t('Heading {{level}}', { level })}
                 </DropdownMenuItem>
               ))}
-            </>
-          )}
+              <DropdownMenuItem
+                disabled={!menu?.matches(styleTags)}
+                onSelect={() => apply('style', 'blockquote')}
+              >
+                <Quote size={15} />
+                {t('Block quote')}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={!menu?.matches(styleTags)}
+                onSelect={() => apply('style', 'pre')}
+              >
+                {t('Code block')}
+              </DropdownMenuItem>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>
+              <AlignLeft size={15} />
+              {t('Alignment and indentation')}
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              {(
+                [
+                  ['justifyLeft', AlignLeft, 'Align left'],
+                  ['justifyCenter', AlignCenter, 'Align center'],
+                  ['justifyRight', AlignRight, 'Align right'],
+                  ['justifyFull', AlignJustify, 'Justify']
+                ] as const
+              ).map(([command, Icon, label]) => (
+                <DropdownMenuItem key={command} onSelect={() => apply('command', command)}>
+                  <Icon size={15} />
+                  {t(label)}
+                </DropdownMenuItem>
+              ))}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => apply('command', 'indent')}>
+                <IndentIncrease size={15} />
+                {t('Increase indent')}
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => apply('command', 'outdent')}>
+                <IndentDecrease size={15} />
+                {t('Decrease indent')}
+              </DropdownMenuItem>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={addBelow}>
+            <Plus size={15} />
+            {t('Add below')}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => {
+              if (!menu || !editor.current) return
+              const copy = menu.cloneNode(true)
+              menu.after(copy)
+              focusBlock(editor.current, copy as HTMLElement)
+              edited.current = true
+              changed.current()
+            }}
+          >
+            <Copy size={15} />
+            {t('Duplicate')}
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => apply('command', 'copy')}>
+            <Clipboard size={15} />
+            {t('Copy')}
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => apply('command', 'cut')}>
+            <Scissors size={15} />
+            {t('Cut')}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => {
+              if (!menu || !editor.current) return
+              const next = menu.nextElementSibling ?? menu.previousElementSibling
+              menu.remove()
+              editor.current.focus({ preventScroll: true })
+              if (next instanceof HTMLElement) focusBlock(editor.current, next)
+              edited.current = true
+              changed.current()
+            }}
+          >
+            <Trash2 size={15} />
+            {t('Delete')}
+          </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
       <div hidden ref={line} className="ms-block-drop-indicator" aria-hidden="true" />

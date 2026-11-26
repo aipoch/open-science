@@ -153,8 +153,17 @@ export default function ManuscriptEditor({
           dark: computed.colorScheme === 'dark'
         })
         setBlock(getBlockStyle(host, range))
-        setLink(linkAt(range)?.dataset.markdownLink ?? null)
-        setMarks(stateCommands.filter((cmd) => doc.queryCommandState?.(cmd)).join(' '))
+        const linkElement = linkAt(range)
+        setLink(linkElement?.dataset.markdownLink ?? null)
+        // Links are rendered with an underline by the link style, but that is not the
+        // user's explicit underline mark. Keep the underline control clear after inserting
+        // or selecting a link so the toolbar reflects the editable formatting state.
+        setMarks(
+          stateCommands
+            .filter((cmd) => cmd !== 'underline' || !linkElement)
+            .filter((cmd) => doc.queryCommandState?.(cmd))
+            .join(' ')
+        )
       }
     }
     setMenu((current) => (current && !slashRange(host) ? null : current))

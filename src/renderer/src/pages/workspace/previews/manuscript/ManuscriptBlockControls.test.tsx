@@ -73,26 +73,14 @@ function setup(): {
   return { host, button, marker, items, change, hover }
 }
 
-it('pins a nested table hit to its root, moves without cloning, and replays native history notifications', async () => {
-  const { host, button, marker, items, change, hover } = setup()
+it('pins a nested table hit to its root and removes block move actions', async () => {
+  const { host, button, items, hover } = setup()
   await hover(screen.getByRole('cell'))
   fireEvent.click(button)
+  expect(screen.queryByRole('menuitem', { name: 'Move block up' })).toBeNull()
+  expect(screen.queryByRole('menuitem', { name: 'Move block down' })).toBeNull()
   expect(screen.queryByRole('menuitem', { name: 'Paragraph' })).toBeNull()
-  fireEvent.pointerMove(items[2])
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Move block up' }))
-  expect(Array.from(host.children)).toEqual([items[1], items[0], items[2]])
-  expect(host.firstChild).toBe(items[1])
-  expect(change).toHaveBeenCalledOnce()
-  await waitFor(() => expect(document.activeElement).toBe(host))
-  const inputs: string[] = []
-  host.addEventListener('input', (event) => inputs.push((event as InputEvent).inputType))
-  marker.textContent = ''
-  fireEvent.input(marker, { inputType: 'historyUndo' })
-  expect(host.children[1]).toBe(items[1])
-  marker.textContent = '1'
-  fireEvent.input(marker, { inputType: 'historyRedo' })
-  expect(host.children[0]).toBe(items[1])
-  expect(inputs).toEqual(['historyUndo', 'historyRedo'])
+  expect(Array.from(host.children)).toEqual(items)
 })
 
 it('opens from keyboard focus using the caret owner and limits styles to text blocks', async () => {
@@ -101,9 +89,8 @@ it('opens from keyboard focus using the caret owner and limits styles to text bl
   document.getSelection()?.collapse(items[0].firstChild, 2)
   button.focus()
   fireEvent.keyDown(button, { key: 'ArrowDown' })
-  expect(
-    screen.getByRole('menuitem', { name: 'Move block up' }).hasAttribute('data-disabled')
-  ).toBe(true)
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Block style' }))
+  expect(screen.getByRole('menuitem', { name: 'Paragraph' })).toBeTruthy()
   fireEvent.click(screen.getByRole('menuitem', { name: 'Heading 2' }))
   expect(document.execCommand).toHaveBeenCalledWith('formatBlock', false, 'h2')
   expect(document.getSelection()?.anchorNode).toBe(items[0])
@@ -113,16 +100,14 @@ it('opens from keyboard focus using the caret owner and limits styles to text bl
   button.focus()
   fireEvent.keyDown(button, { key: 'Enter' })
   expect(screen.queryByRole('menuitem', { name: 'Heading 2' })).toBeNull()
-  expect(
-    screen.getByRole('menuitem', { name: 'Move block down' }).hasAttribute('data-disabled')
-  ).toBe(true)
+  expect(screen.queryByRole('menuitem', { name: 'Move block down' })).toBeNull()
 })
 
 it('abandons stale menu owners and stays out of slash and IME sessions', async () => {
   const { host, button, items, hover, change } = setup()
   await hover(items[0])
   fireEvent.click(button)
-  const old = screen.getByRole('menuitem', { name: 'Move block down' })
+  const old = screen.getByRole('menuitem', { name: 'Block style' })
   act(() => {
     items[0].replaceWith(items[0].cloneNode(true))
     fireEvent.click(old)
