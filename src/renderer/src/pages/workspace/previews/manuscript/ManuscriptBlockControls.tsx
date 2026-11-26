@@ -5,13 +5,14 @@ import {
   AlignLeft,
   AlignRight,
   Clipboard,
-  Copy,
+  ChevronRight,
   GripVertical,
   IndentDecrease,
   IndentIncrease,
+  Palette,
   Plus,
-  Quote,
   Scissors,
+  Send,
   Trash2,
   Type
 } from 'lucide-react'
@@ -19,6 +20,7 @@ import { useTranslation } from 'react-i18next'
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
@@ -27,16 +29,21 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { blockMoveHistory, focusBlock } from './block-move-history'
+import { applyBlockStyle, applyManuscriptIndent, getManuscriptIndentState } from './block-format'
+import { blockIcons } from './block-icons'
+import { insertManuscriptTable } from './live-markdown'
+import { ManuscriptColors } from './ManuscriptColors'
 import './ManuscriptBlockControls.css'
 
 type Props = {
   editor: RefObject<HTMLDivElement | null>
   viewport: RefObject<HTMLDivElement | null>
   onChange: () => void
+  onAskAI?: (quote: string) => void
 }
 
 const blockTags = 'p,div,h1,h2,h3,h4,h5,h6,pre,blockquote,ul,ol,table,hr'
-const styleTags = 'p,h1,h2,h3,h4,h5,h6,pre,blockquote'
+const styleTags = 'p,h1,h2,h3,h4,h5,h6,pre,blockquote,ul,ol'
 
 function rootBlock(host: HTMLElement, node: EventTarget | null): HTMLElement | null {
   if (!(node instanceof Node) || !host.contains(node)) return null
@@ -64,7 +71,8 @@ type Gesture = { id: number; source: HTMLElement; x: number; y: number; dragging
 export default function ManuscriptBlockControls({
   editor,
   viewport,
-  onChange
+  onChange,
+  onAskAI
 }: Props): React.JSX.Element {
   const { t } = useTranslation()
   const handle = useRef<HTMLButtonElement>(null)
@@ -75,6 +83,8 @@ export default function ManuscriptBlockControls({
   const menuOwner = useRef<HTMLElement | null>(null)
   const returnOwner = useRef<HTMLElement | null>(null)
   const [menu, setMenu] = useState<HTMLElement | null>(null)
+  const [currentStyle, setCurrentStyle] = useState<string | null>(null)
+  const [colors, setColors] = useState({ ink: '', fill: '', dark: false })
   const composing = useRef(false)
   const suppressClick = useRef(false)
   const edited = useRef(false)
@@ -85,6 +95,14 @@ export default function ManuscriptBlockControls({
 
   function openMenu(open: boolean): void {
     const block = target.current
+    if (open) {
+      syncColors(block)
+      setCurrentStyle(
+        block?.matches('ul') && block.querySelector(':scope > li > input[data-task-checkbox]')
+          ? 'task'
+          : (block?.localName ?? null)
+      )
+    }
     menuOwner.current =
       open &&
       block?.parentNode === editor.current &&
@@ -206,6 +224,9 @@ export default function ManuscriptBlockControls({
       offered = null
       schedule()
     }
+    function enterHandle(): void {
+      if (!gesture && !composing.current && target.current) openMenu(true)
+    }
     function rememberCaret(): void {
       caretBlock = rootBlock(host, doc.getSelection()?.focusNode ?? null)
     }
@@ -225,13 +246,13 @@ export default function ManuscriptBlockControls({
         event.button !== 0 ||
         event.ctrlKey ||
         !source ||
-        menuOwner.current ||
         gesture ||
         composing.current ||
         host.hasAttribute('aria-activedescendant')
       )
         return
       event.preventDefault() // Radix normally opens on pointerdown; wait to distinguish a drag.
+      if (menuOwner.current) openMenu(false)
       suppressClick.current = false
       gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, source, dragging: false }
       button.setPointerCapture(event.pointerId)
@@ -290,6 +311,7 @@ export default function ManuscriptBlockControls({
     port.addEventListener('pointerleave', leave, { signal })
     port.addEventListener('scroll', schedule, { signal, passive: true })
     button.addEventListener('pointerleave', leave, { signal })
+    button.addEventListener('pointerenter', enterHandle, { signal })
     button.addEventListener('focus', focus, { signal })
     button.addEventListener('pointerdown', down, { signal })
     button.addEventListener('pointermove', move, { signal })
@@ -325,36 +347,180 @@ export default function ManuscriptBlockControls({
     return () => observer.disconnect()
   }, [editor, menu])
 
-  function apply(action: 'style' | 'command', value?: string): void {
+  function blockRange(host: HTMLElement, block: HTMLElement): Range {
+    const range = host.ownerDocument.createRange()
+    range.selectNodeContents(block)
+    return range
+  }
+
+  function sendBlockToChat(): void {
     const host = editor.current
-    if (!host || menu?.parentNode !== host || composing.current) return
-    if (action === 'style') {
-      if (!menu.matches(styleTags)) return
-      focusBlock(host, menu)
-      edited.current = host.ownerDocument.execCommand('formatBlock', false, value)
+    if (!host || !menu || !onAskAI || menu.parentNode !== host || composing.current) return
+    const range = blockRange(host, menu)
+    host.focus({ preventScroll: true })
+    const selection = host.ownerDocument.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    const quote = selection?.toString()
+    if (quote?.trim()) {
+      range.collapse(false)
+      selection?.removeAllRanges()
+      selection?.addRange(range)
+      onAskAI(quote)
+    }
+    menuOwner.current = null
+    setMenu(null)
+  }
+
+  function applyStyle(style: Parameters<typeof applyBlockStyle>[2]): void {
+    const host = editor.current
+    if (!host || !menu || menu.parentNode !== host || !menu.matches(styleTags) || composing.current)
+      return
+    const applied = applyBlockStyle(host, blockRange(host, menu), style)
+    if (applied) {
+      edited.current = true
+      changed.current()
+    }
+    menuOwner.current = null
+    setMenu(null)
+  }
+
+  function applyBlockCommand(command: string): void {
+    const host = editor.current
+    if (!host || !menu || menu.parentNode !== host || composing.current) return
+    const range = blockRange(host, menu)
+    if (command === 'indent' || command === 'outdent') {
+      const state = getManuscriptIndentState(host, range)
+      if (!state?.[command === 'indent' ? 'indent' : 'outdent']) return
+      if (applyManuscriptIndent(host, range, command)) {
+        edited.current = true
+        changed.current()
+      }
+      menuOwner.current = null
+      setMenu(null)
       return
     }
-    if (value === 'copy' || value === 'cut') {
+    if (command === 'copy' || command === 'cut') {
       host.focus({ preventScroll: true })
-      const range = host.ownerDocument.createRange()
-      range.selectNodeContents(menu)
       const selection = host.ownerDocument.getSelection()
       selection?.removeAllRanges()
       selection?.addRange(range)
     } else focusBlock(host, menu)
-    edited.current = host.ownerDocument.execCommand(value ?? '', false)
-    if (value === 'cut') changed.current()
+    edited.current = host.ownerDocument.execCommand(command, false)
+    if (command === 'cut' && edited.current) changed.current()
+    menuOwner.current = null
+    setMenu(null)
+  }
+
+  function canIndent(direction: 'indent' | 'outdent'): boolean {
+    const host = editor.current
+    return (
+      !!host &&
+      !!menu &&
+      menu.parentNode === host &&
+      !!getManuscriptIndentState(host, blockRange(host, menu))?.[direction]
+    )
+  }
+
+  function applyColor(command: string, value: string): void {
+    const host = editor.current
+    if (!host || !menu || menu.parentNode !== host || composing.current) return
+    host.focus({ preventScroll: true })
+    const selection = host.ownerDocument.getSelection()
+    const range = blockRange(host, menu)
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    const doc = host.ownerDocument
+    const useCss = !doc.queryCommandState?.('styleWithCSS')
+    if (useCss) doc.execCommand('styleWithCSS', false, 'true')
+    try {
+      if (command === 'resetColors') {
+        doc.execCommand('foreColor', false, 'inherit')
+        doc.execCommand('hiliteColor', false, 'transparent')
+      } else doc.execCommand(command, false, value)
+    } finally {
+      if (useCss) doc.execCommand('styleWithCSS', false, 'false')
+    }
+    edited.current = true
+    changed.current()
+    menuOwner.current = null
+    setMenu(null)
+  }
+
+  function syncColors(block: HTMLElement | null): void {
+    if (!block) return
+    const computed = getComputedStyle(block)
+    setColors({
+      ink: block.style.color || '',
+      fill: block.style.backgroundColor || '',
+      dark: computed.colorScheme === 'dark'
+    })
+  }
+
+  function addBlock(
+    kind:
+      | 'paragraph'
+      | 'heading1'
+      | 'heading2'
+      | 'heading3'
+      | 'bulleted'
+      | 'numbered'
+      | 'task'
+      | 'quote'
+      | 'code'
+      | 'table'
+  ): void {
+    const host = editor.current
+    if (!host || !menu || menu.parentNode !== host || composing.current) return
+    if (kind === 'table') {
+      const range = host.ownerDocument.createRange()
+      range.setStartAfter(menu)
+      range.collapse(true)
+      host.focus({ preventScroll: true })
+      const selection = host.ownerDocument.getSelection()
+      selection?.removeAllRanges()
+      selection?.addRange(range)
+      if (!insertManuscriptTable(host, range)) return
+    } else {
+      const tags = {
+        paragraph: 'p',
+        heading1: 'h1',
+        heading2: 'h2',
+        heading3: 'h3',
+        bulleted: 'ul',
+        numbered: 'ol',
+        task: 'ul',
+        quote: 'blockquote',
+        code: 'pre'
+      } as const
+      const next = host.ownerDocument.createElement(tags[kind])
+      if (kind === 'bulleted' || kind === 'numbered' || kind === 'task') {
+        const item = host.ownerDocument.createElement('li')
+        const body = host.ownerDocument.createElement('p')
+        body.append(host.ownerDocument.createElement('br'))
+        item.append(body)
+        if (kind === 'task') {
+          const checkbox = host.ownerDocument.createElement('input')
+          checkbox.type = 'checkbox'
+          checkbox.setAttribute('data-task-checkbox', '')
+          checkbox.setAttribute('aria-label', t('Task list'))
+          item.prepend(checkbox)
+        }
+        next.append(item)
+      } else {
+        next.append(host.ownerDocument.createElement('br'))
+      }
+      menu.after(next)
+      focusBlock(host, next)
+    }
+    edited.current = true
+    changed.current()
+    menuOwner.current = null
+    setMenu(null)
   }
 
   function addBelow(): void {
-    const host = editor.current
-    if (!host || menu?.parentNode !== host || composing.current) return
-    const paragraph = host.ownerDocument.createElement('p')
-    paragraph.append(host.ownerDocument.createElement('br'))
-    menu.after(paragraph)
-    focusBlock(host, paragraph)
-    edited.current = true
-    changed.current()
+    addBlock('paragraph')
   }
 
   return (
@@ -383,55 +549,59 @@ export default function ManuscriptBlockControls({
           }}
           onCloseAutoFocus={(event) => {
             if (edited.current) event.preventDefault()
-            // Radix restores trigger focus synchronously after this callback on Escape.
             queueMicrotask(() => {
               returnOwner.current = null
             })
           }}
         >
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger>
-              <Type size={15} />
-              {t('Block style')}
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent>
-              <DropdownMenuItem
-                disabled={!menu?.matches(styleTags) || menu.localName === 'p'}
-                onSelect={() => apply('style', 'p')}
-              >
-                <Type size={15} />
-                {t('Paragraph')}
-              </DropdownMenuItem>
-              {[1, 2, 3, 4, 5, 6].map((level) => (
+          {onAskAI && (
+            <>
+              <DropdownMenuGroup>
+                <DropdownMenuItem onSelect={sendBlockToChat}>
+                  <Send size={15} />
+                  {t('Send to chat')}
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+              <DropdownMenuSeparator />
+            </>
+          )}
+          {menu?.matches(styleTags) && (
+            <div className="ms-block-convert-grid" role="group" aria-label={t('Convert to')}>
+              {(
+                [
+                  ['p', Type, 'Paragraph'],
+                  ['h1', blockIcons.h1, 'Heading 1'],
+                  ['h2', blockIcons.h2, 'Heading 2'],
+                  ['h3', blockIcons.h3, 'Heading 3'],
+                  ['ol', blockIcons.ol, 'Numbered list'],
+                  ['ul', blockIcons.ul, 'Bulleted list'],
+                  ['task', blockIcons.task, 'Task list'],
+                  ['pre', blockIcons.pre, 'Code block'],
+                  ['blockquote', blockIcons.blockquote, 'Block quote']
+                ] as const
+              ).map(([style, Icon, label]) => (
                 <DropdownMenuItem
-                  key={level}
-                  disabled={!menu?.matches(styleTags) || menu.localName === `h${level}`}
-                  onSelect={() => apply('style', `h${level}`)}
+                  key={style}
+                  className="ms-block-convert-item"
+                  disabled={menu.localName === style}
+                  data-active={currentStyle === style ? '' : undefined}
+                  aria-pressed={currentStyle === style}
+                  aria-label={t(label)}
+                  title={t(label)}
+                  onSelect={() => applyStyle(style)}
                 >
-                  {t('Heading {{level}}', { level })}
+                  <Icon size={16} aria-hidden="true" />
                 </DropdownMenuItem>
               ))}
-              <DropdownMenuItem
-                disabled={!menu?.matches(styleTags)}
-                onSelect={() => apply('style', 'blockquote')}
-              >
-                <Quote size={15} />
-                {t('Block quote')}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                disabled={!menu?.matches(styleTags)}
-                onSelect={() => apply('style', 'pre')}
-              >
-                {t('Code block')}
-              </DropdownMenuItem>
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
+            </div>
+          )}
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>
               <AlignLeft size={15} />
-              {t('Alignment and indentation')}
+              <span>{t('Alignment and indentation')}</span>
+              <ChevronRight size={15} aria-hidden="true" />
             </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent>
+            <DropdownMenuSubContent className="ms-block-align-menu">
               {(
                 [
                   ['justifyLeft', AlignLeft, 'Align left'],
@@ -440,48 +610,55 @@ export default function ManuscriptBlockControls({
                   ['justifyFull', AlignJustify, 'Justify']
                 ] as const
               ).map(([command, Icon, label]) => (
-                <DropdownMenuItem key={command} onSelect={() => apply('command', command)}>
-                  <Icon size={15} />
-                  {t(label)}
+                <DropdownMenuItem key={command} onSelect={() => applyBlockCommand(command)}>
+                  <Icon size={16} aria-hidden="true" />
+                  <span>{t(label)}</span>
                 </DropdownMenuItem>
               ))}
               <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={() => apply('command', 'indent')}>
-                <IndentIncrease size={15} />
-                {t('Increase indent')}
+              <DropdownMenuItem
+                disabled={!canIndent('indent')}
+                onSelect={() => applyBlockCommand('indent')}
+              >
+                <IndentIncrease size={16} aria-hidden="true" />
+                <span>{t('Increase indent')}</span>
               </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => apply('command', 'outdent')}>
-                <IndentDecrease size={15} />
-                {t('Decrease indent')}
+              <DropdownMenuItem
+                disabled={!canIndent('outdent')}
+                onSelect={() => applyBlockCommand('outdent')}
+              >
+                <IndentDecrease size={16} aria-hidden="true" />
+                <span>{t('Decrease indent')}</span>
               </DropdownMenuItem>
             </DropdownMenuSubContent>
           </DropdownMenuSub>
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>
+              <Palette size={15} />
+              <span>{t('Color')}</span>
+              <ChevronRight size={15} aria-hidden="true" />
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent
+              className="ms-block-color-menu"
+              onPointerDown={(event) => event.stopPropagation()}
+            >
+              <ManuscriptColors
+                ink={colors.ink}
+                fill={colors.fill}
+                dark={colors.dark}
+                apply={applyColor}
+                reset={() => applyColor('resetColors', '')}
+              />
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
           <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={addBelow}>
-            <Plus size={15} />
-            {t('Add below')}
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            onSelect={() => {
-              if (!menu || !editor.current) return
-              const copy = menu.cloneNode(true)
-              menu.after(copy)
-              focusBlock(editor.current, copy as HTMLElement)
-              edited.current = true
-              changed.current()
-            }}
-          >
-            <Copy size={15} />
-            {t('Duplicate')}
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => apply('command', 'copy')}>
-            <Clipboard size={15} />
-            {t('Copy')}
-          </DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => apply('command', 'cut')}>
+          <DropdownMenuItem onSelect={() => applyBlockCommand('cut')}>
             <Scissors size={15} />
             {t('Cut')}
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => applyBlockCommand('copy')}>
+            <Clipboard size={15} />
+            {t('Copy')}
           </DropdownMenuItem>
           <DropdownMenuItem
             onSelect={() => {
@@ -497,6 +674,41 @@ export default function ManuscriptBlockControls({
             <Trash2 size={15} />
             {t('Delete')}
           </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>
+              <Plus size={15} />
+              <span>{t('Add below')}</span>
+              <ChevronRight size={15} aria-hidden="true" />
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent className="ms-block-insert-menu">
+              <div className="ms-block-insert-list">
+                {(
+                  [
+                    ['paragraph', Type, 'Paragraph'],
+                    ['heading1', blockIcons.h1, 'Heading 1'],
+                    ['heading2', blockIcons.h2, 'Heading 2'],
+                    ['heading3', blockIcons.h3, 'Heading 3'],
+                    ['bulleted', blockIcons.ul, 'Bulleted list'],
+                    ['numbered', blockIcons.ol, 'Numbered list'],
+                    ['task', blockIcons.task, 'Task list'],
+                    ['quote', blockIcons.blockquote, 'Block quote'],
+                    ['code', blockIcons.pre, 'Code block'],
+                    ['table', blockIcons.table, 'Table']
+                  ] as const
+                ).map(([kind, Icon, label]) => (
+                  <DropdownMenuItem
+                    key={kind}
+                    className="ms-block-insert-item"
+                    onSelect={() => addBlock(kind)}
+                  >
+                    <Icon size={16} aria-hidden="true" />
+                    <span>{t(label)}</span>
+                  </DropdownMenuItem>
+                ))}
+              </div>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
         </DropdownMenuContent>
       </DropdownMenu>
       <div hidden ref={line} className="ms-block-drop-indicator" aria-hidden="true" />

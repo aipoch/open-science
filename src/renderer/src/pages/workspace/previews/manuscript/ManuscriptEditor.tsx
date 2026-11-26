@@ -601,6 +601,7 @@ export default function ManuscriptEditor({
         <ManuscriptBlockControls
           editor={editor}
           viewport={viewport}
+          onAskAI={onAskAI}
           onChange={() => {
             updateDirty(true)
             scheduleSelection()

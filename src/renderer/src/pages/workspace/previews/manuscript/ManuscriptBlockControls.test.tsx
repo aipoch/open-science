@@ -64,6 +64,7 @@ function setup(): {
       expect(document.activeElement).toBe(marker)
       marker.textContent = value!
     }
+    if (cmd === 'formatBlock') return true
     return true
   })
   async function hover(element: Element): Promise<void> {
@@ -89,17 +90,17 @@ it('opens from keyboard focus using the caret owner and limits styles to text bl
   document.getSelection()?.collapse(items[0].firstChild, 2)
   button.focus()
   fireEvent.keyDown(button, { key: 'ArrowDown' })
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Block style' }))
+  expect(screen.getByRole('group', { name: 'Convert to' })).toBeTruthy()
   expect(screen.getByRole('menuitem', { name: 'Paragraph' })).toBeTruthy()
   fireEvent.click(screen.getByRole('menuitem', { name: 'Heading 2' }))
-  expect(document.execCommand).toHaveBeenCalledWith('formatBlock', false, 'h2')
-  expect(document.getSelection()?.anchorNode).toBe(items[0])
-  expect(change).not.toHaveBeenCalled()
+  expect(document.execCommand).toHaveBeenCalledWith('insertHTML', false, '1')
+  expect(host.firstElementChild?.localName).toBe('h2')
+  expect(change).toHaveBeenCalledOnce()
   await waitFor(() => expect(document.activeElement).toBe(host))
   document.getSelection()?.collapse(items[2].firstChild, 2)
   button.focus()
   fireEvent.keyDown(button, { key: 'Enter' })
-  expect(screen.queryByRole('menuitem', { name: 'Heading 2' })).toBeNull()
+  expect(screen.getByRole('menuitem', { name: 'Heading 2' })).toBeTruthy()
   expect(screen.queryByRole('menuitem', { name: 'Move block down' })).toBeNull()
 })
 
@@ -107,7 +108,7 @@ it('abandons stale menu owners and stays out of slash and IME sessions', async (
   const { host, button, items, hover, change } = setup()
   await hover(items[0])
   fireEvent.click(button)
-  const old = screen.getByRole('menuitem', { name: 'Block style' })
+  const old = screen.getByRole('group', { name: 'Convert to' })
   act(() => {
     items[0].replaceWith(items[0].cloneNode(true))
     fireEvent.click(old)
