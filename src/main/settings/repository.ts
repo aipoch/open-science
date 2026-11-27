@@ -152,6 +152,8 @@ const sameCatalogTarget = (left: StoredProvider, right: StoredProvider): boolean
   left.type === right.type &&
   left.vendorId === right.vendorId &&
   left.region === right.region &&
+  left.localPresetId === right.localPresetId &&
+  (!left.localPresetId || left.baseUrl?.trim() === right.baseUrl?.trim()) &&
   sameConfiguredProviderConnection(left, right) &&
   ((!left.cloudflare && !left.manualConnection) || left.model === right.model) &&
   left.keyRef === right.keyRef &&
@@ -479,7 +481,7 @@ class SettingsRepository {
   async updateProviderModelCatalogIfTargetMatches(
     expectedProvider: StoredProvider,
     fetchedModels: string[] | undefined,
-    catalogPatch: Pick<StoredProvider, 'modelCatalog' | 'modelCatalogStatus'> = {}
+    catalogPatch: Pick<StoredProvider, 'modelCatalog' | 'modelCatalogStatus' | 'localModels'> = {}
   ): Promise<boolean> {
     let applied = false
 
@@ -495,11 +497,20 @@ class SettingsRepository {
         return settings
       }
 
+      const nextModel =
+        catalogPatch.localModels && catalogPatch.localModels.length > 0
+          ? selectConfiguredModelId(
+              currentProvider.model,
+              catalogPatch.localModels.map(({ id }) => id)
+            )
+          : currentProvider.model
+
       const providers = [...settings.providers]
       providers[index] = reconcileCatalogHealth(currentProvider, {
         ...currentProvider,
         ...(fetchedModels ? { fetchedModels } : {}),
-        ...catalogPatch
+        ...catalogPatch,
+        ...(nextModel !== undefined ? { model: nextModel } : {})
       })
       applied = true
       return { ...settings, providers }

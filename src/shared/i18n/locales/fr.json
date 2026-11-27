@@ -9360,6 +9360,14 @@
     "Claude Agent": "Claude Agent",
     "OpenCode": "OpenCode",
     "Guide 2 of 2": "Guide 2 sur 2",
-    "Could not skip setup. You can retry or use Advanced options.": "Impossible d’ignorer la configuration. Réessayez ou utilisez les options avancées."
+    "Could not skip setup. You can retry or use Advanced options.": "Impossible d’ignorer la configuration. Réessayez ou utilisez les options avancées.",
+    "Video input": "Saisie vidéo",
+    "Audio input": "Saisie audio",
+    "Model capabilities": "Capacités du modèle",
+    "Synced ({{levels}})": "Synchronisé ({{levels}})",
+    "Synced (Off)": "Synchronisé (Désactivé)",
+    "Synced from provider": "Synchronisé depuis le fournisseur",
+    "Manually overridden": "Modifié manuellement",
+    "Reset to synced": "Réinitialiser aux valeurs synchronisées"
   }
 }

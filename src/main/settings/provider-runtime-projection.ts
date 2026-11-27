@@ -14,6 +14,7 @@ import {
   getOfficialVendor,
   configuredProviderConnectionKind,
   isVendorModelMultimodal,
+  resolveLocalModelCapabilities,
   resolveVendorBaseUrl,
   resolveVendorChatCompletionsBaseUrl,
   resolveVendorResponsesBaseUrl,
@@ -434,13 +435,18 @@ class ProviderRuntimeProjectionOwner {
     }
 
     const model = modelOverride ?? provider.model
+    const localCapabilities =
+      provider.type === 'custom' && provider.localModels
+        ? resolveLocalModelCapabilities(
+            provider.localModels.find(({ id }) => id === model),
+            provider.modelCatalog?.models.find(({ id }) => id === model)
+          )
+        : undefined
     // Hand-entered Claude subscription overrides retain their engine-specific context syntax.
     const contextWindow =
       provider.type === 'custom'
         ? resolveCustomModelContextWindow(
-            provider.localModels
-              ? provider.localModels.find(({ id }) => id === model)?.contextWindow
-              : provider.contextWindow
+            localCapabilities ? localCapabilities.contextWindow : provider.contextWindow
           )
         : isClaudeSubscriptionProvider(provider.type)
           ? /\[1m\]$/i.test(model ?? '')
@@ -449,6 +455,14 @@ class ProviderRuntimeProjectionOwner {
           : isCodexSubscriptionProvider(provider.type)
             ? getOfficialVendor('openai')?.models.find((entry) => entry.id === model)?.contextWindow
             : undefined
+    const maxInputTokens =
+      provider.type === 'custom'
+        ? (localCapabilities?.maxInputTokens ?? provider.maxInputTokens)
+        : undefined
+    const maxOutputTokens =
+      provider.type === 'custom'
+        ? (localCapabilities?.maxOutputTokens ?? provider.maxOutputTokens)
+        : undefined
     return {
       type: provider.type,
       ...(provider.codexAuthMode === undefined ? {} : { codexAuthMode: provider.codexAuthMode }),
@@ -459,15 +473,17 @@ class ProviderRuntimeProjectionOwner {
       baseUrl: provider.baseUrl,
       model,
       ...(contextWindow === undefined ? {} : { contextWindow }),
-      ...(provider.type === 'custom' && provider.maxInputTokens !== undefined
-        ? { maxInputTokens: provider.maxInputTokens }
-        : {}),
-      ...(provider.type === 'custom' && provider.maxOutputTokens !== undefined
-        ? { maxOutputTokens: provider.maxOutputTokens }
-        : {}),
+      ...(maxInputTokens === undefined ? {} : { maxInputTokens }),
+      ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
       key,
       apiEndpoints: this.resolveProviderApiEndpoints(provider, model),
-      supportsImageInput: this.providerSupportsImageInput(provider, modelOverride),
+      supportsImageInput: this.providerSupportsImageInput(provider, model),
+      ...(localCapabilities?.supportsVideoInput !== undefined
+        ? { supportsVideoInput: localCapabilities.supportsVideoInput }
+        : {}),
+      ...(localCapabilities?.supportsAudioInput !== undefined
+        ? { supportsAudioInput: localCapabilities.supportsAudioInput }
+        : {}),
       ...(provider.type === 'custom'
         ? { reasoningEffortTransport: provider.reasoningEffortTransport }
         : {})
@@ -522,7 +538,13 @@ class ProviderRuntimeProjectionOwner {
         descriptor || provider.modelCatalog
           ? catalogModelApiEndpoints(descriptor)
           : resolveVendorApiEndpoints(vendorId),
-      supportsImageInput: descriptor?.supportsImageInput === true
+      supportsImageInput: descriptor?.supportsImageInput === true,
+      ...(descriptor?.supportsVideoInput !== undefined
+        ? { supportsVideoInput: descriptor.supportsVideoInput }
+        : {}),
+      ...(descriptor?.supportsAudioInput !== undefined
+        ? { supportsAudioInput: descriptor.supportsAudioInput }
+        : {})
     }
   }
 
@@ -539,7 +561,19 @@ class ProviderRuntimeProjectionOwner {
     if (isCodexSubscriptionProvider(provider.type)) return true
     if (isClaudeSubscriptionProvider(provider.type)) return true
     if (isXaiSubscriptionProvider(provider.type)) return true
-    if (provider.type === 'custom') return provider.supportsImageInput === true
+    if (provider.type === 'custom') {
+      if (provider.localModels) {
+        const selectedModel = activeModel ?? provider.model
+        if (!selectedModel) return false
+        return (
+          resolveLocalModelCapabilities(
+            provider.localModels.find(({ id }) => id === selectedModel),
+            provider.modelCatalog?.models.find(({ id }) => id === selectedModel)
+          ).supportsImageInput === true
+        )
+      }
+      return provider.supportsImageInput === true
+    }
     if (provider.type === 'official' && provider.vendorId) {
       const catalog = resolveOfficialModelCatalog(provider)
       const model =

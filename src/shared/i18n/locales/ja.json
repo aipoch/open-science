@@ -9000,6 +9000,14 @@
     "Claude Agent": "Claude Agent",
     "OpenCode": "OpenCode",
     "Guide 2 of 2": "ガイド 2/2",
-    "Could not skip setup. You can retry or use Advanced options.": "セットアップをスキップできませんでした。もう一度試すか、高度なオプションを使用してください。"
+    "Could not skip setup. You can retry or use Advanced options.": "セットアップをスキップできませんでした。もう一度試すか、高度なオプションを使用してください。",
+    "Video input": "動画入力",
+    "Audio input": "音声入力",
+    "Model capabilities": "モデルの機能",
+    "Synced ({{levels}})": "同期済み ({{levels}})",
+    "Synced (Off)": "同期済み (オフ)",
+    "Synced from provider": "プロバイダーから同期済み",
+    "Manually overridden": "手動で上書き済み",
+    "Reset to synced": "同期値にリセット"
   }
 }

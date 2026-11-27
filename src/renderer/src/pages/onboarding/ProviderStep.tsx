@@ -14,6 +14,7 @@ import { CardContent, CardDescription, CardFooter, CardHeader } from '@/componen
 import { Separator } from '@/components/ui/separator'
 import type {
   ClaudeInstallResult,
+  RefreshProviderModelsResult,
   UpsertProviderRequest,
   ValidateProviderResult,
   XaiOAuthDeviceAuthorization
@@ -317,6 +318,10 @@ const ProviderStep = ({
   const [isContinuing, setIsContinuing] = useState(false)
   const [isRefreshingModels, setIsRefreshingModels] = useState(false)
   const [catalogError, setCatalogError] = useState<string>()
+  const [catalogPreview, setCatalogPreview] = useState<{
+    signature: string
+    result: RefreshProviderModelsResult
+  }>()
   const busy = operation.pending
   const quickBusy = busy || isSaving
   const mounted = useRef(false)
@@ -449,22 +454,43 @@ const ProviderStep = ({
   }, [agentFrameworkId, customApiEndpoint, setFormValue])
 
   // Required fields must be filled before the draft can be tested.
-  const formErrors = getProviderFormErrors(formValue)
+  const localCatalogSignature = JSON.stringify([
+    formValue.localPresetId,
+    formValue.baseUrl,
+    formValue.key
+  ])
+  const visibleCatalogPreview =
+    catalogPreview?.signature === localCatalogSignature ? catalogPreview.result : undefined
+  const formErrors = getProviderFormErrors(formValue, {
+    modelCatalog: visibleCatalogPreview?.catalog
+  })
 
   const handleRefreshModels = async (): Promise<void> => {
     if (!operation.begin()) return
     setIsRefreshingModels(true)
     setCatalogError(undefined)
+    const signature = localCatalogSignature
+    const previousSynced = visibleCatalogPreview?.catalog?.models
     try {
-      const result = await refreshProviderModels({ draft: toUpsertRequest(formValue) })
+      const result = await refreshProviderModels({
+        draft: {
+          ...toUpsertRequest(formValue),
+          catalogDraftToken: visibleCatalogPreview?.draftToken
+        }
+      })
       if (!mounted.current) return
       if (!result.ok) {
         setCatalogError(modelCatalogErrorMessage(result.code, t))
         return
       }
+      setCatalogPreview({ signature, result })
       setFormValue((current) => ({
         ...current,
-        localModels: mergeLocalModels(current.localModels ?? [], result.models ?? [])
+        localModels: mergeLocalModels(
+          current.localModels ?? [],
+          result.catalog?.models ?? result.models ?? [],
+          previousSynced
+        )
       }))
     } catch {
       if (mounted.current) setCatalogError(modelCatalogErrorMessage(undefined, t))
@@ -782,10 +808,16 @@ const ProviderStep = ({
       }
 
       const isKilo = providerValue.type === 'official' && providerValue.vendorId === 'kilo'
-      const request = toUpsertRequest(
-        providerValue,
-        (isKilo ? existingKiloId : undefined) ?? savedProviderId
-      )
+      const request = {
+        ...toUpsertRequest(
+          providerValue,
+          (isKilo ? existingKiloId : undefined) ?? savedProviderId
+        ),
+        catalogDraftToken:
+          providerValue.localPresetId && visibleCatalogPreview?.draftToken
+            ? visibleCatalogPreview.draftToken
+            : undefined
+      }
       const quickKey = variant === 'quick' && value.type === 'official'
       const explicitImport = variant === 'quick' && value.type === 'codex-shared'
       const { providerId, validation } = quickKey
@@ -1581,13 +1613,17 @@ const ProviderStep = ({
                 key={savedProviderId ?? 'new-provider'}
                 value={formValue}
                 onChange={(patch) => {
-                  if ('baseUrl' in patch || 'localPresetId' in patch || 'key' in patch)
+                  if ('baseUrl' in patch || 'localPresetId' in patch || 'key' in patch) {
                     setCatalogError(undefined)
+                    setCatalogPreview(undefined)
+                  }
                   setFormValue((current) => ({ ...current, ...patch, providerFormTouched: true }))
                 }}
                 errors={showProviderErrors ? formErrors : undefined}
                 disabled={isSaving || isContinuing || isRefreshingModels}
                 onRefreshModels={formValue.localPresetId ? handleRefreshModels : undefined}
+                modelCatalog={visibleCatalogPreview?.catalog}
+                modelCatalogStatus={visibleCatalogPreview?.catalogStatus}
                 isRefreshingModels={isRefreshingModels}
                 catalogError={catalogError}
                 encryptionAvailable={encryptionAvailable}

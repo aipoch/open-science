@@ -67,6 +67,7 @@ type ProviderListProps = {
   onEdit: (provider: ProviderView) => void
   onDelete: (provider: ProviderView) => void
   onTest: (provider: ProviderView) => void
+  onRefreshModels?: (provider: ProviderView) => void
   // True while the explicit isolated sign-in flow is open in the browser (cancellable).
   isCodexLoginPending?: boolean
   onCancelCodexLogin?: () => void
@@ -162,6 +163,7 @@ const ProviderList = ({
   onEdit,
   onDelete,
   onTest,
+  onRefreshModels,
   isCodexLoginPending = false,
   onCancelCodexLogin,
   onLoginIsolatedCodex,
@@ -601,6 +603,15 @@ const ProviderList = ({
                       label={t('Disconnect from Open-Science')}
                       icon={LogOut}
                       onClick={() => onLogoutSharedClaude?.()}
+                      className="border border-border text-foreground"
+                    />
+                  ) : null}
+                  {provider.type === 'custom' && provider.localPresetId && onRefreshModels ? (
+                    <SettingsIconAction
+                      label={t('Refresh model list')}
+                      icon={RefreshCw}
+                      onClick={() => onRefreshModels(provider)}
+                      disabled={isBusy}
                       className="border border-border text-foreground"
                     />
                   ) : null}

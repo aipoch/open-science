@@ -857,6 +857,16 @@ class ProviderAccountsModule {
           )
         }
       }
+      if (
+        existing &&
+        existing.type === 'custom' &&
+        provider.localPresetId &&
+        provider.localPresetId === existing.localPresetId &&
+        baseUrl === existing.baseUrl?.trim() &&
+        !request.key
+      ) {
+        Object.assign(provider, providerCatalogState(existing))
+      }
       if (!model) throw new Error('Model is required for a custom provider.')
       provider.baseUrl = baseUrl
       // Local services may allow anonymous access. Remote gateways require credentials.

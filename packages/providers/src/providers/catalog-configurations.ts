@@ -63,3 +63,18 @@ export const openCodeCatalog: CatalogRequestOptions = {
     efforts: 'capabilities.reasoning.effort'
   }
 }
+export const magpieCatalog: CatalogRequestOptions = {
+  auth: { header: 'authorization', prefix: 'Bearer ', required: false },
+  fields: {
+    name: 'display_name',
+    contextWindow: { anyOf: ['context_window', 'context_length'] },
+    maxInputTokens: 'max_input_tokens',
+    maxOutputTokens: 'max_output_tokens',
+    supportsImageInput: { path: 'modalities.input', includes: 'image' },
+    supportsVideoInput: { path: 'modalities.input', includes: 'video' },
+    supportsAudioInput: { path: 'modalities.input', includes: 'audio' },
+    supportsTools: 'tool_call',
+    supportsReasoning: 'reasoning',
+    efforts: { anyOf: ['reasoning_levels', 'supported_reasoning_levels'] }
+  }
+}

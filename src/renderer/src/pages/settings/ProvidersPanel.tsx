@@ -50,6 +50,7 @@ import {
 } from './SettingsLayout'
 import { ClaudeIsolatedSignInModal } from './ClaudeIsolatedSignInModal'
 import { XaiOAuthSignInDialog } from './XaiOAuthSignInDialog'
+import { modelCatalogErrorMessage } from './model-catalog-feedback'
 import { localizeProviderResourceMessage } from './validation-message'
 
 type ProvidersPanelProps = {
@@ -141,6 +142,7 @@ const ProvidersPanel = ({
   const promptOptimizationModel = useSettingsStore((state) => state.promptOptimizationModel)
   const visionModel = useSettingsStore((state) => state.visionModel)
   const deleteProvider = useSettingsStore((state) => state.deleteProvider)
+  const refreshProviderModels = useSettingsStore((state) => state.refreshProviderModels)
   const saveProvider = useSettingsStore((state) => state.saveProvider)
   const validateProvider = useSettingsStore((state) => state.validateProvider)
   const cancelCodexLogin = useSettingsStore((state) => state.cancelCodexLogin)
@@ -253,6 +255,25 @@ const ProvidersPanel = ({
       await validateProvider({ providerId: provider.id })
     } catch (error) {
       setProviderTestError({ action: 'test', detail: errorDetail(error) })
+    } finally {
+      onBusyProviderChange(undefined)
+    }
+  }
+
+  const handleRefreshModels = async (provider: ProviderView): Promise<void> => {
+    onBusyProviderChange(provider.id)
+    setProviderTestError(undefined)
+
+    try {
+      const result = await refreshProviderModels({
+        providerId: provider.id,
+        expectedConfigRevision: provider.configRevision ?? 0
+      })
+      if (!result.ok) {
+        setProviderTestError(modelCatalogErrorMessage(result.code, t))
+      }
+    } catch (error) {
+      setProviderTestError(modelCatalogErrorMessage(undefined, t) || errorDetail(error))
     } finally {
       onBusyProviderChange(undefined)
     }
@@ -662,6 +683,7 @@ const ProvidersPanel = ({
           onEdit={onEditProvider}
           onDelete={setProviderPendingDeletion}
           onTest={(provider) => void handleTest(provider)}
+          onRefreshModels={(provider) => void handleRefreshModels(provider)}
           isCodexLoginPending={isCodexLoginPending}
           onCancelCodexLogin={() => void cancelCodexLogin()}
           onLoginIsolatedCodex={() => void handleCodexLogin()}

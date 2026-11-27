@@ -125,7 +125,17 @@ export const harnessFramework: AgentFramework<'open-science-agent'> = {
               video: /^MiniMax-M3(?:$|[.-])/.test(provider.model)
             }
           }
-        : { inputCapabilities: { images: provider.supportsImageInput === true } }),
+        : {
+            inputCapabilities: {
+              images: provider.supportsImageInput === true,
+              ...(provider.supportsVideoInput !== undefined
+                ? { video: provider.supportsVideoInput }
+                : {}),
+              ...(provider.supportsAudioInput !== undefined
+                ? { audio: protocol === 'chat-completions' && provider.supportsAudioInput }
+                : {})
+            }
+          }),
       ...(['opencode', 'opencode-go'].includes(provider.vendorId ?? '')
         ? { sessionHeader: 'x-opencode-session' }
         : {}),

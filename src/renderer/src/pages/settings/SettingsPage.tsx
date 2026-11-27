@@ -1412,6 +1412,7 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
       )
       if (generation !== catalogOperationGeneration.current) return
       if (localPresetId && result.ok) {
+        const previousSynced = visibleCatalogPreview?.catalog?.models ?? catalogSource?.modelCatalog?.models
         setFormValue((current) => {
           if (
             current.localPresetId !== localPresetId ||
@@ -1419,10 +1420,18 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
             current.key !== formValue.key
           )
             return current
-          const localModels = mergeLocalModels(current.localModels ?? [], result.models ?? [])
+          const localModels = mergeLocalModels(
+            current.localModels ?? [],
+            result.catalog?.models ?? result.models ?? [],
+            previousSynced
+          )
           return localModels === current.localModels ? current : { ...current, localModels }
         })
-        setCatalogPreview(undefined)
+        setCatalogPreview(
+          result.catalog || result.draftToken
+            ? { signature: catalogSignature, result }
+            : undefined
+        )
       } else if (refreshSavedProvider && result.ok && !result.refreshFailed) {
         setCatalogPreview(undefined)
       } else {

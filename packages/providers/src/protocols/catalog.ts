@@ -8,6 +8,8 @@ export type CatalogModel = {
   maxInputTokens?: number
   maxOutputTokens?: number
   supportsImageInput?: boolean
+  supportsVideoInput?: boolean
+  supportsAudioInput?: boolean
   supportsTools?: boolean
   supportsReasoning?: boolean
   supportsAnonymousAccess?: boolean
@@ -44,7 +46,10 @@ export type CatalogInput = {
   header?: string
 }
 export type CatalogField =
-  string | { path: string; includes: string } | { path: string; supportedKeys: true }
+  | string
+  | { path: string; includes: string }
+  | { path: string; supportedKeys: true }
+  | { anyOf: readonly CatalogField[] }
 export type CatalogMapping = Partial<
   Record<
     | 'name'
@@ -52,6 +57,8 @@ export type CatalogMapping = Partial<
     | 'maxInputTokens'
     | 'maxOutputTokens'
     | 'supportsImageInput'
+    | 'supportsVideoInput'
+    | 'supportsAudioInput'
     | 'supportsTools'
     | 'supportsReasoning'
     | 'efforts'

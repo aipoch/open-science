@@ -1280,9 +1280,12 @@ const ProviderForm = ({
               <ProviderModelsEditor
                 rows={value.localModels ?? []}
                 onChange={(localModels) => onChange({ localModels })}
+                syncedCatalog={modelCatalog?.models}
+                showCapabilities
                 disabled={disabled}
                 modelError={errors.model ? t(errors.model) : undefined}
                 contextError={errors.contextWindow ? t(errors.contextWindow) : undefined}
+                maxOutputError={errors.maxOutputTokens ? t(errors.maxOutputTokens) : undefined}
                 refreshButton={
                   <RefreshModelListButton
                     onClick={onRefreshModels}
@@ -1295,6 +1298,11 @@ const ProviderForm = ({
                   />
                 }
               />
+              {catalogNeedsSave ? (
+                <p className="text-xs text-muted-foreground">
+                  {t('Save to apply the refreshed model list.')}
+                </p>
+              ) : null}
               {catalogError ? (
                 <ErrorNotice
                   inline

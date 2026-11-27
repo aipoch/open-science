@@ -8,11 +8,13 @@ import { providerValidationRoute } from './settings'
 import {
   type ModelProtocol,
   type OfficialVendorId,
-  isVendorModelMultimodal
+  isVendorModelMultimodal,
+  resolveLocalModelCapabilities
 } from '@aipoch/providers'
 import { isModelStreamingCompatible } from './agent-framework-id'
 import { isModelBridgeSupported } from './provider-bridge-policy'
 import { labModelLabel, readLabModelCapabilities } from './lab'
+import { resolveReasoningEffortProfile } from './reasoning-effort'
 
 import {
   isClaudeSubscriptionProvider,
@@ -76,7 +78,7 @@ export const configuredModelApiEndpoints = (
   metadata: CatalogModel | undefined,
   model?: string
 ): readonly ModelProtocol[] =>
-  metadata ? catalogModelApiEndpoints(metadata) : providerEndpoints(provider, model)
+  metadata?.routes ? catalogModelApiEndpoints(metadata) : providerEndpoints(provider, model)
 
 export const buildConfiguredModelInventory = (
   input: Readonly<{
@@ -108,8 +110,52 @@ export const buildConfiguredModelInventory = (
         ) ?? false
       )
     }
-    if (provider.type === 'custom') return provider.supportsImageInput === true
+    if (provider.type === 'custom') {
+      if (provider.localModels) return metadata?.supportsImageInput === true
+      return provider.supportsImageInput === true
+    }
     return metadata?.supportsImageInput === true
+  }
+
+  const localModelMetadata = (provider: ProviderView, model: string): CatalogModel | undefined => {
+    if (provider.type !== 'custom' || !provider.localModels) return undefined
+    const localModel = provider.localModels.find(({ id }) => id === model)
+    const synced = provider.modelCatalog?.models.find(({ id }) => id === model)
+    const effective = resolveLocalModelCapabilities(localModel, synced)
+    const reasoningEffort =
+      effective.reasoningEffortPreset !== undefined
+        ? (() => {
+            const profile = resolveReasoningEffortProfile(effective.reasoningEffortPreset)
+            return profile.supported
+              ? { supported: true as const, values: [...new Set(profile.slots)] }
+              : { supported: false as const }
+          })()
+        : effective.reasoningEffort
+    return {
+      id: model,
+      ...(effective.displayName !== undefined ? { name: effective.displayName } : {}),
+      ...(effective.contextWindow !== undefined ? { contextWindow: effective.contextWindow } : {}),
+      ...(effective.maxInputTokens !== undefined
+        ? { maxInputTokens: effective.maxInputTokens }
+        : {}),
+      ...(effective.maxOutputTokens !== undefined
+        ? { maxOutputTokens: effective.maxOutputTokens }
+        : {}),
+      ...(effective.supportsImageInput !== undefined
+        ? { supportsImageInput: effective.supportsImageInput }
+        : {}),
+      ...(effective.supportsVideoInput !== undefined
+        ? { supportsVideoInput: effective.supportsVideoInput }
+        : {}),
+      ...(effective.supportsAudioInput !== undefined
+        ? { supportsAudioInput: effective.supportsAudioInput }
+        : {}),
+      ...(synced?.supportsTools !== undefined ? { supportsTools: synced.supportsTools } : {}),
+      ...(synced?.supportsReasoning !== undefined
+        ? { supportsReasoning: synced.supportsReasoning }
+        : {}),
+      ...(reasoningEffort !== undefined ? { reasoningEffort } : {})
+    }
   }
 
   return input.providers
@@ -136,6 +182,7 @@ export const buildConfiguredModelInventory = (
               ? labModelLabel(model)
               : (provider.manualModels?.find(({ id }) => id === model)?.displayName ??
                 provider.localModels?.find(({ id }) => id === model)?.displayName ??
+                (provider.localModels ? metadata?.name : undefined) ??
                 (provider.localPresetId && model
                   ? `${provider.name} · ${model}`
                   : model || provider.name)),
@@ -154,7 +201,7 @@ export const buildConfiguredModelInventory = (
         provider.type === 'lab' || provider.models.length > 0
           ? provider.models
           : [provider.model ?? '']
-      return models.map((model) => entry(model))
+      return models.map((model) => entry(model, localModelMetadata(provider, model)))
     })
 }
 

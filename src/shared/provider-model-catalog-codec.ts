@@ -25,6 +25,8 @@ const model = z.object({
   maxInputTokens: count.optional(),
   maxOutputTokens: count.optional(),
   supportsImageInput: z.boolean().optional(),
+  supportsVideoInput: z.boolean().optional(),
+  supportsAudioInput: z.boolean().optional(),
   supportsTools: z.boolean().optional(),
   supportsReasoning: z.boolean().optional(),
   supportsAnonymousAccess: z.boolean().optional(),

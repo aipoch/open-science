@@ -9000,6 +9000,14 @@
     "Claude Agent": "Claude Agent",
     "OpenCode": "OpenCode",
     "Guide 2 of 2": "指南 2/2",
-    "Could not skip setup. You can retry or use Advanced options.": "无法跳过设置。请重试，或使用高级选项。"
+    "Could not skip setup. You can retry or use Advanced options.": "无法跳过设置。请重试，或使用高级选项。",
+    "Video input": "视频输入",
+    "Audio input": "音频输入",
+    "Model capabilities": "模型能力",
+    "Synced ({{levels}})": "已同步（{{levels}}）",
+    "Synced (Off)": "已同步（关闭）",
+    "Synced from provider": "来自模型服务商同步",
+    "Manually overridden": "已手动覆盖",
+    "Reset to synced": "恢复为同步值"
   }
 }

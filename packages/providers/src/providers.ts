@@ -59,10 +59,16 @@ export {
 } from './providers/manual-connections'
 export {
   LOCAL_MODEL_PRESETS,
+  hasLocalModelOverrides,
   isLocalProviderPresetId,
+  mergeLocalCatalogModels,
+  resolveLocalModelCapabilities,
+  resolveLocalModelCatalogOptions,
   resolveLocalModelDiscoveryUrl,
+  type LocalModelOverride,
   type LocalModelPreset,
-  type LocalProviderPresetId
+  type LocalProviderPresetId,
+  type ResolvedLocalModelCapabilities
 } from './providers/local-connection'
 export { resolveProviderProbePolicy } from './providers/probe-policy'
 export type {

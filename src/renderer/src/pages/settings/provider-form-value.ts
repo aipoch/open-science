@@ -247,7 +247,11 @@ export function cloudModelRoutePatch(
       !previousPresets.includes(row.id.trim()) ||
       row.displayName ||
       row.contextWindow ||
-      row.reasoningEffortPreset !== 'unsupported'
+      row.maxOutputTokens ||
+      (row.reasoningEffortPreset !== undefined && row.reasoningEffortPreset !== 'unsupported') ||
+      row.supportsImageInput !== undefined ||
+      row.supportsVideoInput !== undefined ||
+      row.supportsAudioInput !== undefined
   )
   const presets: ProviderModelFormRow[] = []
   let availableRows = PROVIDER_MODEL_LIMIT - retained.length
@@ -437,6 +441,8 @@ export const getProviderFormErrors = (
     else if (new Set(ids).size !== ids.length) errors.model = 'Model IDs must be unique.'
     if (rows.some(({ contextWindow }) => positiveWholeNumberError(contextWindow)))
       errors.contextWindow = 'Context window must be a positive whole number of tokens.'
+    if (rows.some(({ maxOutputTokens }) => positiveWholeNumberError(maxOutputTokens)))
+      errors.maxOutputTokens = 'Maximum output tokens must be a positive whole number of tokens.'
   }
   if (
     !rows &&

@@ -7,6 +7,7 @@ import {
   configuredProviderConnectionKind,
   isLocalProviderPresetId,
   isOfficialVendorId,
+  resolveLocalModelCapabilities,
   selectConfiguredModelId,
   supportsConfiguredProviderModelList,
   resolveVendorBaseUrl,
@@ -72,6 +73,10 @@ export const resolveProviderDraft = (draft: ProviderDraft): ResolvedProvider => 
     localModels?.map(({ id }) => id)
   )
   const localModel = localModels?.find(({ id }) => id === localModelId)
+  const localCapabilities = localModel
+    ? resolveLocalModelCapabilities(localModel, undefined)
+    : undefined
+  const maxOutputTokens = localCapabilities?.maxOutputTokens ?? tokenLimits?.maxOutputTokens
   return {
     type: draft.type,
     ...(draft.codexTransport === undefined ? {} : { codexTransport: draft.codexTransport }),
@@ -80,14 +85,23 @@ export const resolveProviderDraft = (draft: ProviderDraft): ResolvedProvider => 
     ...(draft.type === 'custom'
       ? {
           contextWindow: resolveCustomModelContextWindow(
-            localModel ? localModel.contextWindow : tokenLimits?.contextWindow
+            localCapabilities ? localCapabilities.contextWindow : tokenLimits?.contextWindow
           ),
           ...(tokenLimits?.maxInputTokens === undefined
             ? {}
             : { maxInputTokens: tokenLimits.maxInputTokens }),
-          ...(tokenLimits?.maxOutputTokens === undefined
-            ? {}
-            : { maxOutputTokens: tokenLimits.maxOutputTokens })
+          ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
+          ...(localCapabilities
+            ? {
+                supportsImageInput: localCapabilities.supportsImageInput === true,
+                ...(localCapabilities.supportsVideoInput !== undefined
+                  ? { supportsVideoInput: localCapabilities.supportsVideoInput }
+                  : {}),
+                ...(localCapabilities.supportsAudioInput !== undefined
+                  ? { supportsAudioInput: localCapabilities.supportsAudioInput }
+                  : {})
+              }
+            : {})
         }
       : {}),
     key: draft.key,

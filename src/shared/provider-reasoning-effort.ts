@@ -7,7 +7,11 @@ import {
   type ReasoningEffortPresetSetting,
   type ReasoningEffortProfile
 } from './reasoning-effort'
-import { type ModelReasoningEffort, type OfficialVendorId } from '@aipoch/providers'
+import {
+  resolveLocalModelCapabilities,
+  type ModelReasoningEffort,
+  type OfficialVendorId
+} from '@aipoch/providers'
 
 import {
   isClaudeSubscriptionProvider,
@@ -128,11 +132,19 @@ export const resolveProviderReasoningEffortProfile = (
       })
     }
     case 'custom': {
-      const preset = provider.localModels
-        ? (provider.localModels.find(({ id }) => id === model)?.reasoningEffortPreset ??
-          'unsupported')
-        : provider.reasoningEffortPreset
-      return resolveReasoningEffortProfile(preset)
+      if (provider.localModels) {
+        const localModel = provider.localModels.find(({ id }) => id === model)
+        const synced = provider.modelCatalog?.models.find(({ id }) => id === model)
+        const effective = resolveLocalModelCapabilities(localModel, synced)
+        if (effective.reasoningEffortPreset !== undefined) {
+          return resolveReasoningEffortProfile(effective.reasoningEffortPreset)
+        }
+        if (effective.reasoningEffort) {
+          return reasoningProfileFromCapability(effective.reasoningEffort)
+        }
+        return { supported: false }
+      }
+      return resolveReasoningEffortProfile(provider.reasoningEffortPreset)
     }
   }
 
