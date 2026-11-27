@@ -1,9 +1,33 @@
-import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
+import {
+  Component,
+  forwardRef,
+  lazy,
+  Suspense,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type ReactNode
+} from 'react'
+import type { ManuscriptEditorHandle } from './previews/manuscript/ManuscriptEditor'
 import { useTranslation } from 'react-i18next'
+
+export type ThreadManuscriptSurfaceHandle = ManuscriptEditorHandle
 
 import { ErrorNotice } from '@/components/error-notice'
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
+import type {
+  ManagedFileVersionDescriptor,
+  ManagedFileVersionInspectResult,
+  ManagedFileVersionSaveTextEditRequest
+} from '../../../../shared/managed-file-versions'
 import { useManuscriptAskAI } from './previews/manuscript/ask-ai'
+import { ManuscriptProposalReview } from './previews/manuscript/ManuscriptProposalReview'
+import {
+  matchesManuscriptProposal,
+  matchesManuscriptProposalTarget,
+  type ManuscriptProposal
+} from './previews/manuscript/manuscript-proposal'
 import { useManagedPreviewResource } from './previews/useManagedPreviewResource'
 
 const ManuscriptEditor = lazy(() => import('./previews/manuscript/ManuscriptEditor'))
@@ -62,37 +86,219 @@ const LoadManuscript = ({
   )
 }
 
-export const ThreadManuscriptSurface = ({
-  item,
-  projectId,
-  onDirtyChange
-}: {
-  item: PreviewFileItem
-  projectId: string | undefined
-  onDirtyChange: (dirty: boolean) => void
-}): React.JSX.Element => {
+export const ThreadManuscriptSurface = forwardRef<
+  ThreadManuscriptSurfaceHandle,
+  {
+    item: PreviewFileItem
+    projectId: string | undefined
+    onDirtyChange: (dirty: boolean) => void
+    managedInspect?: ManagedFileVersionInspectResult
+    proposal?: ManuscriptProposal
+    onDismissProposal?: (proposalId: string) => void
+    reviewEnabled?: boolean
+    onSaved?: (version: ManagedFileVersionDescriptor) => void
+    onConflict?: (head: ManagedFileVersionDescriptor) => void
+  }
+>(function ThreadManuscriptSurface(
+  {
+    item,
+    projectId,
+    onDirtyChange,
+    managedInspect,
+    proposal,
+    onDismissProposal,
+    reviewEnabled,
+    onSaved,
+    onConflict
+  },
+  ref
+): React.JSX.Element {
   const { t } = useTranslation()
   // Keep the source snapshot for this editing session. A metadata refresh or newer head must
   // not overwrite an in-progress manuscript. A different selection/reload gets a fresh key.
   const [source] = useState(item)
   const onAskAI = useManuscriptAskAI(projectId, source)
   const [markdown, setMarkdown] = useState<string>()
+  const editorRef = useRef<ManuscriptEditorHandle>(null)
+  const pendingSaveRef = useRef<ManagedFileVersionSaveTextEditRequest | undefined>(undefined)
+  const [dirty, setDirty] = useState(false)
+  const dirtyRef = useRef(false)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  const reportDirty = (next: boolean) => {
+    dirtyRef.current = next
+    setDirty(next)
+    onDirtyChange(next)
+  }
+  const [reviewBusy, setReviewBusy] = useState(false)
+  const [reviewFailure, setReviewFailure] = useState<{ id: string; stale: boolean }>()
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string>()
+  const [conflictHead, setConflictHead] = useState<ManagedFileVersionDescriptor>()
+  const managedBaselineRef = useRef<
+    | {
+        source: 'artifact'
+        projectId: string
+        fileId: string
+        basedOnVersionId: string
+        expectedHeadVersionId: string
+      }
+    | undefined
+  >(undefined)
+  if (
+    !managedBaselineRef.current &&
+    managedInspect &&
+    projectId &&
+    (item.source === undefined || item.source === 'artifact') &&
+    item.managedFileId &&
+    /\.(md|markdown)$/iu.test(item.name) &&
+    managedInspect.canEdit &&
+    managedInspect.selectedVersionId === managedInspect.headVersionId
+  ) {
+    managedBaselineRef.current = {
+      source: 'artifact',
+      projectId,
+      fileId: item.managedFileId,
+      basedOnVersionId: managedInspect.selectedVersionId,
+      expectedHeadVersionId: managedInspect.headVersionId
+    }
+  }
+  const managedBaseline = managedBaselineRef.current
+  const canPersist = managedBaseline !== undefined
+  const save = async (): Promise<void> => {
+    if (!canPersist || !managedBaseline || saving) return
+    const content = editorRef.current?.getMarkdown() ?? markdown ?? ''
+    const baseline = { ...managedBaseline, content }
+    const pending = pendingSaveRef.current
+    if (
+      !pending ||
+      pending.source !== baseline.source ||
+      pending.projectId !== baseline.projectId ||
+      pending.fileId !== baseline.fileId ||
+      pending.basedOnVersionId !== baseline.basedOnVersionId ||
+      pending.expectedHeadVersionId !== baseline.expectedHeadVersionId ||
+      pending.content !== baseline.content
+    ) {
+      pendingSaveRef.current = { ...baseline, operationId: crypto.randomUUID() }
+    }
+    setSaving(true)
+    setSaveError(undefined)
+    try {
+      const result = await window.api.managedFileVersions.saveTextEdit(pendingSaveRef.current!)
+      if (!result.ok) {
+        if (result.error.code === 'STORAGE_COLLISION' || result.error.code === 'OPERATION_FAILED')
+          pendingSaveRef.current = undefined
+        setSaveError(result.error.message)
+        return
+      }
+      if (result.value.kind === 'conflict') {
+        setConflictHead(result.value.actualHead)
+        setSaveError(t('This file has a newer version.'))
+        return
+      }
+      pendingSaveRef.current = undefined
+      setConflictHead(undefined)
+      if (editorRef.current?.getMarkdown() !== content) return
+      editorRef.current?.reset(content)
+      managedBaseline.basedOnVersionId = result.value.version.id
+      managedBaseline.expectedHeadVersionId = result.value.version.id
+      if (result.value.kind === 'created') onSaved?.(result.value.version)
+    } catch {
+      setSaveError(t('Changes could not be saved.'))
+    } finally {
+      setSaving(false)
+    }
+  }
+  const editorMarkdown =
+    canPersist && managedInspect?.text !== undefined ? managedInspect.text : markdown
+  useImperativeHandle(
+    ref,
+    () => ({
+      getMarkdown: () => editorRef.current?.getMarkdown() ?? editorMarkdown ?? '',
+      reset: (nextMarkdown) => editorRef.current?.reset(nextMarkdown)
+    }),
+    [editorMarkdown, ref]
+  )
+  const matchingProposal =
+    proposal && matchesManuscriptProposalTarget(proposal, source) ? proposal : undefined
+
+  const stale = matchingProposal && managedInspect && !matchesManuscriptProposal(matchingProposal, source, managedInspect)
+  const review = async (decision: 'accept' | 'reject'): Promise<void> => {
+    if (!matchingProposal || !projectId || reviewBusy || !reviewEnabled) return
+    if (decision === 'accept' && (dirtyRef.current || saving || !managedInspect)) return
+    const request = { projectId, sessionId: matchingProposal.target.sessionId, proposalId: matchingProposal.id }
+    setReviewBusy(true)
+    setReviewFailure(undefined)
+    try {
+      const outcome = await window.api.manuscriptProposal[decision](request)
+      if (!mounted.current) return
+      if (outcome.kind === 'saved') {
+        if (!dirtyRef.current && outcome.result.version.id === outcome.result.headVersionId) {
+          editorRef.current?.reset(matchingProposal.proposedContent)
+          if (managedBaseline) {
+            managedBaseline.basedOnVersionId = outcome.result.version.id
+            managedBaseline.expectedHeadVersionId = outcome.result.version.id
+          }
+          onSaved?.(outcome.result.version)
+        }
+      } else if (outcome.kind !== 'rejected' && outcome.kind !== 'resolved') {
+        setReviewFailure({ id: matchingProposal.id, stale: outcome.kind === 'stale' })
+        return
+      }
+      onDismissProposal?.(matchingProposal.id)
+    } catch {
+      setReviewFailure({ id: matchingProposal.id, stale: false })
+    } finally {
+      setReviewBusy(false)
+    }
+  }
+
   return (
     <ManuscriptErrorBoundary
       fallback={<ErrorNotice inline role="alert" title={t('Could not open this file.')} />}
     >
-      {markdown === undefined ? (
+      {matchingProposal ? (
+        <ManuscriptProposalReview
+          key={matchingProposal.id}
+          proposal={matchingProposal}
+          notice={dirty && reviewEnabled
+            ? t('Save or discard your manuscript changes before accepting these edits.')
+            : reviewFailure?.id === matchingProposal.id && !reviewFailure.stale
+              ? t('Changes could not be saved.')
+              : stale || reviewFailure?.id === matchingProposal.id && reviewFailure.stale
+                ? t('The file changed after these edits were suggested. Ask the AI to try again.')
+                : undefined}
+          onDismiss={(proposalId) => onDismissProposal?.(proposalId)}
+          onReject={reviewEnabled ? () => review('reject') : undefined}
+          onAccept={reviewEnabled && !dirty && !saving && managedInspect && !stale && !(reviewFailure?.id === matchingProposal.id && reviewFailure.stale) ? () => review('accept') : undefined}
+          accepting={reviewBusy}
+        />
+      ) : null}
+      {editorMarkdown === undefined ? (
         <LoadManuscript item={source} onLoaded={setMarkdown} />
       ) : (
         <Suspense fallback={<div role="status">{t('Loading…')}</div>}>
+          <div className="contents" inert={saving || reviewBusy}>
           <ManuscriptEditor
-            initialMarkdown={markdown}
+            ref={editorRef}
+            initialMarkdown={editorMarkdown}
             documentName={source.name}
             onAskAI={onAskAI}
-            onDirtyChange={onDirtyChange}
+            onDirtyChange={reportDirty}
+            onSave={canPersist ? save : undefined}
+            saving={saving}
+            saveError={saveError}
+            hasConflict={conflictHead !== undefined}
+            onViewLatest={() => {
+              if (conflictHead) onConflict?.(conflictHead)
+            }}
           />
+          </div>
         </Suspense>
       )}
     </ManuscriptErrorBoundary>
   )
-}
+})

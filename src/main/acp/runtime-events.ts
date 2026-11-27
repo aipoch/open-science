@@ -6,6 +6,7 @@ import {
   sanitizeAcpMessageImage
 } from '../../shared/acp-image-contract'
 import { sanitizeRawToolPayload } from '../../shared/tool-detail-sanitizer'
+import { sanitizeManuscriptProposal } from '../../shared/manuscript-proposal'
 import { isRecord } from '../value-guards'
 
 // Bounds how much of a failed tool's result text reaches the log, so large or sensitive tool output
@@ -170,6 +171,12 @@ const normalizeMessageContent = (
   return image
     ? { image, text: ACP_MESSAGE_IMAGE_EVENT_TEXT }
     : { text: 'Agent image omitted because its type or size is unsupported.' }
+}
+
+const extractManuscriptProposal = (update: SessionNotification['update']) => {
+  const meta = (update as { _meta?: unknown })._meta
+  if (!isRecord(meta)) return undefined
+  return sanitizeManuscriptProposal(meta['open-science/manuscript-proposal'])
 }
 
 const imageNotificationMetadata = (
@@ -722,6 +729,9 @@ const toAcpRuntimeEvent = (
         role: 'assistant',
         messageId: update.messageId ?? undefined,
         ...messageContent,
+        ...(extractManuscriptProposal(update)
+          ? { manuscriptProposal: extractManuscriptProposal(update) }
+          : {}),
         ...(update.content.type === 'image'
           ? { raw: imageNotificationMetadata(notification, messageContent.image) }
           : {})

@@ -32,7 +32,8 @@ const isRuntimeChatMessageEvent = (event: AcpRuntimeEvent): event is RuntimeChat
   (Boolean(getAcpRuntimeEventText(event)) ||
     Boolean(getAcpRuntimeEventImage(event)) ||
     Boolean(event.uploads && event.uploads.length > 0) ||
-    Boolean(event.parts && event.parts.length > 0))
+    Boolean(event.parts && event.parts.length > 0) ||
+    Boolean(event.manuscriptProposal))
 
 // Identifies assistant text events that can update the workspace conversation.
 const isAssistantRuntimeChatMessageEvent = (

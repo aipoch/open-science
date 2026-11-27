@@ -94,7 +94,11 @@ import {
   resolveArtifactVersionDescriptor
 } from './preview-file-item'
 import { PreviewFileContent } from './previews/PreviewFileContent'
-import { ThreadManuscriptSurface } from './ThreadManuscriptSurface'
+import {
+  ThreadManuscriptSurface,
+  type ThreadManuscriptSurfaceHandle
+} from './ThreadManuscriptSurface'
+import type { ManuscriptProposal } from './previews/manuscript/manuscript-proposal'
 import { useProjectStore } from '@/stores/project-store'
 import { getFileExtension } from './preview-support'
 import type { PreviewDownloadVersionContext } from './previews/preview-runtime-context'
@@ -140,6 +144,8 @@ type PreviewFileSurfaceProps = PreviewInteractionPort & {
   workbenchConnected?: boolean
   retryResolutionEnabled?: boolean
   onItemChange?: (item: PreviewFileItem) => void
+  manuscriptProposal?: ManuscriptProposal
+  onDismissManuscriptProposal?: (proposalId: string) => void
 }
 
 type LineageLoadState =
@@ -819,7 +825,9 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
       onAnnotationError,
       onPdfContextError,
       onLinkReadingContext,
-      onUnlinkReadingContext
+      onUnlinkReadingContext,
+      manuscriptProposal,
+      onDismissManuscriptProposal,
     },
     ref
   ): React.JSX.Element => {
@@ -1313,6 +1321,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
     useEffect(() => () => clearTimeout(copiedTimer.current), [])
     const [originalPreviewKey, setOriginalPreviewKey] = useState<string>()
     const [dirtyManuscriptKey, setDirtyManuscriptKey] = useState<string>()
+    const manuscriptRef = useRef<ThreadManuscriptSurfaceHandle>(null)
     const manuscriptDirty = dirtyManuscriptKey === itemIdentityKey
     const reportManuscriptDirty = useCallback(
       (dirty: boolean) => {
@@ -1501,6 +1510,36 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
       retryGenerationRef.current += 1
       onApplied?.()
       return true
+    }
+
+    const onManuscriptSaved = (version: ManagedFileVersionDescriptor): void => {
+      if (!projectId || !managedInspect) return
+      applyVersionItem(
+        {
+          ...createPreviewFileItemForManagedVersion({
+            item: previewItem,
+            version,
+            projectId,
+            sessionId: managedInspect.sessionId
+          }),
+          selectedVersionId: undefined
+        },
+        true
+      )
+      managedWorkflow.refreshInspect()
+    }
+    const onManuscriptConflict = (head: ManagedFileVersionDescriptor): void => {
+      if (!projectId || !managedInspect) return
+      const nextItem = createPreviewFileItemForManagedVersion({
+        item: previewItem,
+        version: head,
+        projectId,
+        sessionId: managedInspect.sessionId
+      })
+      applyVersionItem(nextItem, false, () => {
+        setConflictHead(undefined)
+        setDirtyManuscriptKey(undefined)
+      })
     }
 
     const managedRetryRequest = createProjectFileResolveRequest(resolvedPreviewItem, projectId)
@@ -2440,8 +2479,15 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                   ) : renderContent && showManuscript ? (
                     <ThreadManuscriptSurface
                       key={`${itemIdentityKey}:${reloadToken}`}
+                      ref={manuscriptRef}
                       item={contentItem}
                       projectId={projectId}
+                      managedInspect={managedNavigationInspect}
+                      proposal={manuscriptProposal}
+                      reviewEnabled={Boolean(manuscriptProposal?.target.fileId && manuscriptProposal.target.projectId && manuscriptProposal.target.source !== 'local' && manuscriptProposal.base.versionId)}
+                      onDismissProposal={onDismissManuscriptProposal}
+                      onSaved={onManuscriptSaved}
+                      onConflict={onManuscriptConflict}
                       onDirtyChange={reportManuscriptDirty}
                     />
                   ) : renderContent ? (

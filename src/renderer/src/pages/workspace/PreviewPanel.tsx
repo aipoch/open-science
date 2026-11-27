@@ -24,6 +24,7 @@ import { errorDetail } from '@/lib/error-detail'
 import { ErrorNotice } from '@/components/error-notice'
 import { useSessionStore } from '@/stores/session-store'
 import { useNavigationStore } from '@/stores/navigation-store'
+import { useSessionStore } from '@/stores/session-store'
 import type {
   PreviewFileItem,
   PreviewItem,
@@ -53,6 +54,8 @@ import type { RestoredPlanResponder } from './session-plan/SessionPlanSurfaces'
 import { useHorizontalScrollFade } from './use-horizontal-scroll-fade'
 import { usePdfContextAction } from './use-pdf-context-action'
 import { requestComposerFocus } from './composer-focus-events'
+import type { ManuscriptProposal } from './previews/manuscript/manuscript-proposal'
+import { matchesManuscriptProposalTarget } from './previews/manuscript/manuscript-proposal'
 
 type PreviewPanelProps = PreviewInteractionPort & {
   children?: React.ReactNode
@@ -69,6 +72,8 @@ type PreviewPanelSurfaceProps = PreviewInteractionPort & {
   className?: string
   restoredPlanResponder?: RestoredPlanResponder
   onPdfContextError?: (message: string | null) => void
+  manuscriptProposal?: ManuscriptProposal
+  onDismissManuscriptProposal?: (proposalId: string) => void
 }
 
 // Renders the active tab's content, or an empty state when nothing is previewed yet.
@@ -680,6 +685,8 @@ const PreviewFilePanel = ({
   onPdfPageCountChange,
   onClose,
   onPdfContextError,
+  manuscriptProposal,
+  onDismissManuscriptProposal,
   ...annotationPort
 }: {
   item: PreviewFileItem
@@ -687,6 +694,8 @@ const PreviewFilePanel = ({
   onPdfPageCountChange: (item: PreviewFileItem, pageCount: number | undefined) => void
   onClose: (id: string) => boolean
   onPdfContextError?: (message: string | null) => void
+  manuscriptProposal?: ManuscriptProposal
+  onDismissManuscriptProposal?: (proposalId: string) => void
 } & PreviewInteractionPort): React.JSX.Element => {
   const { t } = useTranslation()
   const [isFullScreenOpen, setIsFullScreenOpen] = useState(false)
@@ -765,6 +774,8 @@ const PreviewFilePanel = ({
           // its place in the workbench and needs no exit.
           onViewInContextNavigate={isFullScreenOpen ? closeFullScreen : undefined}
           onPdfContextError={onPdfContextError}
+          manuscriptProposal={manuscriptProposal}
+          onDismissManuscriptProposal={onDismissManuscriptProposal}
           provenanceEntry={isFullScreenOpen ? 'trailing' : 'menu'}
           leaveGuardScope={workbenchPreviewGuardScope(item.projectId, item.id)}
           workbenchConnected
@@ -960,9 +971,33 @@ const PreviewPanelSurface = ({
   }, [items])
   const activeItemId = usePreviewWorkbenchStore((state) => state.activeItemId)
   const panelState = usePreviewWorkbenchStore((state) => state.panelState)
+  const selectedSessionId = useSessionStore((state) => state.selectedSessionId)
+  const selectedSession = useSessionStore((state) =>
+    state.sessions.find((session) => session.id === selectedSessionId)
+  )
+  const [dismissedProposals, setDismissedProposals] = useState<ReadonlySet<string>>(() => new Set())
+  const proposalKey = (id: string) => JSON.stringify([selectedSession?.projectId, selectedSession?.id, id])
+  const resolvedProposalIds = new Set(selectedSession?.manuscriptProposalResolutions?.map(({ proposalId }) => proposalId))
+  const activeItem = items.find((item) => item.id === activeItemId)
+  const activeManuscriptProposal =
+    activeItem?.type === 'file' && selectedSession
+      ? [...selectedSession.messages]
+          .reverse()
+          .map((message) => message.manuscriptProposal)
+          .find(
+            (proposal): proposal is ManuscriptProposal =>
+              proposal !== undefined &&
+              !dismissedProposals.has(proposalKey(proposal.id)) &&
+              !resolvedProposalIds.has(proposal.id) &&
+              matchesManuscriptProposalTarget(proposal, activeItem)
+          )
+      : undefined
+  const dismissManuscriptProposal = (proposalId: string): void => {
+    const key = proposalKey(proposalId)
+    setDismissedProposals((current) => new Set(current).add(key))
+  }
   const activateItem = usePreviewWorkbenchStore((state) => state.activateItem)
   const removeItem = usePreviewWorkbenchStore((state) => state.removeItem)
-  const activeItem = items.find((item) => item.id === activeItemId)
   // Remount replaced file previews and release their renderer-owned resources while collapsed.
   const activeContentKey =
     activeItem?.type === 'file'
@@ -1096,6 +1131,8 @@ const PreviewPanelSurface = ({
                 onLinkReadingContext={onLinkReadingContext}
                 onUnlinkReadingContext={onUnlinkReadingContext}
                 onPdfContextError={onPdfContextError}
+                manuscriptProposal={activeManuscriptProposal}
+                onDismissManuscriptProposal={dismissManuscriptProposal}
               />
             ) : (
               <section

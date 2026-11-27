@@ -259,6 +259,7 @@
     "Wait for the application handoff to finish before transferring research.": "Espere a que finalice la transferencia de la aplicación antes de transferir datos de investigación."
   },
   "renderer": {
+    "Save or discard your manuscript changes before accepting these edits.": "Guarde o descarte los cambios del manuscrito antes de aceptar estas modificaciones.",
     "Move preview": "Mover la vista previa",
     "Deployment name": "Nombre de la implementación",
     "Azure resource name or endpoint": "Nombre del recurso o endpoint de Azure",

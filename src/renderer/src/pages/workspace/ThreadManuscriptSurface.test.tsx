@@ -1,0 +1,230 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
+import type {
+  ManagedFileVersionDescriptor,
+  ManagedFileVersionInspectResult
+} from '../../../../shared/managed-file-versions'
+import { ThreadManuscriptSurface } from './ThreadManuscriptSurface'
+import type { ManuscriptProposal } from './previews/manuscript/manuscript-proposal'
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key })
+}))
+
+const version = {
+  id: 'artifact-v1',
+  source: 'artifact' as const,
+  fileId: 'artifact-file-1',
+  versionNumber: 1,
+  displayName: 'Draft.md',
+  originKind: 'agent_generated' as const,
+  basedOnVersionId: null,
+  contentType: 'text/markdown',
+  sizeBytes: 9,
+  checksum: 'checksum-v1',
+  createdAt: '2026-11-27T00:00:00.000Z'
+}
+
+const inspect: ManagedFileVersionInspectResult = {
+  source: 'artifact',
+  projectId: 'project-1',
+  fileId: 'artifact-file-1',
+  sessionId: 'session-1',
+  displayName: 'Draft.md',
+  headVersionId: version.id,
+  selectedVersionId: version.id,
+  versions: [version],
+  canEdit: true,
+  canDiff: false,
+  text: '# Source\n',
+  textFormat: { hasUtf8Bom: false, newline: 'lf', hasTrailingNewline: true }
+}
+
+const item: PreviewFileItem = {
+  id: 'artifact-file-1',
+  projectId: 'project-1',
+  sessionId: 'session-1',
+  type: 'file',
+  source: 'artifact',
+  fromThreadArtifact: true,
+  artifactId: 'artifact-file-1',
+  managedFileId: 'artifact-file-1',
+  title: 'Draft.md',
+  name: 'Draft.md',
+  path: 'artifact-version:project-1/session-1/artifact-file-1/artifact-v1',
+  format: 'markdown'
+}
+
+const createdVersion: ManagedFileVersionDescriptor = {
+  ...version,
+  id: 'artifact-v2',
+  versionNumber: 2,
+  basedOnVersionId: version.id,
+  originKind: 'user_edit'
+}
+
+const setup = (overrides?: {
+  save?: typeof window.api.managedFileVersions.saveTextEdit
+  onSaved?: (version: ManagedFileVersionDescriptor) => void
+  onConflict?: (version: ManagedFileVersionDescriptor) => void
+  proposal?: ManuscriptProposal
+  onDismissProposal?: (proposalId: string) => void
+}) => {
+  const onDirtyChange = vi.fn()
+  window.api.managedFileVersions.saveTextEdit =
+    overrides?.save ??
+    vi.fn().mockResolvedValue({
+      ok: true,
+      value: {
+        kind: 'created',
+        version: createdVersion,
+        headVersionId: createdVersion.id,
+        replayed: false
+      }
+    })
+  const view = render(
+    <ThreadManuscriptSurface
+      item={item}
+      projectId="project-1"
+      managedInspect={inspect}
+      onDirtyChange={onDirtyChange}
+      onSaved={overrides?.onSaved}
+      onConflict={overrides?.onConflict}
+      proposal={overrides?.proposal}
+      onDismissProposal={overrides?.onDismissProposal}
+    />
+  )
+  return { ...view, onDirtyChange }
+}
+
+const edit = async (text: string): Promise<void> => {
+  const editor = await screen.findByRole('textbox', { name: 'Draft.md' })
+  editor.firstElementChild!.textContent = text
+  fireEvent.input(editor, { inputType: 'insertText', data: text })
+}
+
+beforeEach(async () => {
+  Object.defineProperty(window, 'api', {
+    configurable: true,
+    value: {
+      managedFileVersions: { saveTextEdit: vi.fn() }
+    }
+  })
+  await import('./previews/manuscript/ManuscriptEditor')
+})
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+describe('ThreadManuscriptSurface managed Markdown saving', () => {
+  it('uses the inspected head as the CAS baseline and reports the created version', async () => {
+    const onSaved = vi.fn()
+    const { onDirtyChange } = setup({ onSaved })
+    await edit('Edited')
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() => expect(window.api.managedFileVersions.saveTextEdit).toHaveBeenCalledOnce())
+    expect(window.api.managedFileVersions.saveTextEdit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: 'artifact',
+        projectId: 'project-1',
+        fileId: 'artifact-file-1',
+        basedOnVersionId: 'artifact-v1',
+        expectedHeadVersionId: 'artifact-v1',
+        content: '# Edited\n',
+        operationId: expect.any(String)
+      })
+    )
+    expect(onSaved).toHaveBeenCalledWith(createdVersion)
+    expect(onDirtyChange.mock.calls).toEqual([[true], [false]])
+  })
+
+  it('reuses the same operation request after an uncertain save failure', async () => {
+    const save = vi
+      .fn<typeof window.api.managedFileVersions.saveTextEdit>()
+      .mockRejectedValueOnce(new Error('response lost'))
+      .mockResolvedValueOnce({
+        ok: true,
+        value: {
+          kind: 'created',
+          version: createdVersion,
+          headVersionId: createdVersion.id,
+          replayed: true
+        }
+      })
+    setup({ save })
+    await edit('Retry me')
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    await screen.findByRole('alert')
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
+    expect(save.mock.calls[1][0]).toEqual(save.mock.calls[0][0])
+  })
+
+  it('shows a matching proposal without changing editor dirty state or saving', async () => {
+    const onDirtyChange = vi.fn()
+    const onDismissProposal = vi.fn()
+    const proposal: ManuscriptProposal = {
+      id: 'proposal-1',
+      target: {
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        source: 'artifact',
+        fileId: 'artifact-file-1',
+        path: item.path,
+        name: item.name
+      },
+      origin: { kind: 'agent', messageId: 'message-1' },
+      base: { content: '# Source\n', versionId: version.id },
+      proposedContent: '# Proposed\\n',
+      createdAt: Date.now()
+    }
+    window.api.managedFileVersions.saveTextEdit = vi.fn()
+    render(
+      <ThreadManuscriptSurface
+        item={item}
+        projectId="project-1"
+        managedInspect={inspect}
+        onDirtyChange={onDirtyChange}
+        proposal={proposal}
+        onDismissProposal={onDismissProposal}
+      />
+    )
+
+    expect(await screen.findByRole('region', { name: 'Review' })).toBeTruthy()
+    expect(screen.getAllByText('Draft.md').length).toBeGreaterThanOrEqual(1)
+    expect(onDirtyChange).not.toHaveBeenCalled()
+    expect(window.api.managedFileVersions.saveTextEdit).not.toHaveBeenCalled()
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+    expect(onDismissProposal).toHaveBeenCalledWith('proposal-1')
+  })
+
+  it('keeps the draft on a head conflict and exposes the latest version callback', async () => {
+    const onConflict = vi.fn()
+    const head = { ...createdVersion, id: 'artifact-v3', versionNumber: 3 }
+    const save = vi.fn().mockResolvedValue({
+      ok: true,
+      value: { kind: 'conflict', expectedHeadVersionId: version.id, actualHead: head }
+    })
+    setup({ save, onConflict })
+    await edit('Keep this draft')
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    await screen.findByText('This file has a newer version.')
+    expect(screen.getByRole('textbox', { name: 'Draft.md' }).textContent).toContain(
+      'Keep this draft'
+    )
+
+    await fireEvent.click(screen.getByRole('button', { name: 'View latest version' }))
+    expect(onConflict).toHaveBeenCalledWith(head)
+  })
+})

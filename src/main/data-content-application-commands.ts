@@ -42,6 +42,7 @@ import {
 import type { OfficePreviewCommands } from './office-preview/application-commands'
 import type { PptxEditCommands } from './pptx-edit/application-commands'
 import type { PptxDraftCommands } from './pptx-edit/draft-commands'
+import type { ManuscriptProposalCommands } from './manuscript-proposal/commands'
 import type { FileSaveCommands } from './file-save'
 import type { ArtifactReproducibilityCommands } from './artifacts/artifact-reproducibility-commands'
 import type { ManagedFileVersionCommandOwner } from './managed-file-versions/ipc'
@@ -274,6 +275,7 @@ type DataContentApplicationCommandDependencies = Readonly<{
   officePreviewCommands: OfficePreviewCommands
   pptxEditCommands: PptxEditCommands
   pptxDraftCommands: PptxDraftCommands
+  manuscriptProposalCommands: ManuscriptProposalCommands
   fileSaveCommands: FileSaveCommands
   reproducibility: ArtifactReproducibilityCommands
   runtimeWriter?: RuntimeWriterOwner
@@ -357,6 +359,14 @@ const dataContentApplicationCommands = Object.freeze({
   pptxDraftGet: invocationCommandFor<PptxDraftCommands>()('pptx-draft:get', 'get'),
   pptxDraftAccept: invocationCommandFor<PptxDraftCommands>()('pptx-draft:accept', 'accept'),
   pptxDraftReject: invocationCommandFor<PptxDraftCommands>()('pptx-draft:reject', 'reject'),
+  manuscriptProposalAccept: invocationCommandFor<ManuscriptProposalCommands>()(
+    'manuscript-proposal:accept',
+    'accept'
+  ),
+  manuscriptProposalReject: invocationCommandFor<ManuscriptProposalCommands>()(
+    'manuscript-proposal:reject',
+    'reject'
+  ),
 
   sessionOpenRecoveryFolder: electronCommand('sessions:open-recovery-folder', 'openRecoveryFolder'),
   artifactSaveProgress: invocationCommandFor<FileSaveCommands>()(
@@ -998,7 +1008,9 @@ const dataContentApplicationCommandGroups = Object.freeze([
     dataContentApplicationCommands.pptxEditClose,
     dataContentApplicationCommands.pptxDraftGet,
     dataContentApplicationCommands.pptxDraftAccept,
-    dataContentApplicationCommands.pptxDraftReject
+    dataContentApplicationCommands.pptxDraftReject,
+    dataContentApplicationCommands.manuscriptProposalAccept,
+    dataContentApplicationCommands.manuscriptProposalReject
   ])
 ] as const)
 
@@ -1908,7 +1920,11 @@ const registerDataContentApplicationCommands = (
       'pptx-edit:close': (invocation) => dependencies.pptxEditCommands.close(invocation),
       'pptx-draft:get': (invocation) => dependencies.pptxDraftCommands.get(invocation),
       'pptx-draft:accept': (invocation) => dependencies.pptxDraftCommands.accept(invocation),
-      'pptx-draft:reject': (invocation) => dependencies.pptxDraftCommands.reject(invocation)
+      'pptx-draft:reject': (invocation) => dependencies.pptxDraftCommands.reject(invocation),
+      'manuscript-proposal:accept': (invocation) =>
+        dependencies.manuscriptProposalCommands.accept(invocation),
+      'manuscript-proposal:reject': (invocation) =>
+        dependencies.manuscriptProposalCommands.reject(invocation)
     })
     return scope.complete(() => {
       return Promise.all([videoExports.close(), dependencies.reproducibility?.dispose()]).then(

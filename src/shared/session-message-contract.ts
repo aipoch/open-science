@@ -17,6 +17,7 @@ import type { TurnOutcome } from './session-turn-outcome-contract'
 import type { HarnessTurnJournal } from './harness-turn-contract'
 import type { WebInvocationMetadata } from './web-tools'
 import type { PackageWebActivityEvidence } from './session-package-web'
+import type { ManuscriptProposal } from './manuscript-proposal'
 
 export type PersistedMessageRole = 'user' | 'agent'
 
@@ -149,6 +150,8 @@ export type PersistedChatMessage = {
   images?: PersistedMessageImage[]
   // Structured mention segments for the styled user bubble; optional for backward compatibility.
   parts?: MessagePart[]
+  // Immutable Agent-authored manuscript candidate; never accepted implicitly by the renderer.
+  manuscriptProposal?: ManuscriptProposal
   // Immutable PDF context captured when this user turn was admitted. It remains independent from
   // the Session's mutable binding so queue, retry, edit-resend, and interrupted resume cannot drift.
   pdfContext?: MessagePdfContextSnapshot

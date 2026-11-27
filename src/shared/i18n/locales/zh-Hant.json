@@ -257,6 +257,7 @@
     "Wait for the application handoff to finish before transferring research.": "請等待應用程式交接完成後再傳輸研究內容。"
   },
   "renderer": {
+    "Save or discard your manuscript changes before accepting these edits.": "請先儲存或捨棄對稿件的修改，再接受這些建議。",
     "Move preview": "移動預覽",
     "Deployment name": "部署名稱",
     "Azure resource name or endpoint": "Azure 資源名稱或端點",

@@ -783,17 +783,30 @@ class ManagedFileVersionService {
   }
 
   async saveTextEdit(request: ManagedFileVersionSaveTextEditRequest): Promise<SaveTextEditResult> {
+    return this.writeTextEdit(request, false)
+  }
+
+  // A review decision can be interrupted after publication but before Session persistence.
+  // Only resume journaled writes here; rejecting a fresh proposal must never start a write.
+  recoverTextEdit(request: ManagedFileVersionSaveTextEditRequest): Promise<SaveTextEditResult | undefined> {
+    return this.writeTextEdit(request, true)
+  }
+
+  private writeTextEdit(request: ManagedFileVersionSaveTextEditRequest, recoverOnly: false): Promise<SaveTextEditResult>
+  private writeTextEdit(request: ManagedFileVersionSaveTextEditRequest, recoverOnly: true): Promise<SaveTextEditResult | undefined>
+  private async writeTextEdit(request: ManagedFileVersionSaveTextEditRequest, recoverOnly: boolean): Promise<SaveTextEditResult | undefined> {
     this.assertSaveRequest(request)
     const client = await this.options.getClient()
+    const existing = await client.managedFileVersionWriteOperation.findUnique({
+      where: { operationId: request.operationId }
+    })
+    if (recoverOnly && (!existing || existing.state === 'failed' || existing.state === 'conflict')) return undefined
     await this.assertProjectWritable(client, request.projectId)
     const logicalFile = await this.loadLogicalFile(client, request)
     await this.assertFileWritable(client, logicalFile)
     // Keep the fast path honest, while publishDatabaseTransaction repeats this barrier under its
     // write transaction to close the race with a concurrent deletion.
     await this.assertPublicationAllowed(client, logicalFile)
-    const existing = await client.managedFileVersionWriteOperation.findUnique({
-      where: { operationId: request.operationId }
-    })
     if (existing) {
       const format = this.parseOperationFormat(existing.textFormatJson)
       const replayBytes = normalizeTextBytes(request.content, format)

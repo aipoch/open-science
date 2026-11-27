@@ -59,6 +59,11 @@ import type {
 } from '../pptx-draft'
 import type { ManagedFileIdentity } from '../managed-file-versions'
 import type {
+  ManuscriptProposalAcceptOutcome,
+  ManuscriptProposalRejectOutcome,
+  ManuscriptProposalReviewRequest
+} from '../manuscript-proposal'
+import type {
   OfficePreviewAttachResult,
   OfficePreviewOpenRequest,
   OfficePreviewOpenResult,
@@ -143,6 +148,15 @@ export const pptxEditContracts = {
   'pptxEdit.save': callable<
     (request: PptxEditSessionSaveRequest) => Promise<PptxEditSessionResult<SaveTextEditResult>>
   >()('pptx-edit', ['pptx-edit:save', ELECTRON])
+} as const
+
+export const manuscriptProposalContracts = {
+  'manuscriptProposal.accept': callable<
+    (request: ManuscriptProposalReviewRequest) => Promise<ManuscriptProposalAcceptOutcome>
+  >()('manuscript-proposal', ['manuscript-proposal:accept', ELECTRON]),
+  'manuscriptProposal.reject': callable<
+    (request: ManuscriptProposalReviewRequest) => Promise<ManuscriptProposalRejectOutcome>
+  >()('manuscript-proposal', ['manuscript-proposal:reject', ELECTRON])
 } as const
 
 export const pptxDraftContracts = {

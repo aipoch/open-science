@@ -257,6 +257,7 @@
     "Wait for the application handoff to finish before transferring research.": "研究データを転送する前に、アプリケーションの引き継ぎが完了するまでお待ちください。"
   },
   "renderer": {
+    "Save or discard your manuscript changes before accepting these edits.": "提案を適用する前に、原稿の変更を保存するか破棄してください。",
     "Move preview": "プレビューを移動",
     "Deployment name": "デプロイ名",
     "Azure resource name or endpoint": "Azure リソース名またはエンドポイント",

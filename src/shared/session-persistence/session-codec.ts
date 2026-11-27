@@ -187,6 +187,25 @@ export const sanitizeSession = (
     : []
   const revision = asNumber(session.revision)
   const number = asNumber(session.number)
+  const manuscriptProposalResolutions = Array.isArray(session.manuscriptProposalResolutions)
+    ? session.manuscriptProposalResolutions.flatMap<NonNullable<PersistedChatSession['manuscriptProposalResolutions']>[number]>((candidate) => {
+        if (!isRecord(candidate)) return []
+        const proposalId = asString(candidate.proposalId)
+        const outcome = candidate.outcome === 'accepted' || candidate.outcome === 'rejected'
+          ? candidate.outcome
+          : undefined
+        const resolvedAt = asNumber(candidate.resolvedAt)
+        const versionId = asString(candidate.versionId)
+        return proposalId && outcome && resolvedAt !== undefined && resolvedAt >= 0
+          ? [{
+              proposalId,
+              outcome,
+              resolvedAt,
+              ...(versionId ? { versionId } : {})
+            }]
+          : []
+      })
+    : []
   let sanitized: PersistedChatSession = {
     id,
     ...(Number.isSafeInteger(number) && (number ?? 0) > 0 ? { number } : {}),
@@ -213,6 +232,9 @@ export const sanitizeSession = (
           .map((message) => sanitizeMessage(message, options))
           .filter((item): item is PersistedChatMessage => !!item)
       : [],
+    ...(manuscriptProposalResolutions.length > 0
+      ? { manuscriptProposalResolutions }
+      : {}),
     createdAt: asNumber(session.createdAt) ?? 0,
     updatedAt: asNumber(session.updatedAt) ?? 0
   }

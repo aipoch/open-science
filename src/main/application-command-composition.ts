@@ -190,6 +190,8 @@ const ELECTRON_NATIVE_COMMAND_NAMES = Object.freeze([
   'pptx-draft:get',
   'pptx-draft:accept',
   'pptx-draft:reject',
+  'manuscript-proposal:accept',
+  'manuscript-proposal:reject',
 
   'sessions:open-recovery-folder',
   'specialist:get-handoff-events',

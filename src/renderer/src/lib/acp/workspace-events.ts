@@ -794,7 +794,8 @@ const applyWorkspaceRuntimeEvent = async (
       timestamp: event.timestamp,
       promptMessageId: event.promptMessageId,
       content,
-      image
+      image,
+      ...(event.manuscriptProposal ? { manuscriptProposal: event.manuscriptProposal } : {})
     })
     return true
   }
@@ -1291,7 +1292,8 @@ const applyWorkspaceRuntimeEventBatch = async (
       eventId: event.id,
       timestamp: event.timestamp,
       promptMessageId: event.promptMessageId,
-      content
+      content,
+      ...(event.manuscriptProposal ? { manuscriptProposal: event.manuscriptProposal } : {})
     })
     recordAppliedTextChunk(event, content)
   }

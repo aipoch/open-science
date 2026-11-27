@@ -33,6 +33,7 @@ import {
 } from './primitives'
 import { sanitizeTurnOutcome } from './turn-outcome'
 import { harnessTurnJournalSchema } from '../harness-turn-contract'
+import { sanitizeManuscriptProposal } from '../manuscript-proposal'
 
 const MESSAGE_ROLES = new Set<PersistedMessageRole>(['user', 'agent'])
 
@@ -413,6 +414,8 @@ export const sanitizeMessage = (
   const structuredOutputEvidence = sanitizeStructuredOutputEvidence(
     message.structuredOutputEvidence
   )
+  const manuscriptProposal =
+    role === 'agent' ? sanitizeManuscriptProposal(message.manuscriptProposal) : undefined
 
   if (streamId) sanitized.streamId = streamId
   if (attribution) sanitized.attribution = attribution
@@ -466,6 +469,7 @@ export const sanitizeMessage = (
       sanitized.harnessTurnInvalid = true
   }
   if (structuredOutputEvidence) sanitized.structuredOutputEvidence = structuredOutputEvidence
+  if (manuscriptProposal) sanitized.manuscriptProposal = manuscriptProposal
   if (
     message.structuredOutputEvidenceInvalid === true ||
     (message.structuredOutputEvidence !== undefined && !structuredOutputEvidence)

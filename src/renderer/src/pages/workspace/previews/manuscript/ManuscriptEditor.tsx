@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useId,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState
+} from 'react'
 import type { KeyboardEvent } from 'react'
 import { ManuscriptLinkHover } from './ManuscriptLinkHover'
 import ManuscriptToolbar, { type StyleChoice, type ToolbarPanel } from './ManuscriptToolbar'
@@ -20,17 +29,27 @@ import {
   insertManuscriptTable
 } from './live-markdown'
 import './manuscript-tables.css'
-import { markdownToEditorDom } from './markdown-codec'
+import { editorDomToMarkdown, markdownToEditorDom } from './markdown-codec'
 import { blockIcons } from './block-icons'
 import { slashRange, slashGroups, positionSlashMenu } from './slash-commands'
 import { editorRange, positionPlaceholder, positionToolbar } from './selection-overlays'
 import './ManuscriptEditor.css'
+
+export type ManuscriptEditorHandle = {
+  getMarkdown: () => string
+  reset: (markdown: string) => void
+}
 
 type Props = {
   initialMarkdown: string
   documentName: string
   onAskAI?: (quote: string) => void
   onDirtyChange?: (dirty: boolean) => void
+  onSave?: () => void | Promise<void>
+  saving?: boolean
+  saveError?: string
+  onViewLatest?: () => void
+  hasConflict?: boolean
 }
 
 const headings = [1, 2, 3, 4, 5, 6] as const
@@ -43,12 +62,20 @@ function placeSelection(host: HTMLElement, range: Range): void {
   selection?.addRange(range)
 }
 
-export default function ManuscriptEditor({
-  initialMarkdown,
-  documentName,
-  onAskAI,
-  onDirtyChange
-}: Props): React.JSX.Element {
+const ManuscriptEditor = forwardRef<ManuscriptEditorHandle, Props>(function ManuscriptEditor(
+  {
+    initialMarkdown,
+    documentName,
+    onAskAI,
+    onDirtyChange,
+    onSave,
+    saving = false,
+    saveError,
+    onViewLatest,
+    hasConflict = false
+  },
+  ref
+): React.JSX.Element {
   const { t } = useTranslation()
   const id = useId()
   const editor = useRef<HTMLDivElement>(null)
@@ -176,6 +203,24 @@ export default function ManuscriptEditor({
       captureSelection()
     })
   }, [captureSelection])
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      getMarkdown: () => (editor.current ? editorDomToMarkdown(editor.current) : initial.current),
+      reset: (markdown: string) => {
+        const host = editor.current
+        if (!host) return
+        initial.current = markdown
+        host.replaceChildren(markdownToEditorDom(markdown, host.dataset.taskLabel))
+        baseline.current = host.innerHTML
+        savedRange.current = null
+        updateDirty(false)
+        scheduleSelection()
+      }
+    }),
+    [ref, scheduleSelection]
+  )
 
   useEffect(() => {
     const host = editor.current!
@@ -393,6 +438,28 @@ export default function ManuscriptEditor({
 
   return (
     <section className="manuscript-editor" onKeyDown={keyDown}>
+      {onSave && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border-300/50 px-3 py-2">
+          <button
+            type="button"
+            className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-50"
+            disabled={saving}
+            onClick={() => void onSave()}
+          >
+            {saving ? t('Saving…') : t('Save changes')}
+          </button>
+          {saveError ? (
+            <span role="alert" className="text-xs text-destructive">
+              {saveError}
+            </span>
+          ) : null}
+          {hasConflict && onViewLatest ? (
+            <button type="button" className="text-xs underline" onClick={onViewLatest}>
+              {t('View latest version')}
+            </button>
+          ) : null}
+        </div>
+      )}
       <div className="ms-editor-viewport" onFocus={scheduleSelection} onBlur={scheduleSelection}>
         <div className="ms-editor-scroll" ref={viewport}>
           <div className="ms-editor-sheet" ref={sheet}>
@@ -613,4 +680,6 @@ export default function ManuscriptEditor({
       </div>
     </section>
   )
-}
+})
+
+export default ManuscriptEditor
