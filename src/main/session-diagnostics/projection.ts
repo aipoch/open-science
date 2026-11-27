@@ -3,6 +3,10 @@ import { readHarnessErrorDiagnostics } from '../../shared/failure/contract'
 import { diagnosticText, projectDiagnosticError, type DiagnosticTextOptions } from './detail'
 import { AGENT_FRAMEWORK_ID_VALUES, isAgentFrameworkId } from '../../shared/agent-framework-id'
 import { credentialDiagnosticSchema } from '../credential-identity/diagnostic'
+import {
+  OPENCODE_CLASSIFICATION_FAILURE_EVENT,
+  openCodeClassificationDiagnosticSchema
+} from '../diagnostics/opencode-classification'
 
 /** Diagnostic projections keep only known evidence fields and bounded redacted error text. */
 type ObjectValue = Record<string, unknown>
@@ -404,6 +408,11 @@ export function projectDiagnosticLog(
     if (identifier(source[key])) result[key] = diagnosticText(source[key], options, 200)
   if (typeof source.msg === 'string') result.event = diagnosticText(source.msg, options, 2_000)
   const data = object(source.data)
+  if (source.scope === 'acp-connection' && source.msg === OPENCODE_CLASSIFICATION_FAILURE_EVENT) {
+    const event = openCodeClassificationDiagnosticSchema.safeParse(data)
+    if (event.success) result.diagnostics = event.data
+    return result
+  }
   const diagnostic = fields(data, options)
   if (
     source.scope === 'acp-bridge' &&
