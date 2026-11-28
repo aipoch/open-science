@@ -1,11 +1,25 @@
+import { joinCenteredFigureCaptions } from './centered-figure-captions.js'
 import {
-  appendLayoutUnitText,
+  type Rect,
+  bounds,
+  nativeOrderedRows,
+  nativeProseProofDomain,
+  nativeProseRowOverlap,
+  nativeReferencePreprintLocator,
+  nativeReferenceText,
+  nativeTextOverlapsProof,
   nativeAffineTextItem,
   nativeContentsUpright,
   nativeHorizontalSourceItem,
   nativeReferenceItems
 } from './layout-evidence.js'
-import { standaloneContactLine, terminal, wordCount } from './layout-text.js'
+export { isPdfTranslationCaption } from './layout-text.js'
+import {
+  isPdfTranslationCaption,
+  standaloneContactLine,
+  terminal,
+  wordCount
+} from './layout-text.js'
 import {
   joinNativeClauseBelowOpeningFigure,
   joinNativeBodyAcrossOpeningFloats,
@@ -118,7 +132,6 @@ export type PdfLayoutPage = {
   rotation: number
   items: PdfLayoutTextItem[]
 }
-type Rect = { x: number; y: number; right: number; bottom: number }
 type Item = PdfLayoutTextItem &
   Rect & {
     index: number
@@ -206,12 +219,6 @@ function joinCaptionLines(lines: string[], pageWords: ReadonlySet<string>): stri
 
 const median = (values: number[]): number =>
   [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)] ?? 9
-const bounds = (items: Rect[]): Rect => ({
-  x: Math.min(...items.map((i) => i.x)),
-  y: Math.min(...items.map((i) => i.y)),
-  right: Math.max(...items.map((i) => i.right)),
-  bottom: Math.max(...items.map((i) => i.bottom))
-})
 function joinLines(left: string, right: string): string {
   if (!left) return right
   if (/[A-Za-z]-$/.test(left) && /^[a-z]/.test(right)) {
@@ -26263,24 +26270,6 @@ function continuousBodyWrap(
   )
 }
 
-const boundedFigureProseReference = (text: string): boolean =>
-  /^(?:(?:Extended Data\s+)?(?:Figure|Fig\.))\s*\d+\s*\((?:(?:upper|lower)\s+)?(?:left|right)\)\s+plots?\s+\p{Lu}/u.test(
-    text
-  ) ||
-  /^(?:(?:Extended Data\s+)?(?:Figure|Fig\.))\s*\d+(?:\s*\([a-z]\))?\s+tests\s+(?:the|this|that|these|those|a|an|our|their|its|both|each|some|several|multiple|one|two|\d+)\s+\p{L}/iu.test(
-    text
-  ) ||
-  /^(?:(?:Extended Data\s+)?(?:Figure|Fig\.))\s*\d+(?:\s*\([a-z]\))?\s+on\s+the\s+(?:(?:upper|lower)\s+)?(?:left|right)\s+(?:(?:also|further)\s+)?(?:shows?|illustrates?|depicts?|presents?|summari[sz]es?|reports?|provides?|flips|clarifies|assesses|compares?|demonstrates?|contains?|lists?|is|are)\b/iu.test(
-    text
-  )
-export const isPdfTranslationCaption = (text: string): boolean =>
-  !boundedFigureProseReference(text) &&
-  /^(?:Table|Tab\.|(?:(?:Extended Data\s+)?(?:Figure|Fig\.)))\s*\d/i.test(text) &&
-  // A sentence referring to a figure/table is body prose. Only exclude an
-  // explicit finite verb without the punctuation that introduces a caption.
-  !/^(?:Table|Tab\.|(?:(?:Extended Data\s+)?(?:Figure|Fig\.)))\s*\d+(?:\s*\([a-z]\))?(?:\s+and\s+(?:Table|Tab\.|(?:(?:Extended Data\s+)?(?:Figure|Fig\.)))\s*\d+(?:\s*\([a-z]\))?)?\s+(?:shows?|illustrates?|visuali[sz]es?|depicts?|presents?|summari[sz]es?|reports?|provides?|flips|clarifies|assesses|compares?|demonstrates?|contains?|lists?|is|are)\b/iu.test(
-    text
-  )
 const captionLabel = /^(?:Table|Tab\.|(?:(?:Extended Data\s+)?(?:Figure|Fig\.)))\s*\d+[.:]\s/iu
 // Some publishers place a second, non-visible caption text stream inside the
 // figure Form. PDF.js exposes both streams at nearly the same baseline, which
@@ -35472,9 +35461,7 @@ export function groupPdfTranslationPages(raw: {
   joinNativeCenteredTableCaptionParagraphs(finalUnits, pages, raw.pages, lexicon)
   joinCenteredTableCaptionPhrase(finalUnits, raw.pages)
   joinNativeSmallCapsTableCaption(finalUnits, raw.pages)
-  joinNativeCenteredCaptionTails(finalUnits, raw.pages)
-  joinNativeCenteredFigureCaptions(finalUnits, raw.pages)
-  joinNativeCenteredCaptionsBeforeHeading(finalUnits, raw.pages)
+  joinCenteredFigureCaptions(finalUnits, raw.pages)
   joinNativeCaptionPanelRange(finalUnits, raw.pages)
   joinNativeCaptionRatioTail(finalUnits, raw.pages)
   joinNativeCaptionIndexedExcitation(finalUnits, raw.pages)
@@ -42889,8 +42876,6 @@ function retainNativeQuotedReferenceColumn(units: LayoutUnit[], pages: PdfLayout
   }
 }
 
-const nativeReferencePreprintLocator = /^\p{L}{2,12}:\d{4}\.\d{4,5}(?:v\d+)?$/u
-
 // A centered bibliography can leave short rows of its initial numbered list
 // eligible. Confirm their native hanging rail between numbered entry starts.
 function retainNativeCenteredNumberedReferences(
@@ -49987,544 +49972,6 @@ function joinNativeSmallCapsTableCaption(units: LayoutUnit[], pages: PdfLayoutPa
     head.originalStrings.push(...tail.originalStrings)
     head.fragments.push(...tail.fragments)
     units.splice(at + 2, 1)
-  }
-}
-
-// The native page boundary or consecutive figure numbers corroborate a caption ending.
-// Keep both native regions for the writer, with one complete source sentence.
-function joinNativeCenteredCaptionTails(units: LayoutUnit[], pages: PdfLayoutPage[]): void {
-  const pairs = units.flatMap((head, index) => {
-    const tail = units[index + 1],
-      first = head.fragments[0],
-      end = tail?.fragments[0],
-      passiveLead = /^FIG\. ([1-9]\d*): .+\b(?:is|are|was|were)$/u.exec(head.source),
-      passivePhrase =
-        Boolean(passiveLead) && /^[a-z]{3,}ed(?: [a-z-]+){2,8}\.$/u.test(tail?.source ?? ''),
-      label = passivePhrase ? passiveLead : /^Fig(?:ure|\.) ([1-9]\d*)[.:] /u.exec(head.source),
-      terminalPhrase =
-        /\b(?:in|over|within) the [a-z]{3,}$/u.test(head.source) &&
-        /^[a-z]{3,} [a-z]{3,}$/u.test(tail?.source ?? '')
-    const coordinated =
-      /\band the$/u.test(head.source) && /^(?:[a-z-]+ ){3,7}[a-z-]+\.$/u.test(tail?.source ?? '')
-    const parenthesized =
-      /\. The [A-Za-z][A-Za-z0-9-]*\([a-z-]{3,}\)$/u.test(head.source) &&
-      /^[a-z]{3,}s [a-z]{3,}(?: [A-Za-z-]+){2,12}\.$/u.test(tail?.source ?? '')
-    const enumeratedSubject =
-      /^Fig(?:ure|\.) [1-9]\d*: \p{Lu}\p{Ll}{2,}ing [^,.!?]{5,60}, \p{Ll}{2,}ing [^,.!?]{5,60}, \p{Ll}{2,}ing [^,.!?]{5,60}$/u.test(
-        head.source
-      ) &&
-      /^to [a-z]{3,}(?: [a-z]{2,}){3,14} (?:is|are) (?:an?|the) [^.!?]{12,80}\.$/u.test(
-        tail?.source ?? ''
-      )
-    const shortEnding =
-      /\b(?:different|various)$/u.test(head.source) &&
-      /^[a-z]+(?: [a-z-]+){1,3}\.$/u.test(tail?.source ?? '')
-    const styledSeries =
-      !terminalPhrase &&
-      !coordinated &&
-      !parenthesized &&
-      !enumeratedSubject &&
-      !shortEnding &&
-      label?.[0].startsWith('Figure ') &&
-      !terminal(head.source) &&
-      /^[a-z][\p{L}\p{N}-]*(?: [\p{L}\p{N}-]+){0,7}\.$/u.test(tail?.source ?? '')
-    const styledLabel = terminalPhrase || parenthesized
-    if (
-      !label ||
-      !isPdfTranslationCaption(head.source) ||
-      !tail ||
-      (!passivePhrase &&
-        !terminalPhrase &&
-        !coordinated &&
-        !parenthesized &&
-        !enumeratedSubject &&
-        !shortEnding &&
-        !styledSeries) ||
-      [head, tail].some(
-        (unit) =>
-          unit.sourceOnly ||
-          unit.preserve ||
-          unit.fragments.length !== 1 ||
-          unit.risks.some((risk) => risk !== 'possible-continuation')
-      ) ||
-      first.page !== end.page
-    )
-      return []
-    const page = pages[first.page - 1],
-      rect = first.rect,
-      next = end.rect,
-      h = rect.font,
-      items = [...head.items, ...tail.items].map((key) => Number(key.split(':')[1]))
-    if (
-      !page ||
-      page.rotation !== 0 ||
-      rect.right - rect.x < page.width * 0.25 ||
-      next.right - next.x >
-        (rect.right - rect.x) *
-          (enumeratedSubject
-            ? 0.8
-            : parenthesized || passivePhrase || styledSeries
-              ? 0.72
-              : terminalPhrase || coordinated
-                ? 0.36
-                : 0.3) ||
-      Math.abs(rect.x + rect.right - next.x - next.right) > h * 0.12 ||
-      next.y - rect.y < h * (terminalPhrase ? 1.4 : 1) ||
-      next.y - rect.y > h * (terminalPhrase ? 1.6 : 1.4) ||
-      items.some((item, n) => n > 0 && item <= items[n - 1])
-    )
-      return []
-    const native = items.map((i) => page.items[i]),
-      at = head.items.length,
-      anchor = native[styledSeries ? 3 : styledLabel ? 1 : 0],
-      last = native[at],
-      section =
-        coordinated || parenthesized || enumeratedSubject
-          ? page.items.slice(items[at] + 1).find((item) => item.str.trim())
-          : undefined
-    const lineBreak = enumeratedSubject ? page.items[items[at] - 1] : undefined
-    if (
-      // An enumerated caption subject can wrap before its shared predicate.
-      (enumeratedSubject &&
-        (at !== 1 ||
-          tail.items.length !== 1 ||
-          items[at] !== items[0] + 2 ||
-          !lineBreak?.hasEOL ||
-          lineBreak.str.trim() !== '' ||
-          lineBreak.width !== 0 ||
-          lineBreak.height !== 0 ||
-          Math.abs(rect.x + rect.right - page.width) > h * 0.12 ||
-          !section ||
-          !nativeHorizontalSourceItem(section) ||
-          section.fontName === anchor.fontName ||
-          section.height <= h * 1.15 ||
-          section.height >= h * 1.35 ||
-          section.transform[4] >= rect.x ||
-          section.transform[4] + section.width <= rect.right ||
-          last.transform[5] - section.transform[5] < h * 2 ||
-          last.transform[5] - section.transform[5] > h * 3)) ||
-      // Both variants require a styled number and two native rows.
-      (styledLabel &&
-        (at !== 2 ||
-          tail.items.length !== 1 ||
-          native[0]?.str !== label[0].trimEnd() ||
-          native[0].fontName === anchor?.fontName)) ||
-      (terminalPhrase && page.items.slice(items.at(-1)! + 1).some((item) => item.str.trim())) ||
-      (coordinated &&
-        (at !== 1 ||
-          tail.items.length !== 1 ||
-          anchor?.str.trim() !== head.source ||
-          !anchor.hasEOL ||
-          last?.str.trim() !== tail.source ||
-          Math.abs(rect.x + rect.right - page.width) > h * 0.1 ||
-          rect.right - rect.x < page.width * 0.6 ||
-          !section ||
-          !nativeHorizontalSourceItem(section) ||
-          !/^Acknowledg(?:e)?ments?\.?$/u.test(section.str) ||
-          section.fontName === anchor.fontName ||
-          section.transform[4] >= rect.x ||
-          last.transform[5] - section.transform[5] < h * 1.8 ||
-          last.transform[5] - section.transform[5] > h * 2.8)) ||
-      // A body row with wider rails corroborates the centered caption's shorter second row.
-      (parenthesized &&
-        (!anchor?.hasEOL ||
-          !section ||
-          !nativeHorizontalSourceItem(section) ||
-          section.fontName !== anchor.fontName ||
-          section.height <= h * 1.05 ||
-          section.height >= h * 1.2 ||
-          section.transform[4] >= rect.x ||
-          rect.x - section.transform[4] > h ||
-          last.transform[5] - section.transform[5] < h * 2 ||
-          last.transform[5] - section.transform[5] > h * 3 ||
-          !page.items.some(
-            (item) =>
-              nativeHorizontalSourceItem(item) &&
-              item.fontName === section.fontName &&
-              item.height === section.height &&
-              Math.abs(item.transform[5] - section.transform[5]) < h * 0.02 &&
-              item.transform[4] + item.width >= rect.right &&
-              Math.abs(
-                section.transform[4] + item.transform[4] + item.width - rect.x - rect.right
-              ) <
-                h * 0.12
-          ))) ||
-      // A separated bold label followed by two centered body rows is corroborated below.
-      (styledSeries &&
-        (at < 4 ||
-          native[0]?.str !== 'Figure' ||
-          native[1]?.str !== label[1] ||
-          native[2]?.str !== '.' ||
-          !native[0]?.fontName ||
-          native[0].fontName !== native[1].fontName ||
-          native[0].fontName !== native[2].fontName ||
-          native[0].fontName === anchor?.fontName ||
-          native.at(-1)?.str !== '.' ||
-          items[at] !== items[at - 1] + 2 ||
-          !page.items[items[at] - 1]?.hasEOL ||
-          page.items[items[at] - 1].str.trim() ||
-          page.items.slice(items[0], items.at(-1)! + 1).filter((item) => item.str.trim()).length !==
-            native.length)) ||
-      native.some(
-        (item, n) =>
-          !nativeHorizontalSourceItem(item) ||
-          (!(styledLabel && n === 0) &&
-            !(styledSeries && n < 3) &&
-            item.fontName !== anchor.fontName) ||
-          item.height !== anchor.height ||
-          Math.abs(item.transform[5] - (n < at ? anchor : last).transform[5]) > h * 0.02
-      ) ||
-      page.items.slice(items[at - 1] + 1, items[at]).some((item) => item.str.trim())
-    )
-      return []
-    if (passivePhrase) {
-      // A centered, separately styled lettered heading anchors both caption rows to one rail.
-      const [marker, heading] = page.items.slice(items[at] + 1).filter((item) => item.str.trim())
-      const domain = nativeProseProofDomain(native)
-      if (
-        at !== 1 ||
-        tail.items.length !== 1 ||
-        items[at] !== items[0] + 1 ||
-        !anchor.hasEOL ||
-        anchor.str.trim() !== head.source ||
-        last.str.trim() !== tail.source ||
-        !domain ||
-        !marker ||
-        !heading ||
-        ![marker, heading].every(nativeHorizontalSourceItem) ||
-        !/^[A-Z]\.$/u.test(marker.str) ||
-        !/^\p{Lu}[\p{L}-]+(?: [\p{L}-]+){1,5}$/u.test(heading.str) ||
-        marker.fontName !== heading.fontName ||
-        marker.fontName === anchor.fontName ||
-        marker.height !== heading.height ||
-        heading.height < h * 0.8 ||
-        heading.height >= h ||
-        Math.abs(marker.transform[5] - heading.transform[5]) > h * 0.02 ||
-        heading.transform[4] < marker.transform[4] + marker.width ||
-        last.transform[5] - heading.transform[5] < h * 3 ||
-        last.transform[5] - heading.transform[5] > h * 5 ||
-        Math.abs(marker.transform[4] + heading.transform[4] + heading.width - rect.x - rect.right) >
-          h * 0.12 ||
-        page.items.some(
-          (item, index) => !items.includes(index) && nativeProseRowOverlap(item, domain)
-        )
-      )
-        return []
-    }
-    return [
-      {
-        head,
-        tail,
-        page: first.page,
-        number: Number(label[1]),
-        font: anchor.fontName,
-        styledSeries: Boolean(styledSeries),
-        labelFont: native[0].fontName,
-        size: h,
-        witnessedEnding:
-          passivePhrase || terminalPhrase || coordinated || parenthesized || enumeratedSubject
-      }
-    ]
-  })
-  const confirmed = new Set(pairs.filter((pair) => pair.witnessedEnding)),
-    repeated = pairs.filter((pair) => !pair.witnessedEnding && !pair.styledSeries)
-  for (let index = 0; index + 2 < repeated.length; index++) {
-    const a = repeated[index],
-      run = repeated.slice(index, index + 3)
-    if (
-      run.every(
-        (p, n) =>
-          p.number === a.number + n &&
-          p.page >= a.page &&
-          p.page <= a.page + 1 &&
-          p.tail.source === a.tail.source &&
-          p.font === a.font
-      )
-    )
-      for (const pair of run) confirmed.add(pair)
-  }
-  const styled = pairs.filter((pair) => pair.styledSeries)
-  for (let index = 0; index + 3 < styled.length; index++) {
-    const run = styled.slice(index, index + 4),
-      first = run[0]
-    if (
-      run.every(
-        (pair, n) =>
-          pair.number === first.number + n &&
-          pair.page >= first.page &&
-          pair.page <= first.page + 1 &&
-          pair.labelFont === first.labelFont &&
-          pair.font === first.font &&
-          pair.size === first.size
-      )
-    )
-      for (const pair of run) confirmed.add(pair)
-  }
-  for (const { head, tail } of confirmed) {
-    appendLayoutUnitText(head, tail)
-    units.splice(units.indexOf(tail), 1)
-  }
-}
-
-// Same-pitch centered caption rows with one body face can end above a centered section heading.
-function joinNativeCenteredCaptionsBeforeHeading(
-  units: LayoutUnit[],
-  pages: PdfLayoutPage[]
-): void {
-  for (let at = 0; at + 2 < units.length; at++) {
-    const head = units[at],
-      anchor = /^Figure [1-9]\d{0,2}:/u.exec(head.source)?.[0],
-      pageNumber = head.fragments[0]?.page,
-      page = pages[pageNumber - 1]
-    if (!anchor || terminal(head.source) || !page || page.rotation) continue
-    const end = units.slice(at + 1, at + 3).findIndex((unit) => terminal(unit.source))
-    if (end < 0) continue
-    const length = end + 2,
-      group = units.slice(at, at + length),
-      heading = units[at + length]
-    if (
-      !heading ||
-      heading.items.length !== 1 ||
-      !/^\p{Lu}[\p{L}]+(?: [\p{L}-]+){1,7}$/u.test(heading.source) ||
-      [...group, heading].some(
-        (unit) =>
-          unit.sourceOnly ||
-          unit.preserve ||
-          unit.figure ||
-          unit.referenceBoundary ||
-          unit.fragments.length !== 1 ||
-          unit.fragments[0].page !== pageNumber ||
-          unit.risks.some((risk) => risk !== 'possible-continuation')
-      )
-    )
-      continue
-    const ids = group.flatMap((unit) => unit.items.map((key) => Number(key.split(':')[1]))),
-      parts = ids.map((index) => page.items[index]),
-      [label, lead] = parts,
-      headingIndex = Number(heading.items[0].split(':')[1]),
-      title = page.items[headingIndex]
-    if (
-      ![...parts, title].every(nativeHorizontalSourceItem) ||
-      label.str !== anchor ||
-      label.fontName === lead.fontName ||
-      label.fontName !== title.fontName ||
-      label.hasEOL ||
-      ids.some(
-        (id, n) =>
-          n > 0 &&
-          (id <= ids[n - 1] || page.items.slice(ids[n - 1] + 1, id).some((item) => item.str.trim()))
-      ) ||
-      headingIndex <= ids.at(-1)! ||
-      page.items.slice(ids.at(-1)! + 1, headingIndex).some((item) => item.str.trim())
-    )
-      continue
-    const rows = nativeOrderedRows(parts),
-      em = lead.height,
-      center = (first: PdfLayoutTextItem, last = first): number =>
-        (first.transform[4] + last.transform[4] + last.width) / 2,
-      aligned = (left: number, right: number): boolean => Math.abs(left - right) < em * 0.08
-    if (!rows || rows.length < 4 || rows.length > 7 || rows[0].length !== 2) continue
-    const pitch = lead.transform[5] - rows[1][0].transform[5],
-      tail = parts.at(-1)!,
-      domain = nativeProseProofDomain(parts)
-    if (
-      !domain ||
-      pitch < em * 1.15 ||
-      pitch > em * 1.35 ||
-      lead.transform[4] - label.transform[4] - label.width < 0 ||
-      lead.transform[4] - label.transform[4] - label.width > em * 0.6 ||
-      Math.abs(label.height - em) > em * 0.02 ||
-      !aligned(center(title), page.width / 2) ||
-      title.height < em * 1.06 ||
-      title.height > em * 1.2 ||
-      tail.transform[5] - title.transform[5] < pitch * 2 ||
-      !/^[a-z]/u.test(tail.str) ||
-      tail.width >= (domain.right - domain.x) * 0.84 ||
-      rows.some(
-        (row, n) =>
-          !aligned(
-            center(row[0], row.at(-1)!),
-            n === 0
-              ? page.width / 2
-              : n === rows.length - 1
-                ? (page.width + label.width) / 2
-                : center(lead)
-          ) ||
-          (n > 0 && row.length !== 1) ||
-          Math.abs(lead.transform[5] - row[0].transform[5] - pitch * n) > em * 0.04 ||
-          Math.abs(row[0].height - em) > em * 0.02 ||
-          row.at(-1)!.fontName !== lead.fontName ||
-          (n < rows.length - 1 && !row.at(-1)!.hasEOL)
-      ) ||
-      page.items.some((item, index) => !ids.includes(index) && nativeProseRowOverlap(item, domain))
-    )
-      continue
-    head.source = group.map((unit) => unit.source).join(' ')
-    for (const tail of group.slice(1)) {
-      head.items.push(...tail.items)
-      head.originalStrings.push(...tail.originalStrings)
-      head.fragments.push(...tail.fragments)
-    }
-    head.risks = []
-    units.splice(at + 1, length - 1)
-  }
-}
-
-// Repeated centered figure captions can be split by inline lowered symbols or
-// a short centered last row. Keep their native writer fragments and source order.
-function joinNativeCenteredFigureCaptions(units: LayoutUnit[], pages: PdfLayoutPage[]): void {
-  const series = units.flatMap((head, at) => {
-    const label = /^FIG\. ([1-9]\d{0,2}): /u.exec(head.source),
-      group = units.slice(at, at + 3),
-      origin = head.fragments[0].page,
-      page = pages[origin - 1]
-    if (
-      !label ||
-      !page ||
-      page.rotation ||
-      group.length !== 3 ||
-      group.some(
-        (unit) =>
-          unit.sourceOnly ||
-          unit.preserve ||
-          unit.figure ||
-          unit.referenceBoundary ||
-          unit.fragments.some((fragment) => fragment.page !== origin) ||
-          unit.risks.some((risk) => risk !== 'possible-continuation')
-      )
-    )
-      return []
-    const [first, middle] = group,
-      indices = group.flatMap((unit) => unit.items.map((key) => Number(key.split(':')[1]))),
-      native = indices.map((index) => page.items[index]),
-      strings = group.flatMap((unit) => unit.originalStrings),
-      used = new Set(indices),
-      domain = native.every(nativeHorizontalSourceItem) && nativeProseProofDomain(native),
-      last = indices.at(-1)!
-    if (
-      !domain ||
-      !nativeReferenceText(native) ||
-      native.some((item, n) => item.str !== strings[n]) ||
-      domain.x <= page.width / 2 ||
-      domain.right >= page.width ||
-      indices.some((index, n) => n > 0 && index <= indices[n - 1]) ||
-      page.items.some(
-        (item, index) =>
-          !used.has(index) &&
-          (nativeProseRowOverlap(item, domain) ||
-            (index > indices[0] && index < last && item.str.trim()))
-      )
-    )
-      return []
-    const font = native[0].height,
-      anchorFont = native[0].fontName,
-      rows: PdfLayoutTextItem[][] = [],
-      main = (item: PdfLayoutTextItem): boolean => Math.abs(item.height - font) < font * 0.03,
-      endX = (item: PdfLayoutTextItem): number => item.transform[4] + item.width
-    for (const item of native) {
-      const row = rows.at(-1),
-        previous = row?.at(-1),
-        displacement = (row?.[0].transform[5] ?? 0) - item.transform[5]
-      if (main(item) && (!row || displacement > font * 0.8)) {
-        rows.push([item])
-      } else if (
-        row &&
-        previous &&
-        item.transform[4] >= endX(previous) - font * 0.05 &&
-        (main(item)
-          ? Math.abs(displacement) < font * 0.02
-          : item.height >= font * 0.5 &&
-            item.height <= font * 0.8 &&
-            displacement > font * 0.05 &&
-            displacement < font * 0.3 &&
-            main(previous) &&
-            /^[A-Z]$/u.test(previous.str) &&
-            /^[A-Za-z0-9]{1,6}$/u.test(item.str) &&
-            Math.abs(endX(previous) - item.transform[4]) < font * 0.05)
-      ) {
-        row.push(item)
-      } else return []
-    }
-    const pitch = (rows[0]?.[0].transform[5] ?? 0) - (rows[1]?.[0].transform[5] ?? 0),
-      axis = (rows[0][0].transform[4] + endX(rows[0].at(-1)!)) / 2,
-      finalRow = rows.at(-1)!,
-      ending = finalRow.at(-1)!,
-      following = page.items.slice(last + 1).find((item) => item.str.trim()),
-      completeSource = group
-        .map((unit) => unit.source)
-        .join(' ')
-        .replace(/\b([A-Z]) \.$/u, '$1.'),
-      roundParenthetical = /\([^()]+\)$/u.test(completeSource)
-    if (
-      rows.length < 5 ||
-      rows.length > 8 ||
-      pitch < font ||
-      pitch > font * 1.4 ||
-      rows.some((row, n) => {
-        const left = row[0],
-          right = row.at(-1)!
-        const end = page.items.indexOf(right)
-        const next = page.items.indexOf(rows[n + 1]?.[0])
-        return (
-          Math.abs((left.transform[4] + endX(right)) / 2 - axis) >= font * 0.07 ||
-          (n > 0 &&
-            Math.abs(rows[n - 1][0].transform[5] - left.transform[5] - pitch) >= font * 0.05) ||
-          !row.some((item) => main(item) && item.fontName === anchorFont) ||
-          row.slice(0, -1).some((item) => item.hasEOL === true) ||
-          (right.hasEOL !== true &&
-            !page.items
-              .slice(end + 1, next < 0 ? undefined : next)
-              .some((item) => !item.str.trim() && item.hasEOL === true))
-        )
-      }) ||
-      (!terminal(completeSource) && !roundParenthetical) ||
-      terminal(first.source) ||
-      terminal(middle.source) ||
-      endX(ending) - finalRow[0].transform[4] > (domain.right - domain.x) * 0.6 ||
-      !following ||
-      !nativeHorizontalSourceItem(following) ||
-      Math.abs(following.transform[4] - domain.x) > font ||
-      ending.transform[5] - following.transform[5] < pitch * 2
-    )
-      return []
-    return [
-      {
-        head,
-        group,
-        completeSource,
-        number: Number(label[1]),
-        page: origin,
-        axis,
-        pitch,
-        font,
-        anchorFont
-      }
-    ]
-  })
-  const confirmed = new Set<(typeof series)[number]>()
-  for (let index = 0; index + 2 < series.length; index++) {
-    const run = series.slice(index, index + 3),
-      first = run[0]
-    if (
-      run.every(
-        (candidate, n) =>
-          candidate.number === first.number + n &&
-          candidate.page === first.page + n &&
-          Math.abs(candidate.axis - first.axis) < first.font * 0.07 &&
-          Math.abs(candidate.pitch - first.pitch) < first.font * 0.05 &&
-          candidate.anchorFont === first.anchorFont
-      )
-    )
-      for (const candidate of run) confirmed.add(candidate)
-  }
-  for (const { head, group, completeSource } of confirmed) {
-    const tails = group.slice(1)
-    head.source = completeSource
-    head.items.push(...tails.flatMap((unit) => unit.items))
-    head.originalStrings.push(...tails.flatMap((unit) => unit.originalStrings))
-    head.fragments.push(...tails.flatMap((unit) => unit.fragments))
-    head.risks = head.risks.filter((risk) => risk !== 'possible-continuation')
-    units.splice(units.indexOf(head) + 1, tails.length)
   }
 }
 
@@ -70718,37 +70165,6 @@ function nativeClosedReferencePreamble(
   )
 }
 
-// Use the same native font extent for owned text and competing text.
-function nativeProseProofDomain(items: PdfLayoutTextItem[]): Rect | undefined {
-  const rects: Rect[] = []
-  for (const item of items) {
-    if (!item.str.trim()) continue
-    if (
-      item.transform.length !== 6 ||
-      ![...item.transform, item.width, item.height].every(Number.isFinite) ||
-      item.transform[0] <= 0 ||
-      item.transform[3] <= 0 ||
-      item.transform[1] !== 0 ||
-      item.transform[2] !== 0 ||
-      item.width < 0 ||
-      item.height <= 0 ||
-      !Number.isFinite(item.fontAscent) ||
-      !Number.isFinite(item.fontDescent)
-    )
-      return undefined
-    const ascent = item.fontAscent!,
-      descent = item.fontDescent!
-    if (ascent <= descent) return undefined
-    rects.push({
-      x: item.transform[4],
-      right: item.transform[4] + item.width,
-      y: item.transform[5] + item.height * descent,
-      bottom: item.transform[5] + item.height * ascent
-    })
-  }
-  return rects.length ? bounds(rects) : undefined
-}
-
 // PDF.js can keep a function's closing parenthesis and relation in one run.
 // Borrow that terminal packet only from the whole closed mathematical owner;
 // the caller independently checks every source/font and the complete limit.
@@ -71262,50 +70678,6 @@ function nativeCompoundLimit(
   )
     ? []
     : [unit, sup]
-}
-
-function nativeTextOverlapsProof(item: PdfLayoutTextItem, domain: Rect): boolean {
-  if (!item.str.trim()) return false
-  const rect = nativeProseProofDomain([item])
-  return (
-    !rect ||
-    (rect.x < domain.right &&
-      rect.right >= domain.x &&
-      rect.bottom > domain.y &&
-      rect.y < domain.bottom)
-  )
-}
-
-// Rotated margin text must be bounded in its own axes before testing a prose row.
-function nativeProseRowOverlap(item: PdfLayoutTextItem, domain: Rect): boolean {
-  if (item.transform[1] === 0 && item.transform[2] === 0)
-    return nativeTextOverlapsProof(item, domain)
-  const [a, b, c, d, x, y] = item.transform,
-    advance = Math.hypot(a, b),
-    ascent = item.fontAscent,
-    descent = item.fontDescent
-  if (!item.str.trim()) return false
-  if (
-    item.fontVertical !== false ||
-    item.dir !== 'ltr' ||
-    item.width <= 0 ||
-    ![...item.transform, item.width, ascent, descent].every(Number.isFinite) ||
-    advance <= 0 ||
-    ascent! <= descent!
-  )
-    return true
-  const corners = [0, item.width].flatMap((offset) =>
-    [descent!, ascent!].map((height) => ({
-      x: x + (a / advance) * offset + c * height,
-      y: y + (b / advance) * offset + d * height
-    }))
-  )
-  return (
-    Math.min(...corners.map((p) => p.x)) < domain.right &&
-    Math.max(...corners.map((p) => p.x)) >= domain.x &&
-    Math.max(...corners.map((p) => p.y)) > domain.y &&
-    Math.min(...corners.map((p) => p.y)) < domain.bottom
-  )
 }
 
 // A wrapped expansion is ordinary prose only when its complete preceding words
@@ -72987,25 +72359,6 @@ function nativeSquareCitationProse(
   )
 }
 
-// Font/metric source bounds only; no glyph repaint or citation reconstruction.
-function nativeReferenceText(items: PdfLayoutTextItem[]): boolean {
-  return (
-    items.length > 0 &&
-    items.length <= 4096 &&
-    !!nativeProseProofDomain(items) &&
-    items.every(
-      (i) =>
-        nativeContentsUpright(i) &&
-        i.width > 0 &&
-        !!i.fontName &&
-        i.fontAscent! > 0 &&
-        i.fontAscent! <= 1 &&
-        i.fontDescent! >= -1 &&
-        i.fontDescent! <= 0
-    )
-  )
-}
-
 function nativeReferenceRows(
   items: PdfLayoutTextItem[],
   allowOverprintedAccent = false,
@@ -73147,46 +72500,6 @@ function nativePythonListingItems(pages: PdfLayoutPage[]): Set<string> {
     }
   }
   return new Set()
-}
-
-function nativeOrderedRows(
-  items: PdfLayoutTextItem[],
-  allowOverprintedAccent = false,
-  allowOverprintedGrave = false,
-  allowLocatorPeriod = false
-): PdfLayoutTextItem[][] | undefined {
-  const rows: PdfLayoutTextItem[][] = []
-  for (const item of items) {
-    const row = rows.at(-1),
-      last = row?.at(-1)
-    if (last && Math.abs(last.transform[5] - item.transform[5]) < item.height * 0.01) {
-      const overlap = last.transform[4] + last.width - item.transform[4]
-      if (
-        overlap > item.height * 0.05 &&
-        !(
-          allowLocatorPeriod &&
-          overlap < item.height * 0.07 &&
-          item.str === '.' &&
-          item.hasEOL &&
-          item.fontName === last.fontName &&
-          nativeReferencePreprintLocator.test(last.str)
-        ) &&
-        !(
-          allowOverprintedAccent &&
-          overlap < item.height * 0.6 &&
-          item.transform[4] > last.transform[4] &&
-          /^[\p{L}]/u.test(item.str) &&
-          (/[˚¨˝]$/u.test(last.str) || (allowOverprintedGrave && /\p{Ll}`$/u.test(last.str)))
-        )
-      )
-        return
-      row!.push(item)
-    } else {
-      if (last && item.transform[5] >= last.transform[5] - item.height * 0.5) return
-      rows.push([item])
-    }
-  }
-  return rows
 }
 
 // The second column of a complete decimal bibliography may be above its heading.
