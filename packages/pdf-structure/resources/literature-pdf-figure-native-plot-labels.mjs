@@ -30,7 +30,11 @@ import {
   printedFaceStateEntry
 } from './literature-pdf-native-printed-face-packet.mjs'
 import { nativeClosedRuleFrames } from './literature-pdf-figure-connectivity.mjs'
-import { nativeIdentityHatchPatternStates } from './literature-pdf-figure-native-identity-hatch.mjs'
+import { decodeSavedHatchPattern } from './literature-pdf-figure-native-hatch-pattern.mjs'
+import {
+  acceptsIdentityHatchCount,
+  nativeIdentityHatchPatternStates
+} from './literature-pdf-figure-native-identity-hatch.mjs'
 import {
   nativeMesh4RenderContextData,
   matchNativeFigureRenderContext as strokePreviewMatch
@@ -1314,83 +1318,33 @@ const uncoloredSavedPixelMode = Symbol('uncolored-saved-pixel-only'),
   identityHatchPixelMode = Symbol('identity-hatch-pixel-only'),
   identityHatchGridPixelMode = Symbol('identity-hatch-grid-pixel-only'),
   uncoloredSavedPixelEvidence = new WeakMap()
+function acceptsHatchCount(count, purpose) {
+  if (purpose === identityHatchGridPixelMode || purpose === identityHatchPixelMode)
+    return acceptsIdentityHatchCount(count, purpose === identityHatchGridPixelMode)
+  return count === 2 || count === 3
+}
+
 function nativeUncoloredSavedPatternStates(o) {
   const states = new Map(),
     patterns = []
   for (let i = 0; i < o.fnArray.length; i++) {
     if (o.fnArray[i] !== OPS.setFillColorN) continue
-    const a = o.argsArray[i],
-      q = a?.[2],
-      m = a?.[3],
-      b = a?.[4],
-      line = q?.argsArray?.[2],
-      path = line?.[1]?.[0],
-      width = q?.argsArray?.[1]?.[0]
-    if (
-      !Array.isArray(a) ||
-      a.length !== 9 ||
-      a[0] !== 'TilingPattern' ||
-      !/^#[a-f0-9]{6}$/iu.test(a[1] ?? '') ||
-      !nativeRecoveryOwnValues(q) ||
-      Reflect.ownKeys(q).sort().join(',') !== 'argsArray,fnArray,length' ||
-      q.length !== 4 ||
-      !Array.isArray(q.fnArray) ||
-      !Array.isArray(q.argsArray) ||
-      q.argsArray.length !== 4 ||
-      q.fnArray.length !== 4 ||
-      q.fnArray.some(
-        (op, k) => op !== [OPS.save, OPS.setLineWidth, OPS.constructPath, OPS.restore][k]
-      ) ||
-      q.argsArray[0] !== null ||
-      q.argsArray[3] !== null ||
-      !Number.isFinite(width) ||
-      width <= 0 ||
-      q.argsArray[1].length !== 1 ||
-      !Array.isArray(m) ||
-      m.length !== 6 ||
-      !m.every(Number.isFinite) ||
-      !(m[0] > 0) ||
-      m[1] !== m[0] ||
-      m[2] !== -m[0] ||
-      m[3] !== m[0] ||
-      m[4] !== 0 ||
-      m[5] !== 0 ||
-      !Array.isArray(b) ||
-      b.length !== 4 ||
-      !b.every(Number.isFinite) ||
-      !(b[2] > 0) ||
-      b[0] !== -b[2] ||
-      b[1] !== -b[3] ||
-      b[2] !== b[3] ||
-      !Number.isFinite(a[5]) ||
-      a[5] <= 0 ||
-      a[5] !== a[6] ||
-      a[7] !== 2 ||
-      a[8] !== 1 ||
-      !Array.isArray(line) ||
-      line.length !== 3 ||
-      line[0] !== OPS.stroke ||
-      !Array.isArray(line[1]) ||
-      line[1].length !== 1 ||
-      !(Array.isArray(path) || ArrayBuffer.isView(path)) ||
-      path.length !== 6 ||
-      !Array.from(path).every(Number.isFinite) ||
-      path[0] !== 0 ||
-      path[3] !== 1 ||
-      path[1] !== -path[4] ||
-      !(path[4] > 0) ||
-      path[2] !== 0 ||
-      path[5] !== 0 ||
-      !(Array.isArray(line[2]) || ArrayBuffer.isView(line[2])) ||
-      line[2].length !== 4 ||
-      Array.from(line[2]).some((v, k) => v !== [path[1], 0, path[4], 0][k])
-    )
+    const a = o.argsArray[i]
+    const pattern = decodeSavedHatchPattern(a)
+    if (!pattern) return
+    const { matrix: m, bounds: b, path, extent } = pattern
+    if (!Array.isArray(m) || m.length !== 6 || !m.every(Number.isFinite)) return
+    if (!(m[0] > 0) || m[1] !== m[0] || m[2] !== -m[0] || m[3] !== m[0] || m[4] !== 0 || m[5] !== 0)
+      return
+    if (!(b[2] > 0) || b[0] !== -b[2] || b[1] !== -b[3] || b[2] !== b[3]) return
+    if (path[1] !== -path[4] || !(path[4] > 0) || path[2] !== 0 || path[5] !== 0) return
+    if (extent.length !== 4 || Array.from(extent).some((v, k) => v !== [path[1], 0, path[4], 0][k]))
       return
     patterns.push(a)
     states.set(i, { kind: 'uncolored-saved-hatch', operationIndex: i })
   }
   if (
-    ![2, 3].includes(patterns.length) ||
+    !acceptsHatchCount(patterns.length, uncoloredSavedPixelMode) ||
     (patterns.length === 2 &&
       JSON.stringify(patterns[0].slice(2)) !== JSON.stringify(patterns[1].slice(2)))
   )
@@ -1415,13 +1369,10 @@ function createSavedHatchPixelEvidence(page, tokens, context, purpose) {
       context.pageNumber !== page.pageNumber ||
       !/^[a-f0-9]{64}$/u.test(context.sourceSha256 ?? '') ||
       context.type3GlyphPrograms !== undefined ||
-      !(
-        purpose === identityHatchGridPixelMode
-          ? [13]
-          : purpose === identityHatchPixelMode
-            ? [3, 6]
-            : [2, 3]
-      ).includes(context.operators.fnArray.filter((op) => op === OPS.setFillColorN).length) ||
+      !acceptsHatchCount(
+        context.operators.fnArray.filter((op) => op === OPS.setFillColorN).length,
+        purpose
+      ) ||
       context.operators.fnArray.some((op) =>
         [OPS.paintFormXObjectBegin, OPS.paintFormXObjectEnd, OPS.beginGroup, OPS.endGroup].includes(
           op
@@ -1429,20 +1380,10 @@ function createSavedHatchPixelEvidence(page, tokens, context, purpose) {
       )
     )
       return
-    const p = nativePageProgramPhase(
-      page,
-      tokens,
-      context,
-      true,
-      undefined,
-      false,
-      undefined,
-      false,
-      false,
-      undefined,
-      undefined,
-      purpose
-    )
+    const p = nativePageProgramPhase(page, tokens, context, {
+      allowEmptyOutlineSpaces: true,
+      cropMode: purpose
+    })
     if (
       !p ||
       p.raw.length > 4096 ||
@@ -1604,15 +1545,17 @@ function nativePageProgramPhase(
   page,
   tokens,
   context,
-  allowEmptyOutlineSpaces = false,
-  scopedSources,
-  allowForeignSourceNormalization = false,
-  typedPrograms,
-  allowOpaqueTextState = false,
-  groupedAxis = false,
-  printedFaceScope,
-  recoveryProfile,
-  cropMode
+  {
+    allowEmptyOutlineSpaces = false,
+    scopedSources,
+    allowForeignSourceNormalization = false,
+    typedPrograms,
+    allowOpaqueTextState = false,
+    groupedAxis = false,
+    printedFaceScope,
+    recoveryProfile,
+    cropMode
+  }
 ) {
   const normalRaster = isNormalRasterPixelPurpose(cropMode),
     strokeText = cropMode === fillStrokeTextPixelMode || cropMode === strokeOnlyTextPixelMode,
@@ -2420,10 +2363,7 @@ function nativePagePacketCore(
 ) {
   const ligaturePairs = nativeLigatureCertificateData(ligatureCertificate)
   if (ligatureCertificate !== undefined && !ligaturePairs) return
-  const program = nativePageProgramPhase(
-    page,
-    tokens,
-    context,
+  const program = nativePageProgramPhase(page, tokens, context, {
     allowEmptyOutlineSpaces,
     scopedSources,
     allowForeignSourceNormalization,
@@ -2432,8 +2372,8 @@ function nativePagePacketCore(
     groupedAxis,
     printedFaceScope,
     recoveryProfile,
-    pixelMode
-  )
+    cropMode: pixelMode
+  })
   if (!program) return
   const {
     finite,
@@ -3748,18 +3688,11 @@ export function createNativeFooterCaptionMetadata(
         page.width,
         Math.min(page.height, sourceRect[3] + Math.max(...local.map(({ r }) => r.height)))
       ]
-    const d = nativePageProgramPhase(
-      page,
-      tokens,
-      context,
-      true,
-      new Set(ids),
-      false,
-      undefined,
-      false,
-      false,
-      scope
-    )
+    const d = nativePageProgramPhase(page, tokens, context, {
+      allowEmptyOutlineSpaces: true,
+      scopedSources: new Set(ids),
+      printedFaceScope: scope
+    })
     if (!d || d.evidence.images.length) return
     const v = d.glyphs.flatMap((g) => strip(g.text).map((c) => ({ c, g }))),
       records = []
@@ -4212,20 +4145,12 @@ function nativeFigurePaintForPurpose(page, tokens, context, mode, registry, live
           undefined,
           mode
         )
-      : nativePageProgramPhase(
-          page,
-          tokens,
-          context,
-          true,
-          undefined,
-          false,
-          typed,
-          false,
-          context.operators.fnArray.includes(OPS.beginGroup),
-          undefined,
-          undefined,
-          mode
-        )
+      : nativePageProgramPhase(page, tokens, context, {
+          allowEmptyOutlineSpaces: true,
+          typedPrograms: typed,
+          groupedAxis: context.operators.fnArray.includes(OPS.beginGroup),
+          cropMode: mode
+        })
     if (
       !p ||
       p.glyphs.length > 100000 ||
@@ -5927,7 +5852,7 @@ export function nativeCaptionedThreeRulePixelCrop(page, tokens, context, caption
       )
     )
       return
-    const p = nativePageProgramPhase(page, tokens, context, true)
+    const p = nativePageProgramPhase(page, tokens, context, { allowEmptyOutlineSpaces: true })
     if (
       !p ||
       p.raw.length > 4096 ||

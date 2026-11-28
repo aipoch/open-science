@@ -805,6 +805,28 @@ const pythonArgumentShapes = (value: unknown): PythonArgumentShape[] | undefined
     ? value
     : undefined
 
+const receiverCallKinds = new Set<unknown>([
+  'receiver',
+  'generic',
+  'mutating',
+  'callable'
+] satisfies NotebookDependencyReceiverCall['kind'][])
+
+const persistedReceiverCallFields = [
+  'kind',
+  'argumentNames',
+  'receiverChain',
+  'receiverChainFirstArgumentNames',
+  'receiverChainPositionalArgumentNames',
+  'receiverChainPositionalStaticBooleans',
+  'receiverChainKeywordArguments',
+  'receiverValueNames',
+  'positionalArgumentNames',
+  'positionalStaticBooleans',
+  'resultNames',
+  'keywordArguments'
+] as const satisfies readonly (keyof NotebookDependencyReceiverCall)[]
+
 const receiverCallArray = (
   value: unknown,
   requireArgumentNames = false
@@ -1078,76 +1100,85 @@ const receiverCallArray = (
       return parsed
     })()
     if (
+      requireArgumentNames &&
+      persistedReceiverCallFields.some((field) => record[field] === undefined)
+    )
+      return undefined
+    if (record.kind !== undefined && !receiverCallKinds.has(record.kind)) return undefined
+    if (
       typeof record.receiver !== 'string' ||
       typeof record.member !== 'string' ||
-      (record.kind !== undefined &&
-        record.kind !== 'receiver' &&
-        record.kind !== 'generic' &&
-        record.kind !== 'mutating' &&
-        record.kind !== 'callable') ||
-      (record.conditional !== undefined && typeof record.conditional !== 'boolean') ||
-      (requireArgumentNames && record.kind === undefined) ||
-      (requireArgumentNames && record.argumentNames === undefined) ||
-      (requireArgumentNames && record.receiverChain === undefined) ||
-      (requireArgumentNames && record.receiverChainFirstArgumentNames === undefined) ||
-      (requireArgumentNames && record.receiverChainPositionalArgumentNames === undefined) ||
-      (requireArgumentNames && record.receiverChainPositionalStaticBooleans === undefined) ||
-      (requireArgumentNames && record.receiverChainKeywordArguments === undefined) ||
-      (requireArgumentNames && record.receiverValueNames === undefined) ||
-      (requireArgumentNames && record.positionalArgumentNames === undefined) ||
-      (requireArgumentNames && record.positionalStaticBooleans === undefined) ||
-      (requireArgumentNames && record.resultNames === undefined) ||
-      (requireArgumentNames && record.keywordArguments === undefined) ||
+      (record.conditional !== undefined && typeof record.conditional !== 'boolean')
+    )
+      return undefined
+    if (
       (record.argumentNames !== undefined && !argumentNames) ||
-      (record.unavailablePythonFunctionNames !== undefined &&
-        (!unavailablePythonFunctionNames ||
-          unavailablePythonFunctionNames.some(
-            (name) => name.length === 0 || name.length > 4096
-          ))) ||
-      (record.receiverChain !== undefined && !receiverChain) ||
-      (record.positionalStaticShapes !== undefined &&
-        (!positionalStaticShapes ||
-          !Array.isArray(positionalArgumentNames) ||
-          positionalStaticShapes.length !== positionalArgumentNames.length)) ||
-      (record.receiverChainPositionalStaticShapes !== undefined &&
-        (!receiverChainPositionalStaticShapes ||
-          !Array.isArray(receiverChainPositionalArgumentNames) ||
-          receiverChainPositionalStaticShapes.length !==
-            receiverChainPositionalArgumentNames.length ||
-          receiverChainPositionalStaticShapes.some(
-            (step, index) => step.length !== receiverChainPositionalArgumentNames[index]?.length
-          ))) ||
+      (record.receiverChain !== undefined && !receiverChain)
+    )
+      return undefined
+    if (
+      record.unavailablePythonFunctionNames !== undefined &&
+      (!unavailablePythonFunctionNames ||
+        unavailablePythonFunctionNames.some((name) => name.length === 0 || name.length > 4096))
+    )
+      return undefined
+    if (
+      record.positionalStaticShapes !== undefined &&
+      (!positionalStaticShapes ||
+        !Array.isArray(positionalArgumentNames) ||
+        positionalStaticShapes.length !== positionalArgumentNames.length)
+    )
+      return undefined
+    if (
+      record.receiverChainPositionalStaticShapes !== undefined &&
+      (!receiverChainPositionalStaticShapes ||
+        !Array.isArray(receiverChainPositionalArgumentNames) ||
+        receiverChainPositionalStaticShapes.length !==
+          receiverChainPositionalArgumentNames.length ||
+        receiverChainPositionalStaticShapes.some(
+          (step, index) => step.length !== receiverChainPositionalArgumentNames[index]?.length
+        ))
+    )
+      return undefined
+    if (
       receiverChainFirstArgumentNames === false ||
       receiverChainPositionalArgumentNames === false ||
       receiverChainPositionalStaticBooleans === false ||
-      receiverChainKeywordArguments === false ||
-      (Array.isArray(receiverChain) &&
-        Array.isArray(receiverChainFirstArgumentNames) &&
-        receiverChain.length !== receiverChainFirstArgumentNames.length) ||
-      (Array.isArray(receiverChain) &&
-        Array.isArray(receiverChainPositionalArgumentNames) &&
-        receiverChain.length !== receiverChainPositionalArgumentNames.length) ||
-      (Array.isArray(receiverChain) &&
-        Array.isArray(receiverChainPositionalStaticBooleans) &&
-        receiverChain.length !== receiverChainPositionalStaticBooleans.length) ||
-      (Array.isArray(receiverChain) &&
-        Array.isArray(receiverChainKeywordArguments) &&
-        receiverChain.length !== receiverChainKeywordArguments.length) ||
-      (Array.isArray(receiverChainPositionalArgumentNames) &&
-        Array.isArray(receiverChainPositionalStaticBooleans) &&
-        receiverChainPositionalArgumentNames.some(
-          (step, index) => step.length !== receiverChainPositionalStaticBooleans[index]?.length
-        )) ||
+      receiverChainKeywordArguments === false
+    )
+      return undefined
+    if (
+      receiverChain &&
+      [
+        receiverChainFirstArgumentNames,
+        receiverChainPositionalArgumentNames,
+        receiverChainPositionalStaticBooleans,
+        receiverChainKeywordArguments
+      ].some((steps) => steps !== undefined && steps.length !== receiverChain.length)
+    )
+      return undefined
+    if (
+      Array.isArray(receiverChainPositionalArgumentNames) &&
+      Array.isArray(receiverChainPositionalStaticBooleans) &&
+      receiverChainPositionalArgumentNames.some(
+        (step, index) => step.length !== receiverChainPositionalStaticBooleans[index]?.length
+      )
+    )
+      return undefined
+    if (
       (record.receiverValueNames !== undefined && !receiverValueNames) ||
+      (record.resultNames !== undefined && !resultNames)
+    )
+      return undefined
+    if (
       positionalArgumentNames === false ||
       positionalStaticBooleans === false ||
       (Array.isArray(positionalArgumentNames) &&
         Array.isArray(positionalStaticBooleans) &&
-        positionalArgumentNames.length !== positionalStaticBooleans.length) ||
-      (record.resultNames !== undefined && !resultNames) ||
-      resultPaths === false ||
-      keywordArguments === false
-    ) {
+        positionalArgumentNames.length !== positionalStaticBooleans.length)
+    )
+      return undefined
+    if (resultPaths === false || keywordArguments === false) {
       return undefined
     }
     calls.push({
@@ -1243,204 +1274,173 @@ const callbackContainerSummaryArray = (
   return summaries
 }
 
-const normalizeFacts = (
+// Sidecar records require the fields written by this analyzer version.
+// Parser results can omit them. A malformed persisted contract rejects the
+// sidecar, while an analysis failure remains an unknown run inside it.
+const decodeDependencyFacts = (
   value: unknown,
-  persistedTypeSummaries?: NotebookDependencyTypeSummary[]
-): NotebookRunDependencyFacts => {
-  if (!value || typeof value !== 'object') return unknownFacts('invalid-parser-result')
+  persisted: boolean
+): NotebookRunDependencyFacts | undefined => {
+  if (!value || typeof value !== 'object') return undefined
   const record = value as Record<string, unknown>
+  const state = record.state
+  if (state !== 'available' && state !== 'unknown') return undefined
+
+  const requiredList = (value: unknown): unknown => (persisted ? value : (value ?? []))
+  const optionalList = (value: unknown): unknown =>
+    value === undefined || (!persisted && value === null) ? [] : value
+
+  const typeSummaries = typeSummaryArray(requiredList(record.typeSummaries), persisted)
+  const typeBindings = typeBindingArray(requiredList(record.typeBindings), persisted)
+  const receiverCalls = receiverCallArray(requiredList(record.receiverCalls), persisted)
+  const memberWrites = memberWriteArray(requiredList(record.memberWrites), persisted)
+  const copyOnModifyNames = stringArray(requiredList(record.copyOnModifyNames))
+  const copyOnModifyBindings = copyBindingArray(requiredList(record.copyOnModifyBindings))
+  const copyOnModifyInvalidatedNames = stringArray(
+    requiredList(record.copyOnModifyInvalidatedNames)
+  )
+  const usedNames = stringArray(record.usedNames)
+  const priorUsedNames =
+    !persisted && record.priorUsedNames == null
+      ? state === 'unknown' && record.usedNames == null
+        ? []
+        : usedNames?.slice()
+      : stringArray(record.priorUsedNames)
+  const possiblyUsedNames = stringArray(requiredList(record.possiblyUsedNames))
+  const definedNames = stringArray(record.definedNames)
+  const mutatedNames = stringArray(record.mutatedNames)
+  const reasons = state === 'unknown' ? stringArray(record.reasons) : undefined
+
+  // Unknown results retain only the optional name lists actually supplied.
+  const namesInput = state === 'unknown' ? (value: unknown) => value : optionalList
+  const conditionallyDefinedNames = stringArray(namesInput(record.conditionallyDefinedNames))
+  const possiblyMutatedNames = stringArray(namesInput(record.possiblyMutatedNames))
+  const aliases = aliasArray(namesInput(record.aliases))
+  const builtinContainerNames = stringArray(namesInput(record.builtinContainerNames))
+  const safeCallNames = stringArray(namesInput(record.safeCallNames))
+  const safeCallArgumentNames = stringArray(namesInput(record.safeCallArgumentNames))
+
+  const plotting = plottingState(record.pythonPlottingState)
+  const theme = plottingState(record.rThemeState)
+  const graphics = rGraphicsState(record.rGraphicsState)
+  const optionWrites = stringArray(optionalList(record.rOptionWrites))
+  const rAtomicValueNames = stringArray(optionalList(record.rAtomicValueNames))
+  const rAtomicTableNames = stringArray(optionalList(record.rAtomicTableNames))
+  const rPackageLoads = stringArray(optionalList(record.rPackageLoads))
+  const rPackageReads = stringArray(optionalList(record.rPackageReads))
+  const invalidState =
+    (record.pythonRandomStateReads !== undefined &&
+      typeof record.pythonRandomStateReads !== 'boolean') ||
+    (record.pythonPlottingState !== undefined && !plotting) ||
+    (record.rThemeState !== undefined && !theme) ||
+    (record.rGraphicsState !== undefined && !graphics) ||
+    !optionWrites
+
+  if (persisted) {
+    if (invalidState) return undefined
+    if (state === 'unknown' && !reasons?.length) return undefined
+    if (state === 'available' && (!definedNames || !usedNames || !mutatedNames)) return undefined
+    // Known values in an unknown record are optional, but when present
+    // must still satisfy the persisted contract.
+    const optionalFields = {
+      definedNames,
+      usedNames,
+      mutatedNames,
+      conditionallyDefinedNames,
+      possiblyMutatedNames,
+      aliases,
+      builtinContainerNames,
+      safeCallNames,
+      safeCallArgumentNames
+    }
+    if (
+      Object.entries(optionalFields).some(
+        ([name, parsed]) => record[name] !== undefined && parsed === undefined
+      )
+    )
+      return undefined
+  }
   const callbackContainers = callbackContainerSummaryArray(
     record.pythonCallbackContainerSummaries === undefined
       ? []
       : record.pythonCallbackContainerSummaries
   )
-  if (!callbackContainers) return unknownFacts('invalid-parser-result')
-  const callbackContainerFacts = callbackContainers.length
-    ? { pythonCallbackContainerSummaries: callbackContainers }
-    : {}
-  if (
-    record.pythonRandomStateReads !== undefined &&
-    typeof record.pythonRandomStateReads !== 'boolean'
-  )
+  // The sidecar schema validates the fields below before applying per-run
+  // recovery for callback and serialized-value metadata.
+  const invalidAnalysis = state === 'unknown' ? 'analysis-unknown' : 'invalid-parser-result'
+  const invalidFields = (): NotebookRunDependencyFacts | undefined =>
+    persisted
+      ? undefined
+      : unknownFacts(
+          invalidState || !callbackContainers ? 'invalid-parser-result' : invalidAnalysis
+        )
+  if (!typeSummaries || !typeBindings || !receiverCalls || !memberWrites) return invalidFields()
+  if (!copyOnModifyNames || !copyOnModifyBindings || !copyOnModifyInvalidatedNames)
+    return invalidFields()
+  if (!priorUsedNames || !possiblyUsedNames) return invalidFields()
+  if (!rAtomicValueNames || !rAtomicTableNames || !rPackageLoads || !rPackageReads)
+    return invalidFields()
+  if (invalidState || !optionWrites || !callbackContainers)
     return unknownFacts('invalid-parser-result')
-  const plotting = plottingState(record.pythonPlottingState)
-  if (record.pythonPlottingState !== undefined && !plotting)
-    return unknownFacts('invalid-parser-result')
-  const theme = plottingState(record.rThemeState)
-  const optionWrites = stringArray(record.rOptionWrites ?? [])
-  if (!optionWrites) return unknownFacts('invalid-parser-result')
-  if (record.rThemeState !== undefined && !theme) return unknownFacts('invalid-parser-result')
-  const graphics = rGraphicsState(record.rGraphicsState)
-  if (record.rGraphicsState !== undefined && !graphics) return unknownFacts('invalid-parser-result')
-  if (record.state === 'unknown') {
-    const reasons = stringArray(record.reasons)
-    const typeSummaries = persistedTypeSummaries ?? typeSummaryArray(record.typeSummaries ?? [])
-    const typeBindings = typeBindingArray(record.typeBindings ?? [])
-    const receiverCalls = receiverCallArray(record.receiverCalls ?? [])
-    const memberWrites = memberWriteArray(record.memberWrites ?? [])
-    const copyOnModifyNames = stringArray(record.copyOnModifyNames ?? [])
-    const rAtomicValueNames = stringArray(record.rAtomicValueNames ?? [])
-    const rAtomicTableNames = stringArray(record.rAtomicTableNames ?? [])
-    const serializedValueWrites = serializedValueDescriptors(record.serializedValueWrites ?? [])
-    const serializedValueReads = stringArray(record.serializedValueReads ?? [])
-    const rPackageLoads = stringArray(record.rPackageLoads ?? [])
-    const rPackageReads = stringArray(record.rPackageReads ?? [])
-    const copyOnModifyBindings = copyBindingArray(record.copyOnModifyBindings ?? [])
-    const priorUsedNames = stringArray(record.priorUsedNames ?? record.usedNames ?? [])
-    const possiblyUsedNames = stringArray(record.possiblyUsedNames ?? [])
-    const copyOnModifyInvalidatedNames = stringArray(record.copyOnModifyInvalidatedNames ?? [])
-    if (
-      !reasons?.length ||
-      !typeSummaries ||
-      !typeBindings ||
-      !receiverCalls ||
-      !memberWrites ||
-      !copyOnModifyNames ||
-      !rAtomicValueNames ||
-      !rAtomicTableNames ||
-      !serializedValueWrites ||
-      !serializedValueReads ||
-      !rPackageLoads ||
-      !rPackageReads ||
-      !copyOnModifyBindings ||
-      !priorUsedNames ||
-      !possiblyUsedNames ||
-      !copyOnModifyInvalidatedNames
-    ) {
-      return unknownFacts('analysis-unknown')
-    }
-    return {
-      state: 'unknown',
-      ...callbackContainerFacts,
-      reasons,
-      ...(stringArray(record.definedNames)
-        ? { definedNames: stringArray(record.definedNames) }
-        : {}),
-      ...(stringArray(record.conditionallyDefinedNames)
-        ? { conditionallyDefinedNames: stringArray(record.conditionallyDefinedNames) }
-        : {}),
-      ...(stringArray(record.usedNames) ? { usedNames: stringArray(record.usedNames) } : {}),
-      priorUsedNames,
-      possiblyUsedNames,
-      ...(stringArray(record.mutatedNames)
-        ? { mutatedNames: stringArray(record.mutatedNames) }
-        : {}),
-      ...(stringArray(record.possiblyMutatedNames)
-        ? { possiblyMutatedNames: stringArray(record.possiblyMutatedNames) }
-        : {}),
-      ...(aliasArray(record.aliases) ? { aliases: aliasArray(record.aliases) } : {}),
-      ...(stringArray(record.builtinContainerNames)
-        ? { builtinContainerNames: stringArray(record.builtinContainerNames) }
-        : {}),
-      copyOnModifyNames,
-      ...(rAtomicValueNames.length ? { rAtomicValueNames } : {}),
-      ...(rAtomicTableNames.length ? { rAtomicTableNames } : {}),
-      ...(serializedValueWrites.length ? { serializedValueWrites } : {}),
-      ...(serializedValueReads.length ? { serializedValueReads } : {}),
-      ...(rPackageLoads.length ? { rPackageLoads } : {}),
-      ...(rPackageReads.length ? { rPackageReads } : {}),
-      ...(graphics ? { rGraphicsState: graphics } : {}),
-      ...(theme ? { rThemeState: theme } : {}),
-      ...(optionWrites.length ? { rOptionWrites: optionWrites } : {}),
-      ...(plotting ? { pythonPlottingState: plotting } : {}),
-      ...(record.pythonRandomStateReads === true ? { pythonRandomStateReads: true } : {}),
-      copyOnModifyBindings,
-      copyOnModifyInvalidatedNames,
-      ...(stringArray(record.safeCallNames)
-        ? { safeCallNames: stringArray(record.safeCallNames) }
-        : {}),
-      ...(stringArray(record.safeCallArgumentNames)
-        ? { safeCallArgumentNames: stringArray(record.safeCallArgumentNames) }
-        : {}),
-      typeSummaries,
-      typeBindings,
-      receiverCalls,
-      memberWrites
-    }
-  }
-  if (record.state !== 'available') return unknownFacts('invalid-parser-result')
-  const definedNames = stringArray(record.definedNames)
-  const conditionallyDefinedNames = stringArray(record.conditionallyDefinedNames ?? [])
-  const usedNames = stringArray(record.usedNames)
-  const priorUsedNames = stringArray(record.priorUsedNames ?? record.usedNames)
-  const possiblyUsedNames = stringArray(record.possiblyUsedNames ?? [])
-  const mutatedNames = stringArray(record.mutatedNames)
-  const possiblyMutatedNames = stringArray(record.possiblyMutatedNames ?? [])
-  const aliases = aliasArray(record.aliases ?? [])
-  const builtinContainerNames = stringArray(record.builtinContainerNames ?? [])
-  const copyOnModifyNames = stringArray(record.copyOnModifyNames ?? [])
-  const rAtomicValueNames = stringArray(record.rAtomicValueNames ?? [])
-  const rAtomicTableNames = stringArray(record.rAtomicTableNames ?? [])
   const serializedValueWrites = serializedValueDescriptors(record.serializedValueWrites ?? [])
   const serializedValueReads = stringArray(record.serializedValueReads ?? [])
-  const rPackageLoads = stringArray(record.rPackageLoads ?? [])
-  const rPackageReads = stringArray(record.rPackageReads ?? [])
-  const copyOnModifyBindings = copyBindingArray(record.copyOnModifyBindings ?? [])
-  const copyOnModifyInvalidatedNames = stringArray(record.copyOnModifyInvalidatedNames ?? [])
-  const safeCallNames = stringArray(record.safeCallNames ?? [])
-  const safeCallArgumentNames = stringArray(record.safeCallArgumentNames ?? [])
-  const typeSummaries = persistedTypeSummaries ?? typeSummaryArray(record.typeSummaries ?? [])
-  const typeBindings = typeBindingArray(record.typeBindings ?? [])
-  const receiverCalls = receiverCallArray(record.receiverCalls ?? [])
-  const memberWrites = memberWriteArray(record.memberWrites ?? [])
-  return definedNames &&
-    conditionallyDefinedNames &&
-    usedNames &&
-    priorUsedNames &&
-    possiblyUsedNames &&
-    mutatedNames &&
-    possiblyMutatedNames &&
-    aliases &&
-    safeCallNames &&
-    safeCallArgumentNames &&
-    builtinContainerNames &&
-    copyOnModifyNames &&
-    rAtomicValueNames &&
-    rAtomicTableNames &&
-    serializedValueWrites &&
-    serializedValueReads &&
-    rPackageLoads &&
-    rPackageReads &&
-    copyOnModifyBindings &&
-    copyOnModifyInvalidatedNames &&
-    typeSummaries &&
-    typeBindings &&
-    receiverCalls &&
-    memberWrites
-    ? {
-        state: 'available',
-        ...callbackContainerFacts,
-        definedNames,
-        ...(conditionallyDefinedNames.length ? { conditionallyDefinedNames } : {}),
-        usedNames,
-        priorUsedNames,
-        possiblyUsedNames,
-        mutatedNames,
-        ...(possiblyMutatedNames?.length ? { possiblyMutatedNames } : {}),
-        ...(aliases?.length ? { aliases } : {}),
-        ...(builtinContainerNames?.length ? { builtinContainerNames } : {}),
-        copyOnModifyNames,
-        ...(rAtomicValueNames.length ? { rAtomicValueNames } : {}),
-        ...(rAtomicTableNames.length ? { rAtomicTableNames } : {}),
-        ...(serializedValueWrites.length ? { serializedValueWrites } : {}),
-        ...(serializedValueReads.length ? { serializedValueReads } : {}),
-        ...(rPackageLoads.length ? { rPackageLoads } : {}),
-        ...(rPackageReads.length ? { rPackageReads } : {}),
-        ...(graphics ? { rGraphicsState: graphics } : {}),
-        ...(theme ? { rThemeState: theme } : {}),
-        ...(optionWrites.length ? { rOptionWrites: optionWrites } : {}),
-        ...(plotting ? { pythonPlottingState: plotting } : {}),
-        ...(record.pythonRandomStateReads === true ? { pythonRandomStateReads: true } : {}),
-        copyOnModifyBindings,
-        copyOnModifyInvalidatedNames,
-        ...(safeCallNames?.length ? { safeCallNames } : {}),
-        ...(safeCallArgumentNames?.length ? { safeCallArgumentNames } : {}),
-        typeSummaries,
-        typeBindings,
-        receiverCalls,
-        memberWrites
-      }
-    : unknownFacts('invalid-parser-result')
+  if (!serializedValueWrites || !serializedValueReads) return unknownFacts(invalidAnalysis)
+  const common = {
+    ...(callbackContainers.length ? { pythonCallbackContainerSummaries: callbackContainers } : {}),
+    priorUsedNames,
+    possiblyUsedNames,
+    copyOnModifyNames,
+    copyOnModifyBindings,
+    copyOnModifyInvalidatedNames,
+    typeSummaries,
+    typeBindings,
+    receiverCalls,
+    memberWrites,
+    ...(rAtomicValueNames.length ? { rAtomicValueNames } : {}),
+    ...(rAtomicTableNames.length ? { rAtomicTableNames } : {}),
+    ...(serializedValueWrites.length ? { serializedValueWrites } : {}),
+    ...(serializedValueReads.length ? { serializedValueReads } : {}),
+    ...(rPackageLoads.length ? { rPackageLoads } : {}),
+    ...(rPackageReads.length ? { rPackageReads } : {}),
+    ...(graphics ? { rGraphicsState: graphics } : {}),
+    ...(theme ? { rThemeState: theme } : {}),
+    ...(optionWrites.length ? { rOptionWrites: optionWrites } : {}),
+    ...(plotting ? { pythonPlottingState: plotting } : {}),
+    ...(record.pythonRandomStateReads === true ? { pythonRandomStateReads: true as const } : {})
+  }
+  if (state === 'unknown') {
+    if (!reasons?.length) return unknownFacts('analysis-unknown')
+    return {
+      ...common,
+      state,
+      reasons,
+      ...(definedNames ? { definedNames } : {}),
+      ...(usedNames ? { usedNames } : {}),
+      ...(mutatedNames ? { mutatedNames } : {}),
+      ...(conditionallyDefinedNames ? { conditionallyDefinedNames } : {}),
+      ...(possiblyMutatedNames ? { possiblyMutatedNames } : {}),
+      ...(aliases ? { aliases } : {}),
+      ...(builtinContainerNames ? { builtinContainerNames } : {}),
+      ...(safeCallNames ? { safeCallNames } : {}),
+      ...(safeCallArgumentNames ? { safeCallArgumentNames } : {})
+    }
+  }
+  if (!definedNames || !usedNames || !mutatedNames) return undefined
+  if (!conditionallyDefinedNames || !possiblyMutatedNames || !aliases) return undefined
+  if (!builtinContainerNames || !safeCallNames || !safeCallArgumentNames) return undefined
+  return {
+    ...common,
+    state,
+    definedNames,
+    usedNames,
+    mutatedNames,
+    ...(conditionallyDefinedNames.length ? { conditionallyDefinedNames } : {}),
+    ...(possiblyMutatedNames.length ? { possiblyMutatedNames } : {}),
+    ...(aliases.length ? { aliases } : {}),
+    ...(builtinContainerNames.length ? { builtinContainerNames } : {}),
+    ...(safeCallNames.length ? { safeCallNames } : {}),
+    ...(safeCallArgumentNames.length ? { safeCallArgumentNames } : {})
+  }
 }
 
 const boundedFileContext = (
@@ -2323,7 +2323,8 @@ class NotebookDependencyAnalyzer {
                   ? analyzePythonNotebookSource
                   : analyzeRNotebookSource
             )(run.script, analysisContext)
-      const normalizedFacts = normalizeFacts(analysis.facts)
+      const normalizedFacts =
+        decodeDependencyFacts(analysis.facts, false) ?? unknownFacts('invalid-parser-result')
       const persistedFacts = helperEvidenceIncomplete
         ? {
             ...normalizedFacts,
@@ -2438,102 +2439,11 @@ class NotebookDependencyAnalyzer {
         const fileAccess =
           record.fileAccess === undefined ? undefined : sourceFileAccessValue(record.fileAccess)
         if (record.fileAccess !== undefined && !fileAccess) return emptySidecar()
-        const factsRecord = rawFacts as Record<string, unknown>
-        const validFacts =
-          factsRecord.state === 'available'
-            ? stringArray(factsRecord.definedNames) !== undefined &&
-              (factsRecord.conditionallyDefinedNames === undefined ||
-                stringArray(factsRecord.conditionallyDefinedNames) !== undefined) &&
-              stringArray(factsRecord.usedNames) !== undefined &&
-              stringArray(factsRecord.priorUsedNames) !== undefined &&
-              stringArray(factsRecord.possiblyUsedNames) !== undefined &&
-              stringArray(factsRecord.mutatedNames) !== undefined &&
-              (factsRecord.possiblyMutatedNames === undefined ||
-                stringArray(factsRecord.possiblyMutatedNames) !== undefined) &&
-              (factsRecord.aliases === undefined ||
-                aliasArray(factsRecord.aliases) !== undefined) &&
-              (factsRecord.builtinContainerNames === undefined ||
-                stringArray(factsRecord.builtinContainerNames) !== undefined) &&
-              stringArray(factsRecord.copyOnModifyNames) !== undefined &&
-              (factsRecord.rPackageLoads === undefined ||
-                stringArray(factsRecord.rPackageLoads) !== undefined) &&
-              (factsRecord.pythonRandomStateReads === undefined ||
-                typeof factsRecord.pythonRandomStateReads === 'boolean') &&
-              (factsRecord.pythonPlottingState === undefined ||
-                plottingState(factsRecord.pythonPlottingState) !== undefined) &&
-              (factsRecord.rOptionWrites === undefined ||
-                stringArray(factsRecord.rOptionWrites) !== undefined) &&
-              (factsRecord.rThemeState === undefined ||
-                plottingState(factsRecord.rThemeState) !== undefined) &&
-              (factsRecord.rGraphicsState === undefined ||
-                rGraphicsState(factsRecord.rGraphicsState) !== undefined) &&
-              (factsRecord.rPackageReads === undefined ||
-                stringArray(factsRecord.rPackageReads) !== undefined) &&
-              (factsRecord.rAtomicValueNames === undefined ||
-                stringArray(factsRecord.rAtomicValueNames) !== undefined) &&
-              (factsRecord.rAtomicTableNames === undefined ||
-                stringArray(factsRecord.rAtomicTableNames) !== undefined) &&
-              copyBindingArray(factsRecord.copyOnModifyBindings) !== undefined &&
-              stringArray(factsRecord.copyOnModifyInvalidatedNames) !== undefined &&
-              (factsRecord.safeCallNames === undefined ||
-                stringArray(factsRecord.safeCallNames) !== undefined) &&
-              (factsRecord.safeCallArgumentNames === undefined ||
-                stringArray(factsRecord.safeCallArgumentNames) !== undefined) &&
-              typeBindingArray(factsRecord.typeBindings, true) !== undefined &&
-              receiverCallArray(factsRecord.receiverCalls, true) !== undefined &&
-              memberWriteArray(factsRecord.memberWrites, true) !== undefined
-            : factsRecord.state === 'unknown' &&
-              Boolean(stringArray(factsRecord.reasons)?.length) &&
-              (factsRecord.definedNames === undefined ||
-                stringArray(factsRecord.definedNames) !== undefined) &&
-              (factsRecord.conditionallyDefinedNames === undefined ||
-                stringArray(factsRecord.conditionallyDefinedNames) !== undefined) &&
-              (factsRecord.usedNames === undefined ||
-                stringArray(factsRecord.usedNames) !== undefined) &&
-              stringArray(factsRecord.priorUsedNames) !== undefined &&
-              stringArray(factsRecord.possiblyUsedNames) !== undefined &&
-              (factsRecord.mutatedNames === undefined ||
-                stringArray(factsRecord.mutatedNames) !== undefined) &&
-              (factsRecord.possiblyMutatedNames === undefined ||
-                stringArray(factsRecord.possiblyMutatedNames) !== undefined) &&
-              (factsRecord.aliases === undefined ||
-                aliasArray(factsRecord.aliases) !== undefined) &&
-              (factsRecord.builtinContainerNames === undefined ||
-                stringArray(factsRecord.builtinContainerNames) !== undefined) &&
-              stringArray(factsRecord.copyOnModifyNames) !== undefined &&
-              (factsRecord.rPackageLoads === undefined ||
-                stringArray(factsRecord.rPackageLoads) !== undefined) &&
-              (factsRecord.pythonRandomStateReads === undefined ||
-                typeof factsRecord.pythonRandomStateReads === 'boolean') &&
-              (factsRecord.pythonPlottingState === undefined ||
-                plottingState(factsRecord.pythonPlottingState) !== undefined) &&
-              (factsRecord.rOptionWrites === undefined ||
-                stringArray(factsRecord.rOptionWrites) !== undefined) &&
-              (factsRecord.rThemeState === undefined ||
-                plottingState(factsRecord.rThemeState) !== undefined) &&
-              (factsRecord.rGraphicsState === undefined ||
-                rGraphicsState(factsRecord.rGraphicsState) !== undefined) &&
-              (factsRecord.rPackageReads === undefined ||
-                stringArray(factsRecord.rPackageReads) !== undefined) &&
-              (factsRecord.rAtomicValueNames === undefined ||
-                stringArray(factsRecord.rAtomicValueNames) !== undefined) &&
-              (factsRecord.rAtomicTableNames === undefined ||
-                stringArray(factsRecord.rAtomicTableNames) !== undefined) &&
-              copyBindingArray(factsRecord.copyOnModifyBindings) !== undefined &&
-              stringArray(factsRecord.copyOnModifyInvalidatedNames) !== undefined &&
-              (factsRecord.safeCallNames === undefined ||
-                stringArray(factsRecord.safeCallNames) !== undefined) &&
-              (factsRecord.safeCallArgumentNames === undefined ||
-                stringArray(factsRecord.safeCallArgumentNames) !== undefined) &&
-              typeBindingArray(factsRecord.typeBindings, true) !== undefined &&
-              receiverCallArray(factsRecord.receiverCalls, true) !== undefined &&
-              memberWriteArray(factsRecord.memberWrites, true) !== undefined
-        if (!validFacts) return emptySidecar()
-        const typeSummaries = typeSummaryArray(factsRecord.typeSummaries, true)
-        if (!typeSummaries) return emptySidecar()
+        const facts = decodeDependencyFacts(rawFacts, true)
+        if (!facts) return emptySidecar()
         runs[runId] = {
           checksum: record.checksum,
-          facts: normalizeFacts(rawFacts, typeSummaries),
+          facts,
           ...(fileAccess ? { fileAccess } : {}),
           ...(fileContext ? { fileContext } : {})
         }
