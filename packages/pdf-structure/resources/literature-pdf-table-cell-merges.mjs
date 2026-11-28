@@ -603,7 +603,8 @@ export function resolveTableCellMerges({
     repairs,
     wrappedOnly: Boolean(recordGrid?.completeSpans)
   })
-  recoverOrdinalGroupStatistics({ proposals, baseCells, items, rows, headerRows, rules, repairs })
+  const grid = indexBodyGroupCells(baseCells, items, rows.length)
+  recoverOrdinalGroupStatistics({ proposals, grid, items, rows, headerRows, rules, repairs })
   recoverLocalPercentageColumns({ proposals, baseCells, items, rows, rules })
   if (!recordGrid?.completeSpans) {
     recoverEnclosedSectionSpans({ proposals, baseCells, items, rows, rules, repairs })
@@ -641,16 +642,16 @@ export function resolveTableCellMerges({
       proposal.origin = 'source-ruled-stub'
       repairs.push('source-record-boundary-restored')
     }
-    recoverCategoricalGroupSpans({ proposals, baseCells, items, rows, headerRows, repairs })
-    recoverSubtotalStubSpans({ proposals, baseCells, items, rows, rules, repairs })
-    recoverSummaryStatisticStubs({ proposals, baseCells, items, rows, headerRows, repairs })
-    recoverPairedComparisonStubs({ proposals, baseCells, items, rows, rules, repairs })
+    recoverCategoricalGroupSpans({ proposals, grid, rows, headerRows, repairs })
+    recoverSubtotalStubSpans({ proposals, grid, rules, repairs })
+    recoverSummaryStatisticStubs({ proposals, grid, items, rows, headerRows, repairs })
+    recoverPairedComparisonStubs({ proposals, grid, items, rows, rules, repairs })
     recoverThresholdSectionSpans({ proposals, baseCells, items, rows, headerRows, repairs })
     recoverProbabilitySectionStubs({ proposals, baseCells, items, rows, headerRows, repairs })
     recoverTableSectionSpans({ proposals, baseCells, items, rows, headerRows, rules, repairs })
     recoverGroupedSummaries({ proposals, baseCells, items, rows, headerRows, rules, repairs })
     recoverRepeatedArmHeaders({ proposals, baseCells, items, rows, rules, repairs })
-    recoverFollowupStubSpans({ proposals, baseCells, items, rows, rules, repairs })
+    recoverFollowupStubSpans({ proposals, grid, rows, rules, repairs })
     recoverClosedStatisticSpans({ proposals, baseCells, items, rows, rules, repairs })
     recoverRuledSectionStub({ proposals, baseCells, items, headerRows, rules, repairs })
     recoverRepeatedRuledStubs({ proposals, baseCells, items, headerRows, rules, repairs })
@@ -1050,60 +1051,15 @@ export function resolveTableCellMerges({
         return false
       }
     }
-    // A probability for one complete regression estimate cannot extend into
-    // records where that entire estimate/probability pair is absent. Require
-    // another complete pair on every row and equally aligned independent stubs.
     if (
       p.origin === 'model-span' &&
       rowSpan > 1 &&
       colSpan === 1 &&
-      column >= 4 &&
-      spanText.length &&
-      /^[<>≤≥]?\d+(?:\.\d+)?$/.test(
-        spanText
-          .map((i) => i.text)
-          .join('')
-          .replace(/\s/g, '')
-      ) &&
-      sourceRows.size === 1
+      sourceRows.size === 1 &&
+      hasSingleRegressionProbability(grid, headerRows, rs, row, column, spanText)
     ) {
-      const own = (r, c) => {
-        const cell = baseCells.find((s) => s.row === r && s.column === c)
-        return cell ? items.filter((i) => i.horizontal && inside(cell.rect, i)) : []
-      }
-      const label = (c) =>
-        headerRows
-          .flatMap((r) => own(r, c))
-          .map((i) => i.text)
-          .join('')
-          .replace(/\s/g, '')
-      const stubs = rs.map((r) => own(r, 0))
-      const reference = stubs[0]
-      const paired = (r, c) =>
-        own(r, c).some((i) => /\d/.test(i.text)) && own(r, c + 1).some((i) => /\d/.test(i.text))
-      if (
-        /p-?value$/i.test(label(column)) &&
-        /CI\)/.test(label(column - 1)) &&
-        reference.length &&
-        stubs.every(
-          (s) =>
-            s.length &&
-            s.some((i) => /\p{L}/u.test(i.text)) &&
-            Math.abs(
-              Math.min(...s.map((i) => i.rect[0])) - Math.min(...reference.map((i) => i.rect[0]))
-            ) <
-              spanText[0].height * 0.2
-        ) &&
-        paired(row, column - 1) &&
-        rs.every((r) => paired(r, 1)) &&
-        rs
-          .filter((r) => r !== row)
-          .every((r) => !own(r, column - 1).length && !own(r, column).length) &&
-        spanText.every((i) => Math.abs(i.baseline - reference[0].baseline) < i.height * 0.35)
-      ) {
-        repairs.push('source-numeric-span-discarded')
-        return false
-      }
+      repairs.push('source-numeric-span-discarded')
+      return false
     }
     if (
       p.origin === 'model-span' &&
@@ -2262,30 +2218,148 @@ function recoverGroupedSummaries({
   }
 }
 
-// Repeated category blocks with arithmetically verified totals establish a
-// shared stub's extent, including a short wrapped continuation of its label.
-function recoverSubtotalStubSpans({ proposals, baseCells, items, rows, rules, repairs }) {
-  const width = baseCells.filter((c) => c.row === 0).length
-  if (width < 4) return
-  const owned = (row, column) => {
-    const slot = baseCells.find((c) => c.row === row && c.column === column)
-    return slot
-      ? items
-          .filter((i) => i.horizontal && inside(slot.rect, i))
-          .sort((a, b) => a.baseline - b.baseline || a.rect[0] - b.rect[0])
-      : []
+// Retain the first slot at each coordinate and the original slot order within
+// a column. A source token on a shared edge may belong to both rectangles.
+function indexBodyGroupCells(baseCells, items, rowCount) {
+  const byRow = new Map(),
+    byColumn = new Map(),
+    tokens = new Map(),
+    bands = new Map()
+  let firstRowWidth = 0,
+    width = 0
+  for (const slot of baseCells) {
+    if (!byRow.has(slot.row)) byRow.set(slot.row, new Map())
+    const row = byRow.get(slot.row)
+    if (!row.has(slot.column)) row.set(slot.column, slot)
+    if (!byColumn.has(slot.column)) byColumn.set(slot.column, [])
+    byColumn.get(slot.column).push(slot)
+    width = Math.max(width, slot.column + 1)
+    if (slot.row === 0) firstRowWidth++
   }
-  const text = (r, c) =>
+  const span = (column, start, end) =>
+    (byColumn.get(column) ?? []).filter((s) => s.row >= start && s.row < end)
+  function owned(r, c) {
+    const slot = byRow.get(r)?.get(c)
+    if (!slot) return []
+    if (!tokens.has(slot)) {
+      const [, top, , bottom] = slot.rect
+      const key = top + '/' + bottom
+      if (!bands.has(key)) {
+        const band = [-Infinity, top, Infinity, bottom]
+        bands.set(
+          key,
+          items.filter((i) => i.horizontal && inside(band, i))
+        )
+      }
+      tokens.set(
+        slot,
+        bands.get(key).filter((i) => inside(slot.rect, i))
+      )
+    }
+    return tokens.get(slot)
+  }
+  const compact = (r, c) => compactSectionText(owned(r, c))
+  const spaced = (r, c) =>
     owned(r, c)
       .map((i) => i.text)
       .join(' ')
       .trim()
+  const ordered = (r, c) =>
+    owned(r, c).toSorted((a, b) => a.baseline - b.baseline || a.rect[0] - b.rect[0])
+  const orderedText = (r, c) =>
+    ordered(r, c)
+      .map((i) => i.text)
+      .join(' ')
+      .trim()
+  function ordinal(r) {
+    const m = /^([\p{L} -]+?)\s+(I|II|III|IV|V|VI|[1-6])(?:\s*\([^)]*\))?$/u.exec(spaced(r, 0))
+    if (m)
+      return {
+        label: m[1],
+        index: /^\d$/.test(m[2])
+          ? Number(m[2])
+          : ['I', 'II', 'III', 'IV', 'V', 'VI'].indexOf(m[2]) + 1
+      }
+  }
+  let starts
+  function bodyStarts() {
+    if (starts) return starts
+    const labelled = [],
+      subtotals = [],
+      comparisons = [],
+      ordinals = [],
+      byLabel = new Map()
+    for (let r = 0; r < rowCount; r++) {
+      const label = compact(r, 0)
+      if (!label) continue
+      if (!byLabel.has(label)) byLabel.set(label, [])
+      byLabel.get(label).push(r)
+      if (ordinal(r)?.index === 1) ordinals.push(r)
+      if (!/\p{L}/u.test(label)) continue
+      labelled.push(r)
+      if (/^Pairedcomparisons?$/i.test(label)) comparisons.push(r)
+      if (r > 0 && r + 2 < rowCount && /^(?:All|Total)$/i.test(orderedText(r + 2, 1)))
+        subtotals.push(r)
+    }
+    starts = { labelled, subtotals, comparisons, ordinals, byLabel }
+    return starts
+  }
+  return {
+    width,
+    firstRowWidth,
+    firstSlot: baseCells[0],
+    span,
+    owned,
+    compact,
+    spaced,
+    ordered,
+    orderedText,
+    ordinal,
+    bodyStarts
+  }
+}
+
+// Independent regression records must not share the probability printed for
+// a single estimate. Both the header and the other records prove its scope.
+function hasSingleRegressionProbability(grid, headerRows, rows, row, column, source) {
+  if (column < 4 || !source.length || !/^[<>≤≥]?\d+(?:\.\d+)?$/.test(compactSectionText(source)))
+    return false
+  const heading = (c) => headerRows.map((r) => grid.compact(r, c)).join('')
+  if (!/p-?value$/i.test(heading(column)) || !/CI\)/.test(heading(column - 1))) return false
+  const stubs = rows.map((r) => grid.owned(r, 0)),
+    reference = stubs[0]
+  if (!reference.length) return false
+  const left = Math.min(...reference.map((i) => i.rect[0]))
+  if (
+    !stubs.every(
+      (stub) =>
+        stub.some((i) => /\p{L}/u.test(i.text)) &&
+        Math.abs(Math.min(...stub.map((i) => i.rect[0])) - left) < source[0].height * 0.2
+    )
+  )
+    return false
+  const paired = (r, c) => [c, c + 1].every((n) => grid.owned(r, n).some((i) => /\d/.test(i.text)))
+  return (
+    paired(row, column - 1) &&
+    rows.every((r) => paired(r, 1)) &&
+    rows.every(
+      (r) => r === row || (!grid.owned(r, column - 1).length && !grid.owned(r, column).length)
+    ) &&
+    source.every((i) => Math.abs(i.baseline - reference[0].baseline) < i.height * 0.35)
+  )
+}
+
+// Repeated category blocks with arithmetically verified totals establish a
+// shared stub's extent, including a short wrapped continuation of its label.
+function recoverSubtotalStubSpans({ proposals, grid, rules, repairs }) {
+  const { firstRowWidth: width, ordered: owned, orderedText: text } = grid
+  if (width < 4) return
   const blocks = []
-  for (let row = 0; row + 2 < rows.length; row++) {
+  let next = 0
+  for (const row of grid.bodyStarts().subtotals) {
+    if (row < next) continue
     const rs = [row, row + 1, row + 2]
     if (
-      row === 0 ||
-      !/^(?:All|Total)$/i.test(text(row + 2, 1)) ||
       !rs.every((r) => /^\d+$/.test(text(r, 2))) ||
       Number(text(row, 2)) + Number(text(row + 1, 2)) !== Number(text(row + 2, 2)) ||
       !rs.every((r) =>
@@ -2297,20 +2371,20 @@ function recoverSubtotalStubSpans({ proposals, baseCells, items, rows, rules, re
       continue
     const label = owned(row, 0),
       tail = owned(row + 1, 0)
-    if (
-      !label.length ||
-      !/\p{L}/u.test(text(row, 0)) ||
-      owned(row + 2, 0).length ||
-      (tail.length &&
-        (tail.length !== 1 ||
-          !/^[a-z][a-z -]{0,20}$/u.test(tail[0].text) ||
-          (Math.abs(tail[0].rect[0] - label[0].rect[0]) > label[0].height &&
-            Math.abs(tail[0].rect[0] + tail[0].rect[2] - label[0].rect[0] - label[0].rect[2]) >
-              label[0].height * 0.4) ||
-          tail[0].baseline - label.at(-1).baseline > label[0].height * 2))
-    )
-      continue
-    const slots = baseCells.filter((c) => c.column === 0 && rs.includes(c.row)),
+    if (owned(row + 2, 0).length) continue
+    if (tail.length) {
+      if (tail.length !== 1 || !/^[a-z][a-z -]{0,20}$/u.test(tail[0].text)) continue
+      const leftOffset = Math.abs(tail[0].rect[0] - label[0].rect[0])
+      const centerOffset = Math.abs(
+        tail[0].rect[0] + tail[0].rect[2] - label[0].rect[0] - label[0].rect[2]
+      )
+      if (
+        (leftOffset > label[0].height && centerOffset > label[0].height * 0.4) ||
+        tail[0].baseline - label.at(-1).baseline > label[0].height * 2
+      )
+        continue
+    }
+    const slots = grid.span(0, row, row + 3),
       bounds = union(slots)
     if (
       !proposals.some(
@@ -2330,7 +2404,7 @@ function recoverSubtotalStubSpans({ proposals, baseCells, items, rows, rules, re
     )
       continue
     blocks.push({ slots, key: rs.map((r) => text(r, 1)).join('|') })
-    row += 2
+    next = row + 3
   }
   for (const block of blocks) {
     if (blocks.filter((b) => b.key === block.key).length < 2) continue
@@ -2342,18 +2416,9 @@ function recoverSubtotalStubSpans({ proposals, baseCells, items, rows, rules, re
 
 // A model stub can straddle the end of one follow-up series and the start
 // of the next. Repeated native time pairs establish the source label's scope.
-function recoverFollowupStubSpans({ proposals, baseCells, items, rows, rules, repairs }) {
-  const columns = baseCells.filter((cell) => cell.row === 0).length
+function recoverFollowupStubSpans({ proposals, grid, rows, rules, repairs }) {
+  const { firstRowWidth: columns, owned, spaced: text } = grid
   if (columns < 4) return
-  const owned = (row, column) => {
-    const cell = baseCells.find((cell) => cell.row === row && cell.column === column)
-    return cell ? items.filter((item) => item.horizontal && inside(cell.rect, item)) : []
-  }
-  const text = (row, column) =>
-    owned(row, column)
-      .map((item) => item.text)
-      .join(' ')
-      .trim()
   const time = (row) => {
     const value = text(row, 1)
     if (/^(?:Pre|Post)$/i.test(value)) return [value, /^Pre$/i.test(value) ? '0' : '1', 'visit']
@@ -2368,6 +2433,7 @@ function recoverFollowupStubSpans({ proposals, baseCells, items, rows, rules, re
           /^P\s*value$/i.test(text(0, column)) &&
           /^(?:Group|Time)\s*[=<>≤≥]\s*\d/i.test(text(row, column)))
     )
+  let peerCounts
   for (const proposal of proposals) {
     if (
       proposal.origin !== 'model-span' ||
@@ -2381,35 +2447,43 @@ function recoverFollowupStubSpans({ proposals, baseCells, items, rows, rules, re
     const start = time(row),
       end = time(row + 1),
       preceding = time(previous.row)
+    if (row !== previous.row + 1 || !start || !end || !preceding) continue
+    if (start[2] !== end[2] || end[0] !== preceding[0] || Number(start[1]) >= Number(end[1]))
+      continue
     if (
-      row !== previous.row + 1 ||
-      !start ||
-      !end ||
-      !preceding ||
-      start[2] !== end[2] ||
-      end[0] !== preceding[0] ||
-      Number(start[1]) >= Number(end[1]) ||
       label.length !== 1 ||
       !/^\p{L}/u.test(label[0].text) ||
       owned(previous.row, 0).length ||
-      owned(row + 1, 0).length ||
-      ![previous.row, row, row + 1].every(complete) ||
-      owned(row, 1).length !== 1 ||
-      Math.abs(label[0].baseline - owned(row, 1)[0].baseline) > label[0].height * 0.35
+      owned(row + 1, 0).length
     )
       continue
-    const peers = rows.filter(
-      (_, index) =>
-        time(index)?.[0] === start[0] &&
-        time(index + 1)?.[0] === end[0] &&
-        owned(index, 0).some((item) => /^\p{L}/u.test(item.text)) &&
-        !owned(index + 1, 0).length &&
-        complete(index) &&
-        complete(index + 1)
-    )
-    const slots = baseCells.filter((cell) => cell.column === 0 && [row, row + 1].includes(cell.row))
+    const visit = owned(row, 1)
     if (
-      peers.length < 3 ||
+      visit.length !== 1 ||
+      Math.abs(label[0].baseline - visit[0].baseline) > label[0].height * 0.35 ||
+      ![previous.row, row, row + 1].every(complete)
+    )
+      continue
+    if (!peerCounts) {
+      peerCounts = new Map()
+      for (const index of grid.bodyStarts().labelled) {
+        const a = time(index),
+          b = time(index + 1)
+        if (
+          !a ||
+          !b ||
+          owned(index + 1, 0).length ||
+          !owned(index, 0).some((i) => /^\p{L}/u.test(i.text))
+        )
+          continue
+        if (!complete(index) || !complete(index + 1)) continue
+        const key = a[0] + '|' + b[0]
+        peerCounts.set(key, (peerCounts.get(key) ?? 0) + 1)
+      }
+    }
+    const slots = grid.span(0, row, row + 2)
+    if (
+      (peerCounts.get(start[0] + '|' + end[0]) ?? 0) < 3 ||
       slots.length !== 2 ||
       proposals.some(
         (other) => other !== proposal && other.slots.some((cell) => slots.includes(cell))
@@ -2658,28 +2732,21 @@ function recoverClosedStatisticSpans({ proposals, baseCells, items, rows, rules,
 }
 
 // Explicit comparison records share one heading across two measured cohorts.
-function recoverPairedComparisonStubs({ proposals, baseCells, items, rows, rules, repairs }) {
+function recoverPairedComparisonStubs({ proposals, grid, items, rows, rules, repairs }) {
   if (!items.some((i) => /^Paired\b/i.test(i.text))) return
-  const width = Math.max(...baseCells.map((c) => c.column)) + 1
+  const { width, compact } = grid
   if (width < 5) return
-  const owned = baseCells.map((cell) => items.filter((i) => i.horizontal && inside(cell.rect, i)))
-  const text = (r, c) =>
-    owned[baseCells.findIndex((s) => s.row === r && s.column === c)]
-      ?.map((i) => i.text)
-      .join('')
-      .replace(/\s/g, '') ?? ''
-  const values = rows.map((_, r) => Array.from({ length: width }, (_, c) => text(r, c)))
+  const { comparisons, byLabel } = grid.bodyStarts()
+  const values = (r) => Array.from({ length: width }, (_, c) => compact(r, c))
   const comparison = (s) => /^(?:[—–-]|\d+[<>]\d+(?:;\d+[<>]\d+)*)$/.test(s)
-  for (let r = 0; r + 1 < rows.length; r++) {
-    const a = values[r],
-      b = values[r + 1]
-    if (!/^Pairedcomparisons?$/i.test(a[0]) || b[0]) continue
+  for (const r of comparisons) {
+    if (r + 1 >= rows.length) continue
+    const a = values(r),
+      b = values(r + 1)
+    if (b[0]) continue
     const c = a.findIndex((s, n) => n > 0 && /^\p{L}+$/u.test(s))
+    if (c < 1 || c + 1 >= width || !/^\p{L}+$/u.test(b[c]) || a[c] === b[c]) continue
     if (
-      c < 1 ||
-      c + 1 >= width ||
-      !/^\p{L}+$/u.test(b[c]) ||
-      a[c] === b[c] ||
       !comparison(a[c + 1]) ||
       !comparison(b[c + 1]) ||
       a.some((s, n) => s && ![0, c, c + 1].includes(n)) ||
@@ -2688,9 +2755,8 @@ function recoverPairedComparisonStubs({ proposals, baseCells, items, rows, rules
       continue
     if (
       ![a[c], b[c]].every((label) =>
-        values.some(
-          (v) =>
-            v[0] === label && v.filter((s) => /^\d+(?:\.\d+)?±\d+(?:\.\d+)?$/.test(s)).length >= 3
+        (byLabel.get(label) ?? []).some(
+          (row) => values(row).filter((s) => /^\d+(?:\.\d+)?±\d+(?:\.\d+)?$/.test(s)).length >= 3
         )
       )
     )
@@ -2701,12 +2767,12 @@ function recoverPairedComparisonStubs({ proposals, baseCells, items, rows, rules
           line[1] === line[3] &&
           line[1] >= rows[r].rect[3] &&
           line[1] <= rows[r + 1].rect[1] &&
-          line[0] <= baseCells[0].rect[0] &&
-          line[2] >= baseCells[0].rect[2]
+          line[0] <= grid.firstSlot.rect[0] &&
+          line[2] >= grid.firstSlot.rect[2]
       )
     )
       continue
-    const slots = baseCells.filter((s) => s.column === 0 && (s.row === r || s.row === r + 1))
+    const slots = grid.span(0, r, r + 2)
     removeOverlappingMergeProposals(proposals, slots)
     proposals.push({ slots, origin: 'text-supported-study-span' })
     repairs.push('source-cell-span-reconciled')
@@ -2715,18 +2781,9 @@ function recoverPairedComparisonStubs({ proposals, baseCells, items, rows, rules
 
 // Repeated Mean/Median/IQR/Range blocks share one centered, possibly wrapped
 // variable label. Require every statistic and paired value before merging stubs.
-function recoverSummaryStatisticStubs({ proposals, baseCells, items, rows, headerRows, repairs }) {
-  const width = Math.max(...baseCells.map((c) => c.column)) + 1
+function recoverSummaryStatisticStubs({ proposals, grid, items, rows, headerRows, repairs }) {
+  const { width, compact: text } = grid
   if (width !== 5) return
-  const owned = (r, c) => {
-    const slot = baseCells.find((s) => s.row === r && s.column === c)
-    return slot ? items.filter((i) => i.horizontal && inside(slot.rect, i)) : []
-  }
-  const text = (r, c) =>
-    owned(r, c)
-      .map((i) => i.text)
-      .join('')
-      .replace(/\s/g, '')
   const header = headerRows.find((r) => /^Statisticalmeasures$/i.test(text(r, 1)))
   if (header === undefined || (rows.length - header - 1) % 4) return
   const blocks = []
@@ -2738,7 +2795,7 @@ function recoverSummaryStatisticStubs({ proposals, baseCells, items, rows, heade
       )
     )
       return
-    const slots = baseCells.filter((s) => s.column === 0 && s.row >= r && s.row < r + 4)
+    const slots = grid.span(0, r, r + 4)
     const rect = union(slots)
     const label = items
       .filter((i) => i.horizontal && inside(rect, i))
@@ -2772,47 +2829,24 @@ function recoverSummaryStatisticStubs({ proposals, baseCells, items, rows, heade
 // provided no native separator or competing value contradicts the span.
 function recoverOrdinalGroupStatistics({
   proposals,
-  baseCells,
+  grid,
   items,
   rows,
   headerRows,
   rules,
   repairs
 }) {
-  const width = baseCells.filter((c) => c.row === 0).length
+  const { firstRowWidth: width, owned, compact: text, ordinal } = grid
   if (width < 4 || width > 8) return
-  const owned = (r, c) => {
-    const slot = baseCells.find((s) => s.row === r && s.column === c)
-    return slot ? items.filter((i) => i.horizontal && inside(slot.rect, i)) : []
-  }
-  const text = (r, c) =>
-    owned(r, c)
-      .map((i) => i.text)
-      .join('')
-      .replace(/\s/g, '')
   const heading = (c) => headerRows.map((r) => text(r, c)).join('')
   if (!/^P(?:-?value)?[a-z]?$/i.test(heading(width - 1))) return
   const samples = Array.from({ length: width - 2 }, (_, n) =>
     Number(/n=(\d+)/i.exec(heading(n + 1))?.[1])
   )
   if (samples.some((n) => !Number.isInteger(n) || n <= 0)) return
-  const ordinal = (r) => {
-    const label = owned(r, 0)
-      .map((i) => i.text)
-      .join(' ')
-      .trim()
-    const m = /^([\p{L} -]+?)\s+(I|II|III|IV|V|VI|[1-6])(?:\s*\([^)]*\))?$/u.exec(label)
-    if (!m) return undefined
-    return {
-      label: m[1],
-      index: /^\d$/.test(m[2])
-        ? Number(m[2])
-        : ['I', 'II', 'III', 'IV', 'V', 'VI'].indexOf(m[2]) + 1
-    }
-  }
-  for (let first = 0; first < rows.length; first++) {
+  for (const first of grid.bodyStarts().ordinals) {
+    if (headerRows.includes(first)) continue
     const start = ordinal(first)
-    if (!start || start.index !== 1 || headerRows.includes(first)) continue
     let end = first + 1
     while (end < rows.length && !headerRows.includes(end)) {
       const next = ordinal(end)
@@ -2829,7 +2863,7 @@ function recoverOrdinalGroupStatistics({
       )
     })
     if (!complete) continue
-    const slots = baseCells.filter((s) => s.column === width - 1 && records.includes(s.row))
+    const slots = grid.span(width - 1, first, end)
     const rect = union(slots)
     const source = items.filter((i) => i.horizontal && inside(rect, i))
     const values = source.filter((i) => !source.some((a) => a !== i && isAdjacentTableScript(i, a)))
@@ -2854,51 +2888,56 @@ function recoverOrdinalGroupStatistics({
 
 // A categorical block repeats complete count/percentage records under one
 // top-aligned label. Blank value cells are not sufficient evidence for a span.
-function recoverCategoricalGroupSpans({ proposals, baseCells, items, rows, headerRows, repairs }) {
-  const width = Math.max(...baseCells.map((cell) => cell.column)) + 1
+function recoverCategoricalGroupSpans({ proposals, grid, rows, headerRows, repairs }) {
+  const { width, owned } = grid
   if (width < 5) return
-  const owned = (r, c) => {
-    const slot = baseCells.find((cell) => cell.row === r && cell.column === c)
-    return slot ? items.filter((item) => item.horizontal && inside(slot.rect, item)) : []
-  }
   const text = (r, c) =>
     owned(r, c)
       .map((item) => item.text)
       .join('')
       .trim()
-  const categoryHeader = rows.findIndex((_, r) => r < 3 && /^Category$/i.test(text(r, 1)))
-  const pairedHeader = rows.findIndex(
-    (_, r) =>
-      r < 3 &&
+  let categoryHeader = -1,
+    pairedHeader = -1,
+    cohortHeader = -1,
+    measureHeader = -1
+  for (let r = 0; r < Math.min(3, rows.length); r++) {
+    if (categoryHeader < 0 && /^Category$/i.test(text(r, 1))) categoryHeader = r
+    if (
+      pairedHeader < 0 &&
       width === 7 &&
       [2, 4].every((c) => /^Count$/i.test(text(r, c)) && text(r, c + 1) === '%')
-  )
-  const cohortHeader = rows.findIndex(
-    (_, r) =>
-      r < 3 &&
-      width === 5 &&
-      !text(r, 0) &&
-      !text(r, 1) &&
-      [2, 3].every((c) => /\(n\s*=\s*\d+\)/i.test(text(r, c))) &&
-      /^p-?value$/i.test(text(r, 4).replace(/\s/g, ''))
-  )
-  const measureHeader = rows.findIndex(
-    (_, r) =>
+    )
+      pairedHeader = r
+    if (cohortHeader < 0 && width === 5 && !text(r, 0) && !text(r, 1)) {
+      if (
+        [2, 3].every((c) => /\(n\s*=\s*\d+\)/i.test(text(r, c))) &&
+        /^p-?value$/i.test(grid.compact(r, 4))
+      )
+        cohortHeader = r
+    }
+    if (
+      measureHeader < 0 &&
       r < 2 &&
-      /^(?:Cutoffvalue|Measure|Parameter)$/i.test(text(r, 1).replace(/\s/g, '')) &&
-      rows
-        .slice(r + 1)
-        .filter((_, n) => /^(?:[A-Za-z]+)(?:max|mean|min)\s*\d/.test(text(r + n + 1, 1))).length >=
-        4
-  )
+      /^(?:Cutoffvalue|Measure|Parameter)$/i.test(grid.compact(r, 1))
+    ) {
+      if (
+        rows
+          .slice(r + 1)
+          .filter((_, n) => /^(?:[A-Za-z]+)(?:max|mean|min)\s*\d/.test(text(r + n + 1, 1)))
+          .length >= 4
+      )
+        measureHeader = r
+    }
+  }
   const header = Math.max(categoryHeader, pairedHeader, cohortHeader, measureHeader)
   if (header < 0) return
   const recordColumns = (r) =>
     Array.from({ length: width - 2 }, (_, n) => n + 2).filter((c) =>
       /^\d+(?:\.\d+)?(?:%|\s*\(\d+(?:\.\d+)?%?\))$/.test(text(r, c))
     )
-  for (let first = 0; first < rows.length; first++) {
-    if (headerRows.includes(first) || !/\p{L}/u.test(text(first, 0)) || !text(first, 1)) continue
+  let next = 0
+  for (const first of grid.bodyStarts().labelled) {
+    if (first < next || headerRows.includes(first) || !text(first, 1)) continue
     const columns = recordColumns(first)
     if (columns.length < 2) continue
     let end = first + 1
@@ -2944,14 +2983,12 @@ function recoverCategoricalGroupSpans({ proposals, baseCells, items, rows, heade
         targets.push(c)
     }
     for (const column of targets) {
-      const slots = baseCells.filter(
-        (cell) => cell.column === column && cell.row >= first && cell.row < end
-      )
+      const slots = grid.span(column, first, end)
       removeOverlappingMergeProposals(proposals, slots)
       proposals.push({ slots, origin: 'source-category-group' })
     }
     repairs.push('categorical-group-spans-recovered')
-    first = end - 1
+    next = end
   }
 }
 
