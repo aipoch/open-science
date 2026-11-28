@@ -221,3 +221,18 @@ export function nativeOrderedRows(
 }
 
 export const nativeReferencePreprintLocator = /^\p{L}{2,12}:\d{4}\.\d{4,5}(?:v\d+)?$/u
+
+export function nativeReferenceRows(
+  items: PdfLayoutTextItem[],
+  allowOverprintedAccent = false,
+  allowOverprintedGrave = false,
+  allowLocatorPeriod = false
+): PdfLayoutTextItem[][] | undefined {
+  if (nativeReferenceText(items))
+    return nativeOrderedRows(
+      items,
+      allowOverprintedAccent,
+      allowOverprintedGrave,
+      allowLocatorPeriod
+    )
+}

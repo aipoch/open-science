@@ -688,6 +688,7 @@
     "packages/pdf-translation/test/writer-radical-powers.test.ts",
     "packages/pdf-translation/test/writer-radical-stencil.test.ts",
     "packages/pdf-translation/test/writer-raised-comparison.test.ts",
+    "packages/pdf-translation/src/reader/caption-measurement-continuations.ts",
     "packages/pdf-translation/src/reader/centered-figure-captions.ts",
     "packages/pdf-translation/src/reader/layout-evidence.ts",
     "packages/pdf-translation/src/reader/layout-text.ts",

@@ -1,3 +1,7 @@
+import {
+  joinInlineCaptionMeasurements,
+  joinCaptionMeasurementRanges
+} from './caption-measurement-continuations.js'
 import { joinCenteredFigureCaptions } from './centered-figure-captions.js'
 import {
   type Rect,
@@ -7,6 +11,7 @@ import {
   nativeProseRowOverlap,
   nativeReferencePreprintLocator,
   nativeReferenceText,
+  nativeReferenceRows,
   nativeTextOverlapsProof,
   nativeAffineTextItem,
   nativeContentsUpright,
@@ -15,6 +20,7 @@ import {
 } from './layout-evidence.js'
 export { isPdfTranslationCaption } from './layout-text.js'
 import {
+  captionLabel,
   isPdfTranslationCaption,
   standaloneContactLine,
   terminal,
@@ -26270,7 +26276,6 @@ function continuousBodyWrap(
   )
 }
 
-const captionLabel = /^(?:Table|Tab\.|(?:(?:Extended Data\s+)?(?:Figure|Fig\.)))\s*\d+[.:]\s/iu
 // Some publishers place a second, non-visible caption text stream inside the
 // figure Form. PDF.js exposes both streams at nearly the same baseline, which
 // otherwise makes the caption body interleave character-by-character. Keep
@@ -35463,12 +35468,9 @@ export function groupPdfTranslationPages(raw: {
   joinNativeSmallCapsTableCaption(finalUnits, raw.pages)
   joinCenteredFigureCaptions(finalUnits, raw.pages)
   joinNativeCaptionPanelRange(finalUnits, raw.pages)
-  joinNativeCaptionRatioTail(finalUnits, raw.pages)
-  joinNativeCaptionIndexedExcitation(finalUnits, raw.pages)
-  joinNativeCaptionMicrometerWrap(finalUnits, raw.pages)
+  joinInlineCaptionMeasurements(finalUnits, raw.pages)
   joinNativeHyphenatedMicrometres(finalUnits, raw.pages)
-  joinNativeCaptionMeasurementWrap(finalUnits, raw.pages)
-  joinNativeCaptionFluxRange(finalUnits, pages, raw.pages)
+  joinCaptionMeasurementRanges(finalUnits, pages, raw.pages)
   joinNativeCaptionClosedDescription(finalUnits, pages, raw.pages)
   const tableSeamProse = (unit: LayoutUnit | undefined): unit is LayoutUnit =>
     !!unit && unit.kind === 'prose-candidate' && !unit.sourceOnly && !unit.preserve
@@ -48416,81 +48418,6 @@ function joinNativeCaptionIntensity(units: LayoutUnit[], pages: PdfLayoutPage[])
   }
 }
 
-function joinNativeCaptionRatioTail(units: LayoutUnit[], pages: PdfLayoutPage[]): void {
-  for (let at = 0; at + 2 < units.length; at++) {
-    const [head, ratio, tail] = units.slice(at, at + 3)
-    if (
-      !isPdfTranslationCaption(head.source) ||
-      !/\b(?:decays|scales|decreases|increases) as$/u.test(head.source) ||
-      !ratio.sourceOnly ||
-      ratio.preserve !== 'formula' ||
-      !/^[1-9]\d?\/[A-Za-z]$/u.test(ratio.source) ||
-      !/^\. \p{Lu}\p{L}+/u.test(tail.source) ||
-      [head, tail].some((unit) => unit.sourceOnly || unit.preserve) ||
-      head.fragments.length !== 1 ||
-      ratio.fragments.length !== 1 ||
-      tail.fragments.length !== 1 ||
-      !terminal(tail.source)
-    )
-      continue
-    const first = head.fragments[0],
-      middle = ratio.fragments[0],
-      page = pages[first.page - 1]
-    if (
-      !page ||
-      page.rotation ||
-      middle.page !== first.page ||
-      tail.fragments.some((fragment) => fragment.page !== first.page)
-    )
-      continue
-    const start = nativeReferenceItems(head, pages)
-    const packet = nativeReferenceItems(ratio, pages)
-    const end = nativeReferenceItems(tail, pages)
-    const before = start.at(-1),
-      [number, divisor] = packet,
-      [after] = end
-    if (
-      !before ||
-      packet.length !== 2 ||
-      ![before, number, divisor, after].every(nativeHorizontalSourceItem) ||
-      number.str + divisor.str !== ratio.source ||
-      number.hasEOL ||
-      divisor.hasEOL ||
-      before.fontName !== after.fontName
-    )
-      continue
-    const em = before.height,
-      right = (item: PdfLayoutTextItem): number => item.transform[4] + item.width,
-      near = (a: number, b: number, tolerance = 0.07): boolean => Math.abs(a - b) < em * tolerance,
-      row = number.transform[5],
-      rows = before.transform[5] - row,
-      keys = [...head.items, ...ratio.items, ...tail.items],
-      indices = keys.map((key) => Number(key.split(':')[1])),
-      owners = new Set(indices)
-    if (
-      rows < em * 1.05 ||
-      rows > em * 1.4 ||
-      !near(right(before), first.rect.right) ||
-      !near(first.rect.x, number.transform[4]) ||
-      !near(right(number), divisor.transform[4]) ||
-      !near(right(divisor), after.transform[4]) ||
-      ![number, divisor, after].every(
-        (item) => near(item.height, em) && near(item.transform[5], row, 0.02)
-      ) ||
-      indices.some((index, n) => !Number.isInteger(index) || (n > 0 && index <= indices[n - 1])) ||
-      page.items
-        .slice(indices[0], indices.at(-1)! + 1)
-        .some((item, n) => item.str.trim() && !owners.has(indices[0] + n))
-    )
-      continue
-    head.source += ' ' + ratio.source + tail.source
-    head.items.push(...ratio.items, ...tail.items)
-    head.originalStrings.push(...ratio.originalStrings, ...tail.originalStrings)
-    head.fragments.push(...ratio.fragments, ...tail.fragments)
-    units.splice(at + 1, 2)
-  }
-}
-
 // A caption can own a final initialism or a third quantity that begins a wrapped row.
 function joinNativeCaptionClosedDescription(
   units: LayoutUnit[],
@@ -48737,321 +48664,6 @@ function captionEndsWithInitialism(
   })
 }
 
-// The caption owns the range and its unit, even when the unit uses two fonts.
-function joinNativeCaptionFluxRange(
-  units: LayoutUnit[],
-  layouts: LayoutPage[],
-  pages: PdfLayoutPage[]
-): void {
-  for (let at = 0; at + 2 < units.length; at++) {
-    const [head, range, tail] = units.slice(at, at + 3)
-    const span = /^(\d+(?:\.\d+)?) and (\d+(?:\.\d+)?) μ$/u.exec(range.source)
-    if (
-      !span ||
-      Number(span[1]) >= Number(span[2]) ||
-      !isPdfTranslationCaption(head.source) ||
-      !/\b(?:ranges? )?between$/u.test(head.source) ||
-      !/^Jy\. \p{Lu}.{12,100}[.!?]$/u.test(tail.source) ||
-      !range.sourceOnly ||
-      range.preserve !== 'formula' ||
-      range.items.length !== 2 ||
-      tail.items.length !== 1 ||
-      [head, tail].some(
-        (unit) => unit.sourceOnly || unit.preserve || unit.figure || unit.referenceBoundary
-      ) ||
-      [head, range, tail].some((unit) => unit.fragments.length !== 1)
-    )
-      continue
-    const [top] = head.fragments,
-      [left] = range.fragments,
-      [right] = tail.fragments
-    const page = pages[top.page - 1],
-      layout = layouts[top.page - 1]
-    if (!page || !layout || page.rotation || [left, right].some((f) => f.page !== page.page))
-      continue
-    const parts = [head, range, tail].flatMap((unit) => nativeReferenceItems(unit, pages))
-    const rows = nativeReferenceRows(parts)
-    if (
-      !rows ||
-      rows.length !== 3 ||
-      rows[2].length !== 3 ||
-      page.items
-        .slice(page.items.indexOf(parts[0]), page.items.indexOf(parts.at(-1)!) + 1)
-        .filter((item) => item.str.trim()).length !== parts.length
-    )
-      continue
-    const [opening, middle, bottom] = rows
-    const [numbers, prefix, suffix] = bottom
-    const h = numbers.height,
-      [label, text] = opening
-    const x = (item: PdfLayoutTextItem): number => item.transform[4]
-    const y = (item: PdfLayoutTextItem): number => item.transform[5]
-    const end = (item: PdfLayoutTextItem): number => x(item) + item.width
-    const near = (a: number, b: number): boolean => Math.abs(a - b) < h * 0.08
-    const pitch = y(label) - y(middle[0])
-    if (
-      !text ||
-      !/^Fig(?:ure)?\.? \d+\.$/u.test(label.str) ||
-      label.fontName === text.fontName ||
-      !opening.at(-1)!.hasEOL ||
-      !middle.at(-1)!.hasEOL ||
-      pitch < h * 1.1 ||
-      pitch > h * 1.35 ||
-      !near(pitch, y(middle[0]) - y(numbers)) ||
-      !near(x(label), x(middle[0])) ||
-      !near(x(label), x(numbers)) ||
-      end(opening.at(-1)!) - x(label) < page.width * 0.7 ||
-      !near(end(opening.at(-1)!), end(middle.at(-1)!)) ||
-      numbers.str !== span[1] + ' and ' + span[2] ||
-      prefix.str !== 'μ' ||
-      suffix.str !== tail.source ||
-      numbers.fontName !== text.fontName ||
-      suffix.fontName !== text.fontName ||
-      !near(end(prefix), x(suffix)) ||
-      x(prefix) - end(numbers) > h * 0.4 ||
-      !bottom.every((item) => near(item.height, h)) ||
-      bottom.slice(0, 2).some((item) => item.hasEOL)
-    )
-      continue
-    const rangeBlock = layout.blocks.find((block) => block.id === left.id)
-    const tailBlock = layout.blocks.find((block) => block.id === right.id)
-    if (
-      !rangeBlock ||
-      !tailBlock ||
-      rangeBlock.tableCell ||
-      tailBlock.tableCell ||
-      rangeBlock.items.join('|') !== range.items.join('|') ||
-      tailBlock.items.join('|') !== tail.items.join('|')
-    )
-      continue
-    const source = range.source + tail.source,
-      items = [...range.items, ...tail.items],
-      originalStrings = [...range.originalStrings, ...tail.originalStrings],
-      rect = { ...bounds([left.rect, right.rect]), font: h }
-    Object.assign(rangeBlock, {
-      source,
-      items,
-      originalStrings,
-      rect,
-      lines: [{ ...rect, text: source, items }]
-    })
-    layout.blocks = layout.blocks.filter((block) => block !== tailBlock)
-    head.source += ' ' + source
-    head.items.push(...items)
-    head.originalStrings.push(...originalStrings)
-    head.fragments.push({ ...left, rect })
-    units.splice(at + 1, 2)
-  }
-}
-
-// A caption can be cut through its inline indexed variable at a native row boundary.
-function joinNativeCaptionIndexedExcitation(units: LayoutUnit[], pages: PdfLayoutPage[]): void {
-  for (let at = 0; at + 2 < units.length; at++) {
-    const [head, tail, middle] = units.slice(at, at + 3)
-    if (
-      !captionLabel.test(head.source) ||
-      !/\(a\) .+ \p{L}+-frequency$/u.test(head.source) ||
-      !/^\) (?:excites|illuminates) \p{Ll}/u.test(tail.source) ||
-      !/\(b\) /u.test(tail.source) ||
-      !terminal(tail.source) ||
-      !/^\p{Ll}{3,12} \(\p{L}\d$/u.test(middle.source) ||
-      !middle.sourceOnly ||
-      middle.preserve !== 'formula' ||
-      middle.fragments.length !== 1 ||
-      [head, tail].some(
-        (unit) => unit.sourceOnly || unit.preserve || unit.figure || unit.referenceBoundary
-      )
-    )
-      continue
-    const pageNumber = middle.fragments[0].page,
-      page = pages[pageNumber - 1]
-    if (
-      !page ||
-      page.rotation ||
-      [head, tail].some((unit) => unit.fragments.some((f) => f.page !== pageNumber))
-    )
-      continue
-    const headItems = nativeReferenceItems(head, pages),
-      [noun, variable, index, extra] = nativeReferenceItems(middle, pages),
-      tailItems = nativeReferenceItems(tail, pages),
-      first = headItems[0],
-      before = headItems.at(-1),
-      after = tailItems[0]
-    if (
-      !first ||
-      !before ||
-      extra ||
-      ![before, noun, variable, index, after].every(nativeHorizontalSourceItem)
-    )
-      continue
-    const h = noun.height,
-      x = (item: PdfLayoutTextItem): number => item.transform[4],
-      y = (item: PdfLayoutTextItem): number => item.transform[5],
-      right = (item: PdfLayoutTextItem): number => x(item) + item.width,
-      same = (a: number, b: number): boolean => Math.abs(a - b) < h * 0.07
-    const row = [before, noun, variable, index, after]
-    const native = page.items
-      .slice(page.items.indexOf(before), page.items.indexOf(after) + 1)
-      .filter((item) => item.str.trim())
-    if (
-      native.length !== row.length ||
-      !native.every((item, i) => item === row[i]) ||
-      !before.hasEOL ||
-      noun.hasEOL ||
-      index.hasEOL ||
-      !noun.str.endsWith(' (') ||
-      !after.str.startsWith(') ') ||
-      !/^\p{L}$/u.test(variable.str) ||
-      !/^\d$/u.test(index.str) ||
-      noun.fontName !== before.fontName ||
-      noun.fontName !== after.fontName ||
-      noun.fontName === variable.fontName ||
-      !same(x(noun), x(before)) ||
-      !same(x(noun), x(first)) ||
-      !same(y(noun), y(after)) ||
-      !same(after.height, h) ||
-      !same(variable.height, h) ||
-      index.height < h * 0.66 ||
-      index.height > h * 0.8 ||
-      y(before) - y(noun) < h * 1.1 ||
-      y(before) - y(noun) > h * 1.45 ||
-      y(noun) - y(index) <= 0 ||
-      y(variable) <= y(index) ||
-      y(variable) - y(index) > h * 0.23 ||
-      !same(right(noun), x(variable)) ||
-      !same(right(variable), x(index)) ||
-      !same(right(index), x(after))
-    )
-      continue
-    head.source += ' ' + middle.source + tail.source
-    for (const part of [middle, tail]) {
-      head.items.push(...part.items)
-      head.originalStrings.push(...part.originalStrings)
-      head.fragments.push(...part.fragments)
-    }
-    units.splice(at + 1, 2)
-  }
-}
-
-// PDF.js can split the micro symbol from the rest of a measurement inside a caption.
-function joinNativeCaptionMicrometerWrap(units: LayoutUnit[], pages: PdfLayoutPage[]): void {
-  const isProse = (unit: LayoutUnit): boolean =>
-    !unit.sourceOnly &&
-    !unit.preserve &&
-    !unit.figure &&
-    !unit.referenceBoundary &&
-    unit.risks.every((risk) => risk === 'possible-continuation')
-
-  for (let at = 0; at + 2 < units.length; at++) {
-    const [head, measure, tail] = units.slice(at, at + 3)
-    if (
-      !captionLabel.test(head.source) ||
-      terminal(head.source) ||
-      !/(?:\d+(?:\.\d+)?|\(\d+(?:\.\d+)? ± \d+(?:\.\d+)?\)) [μµ]$/u.test(measure.source) ||
-      !/^m(?:, \p{Ll}|\. \p{Lu})/u.test(tail.source) ||
-      !measure.sourceOnly ||
-      measure.preserve !== 'formula' ||
-      measure.fragments.length !== 1 ||
-      !isProse(head) ||
-      !isProse(tail)
-    )
-      continue
-
-    const [slot] = measure.fragments
-    const page = pages[slot.page - 1]
-    if (
-      !page ||
-      page.rotation ||
-      [...head.fragments, ...tail.fragments].some((f) => f.page !== slot.page)
-    )
-      continue
-
-    const headItems = nativeReferenceItems(head, pages)
-    const measurement = nativeReferenceItems(measure, pages)
-    const tailItems = nativeReferenceItems(tail, pages)
-    const caption = headItems[0]
-    const before = headItems.at(-1)
-    const suffix = measurement.at(-1)
-    const [after] = tailItems
-    const [first] = measurement
-    if (
-      !before ||
-      !suffix ||
-      ![caption, before, first, suffix, after].every(nativeHorizontalSourceItem)
-    )
-      continue
-
-    const visible = [before, ...measurement, after]
-    const start = page.items.indexOf(before)
-    const matched = page.items
-      .slice(start, page.items.indexOf(after) + 1)
-      .filter((item) => item.str.trim())
-    const em = after.height
-    const x = (item: PdfLayoutTextItem): number => item.transform[4]
-    const y = (item: PdfLayoutTextItem): number => item.transform[5]
-    const near = (a: number, b: number): boolean => Math.abs(a - b) < em * 0.08
-    const pitch = y(before) - y(after)
-    const gap = x(after) - (x(suffix) + suffix.width)
-    if (
-      matched.length !== visible.length ||
-      matched.some((item, index) => item !== visible[index]) ||
-      !/^[μµ]$/u.test(suffix.str) ||
-      !after.str.startsWith(tail.source.slice(0, 3)) ||
-      suffix.fontName === after.fontName ||
-      before.fontName !== after.fontName ||
-      !near(before.height, em) ||
-      !near(suffix.height, em) ||
-      !near(y(first), y(after)) ||
-      !near(y(suffix), y(after)) ||
-      !near(x(first), x(caption)) ||
-      y(caption) - y(before) < em ||
-      pitch < em ||
-      pitch > em * 1.5 ||
-      gap < -em * 0.03 ||
-      gap > em * 0.12
-    )
-      continue
-
-    const parts = [measure, tail]
-    if (!terminal(tail.source)) {
-      const next = units[at + 3]
-      if (
-        !next ||
-        !isProse(next) ||
-        !/^\p{Ll}+ /u.test(next.source) ||
-        !terminal(next.source) ||
-        next.fragments.length !== 1 ||
-        next.fragments[0].page !== slot.page ||
-        next.items.length !== 1 ||
-        tailItems.length !== 1
-      )
-        continue
-      const [line] = nativeReferenceItems(next, pages)
-      const afterIndex = page.items.indexOf(after)
-      const lineIndex = page.items.indexOf(line)
-      if (
-        lineIndex <= afterIndex ||
-        !nativeHorizontalSourceItem(line) ||
-        line.fontName !== after.fontName ||
-        !after.hasEOL ||
-        !near(x(line), x(caption)) ||
-        !near(y(after) - y(line), pitch) ||
-        page.items.slice(afterIndex + 1, lineIndex).some((item) => item.str.trim())
-      )
-        continue
-      parts.push(next)
-    }
-
-    head.source += ' ' + measure.source + tail.source + (parts[2] ? ' ' + parts[2].source : '')
-    for (const part of parts) {
-      head.items.push(...part.items)
-      head.originalStrings.push(...part.originalStrings)
-      head.fragments.push(...part.fragments)
-    }
-    units.splice(at + 1, parts.length)
-  }
-}
-
 // LaTeX may wrap a hyphenated measurement before its separately drawn micro prefix.
 function joinNativeHyphenatedMicrometres(units: LayoutUnit[], pages: PdfLayoutPage[]): void {
   for (let i = 0; i + 2 < units.length; i++) {
@@ -49198,159 +48810,6 @@ function joinNativeParameterCaption(units: LayoutUnit[], pages: PdfLayoutPage[])
       head.fragments.push(...part.fragments)
     }
     units.splice(at + 1, 4)
-  }
-}
-
-function joinNativeCaptionMeasurementWrap(units: LayoutUnit[], pages: PdfLayoutPage[]): void {
-  const panel = /\((Top|Bottom) (Left|Center|Right)\)/gu
-  for (let at = 0; at + 2 < units.length; at++) {
-    const [head, middle, tail] = units.slice(at, at + 3)
-    // Keep a closed angular dimension native when only its suffix escaped
-    // formula classification at the end of a full-width figure caption.
-    if (
-      isPdfTranslationCaption(head.source) &&
-      /\b(?:size measurement|angular size|angular extent)$/u.test(head.source) &&
-      /^\(\d+(?:\.\d+)? × \d+(?:\.\d+)?$/u.test(middle.source) &&
-      /^(?:arcmin|arcsec)\)\.$/u.test(tail.source) &&
-      middle.sourceOnly &&
-      middle.preserve === 'formula' &&
-      !tail.sourceOnly &&
-      !tail.preserve &&
-      !head.figure &&
-      !tail.figure &&
-      tail.items.length === 1 &&
-      [head, middle, tail].every((unit) => unit.fragments.length === 1)
-    ) {
-      const [caption, measure, unit] = [head, middle, tail].map((item) => item.fragments[0])
-      const page = pages[caption.page - 1]
-      if (page && !page.rotation && measure.page === caption.page && unit.page === caption.page) {
-        const last = nativeReferenceItems(head, pages).at(-1)
-        const formula = nativeReferenceItems(middle, pages)
-        const end = nativeReferenceItems(tail, pages)[0]
-        const ink = [last, ...formula, end]
-        if (
-          last &&
-          formula.length >= 4 &&
-          end &&
-          ink.every((part) => !!part && nativeHorizontalSourceItem(part))
-        ) {
-          const f = last.height
-          const indices = ink.map((part) => page.items.indexOf(part!))
-          const row = page.items
-            .slice(indices[0], indices.at(-1)! + 1)
-            .filter((part) => part.str.trim())
-          const x = (item: PdfLayoutTextItem): number => item.transform[4]
-          const y = (item: PdfLayoutTextItem): number => item.transform[5]
-          const right = (item: PdfLayoutTextItem): number => x(item) + item.width
-          const gap = x(end) - right(formula.at(-1)!)
-          if (
-            row.length === ink.length &&
-            row.every((part, index) => part === ink[index]) &&
-            formula[0].str === '(' &&
-            end.str === tail.source &&
-            last.fontName === end.fontName &&
-            formula[0].fontName === end.fontName &&
-            caption.rect.right - caption.rect.x > page.width * 0.75 &&
-            Math.abs(x(formula[0]) - caption.rect.x) < f * 0.1 &&
-            Math.abs(right(last) - caption.rect.right) < f * 0.1 &&
-            y(last) - y(end) > f &&
-            y(last) - y(end) < f * 1.4 &&
-            gap >= 0 &&
-            gap < f * 0.3 &&
-            [...formula, end].every((part) => part.height === f && y(part) === y(end))
-          ) {
-            tail.sourceOnly = true
-            tail.preserve = 'formula'
-          }
-        }
-      }
-    }
-
-    if (
-      !isPdfTranslationCaption(head.source) ||
-      !/\b(?:within|beyond)$/u.test(head.source) ||
-      !/^\d+[a-z]{1,3} ≈ \d+(?:\.\d+)?[′″] .+\(left\) and .+\(right\)\. /u.test(middle.source) ||
-      !/\bdue to$/u.test(middle.source) ||
-      !/^its [a-z]+ /u.test(tail.source) ||
-      !terminal(tail.source) ||
-      [head, middle, tail].some(
-        (unit) =>
-          unit.sourceOnly ||
-          unit.preserve ||
-          unit.figure ||
-          unit.referenceBoundary ||
-          unit.fragments.length !== 1 ||
-          unit.risks.some((risk) => risk !== 'possible-continuation')
-      ) ||
-      Array.from(head.source.matchAll(panel), (match) => match[0]).join('') !==
-        '(Top Left)(Top Center)(Top Right)' ||
-      Array.from(tail.source.matchAll(panel), (match) => match[0]).join('') !==
-        '(Bottom Left)(Bottom Center)(Bottom Right)'
-    )
-      continue
-    const page = pages[head.fragments[0].page - 1]
-    if (!page || page.rotation || [middle, tail].some((u) => u.fragments[0].page !== page.page))
-      continue
-    const caption = [head, middle, tail].flatMap((unit) => nativeReferenceItems(unit, pages)),
-      label = caption[0],
-      text = caption[1],
-      up = caption[head.items.length - 1],
-      start = caption[head.items.length],
-      end = caption[head.items.length + middle.items.length - 1],
-      down = caption[head.items.length + middle.items.length],
-      h = text?.height,
-      left = label?.transform[4],
-      right = up?.transform[4] + up?.width,
-      close = (a: number, b: number): boolean => Math.abs(a - b) < h * 0.1
-    if (
-      !nativeReferenceText(caption) ||
-      ![label, text, up, start, end, down].every(nativeHorizontalSourceItem) ||
-      !/^Figure [1-9]\d*\.$/u.test(label.str) ||
-      label.fontName === text.fontName ||
-      !close(label.height, h) ||
-      !close(label.transform[5], text.transform[5]) ||
-      ![up, start, end, down].every(
-        (row) => row.fontName === text.fontName && close(row.height, h)
-      ) ||
-      !up.hasEOL ||
-      !end.hasEOL ||
-      !down.hasEOL ||
-      right - left < page.width * 0.7 ||
-      ![up, start, down].every((row) => close(row.transform[4], left)) ||
-      ![text, end, down].every((row) => close(row.transform[4] + row.width, right)) ||
-      !close(start.transform[5], end.transform[5])
-    )
-      continue
-    const pitch = text.transform[5] - up.transform[5],
-      keys = [...head.items, ...middle.items, ...tail.items],
-      strings = [...head.originalStrings, ...middle.originalStrings, ...tail.originalStrings],
-      indices = caption.map((item) => page.items.indexOf(item))
-    if (
-      pitch < h ||
-      pitch > h * 1.5 ||
-      !close(up.transform[5] - start.transform[5], pitch) ||
-      !close(start.transform[5] - down.transform[5], pitch) ||
-      caption.length !== keys.length ||
-      indices.some(
-        (index, n) =>
-          keys[n] !== `${page.page}:${index}` ||
-          caption[n].str !== strings[n] ||
-          (n > 0 && index <= indices[n - 1])
-      ) ||
-      page.items.slice(indices[0], indices.at(-1)! + 1).filter((item) => item.str.trim()).length !==
-        keys.length ||
-      units.some(
-        (unit) =>
-          ![head, middle, tail].includes(unit) && unit.items.some((key) => keys.includes(key))
-      )
-    )
-      continue
-    head.source += ` ${middle.source} ${tail.source}`
-    head.items.push(...middle.items, ...tail.items)
-    head.originalStrings.push(...middle.originalStrings, ...tail.originalStrings)
-    head.fragments.push(...middle.fragments, ...tail.fragments)
-    head.risks = [...new Set([...head.risks, ...middle.risks, ...tail.risks])]
-    units.splice(at + 1, 2)
   }
 }
 
@@ -72357,21 +71816,6 @@ function nativeSquareCitationProse(
       item.transform[5] > y - font * 0.5 &&
       item.transform[5] < peer.transform[5] + font * 0.5
   )
-}
-
-function nativeReferenceRows(
-  items: PdfLayoutTextItem[],
-  allowOverprintedAccent = false,
-  allowOverprintedGrave = false,
-  allowLocatorPeriod = false
-): PdfLayoutTextItem[][] | undefined {
-  if (nativeReferenceText(items))
-    return nativeOrderedRows(
-      items,
-      allowOverprintedAccent,
-      allowOverprintedGrave,
-      allowLocatorPeriod
-    )
 }
 
 // A printed Python listing can continue over page headers. Preserve its native
