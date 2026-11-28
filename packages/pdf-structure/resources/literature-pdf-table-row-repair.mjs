@@ -3732,16 +3732,47 @@ export function coalesceSampleSizeHeader({ rows, items, columnRects, headers, ru
   repairs.push('inline-fragment-row-recovered')
 }
 
-// Discover splits from printed source alone. Each list is applied at its
-// original phase, against the current detector bands.
-function collectProjectedSectionSplits(groups, columnRects, headers, columnOf) {
+function projectedArmPair(label, firstArm, secondArm, readFields, tokens) {
+  const arms = [firstArm, secondArm]
+  const values = arms.map(readFields)
+  if (values.some((v) => !v || !/^\p{L}+$/u.test(v[0])) || values[0][0] === values[1][0]) return
+  const columns = values.map((v) =>
+    v.flatMap((s, c) => (/^\d+(?:\.\d+)?±\d+(?:\.\d+)?$/.test(s) ? [c] : []))
+  )
+  if (
+    columns[0].length < 3 ||
+    columns[0].join() !== columns[1].join() ||
+    arms.some((g, k) => {
+      const stub = tokens(g, 0)[0]
+      const prior = k ? arms[0][0] : label
+      return (
+        !stub ||
+        stub.rect[0] - label.rect[0] < label.height * 0.5 ||
+        stub.baseline - prior.baseline > label.height * 2
+      )
+    })
+  )
+    return
+  return {
+    label,
+    firstArm,
+    secondArm,
+    signature: `${values[0][0]}|${values[1][0]}|${columns[0].join()}`
+  }
+}
+
+// Index printed evidence once. Each repair phase checks its own live row owners.
+function collectProjectedSectionCandidates(groups, columnRects, isProjected, columnOf) {
   const counts = [],
     medians = [],
     demographics = [],
     projectedCounts = [],
     shifted = [],
     binary = [],
-    witnesses = []
+    witnesses = [],
+    grading = [],
+    arms = [],
+    centered = []
   const width = columnRects.length,
     cuts = [columnRects[0][0], ...columnRects.map((c) => c[2])]
   const fields = new Map(),
@@ -3791,14 +3822,22 @@ function collectProjectedSectionSplits(groups, columnRects, headers, columnOf) {
       [1, 2].every((c) => tokens(g, c).some((i) => /^\d+$/.test(i.text)))
     )
   }
+  const left = cuts[0],
+    right = cuts.at(-1)
   for (const [n, heading] of groups.entries()) {
     if (!heading.length) continue
     const label = heading[0],
       singleStub = heading.length === 1 && inside(columnRects[0], label)
-    const projected =
-      width >= 3 &&
-      singleStub &&
-      headers.some((h) => intersection(h.rect, label.rect) / area(label.rect) > 0.4)
+    if (width === 2 && heading.length === 1 && /:$/u.test(label.text)) grading.push(heading)
+    if (width >= 4 && heading.length === 1 && /\p{L}/u.test(label.text)) {
+      const wide = label.rect[2] - label.rect[0] > (right - left) * 0.3
+      const centeredOnTable =
+        Math.abs((label.rect[0] + label.rect[2]) / 2 - (left + right) / 2) < (right - left) * 0.08
+      if (wide && centeredOnTable && isProjected(label.rect, 0.8)) {
+        centered.push({ heading, label, n, key: label.text.replace(/\d+(?:[.,]\d+)?/g, '#') })
+      }
+    }
+    const projected = width >= 3 && singleStub && isProjected(label.rect, 0.4)
     if (projected) witnesses.push(label)
     const before = groups[n - 1],
       after = groups[n + 1],
@@ -3879,6 +3918,10 @@ function collectProjectedSectionSplits(groups, columnRects, headers, columnOf) {
         projectedCounts.push({ ...candidate, projected })
     }
     if (width < 4) continue
+    if (next) {
+      const arm = projectedArmPair(label, after, next, readFields, tokens)
+      if (arm) arms.push(arm)
+    }
     // A shifted section shares its band with the first of two aligned numeric records.
     if (next && projected && stub.length === 1 && indented && /^\p{Lu}/u.test(stub[0].text)) {
       const ordered =
@@ -3911,7 +3954,18 @@ function collectProjectedSectionSplits(groups, columnRects, headers, columnOf) {
     )
       binary.push(candidate)
   }
-  return { counts, medians, demographics, projectedCounts, shifted, binary, witnesses }
+  return {
+    counts,
+    medians,
+    demographics,
+    projectedCounts,
+    shifted,
+    binary,
+    witnesses,
+    grading,
+    arms,
+    centered
+  }
 }
 
 // A projected section span can drift into the next numeric row. Source text
@@ -3929,7 +3983,10 @@ export function recoverProjectedSectionRows({
   const left = columnRects[0][0],
     right = columnRects.at(-1)[2]
   const columnOf = (item) => columnRects.findIndex((column) => inside(column, item))
-  const splits = collectProjectedSectionSplits(groups, columnRects, headers, columnOf)
+  const isProjected = (rect, minimum) =>
+    headers.some((header) => intersection(header.rect, rect) / area(rect) > minimum)
+  const ownedLabel = (label) => rows.some((row) => inside(row.rect, label))
+  const candidates = collectProjectedSectionCandidates(groups, columnRects, isProjected, columnOf)
   const extent = [left, right]
   function splitSection(upper, lower, sectionIndex, repair = 'projected-section-record-separated') {
     const split = splitOwnedSourceRow(rows, items, upper, lower, extent)
@@ -3947,20 +4004,18 @@ export function recoverProjectedSectionRows({
     return false
   }
   // Peer ownership is live: an earlier split can supply the next independent heading.
-  const independent = (heading, required) =>
-    rows.some(
-      (row) =>
-        ownsWholeSourceLine(row, required) &&
-        items.every((i) => !inside(row.rect, i) || heading.includes(i))
-    )
-  for (const h of splits.counts) {
+  const ownsOnly = (row, heading, required) =>
+    ownsWholeSourceLine(row, required) &&
+    items.every((i) => !inside(row.rect, i) || heading.includes(i))
+  const independent = (heading, required) => rows.some((row) => ownsOnly(row, heading, required))
+  for (const h of candidates.counts) {
     if (
       !h.matchesBefore ||
       hasHorizontalTableRuleBetween(rules, h.before[0].baseline, h.label.baseline)
     )
       continue
     const supported = hasWitnesses(
-      splits.counts,
+      candidates.counts,
       2,
       (p) =>
         p !== h &&
@@ -3971,9 +4026,9 @@ export function recoverProjectedSectionRows({
     )
     if (supported) splitSection(h.before, h.heading, 1)
   }
-  for (const h of splits.medians) {
+  for (const h of candidates.medians) {
     if (
-      splits.medians.some(
+      candidates.medians.some(
         (p) =>
           p !== h &&
           Math.abs(p.label.rect[0] - h.label.rect[0]) < 1 &&
@@ -3982,9 +4037,9 @@ export function recoverProjectedSectionRows({
     )
       splitSection(h.before, h.heading, 1)
   }
-  for (const h of splits.demographics) {
+  for (const h of candidates.demographics) {
     const supported = hasWitnesses(
-      splits.demographics,
+      candidates.demographics,
       2,
       (p) =>
         p !== h &&
@@ -3997,21 +4052,18 @@ export function recoverProjectedSectionRows({
   // Require a later matching section style and repeated numbered labels.
   if (columnRects.length === 2 && rows.length >= 5 && groups.length) {
     const lead = groups[0]
+    const label = lead[0]
+    const startsAbove =
+      candidates.grading[0] === lead &&
+      /\p{L}/u.test(label.text) &&
+      label.rect[3] < rows[0].rect[1] &&
+      rows[0].rect[1] - label.rect[3] < label.height * 2
     if (
-      lead.length === 1 &&
-      /:$/u.test(lead[0].text) &&
-      /\p{L}/u.test(lead[0].text) &&
-      lead[0].rect[3] < rows[0].rect[1] &&
-      rows[0].rect[1] - lead[0].rect[3] < lead[0].height * 2 &&
-      groups.some(
-        (g) =>
-          g !== lead &&
-          g.length === 1 &&
-          /:$/u.test(g[0].text) &&
-          Math.abs(g[0].rect[0] - lead[0].rect[0]) < 2 &&
-          rows.some((row) => inside(row.rect, g[0]))
+      startsAbove &&
+      candidates.grading.some(
+        (g) => g !== lead && Math.abs(g[0].rect[0] - label.rect[0]) < 2 && ownedLabel(g[0])
       ) &&
-      items.filter((i) => inside(columnRects[0], i) && /^[\p{L} ]+ \d+$/u.test(i.text)).length >= 4
+      hasWitnesses(items, 4, (i) => inside(columnRects[0], i) && /^[\p{L} ]+ \d+$/u.test(i.text))
     ) {
       rows.unshift({
         rect: [columnRects[0][0], lead[0].rect[1], columnRects[1][2], lead[0].rect[3]],
@@ -4021,10 +4073,10 @@ export function recoverProjectedSectionRows({
       repairs.push('projected-section-row-recovered')
     }
   }
-  for (const h of splits.projectedCounts) {
+  for (const h of candidates.projectedCounts) {
     if (
       h.projected ||
-      hasWitnesses(splits.witnesses, 3, (p) => Math.abs(p.rect[0] - h.label.rect[0]) < 1)
+      hasWitnesses(candidates.witnesses, 3, (p) => Math.abs(p.rect[0] - h.label.rect[0]) < 1)
     )
       splitSection(h.before, h.heading, 1)
   }
@@ -4032,56 +4084,25 @@ export function recoverProjectedSectionRows({
   // An unowned section can sit in a clean gap before the same pair of arms
   // used by other projected sections. Require their repeated measurement
   // columns, indentation and two independently owned section witnesses.
-  const cuts = [left, ...columnRects.map((r) => r[2])]
-  const armSection = (n) => {
-    const heading = groups[n]
-    if (heading.length !== 1 || !/^\p{Lu}/u.test(heading[0].text) || columnOf(heading[0]) !== 0)
-      return
-    const arms = groups.slice(n + 1, n + 3)
-    if (arms.length !== 2) return
-    const values = arms.map((g) => readSourceRow(g, cuts))
-    if (values.some((v) => !v || !/^\p{L}+$/u.test(v[0])) || values[0][0] === values[1][0]) return
-    const columns = values.map((v) =>
-      v.flatMap((s, c) => (/^\d+(?:\.\d+)?±\d+(?:\.\d+)?$/.test(s) ? [c] : []))
-    )
-    if (
-      columns[0].length < 3 ||
-      columns[0].join() !== columns[1].join() ||
-      arms.some((g, k) => {
-        const stub = g.find((i) => columnOf(i) === 0)
-        const prior = k ? arms[0][0] : heading[0]
-        return (
-          !stub ||
-          stub.rect[0] - heading[0].rect[0] < heading[0].height * 0.5 ||
-          stub.baseline - prior.baseline > heading[0].height * 2 ||
-          !rows.some((row) => g.every((i) => inside(row.rect, i)))
-        )
-      })
-    )
-      return
-    return {
-      label: heading[0],
-      firstArm: arms[0],
-      signature: `${values[0][0]}|${values[1][0]}|${columns[0].join()}`
-    }
-  }
-  const sections = groups.flatMap((_, n) => {
-    const section = armSection(n)
-    return section ? [section] : []
-  })
+  // Freeze which pairs have two owned arms before inserting any missing section.
+  const sections = candidates.arms.filter(({ firstArm, secondArm }) =>
+    [firstArm, secondArm].every((group) => rows.some((row) => ownsWholeSourceLine(row, group)))
+  )
   for (const { label, firstArm, signature } of sections) {
-    if (rows.some((row) => inside(row.rect, label))) continue
-    const peers = sections.filter(
+    if (ownedLabel(label)) continue
+    const supported = hasWitnesses(
+      sections,
+      2,
       (s) =>
         s.label !== label &&
         s.signature === signature &&
         Math.abs(s.label.rect[0] - label.rect[0]) < 1 &&
-        rows.some((row) => inside(row.rect, s.label)) &&
-        headers.some((h) => intersection(h.rect, s.label.rect) / area(s.label.rect) > 0.8)
+        ownedLabel(s.label) &&
+        isProjected(s.label.rect, 0.8)
     )
-    const next = rows.findIndex((row) => firstArm.every((i) => inside(row.rect, i)))
+    const next = rows.findIndex((row) => ownsWholeSourceLine(row, firstArm))
     if (
-      peers.length < 2 ||
+      !supported ||
       next <= 0 ||
       rows[next - 1].rect[3] >= label.rect[1] ||
       items.some((i) => inside(rows[next].rect, i) && i.rect[1] <= label.rect[3])
@@ -4091,11 +4112,7 @@ export function recoverProjectedSectionRows({
     // those identical source owners; otherwise inserting the section can leave
     // a short empty band crossing the first record's glyphs.
     const duplicates = rows.flatMap((row, n) =>
-      n >= next &&
-      firstArm.every((i) => inside(row.rect, i)) &&
-      items.filter((i) => inside(row.rect, i)).every((i) => firstArm.includes(i))
-        ? [n]
-        : []
+      n >= next && ownsOnly(row, firstArm, firstArm) ? [n] : []
     )
     if (duplicates[0] === next && duplicates.length > 1) {
       for (const n of duplicates.slice(1).reverse()) rows.splice(n, 1)
@@ -4119,15 +4136,17 @@ export function recoverProjectedSectionRows({
   const tail = items.filter((i) => i.horizontal && i.rect[1] > rows.at(-1).rect[3])
   if (tail.length === 1 && countHeading(tail[0])) {
     const label = tail[0]
-    const peers = items.filter(
+    const supported = hasWitnesses(
+      items,
+      3,
       (i) =>
         countHeading(i) &&
         Math.abs(i.rect[0] - label.rect[0]) < label.height * 0.2 &&
-        rows.some((row) => inside(row.rect, i)) &&
-        headers.some((h) => intersection(h.rect, i.rect) / area(i.rect) > 0.4)
+        ownedLabel(i) &&
+        isProjected(i.rect, 0.4)
     )
     if (
-      peers.length >= 3 &&
+      supported &&
       label.rect[1] - rows.at(-1).rect[3] < label.height &&
       label.rect[0] >= left - label.height &&
       label.rect[2] < columnRects[0][2]
@@ -4143,30 +4162,21 @@ export function recoverProjectedSectionRows({
   // Repeated centered section labels can have a projected span but no row.
   // Matching literal wording, two existing section peers and consecutive
   // records on both sides establish the omitted band without guessing its text.
-  const sectionKey = (text) => text.replace(/\d+(?:[.,]\d+)?/g, '#')
-  const centeredSection = (group) =>
-    group.length === 1 &&
-    /\p{L}/u.test(group[0].text) &&
-    group[0].rect[2] - group[0].rect[0] > (right - left) * 0.3 &&
-    Math.abs((group[0].rect[0] + group[0].rect[2]) / 2 - (left + right) / 2) <
-      (right - left) * 0.08 &&
-    headers.some((header) => intersection(header.rect, group[0].rect) / area(group[0].rect) > 0.8)
-  for (let n = 1; n < groups.length - 1; n++) {
-    const group = groups[n],
-      label = group[0]
-    if (!centeredSection(group) || rows.some((row) => inside(row.rect, label))) continue
-    const peers = groups.filter(
-      (g) =>
-        g !== group &&
-        centeredSection(g) &&
-        sectionKey(g[0].text) === sectionKey(label.text) &&
-        rows.some((row) => inside(row.rect, g[0]))
+  const centeredByTitle = Map.groupBy(candidates.centered, (candidate) => candidate.key)
+  for (const { heading, label, n, key } of candidates.centered) {
+    if (!n || n + 1 >= groups.length || ownedLabel(label)) continue
+    if (
+      !hasWitnesses(
+        centeredByTitle.get(key),
+        2,
+        (other) => other.heading !== heading && ownedLabel(other.label)
+      )
     )
-    if (peers.length < 2) continue
+      continue
     const neighbors = [groups[n - 1], groups[n + 1]]
     const ids = neighbors.map((g) => g.filter((i) => columnOf(i) === 0))
+    if (!neighbors.every((g) => new Set(g.map(columnOf)).size === columnRects.length)) continue
     if (
-      !neighbors.every((g) => new Set(g.map(columnOf)).size === columnRects.length) ||
       !ids.every((stub) => stub.length === 1 && /^[1-9]\d*$/.test(stub[0].text)) ||
       Number(ids[1][0].text) !== Number(ids[0][0].text) + 1 ||
       union(neighbors[0])[3] >= label.rect[1] ||
@@ -4182,30 +4192,41 @@ export function recoverProjectedSectionRows({
     rows.sort((a, b) => a.rect[1] - b.rect[1])
     repairs.push('repeated-centered-section-recovered')
   }
-  for (const h of splits.shifted) splitSection(h.heading, h.after, 0)
-  for (const h of splits.binary)
+  for (const h of candidates.shifted) splitSection(h.heading, h.after, 0)
+  for (const h of candidates.binary)
     splitSection(h.before, h.heading, 1, 'binary-record-section-separated')
-  // Short unit-bearing headings share the same section role when at least
-  // three projected headings precede complete, equally indented summaries.
-  // A standalone stub or a blank value row is insufficient on its own.
+  markProjectedSectionBands(rows, items, columnRects, columnOf, isProjected, repairs)
+}
+
+// Geometry is final here. Summary and sample-size sections only set flags, and
+// use different horizontal bounds on the same vertical inventory.
+function markProjectedSectionBands(rows, items, columnRects, columnOf, isProjected, repairs) {
+  const left = columnRects[0][0],
+    right = columnRects.at(-1)[2]
+  const bands = rows.map((row) => {
+    const rect = [left, row.rect[1], right, row.rect[3]]
+    const strip = [-Infinity, rect[1], Infinity, rect[3]]
+    const vertical = items.filter((item) => inside(strip, item))
+    return { rect, vertical, owned: vertical.filter((item) => inside(row.rect, item)) }
+  })
   const summaries = rows.flatMap((row, r) => {
-    const owned = items.filter((i) => inside(row.rect, i))
+    const owned = bands[r].owned
     const label = owned[0]
     if (
       owned.length !== 1 ||
       !/^\p{Lu}[\p{L} -]+ \([a-z]{1,3}\)$/u.test(label.text) ||
       columnOf(label) !== 0 ||
       !rows[r + 1] ||
-      !headers.some((h) => intersection(h.rect, label.rect) / area(label.rect) > 0.4)
+      !isProjected(label.rect, 0.4)
     )
       return []
-    const next = items.filter((i) => inside(rows[r + 1].rect, i))
+    const next = bands[r + 1].owned
     const stub = next.filter((i) => columnOf(i) === 0)
+    if (stub.length !== 1) return []
+    const indent = stub[0].rect[0] - label.rect[0]
+    if (indent < label.height * 0.5 || indent > label.height * 1.5) return []
     if (
-      stub.length !== 1 ||
       !/^(?:Median \(range\)|Mean \(SD\))$/.test(stub[0].text) ||
-      stub[0].rect[0] - label.rect[0] < label.height * 0.5 ||
-      stub[0].rect[0] - label.rect[0] > label.height * 1.5 ||
       label.rect[3] >= union(next)[1] ||
       columnRects.slice(1).some(
         (_, c) =>
@@ -4232,44 +4253,50 @@ export function recoverProjectedSectionRows({
   }
   for (let r = 1; r < rows.length - 1; r++) {
     if (rows[r].section) continue
-    const owned = items
-      .filter((i) => i.horizontal && inside([left, rows[r].rect[1], right, rows[r].rect[3]], i))
+    const band = bands[r]
+    const owned = band.vertical
+      .filter((i) => i.horizontal && inside(band.rect, i))
       .sort((a, b) => a.rect[0] - b.rect[0])
     const label = owned[0]
     // A complete treatment/section name ending in a sample size may be short
     // enough to cross only the first data column. It still spans the section
     // when the projected header and contiguous source fragments agree.
+    if (!label) continue
     const text = owned.map((item) => item.text).join(' ')
-    const ink = owned.length ? union(owned) : undefined
+    const ink = union(owned)
     const centeredSampleSection =
       owned.length >= 2 &&
       /^(?:\p{L}|[↑↓])[\p{L}\d\s.,()%<>=≤≥+/-]+\(\s*n\s*=\s*[1-9]\d*\s*\)$/u.test(text) &&
       Math.abs((ink[0] + ink[2] - left - right) / 2) < label.height * 0.5 &&
-      headers.some((h) => intersection(h.rect, ink) / area(ink) > 0.8)
+      isProjected(ink, 0.8)
     const sampleSection =
       centeredSampleSection || /^[A-Z][\p{L}\s+/-]{5,}\(\s*n\s*=\s*\d+\s*\)$/u.test(text)
     if (
-      !label ||
-      (!centeredSampleSection && !/^\p{L}/u.test(label.text)) ||
-      rows.filter((row) => inside([left, row.rect[1], right, row.rect[3]], label)).length !== 1 ||
-      (!sampleSection &&
-        intersection([left, rows[r].rect[1], right, rows[r].rect[3]], label.rect) /
-          area(label.rect) >=
-          0.8) ||
-      (!centeredSampleSection && label.rect[0] - left > label.height * 1.5) ||
-      (!sampleSection && label.rect[2] - label.rect[0] < (columnRects[0][2] - left) * 2) ||
-      !headers.some((h) => intersection(h.rect, label.rect) / area(label.rect) > 0.4) ||
-      !owned.every(
-        (item, index) =>
-          Math.abs(item.baseline - label.baseline) < label.height * 0.5 &&
-          (!index || item.rect[0] - owned[index - 1].rect[2] < label.height * 0.5)
-      )
+      !centeredSampleSection &&
+      (!/^\p{L}/u.test(label.text) || label.rect[0] - left > label.height * 1.5)
     )
       continue
+    if (
+      !sampleSection &&
+      (intersection(band.rect, label.rect) / area(label.rect) >= 0.8 ||
+        label.rect[2] - label.rect[0] < (columnRects[0][2] - left) * 2)
+    )
+      continue
+    if (
+      !isProjected(label.rect, 0.4) ||
+      bands.some((other, i) => i !== r && inside(other.rect, label))
+    )
+      continue
+    const contiguous = owned.every(
+      (item, index) =>
+        Math.abs(item.baseline - label.baseline) < label.height * 0.5 &&
+        (!index || item.rect[0] - owned[index - 1].rect[2] < label.height * 0.5)
+    )
+    if (!contiguous) continue
     const populated = columnRects
       .slice(1)
       .filter((c) =>
-        items.some(
+        bands[r + 1].vertical.some(
           (i) =>
             inside([c[0], rows[r + 1].rect[1], c[2], rows[r + 1].rect[3]], i) && /^\d/.test(i.text)
         )
