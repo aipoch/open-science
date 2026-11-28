@@ -212,6 +212,29 @@ it('uses the catalog output limit for an official Messages target projected as c
   ).toBe(128_000)
 })
 
+it('enables automatic prompt caching only for Anthropic Messages targets', () => {
+  const context = {
+    storageRoot: resolve('data'),
+    executablePath: resolve('main.cjs'),
+    responsesConnection: { baseUrl: 'http://127.0.0.1:1234', token: 'local' }
+  }
+  const parameters = (vendorId: 'anthropic' | 'deepseek'): Record<string, unknown> =>
+    harnessConfigSchema.parse(
+      harnessFramework.prepareModelConfig(
+        {
+          type: 'custom',
+          vendorId,
+          model: 'model',
+          agentProviderId: `${vendorId}/model`,
+          apiEndpoints: ['messages']
+        },
+        context
+      ).authentication?._meta?.['open-science-agent']
+    ).parameters
+  expect(parameters('anthropic')).toMatchObject({ cache_control: { type: 'ephemeral' } })
+  expect(parameters('deepseek')).not.toHaveProperty('cache_control')
+})
+
 it.each(['MiniMax-M3', 'MiniMax-M3.1-Flash', 'MiniMax-M2.7'])(
   'narrows native media capabilities for documented MiniMax model %s',
   (model) => {

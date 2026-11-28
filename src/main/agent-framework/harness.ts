@@ -146,6 +146,10 @@ export const harnessFramework: AgentFramework<'open-science-agent'> = {
             }
           : protocol === 'messages'
             ? {
+                // Anthropic caches the growing tools/system/history prefix across agent steps.
+                ...(provider.vendorId === 'anthropic'
+                  ? { cache_control: { type: 'ephemeral' } }
+                  : {}),
                 ...(messagesReasoning?.thinking ? { thinking: messagesReasoning.thinking } : {}),
                 ...(messagesReasoning?.outputConfig
                   ? { output_config: messagesReasoning.outputConfig }
