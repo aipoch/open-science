@@ -32,6 +32,45 @@ it('separates a unit-bearing section from the preceding repeated treatment recor
   ])
 })
 
+it('splits two unit headings against the current row bands', async () => {
+  const { recoverRepeatedMeasurementSections } = await import(
+    pathToFileURL(resolve('resources/literature-pdf-table-row-repair.mjs')).href
+  )
+  const lines = ['Mass', 'Dose', 'Rate'].flatMap((label) => [
+    [label + '(mg/L)'],
+    ['High', '3(2–4)', '4(3–5)', '5(4–6)'],
+    ['Low', '2(1–3)', '3(2–4)', '4(3–5)']
+  ])
+  const groups = lines.map((line, r) =>
+    line.map((text, c) => {
+      const x = c * 100 + (line.length === 1 ? 2 : 12)
+      const y = r * 12
+      return { text, rect: [x, y, x + 30, y + 10], baseline: y + 9, height: 10, horizontal: true }
+    })
+  )
+  // The last arm and the next heading share one detector band at both transitions.
+  const rows = [
+    [0, 0],
+    [1, 1],
+    [2, 3],
+    [4, 4],
+    [5, 6],
+    [7, 7],
+    [8, 8]
+  ].map(([first, last]) => ({
+    rect: [0, first * 12, 400, last * 12 + 10]
+  }))
+  const columnRects = [0, 100, 200, 300].map((x) => [x, 0, x + 100, 110])
+  const repairs: string[] = []
+  recoverRepeatedMeasurementSections({ rows, groups, items: groups.flat(), columnRects, repairs })
+  expect(repairs).toEqual(['repeated-unit-section-separated', 'repeated-unit-section-separated'])
+  expect(rows).toHaveLength(9)
+  for (const r of [3, 6]) {
+    expect(rows[r - 1]).toMatchObject({ numericRecord: true })
+    expect(rows[r]).toMatchObject({ section: true })
+  }
+})
+
 it('keeps independent P-value baselines and their footnotes out of the preceding intervals', () => {
   const t = refine(fixture('moderator-statistic-rows'))
   const rows = t.grid.filter((r: string[]) => r.some((v) => /Pe =/.test(v)))

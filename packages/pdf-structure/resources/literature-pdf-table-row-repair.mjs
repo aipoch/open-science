@@ -4265,9 +4265,7 @@ function recoverCenteredCountSections({ rows, groups, items, columnRects, repair
 export function recoverRepeatedMeasurementSections({ rows, groups, items, columnRects, repairs }) {
   recoverCenteredCountSections({ rows, groups, items, columnRects, repairs })
   recoverIndentedSummarySections({ rows, groups, items, columnRects, repairs })
-  recoverRepeatedUnitSections({ rows, groups, items, columnRects, repairs })
-  recoverRepeatedStatisticRows({ rows, groups, items, columnRects, repairs })
-  recoverSectionedMeanCycles({ rows, groups, items, columnRects, repairs })
+  repairMeasurementSections({ rows, groups, items, columnRects, repairs })
   recoverRepeatedRecordCycles({ rows, items, columnRects, repairs })
   if (columnRects.length < 4) return
   const left = columnRects[0][0],
@@ -5227,37 +5225,47 @@ function recoverIndentedSummarySections({ rows, groups, items, columnRects, repa
   }
 }
 
-// Repeated arm pairs beneath unit-bearing headings establish a section role.
-// A fragmented heading may be swallowed by the preceding complete record.
-function recoverRepeatedUnitSections({ rows, groups, items, columnRects, repairs }) {
-  if (columnRects.length < 4) return
+// All three patterns use immutable source groups. Splits must still be applied
+// in order against the current row bands.
+function repairMeasurementSections({ rows, groups, items, columnRects, repairs }) {
+  if (columnRects.length < 3) return
   const cuts = [columnRects[0][0], ...columnRects.map((c) => c[2])]
-  const blocks = groups.flatMap((heading, n) => {
-    const label = readSourceRow(heading, cuts)
-    const arms = groups.slice(n + 1, n + 3)
-    const values = arms.map((g) => readSourceRow(g, cuts))
-    if (
-      !label ||
-      !/^\p{Lu}[\p{L}\d]*\([a-zA-Z]+\/[a-zA-Z]+\)$/u.test(label[0]) ||
-      label.slice(1).some(Boolean) ||
-      arms.length !== 2 ||
-      values.some((v) => !v || !/^\p{Lu}\p{Ll}+$/u.test(v[0])) ||
-      values[0][0] === values[1][0] ||
-      arms.some(
-        (g) =>
-          g[0].rect[0] - heading[0].rect[0] < heading[0].height * 0.5 ||
-          g[0].rect[0] - heading[0].rect[0] > heading[0].height * 1.5
-      ) ||
-      values.some((v) =>
-        v.slice(1, 4).some((s) => !/^\d+(?:\.\d+)?\(\d+(?:\.\d+)?[–−-]\d+(?:\.\d+)?\)$/.test(s))
-      ) ||
-      union(heading)[3] >= union(arms[0])[1] ||
-      union(arms[0])[3] >= union(arms[1])[1] ||
-      arms[1][0].baseline - heading[0].baseline > heading[0].height * 3
-    )
-      return []
-    return [{ heading, n, label: label[0], arms: values.map((v) => v[0]) }]
-  })
+  const fields = groups.map((group) => readSourceRow(group, cuts))
+  const blocks = [],
+    statistics = [],
+    starts = []
+  for (const [n, values] of fields.entries()) {
+    if (!values) continue
+    if (!values[0]) {
+      const pair = statisticPairAt(n, groups, fields, columnRects)
+      if (pair) statistics.push(pair)
+    } else if (
+      columnRects.length >= 4 &&
+      /^\p{Lu}[\p{L}\d]*\([a-zA-Z]+\/[a-zA-Z]+\)$/u.test(values[0]) &&
+      !values.slice(1).some(Boolean)
+    ) {
+      const block = unitBlockAt(n, groups, fields)
+      if (block) blocks.push(block)
+    } else if (
+      columnRects.length >= 5 &&
+      columnRects.length <= 10 &&
+      /\p{L}/u.test(values[0]) &&
+      /^P[=<>≤≥](?:0?\.\d+|1(?:\.0+)?)[*†‡]*$/.test(values.at(-1)) &&
+      values.slice(1, -1).every((v) => !v)
+    ) {
+      starts.push(n)
+    }
+  }
+  const extent = [cuts[0], cuts.at(-1)]
+  function separatePair(first, second, isSection) {
+    const split = splitOwnedSourceRow(rows, items, first, second, extent)
+    if (!split) return
+    split.rows[0].numericRecord = true
+    if (isSection) split.rows[1].section = true
+    else split.rows[1].numericRecord = true
+    rows.splice(split.index, 1, ...split.rows)
+    repairs.push(isSection ? 'repeated-unit-section-separated' : 'repeated-statistic-row-separated')
+  }
   for (const block of blocks) {
     const peers = blocks.filter(
       (b) =>
@@ -5266,101 +5274,107 @@ function recoverRepeatedUnitSections({ rows, groups, items, columnRects, repairs
     )
     if (new Set(peers.map((b) => b.label)).size < 3 || !block.n) continue
     const previous = groups[block.n - 1]
-    if (readSourceRow(previous, cuts)?.[0] !== block.arms[1]) continue
-    const split = splitOwnedSourceRow(rows, items, previous, block.heading, [cuts[0], cuts.at(-1)])
-    if (!split) continue
-    split.rows[0].numericRecord = true
-    split.rows[1].section = true
-    rows.splice(split.index, 1, ...split.rows)
-    repairs.push('repeated-unit-section-separated')
+    if (fields[block.n - 1]?.[0] !== block.arms[1]) continue
+    separatePair(previous, block.heading, true)
   }
+  if (statistics.length >= 3) {
+    for (const { record, tail } of statistics) separatePair(record, tail, false)
+  }
+  if (starts.length >= 3) repairMeanCycles({ starts, fields, groups, cuts, items, rows, repairs })
 }
 
-// Repeated explicit P expressions are separate records below count/interval
-// pairs. Attach only geometrically adjacent scripts and preserve their tokens.
-function recoverRepeatedStatisticRows({ rows, groups, items, columnRects, repairs }) {
-  if (columnRects.length < 3) return
-  const cuts = [columnRects[0][0], ...columnRects.map((c) => c[2])]
-  const candidates = groups.flatMap((group, n) => {
-    const values = readSourceRow(group, cuts)
-    if (!values || values[0]) return []
-    const columns = values.flatMap((v, c) => (v ? [c] : []))
-    if (!columns.length || columns.some((c) => !/^P[=<>≤≥](?:0?\.\d+|1(?:\.0+)?)$/.test(values[c])))
-      return []
-    const scripts = groups[n - 1] ?? []
-    const attached =
-      scripts.length &&
-      scripts.every(
-        (i) =>
-          /^[a-z]$/.test(i.text) &&
-          group.filter((a) => a.text === 'P' && isAdjacentTableScript(i, a)).length === 1
-      )
-    const record = groups[n - (attached ? 2 : 1)]
-    const previous = groups[n - (attached ? 3 : 2)]
-    const paired = (g) => {
-      const v = g && readSourceRow(g, cuts)
-      return (
-        v?.[0] &&
-        columns.every(
-          (c) =>
-            c >= 2 &&
-            /^\d+\/\d+$/.test(v[c - 1]) &&
-            /^\d+(?:\.\d+)?\(\d+(?:\.\d+)?,\d+(?:\.\d+)?\)$/.test(v[c])
-        )
-      )
-    }
-    const tail = attached ? [...scripts, ...group] : group
-    if (
-      !paired(record) ||
-      !paired(previous) ||
-      union(record)[3] >= union(tail)[1] ||
-      group[0].baseline - record[0].baseline > group[0].height * 1.6 ||
-      columns.some((c) => {
-        const anchor = group.find((i) => i.text === 'P' && inside(columnRects[c], i))
-        const value = record.find((i) => inside(columnRects[c], i))
-        return !anchor || !value || Math.abs(anchor.rect[0] - value.rect[0]) > anchor.height * 0.1
-      })
-    )
-      return []
-    return [{ record, tail }]
-  })
-  if (candidates.length < 3) return
-  for (const { record, tail } of candidates) {
-    const split = splitOwnedSourceRow(rows, items, record, tail, [cuts[0], cuts.at(-1)])
-    if (!split) continue
-    for (const row of split.rows) row.numericRecord = true
-    rows.splice(split.index, 1, ...split.rows)
-    repairs.push('repeated-statistic-row-separated')
-  }
-}
-
-// Repeated outcome sections with two measured arms and a separate test line.
-// A matching P/F pair belongs to the section's final column, not another arm.
-function recoverSectionedMeanCycles({ rows, groups, items, columnRects, repairs }) {
-  if (columnRects.length < 5 || columnRects.length > 10) return
-  const cuts = [columnRects[0][0], ...columnRects.map((c) => c[2])]
-  const values = groups.map((g) => readSourceRow(g, cuts))
-  const probability = (s) => /^[<>≤≥]?(?:0?\.\d+|1(?:\.0+)?)[*†‡]*$/.test(s)
-  const section = (v) =>
-    v &&
-    /\p{L}/u.test(v[0]) &&
-    v.slice(1, -1).every((s) => !s) &&
-    /^P[=<>≤≥](?:0?\.\d+|1(?:\.0+)?)[*†‡]*$/.test(v.at(-1))
-  const starts = values.flatMap((v, n) => (section(v) ? [n] : []))
+// A unit heading is followed by two distinct, indented arms with ranges.
+function unitBlockAt(n, groups, fields) {
+  const heading = groups[n],
+    arms = groups.slice(n + 1, n + 3)
+  if (arms.length !== 2) return
+  const values = fields.slice(n + 1, n + 3)
   if (
-    starts.length < 3 ||
-    starts.some((n, k) => k && n !== starts[k - 1] + 4) ||
-    starts.at(-1) + 4 !== groups.length
+    !values.every(
+      (v) =>
+        v &&
+        /^\p{Lu}\p{Ll}+$/u.test(v[0]) &&
+        v.slice(1, 4).every((s) => /^\d+(?:\.\d+)?\(\d+(?:\.\d+)?[–−-]\d+(?:\.\d+)?\)$/.test(s))
+    ) ||
+    values[0][0] === values[1][0]
   )
+    return
+  const height = heading[0].height
+  if (
+    arms.some((g) => {
+      const indent = g[0].rect[0] - heading[0].rect[0]
+      return indent < height * 0.5 || indent > height * 1.5
+    })
+  )
+    return
+  if (
+    union(heading)[3] >= union(arms[0])[1] ||
+    union(arms[0])[3] >= union(arms[1])[1] ||
+    arms[1][0].baseline - heading[0].baseline > height * 3
+  )
+    return
+  return { heading, n, label: fields[n][0], arms: values.map((v) => v[0]) }
+}
+
+// Explicit P expressions follow two count/interval records, optionally with scripts.
+function statisticPairAt(n, groups, fields, columnRects) {
+  const values = fields[n],
+    group = groups[n]
+  const columns = values.flatMap((v, c) => (v ? [c] : []))
+  if (!columns.length || columns.some((c) => !/^P[=<>≤≥](?:0?\.\d+|1(?:\.0+)?)$/.test(values[c])))
+    return
+  const scripts = groups[n - 1] ?? []
+  const attached =
+    scripts.length &&
+    scripts.every(
+      (i) =>
+        /^[a-z]$/.test(i.text) &&
+        group.filter((a) => a.text === 'P' && isAdjacentTableScript(i, a)).length === 1
+    )
+  const recordIndex = n - (attached ? 2 : 1)
+  const record = groups[recordIndex]
+  const paired = (v) => {
+    return (
+      v?.[0] &&
+      columns.every(
+        (c) =>
+          c >= 2 &&
+          /^\d+\/\d+$/.test(v[c - 1]) &&
+          /^\d+(?:\.\d+)?\(\d+(?:\.\d+)?,\d+(?:\.\d+)?\)$/.test(v[c])
+      )
+    )
+  }
+  const tail = attached ? [...scripts, ...group] : group
+  if (
+    !paired(fields[recordIndex]) ||
+    !paired(fields[recordIndex - 1]) ||
+    union(record)[3] >= union(tail)[1] ||
+    group[0].baseline - record[0].baseline > group[0].height * 1.6 ||
+    columns.some((c) => {
+      const anchor = group.find((i) => i.text === 'P' && inside(columnRects[c], i))
+      const value = record.find((i) => inside(columnRects[c], i))
+      return !anchor || !value || Math.abs(anchor.rect[0] - value.rect[0]) > anchor.height * 0.1
+    })
+  )
+    return
+  return { record, tail }
+}
+
+function repairMeanCycles({ starts, fields, groups, cuts, items, rows, repairs }) {
+  const probability = (s) => /^[<>≤≥]?(?:0?\.\d+|1(?:\.0+)?)[*†‡]*$/.test(s)
+  if (starts.some((n, k) => k && n !== starts[k - 1] + 4) || starts.at(-1) + 4 !== groups.length)
     return
   const labels = []
   for (const n of starts) {
-    const [first, second, test] = values.slice(n + 1, n + 4)
+    const [first, second, test] = fields.slice(n + 1, n + 4)
     if (
       ![first, second, test].every((v) => v && /\p{L}/u.test(v[0])) ||
       ![first, second].every((v) =>
         v.slice(1, -1).every((s) => /^[−-]?\d+(?:\.\d+)?±\d+(?:\.\d+)?$/.test(s))
-      ) ||
+      )
+    )
+      return
+    if (
       !/^F=\d+(?:\.\d+)?$/.test(first.at(-1)) ||
       second.at(-1) ||
       test.at(-1) ||
@@ -5375,12 +5389,9 @@ function recoverSectionedMeanCycles({ rows, groups, items, columnRects, repairs 
   if (bounds.some((b, n) => n && b[1] <= bounds[n - 1][3])) return
   const first = bounds[0][1],
     last = bounds.at(-1)[3]
-  if (
-    items.some(
-      (i) => inside([cuts[0], first, cuts.at(-1), last], i) && !body.some((g) => g.includes(i))
-    )
-  )
-    return
+  const bodyTokens = new Set(body.flat())
+  const area = [cuts[0], first, cuts.at(-1), last]
+  if (items.some((i) => inside(area, i) && !bodyTokens.has(i))) return
   const preceding = rows.filter((r) => r.rect[3] <= first)
   if (!preceding.length) return
   rows.splice(

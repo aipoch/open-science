@@ -647,9 +647,7 @@ export function resolveTableCellMerges({
     recoverPairedComparisonStubs({ proposals, baseCells, items, rows, rules, repairs })
     recoverThresholdSectionSpans({ proposals, baseCells, items, rows, headerRows, repairs })
     recoverProbabilitySectionStubs({ proposals, baseCells, items, rows, headerRows, repairs })
-    recoverClinicalSectionSpans({ proposals, baseCells, items, rows, headerRows, repairs })
-    recoverRuledSectionHeadings({ proposals, baseCells, items, rows, headerRows, rules, repairs })
-    recoverRepeatedRecordSections({ proposals, baseCells, items, rows, headerRows, rules, repairs })
+    recoverTableSectionSpans({ proposals, baseCells, items, rows, headerRows, rules, repairs })
     recoverGroupedSummaries({ proposals, baseCells, items, rows, headerRows, rules, repairs })
     recoverRepeatedArmHeaders({ proposals, baseCells, items, rows, rules, repairs })
     recoverFollowupStubSpans({ proposals, baseCells, items, rows, rules, repairs })
@@ -3058,63 +3056,9 @@ function recoverProbabilitySectionStubs({
   repairs.push('source-cell-span-reconciled')
 }
 
-// Paired cohort summaries and effect intervals independently establish the
-// scope of indented clinical sections, including attached footnote markers.
-function recoverClinicalSectionSpans({ proposals, baseCells, items, rows, headerRows, repairs }) {
-  const slotsAt = (r) => baseCells.filter((cell) => cell.row === r)
-  const owned = (slot) => items.filter((i) => i.horizontal && inside(slot.rect, i))
-  const text = (slot) =>
-    owned(slot)
-      .map((i) => i.text)
-      .join('')
-      .replace(/\s/g, '')
-  const headings = slotsAt(headerRows[0]).map(text)
-  if (headings.length !== 5 || !headings[3].includes('CI') || !/^P-?Value$/i.test(headings[4]))
-    return
-  const candidates = []
-  for (let r = 0; r < rows.length - 2; r++) {
-    if (headerRows.includes(r)) continue
-    const slots = slotsAt(r),
-      label = owned(slots[0])
-    if (
-      !label.length ||
-      !/\p{L}/u.test(text(slots[0])) ||
-      slots.slice(1).some((s) => owned(s).length)
-    )
-      continue
-    const start = Math.min(...label.map((i) => i.rect[0])),
-      height = Math.max(...label.map((i) => i.height))
-    if (
-      ![r + 1, r + 2].every((next) => {
-        const cells = slotsAt(next),
-          stub = owned(cells[0]),
-          values = cells.map(text)
-        return (
-          !headerRows.includes(next) &&
-          stub.length &&
-          /\p{L}/u.test(values[0]) &&
-          Math.min(...stub.map((i) => i.rect[0])) >= start + height * 0.5 &&
-          values.slice(1, 3).every((s) => /^\d[\d.()%–−+\-/]*(?:\(N=\d+\))?$/i.test(s)) &&
-          /^(?:RR|HR|MedianD)=[−+–-]?\d[\d.()%–−+\-/]*$/.test(values[3]) &&
-          /^[<>≤≥]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(values[4])
-        )
-      })
-    )
-      continue
-    candidates.push(slots)
-  }
-  if (candidates.length < 3) return
-  for (const slots of candidates) {
-    removeOverlappingMergeProposals(proposals, slots)
-    proposals.push({ slots, origin: 'source-section' })
-  }
-  repairs.push('source-cell-span-reconciled')
-}
-
-// Native full-width borders and repeated outdented headings can establish a
-// missing section span. Existing peer spans alone are insufficient: every
-// candidate must precede a complete, indented numeric record with no divider.
-function recoverRuledSectionHeadings({
+// Discover section headings from native geometry once. Proposal evidence is
+// taken at the start of each repair phase, after the previous phase's writes.
+function recoverTableSectionSpans({
   proposals,
   baseCells,
   items,
@@ -3123,198 +3067,262 @@ function recoverRuledSectionHeadings({
   rules,
   repairs
 }) {
-  const slotsAt = (r) => baseCells.filter((cell) => cell.row === r)
-  const candidates = []
-  for (let r = 0; r < rows.length - 1; r++) {
-    if (headerRows.includes(r) || headerRows.includes(r + 1)) continue
-    const slots = slotsAt(r),
-      nextSlots = slotsAt(r + 1)
-    if (slots.length < 3 || nextSlots.length !== slots.length) continue
-    const label = items.filter((i) => inside(rows[r].rect, i)),
-      next = items.filter((i) => inside(rows[r + 1].rect, i)),
-      stub = next.filter((i) => inside(nextSlots[0].rect, i))
-    if (
-      !label.length ||
-      !stub.length ||
-      !label.every((i) => i.horizontal && inside(slots[0].rect, i)) ||
-      !/^\p{L}[\p{L}\s,()/–-]*$/u.test(label.map((i) => i.text).join(' ')) ||
-      !stub.some((i) => /\p{L}/u.test(i.text)) ||
-      next.some((i) => !i.horizontal || !nextSlots.some((s) => inside(s.rect, i))) ||
-      !nextSlots.slice(1).every((s) =>
-        /^\d[\d.,()%±–−+\s/-]*$/.test(
-          next
-            .filter((i) => inside(s.rect, i))
-            .map((i) => i.text)
-            .join('')
-        )
+  const slotsByRow = Map.groupBy(baseCells, (cell) => cell.row)
+  const tokensByRow = new Map(),
+    fieldsByRow = new Map(),
+    clinicalSlots = new Map()
+  const slotsAt = (r) => slotsByRow.get(r) ?? []
+  function tokensAt(r) {
+    if (!tokensByRow.has(r))
+      tokensByRow.set(
+        r,
+        items.filter((i) => inside(rows[r].rect, i))
       )
-    )
-      continue
-    const ink = union(label),
-      child = union(stub),
-      height = Math.max(...label.map((i) => i.height)),
-      indent = child[0] - ink[0],
-      left = slots[0].rect[0],
-      right = slots.at(-1).rect[2]
-    const ruled = rules.some(
-      (rule) =>
-        rule[1] === rule[3] &&
-        rule[1] >= ink[3] &&
-        rule[1] <= union(next)[1] &&
-        Math.abs(rule[0] - left) < height &&
-        Math.abs(rule[2] - right) < height
-    )
+    return tokensByRow.get(r)
+  }
+  function recordAt(r) {
+    if (fieldsByRow.has(r)) return fieldsByRow.get(r)
+    const slots = slotsAt(r),
+      tokens = tokensAt(r),
+      fields = slots.map(() => [])
+    let allPlaced = true,
+      unique = true
+    for (const token of tokens) {
+      let owners = 0
+      for (const [c, slot] of slots.entries()) {
+        if (!inside(slot.rect, token)) continue
+        fields[c].push(token)
+        owners++
+      }
+      if (!token.horizontal || !owners) allPlaced = false
+      if (owners !== 1) unique = false
+    }
+    const record = { slots, tokens, fields, allPlaced, unique }
+    fieldsByRow.set(r, record)
+    return record
+  }
+
+  // Clinical ownership uses the slot rectangle independently of the row band.
+  function clinicalSlot(slot) {
+    if (!clinicalSlots.has(slot)) {
+      const tokens = items.filter((i) => i.horizontal && inside(slot.rect, i))
+      clinicalSlots.set(slot, { tokens, text: compactSectionText(tokens) })
+    }
+    return clinicalSlots.get(slot)
+  }
+  const header = slotsAt(headerRows[0])
+  const clinical =
+    header.length === 5 &&
+    clinicalSlot(header[3]).text.includes('CI') &&
+    /^P-?Value$/i.test(clinicalSlot(header[4]).text)
+  const clinicalHeads = [],
+    ruledHeads = [],
+    repeatedHeads = []
+  for (let r = 0; r < rows.length - 1; r++) {
+    const slots = slotsAt(r)
     if (
-      indent < height * 0.5 ||
-      indent > height * 2 ||
-      ink[3] - union(next)[1] > height * 0.05 ||
-      union(next)[1] - ink[3] > height * 1.5 ||
+      clinical &&
+      r + 2 < rows.length &&
+      !headerRows.includes(r) &&
+      isClinicalSection(r, slots, slotsAt, clinicalSlot, headerRows)
+    )
+      clinicalHeads.push(slots)
+    const canBeRuled = !headerRows.includes(r) && !headerRows.includes(r + 1)
+    const canRepeat = r + 3 < rows.length
+    if (slots.length < 3 || (!canBeRuled && !canRepeat)) continue
+    const label = tokensAt(r)
+    if (!label.length || !label.every((i) => i.horizontal && inside(slots[0].rect, i))) continue
+    const ink = union(label),
+      height = Math.max(...label.map((i) => i.height)),
+      right = slots.at(-1).rect[2]
+    if (
       label.some((i) => Math.abs(i.baseline - label[0].baseline) > height * 0.2) ||
       rules.some(
-        (rule) =>
-          rule[0] === rule[2] &&
-          rule[0] > ink[2] &&
-          rule[0] < right &&
-          rule[1] < ink[3] &&
-          rule[3] > ink[1]
+        (line) =>
+          line[0] === line[2] &&
+          line[0] > ink[2] &&
+          line[0] < right &&
+          line[1] < ink[3] &&
+          line[3] > ink[1]
       )
     )
       continue
-    const existing = proposals.some(
+    const heading = { slots, ink, height }
+    if (canBeRuled && sectionLabel.test(label.map((i) => i.text).join(' '))) {
+      const ruled = ruledSectionRecord(heading, recordAt(r + 1), rules)
+      if (ruled) ruledHeads.push(ruled)
+    }
+    if (canRepeat && sectionLabel.test(compactSectionText(label))) {
+      const signature = sectionRecordSignature(heading, r, rows.length, recordAt)
+      if (signature) repeatedHeads.push({ ...heading, signature })
+    }
+  }
+
+  const merge = (slots) => {
+    removeOverlappingMergeProposals(proposals, slots)
+    proposals.push({ slots, origin: 'source-section' })
+  }
+  const existing = ({ slots }) =>
+    proposals.some(
       (p) => p.slots.length === slots.length && slots.every((s) => p.slots.includes(s))
     )
-    const partial = proposals.some(
-      (p) => p.slots.length >= slots.length - 1 && p.slots.every((s) => slots.includes(s))
-    )
-    candidates.push({ slots, ink, height, indent, existing, partial, ruled })
+  let frame
+  const frameRules = () => (frame ??= joinHorizontalTableRules(rules))
+  if (clinicalHeads.length >= 3) {
+    clinicalHeads.forEach(merge)
+    repairs.push('source-cell-span-reconciled')
   }
+  for (const candidate of ruledHeads) {
+    candidate.existing = existing(candidate)
+    candidate.partial = proposals.some(
+      (p) =>
+        p.slots.length >= candidate.slots.length - 1 &&
+        p.slots.every((s) => candidate.slots.includes(s))
+    )
+  }
+  applyRuledSections(ruledHeads, frameRules, merge, repairs)
+  for (const candidate of repeatedHeads) candidate.existing = existing(candidate)
+  applyRepeatedSections(repeatedHeads, headerRows, items, frameRules, merge, repairs)
+}
+
+const sectionLabel = /^\p{L}[\p{L}\s,()/–-]*$/u
+function compactSectionText(tokens) {
+  return tokens
+    .map((i) => i.text)
+    .join('')
+    .replace(/\s/g, '')
+}
+
+function isClinicalSection(r, slots, slotsAt, clinicalSlot, headerRows) {
+  const label = clinicalSlot(slots[0])
+  if (!/\p{L}/u.test(label.text) || slots.slice(1).some((s) => clinicalSlot(s).tokens.length))
+    return false
+  const start = Math.min(...label.tokens.map((i) => i.rect[0])),
+    height = Math.max(...label.tokens.map((i) => i.height))
+  return [r + 1, r + 2].every((n) => {
+    if (headerRows.includes(n)) return false
+    const cells = slotsAt(n).map(clinicalSlot),
+      values = cells.map((c) => c.text)
+    if (
+      !/\p{L}/u.test(values[0]) ||
+      !cells[0].tokens.length ||
+      !(Math.min(...cells[0].tokens.map((i) => i.rect[0])) >= start + height * 0.5)
+    )
+      return false
+    return (
+      values.slice(1, 3).every((s) => /^\d[\d.()%–−+\-/]*(?:\(N=\d+\))?$/i.test(s)) &&
+      /^(?:RR|HR|MedianD)=[−+–-]?\d[\d.()%–−+\-/]*$/.test(values[3]) &&
+      /^[<>≤≥]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(values[4])
+    )
+  })
+}
+
+function sectionRecordIndent(heading, stub) {
+  const indent = union(stub)[0] - heading.ink[0]
+  if (indent < heading.height * 0.5 || indent > heading.height * 2) return
+  return indent
+}
+
+function ruledSectionRecord(heading, next, rules) {
+  const { slots, ink, height } = heading
+  if (next.slots.length !== slots.length || !next.allPlaced) return
+  const [stub, ...values] = next.fields
+  if (
+    !stub.some((i) => /\p{L}/u.test(i.text)) ||
+    !values.every((field) => /^\d[\d.,()%±–−+\s/-]*$/.test(field.map((i) => i.text).join('')))
+  )
+    return
+  const indent = sectionRecordIndent(heading, stub),
+    top = union(next.tokens)[1]
+  if (indent === undefined || ink[3] - top > height * 0.05 || top - ink[3] > height * 1.5) return
+  const ruled = rules.some(
+    (line) =>
+      line[1] === line[3] && line[1] >= ink[3] && line[1] <= top && spansSectionWidth(line, heading)
+  )
+  return { ...heading, indent, ruled }
+}
+
+function sectionRecordSignature(heading, r, rowCount, recordAt) {
+  const records = []
+  for (let n = r + 1; n < rowCount; n++) {
+    const { slots, tokens, fields, allPlaced, unique } = recordAt(n)
+    if (slots.length !== heading.slots.length || !allPlaced || !unique || !tokens.length) break
+    const values = fields.map(compactSectionText)
+    if (
+      !/^\p{L}/u.test(values[0]) ||
+      !values
+        .slice(1)
+        .every((v) =>
+          /^(?:[<>≤≥−+-]?\d[\d.,·()%±–−+\s/=<>≤≥-]*(?:ref|p[=<>≤≥][\d.·]+)?\)?|[.·]{2,3})$/i.test(v)
+        )
+    )
+      break
+    if (
+      sectionRecordIndent(heading, fields[0]) === undefined ||
+      tokens.some((i) => Math.abs(i.baseline - fields[0][0].baseline) > heading.height * 0.2)
+    )
+      break
+    records.push(values[0])
+  }
+  if (records.length >= 3 && new Set(records).size === records.length) return records.join('|')
+}
+
+function spansSectionWidth(rule, { slots, height }) {
+  return (
+    Math.abs(rule[0] - slots[0].rect[0]) < height &&
+    Math.abs(rule[2] - slots.at(-1).rect[2]) < height
+  )
+}
+
+function alignedSectionPeer(candidate, peer) {
+  return (
+    Math.abs(peer.ink[0] - candidate.ink[0]) < candidate.height * 0.2 &&
+    Math.abs(peer.height - candidate.height) < candidate.height * 0.1
+  )
+}
+
+function applyRuledSections(candidates, frameRules, merge, repairs) {
   for (const candidate of candidates) {
     if (candidate.existing) continue
-    const peers = candidates.filter(
-      (c) =>
-        Math.abs(c.ink[0] - candidate.ink[0]) < candidate.height * 0.2 &&
-        Math.abs(c.height - candidate.height) < candidate.height * 0.1 &&
-        Math.abs(c.indent - candidate.indent) < candidate.height * 0.2
-    )
-    const left = candidate.slots[0].rect[0],
-      right = candidate.slots.at(-1).rect[2]
-    const frame = joinHorizontalTableRules(rules).filter(
-      (r) => Math.abs(r[0] - left) < candidate.height && Math.abs(r[2] - right) < candidate.height
-    )
+    const frame = frameRules().filter((rule) => spansSectionWidth(rule, candidate))
     const enclosed =
-      frame.some((r) => r[1] < candidate.ink[1]) && frame.some((r) => r[1] > candidate.ink[3])
-    if (
-      peers.length < 3 ||
-      peers.filter((c) => c.existing || (enclosed && c.partial)).length < 2 ||
-      (!candidate.ruled &&
-        (!enclosed || peers.length < 5 || peers.filter((c) => c.partial).length < 3))
-    )
-      continue
-    removeOverlappingMergeProposals(proposals, candidate.slots)
-    proposals.push({ slots: candidate.slots, origin: 'source-section' })
+      frame.some((rule) => rule[1] < candidate.ink[1]) &&
+      frame.some((rule) => rule[1] > candidate.ink[3])
+    let peers = 0,
+      supported = 0,
+      partial = 0
+    for (const peer of candidates) {
+      if (
+        !alignedSectionPeer(candidate, peer) ||
+        !(Math.abs(peer.indent - candidate.indent) < candidate.height * 0.2)
+      )
+        continue
+      peers++
+      if (peer.existing || (enclosed && peer.partial)) supported++
+      if (peer.partial) partial++
+    }
+    if (peers < 3 || supported < 2) continue
+    if (!candidate.ruled && (!enclosed || peers < 5 || partial < 3)) continue
+    merge(candidate.slots)
     repairs.push('source-cell-span-reconciled')
   }
 }
 
-// An oversized model header can swallow the first group of a repeated body.
-// Matching indented record labels and populated statistic columns identify its
-// scope independently; a native header border is required for header overrides.
-function recoverRepeatedRecordSections({
-  proposals,
-  baseCells,
-  items,
-  rows,
-  headerRows,
-  rules,
-  repairs
-}) {
-  const slotsAt = (r) => baseCells.filter((s) => s.row === r)
-  const tokensAt = (r) => items.filter((i) => inside(rows[r].rect, i))
-  const compact = (tokens) =>
-    tokens
-      .map((i) => i.text)
-      .join('')
-      .replace(/\s/g, '')
-  const candidates = []
-  for (let r = 0; r < rows.length - 3; r++) {
-    const slots = slotsAt(r),
-      label = tokensAt(r)
-    if (
-      slots.length < 3 ||
-      !label.length ||
-      !label.every((i) => i.horizontal && inside(slots[0].rect, i)) ||
-      !/^\p{L}[\p{L}\s,()/–-]*$/u.test(compact(label))
-    )
-      continue
-    const ink = union(label),
-      height = Math.max(...label.map((i) => i.height))
-    if (label.some((i) => Math.abs(i.baseline - label[0].baseline) > height * 0.2)) continue
-    if (
-      rules.some(
-        (rule) =>
-          rule[0] === rule[2] &&
-          rule[0] > ink[2] &&
-          rule[0] < slots.at(-1).rect[2] &&
-          rule[1] < ink[3] &&
-          rule[3] > ink[1]
-      )
-    )
-      continue
-    const records = []
-    for (let n = r + 1; n < rows.length; n++) {
-      const cells = slotsAt(n),
-        tokens = tokensAt(n)
-      if (
-        cells.length !== slots.length ||
-        !tokens.length ||
-        tokens.some((i) => !i.horizontal || cells.filter((c) => inside(c.rect, i)).length !== 1)
-      )
-        break
-      const fields = cells.map((c) => tokens.filter((i) => inside(c.rect, i))),
-        values = fields.map(compact)
-      if (
-        !/^\p{L}/u.test(values[0]) ||
-        !values
-          .slice(1)
-          .every((v) =>
-            /^(?:[<>≤≥−+-]?\d[\d.,·()%±–−+\s/=<>≤≥-]*(?:ref|p[=<>≤≥][\d.·]+)?\)?|[.·]{2,3})$/i.test(
-              v
-            )
-          )
-      )
-        break
-      const stub = union(fields[0]),
-        indent = stub[0] - ink[0]
-      if (
-        indent < height * 0.5 ||
-        indent > height * 2 ||
-        tokens.some((i) => Math.abs(i.baseline - fields[0][0].baseline) > height * 0.2)
-      )
-        break
-      records.push(values[0])
-    }
-    if (records.length < 3 || new Set(records).size !== records.length) continue
-    const existing = proposals.some(
-      (p) => p.slots.length === slots.length && slots.every((s) => p.slots.includes(s))
-    )
-    candidates.push({ slots, ink, height, signature: records.join('|'), existing })
-  }
+function applyRepeatedSections(candidates, headerRows, items, frameRules, merge, repairs) {
   for (const c of candidates) {
     if (c.existing) continue
-    const peers = candidates.filter(
-      (p) =>
-        p.signature === c.signature &&
-        Math.abs(p.ink[0] - c.ink[0]) < c.height * 0.2 &&
-        Math.abs(p.height - c.height) < c.height * 0.1
-    )
-    if (peers.length < 3 || peers.filter((p) => p.existing).length < 2) continue
+    let peers = 0,
+      existing = 0
+    for (const peer of candidates) {
+      if (peer.signature !== c.signature || !alignedSectionPeer(c, peer)) continue
+      peers++
+      if (peer.existing) existing++
+    }
+    if (peers < 3 || existing < 2) continue
     if (headerRows.includes(c.slots[0].row)) {
-      const border = joinHorizontalTableRules(rules).find(
+      const border = frameRules().find(
         (rule) =>
-          rule[1] < c.ink[1] &&
-          c.ink[1] - rule[1] < c.height * 3 &&
-          Math.abs(rule[0] - c.slots[0].rect[0]) < c.height &&
-          Math.abs(rule[2] - c.slots.at(-1).rect[2]) < c.height
+          rule[1] < c.ink[1] && c.ink[1] - rule[1] < c.height * 3 && spansSectionWidth(rule, c)
       )
       if (
         !border ||
@@ -3327,8 +3335,7 @@ function recoverRepeatedRecordSections({
       )
         continue
     }
-    removeOverlappingMergeProposals(proposals, c.slots)
-    proposals.push({ slots: c.slots, origin: 'source-section' })
+    merge(c.slots)
     repairs.push('source-cell-span-reconciled')
   }
 }
