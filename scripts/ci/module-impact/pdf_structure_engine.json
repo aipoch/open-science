@@ -1991,6 +1991,7 @@
     "packages/pdf-structure/resources/literature-pdf-figure-native-captioned-single-form.mjs",
     "packages/pdf-structure/resources/literature-pdf-figure-native-categorical-hatch.mjs",
     "packages/pdf-structure/resources/literature-pdf-figure-native-foreign-procedure-scope.mjs",
+    "packages/pdf-structure/resources/literature-pdf-figure-native-hatch-pattern.mjs",
     "packages/pdf-structure/resources/literature-pdf-figure-native-identity-hatch.mjs",
     "packages/pdf-structure/resources/literature-pdf-figure-native-mesh-resources.mjs",
     "packages/pdf-structure/resources/literature-pdf-figure-native-mesh-scope.mjs",
