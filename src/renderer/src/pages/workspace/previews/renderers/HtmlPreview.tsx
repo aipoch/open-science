@@ -21,6 +21,7 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator
 } from '@/components/ui/dropdown-menu'
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../../../shared/web-caller-location'
 import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -262,8 +263,15 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
         })
     }
   }
+  // Historical scene players can be exported directly from their receipt. Playback in the
+  // preview iframe is independent of the isolated renderer that produces the actual frames.
+  const savedFilmDuration =
+    document.documentElement.getAttribute(WEB_CALLER_LOCATION_ATTRIBUTE) === 'local'
+      ? item.researchFilmDuration
+      : undefined
+  const canExportFilm = videoKey === requestKey || savedFilmDuration !== undefined
   const resolutionLabel = (resolution: ResearchVideoResolution): string => {
-    const estimate = researchVideoExportEstimate(resolution, videoDuration)
+    const estimate = researchVideoExportEstimate(resolution, savedFilmDuration ?? videoDuration)
     const values = { ...estimate, resolution: RESEARCH_VIDEO_EXPORT_OPTIONS[resolution].label }
     return estimate.perMinute
       ? t('{{resolution}} (allow {{min}}–{{max}} min per minute of film)', values)
@@ -293,7 +301,7 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
       </div>
       {!exporting &&
         mode === 'render' &&
-        videoKey === requestKey &&
+        canExportFilm &&
         !hasFailed &&
         resourceState.status === 'ready' &&
         !isRemoteWebSurface() && (
@@ -395,7 +403,7 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
   const installPrompt = !exporting &&
     installBytes !== undefined &&
     mode === 'render' &&
-    videoKey === requestKey &&
+    canExportFilm &&
     !isRemoteWebSurface() && (
       <div className="flex min-w-0 shrink-0 items-center gap-3 border-b border-border-300 bg-bg-000 px-3 py-2">
         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">

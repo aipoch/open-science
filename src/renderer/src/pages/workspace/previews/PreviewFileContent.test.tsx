@@ -557,6 +557,31 @@ describe('PreviewFileContent', () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull()
   })
 
+  it('offers MP4 for a saved local Web Film before its HTML sends a playback event', async () => {
+    document.documentElement.setAttribute('data-open-science-web-events', 'true')
+    document.documentElement.setAttribute('data-open-science-web-caller-location', 'local')
+    try {
+      vi.mocked(window.api.artifacts.readPreview).mockResolvedValue({
+        content: '<main>player</main>',
+        encoding: 'utf8',
+        size: 19,
+        truncated: false
+      })
+      await renderFile(
+        createFileItem({
+          format: 'html',
+          name: 'player.html',
+          projectId: 'project-1',
+          researchFilmDuration: 46.2
+        })
+      )
+      expect(container.textContent).toContain('Render video (MP4)')
+    } finally {
+      document.documentElement.removeAttribute('data-open-science-web-events')
+      document.documentElement.removeAttribute('data-open-science-web-caller-location')
+    }
+  })
+
   it('offers video and HTML after the current player is ready, and cancels the pending video export', async () => {
     vi.mocked(window.api.artifacts.readPreview).mockResolvedValue({
       content: '<main>player</main>',

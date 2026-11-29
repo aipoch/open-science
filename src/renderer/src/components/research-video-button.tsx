@@ -634,6 +634,7 @@ function ResearchVideoModeButton({
       projectId,
       sessionId,
       path: result.playerPath,
+      researchFilmDuration: result.duration,
       name: researchVideoFilename(result.title, 'html'),
       title: result.title,
       format: 'html'
