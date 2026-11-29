@@ -98,6 +98,12 @@ npm test
 
 From the repository, `npm run check:packages -- --packages=research-film` also builds and tests a fresh isolated copy, installs its tarball in a separate consumer, exercises the packaged worker/player, checks CommonJS and ESM imports, browser contracts, declarations and private-import rejection. Native voice quality, hardware performance and Electron frame capture require the host acceptance checks.
 
+### Scene videos
+
+`scene-video` uses the selected Session branch. The author selects exhibits and narrates findings from the conversation. The desktop can stage a linked offline HTML scene that implements the tour messages, calls `attachSceneTour`, draws a canvas from an absolute time and camera pose, or exposes one of the supported laboratory viewer interfaces. The player applies each shot to the original camera and native controls. Sessions without a supported scene use an illustrated reconstruction. Model input includes the exhibit names and Session text. The source HTML stays local and is embedded in the finished player and its source archive.
+
+Kokoro generates scene narration with the `af_heart` voice at 1.2×. When a spoken line takes longer than its shot, the engine extends playback and maps the camera and scene actions back to the authored timeline. The desktop seeks through each shot before publication. The existing MP4 exporter renders the landscape player at the selected Film resolution.
+
 ## Narration CDN publication
 
 The host presents narration as one installation with aggregate progress. Transport uses individual

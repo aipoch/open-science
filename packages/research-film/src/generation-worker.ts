@@ -41,7 +41,13 @@ const fail = (error: unknown): void => {
 }
 const input = workerData as ResearchVideoWorkerInput | ResearchVideoSpeechInput
 if ('kind' in input && input.kind === 'speech') {
-  const narrator = createKokoroNarrator(input.modelDirectory, input.runtimeDirectory, input.threads)
+  const narrator = createKokoroNarrator(
+    input.modelDirectory,
+    input.runtimeDirectory,
+    input.threads,
+    input.alignWords,
+    input.alignWords ? 1.2 : 1
+  )
   void narrator.catch(fail)
   parentPort?.on(
     'message',
@@ -89,7 +95,7 @@ if ('kind' in input && input.kind === 'speech') {
       proportionalTiming: Boolean(generation.speech),
       identity: generation.speech
         ? remoteSpeechIdentity(generation.speech)
-        : 'kokoro-js-1.2.1/af_heart/q8/speed-1',
+        : `kokoro-js-1.2.1/af_heart/q8/speed-${generation.mode === 'scene-video' ? 1.2 : 1}`,
       measureDuration(text) {
         return new Promise((resolve) => {
           pendingDurations.set(lane, resolve)
