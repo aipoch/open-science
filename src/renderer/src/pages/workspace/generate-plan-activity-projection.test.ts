@@ -92,7 +92,7 @@ describe('projectGeneratePlanActivity', () => {
     })
   })
 
-  it('rejects decisions combined with Plan content or contradictory legacy approval', () => {
+  it('rejects decisions combined with Plan content', () => {
     expect(
       projectGeneratePlanActivity(
         createActivity({ rawInput: { decision: 'approved', task_summary: 'Do the work' } })
@@ -113,16 +113,19 @@ describe('projectGeneratePlanActivity', () => {
         createActivity({ rawInput: { decision: 'approved', desired_outputs: ['Report'] } })
       )
     ).toEqual({ kind: 'unavailable', heading: 'Created execution Plan' })
+  })
+
+  it('uses the explicit decision when legacy approval is present', () => {
     expect(
       projectGeneratePlanActivity(
         createActivity({ rawInput: { decision: 'approved', approve: true } })
       )
-    ).toEqual({ kind: 'unavailable', heading: 'Created execution Plan' })
+    ).toEqual({ kind: 'approved', heading: 'Approved execution Plan' })
     expect(
       projectGeneratePlanActivity(
         createActivity({ rawInput: { decision: 'rejected', approve: true } })
       )
-    ).toEqual({ kind: 'unavailable', heading: 'Created execution Plan' })
+    ).toEqual({ kind: 'rejected', heading: 'Dismissed execution Plan' })
   })
 
   it('keeps missing and invalid content visible as unavailable', () => {
@@ -133,6 +136,14 @@ describe('projectGeneratePlanActivity', () => {
     expect(
       projectGeneratePlanActivity(createActivity({ rawInput: { ...planArguments, phases: [] } }))
     ).toEqual({ kind: 'unavailable', heading: 'Created execution Plan' })
+  })
+
+  it('preserves a recorded invalid-plan error when replaying a dual-field call', () => {
+    const activity = createActivity({
+      rawInput: { decision: 'rejected', approve: true },
+      rawOutput: { structuredContent: { error: { code: 'invalid-plan' } } }
+    })
+    expect(projectGeneratePlanActivity(activity).kind).toBe('failed')
   })
 
   it('projects failures independently of recoverable input', () => {
