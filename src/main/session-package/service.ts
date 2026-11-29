@@ -460,6 +460,7 @@ const projectWebRecords = (
     records.literature,
     records.researchFilms,
     records.operationReplayFilms,
+    records.sceneVideoFilms,
     records.imageTasks
   ]) {
     if (!value) continue
@@ -1224,6 +1225,7 @@ export class SessionPackageService {
       const previousFilmKeys = new Set(researchFilmStorageKeys(packageFilms(records)))
       delete records.researchFilms
       delete records.operationReplayFilms
+      delete records.sceneVideoFilms
       const inverseIds = Object.fromEntries(
         Object.entries(origin.identities).map(([oldId, localId]) => [localId, oldId])
       )
@@ -1317,6 +1319,7 @@ export class SessionPackageService {
         requiredFeatures: manifest.requiredFeatures?.filter(
           (feature) =>
             feature !== 'research-film' &&
+            (feature !== 'scene-video-film' || !!records.sceneVideoFilms?.films.length) &&
             (feature !== 'web-search-operations-v1' ||
               !!records.webEvidence?.requiredCapabilities?.includes('web-search-operations-v1')) &&
             (feature !== 'web-restricted-result-v1' ||
@@ -2013,6 +2016,7 @@ export class SessionPackageService {
         if (publicRecords.researchFilms) records.researchFilms = publicRecords.researchFilms
         if (publicRecords.operationReplayFilms)
           records.operationReplayFilms = publicRecords.operationReplayFilms
+        if (publicRecords.sceneVideoFilms) records.sceneVideoFilms = publicRecords.sceneVideoFilms
         await writePackageRoCrateMetadata(directory, manifest, publicRecords, this.signal)
         await writeFile(join(directory, 'manifest.json'), JSON.stringify(manifest))
         options.onProgress?.({ phase: 'validating' })
@@ -2071,6 +2075,7 @@ export class SessionPackageService {
         if (records.researchFilms) currentRecords.researchFilms = records.researchFilms
         if (records.operationReplayFilms)
           currentRecords.operationReplayFilms = records.operationReplayFilms
+        if (records.sceneVideoFilms) currentRecords.sceneVideoFilms = records.sceneVideoFilms
         if (retainedOrigin?.literature)
           currentRecords.literature = mapPackageReferences(
             retainedOrigin.literature,

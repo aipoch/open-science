@@ -474,26 +474,36 @@ it('fails closed on missing source messages or model-authored code and unsupport
     'no research content'
   )
 })
-it('snapshots only the requested conversation branch', () => {
-  const graph = {
-    rootFrameId: 'frame',
-    activeFrameId: 'frame',
-    frames: [{ id: 'frame', activeBranchId: 'current' }],
-    branches: [
-      { id: 'current', agentFrameId: 'frame', headMessageId: 'a' },
-      { id: 'other', agentFrameId: 'frame', headMessageId: 'b' }
-    ],
-    messages: [
-      { ...session.messages[0], id: 'a', agentFrameId: 'frame' },
-      { ...session.messages[1], id: 'b', agentFrameId: 'frame' }
-    ]
-  } as NonNullable<PersistedChatSession['conversationGraph']>
-  const source = researchVideoSessionSource(
-    { ...session, conversationGraph: graph },
-    { ...request, branchId: 'other' }
-  )
-  expect(source.messages.map((message) => message.id)).toEqual(['b'])
-})
+it.each([undefined, 'scene-video'] as const)(
+  'snapshots only the requested conversation branch for %s',
+  (mode) => {
+    const graph = {
+      rootFrameId: 'frame',
+      activeFrameId: 'frame',
+      frames: [{ id: 'frame', activeBranchId: 'current' }],
+      branches: [
+        { id: 'current', agentFrameId: 'frame', headMessageId: 'a' },
+        { id: 'other', agentFrameId: 'frame', headMessageId: 'b' }
+      ],
+      messages: [
+        { ...session.messages[0], id: 'a', agentFrameId: 'frame' },
+        { ...session.messages[1], id: 'b', agentFrameId: 'frame' }
+      ]
+    } as NonNullable<PersistedChatSession['conversationGraph']>
+    const source = researchVideoSessionSource(
+      { ...session, conversationGraph: graph },
+      { ...request, branchId: 'other', mode }
+    )
+    expect(source.messages.map((message) => message.id)).toEqual(['b'])
+    expect(source.provenance.mode).toBe(mode)
+    expect(
+      researchVideoGenerationBlock(
+        { ...session, conversationGraph: graph },
+        { ...request, branchId: 'other', mode }
+      )
+    ).toBeUndefined()
+  }
+)
 
 it('corrects malformed screenplay output once against the same frozen source', async () => {
   const f = await fixture()

@@ -25,7 +25,7 @@ export type DesktopInteraction = Readonly<{
   hasFocusedWindow: () => boolean
   hasWindow: () => boolean
   checkResearchVideoHtml?: (
-    request: { htmlPath: string; includeFrames: boolean },
+    request: { htmlPath: string; includeFrames: boolean; sceneVideo?: true },
     signal: AbortSignal
   ) => Promise<FilmVisualResult>
   renderResearchVideo?: (

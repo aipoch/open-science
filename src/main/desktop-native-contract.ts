@@ -205,7 +205,8 @@ export const desktopNativeOperationSchema = z.discriminatedUnion('operation', [
     .object({
       operation: z.literal('research-video-check'),
       htmlPath: path,
-      includeFrames: z.boolean()
+      includeFrames: z.boolean(),
+      sceneVideo: z.literal(true).optional()
     })
     .strict(),
   z.object({ operation: z.literal('open-dialog'), options: desktopOpenOptionsSchema }).strict(),

@@ -30,6 +30,7 @@ import {
   type ResearchFilmAuthor,
   type ResearchVideoGenerate
 } from '@aipoch/research-film'
+import { SCENE_VIDEO_ALIGNMENT_ENGINE } from '@aipoch/research-film'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 const log = createLogger('research-video')
 import {
@@ -46,6 +47,7 @@ import {
 } from './checkpoint'
 import { stageResearchVideoSessionImages } from './session-images'
 import { stageFilmSessionApp } from './session-app'
+import { stageSceneVideoSource } from './scene-source'
 import { operationReplaySource } from './replay-source'
 import { waitForFilmStep } from './wait'
 import type { ResearchFilmLifecycle } from './lifecycle'
@@ -127,11 +129,14 @@ export function createResearchVideoPresentationOwner(options: {
   reviewScript?: ResearchFilmAuthor['reviewScript']
   confirmSessionApp?: Parameters<typeof stageFilmSessionApp>[6]
   writeAnimation?: ResearchFilmAuthor['writeAnimation']
+  writeSceneWorld?: ResearchFilmAuthor['writeSceneWorld']
+  writeSceneTour?: ResearchFilmAuthor['writeSceneTour']
   writeReplay?: ResearchFilmAuthor['writeReplay']
   loadReplayRecords?: (
     session: PersistedChatSession
   ) => Promise<import('@aipoch/research-film').ReplayRecords>
   generate: ResearchVideoGenerate
+  verifyScenePlayer?: (htmlPath: string, signal: AbortSignal) => Promise<void>
   reviewPlayer?: Parameters<typeof generateResearchFilm>[0]['reviewPlayer']
   checkGenerationAdmission?: () => void
   engineDirectory: string
@@ -539,6 +544,7 @@ export function createResearchVideoPresentationOwner(options: {
             )
           : researchVideoSessionSource(session, request)
       activeBranchId = source.provenance.branchId
+      const conversation = filmConversationDigest(source)
       const checksums: string[] = []
       measure('images')
       await checkFilmReadiness(async (preparation) => {
@@ -551,6 +557,14 @@ export function createResearchVideoPresentationOwner(options: {
           checksums
         )
         preparation.throwIfAborted()
+        if (request.mode === 'scene-video')
+          source = await stageSceneVideoSource(
+            source,
+            session,
+            options.dataRoot(),
+            undefined,
+            preparation
+          )
         measure('readiness')
         if (!resume || installNarration) await options.checkReadiness?.(preparation)
       }, signal)
@@ -593,12 +607,14 @@ export function createResearchVideoPresentationOwner(options: {
         signal.throwIfAborted()
       }
       const scope = { ...request, branchId: source.provenance.branchId }
-      const conversation = filmConversationDigest(source)
       const fingerprint = digestFilmInput(
         JSON.stringify([
           conversation,
           checksums,
-          ...(request.mode === 'operation-replay' ? [REPLAY_RUNTIME_VERSION] : [])
+          ...(request.mode === 'operation-replay' ? [REPLAY_RUNTIME_VERSION] : []),
+          ...(request.mode === 'scene-video'
+            ? ['session-scene-v1', SCENE_VIDEO_ALIGNMENT_ENGINE, source.scene]
+            : [])
         ])
       )
       const existingBase = await diskStep(() => directory(scopeKey(scope)))
@@ -627,7 +643,10 @@ export function createResearchVideoPresentationOwner(options: {
         resumable?.built && (await diskStep(() => filmPathInfo(join(existingBase!, 'pending'))))
       const hasBuiltOutput =
         resumable?.built &&
-        (!options.reviewPlayer || request.mode === 'operation-replay' || resumable.visualChecked) &&
+        (resumable.visualChecked ||
+          (request.mode === 'scene-video'
+            ? !options.verifyScenePlayer
+            : request.mode === 'operation-replay' || !options.reviewPlayer)) &&
         resumable.outputFingerprint &&
         resumable.outputFingerprint ===
           (await diskStep(() =>
@@ -735,7 +754,16 @@ export function createResearchVideoPresentationOwner(options: {
           // first so that a cancellation during this write cannot remove it in finally.
           checkpointStarted = true
         })
-        for (const file of ['files', 'anims', 'libs', 'video.json', 'output', 'best-layout'])
+        for (const file of [
+          'files',
+          'anims',
+          'libs',
+          'video.json',
+          'output',
+          'best-layout',
+          'scene.html',
+          'tour.json'
+        ])
           await diskStep(() => rm(join(job!, file), { recursive: true, force: true }))
         await diskStep(() => mkdir(join(job!, 'files')))
         const stagedChecksums: string[] = []
@@ -755,8 +783,23 @@ export function createResearchVideoPresentationOwner(options: {
         const checkpoint = filmAuthoringCheckpoint(job, (outcome) =>
           log.info('film authoring unit', { ...context(), phase: stage, outcome })
         )
+        if (request.mode === 'scene-video' && source.scene) {
+          const selected = source.scene
+          source = await diskStep(() =>
+            stageSceneVideoSource(source, session, options.dataRoot(), job!, signal)
+          )
+          if (
+            !source.scene ||
+            source.scene.sha256 !== selected.sha256 ||
+            source.scene.artifactId !== selected.artifactId
+          )
+            throw new Error('Research scene changed during preparation.')
+        }
         let sessionAppMode: 'drawn' | 'live' | undefined
-        if (options.confirmSessionApp && request.mode !== 'operation-replay')
+        if (
+          options.confirmSessionApp &&
+          (request.mode === undefined || request.mode === 'research-explanation')
+        )
           sessionAppMode = await stageFilmSessionApp(
             source,
             session,
@@ -810,6 +853,13 @@ export function createResearchVideoPresentationOwner(options: {
             onProgress: report
           })
         )
+        if (request.mode === 'scene-video' && options.verifyScenePlayer) {
+          report({ phase: 'verifying' })
+          await waitForFilmStep(signal, () =>
+            options.verifyScenePlayer!(generated.playerPath, signal)
+          )
+          saved.visualChecked = true
+        }
         if (source.sessionApp) sessionAppMode = generated.usedSessionApp ? 'live' : 'drawn'
         if (source.sessionApp && !generated.usedSessionApp)
           await diskStep(() => rm(join(job!, 'libs'), { recursive: true, force: true }))
@@ -823,7 +873,11 @@ export function createResearchVideoPresentationOwner(options: {
           scriptScore: generated.scriptScore,
           sessionAppMode
         }
-        if (options.reviewPlayer && request.mode !== 'operation-replay') saved.visualChecked = true
+        if (
+          options.reviewPlayer &&
+          (request.mode === undefined || request.mode === 'research-explanation')
+        )
+          saved.visualChecked = true
         saved.step = 5
         await writes
         await diskStep(() => savePendingFilm(publishBase, saved!))

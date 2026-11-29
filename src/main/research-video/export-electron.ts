@@ -162,7 +162,7 @@ async function openFilmPlayer<T>(
           headers: {
             'content-type': 'text/html',
             'content-security-policy':
-              "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'"
+              "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src about:"
           }
         })
     )
@@ -223,7 +223,7 @@ async function openFilmPlayer<T>(
   }
 }
 export async function checkResearchVideoHtml(
-  request: { htmlPath: string; includeFrames: boolean },
+  request: { htmlPath: string; includeFrames: boolean; sceneVideo?: true },
   parentSignal: AbortSignal
 ): Promise<FilmVisualResult> {
   const check = (aspect: '16x9' | '9x16'): Promise<FilmVisualResult> => {
@@ -242,7 +242,7 @@ export async function checkResearchVideoHtml(
             if (time > stage.duration) throw new Error('Invalid film review time')
             await inspect(() =>
               window.webContents.executeJavaScript(
-                `window.__seek(${time}); new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`
+                `Promise.resolve(window.__seek(${time})).then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))`
               )
             )
             const image = await inspect(() =>
@@ -268,6 +268,7 @@ export async function checkResearchVideoHtml(
       aspect
     )
   }
+  if (request.sceneVideo) return check('16x9')
   const portrait = await check('9x16')
   const landscape = await check('16x9')
   return { issues: [...portrait.issues, ...landscape.issues], frames: landscape.frames }
@@ -345,7 +346,7 @@ export async function renderResearchVideoMp4(
             async capture(seconds, captureSignal) {
               captureSignal.throwIfAborted()
               await window.webContents.executeJavaScript(
-                `window.__seek(${seconds}); new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`
+                `Promise.resolve(window.__seek(${seconds})).then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))`
               )
               captureSignal.throwIfAborted()
               const frame = await window.webContents.capturePage({
