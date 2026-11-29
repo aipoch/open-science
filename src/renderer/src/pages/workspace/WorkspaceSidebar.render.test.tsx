@@ -432,8 +432,14 @@ describe('WorkspaceSidebar accessible render', () => {
     const renderRow = vi.fn(originalRender)
     rowComponent.type = renderRow
     const sidebar = await mountProjectSidebar([])
+    // Leave room for an update that does not also reassign the visible row shortcuts.
+    const now = Date.now()
     const sessions = Array.from({ length: 30 }, (_, index) =>
-      createSession({ id: `session-${index}`, title: `Session ${index}` })
+      createSession({
+        id: `session-${index}`,
+        title: `Session ${index}`,
+        updatedAt: now - index * 10
+      })
     )
 
     try {
@@ -2953,7 +2959,21 @@ describe('WorkspaceSidebar accessible render', () => {
           title: 'Unrelated',
           messages: [{ ...createMessage(), content: 'Study' }]
         }),
-        createSession({ id: 'pinned', title: 'Study cohort', pinned: true })
+        createSession({ id: 'pinned', title: 'Study cohort', pinned: true }),
+        createSession({
+          id: 'import-a',
+          contentLoaded: false,
+          updatedAt: 2,
+          title: 'Study source'
+        }),
+        createSession({ id: 'child-a', parentSessionId: 'import-a', title: 'Unrelated child' }),
+        createSession({
+          id: 'import-b',
+          contentLoaded: false,
+          updatedAt: 1,
+          title: 'Unrelated source'
+        }),
+        createSession({ id: 'child-b', parentSessionId: 'import-b', title: 'Study continuation' })
       ])
       const list = sidebar.container
       const groups = (): [string | undefined, boolean][] =>
@@ -2985,6 +3005,7 @@ describe('WorkspaceSidebar accessible render', () => {
         input.dispatchEvent(new Event('input', { bubbles: true }))
       })
       expect(groups()).toEqual([
+        ['Imported research', true],
         ['Active', true],
         ['Recents', true]
       ])
@@ -2992,15 +3013,37 @@ describe('WorkspaceSidebar accessible render', () => {
         [...list.querySelectorAll<HTMLElement>('[data-session-id]')].map(
           (row) => row.dataset.sessionId
         )
-      ).toEqual(['active', 'recent'])
+      ).toEqual(['import-a', 'child-b', 'active', 'recent'])
       await act(async () =>
         list.querySelector<HTMLButtonElement>('[aria-label="Clear search"]')!.click()
       )
       expect(groups()).toEqual([
+        ['Imported research', true],
         ['Active', false],
         ['Recents', true]
       ])
       expect(list.querySelector('[data-session-id="study-id-only"]')).not.toBeNull()
+    } finally {
+      sidebar.cleanup()
+    }
+  })
+
+  it('reorders rows when an update changes their timestamps without moving them in the store', async () => {
+    const sidebar = await mountProjectSidebar([])
+    const a = createSession({ id: 'a', pinned: true, updatedAt: 2 })
+    const b = createSession({ id: 'b', pinned: true, updatedAt: 1 })
+    const ids = (): string[] =>
+      Array.from(
+        sidebar.container.querySelectorAll<HTMLElement>('[data-session-id]'),
+        (row) => row.dataset.sessionId!
+      )
+    try {
+      await sidebar.rerenderSessions([b, a])
+      expect(ids()).toEqual(['a', 'b'])
+      await sidebar.rerenderSessions([{ ...b, updatedAt: 3 }, a])
+      expect(ids()).toEqual(['b', 'a'])
+      await sidebar.rerenderSessions([{ ...b, updatedAt: 2 }, a])
+      expect(ids()).toEqual(['a', 'b'])
     } finally {
       sidebar.cleanup()
     }

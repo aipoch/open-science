@@ -9389,10 +9389,8 @@
     },
     "workspace_navigation": {
       "sources": [
-        "src/renderer/src/pages/workspace/SessionListControls.tsx",
         "src/renderer/src/pages/workspace/WorkspaceSidebar.tsx",
-        "src/renderer/src/pages/workspace/WorkspaceSidebarContainer.tsx",
-        "src/renderer/src/pages/workspace/use-sidebar-session-list.ts"
+        "src/renderer/src/pages/workspace/WorkspaceSidebarContainer.tsx"
       ],
       "layer": "presentation-adapter",
       "sourceLayers": {},

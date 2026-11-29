@@ -1,13 +1,11 @@
 {
   "ownerPaths": [
-    "src/renderer/src/pages/workspace/SessionListControls.tsx",
     "src/renderer/src/pages/workspace/WorkspaceSidebar.render.test.tsx",
     "src/renderer/src/pages/workspace/WorkspaceSidebar.session-gestures.test.tsx",
     "src/renderer/src/pages/workspace/WorkspaceSidebar.test.ts",
     "src/renderer/src/pages/workspace/WorkspaceSidebar.tsx",
     "src/renderer/src/pages/workspace/WorkspaceSidebarContainer.test.tsx",
-    "src/renderer/src/pages/workspace/WorkspaceSidebarContainer.tsx",
-    "src/renderer/src/pages/workspace/use-sidebar-session-list.ts"
+    "src/renderer/src/pages/workspace/WorkspaceSidebarContainer.tsx"
   ],
   "interfacePaths": [
     "src/renderer/src/pages/workspace/WorkspaceSidebar.tsx",

@@ -3,13 +3,6 @@ import { ResearchVideoDialog } from '@/components/research-video-button'
 import type { ResearchVideoPresentationRequest } from '../../../../shared/research-video-presentation'
 import type { ScheduleSummary } from '../../../../shared/session-schedules'
 import { OverlayLayerProvider } from '@/components/ui/overlay-layer'
-import { SessionListControls } from './SessionListControls'
-import {
-  type SidebarSessionList,
-  useSessionList,
-  getSessionSections,
-  getNextSessionSectionRefreshAt
-} from './use-sidebar-session-list'
 import { SchedulePage } from './schedules/SchedulePage'
 import { useSessionStore } from '@/stores/session-store'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
@@ -25,6 +18,8 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  CopyMinus,
+  CopyPlus,
   Download,
   Files,
   Clock,
@@ -36,6 +31,7 @@ import {
   Plus,
   Search,
   Settings,
+  SlidersHorizontal,
   Store,
   Toolbox,
   Video,
@@ -45,7 +41,9 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useTranslation } from 'react-i18next'
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuLabel,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger
@@ -286,6 +284,379 @@ const getPresentedSessionStatus = (
   return projection.activity === 'inactive' && projection.attention
     ? 'error'
     : projection.presentedStatus
+}
+
+const ACTIVE_SESSION_GRACE_MS = 15 * 60_000
+const sessionGroups = ['Pinned', 'Imported research', 'Active', 'Recents'] as const
+type SessionGroup = (typeof sessionGroups)[number]
+type Sort = 'updated' | 'title'
+const sortKey = 'open-science:session-sidebar-sort'
+
+const isLiveSession = (
+  session: ChatSession,
+  credentialPendingSessionIds: ReadonlySet<string>,
+  pendingInteractionFactsBySession: ReadonlyMap<string, SessionPendingInteractionFacts>
+): boolean => {
+  const activity = projectPresentedSessionActionability(session, {
+    ...pendingInteractionFactsBySession.get(session.id),
+    credentialPending:
+      credentialPendingSessionIds.has(session.id) ||
+      pendingInteractionFactsBySession.get(session.id)?.credentialPending === true
+  }).activity
+  return activity === 'running' || activity === 'waiting'
+}
+
+// The label is English source text that travels to the header as data, so it is translated where it
+// is read rather than here. Keeping the union closed means a section added upstream fails typecheck
+// until its text is added, instead of silently rendering untranslated.
+type SidebarSessionSection = {
+  label: SessionGroup
+  items: ChatSession[]
+}
+
+const getSessionSections = (
+  sessions: ChatSession[],
+  now: number,
+  credentialPendingSessionIds: ReadonlySet<string>,
+  pendingInteractionFactsBySession: ReadonlyMap<string, SessionPendingInteractionFacts>,
+  activeFilmSessionIds: ReadonlySet<string>
+): SidebarSessionSection[] => {
+  const imports = sessions.filter(isImportedSession)
+  const children = new Map(imports.map((source) => [source.id, [] as ChatSession[]]))
+  const pinned: ChatSession[] = []
+  const active: ChatSession[] = []
+  const recents: ChatSession[] = []
+
+  sessions.forEach((session) => {
+    if (isImportedSession(session)) return
+    const siblings = session.parentSessionId && children.get(session.parentSessionId)
+    if (siblings) {
+      siblings.push(session)
+      return
+    }
+    if (session.pinned) {
+      pinned.push(session)
+    } else if (
+      activeFilmSessionIds.has(session.id) ||
+      isLiveSession(session, credentialPendingSessionIds, pendingInteractionFactsBySession) ||
+      (session.status === 'idle' && now - session.updatedAt < ACTIVE_SESSION_GRACE_MS)
+    ) {
+      active.push(session)
+    } else {
+      recents.push(session)
+    }
+  })
+
+  const sections: SidebarSessionSection[] = [
+    { label: 'Pinned', items: pinned },
+    {
+      label: 'Imported research',
+      items: imports.flatMap((source) => [source, ...children.get(source.id)!])
+    },
+    { label: 'Active', items: active },
+    { label: 'Recents', items: recents }
+  ]
+  return sections.filter((section) => section.items.length > 0)
+}
+
+const getNextSessionSectionRefreshAt = (
+  sessions: ChatSession[],
+  now: number
+): number | undefined => {
+  return sessions.reduce<number | undefined>((nextRefreshAt, session) => {
+    if (session.pinned || session.status !== 'idle') return nextRefreshAt
+    const activeUntil = session.updatedAt + ACTIVE_SESSION_GRACE_MS
+    if (activeUntil <= now) return nextRefreshAt
+    return nextRefreshAt === undefined ? activeUntil : Math.min(nextRefreshAt, activeUntil)
+  }, undefined)
+}
+
+type SidebarSessionList = {
+  sections: SidebarSessionSection[]
+  shortcuts: ChatSession[]
+  collapsed: ReadonlySet<SessionGroup>
+  toggleGroups: (groups: SessionGroup[], close: boolean) => void
+  hidden: SessionGroup[]
+  toggleFilter: (group: SessionGroup) => void
+  query: string | null
+  changeQuery: (value: string | null) => void
+  sort: Sort
+  changeSort: (value: Sort) => void
+  filtered: boolean
+  clearFilters: () => void
+}
+
+function createSessionSorter(sort: Sort, locale: string | undefined) {
+  const collator =
+    sort === 'title' ? new Intl.Collator(locale, { numeric: true, sensitivity: 'base' }) : null
+  const compare = (a: ChatSession, b: ChatSession): number =>
+    (collator ? collator.compare(a.title, b.title) : b.updatedAt - a.updatedAt) ||
+    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  const field = sort === 'title' ? 'title' : 'updatedAt'
+  let previous: ChatSession[] = []
+  let order: number[] | undefined
+  return (sessions: ChatSession[]): ChatSession[] => {
+    // Streaming can replace a row without changing its sort key. Reuse positions, never stale rows.
+    const sameKeys =
+      previous.length === sessions.length &&
+      sessions.every(
+        (row, i) =>
+          row === previous[i] || (row.id === previous[i].id && row[field] === previous[i][field])
+      )
+    if (!sameKeys) {
+      const alreadySorted = sessions.every(
+        (row, i) => i === 0 || compare(sessions[i - 1], row) <= 0
+      )
+      order = alreadySorted
+        ? undefined
+        : sessions.map((_, i) => i).sort((a, b) => compare(sessions[a], sessions[b]))
+    }
+    previous = sessions
+    return order ? order.map((i) => sessions[i]) : sessions
+  }
+}
+
+function useSessionList(
+  sessions: ChatSession[],
+  now: number,
+  credentials: ReadonlySet<string>,
+  interactions: ReadonlyMap<string, SessionPendingInteractionFacts>,
+  films: ReadonlySet<string>,
+  activeSessionId: string | undefined
+): SidebarSessionList {
+  const { i18n } = useTranslation()
+  const locale = i18n?.resolvedLanguage || i18n?.language
+  const [sort, setSort] = useState<Sort>(() => {
+    try {
+      return localStorage.getItem(sortKey) === 'title' ? 'title' : 'updated'
+    } catch {
+      return 'updated'
+    }
+  })
+  const [query, setQuery] = useState<string | null>(null)
+  const search = query?.trim().toLocaleLowerCase(locale) ?? ''
+  const [hidden, setHidden] = useState<SessionGroup[]>([])
+  const [browseCollapsed, setBrowseCollapsed] = useState<Set<SessionGroup>>(() => new Set())
+  const [searchCollapsed, setSearchCollapsed] = useState<Set<SessionGroup>>(() => new Set())
+  const collapsed = search ? searchCollapsed : browseCollapsed
+  function changeQuery(value: string | null): void {
+    setQuery(value)
+    setSearchCollapsed(new Set())
+  }
+  function changeSort(value: Sort): void {
+    setSort(value)
+    try {
+      localStorage.setItem(sortKey, value)
+    } catch {
+      /* Keep the in-memory preference when storage is unavailable. */
+    }
+  }
+  const sortSessions = useMemo(() => createSessionSorter(sort, locale), [sort, locale])
+  const sorted = useMemo(() => sortSessions(sessions), [sessions, sortSessions])
+  const allSections = useMemo(
+    () => getSessionSections(sorted, now, credentials, interactions, films),
+    [sorted, now, credentials, interactions, films]
+  )
+  const activeGroup = allSections.find((group) =>
+    group.items.some((session) => session.id === activeSessionId)
+  )?.label
+  // Navigation reveals its destination. Changing a query alone preserves the browsing disclosures.
+  const previousSelection = useRef({ activeSessionId, activeGroup })
+  useLayoutEffect(() => {
+    const previous = previousSelection.current
+    previousSelection.current = { activeSessionId, activeGroup }
+    if (
+      search ||
+      !activeGroup ||
+      (previous.activeSessionId === activeSessionId && previous.activeGroup === activeGroup)
+    )
+      return
+    setBrowseCollapsed((current) => {
+      if (!current.has(activeGroup)) return current
+      const next = new Set(current)
+      next.delete(activeGroup)
+      return next
+    })
+  }, [activeSessionId, activeGroup, search])
+  const sections = useMemo(
+    () =>
+      allSections.flatMap((section) => {
+        if (hidden.includes(section.label)) return []
+        if (!search) return [section]
+        const items = section.items.filter((session) =>
+          session.title.toLocaleLowerCase(locale).includes(search)
+        )
+        return items.length ? [{ ...section, items }] : []
+      }),
+    [allSections, hidden, search, locale]
+  )
+  const shortcuts = useMemo(() => {
+    const visible: ChatSession[] = []
+    for (const section of sections) {
+      if (!collapsed.has(section.label)) visible.push(...section.items.slice(0, 9 - visible.length))
+      if (visible.length === 9) break
+    }
+    return visible
+  }, [sections, collapsed])
+  function toggleGroups(labels: SessionGroup[], close: boolean): void {
+    const setCollapsed = search ? setSearchCollapsed : setBrowseCollapsed
+    setCollapsed((current) => {
+      const next = new Set(current)
+      for (const label of labels) {
+        if (close) next.add(label)
+        else next.delete(label)
+      }
+      return next
+    })
+  }
+  function toggleFilter(group: SessionGroup): void {
+    setHidden((current) =>
+      current.includes(group) ? current.filter((item) => item !== group) : [...current, group]
+    )
+  }
+  function clearFilters(): void {
+    setHidden([])
+    changeQuery(query === null ? null : '')
+  }
+  return {
+    sections,
+    shortcuts,
+    collapsed,
+    toggleGroups,
+    hidden,
+    toggleFilter,
+    query,
+    changeQuery,
+    sort,
+    changeSort,
+    filtered: Boolean(search || hidden.length),
+    clearFilters
+  }
+}
+
+function SessionListControls({ list }: { list: SidebarSessionList }): React.JSX.Element {
+  const { t } = useTranslation()
+  const trigger = useRef<HTMLButtonElement>(null)
+  const input = useRef<HTMLInputElement>(null)
+  const labels = list.sections.map((section) => section.label)
+  const canCollapse = labels.some((label) => !list.collapsed.has(label))
+  const FoldIcon = canCollapse ? CopyMinus : CopyPlus
+  function closeSearch(): void {
+    list.changeQuery(null)
+    trigger.current?.focus()
+  }
+  return (
+    <div className="shrink-0 px-2">
+      <div className="flex items-center gap-1">
+        <Button
+          size="sm"
+          variant="ghost"
+          className="me-auto min-w-0 gap-1.5 px-1.5 text-xs text-muted-foreground"
+          disabled={!labels.length}
+          onClick={() => list.toggleGroups(labels, canCollapse)}
+        >
+          <FoldIcon className="size-3.5" />
+          {canCollapse ? t('Collapse all') : t('Expand all')}
+        </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className={
+                list.hidden.length ? 'relative bg-primary/10 text-primary' : 'text-muted-foreground'
+              }
+              title={t('Session view options')}
+              aria-label={t('Session view options')}
+            >
+              <SlidersHorizontal className="size-3.5" />
+              {list.hidden.length > 0 && (
+                <span
+                  className="absolute end-1 top-1 size-1 rounded-full bg-primary"
+                  aria-hidden="true"
+                />
+              )}
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="min-w-44">
+            <DropdownMenuLabel>{t('Sort by')}</DropdownMenuLabel>
+            {(['updated', 'title'] as const).map((mode) => (
+              <DropdownMenuCheckboxItem
+                key={mode}
+                role="menuitemradio"
+                checked={list.sort === mode}
+                onCheckedChange={() => list.changeSort(mode)}
+              >
+                {mode === 'title' ? t('Title A–Z') : t('Last updated')}
+              </DropdownMenuCheckboxItem>
+            ))}
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel>{t('Show groups')}</DropdownMenuLabel>
+            {sessionGroups.map((group) => (
+              <DropdownMenuCheckboxItem
+                key={group}
+                checked={!list.hidden.includes(group)}
+                onSelect={(event) => event.preventDefault()}
+                onCheckedChange={() => list.toggleFilter(group)}
+              >
+                {t(group)}
+              </DropdownMenuCheckboxItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <Button
+          ref={trigger}
+          variant={list.query === null ? 'ghost' : 'secondary'}
+          size="icon-sm"
+          title={t('Search session titles')}
+          aria-label={t('Search session titles')}
+          aria-expanded={list.query !== null}
+          onClick={() => (list.query === null ? list.changeQuery('') : closeSearch())}
+        >
+          <Search className="size-3.5" />
+        </Button>
+      </div>
+      {list.query !== null && (
+        <div className="relative mt-1">
+          <Search
+            aria-hidden="true"
+            className="pointer-events-none absolute start-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+          />
+          <Input
+            autoFocus
+            ref={input}
+            type="search"
+            aria-label={t('Search session titles')}
+            placeholder={t('Search session titles')}
+            value={list.query}
+            onChange={(event) => list.changeQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                event.stopPropagation()
+                closeSearch()
+              }
+            }}
+            className="h-8 rounded-full border-transparent bg-muted ps-8 pe-8 [&::-webkit-search-cancel-button]:hidden"
+          />
+          {list.query && (
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              className="absolute inset-y-0 end-1 my-auto size-6"
+              aria-label={t('Clear search')}
+              onClick={() => {
+                list.changeQuery('')
+                input.current?.focus()
+              }}
+            >
+              <X className="size-3.5" />
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  )
 }
 
 const sidebarInteractiveTransitionClassName = 'transition-none'
