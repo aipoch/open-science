@@ -12,11 +12,8 @@ import {
   getPdfTranslationLayoutSnapshot,
   restorePdfTranslationExtraction
 } from '../../src/reader/extraction/snapshot.js'
-import {
-  groupPdfTranslationPages,
-  type PdfLayoutPage,
-  type PdfLayoutTextItem
-} from '../../src/reader/layout/layout.js'
+import { groupPdfTranslationPages } from '../../src/reader/layout/layout.js'
+import { type PdfLayoutPage, type PdfLayoutTextItem } from '../../src/reader/layout/types.js'
 import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
 
 // Anonymous embedded Noto font, shared by three native pages. Page 1 uses one

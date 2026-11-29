@@ -10,7 +10,7 @@ import {
 } from '../captions/eligibility.js'
 import { nativeInkPageIdentity, nativeInkPageCurrent } from '../native/auxiliary-ink.js'
 import { nativeZeroAdvanceRegions } from '../native/source-geometry.js'
-import type { PdfLayoutPage, PdfLayoutTextItem, PdfTranslationLayout } from './layout.js'
+import type { PdfLayoutPage, PdfLayoutTextItem, PdfTranslationLayout } from './types.js'
 import {
   nativeReferenceFontWitnesses,
   type NativeReferenceEvidence,

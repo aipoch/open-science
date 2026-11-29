@@ -1,4 +1,4 @@
-import type { PdfLayoutPage, PdfLayoutTextItem } from '../layout/layout.js'
+import type { PdfLayoutPage, PdfLayoutTextItem } from '../layout/types.js'
 import type { PdfTranslationSource } from '../extraction/source.js'
 
 type Unit = PdfTranslationSource['units'][number]

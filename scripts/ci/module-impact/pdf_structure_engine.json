@@ -2188,7 +2188,8 @@
     "packages/pdf-structure/resources/shared/resource-modules.mjs",
     "packages/pdf-structure/resources/shared/caption-kind.mjs",
     "packages/pdf-structure/resources/shared/source-ranges.mjs",
-    "packages/pdf-structure/test/resource-layers.test.ts"
+    "packages/pdf-structure/test/resource-layers.test.ts",
+    "packages/pdf-structure/resources/shared/pipeline.mjs"
   ],
   "interfacePaths": [
     "packages/pdf-structure/src/index.ts",

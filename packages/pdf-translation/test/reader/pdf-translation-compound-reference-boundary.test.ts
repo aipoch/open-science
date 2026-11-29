@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
-import type { PdfLayoutTextItem } from '../../src/reader/layout/layout.js'
+import type { PdfLayoutTextItem } from '../../src/reader/layout/types.js'
 import { applyPdfContentFirstPolicy } from '../../src/reader/extraction/content-policy.js'
 
 // A small native document, rather than a paper snapshot, exercises extraction,
@@ -1365,8 +1365,10 @@ async function onlineLiveContext(): Promise<{
   const fixture = await onlineAppendixFixture(),
     rawPages: import('../../src/reader/layout/layout.js').PdfLayoutPage[] = [],
     contexts = [],
-    { readNativeReferenceEvidence } = await import('../../src/reader/references/native-evidence.js'),
-    { readNativeSectionFontEvidence } = await import('../../src/reader/layout/wrapped-section-prose.js')
+    { readNativeReferenceEvidence } =
+      await import('../../src/reader/references/native-evidence.js'),
+    { readNativeSectionFontEvidence } =
+      await import('../../src/reader/layout/wrapped-section-prose.js')
   for (let number = 1; number <= fixture.document.numPages; number++) {
     const page = await fixture.document.getPage(number),
       content = await page.getTextContent(),

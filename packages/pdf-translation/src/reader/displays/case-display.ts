@@ -1,4 +1,4 @@
-import type { PdfLayoutPage, PdfLayoutTextItem } from '../layout/layout.js'
+import type { PdfLayoutPage, PdfLayoutTextItem } from '../layout/types.js'
 import { nativeClosedMathGrammar, nativeMathAtom } from './display-packets.js'
 
 type Part = PdfLayoutTextItem & { index: number }

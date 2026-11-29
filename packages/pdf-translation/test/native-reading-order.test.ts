@@ -8,7 +8,8 @@ import { PdfTranslationWriter } from '../src/writer.js'
 import { extractPdfTranslationSource } from '../src/reader/extraction/extraction.js'
 import { readPdfTranslationCases } from './fixtures/read-cases.js'
 import { verifyPdfPreservation } from './support/pdf-translation-preservation.js'
-import { groupPdfTranslationPages, type PdfLayoutTextItem } from '../src/reader/layout/layout.js'
+import { groupPdfTranslationPages } from '../src/reader/layout/layout.js'
+import { type PdfLayoutTextItem } from '../src/reader/layout/types.js'
 
 function numberedReferenceColumns(fault = ''): PdfLayoutTextItem[] {
   const items = [40, 296].flatMap((x, lane) =>

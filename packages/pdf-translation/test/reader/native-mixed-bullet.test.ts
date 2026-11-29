@@ -4,7 +4,8 @@ import {
   nativeMixedBulletOwners,
   nativeMixedBulletLiteralsMatch
 } from '../../src/reader/displays/mixed-bullet.js'
-import { groupPdfTranslationPages, type PdfLayoutPage } from '../../src/reader/layout/layout.js'
+import { groupPdfTranslationPages } from '../../src/reader/layout/layout.js'
+import { type PdfLayoutPage } from '../../src/reader/layout/types.js'
 
 const fixture = readPdfTranslationCases<{ page: PdfLayoutPage }>('mixed-bullet-native.jsonl')[0]
 function page(): PdfLayoutPage {

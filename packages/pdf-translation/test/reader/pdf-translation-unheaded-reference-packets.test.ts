@@ -28,7 +28,8 @@ import { expect, it } from 'vitest'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { applyPdfContentFirstPolicy } from '../../src/reader/extraction/content-policy.js'
 import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
-import { groupPdfTranslationPages, type PdfLayoutTextItem } from '../../src/reader/layout/layout.js'
+import { groupPdfTranslationPages } from '../../src/reader/layout/layout.js'
+import { type PdfLayoutTextItem } from '../../src/reader/layout/types.js'
 
 it.each([false, true])(
   'retains compact references across the last two columns (numbering gap=%s)',

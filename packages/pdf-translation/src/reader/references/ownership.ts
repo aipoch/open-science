@@ -26,7 +26,7 @@ import {
   nativeReferenceRolePageFonts,
   nativeReferenceRoleRowClosed
 } from './native-evidence.js'
-import type { PdfLayoutPage, PdfLayoutTextItem, PdfTranslationLayout } from '../layout/layout.js'
+import type { PdfLayoutPage, PdfLayoutTextItem, PdfTranslationLayout } from '../layout/types.js'
 type LayoutUnit = PdfTranslationLayout['units'][number]
 
 function isSinglePageUnit(unit: LayoutUnit, page: number): boolean {

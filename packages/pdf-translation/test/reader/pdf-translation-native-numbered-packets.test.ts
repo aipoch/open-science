@@ -6,7 +6,7 @@ import type {
   PdfLayoutPage,
   PdfLayoutTextItem,
   PdfTranslationLayout
-} from '../../src/reader/layout/layout.js'
+} from '../../src/reader/layout/types.js'
 import { nativeRuledAlgorithmOwners } from '../../src/reader/displays/ruled-algorithm-packets.js'
 
 function algorithmDocument(fault = ''): PDFDocumentProxy {

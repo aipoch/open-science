@@ -1,4 +1,4 @@
-import type { PdfLayoutPage, PdfLayoutTextItem } from './layout.js'
+import type { PdfLayoutPage, PdfLayoutTextItem } from './types.js'
 
 type Token = {
   item: PdfLayoutTextItem

@@ -1,4 +1,4 @@
-import type { PdfLayoutPage, PdfLayoutTextItem, PdfTranslationLayout } from '../layout/layout.js'
+import type { PdfLayoutPage, PdfLayoutTextItem, PdfTranslationLayout } from '../layout/types.js'
 import { boxesIntersect, unionBoxes } from '../../geometry/rect.js'
 
 type Unit = PdfTranslationLayout['units'][number]

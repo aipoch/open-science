@@ -1,4 +1,4 @@
-import type { PdfLayoutPage } from '../layout/layout.js'
+import type { PdfLayoutPage } from '../layout/types.js'
 import type { PdfTranslationSource } from '../extraction/source.js'
 
 const fusedScientific = /^[+−-]?\d+(?:\.\d+)?\s*[×·]\s*10[ \t]+[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]{1,3}$/u

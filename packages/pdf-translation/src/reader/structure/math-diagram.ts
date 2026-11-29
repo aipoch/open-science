@@ -4,7 +4,7 @@ import {
   nativeLabelRegion,
   nativeOutlineBox as outlineBox
 } from '../native/source-geometry.js'
-import type { PdfTranslationLayout } from '../layout/layout.js'
+import type { PdfTranslationLayout } from '../layout/types.js'
 import { nativePaints } from '../displays/display-packets.js'
 import { rectsIntersect, unionRects } from '../../geometry/rect.js'
 

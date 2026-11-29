@@ -1,6 +1,6 @@
 import type { PDFPageProxy } from 'pdfjs-dist'
 import type { PdfTranslationSource } from '../extraction/source.js'
-import type { PdfLayoutPage, PdfLayoutTextItem } from '../layout/layout.js'
+import type { PdfLayoutPage, PdfLayoutTextItem } from '../layout/types.js'
 import type { AuxiliaryNativeInkReader } from '../native/auxiliary-ink.js'
 import { nativeInkPageIdentity } from '../native/auxiliary-ink.js'
 import { nativeReferenceFontWitnesses, nativeDisplayNumber } from '../references/native-evidence.js'

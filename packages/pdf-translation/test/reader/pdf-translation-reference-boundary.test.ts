@@ -30,9 +30,13 @@ import {
   carryNativeTerminalPlotScope
 } from '../../src/reader/native/source-geometry.js'
 import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
-import { groupPdfTranslationPages, type PdfLayoutPage } from '../../src/reader/layout/layout.js'
+import { groupPdfTranslationPages } from '../../src/reader/layout/layout.js'
+import { type PdfLayoutPage } from '../../src/reader/layout/types.js'
 import { applyPdfContentFirstPolicy } from '../../src/reader/extraction/content-policy.js'
-import { createPdfTranslationSource, type PdfTranslationSource } from '../../src/reader/extraction/source.js'
+import {
+  createPdfTranslationSource,
+  type PdfTranslationSource
+} from '../../src/reader/extraction/source.js'
 import {
   getPdfTranslationLayoutSnapshot,
   rememberPdfTranslationExtraction,

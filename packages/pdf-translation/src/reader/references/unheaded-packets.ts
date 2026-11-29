@@ -4,7 +4,7 @@ import {
   isCompactRaisedReferenceOrdinal,
   type NativeReferenceEvidence
 } from './native-evidence.js'
-import type { PdfLayoutPage, PdfLayoutTextItem, PdfTranslationLayout } from '../layout/layout.js'
+import type { PdfLayoutPage, PdfLayoutTextItem, PdfTranslationLayout } from '../layout/types.js'
 import {
   nativeReferenceRolePageFonts,
   nativeReferenceRoleFontsCurrent,

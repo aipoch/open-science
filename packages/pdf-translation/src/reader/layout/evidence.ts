@@ -1,4 +1,4 @@
-import type { PdfLayoutPage, PdfLayoutTextItem, PdfTranslationLayout } from './layout.js'
+import type { PdfLayoutPage, PdfLayoutTextItem, PdfTranslationLayout } from './types.js'
 import { type Box, unionBoxes } from '../../geometry/rect.js'
 
 type LayoutUnit = PdfTranslationLayout['units'][number]

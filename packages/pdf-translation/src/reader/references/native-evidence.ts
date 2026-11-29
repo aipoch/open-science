@@ -1,5 +1,5 @@
 import type { PDFPageProxy, PDFDocumentProxy } from 'pdfjs-dist'
-import type { PdfLayoutPage } from '../layout/layout.js'
+import type { PdfLayoutPage } from '../layout/types.js'
 
 type Content = Awaited<ReturnType<PDFPageProxy['getTextContent']>>
 const referenceRolePages = new WeakMap<

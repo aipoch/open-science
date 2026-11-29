@@ -3,7 +3,7 @@ import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
 import { nativeInkPageCurrent } from '../native/auxiliary-ink.js'
 import { nativeReferenceFontWitnesses } from './native-evidence.js'
 import { nativeOutlineBox } from '../native/source-geometry.js'
-import type { PdfLayoutPage } from '../layout/layout.js'
+import type { PdfLayoutPage } from '../layout/types.js'
 import type { PdfTranslationSource } from '../extraction/source.js'
 import { rectsIntersect, unionRects } from '../../geometry/rect.js'
 

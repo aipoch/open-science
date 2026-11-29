@@ -1,4 +1,4 @@
-import type { PdfLayoutPage, PdfLayoutTextItem, PdfTranslationLayout } from './layout.js'
+import type { PdfLayoutPage, PdfLayoutTextItem, PdfTranslationLayout } from './types.js'
 import {
   appendLayoutUnitText,
   nativeHorizontalSourceItem,

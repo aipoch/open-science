@@ -12,6 +12,7 @@ import {
   selectAlignedRuledGrid
 } from './grids/record-grid-selection.mjs'
 import { recoverRecordGrids } from './grids/record-grid-recovery.mjs'
+import { applyPasses, firstResult } from '../shared/pipeline.mjs'
 import { TableCrop } from './crop/table-crop.mjs'
 import { proveNativePostfixHeaderCuts } from './headers/native-postfix-header.mjs'
 import {
@@ -2703,6 +2704,429 @@ function hasNativeFencedListContinuation(group, items, row, columns, rules) {
   return true
 }
 
+// Final record repairs, applied in order to every refined table. A pass that does not apply
+// returns undefined and leaves the table unchanged for the next pass.
+const FOOTER_PASSES = [
+  {
+    name: 'wrapped-cycle-records',
+    run: (table, items, captions, rules, textOf, context) =>
+      recoverNativeWrappedCycleRecords(table, items, captions, rules, textOf, context)
+  },
+  {
+    name: 'owned-wrapped-row',
+    run: (table, items, captions, rules, textOf, context) =>
+      recoverNativeOwnedWrappedRow(table, items, captions, rules, textOf, context)
+  },
+  {
+    name: 'footer-record-rows',
+    run: (table, items, captions, rules, textOf, context) =>
+      recoverNativeFooterRecordRows(table, items, captions, rules, textOf, context)
+  },
+  {
+    name: 'measured-heading-owners',
+    run: (table, items, captions, rules, _textOf, context) =>
+      repairNativeMeasuredHeadingOwners(table, items, captions, rules, context)
+  },
+  {
+    name: 'wrapped-prose-terminal-sources',
+    run: (table, items, captions, rules, _textOf, context) =>
+      reconcileNativeWrappedProseTerminalSources(table, items, captions, rules, context)
+  },
+  {
+    name: 'terminal-metric-records',
+    run: (table, items, captions, rules, textOf, context) =>
+      recoverNativeTerminalMetricRecords(table, items, captions, rules, textOf, context)
+  }
+]
+
+// Record-grid recognizers in priority order; the first recognizer that returns a grid wins.
+// Precomputed candidates are read from the selection; inline recognizers run only when every
+// earlier entry declined, exactly as in a left-to-right `??` chain.
+const RECORD_GRID_STRATEGIES = [
+  { name: 'fencedCohortGrid', run: (s) => s.fencedCohortGrid },
+  { name: 'sparseCitedHierarchyGrid', run: (s) => s.sparseCitedHierarchyGrid },
+  { name: 'fourRuleRecordGrid', run: (s) => s.fourRuleRecordGrid },
+  {
+    name: 'recoverNativeOverlappingLiteralColumns',
+    run: (s) =>
+      s.recoverNativeOverlappingLiteralColumns(s.tableCrop.table, s.pageItems, s.sourceRules)
+  },
+  {
+    name: 'recoverDashedNarrativeRecords',
+    run: (s) => s.recoverDashedNarrativeRecords(s.tableCrop.table, s.pageItems, s.sourceRules)
+  },
+  { name: 'nativeTwoTierParentHeader', run: (s) => s.nativeTwoTierParentHeader },
+  { name: 'nativeClosedRecords', run: (s) => s.nativeClosedRecords },
+  { name: 'indicatorRecordPlan.grid', run: (s) => s.indicatorRecordPlan?.grid },
+  {
+    name: 'recoverNativeCitedProseRecordGrid',
+    run: (s) =>
+      recoverNativeCitedProseRecordGrid(
+        s.tableCrop.table,
+        s.pageItems,
+        s.captions,
+        s.sourceRules,
+        s.nativeRecordContext
+      )
+  },
+  {
+    name: 'recoverNativeProseLaneRecords',
+    run: (s) =>
+      recoverNativeProseLaneRecords(
+        s.tableCrop.table,
+        s.pageItems,
+        s.captions,
+        s.sourceRules,
+        s.nativeRecordContext
+      )
+  },
+  {
+    name: 'recoverNativeIndexedDirectoryGrid',
+    run: (s) => recoverNativeIndexedDirectoryGrid(s.tableCrop.table, s.pageItems, s.sourceRules)
+  },
+  {
+    name: 'recoverNativeRuledPairedRecordGrid',
+    run: (s) => s.recoverNativeRuledPairedRecordGrid(s.tableCrop.table, s.pageItems, s.sourceRules)
+  },
+  {
+    name: 'recoverCompleteNativeLeafRecords',
+    run: (s) =>
+      recoverCompleteNativeLeafRecords(s.tableCrop.table, s.pageItems, s.captions, s.sourceRules)
+  },
+  {
+    name: 'recoverNativeRepeatedMetricSourceGrid',
+    run: (s) =>
+      recoverNativeRepeatedMetricSourceGrid(
+        s.tableCrop.table,
+        s.pageItems,
+        s.captions,
+        s.sourceRules,
+        s.observedRuns
+      )
+  },
+  {
+    name: 'recoverNativeSparseComparisonGrid',
+    run: (s) =>
+      recoverNativeSparseComparisonGrid(s.tableCrop.table, s.pageItems, s.captions, s.sourceRules)
+  },
+  {
+    name: 'recoverNativeSegmentedStubRecords',
+    run: (s) =>
+      recoverNativeSegmentedStubRecords(
+        s.tableCrop.table,
+        s.pageItems,
+        s.captions,
+        s.sourceRules,
+        s.nativeRecordContext
+      )
+  },
+  {
+    name: 'recoverNativeWrappedMathRecords',
+    run: (s) =>
+      recoverNativeWrappedMathRecords(s.tableCrop.table, s.pageItems, s.captions, s.sourceRules)
+  },
+  {
+    name: 'recoverNativeMathFieldRecords',
+    run: (s) =>
+      recoverNativeMathFieldRecords(s.tableCrop.table, s.pageItems, s.captions, s.sourceRules)
+  },
+  { name: 'scalarRecordPlan.grid', run: (s) => s.scalarRecordPlan?.grid },
+  { name: 'repeatedTuplePlan.grid', run: (s) => s.repeatedTuplePlan?.grid },
+  { name: 'independentTextRecords', run: (s) => s.independentTextRecords },
+  {
+    name: 'selectPairedNativeRecordGrid',
+    run: (s) =>
+      selectPairedNativeRecordGrid(s.tableCrop.table, s.pageItems, s.captions, s.sourceRules)
+  },
+  {
+    name: 'recoverNativePairedTextRecordGrid',
+    run: (s) =>
+      recoverNativePairedTextRecordGrid(
+        s.tableCrop.table,
+        s.pageItems,
+        s.captions,
+        s.sourceRules,
+        s.adjacent
+      )
+  },
+  {
+    name: 'recoverNativeOrdinalWrappedRecordGrid',
+    run: (s) =>
+      recoverNativeOrdinalWrappedRecordGrid(
+        s.tableCrop.table,
+        s.pageItems,
+        s.captions,
+        s.sourceRules,
+        s.nativeRecordContext
+      )
+  },
+  {
+    name: 'recoverNativeSingleMathRecordGrid',
+    run: (s) =>
+      recoverNativeSingleMathRecordGrid(s.tableCrop.table, s.pageItems, s.captions, s.sourceRules)
+  },
+  {
+    name: 'selectLinedScientificGrid',
+    run: (s) => selectLinedScientificGrid(s.tableCrop.table, s.pageItems, s.captions, s.sourceRules)
+  },
+  {
+    name: 'recoverNativeSegmentedScientificGrid',
+    run: (s) =>
+      recoverNativeSegmentedScientificGrid(
+        s.tableCrop.table,
+        s.pageItems,
+        s.captions,
+        s.sourceRules,
+        s.nativeRecordContext
+      )
+  },
+  {
+    name: 'selectMeasuredScientificGrid',
+    run: (s) =>
+      selectMeasuredScientificGrid(s.tableCrop.table, s.pageItems, s.captions, s.sourceRules)
+  },
+  {
+    name: 'recoverNativeHeaderOwnershipGrid',
+    run: (s) =>
+      recoverNativeHeaderOwnershipGrid(s.tableCrop.table, s.pageItems, s.captions, s.sourceRules)
+  },
+  {
+    name: 'recoverSmallCompleteRecordGrid',
+    run: (s) =>
+      recoverSmallCompleteRecordGrid(s.tableCrop.table, s.pageItems, s.captions, s.sourceRules)
+  },
+  { name: 'scientificLeafGrid', run: (s) => s.scientificLeafGrid },
+  { name: 'equalFontStackGrid', run: (s) => s.equalFontStackGrid },
+  { name: 'coefficientRecordGrid', run: (s) => s.coefficientRecordGrid },
+  {
+    name: 'recoverNativePairedRecordGrid',
+    run: (s) =>
+      recoverNativePairedRecordGrid(s.tableCrop.table, s.pageItems, s.captions, s.sourceRules)
+  },
+  {
+    name: 'recoverNativeGroupedFlagRecordGrid',
+    run: (s) =>
+      recoverNativeGroupedFlagRecordGrid(s.tableCrop.table, s.pageItems, s.captions, s.sourceRules)
+  },
+  {
+    name: 'ruledColumnGrid',
+    run: (s) =>
+      s.ruledColumnGrid?.repair === 'native-body-records-recovered' ? s.ruledColumnGrid : undefined
+  },
+  {
+    name: 'recoverRuledSparseSummaryRecords',
+    run: (s) =>
+      recoverRuledSparseSummaryRecords(s.tableCrop.table, s.pageItems, s.captions, s.sourceRules)
+  },
+  { name: 'longQuestionGrid', run: (s) => s.longQuestionGrid },
+  { name: 'sparseModelGrid', run: (s) => s.sparseModelGrid },
+  { name: 'nativeCohortGrid', run: (s) => s.nativeCohortGrid },
+  {
+    name: 'closedCellGrid',
+    run: (s) =>
+      s.closedCellGrid?.repair === 'native-body-records-recovered' ? s.closedCellGrid : undefined
+  },
+  {
+    name: 'recoverWrappedCountPairsGrid',
+    run: (s) =>
+      recoverWrappedCountPairsGrid(s.tableCrop.table, s.pageItems, s.captions, s.sourceRules)
+  },
+  {
+    name: 'recoverSampleQualifiedSparseCohortGrid',
+    run: (s) =>
+      recoverSampleQualifiedSparseCohortGrid(
+        s.tableCrop.table,
+        s.pageItems,
+        s.captions,
+        s.sourceRules
+      )
+  },
+  { name: 'twoCohortSections', run: (s) => s.twoCohortSections },
+  { name: 'programGrid', run: (s) => s.programGrid },
+  { name: 'scaleCohortGrid', run: (s) => s.scaleCohortGrid },
+  { name: 'surveyRecordGrid', run: (s) => s.surveyRecordGrid },
+  { name: 'resourceCohortGrid', run: (s) => s.resourceCohortGrid },
+  { name: 'wrappedCohortStatistics', run: (s) => s.wrappedCohortStatistics },
+  { name: 'sharedScoreGrid', run: (s) => s.sharedScoreGrid },
+  { name: 'parallelCountLists', run: (s) => s.parallelCountLists },
+  { name: 'questionnaireGrid', run: (s) => s.questionnaireGrid },
+  { name: 'studyParagraphGrid', run: (s) => s.studyParagraphGrid },
+  { name: 'cohortSummaryRows', run: (s) => s.cohortSummaryRows },
+  { name: 'pairedIntervalGrid', run: (s) => s.pairedIntervalGrid },
+  {
+    name: 'closedCellGrid',
+    run: (s) => (s.closedCellGrid?.headerRows.some((r) => r > 1) ? s.closedCellGrid : undefined)
+  },
+  {
+    name: 'recoverCompactNumericHeader',
+    run: (s) => recoverCompactNumericHeader(s.tableCrop.table, s.pageItems)
+  },
+  {
+    name: 'recoverSingleValueGrid',
+    run: (s) => recoverSingleValueGrid(s.tableCrop.table, s.pageItems, s.captions, s.sourceRules)
+  },
+  {
+    name: 'recoverMixedCohortSummaries',
+    run: (s) => recoverMixedCohortSummaries(s.tableCrop.table, s.pageItems)
+  },
+  {
+    name: 'recoverClinicalCountSections',
+    run: (s) => recoverClinicalCountSections(s.tableCrop.table, s.pageItems, s.sourceRules)
+  },
+  {
+    name: 'recoverNumberedModelSections',
+    run: (s) => recoverNumberedModelSections(s.tableCrop.table, s.pageItems, s.sourceRules)
+  },
+  {
+    name: 'recoverNestedCountRecords',
+    run: (s) => recoverNestedCountRecords(s.tableCrop.table, s.pageItems)
+  },
+  {
+    name: 'recoverWrappedRepeatedMeasures',
+    run: (s) => recoverWrappedRepeatedMeasures(s.tableCrop.table, s.pageItems, s.sourceRules)
+  },
+  {
+    name: 'recoverRepeatedLeafSections',
+    run: (s) => recoverRepeatedLeafSections(s.tableCrop.table, s.pageItems, s.sourceRules)
+  },
+  {
+    name: 'recoverAdditiveCohortRecords',
+    run: (s) => recoverAdditiveCohortRecords(s.tableCrop.table, s.pageItems, s.sourceRules)
+  },
+  {
+    name: 'recoverSectionLocalColumns',
+    run: (s) => recoverSectionLocalColumns(s.tableCrop.table, s.pageItems, s.sourceRules)
+  },
+  {
+    name: 'recoverRuledComparisonPanel',
+    run: (s) => recoverRuledComparisonPanel(s.tableCrop.table, s.pageItems, s.rules)
+  },
+  {
+    name: 'selectSectionRecordGrid',
+    run: (s) => selectSectionRecordGrid(s.tableCrop.table, s.pageItems, s.sourceRules)
+  },
+  { name: 'cohortRecords', run: (s) => s.cohortRecords },
+  {
+    name: 'recoverRepeatedVisitGrid',
+    run: (s) => recoverRepeatedVisitGrid(s.tableCrop.table, s.pageItems, s.captions, s.sourceRules)
+  },
+  { name: 'headerlessRecords', run: (s) => s.headerlessRecords },
+  { name: 'intervalRecords', run: (s) => s.intervalRecords },
+  { name: 'alleleGrid', run: (s) => s.alleleGrid },
+  { name: 'regressionBlocks', run: (s) => s.regressionBlocks },
+  { name: 'comparisonRecords', run: (s) => s.comparisonRecords },
+  { name: 'ruledColumnGrid', run: (s) => s.ruledColumnGrid },
+  { name: 'ruledHeaderGrid', run: (s) => s.ruledHeaderGrid },
+  {
+    name: 'recoverVerticalRuleGrid',
+    run: (s) => recoverVerticalRuleGrid(s.tableCrop.table, s.pageItems, s.captions, s.sourceRules)
+  },
+  {
+    name: 'recoverRuledTimeSeriesGrid',
+    run: (s) =>
+      recoverRuledTimeSeriesGrid(s.tableCrop.table, s.pageItems, s.captions, s.sourceRules)
+  },
+  {
+    name: 'selectCategoryCountGrid',
+    run: (s) => selectCategoryCountGrid(s.tableCrop.table, s.pageItems, s.captions, s.sourceRules)
+  },
+  { name: 'coefficientGrid', run: (s) => s.coefficientGrid },
+  { name: 'tableCrop.table.wrappedCountGrid', run: (s) => s.tableCrop.table.wrappedCountGrid },
+  {
+    name: 'recoverSegmentedRecordGrid',
+    run: (s) => recoverSegmentedRecordGrid(s.tableCrop.table, s.pageItems, s.sourceRules)
+  },
+  {
+    name: 'recoverRepeatedCountSections',
+    run: (s) => recoverRepeatedCountSections(s.tableCrop.table, s.pageItems, s.captions, s.rules)
+  },
+  {
+    name: 'recoverRepeatedUnitGrid',
+    run: (s) => recoverRepeatedUnitGrid(s.tableCrop.table, s.pageItems, s.captions, s.sourceRules)
+  },
+  {
+    name: 'recoverRepeatedHeaderGrid',
+    run: (s) => recoverRepeatedHeaderGrid(s.tableCrop.table, s.pageItems, s.captions, s.sourceRules)
+  },
+  {
+    name: 'recoverPairedCountGrid',
+    run: (s) => recoverPairedCountGrid(s.tableCrop.table, s.pageItems, s.captions)
+  },
+  {
+    name: 'recoverNativeHeaderGrid',
+    run: (s) => recoverNativeHeaderGrid(s.tableCrop.table, s.pageItems, s.captions, s.sourceRules)
+  },
+  {
+    name: 'recoverRuledNarrativeGrid',
+    run: (s) =>
+      recoverRuledNarrativeGrid(s.tableCrop.table, s.pageItems, s.captions, s.rules, s.sourceRules)
+  },
+  {
+    name: 'selectRuledNumericGrid',
+    run: (s) => selectRuledNumericGrid(s.tableCrop.table, s.pageItems, s.captions, s.rules)
+  },
+  {
+    name: 'recoverEnrichmentGrid',
+    run: (s) => recoverEnrichmentGrid(s.tableCrop.table, s.pageItems, s.captions)
+  },
+  {
+    name: 'recoverDeviationGrid',
+    run: (s) => recoverDeviationGrid(s.tableCrop.table, s.pageItems, s.captions)
+  },
+  {
+    name: 'recoverRegressionGrid',
+    run: (s) => recoverRegressionGrid(s.tableCrop.table, s.pageItems, s.captions)
+  },
+  {
+    name: 'recoverRuledEffectGrid',
+    run: (s) => recoverRuledEffectGrid(s.tableCrop.table, s.pageItems, s.captions, s.rules)
+  },
+  {
+    name: 'recoverEstimateIntervalGrid',
+    run: (s) => recoverEstimateIntervalGrid(s.tableCrop.table, s.pageItems, s.captions)
+  },
+  {
+    name: 'selectCohortComparisonGrid',
+    run: (s) => selectCohortComparisonGrid(s.tableCrop.table, s.pageItems, s.captions)
+  },
+  {
+    name: 'selectAlignedRuledGrid',
+    run: (s) => selectAlignedRuledGrid(s.tableCrop.table, s.pageItems, s.captions, s.rules)
+  },
+  {
+    name: 'recoverRepeatedComparisonGrid',
+    run: (s) => recoverRepeatedComparisonGrid(s.tableCrop.table, s.pageItems, s.captions)
+  },
+  {
+    name: 'recoverCurrencySummaryGrid',
+    run: (s) => recoverCurrencySummaryGrid(s.tableCrop.table, s.pageItems, s.captions)
+  },
+  { name: 'wrappedSummaryGrid', run: (s) => s.wrappedSummaryGrid },
+  { name: 'demographicRecords', run: (s) => s.demographicRecords },
+  {
+    name: 'recoverBaselineComparisonGrid',
+    run: (s) => recoverBaselineComparisonGrid(s.tableCrop.table, s.pageItems, s.captions)
+  },
+  {
+    name: 'recoverResponseScaleGrid',
+    run: (s) => recoverResponseScaleGrid(s.tableCrop.table, s.pageItems, s.captions, s.rules)
+  },
+  {
+    name: 'recoverLongitudinalSummaryGrid',
+    run: (s) => recoverLongitudinalSummaryGrid(s.tableCrop.table, s.pageItems, s.captions, s.rules)
+  },
+  {
+    name: 'recoverFollowupGrid',
+    run: (s) => recoverFollowupGrid(s.tableCrop.table, s.pageItems, s.captions, s.rules)
+  },
+  {
+    name: 'recoverThresholdSweepGrid',
+    run: (s) => recoverThresholdSweepGrid(s.tableCrop.table, s.pageItems)
+  },
+  { name: 'recordCandidate', run: (s) => s.recordCandidate },
+  { name: 'closedCellGrid', run: (s) => s.closedCellGrid }
+]
+
 export function refineTable(
   initialTable,
   pageItems,
@@ -3511,157 +3935,59 @@ export function refineTable(
           nativeRecordContext
         )
       : undefined
-  const recordGrid =
-    fencedCohortGrid ??
-    sparseCitedHierarchyGrid ??
-    fourRuleRecordGrid ??
-    recoverNativeOverlappingLiteralColumns(tableCrop.table, pageItems, sourceRules) ??
-    recoverDashedNarrativeRecords(tableCrop.table, pageItems, sourceRules) ??
-    nativeTwoTierParentHeader ??
-    nativeClosedRecords ??
-    indicatorRecordPlan?.grid ??
-    recoverNativeCitedProseRecordGrid(
-      tableCrop.table,
-      pageItems,
-      captions,
-      sourceRules,
-      nativeRecordContext
-    ) ??
-    recoverNativeProseLaneRecords(
-      tableCrop.table,
-      pageItems,
-      captions,
-      sourceRules,
-      nativeRecordContext
-    ) ??
-    recoverNativeIndexedDirectoryGrid(tableCrop.table, pageItems, sourceRules) ??
-    recoverNativeRuledPairedRecordGrid(tableCrop.table, pageItems, sourceRules) ??
-    recoverCompleteNativeLeafRecords(tableCrop.table, pageItems, captions, sourceRules) ??
-    recoverNativeRepeatedMetricSourceGrid(
-      tableCrop.table,
-      pageItems,
-      captions,
-      sourceRules,
-      observedRuns
-    ) ??
-    recoverNativeSparseComparisonGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    recoverNativeSegmentedStubRecords(
-      tableCrop.table,
-      pageItems,
-      captions,
-      sourceRules,
-      nativeRecordContext
-    ) ??
-    recoverNativeWrappedMathRecords(tableCrop.table, pageItems, captions, sourceRules) ??
-    recoverNativeMathFieldRecords(tableCrop.table, pageItems, captions, sourceRules) ??
-    scalarRecordPlan?.grid ??
-    repeatedTuplePlan?.grid ??
-    independentTextRecords ??
-    selectPairedNativeRecordGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    recoverNativePairedTextRecordGrid(
-      tableCrop.table,
-      pageItems,
-      captions,
-      sourceRules,
-      adjacent
-    ) ??
-    recoverNativeOrdinalWrappedRecordGrid(
-      tableCrop.table,
-      pageItems,
-      captions,
-      sourceRules,
-      nativeRecordContext
-    ) ??
-    recoverNativeSingleMathRecordGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    selectLinedScientificGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    recoverNativeSegmentedScientificGrid(
-      tableCrop.table,
-      pageItems,
-      captions,
-      sourceRules,
-      nativeRecordContext
-    ) ??
-    selectMeasuredScientificGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    recoverNativeHeaderOwnershipGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    recoverSmallCompleteRecordGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    scientificLeafGrid ??
-    equalFontStackGrid ??
-    coefficientRecordGrid ??
-    recoverNativePairedRecordGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    recoverNativeGroupedFlagRecordGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    (ruledColumnGrid?.repair === 'native-body-records-recovered' ? ruledColumnGrid : undefined) ??
-    recoverRuledSparseSummaryRecords(tableCrop.table, pageItems, captions, sourceRules) ??
-    longQuestionGrid ??
-    sparseModelGrid ??
-    nativeCohortGrid ??
-    (closedCellGrid?.repair === 'native-body-records-recovered' ? closedCellGrid : undefined) ??
-    recoverWrappedCountPairsGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    recoverSampleQualifiedSparseCohortGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    twoCohortSections ??
-    programGrid ??
-    scaleCohortGrid ??
-    surveyRecordGrid ??
-    resourceCohortGrid ??
-    wrappedCohortStatistics ??
-    sharedScoreGrid ??
-    parallelCountLists ??
-    questionnaireGrid ??
-    studyParagraphGrid ??
-    cohortSummaryRows ??
-    pairedIntervalGrid ??
-    (closedCellGrid?.headerRows.some((r) => r > 1) ? closedCellGrid : undefined) ??
-    recoverCompactNumericHeader(tableCrop.table, pageItems) ??
-    recoverSingleValueGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    recoverMixedCohortSummaries(tableCrop.table, pageItems) ??
-    recoverClinicalCountSections(tableCrop.table, pageItems, sourceRules) ??
-    recoverNumberedModelSections(tableCrop.table, pageItems, sourceRules) ??
-    recoverNestedCountRecords(tableCrop.table, pageItems) ??
-    recoverWrappedRepeatedMeasures(tableCrop.table, pageItems, sourceRules) ??
-    recoverRepeatedLeafSections(tableCrop.table, pageItems, sourceRules) ??
-    recoverAdditiveCohortRecords(tableCrop.table, pageItems, sourceRules) ??
-    recoverSectionLocalColumns(tableCrop.table, pageItems, sourceRules) ??
-    recoverRuledComparisonPanel(tableCrop.table, pageItems, rules) ??
-    selectSectionRecordGrid(tableCrop.table, pageItems, sourceRules) ??
-    cohortRecords ??
-    recoverRepeatedVisitGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    headerlessRecords ??
-    intervalRecords ??
-    alleleGrid ??
-    regressionBlocks ??
-    comparisonRecords ??
-    ruledColumnGrid ??
-    ruledHeaderGrid ??
-    recoverVerticalRuleGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    recoverRuledTimeSeriesGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    selectCategoryCountGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    coefficientGrid ??
-    tableCrop.table.wrappedCountGrid ??
-    recoverSegmentedRecordGrid(tableCrop.table, pageItems, sourceRules) ??
-    recoverRepeatedCountSections(tableCrop.table, pageItems, captions, rules) ??
-    recoverRepeatedUnitGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    recoverRepeatedHeaderGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    recoverPairedCountGrid(tableCrop.table, pageItems, captions) ??
-    recoverNativeHeaderGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    recoverRuledNarrativeGrid(tableCrop.table, pageItems, captions, rules, sourceRules) ??
-    selectRuledNumericGrid(tableCrop.table, pageItems, captions, rules) ??
-    recoverEnrichmentGrid(tableCrop.table, pageItems, captions) ??
-    recoverDeviationGrid(tableCrop.table, pageItems, captions) ??
-    recoverRegressionGrid(tableCrop.table, pageItems, captions) ??
-    recoverRuledEffectGrid(tableCrop.table, pageItems, captions, rules) ??
-    recoverEstimateIntervalGrid(tableCrop.table, pageItems, captions) ??
-    selectCohortComparisonGrid(tableCrop.table, pageItems, captions) ??
-    selectAlignedRuledGrid(tableCrop.table, pageItems, captions, rules) ??
-    recoverRepeatedComparisonGrid(tableCrop.table, pageItems, captions) ??
-    recoverCurrencySummaryGrid(tableCrop.table, pageItems, captions) ??
-    wrappedSummaryGrid ??
-    demographicRecords ??
-    recoverBaselineComparisonGrid(tableCrop.table, pageItems, captions) ??
-    recoverResponseScaleGrid(tableCrop.table, pageItems, captions, rules) ??
-    recoverLongitudinalSummaryGrid(tableCrop.table, pageItems, captions, rules) ??
-    recoverFollowupGrid(tableCrop.table, pageItems, captions, rules) ??
-    recoverThresholdSweepGrid(tableCrop.table, pageItems) ??
-    recordCandidate ??
-    closedCellGrid
+  const recordGrid = firstResult(RECORD_GRID_STRATEGIES, {
+    adjacent,
+    alleleGrid,
+    captions,
+    closedCellGrid,
+    coefficientGrid,
+    coefficientRecordGrid,
+    cohortRecords,
+    cohortSummaryRows,
+    comparisonRecords,
+    demographicRecords,
+    equalFontStackGrid,
+    fencedCohortGrid,
+    fourRuleRecordGrid,
+    headerlessRecords,
+    independentTextRecords,
+    indicatorRecordPlan,
+    intervalRecords,
+    longQuestionGrid,
+    nativeClosedRecords,
+    nativeCohortGrid,
+    nativeRecordContext,
+    nativeTwoTierParentHeader,
+    observedRuns,
+    pageItems,
+    pairedIntervalGrid,
+    parallelCountLists,
+    programGrid,
+    questionnaireGrid,
+    recordCandidate,
+    recoverDashedNarrativeRecords,
+    recoverNativeOverlappingLiteralColumns,
+    recoverNativeRuledPairedRecordGrid,
+    regressionBlocks,
+    repeatedTuplePlan,
+    resourceCohortGrid,
+    ruledColumnGrid,
+    ruledHeaderGrid,
+    rules,
+    scalarRecordPlan,
+    scaleCohortGrid,
+    scientificLeafGrid,
+    sharedScoreGrid,
+    sourceRules,
+    sparseCitedHierarchyGrid,
+    sparseModelGrid,
+    studyParagraphGrid,
+    surveyRecordGrid,
+    tableCrop,
+    twoCohortSections,
+    wrappedCohortStatistics,
+    wrappedSummaryGrid
+  })
   // Keep the rightmost-lane crop recovery on detector-owned tables. A native
   // record grid has its own column geometry; mutating only the detector
   // structure would leave the active grid unchanged and silently discard the
@@ -16142,58 +16468,14 @@ export function refineTable(
   return finishFooter(finalResult)
 
   function finishFooter(reviewed) {
-    const cycle =
-      recoverNativeWrappedCycleRecords(
-        reviewed,
-        originalPageItems,
-        captions,
-        sourceRules,
-        nativeRecordText,
-        nativeRecordContext
-      ) ?? reviewed
-    const wrapped =
-      recoverNativeOwnedWrappedRow(
-        cycle,
-        originalPageItems,
-        captions,
-        sourceRules,
-        nativeRecordText,
-        nativeRecordContext
-      ) ?? cycle
-    const footed =
-      recoverNativeFooterRecordRows(
-        wrapped,
-        originalPageItems,
-        captions,
-        sourceRules,
-        nativeRecordText,
-        nativeRecordContext
-      ) ?? wrapped
-    const headed =
-      repairNativeMeasuredHeadingOwners(
-        footed,
-        originalPageItems,
-        captions,
-        sourceRules,
-        nativeRecordContext
-      ) ?? footed
-    const prose =
-      reconcileNativeWrappedProseTerminalSources(
-        headed,
-        originalPageItems,
-        captions,
-        sourceRules,
-        nativeRecordContext
-      ) ?? headed
-    return (
-      recoverNativeTerminalMetricRecords(
-        prose,
-        originalPageItems,
-        captions,
-        sourceRules,
-        nativeRecordText,
-        nativeRecordContext
-      ) ?? prose
+    return applyPasses(
+      reviewed,
+      FOOTER_PASSES,
+      originalPageItems,
+      captions,
+      sourceRules,
+      nativeRecordText,
+      nativeRecordContext
     )
   }
 }

@@ -1,4 +1,4 @@
-import type { PdfLayoutTextItem, PdfTranslationLayout } from '../layout/layout.js'
+import type { PdfLayoutTextItem, PdfTranslationLayout } from '../layout/types.js'
 import {
   bounds,
   nativeHorizontalSourceItem,

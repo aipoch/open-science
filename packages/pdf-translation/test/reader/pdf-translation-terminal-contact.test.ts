@@ -2,7 +2,7 @@ import type {
   PdfLayoutPage,
   PdfLayoutTextItem,
   PdfTranslationLayout
-} from '../../src/reader/layout/layout.js'
+} from '../../src/reader/layout/types.js'
 import type { PdfTranslationSource } from '../../src/reader/extraction/source.js'
 import type { NativeReferenceFontWitness } from '../../src/reader/references/native-evidence.js'
 type Mutable<T> = { -readonly [K in keyof T]: Mutable<T[K]> }

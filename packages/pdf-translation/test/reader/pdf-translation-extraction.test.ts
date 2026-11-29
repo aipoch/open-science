@@ -7,7 +7,8 @@ import { extractPdfTranslationSource } from '../../src/reader/extraction/extract
 import { applyPdfContentFirstPolicy } from '../../src/reader/extraction/content-policy.js'
 import { bindPdfTranslation } from '../../src/reader/extraction/source.js'
 import { pdfTranslationLayoutFragments } from '../../src/reader/extraction/fragments.js'
-import { groupPdfTranslationPages, type PdfLayoutPage } from '../../src/reader/layout/layout.js'
+import { groupPdfTranslationPages } from '../../src/reader/layout/layout.js'
+import { type PdfLayoutPage } from '../../src/reader/layout/types.js'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { pdfTranslationLayoutSnapshotSchema } from '../../src/contracts/snapshot.js'
 import {

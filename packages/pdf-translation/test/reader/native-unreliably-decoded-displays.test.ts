@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { PdfLayoutPage, PdfLayoutTextItem } from '../../src/reader/layout/layout.js'
+import type { PdfLayoutPage, PdfLayoutTextItem } from '../../src/reader/layout/types.js'
 import type { PdfTranslationSource } from '../../src/reader/extraction/source.js'
 import { unreliablyDecodedDisplayOwners } from '../../src/reader/native/unreliably-decoded-displays.js'
 

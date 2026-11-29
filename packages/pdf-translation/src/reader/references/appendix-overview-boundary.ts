@@ -12,7 +12,7 @@ import {
   nativeTerminalPlotScope
 } from '../native/source-geometry.js'
 import type { PDFDocumentProxy, PDFPageProxy, OPS as PdfOps } from 'pdfjs-dist'
-import type { PdfLayoutPage, PdfLayoutTextItem, PdfTranslationLayout } from '../layout/layout.js'
+import type { PdfLayoutPage, PdfLayoutTextItem, PdfTranslationLayout } from '../layout/types.js'
 import { rectsIntersect } from '../../geometry/rect.js'
 type Unit = PdfTranslationLayout['units'][number]
 type Content = Awaited<ReturnType<PDFPageProxy['getTextContent']>>

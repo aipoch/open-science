@@ -1,4 +1,4 @@
-import type { PdfLayoutPage, PdfLayoutTextItem } from '../layout/layout.js'
+import type { PdfLayoutPage, PdfLayoutTextItem } from '../layout/types.js'
 
 const familyFirst = /^\[\d{1,4}\]\s+\p{Lu}[\p{L}'’ -]+,\s+(?:\p{Lu}\.\s*){1,4}/u
 

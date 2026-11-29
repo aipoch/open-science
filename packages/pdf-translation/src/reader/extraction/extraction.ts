@@ -61,14 +61,17 @@ import {
 import { nativeTableCaptionOwners } from '../captions/native-table-caption.js'
 import { rememberNativeCaptionEligibility } from '../captions/eligibility.js'
 import { nativePartialNavigation } from '../native/source-geometry.js'
-import { readOutlierFontNavigation, readNativeType3Navigation } from '../native/outlier-font-navigation.js'
-import { createPdfTranslationSource, type PdfTranslationSource } from './source.js'
 import {
-  groupPdfTranslationPages,
+  readOutlierFontNavigation,
+  readNativeType3Navigation
+} from '../native/outlier-font-navigation.js'
+import { createPdfTranslationSource, type PdfTranslationSource } from './source.js'
+import { groupPdfTranslationPages } from '../layout/layout.js'
+import {
   type PdfTranslationLayout,
   type PdfLayoutPage,
   type PdfLayoutTextItem
-} from '../layout/layout.js'
+} from '../layout/types.js'
 import {
   readPdfMathDiagrams,
   preservePdfMathDiagrams,

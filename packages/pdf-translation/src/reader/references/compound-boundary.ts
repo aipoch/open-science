@@ -1,5 +1,5 @@
 import type { PDFPageProxy } from 'pdfjs-dist'
-import type { PdfLayoutPage, PdfLayoutTextItem, PdfTranslationLayout } from '../layout/layout.js'
+import type { PdfLayoutPage, PdfLayoutTextItem, PdfTranslationLayout } from '../layout/types.js'
 import { boxesIntersect, unionBoxes } from '../../geometry/rect.js'
 
 /** Read resolved native advances; no font-name or inferred pitch classification. */
