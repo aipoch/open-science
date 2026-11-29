@@ -66,8 +66,6 @@ test('animates only the hovered Silk card and keeps keyboard focus visually stab
   await expect(page.locator('html')).toHaveClass(/dark/)
   await page.locator('[data-onboarding-action="next"]').click()
   const connect = page.locator('[data-onboarding-entry="connect"]')
-  const header = connect.locator('header')
-  await header.hover()
   const card = connect.locator('.onboarding-provider-card-anthropic')
   const control = connect.locator('.onboarding-provider-card-openai')
   const canvas = card.locator('canvas')
@@ -75,6 +73,11 @@ test('animates only the hovered Silk card and keeps keyboard focus visually stab
   const tray = card.locator('.onboarding-provider-card-actions')
   // The dialog widens on entry. Resizing a paused canvas repaints its bitmap.
   await waitForCardTransitions(page.getByRole('dialog'))
+  // A locator screenshot scrolls its target into view. Keep the pointer outside the
+  // carousel so that scrolling cannot move a card under it during an idle sample.
+  await card.scrollIntoViewIfNeeded()
+  await page.mouse.move(0, 0)
+  await expect(tray).toHaveCSS('opacity', '0')
   const idle = await pixels(canvas)
   const otherIdle = await pixels(otherCanvas)
   await expectStableCard(card, idle)
@@ -89,13 +92,13 @@ test('animates only the hovered Silk card and keeps keyboard focus visually stab
   await expect(tray).toHaveCSS('opacity', '1')
   await card.screenshot({ path: info.outputPath('anthropic-hover.png') })
 
-  await header.hover()
+  await page.mouse.move(0, 0)
   await expect(tray).toHaveCSS('opacity', '0')
   const stopped = await pixels(canvas)
   expect(stopped).not.toBe(idle)
   await expectStableCard(card, stopped)
 
-  // Tab through the carousel as a keyboard user while the pointer remains on the header.
+  // Tab through the carousel as a keyboard user while the pointer stays outside it.
   const focusable = await connect.locator('button:enabled, input:enabled').count()
   for (let i = 0; i < focusable && !(await card.locator(':focus').count()); i++) {
     await page.keyboard.press('Tab')
