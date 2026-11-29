@@ -10,13 +10,13 @@ const { accent, bar, group, stacked, lanes, cycle, formula, continuation } = awa
   pathToFileURL(resolve('test/fixtures/open-native-table-contradictions.mjs')).href
 )
 const { nativeTableLayoutConflicts: conflicts } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-layout-conflicts.mjs')).href
+  pathToFileURL(resolve('resources/table/conflicts/layout-conflicts.mjs')).href
 )
 const {
   reviewFinalNativeTableSources: review,
   nativeTableSourceConflicts,
   retainNativeCenteredRecordGraphic
-} = await import(pathToFileURL(resolve('resources/literature-pdf-table-source-integrity.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/table/source-integrity.mjs')).href)
 const { signedScriptRows, addScriptRowPaint } = await import(
   pathToFileURL(resolve('test/fixtures/open-native-table-contradictions.mjs')).href
 )
@@ -767,7 +767,7 @@ for (const [name, change] of [
   })
 
 const { collectFilledGlyphEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-filled-glyph-evidence.mjs')).href
+  pathToFileURL(resolve('resources/paint/filled-glyph-evidence.mjs')).href
 )
 const { Path2D } = await import('@napi-rs/canvas')
 const { OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs')
@@ -812,7 +812,7 @@ test('computes optional filled bounds without changing a cached outline or coars
 })
 
 const { straightPaintClear } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-filled-accent-conflicts.mjs')).href
+  pathToFileURL(resolve('resources/table/conflicts/filled-accent-conflicts.mjs')).href
 )
 test('keeps conservative paint bounds for a diagonal square-capped stroke', () => {
   const packet = {
@@ -1087,7 +1087,7 @@ test('publishes a proved collapsed-stage table through the extractor as only its
       nativeBody: { kind: 'stale body' },
       sourceItems: [{ text: 'stale owner' }]
     })
-    const source = await readFile(resolve('resources/literature-pdf-extract.mjs'), 'utf8'),
+    const source = await readFile(resolve('resources/runtime/extract.mjs'), 'utf8'),
       start = source.indexOf('            tables[i] = retainNativeCenteredRecordGraphic('),
       end = source.indexOf('\n            )', start) + 14
     assert(start > 0 && end > start)

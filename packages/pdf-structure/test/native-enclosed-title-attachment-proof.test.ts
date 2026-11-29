@@ -7,7 +7,7 @@ const owner = await import(
   pathToFileURL(
     resolve(
       process.env.PDF_NATIVE_CANDIDATE_MODULE ??
-        'resources/literature-pdf-native-table-candidates.mjs'
+        'resources/table/native-table-candidates.mjs'
     )
   ).href
 )

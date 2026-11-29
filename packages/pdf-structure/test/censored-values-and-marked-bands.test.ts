@@ -3,10 +3,10 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 import { readPdfFixture } from './read-fixture'
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const { removeEmptyOverlappingRows } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-row-repair.mjs')).href
+  pathToFileURL(resolve('resources/table/row-repair.mjs')).href
 )
 const fixture = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids', name + '.jsonl'))
@@ -41,7 +41,7 @@ it('uses cross marks and a ruled header to omit the phantom schedule row', () =>
   ).toBe(true)
 })
 const { recoverRuledColumnGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-ruled-column-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/ruled-column-grid.mjs')).href
 )
 it.each(['<', '≤', '≥'])(
   'retains native %s comparison text while removing only the overlap',

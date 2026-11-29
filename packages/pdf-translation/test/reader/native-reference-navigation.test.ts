@@ -4,7 +4,7 @@ import {
   type PdfLayoutPage,
   type PdfLayoutTextItem,
   type PdfTranslationLayout
-} from '../../src/reader/layout.js'
+} from '../../src/reader/layout/layout.js'
 
 function item(
   str: string,

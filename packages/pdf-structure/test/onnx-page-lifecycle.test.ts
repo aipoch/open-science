@@ -4,7 +4,7 @@ import { runInNewContext } from 'node:vm'
 import { expect, it, vi } from 'vitest'
 
 const source = await readFile(
-  new URL('../resources/literature-pdf-onnx.mjs', import.meta.url),
+  new URL('../resources/runtime/onnx.mjs', import.meta.url),
   'utf8'
 )
 const declaration = source.slice(

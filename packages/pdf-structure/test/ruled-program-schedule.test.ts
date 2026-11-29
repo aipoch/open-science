@@ -4,11 +4,11 @@ import { pathToFileURL } from 'node:url'
 
 const { refineTable } = await import(
   pathToFileURL(
-    resolve(process.env.PDF_SCHEDULE_REFINE_MODULE ?? 'resources/literature-pdf-table-refine.mjs')
+    resolve(process.env.PDF_SCHEDULE_REFINE_MODULE ?? 'resources/table/refine.mjs')
   ).href
 )
 const { recoverRuledProgramGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-program-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/program-grid.mjs')).href
 )
 const seed = (crop: number[], cuts: number[], ys: number[]): ReturnType<typeof JSON.parse> => ({
   table: {

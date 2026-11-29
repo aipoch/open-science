@@ -6,14 +6,14 @@ const { anonymousScriptedArray } = await import(
   pathToFileURL(resolve('test/fixtures/open-axis-scripted-array.mjs')).href
 )
 const { nativeFormPlotBounds, nativeFormPlotEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-form-plot.mjs')).href
+  pathToFileURL(resolve('resources/figure/form-plot.mjs')).href
 )
 const { nativeAxisTitlePacket, nativePlotPacketInventory, nativePageTextPacketInventory } =
   await import(
-    pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+    pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
   )
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 
 const nativeSpacingFixture = (
@@ -733,7 +733,7 @@ const {
   nativeFooterCaptionMetadataData,
   nativeWholeCellInkPacket
 } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
 
 // A mismatched foreign body literal is never used to claim a footer or a cell.

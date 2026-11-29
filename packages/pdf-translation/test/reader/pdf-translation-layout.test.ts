@@ -8,7 +8,7 @@ import {
   groupPdfTranslationPages as extractDocument,
   type PdfLayoutPage,
   type PdfLayoutTextItem
-} from '../../src/reader/layout.js'
+} from '../../src/reader/layout/layout.js'
 
 function interveningBulletPage(scale = 1): PdfLayoutPage {
   const item = (

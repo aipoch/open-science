@@ -2,10 +2,10 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const { recoverWrappedSummaryGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-wrapped-summary-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/wrapped-summary-grid.mjs')).href
 )
 type SourceToken = {
   text: string

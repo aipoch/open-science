@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const regions = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-regions.mjs')).href
+  pathToFileURL(resolve('resources/table/regions.mjs')).href
 )
 type Token = { text: string; rect: number[]; baseline: number; height: number; horizontal: boolean }
 const token = (text: string, x: number, y: number, width = 10, height = 10): Token => ({

@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { recoverCaptionBoundaryCrop } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-boundary-crop.mjs')).href
+  pathToFileURL(resolve('resources/caption/boundary-crop.mjs')).href
 )
 const token = (text: string, x: number, y: number) => ({
   text,

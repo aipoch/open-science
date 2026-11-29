@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { isSearchableScan, recoverRuledScanElements, reconcileScanCaptions } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-scanned-page.mjs')).href
+  pathToFileURL(resolve('resources/runtime/scanned-page.mjs')).href
 )
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type -- Preserve inferred fixture types.
 const fixture = () => {

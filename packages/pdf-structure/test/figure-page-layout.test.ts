@@ -3,8 +3,11 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 
-const { findCaptionCandidates, captionKind } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+const { findCaptionCandidates } = await import(
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
+)
+const { captionKind } = await import(
+  pathToFileURL(resolve('resources/shared/caption-kind.mjs')).href
 )
 const {
   associateFigures,
@@ -14,9 +17,9 @@ const {
   resolveFigureCaption,
   associateGraphicalAbstract,
   recoverCaptionedPanelGrid
-} = await import(pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/figure/association.mjs')).href)
 const { excludeRepeatedMarginContent } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 const page = {
   pageNumber: 1,

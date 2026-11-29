@@ -6,12 +6,12 @@ const { anonymousFencedCohort } = await import(
   pathToFileURL(resolve('test/fixtures/native-fenced-cohort-grid.mjs')).href
 )
 const { recoverNativeFencedCohortGrid, reconcileNativeClosedFencedStubOwners } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-fenced-cohort-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-fenced-cohort-grid.mjs')).href
 )
 const prove = (f: ReturnType<typeof JSON.parse>): ReturnType<typeof JSON.parse> =>
   recoverNativeFencedCohortGrid(f.table, f.tokens, f.captions, f.rules, f.context)
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 
 describe('native fenced nonquantitative cohorts', () => {

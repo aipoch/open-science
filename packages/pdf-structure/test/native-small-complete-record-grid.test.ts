@@ -3,10 +3,10 @@ import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 import { readPdfFixture } from './read-fixture'
 const { recoverSmallCompleteRecordGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-complete-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-complete-record-grid.mjs')).href
 )
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 type Token = { text: string; rect: number[]; baseline: number; height: number; horizontal: boolean }
 const fixture = (): ReturnType<typeof JSON.parse> =>

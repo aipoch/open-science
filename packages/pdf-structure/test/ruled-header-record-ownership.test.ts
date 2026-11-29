@@ -4,10 +4,10 @@ import { resolve } from './paths'
 import { readPdfFixture } from './read-fixture'
 
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const { recoverRuledCategoricalRecords } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-sectional-records.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/sectional-records.mjs')).href
 )
 const fixture = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve(`test/fixtures/source-grids/${name}.jsonl`))

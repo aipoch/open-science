@@ -3,10 +3,10 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const { recoverSegmentedClinicalRecordGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-header-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
 )
 const cases = [
   'segmented-category-table-with-missing-terminal-record',

@@ -5,7 +5,7 @@ const { anonymousTerminalMetricRecords } = await import(
   pathToFileURL(resolve('test/fixtures/terminal-metric-records.mjs')).href
 )
 const { recoverNativeTerminalMetricRecords: recover } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-terminal-metric-records.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-terminal-metric-records.mjs')).href
 )
 
 it.each(['', 'short-model-hint'])(

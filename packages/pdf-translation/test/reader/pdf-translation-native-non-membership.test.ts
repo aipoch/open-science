@@ -1,6 +1,6 @@
 import type { PDFPageProxy } from 'pdfjs-dist'
 import { expect, it, vi } from 'vitest'
-import { getPdfTranslationTextContent } from '../../src/reader/text-content.js'
+import { getPdfTranslationTextContent } from '../../src/reader/extraction/text-content.js'
 
 it.each([
   ['explicit glyph name', 'nelement', {}, 5.36, '∉'],

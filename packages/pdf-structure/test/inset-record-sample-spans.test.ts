@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 import { readPdfFixture } from './read-fixture'
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const fixture = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(
@@ -59,7 +59,7 @@ it('retains counts inside their ruled body groups and owns the intervening subgr
   ).toEqual(x.tokens.map((i: { text: string }) => i.text).sort())
 })
 const { recoverInsetRecordFaces } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-ruled-record-faces.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/ruled-record-faces.mjs')).href
 )
 it.each([
   'missing-leaf',

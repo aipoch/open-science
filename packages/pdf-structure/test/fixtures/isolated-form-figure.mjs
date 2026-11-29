@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { captureNativeIsolatedRasterScope } from '../../resources/literature-pdf-isolated-raster-scope.mjs'
-import { tableTextToken } from '../../resources/literature-pdf-orientation.mjs'
+import { captureNativeIsolatedRasterScope } from '../../resources/paint/isolated-raster-scope.mjs'
+import { tableTextToken } from '../../resources/shared/orientation.mjs'
 export function anonymousIsolatedForm() {
   const width = 400,
     height = 400,

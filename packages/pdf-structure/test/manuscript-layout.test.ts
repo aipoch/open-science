@@ -3,16 +3,16 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 
 const { matchFigureSequence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-sequence.mjs')).href
+  pathToFileURL(resolve('resources/figure/sequence.mjs')).href
 )
 const { associateFigures, associateAdjacentFigure, resolveFigureCaption } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const { excludeRepeatedMarginContent } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 const { refineTable, hasTableEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 
 type LegendPage = {
@@ -227,7 +227,7 @@ it('does not cross another figure sequence while skipping manuscript tables', ()
 })
 it('recognizes an explicit appendix flow-diagram title while rejecting ordinary appendix prose', async () => {
   const { captionKind } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+    pathToFileURL(resolve('resources/shared/caption-kind.mjs')).href
   )
   expect(captionKind('Appendix E. Consort flow diagram')).toBe('figure')
   expect(captionKind('Appendix A. Flowchart')).toBe('figure')

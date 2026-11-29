@@ -4,7 +4,7 @@ import {
   groupPdfTranslationPages,
   type PdfLayoutTextItem,
   type PdfTranslationLayout
-} from '../../src/reader/layout.js'
+} from '../../src/reader/layout/layout.js'
 
 const item = (
   str: string,

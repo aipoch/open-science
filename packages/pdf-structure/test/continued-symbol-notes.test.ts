@@ -3,7 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 const { associateContinuedTableNotes } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-notes.mjs')).href
+  pathToFileURL(resolve('resources/table/notes/associate.mjs')).href
 )
 const fixture = (): ReturnType<typeof readPdfFixture> =>
   readPdfFixture(resolve('test/fixtures/source-grids/cited-symbol-notes-before-next-table.jsonl'))

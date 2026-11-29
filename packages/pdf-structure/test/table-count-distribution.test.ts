@@ -3,10 +3,10 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const { recoverCountDistributionGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-header-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
 )
 const load = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids/underlined-patient-header.jsonl'))

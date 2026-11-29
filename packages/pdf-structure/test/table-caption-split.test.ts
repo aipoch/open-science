@@ -3,10 +3,10 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { splitCaptionedTableRegions, refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const { startsDetachedTableCaption, findCaptionCandidates } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
 
 it('separates a numbered caption across a gutter without splitting ordinary references', () => {

@@ -3,7 +3,7 @@ import {
   groupPdfTranslationPages,
   type PdfLayoutPage,
   type PdfLayoutTextItem
-} from '../../src/reader/layout.js'
+} from '../../src/reader/layout/layout.js'
 
 function item(str: string, y: number, size = 10, fontName = 'Body', x = 60): PdfLayoutTextItem {
   return {

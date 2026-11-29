@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import type { PDFPageProxy } from 'pdfjs-dist'
-import { preservePdfFigureSources } from '../../src/reader/figure-source.js'
-import { createPdfTranslationSource } from '../../src/reader/source.js'
+import { preservePdfFigureSources } from '../../src/reader/structure/figure-source.js'
+import { createPdfTranslationSource } from '../../src/reader/extraction/source.js'
 
 it.each(['aligned', 'shifted total', 'missing total rule'] as const)(
   'separates the last priced item and the total in a ruled cost table (%s)',

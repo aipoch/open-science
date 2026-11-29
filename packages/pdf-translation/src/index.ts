@@ -1,10 +1,10 @@
-import type { TranslationCallerLease as ApplicationCallerLease } from './ports.js'
+import type { TranslationCallerLease as ApplicationCallerLease } from './contracts/ports.js'
 import {
   silentDiagnostics,
   standaloneWriteAdmission,
   type TranslationDiagnostics,
   type TranslationWriteAdmission
-} from './ports.js'
+} from './contracts/ports.js'
 import {
   defaultProviderErrors,
   extractTranslationUsage as extractRestrictedInferenceUsage,
@@ -17,25 +17,25 @@ import {
   type TranslationApiRunner,
   type TranslationUsageRecorder,
   type TranslationProviderErrors
-} from './inference.js'
-import type { TranslationCheckpointStore } from './checkpoint-store.js'
-import type { PdfTranslationLocalRuntime, PdfTranslationLocalTarget } from './local-contract.js'
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-import { isPdfTranslationLanguageSupported } from './languages.js'
+} from './translation/inference.js'
+import type { TranslationCheckpointStore } from './storage/checkpoint-store.js'
+import type {
+  PdfTranslationLocalRuntime,
+  PdfTranslationLocalTarget
+} from './contracts/local-contract.js'
+import { isPdfTranslationLanguageSupported } from './translation/languages.js'
 import {
   pdfTranslationLayoutSnapshotSchema,
   pdfTranslationSnapshotMatchesSources
-} from './snapshot.js'
-import type { PdfTranslationSaveSnapshotRequest } from './contracts.js'
-import { pdfTranslationMissingNumericUnits } from './numeric-units.js'
+} from './contracts/snapshot.js'
+import type { PdfTranslationSaveSnapshotRequest } from './contracts/contracts.js'
+import { pdfTranslationMissingNumericUnits } from './translation/numeric-units.js'
 import {
   pdfTranslationMissingProtectedLiterals,
   pdfTranslationProtectInlineFormulas,
   pdfTranslationWrittenNumericLiterals
-} from './protected-literals.js'
-import { pdfTranslationBatchSourceIndices } from './batching.js'
-
+} from './translation/protected-literals.js'
+import { pdfTranslationBatchSourceIndices } from './translation/batching.js'
 import {
   pdfTranslationSourceIndices,
   nextPdfTranslationSourceIndex,
@@ -52,7 +52,7 @@ import {
   pdfTranslationDropsStandaloneProperName,
   pdfTranslationReordersInlineMath,
   pdfTranslationMissingMathIdentifiers
-} from './recovery.js'
+} from './translation/recovery.js'
 import type {
   PdfTranslationBlockFailure,
   PdfTranslationCheckpoint,
@@ -60,7 +60,7 @@ import type {
   PdfTranslationEdition,
   PdfTranslationSelectEditionRequest,
   PdfTranslationRecordLayoutRequest
-} from './contracts.js'
+} from './contracts/contracts.js'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   PdfTranslationError,
@@ -71,12 +71,14 @@ import {
   pdfTranslationSourceKey,
   pdfTranslationSelectEditionSchema,
   type PdfTranslationBeginResult
-} from './contracts.js'
+} from './contracts/contracts.js'
 import type {
   PdfTranslationBeginRequest,
   PdfTranslationModel,
   PdfTranslationRunRequest
-} from './contracts.js'
+} from './contracts/contracts.js'
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
 
 const SYSTEM_PROMPT = [
   'Translate scientific PDF text faithfully into the requested target language. Return only the translation, without commentary or Markdown fences.',
@@ -1739,7 +1741,7 @@ export class PdfTranslationOwner<
   }
 }
 
-export type * from './ports.js'
-export type * from './inference.js'
-export type * from './checkpoint-store.js'
-export type * from './local-contract.js'
+export type * from './contracts/ports.js'
+export type * from './translation/inference.js'
+export type * from './storage/checkpoint-store.js'
+export type * from './contracts/local-contract.js'

@@ -3,10 +3,10 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const { recoverCompleteNativeLeafRecords } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-complete-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-complete-record-grid.mjs')).href
 )
 type Token = { text: string; rect: number[]; height: number; baseline: number; horizontal: boolean }
 const token = (text: string, x: number, y: number, width: number): Token => ({

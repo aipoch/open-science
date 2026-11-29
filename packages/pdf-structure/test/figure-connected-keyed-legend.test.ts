@@ -2,11 +2,11 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 const { nativeConnectedKeyedLegend, nativeFiniteTopRowKeyedLegend } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-connected-keyed-legend.mjs')).href
+  pathToFileURL(resolve('resources/figure/connected-keyed-legend.mjs')).href
 )
 const { OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs')
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 type Input = ReturnType<typeof JSON.parse>
 const input = (): Input => {

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { nativeShortMathContinuations } from '../../src/reader/native-short-math-continuation.js'
+import { nativeShortMathContinuations } from '../../src/reader/displays/short-math-continuation.js'
 
 type Request = Parameters<typeof nativeShortMathContinuations>
 type Item = Extract<Request[2]['items'][number], { str: string }>

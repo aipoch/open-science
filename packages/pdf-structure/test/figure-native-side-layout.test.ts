@@ -4,10 +4,10 @@ import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const { findCaptionCandidates } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
 const fixture = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures', `${name}.jsonl`))
@@ -21,7 +21,7 @@ it.each([
   ['flowchart-below-repeated-outlined-author-title', 65, 307]
 ])('excludes external running text and prose from %s', async (name, top, bottom) => {
   const { excludeRepeatedMarginContent } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+    pathToFileURL(resolve('resources/paint/graphics.mjs')).href
   )
   const f = fixture(name as string),
     original = structuredClone(f)
@@ -57,7 +57,7 @@ it.each([
 
 it('recognizes ordinal Hungarian figure captions while removing repeated running bands', async () => {
   const { excludeRepeatedMarginContent } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+    pathToFileURL(resolve('resources/paint/graphics.mjs')).href
   )
   const f = fixture('ordinal-captions-inside-repeated-running-bands'),
     original = structuredClone(f)
@@ -148,7 +148,7 @@ it.each(['missing-side', 'competing-caption', 'table-ownership'])(
   'requires an unambiguous complete frame with %s',
   async (variant) => {
     const { enclosedFigureFrame } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-figure-connectivity.mjs')).href
+      pathToFileURL(resolve('resources/paint/connectivity.mjs')).href
     )
     const f = fixture('forest-plot-enclosed-by-fragmented-thin-paths')
     if (variant === 'missing-side')
@@ -397,7 +397,7 @@ it('retains the entire raster containing native labels above captioned vector lo
 
 it('filters a repeated vector publisher mark before associating a side-captioned flowchart', async () => {
   const { excludeRepeatedMarginContent } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+    pathToFileURL(resolve('resources/paint/graphics.mjs')).href
   )
   const f = fixture('vector-wordmark-above-flowchart'),
     original = structuredClone(f)
@@ -454,7 +454,7 @@ it('keeps stacked side-captioned axes and their rasterized labels with the corre
 
 it('removes a repeated outlined diagonal watermark only with three independent table witnesses', async () => {
   const { excludeRepeatedMarginContent } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+    pathToFileURL(resolve('resources/paint/graphics.mjs')).href
   )
   const f = fixture('outlined-diagonal-watermark-with-table-witnesses'),
     original = structuredClone(f)

@@ -6,10 +6,10 @@ const { categoryFixture } = await import(
   pathToFileURL(resolve('test/fixtures/native-typographic-category-rows.mjs')).href
 )
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const { recoverNativeTypographicCategoryRows } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-bounded-text-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-bounded-text-record-grid.mjs')).href
 )
 const { OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs')
 type Fixture = ReturnType<typeof JSON.parse>

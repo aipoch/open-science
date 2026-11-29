@@ -4,13 +4,13 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 
 const { hasTableEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-evidence.mjs')).href
+  pathToFileURL(resolve('resources/table/evidence.mjs')).href
 )
 const { removeEmptySeparatorColumns } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-grid-normalize.mjs')).href
+  pathToFileURL(resolve('resources/table/grid-normalize.mjs')).href
 )
 const { detectTableContinuationTail } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-continuation.mjs')).href
+  pathToFileURL(resolve('resources/table/continuation.mjs')).href
 )
 
 it('rejects a damaged equation crop even when a caption is attached', () => {

@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
 const { associateFigures, associateTableCaptions } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 
 const pairedCountContinuation = (): ReturnType<typeof JSON.parse> => {
@@ -93,10 +93,10 @@ it.each([
   ).not.toEqual(x.title)
 })
 const { topCaptionedNativeFlow } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-connectivity.mjs')).href
+  pathToFileURL(resolve('resources/paint/connectivity.mjs')).href
 )
 const { findCaptionCandidates } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
 const load = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures', name + '.jsonl'))

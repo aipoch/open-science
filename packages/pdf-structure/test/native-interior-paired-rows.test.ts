@@ -6,10 +6,10 @@ const { interiorPairFixture } = await import(
   pathToFileURL(resolve('test/fixtures/native-interior-paired-rows.mjs')).href
 )
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const { recoverNativeInteriorPairedRows } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-bounded-text-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-bounded-text-record-grid.mjs')).href
 )
 const { OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs')
 type Fixture = ReturnType<typeof JSON.parse>

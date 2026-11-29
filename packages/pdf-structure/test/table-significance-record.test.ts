@@ -3,7 +3,7 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const fixture = readPdfFixture(resolve('test/fixtures/source-grids/significance-record.jsonl'))
 it('recovers a complete record with a source significance marker in the P column', () => {

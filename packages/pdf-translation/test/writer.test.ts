@@ -40,11 +40,11 @@ import {
   PdfGenerationError,
   pdfGenerationFailure,
   type PdfTranslationPdfRequest
-} from '../src/contracts.js'
-import { extractPdfTranslationSource } from '../src/reader/extraction.js'
-import { pdfTranslationLayoutFragments } from '../src/reader/fragments.js'
-import { createPdfTranslationSource } from '../src/reader/source.js'
-import { getPdfTranslationTextContent } from '../src/reader/text-content.js'
+} from '../src/contracts/contracts.js'
+import { extractPdfTranslationSource } from '../src/reader/extraction/extraction.js'
+import { pdfTranslationLayoutFragments } from '../src/reader/extraction/fragments.js'
+import { createPdfTranslationSource } from '../src/reader/extraction/source.js'
+import { getPdfTranslationTextContent } from '../src/reader/extraction/text-content.js'
 import { PdfTranslationWriter } from '../src/writer.js'
 import { readPdfTranslationCases } from './fixtures/read-cases.js'
 import { TestCallerRegistry } from './support/callers.js'

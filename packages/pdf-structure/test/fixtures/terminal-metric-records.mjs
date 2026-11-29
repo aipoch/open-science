@@ -5,20 +5,14 @@ import { readFile } from 'node:fs/promises'
 import { PDFDocument } from 'pdf-lib'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { createCanvas } from '@napi-rs/canvas'
-import {
-  collectGraphicsBounds,
-  collectTableRules
-} from '../../resources/literature-pdf-graphics.mjs'
+import { collectGraphicsBounds, collectTableRules } from '../../resources/paint/graphics.mjs'
 import {
   recordPaintedOperationBounds,
   captureNativeFigureRenderContext,
   matchNativeFigureRenderContext
-} from '../../resources/literature-pdf-render-bounds.mjs'
-import {
-  projectPdfTextLines,
-  findCaptionCandidates
-} from '../../resources/literature-pdf-caption-group.mjs'
-import { tableTextToken } from '../../resources/literature-pdf-orientation.mjs'
+} from '../../resources/paint/render-bounds.mjs'
+import { projectPdfTextLines, findCaptionCandidates } from '../../resources/caption/group.mjs'
+import { tableTextToken } from '../../resources/shared/orientation.mjs'
 
 async function capture(stream) {
   const require = createRequire(import.meta.url),

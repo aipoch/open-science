@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 const { tableNoteOwnershipRect } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-notes.mjs')).href
+  pathToFileURL(resolve('resources/table/notes/associate.mjs')).href
 )
 const rect = [50, 100, 90, 110]
 const token = { text: '= 17', rect, horizontal: true, height: 10, baseline: 110 }

@@ -6,7 +6,7 @@ const { anonymousBoundedPixelProgram } = await import(
 )
 const { createNativeBoundedPixelProgram: create, nativeBoundedPixelProgramData: data } =
   await import(
-    pathToFileURL(resolve('resources/literature-pdf-native-bounded-pixel-program.mjs')).href
+    pathToFileURL(resolve('resources/display/native-bounded-pixel-program.mjs')).href
   )
 const { OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs')
 

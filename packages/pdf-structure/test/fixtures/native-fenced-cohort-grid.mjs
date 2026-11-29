@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { collectTableRules } from '../../resources/literature-pdf-graphics.mjs'
-import { tableTextToken } from '../../resources/literature-pdf-orientation.mjs'
+import { collectTableRules } from '../../resources/paint/graphics.mjs'
+import { tableTextToken } from '../../resources/shared/orientation.mjs'
 
 export function anonymousFencedCohort({
   multiline = true,

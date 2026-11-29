@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const fixture = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve(`test/fixtures/source-grids/${name}.jsonl`))
@@ -158,7 +158,7 @@ const {
   recoverNestedCountRecords,
   recoverNumberedModelSections,
   recoverWrappedRepeatedMeasures
-} = await import(pathToFileURL(resolve('resources/literature-pdf-sectional-records.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/table/grids/sectional-records.mjs')).href)
 
 it('requires native parent underlines and complete measurements for leaf reconstruction', () => {
   const x = fixture('repeated-leaf-headings-with-an-empty-model-column')

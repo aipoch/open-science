@@ -7,10 +7,10 @@ const { anonymousOrderedRasterLabels } = await import(
   pathToFileURL(resolve('test/fixtures/ordered-raster-labels.mjs')).href
 )
 const { nativeCompleteFormCrop, nativeCompleteFormCropPngSafe } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-complete-form.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/complete-form.mjs')).href
 )
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 it('keeps every ordered native label record below each raster panel in the complete crop', () => {
   const f = anonymousOrderedRasterLabels(),

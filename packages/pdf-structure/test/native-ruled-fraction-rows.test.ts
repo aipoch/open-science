@@ -4,7 +4,7 @@ import { resolve } from './paths'
 import { readPdfFixture } from './read-fixture'
 
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const input = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture('test/fixtures/source-grids/native-ruled-fraction-rows.jsonl')

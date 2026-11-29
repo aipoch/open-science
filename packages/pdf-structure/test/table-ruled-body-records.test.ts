@@ -4,9 +4,9 @@ import { expect, it } from 'vitest'
 import { readPdfFixture } from './read-fixture'
 
 const runtime = (name: string): string =>
-  pathToFileURL(resolve(`resources/literature-pdf-${name}.mjs`)).href
-const { refineTable } = await import(runtime('table-refine'))
-const { recoverRuledBodyRecords } = await import(runtime('ruled-body-records'))
+  pathToFileURL(resolve(`resources/${name}.mjs`)).href
+const { refineTable } = await import(runtime('table/refine'))
+const { recoverRuledBodyRecords } = await import(runtime('table/grids/ruled-body-records'))
 const load = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids', `${name}.jsonl`))
 const refine = (name: string): ReturnType<typeof JSON.parse> => {

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { groupPdfTranslationPages, type PdfLayoutPage } from '../../src/reader/layout.js'
+import { groupPdfTranslationPages, type PdfLayoutPage } from '../../src/reader/layout/layout.js'
 
 function item(
   str: string,

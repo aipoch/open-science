@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 import { readPdfFixture } from './read-fixture'
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const load = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(
@@ -19,7 +19,7 @@ it('owns every repeated timepoint and keeps three mean/SD and effect/CI pairs in
   expect(t.unassigned).toEqual([])
 })
 const { recoverWrappedRepeatedMeasures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-sectional-records.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/sectional-records.mjs')).href
 )
 it.each(['shared heading', 'timepoint sequence', 'native closure', 'whole cell gutter'])(
   'declines repeated effects without %s',

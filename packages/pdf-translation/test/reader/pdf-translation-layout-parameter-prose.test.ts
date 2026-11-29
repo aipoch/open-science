@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { readPdfTranslationCases } from '../fixtures/read-cases'
-import { groupPdfTranslationPages, type PdfLayoutPage } from '../../src/reader/layout.js'
+import { groupPdfTranslationPages, type PdfLayoutPage } from '../../src/reader/layout/layout.js'
 
 const cases = readPdfTranslationCases<{
   name: string

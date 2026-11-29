@@ -23,7 +23,7 @@ type Input = {
   rules: number[][]
 }
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const {
   recoverNativeMeasuredRecordGrid,
@@ -31,7 +31,7 @@ const {
   recoverNativeMixedParameterGrid,
   recoverNativeRuledFormulaGrid
 } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-measured-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-measured-record-grid.mjs')).href
 )
 const {
   recoverNativeSegmentedScientificGrid,
@@ -40,7 +40,7 @@ const {
   recoverNativeConfigurationGrid,
   recoverNativeCitedMeasurementGrid
 } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-lined-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-lined-record-grid.mjs')).href
 )
 function fixture(name = 'ruled-groups-with-independent-scalar-records'): Input {
   return readPdfFixture(resolve('test/fixtures/source-grids', name + '.jsonl'))

@@ -8,10 +8,10 @@ const {
   nativeCaptionedVectorBarChart,
   nativeCaptionedVectorBarPanels
 } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-captioned-illustration.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/captioned-illustration.mjs')).href
 )
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 
 const chartPage = (): ReturnType<typeof JSON.parse> => {

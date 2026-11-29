@@ -3,7 +3,7 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const fixture = readPdfFixture(resolve('test/fixtures/source-grids/displaced-cohort-header.jsonl'))
 it('restores a ruled wrapped cohort header and the following age record', () => {

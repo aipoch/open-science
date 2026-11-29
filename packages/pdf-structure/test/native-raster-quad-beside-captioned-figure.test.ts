@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 const { nativeRasterQuadBesideCaptionedFigure } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 it.each(['separate', 'shared-caption', 'paint-connector'])(
   'keeps a proven raster quad separate from its independently captioned neighbor (%s)',

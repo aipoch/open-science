@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { groupPdfTranslationPages, type PdfLayoutTextItem } from '../../src/reader/layout.js'
+import { groupPdfTranslationPages, type PdfLayoutTextItem } from '../../src/reader/layout/layout.js'
 
 it.each([false, true])(
   'retains a diagram fraction only with a native peer and caption, raised=%s',

@@ -4,10 +4,10 @@ import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const { reconcileSharedReferenceFields } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-cell-merges.mjs')).href
+  pathToFileURL(resolve('resources/table/cell-merges.mjs')).href
 )
 const load = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture('test/fixtures/source-grids/centered-shared-fields-between-cited-records.jsonl')

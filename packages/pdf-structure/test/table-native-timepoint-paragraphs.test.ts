@@ -2,7 +2,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 type Fixture = {
   table: {
@@ -69,7 +69,7 @@ it('assigns citation-labelled variable and measure tails to the X-anchored recor
   expect(t.grid).toHaveLength(5)
 })
 const { recoverStudyParagraphGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-ruled-narrative-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/ruled-narrative-grid.mjs')).href
 )
 it.each(['citation labels', 'timepoint heading', 'native closure', 'measured anchor'])(
   'declines cited timepoint paragraphs without %s',

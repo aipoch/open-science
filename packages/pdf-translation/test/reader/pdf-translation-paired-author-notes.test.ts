@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { groupPdfTranslationPages, type PdfLayoutTextItem } from '../../src/reader/layout.js'
+import { groupPdfTranslationPages, type PdfLayoutTextItem } from '../../src/reader/layout/layout.js'
 
 it.each(['†', '‡'])(
   'keeps two author notes on their native rows when the title uses %s',

@@ -11,7 +11,7 @@ const {
   createNativeArrayBoundFigurePixelCertificate,
   nativeWholeCellInkPacket
 } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
 
 it('binds complete native literals while bounded clips grant no default Source authority', async () => {

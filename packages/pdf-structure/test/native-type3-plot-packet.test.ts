@@ -7,7 +7,7 @@ const { anonymousScriptedArray } = await import(
 )
 const { nativePageTextPacketInventory, nativeWholeCellInkPacket, nativeTypedPlotPacketInventory } =
   await import(
-    pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+    pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
   )
 
 // Reuse the existing plot: three ticks and one exterior caption glyph become

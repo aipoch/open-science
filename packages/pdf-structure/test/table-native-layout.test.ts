@@ -3,25 +3,25 @@ import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 import { readPdfFixture } from './read-fixture'
 const { refineTable, hasTableEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const { associateTableNotes } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-notes.mjs')).href
+  pathToFileURL(resolve('resources/table/notes/associate.mjs')).href
 )
 const { findCaptionCandidates } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const { tableCaptionCropTop, tableMarginCropTop } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-geometry.mjs')).href
+  pathToFileURL(resolve('resources/table/geometry.mjs')).href
 )
 const fixture = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures', `${name}.jsonl`))
 it('trims only confirmed running headers above a captionless continuation', async () => {
   const { excludeRepeatedMarginContent } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+    pathToFileURL(resolve('resources/paint/graphics.mjs')).href
   )
   const f = fixture('captionless-continuation-below-repeated-running-header')
   const original = f.pages.find((p: { pageNumber: number }) => p.pageNumber === f.pageNumber)
@@ -377,7 +377,7 @@ it.each([
   ]
 ])('keeps each caption above its own native header in %s', async (...names) => {
   const { associateTableCaptions } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+    pathToFileURL(resolve('resources/figure/association.mjs')).href
   )
   const inputs = names.map(fixture),
     tables = names.map(parse)

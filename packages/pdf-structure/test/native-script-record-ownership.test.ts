@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const examples = readFileSync(resolve('test/fixtures/native-script-record-controls.jsonl'), 'utf8')
   .trim()

@@ -21,10 +21,10 @@ interface ProofInput {
 }
 
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const { resolveTableCellMerges } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-cell-merges.mjs')).href
+  pathToFileURL(resolve('resources/table/cell-merges.mjs')).href
 )
 const fixture = (name: string): ProofInput =>
   readPdfFixture(resolve(`test/fixtures/source-grids/${name}.jsonl`))

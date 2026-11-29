@@ -3,7 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 function fixture(): ReturnType<typeof JSON.parse> {
   return readPdfFixture('test/fixtures/source-grids/repeated-arm-timepoints.jsonl')

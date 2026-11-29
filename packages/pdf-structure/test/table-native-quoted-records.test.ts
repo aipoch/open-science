@@ -2,7 +2,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 type Fixture = {
   table: {
@@ -62,7 +62,7 @@ it('keeps native quote tails with the category at their aligned first quotation'
   expect(t.unassigned).toEqual([])
 })
 const { recoverStudyParagraphGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-ruled-narrative-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/ruled-narrative-grid.mjs')).href
 )
 it.each(['quote heading', 'closing quotation', 'aligned category', 'native closure'])(
   'declines quotations lacking %s',

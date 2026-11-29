@@ -3,7 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 
 const token = (
@@ -91,7 +91,7 @@ it.each([true, false])(
   'uses an unfinished cell to disambiguate an off-grid continuation (%s)',
   async (open) => {
     const { recoverUnassignedBands } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-unassigned-bands.mjs')).href
+      pathToFileURL(resolve('resources/table/crop/unassigned-bands.mjs')).href
     )
     const head = [
       token('Sample', 5, 20),

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   pdfTranslationMissingNumericUnits as missing,
   pdfTranslationNumericUnitLiterals as literals
-} from '../src/numeric-units.js'
+} from '../src/translation/numeric-units.js'
 
 describe('numeric unit bindings', () => {
   it.each([

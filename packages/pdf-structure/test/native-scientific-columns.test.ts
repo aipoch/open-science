@@ -4,10 +4,10 @@ import { expect, it } from 'vitest'
 import { readPdfFixture } from './read-fixture'
 
 const { recoverNativeScientificColumns } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-scientific-columns.mjs')).href
+  pathToFileURL(resolve('resources/table/native-scientific-columns.mjs')).href
 )
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 
 it('removes a phantom numeric column under a two-tier grouped header', () => {

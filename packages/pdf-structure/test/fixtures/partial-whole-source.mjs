@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { captureAnonymousHeader } from './single-parent-math-header.mjs'
-import { nativeWhitespaceGaps } from '../../resources/literature-pdf-symbol-text.mjs'
+import { nativeWhitespaceGaps } from '../../resources/shared/symbol-text.mjs'
 
 // Original anonymous PDF text, followed by the same unsupported proportional
 // model subdivision seen at final table publication. No paper text is stored.

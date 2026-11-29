@@ -14,14 +14,16 @@ type CaptionLine = {
 }
 
 const {
-  captionKind,
   joinCaptionLines,
   groupPageLines,
   joinPdfSmallCapsLine,
   isNativeRowReference,
   findCaptionCandidates,
   recoverNativeMixedFontCaptionTail
-} = await import(pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/caption/group.mjs')).href)
+const { captionKind } = await import(
+  pathToFileURL(resolve('resources/shared/caption-kind.mjs')).href
+)
 
 it.each([
   ['Figure 1 showcases the fields at three different times.', undefined],
@@ -250,7 +252,7 @@ it.each([
 it.each(['table\t0\t', 'table\t0.0\t'])(
   'classifies long percent and numeric lists within a bounded child process: %s',
   (prefix) => {
-    const moduleUrl = pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+    const moduleUrl = pathToFileURL(resolve('resources/shared/caption-kind.mjs')).href
     const source = `
       import assert from 'node:assert/strict';
       import { captionKind } from ${JSON.stringify(moduleUrl)};
@@ -1373,7 +1375,7 @@ it.each(nativeRowReferenceNegatives)(
 )
 
 const { associateTableCaptions } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const mixedIndependentTableCaptions = (): ReturnType<typeof JSON.parse> => {
   const captions = [
@@ -2157,7 +2159,7 @@ it('does not merge an independently separated reference or an unclosed full-widt
 
 const { OPS: captionOps } = await import('pdfjs-dist/legacy/build/pdf.mjs')
 const { tableTextToken: captionToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 
 function mixedPunctuationCaption(): ReturnType<typeof JSON.parse> {
@@ -2280,7 +2282,7 @@ it('keeps a short native row separate without the original stream, font, or foll
 })
 
 const { createNativeIndexCaptionExclusion, nativeIndexCaptionExclusionData } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-caption-lane.mjs')).href
+  pathToFileURL(resolve('resources/caption/native-caption-lane.mjs')).href
 )
 
 function nativeIndexCaptionFixture(kind = 'figure', variant = ''): ReturnType<typeof JSON.parse> {
@@ -2534,7 +2536,7 @@ it.each([
 })
 
 const { recoverNativeSingleSpacedMathCaptionTail } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
 
 function singleSpacedScriptCaption(): ReturnType<typeof JSON.parse> {

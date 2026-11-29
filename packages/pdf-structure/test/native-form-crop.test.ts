@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { expect, it } from 'vitest'
-import { nativeFigureLabelBounds } from '../resources/literature-pdf-figure-crop-geometry.mjs'
-import { nativeFormSourceCrop } from '../resources/literature-pdf-figure-native-form-crop.mjs'
+import { nativeFigureLabelBounds } from '../resources/figure/crop-geometry.mjs'
+import { nativeFormSourceCrop } from '../resources/figure/native/form-crop.mjs'
 import { captureAnonymousVerticalFigure } from './fixtures/vertical-native-subcaptions.mjs'
 
 const text = (label: string, x: number, y: number, rotated = false) =>

@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const fixture = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids', `${name}.jsonl`))
@@ -148,7 +148,7 @@ it('does not invent a repeated count heading from a partial label or different m
 
 it('declines unsupported native columns, unequal children and ambiguous source ownership', async () => {
   const { recoverRepeatedHeaderGrid } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-native-header-grid.mjs')).href
+    pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
   )
   const recover = (f: ReturnType<typeof fixture>): unknown =>
     recoverRepeatedHeaderGrid(f.table, f.tokens, f.captions, f.rules)

@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
 const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const fixture = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids', `${name}.jsonl`))
@@ -34,7 +34,7 @@ it('separates a unit-bearing section from the preceding repeated treatment recor
 
 it('splits two unit headings against the current row bands', async () => {
   const { recoverRepeatedMeasurementSections } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-table-row-repair.mjs')).href
+    pathToFileURL(resolve('resources/table/row-repair.mjs')).href
   )
   const lines = ['Mass', 'Dose', 'Rate'].flatMap((label) => [
     [label + '(mg/L)'],

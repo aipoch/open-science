@@ -3,8 +3,8 @@ import {
   groupPdfTranslationPages,
   type PdfLayoutPage,
   type PdfLayoutTextItem
-} from '../../src/reader/layout.js'
-import { numberedSourcePackets } from '../../src/reader/numbered-source.js'
+} from '../../src/reader/layout/layout.js'
+import { numberedSourcePackets } from '../../src/reader/layout/numbered-source.js'
 
 const text = (
   str: string,

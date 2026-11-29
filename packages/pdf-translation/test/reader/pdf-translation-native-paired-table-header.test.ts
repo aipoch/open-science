@@ -3,7 +3,7 @@ import {
   groupPdfTranslationPages,
   type PdfLayoutPage,
   type PdfLayoutTextItem
-} from '../../src/reader/layout.js'
+} from '../../src/reader/layout/layout.js'
 const word = (
   str: string,
   x: number,

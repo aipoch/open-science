@@ -9,10 +9,10 @@ import { getDocument, type PDFPageProxy } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { resolve } from './paths.js'
 import { TestCallerRegistry } from './support/callers.js'
 import { PdfTranslationWriter } from '../src/writer.js'
-import { createPdfTranslationSource } from '../src/reader/source.js'
-import { pdfTranslationLayoutFragments } from '../src/reader/fragments.js'
-import { getPdfTranslationTextContent } from '../src/reader/text-content.js'
-import { nativeShortMathContinuations } from '../src/reader/native-short-math-continuation.js'
+import { createPdfTranslationSource } from '../src/reader/extraction/source.js'
+import { pdfTranslationLayoutFragments } from '../src/reader/extraction/fragments.js'
+import { getPdfTranslationTextContent } from '../src/reader/extraction/text-content.js'
+import { nativeShortMathContinuations } from '../src/reader/displays/short-math-continuation.js'
 
 it('writes a short native continuation while preserving the adjacent sum and literal math', async () => {
   const pdf = await PDFDocument.create()
