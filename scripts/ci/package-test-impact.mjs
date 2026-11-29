@@ -238,9 +238,12 @@ function packageRootsFromEnvironment(key, env, allowAll = false) {
 }
 
 export function packageTestExcludePatterns(env = process.env) {
-  return packageRootsFromEnvironment('OPEN_SCIENCE_CI_EXCLUDED_PACKAGE_ROOTS', env).map(
-    (root) => `${root}/**`
-  )
+  // Make declared fixture readers discoverable without adding the whole package
+  // to the affected plan's test filters.
+  const readers = new Set(packageRootsFromEnvironment('OPEN_SCIENCE_CI_FIXTURE_PACKAGES', env))
+  return packageRootsFromEnvironment('OPEN_SCIENCE_CI_EXCLUDED_PACKAGE_ROOTS', env)
+    .filter((root) => !readers.has(root))
+    .map((root) => `${root}/**`)
 }
 
 export function packageTestSelectedRoots(env = process.env) {

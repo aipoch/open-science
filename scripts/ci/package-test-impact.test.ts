@@ -298,7 +298,12 @@ it('applies exclusions to real Vitest discovery across inherited projects while 
         `export default {root: ${JSON.stringify(root)}, test: {name: ${JSON.stringify(name)}, include: ['test/**/*.test.ts']}}`
       )
     }
-    const list = (portable: string, excluded = [core], scope = ''): Array<{ file: string }> =>
+    const list = (
+      portable: string,
+      excluded = [core],
+      scope = '',
+      fixturePackages: string[] = []
+    ): Array<{ file: string }> =>
       JSON.parse(
         execFileSync(
           process.execPath,
@@ -319,7 +324,8 @@ it('applies exclusions to real Vitest discovery across inherited projects while 
               ...process.env,
               VITEST_PORTABLE_CI: portable,
               OPEN_SCIENCE_CI_PORTABLE_SCOPE: scope,
-              OPEN_SCIENCE_CI_EXCLUDED_PACKAGE_ROOTS: JSON.stringify(excluded)
+              OPEN_SCIENCE_CI_EXCLUDED_PACKAGE_ROOTS: JSON.stringify(excluded),
+              OPEN_SCIENCE_CI_FIXTURE_PACKAGES: JSON.stringify(fixturePackages)
             }
           }
         )
@@ -334,9 +340,10 @@ it('applies exclusions to real Vitest discovery across inherited projects while 
         ...literaturePackages.map((name) => `packages/${name}`)
       ]).map(({ file }) => normalize(file))
     ).toEqual([join(fixture, 'src/host.test.ts')])
-    // A trusted baseline predating these standalone packages must still discover the new package, exactly once.
+    // Fixture readers and packages introduced after the trusted baseline remain discoverable
+    // exactly once. The unrelated core package is still excluded.
     expect(
-      list('1')
+      list('1', [core, 'packages/pdf-translation'], '', ['packages/pdf-translation'])
         .map(({ file }) => normalize(file))
         .sort()
     ).toEqual(
