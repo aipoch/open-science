@@ -965,18 +965,21 @@ const R_UNARY_MATH_CALLS = new Set([
 
 const analyzeRSource = (
   root: Node,
-  contextualFileWrappers: readonly NotebookFileCallEffectSummary[] = [],
-  contextualStaticStrings: readonly { name: string; value: string }[] = [],
-  contextualStaticCollections: NotebookSourceFileAccessContext['staticCollections'] = [],
-  contextualFunctions: NotebookSourceFileAccessContext['rFunctions'] = [],
-  contextualKernelNames: readonly string[] = [],
-  contextualAtomicValueNames: readonly string[] = [],
-  contextualCopyOnModifyNames: readonly string[] = [],
-  verifiedSerializedValues: readonly NotebookSerializedValue[] = [],
-  contextualAtomicTableNames: readonly string[] = [],
-  contextualSearchPathUncertain = false,
+  context?: NotebookSourceFileAccessContext,
   readOnlyMapCalls?: Map<number, boolean>
 ): NotebookRunDependencyFacts => {
+  const {
+    localFileWrappers: contextualFileWrappers = [],
+    staticStrings: contextualStaticStrings = [],
+    staticCollections: contextualStaticCollections = [],
+    rFunctions: contextualFunctions = [],
+    resolvedKernelNames: contextualKernelNames = [],
+    rAtomicValueNames: contextualAtomicValueNames = [],
+    rCopyOnModifyNames: contextualCopyOnModifyNames = [],
+    verifiedSerializedValues = [],
+    rAtomicTableNames: contextualAtomicTableNames = [],
+    rSearchPathUncertain: contextualSearchPathUncertain = false
+  } = context ?? {}
   const shadowedCallbackCalls = new Set([
     ...contextualKernelNames,
     ...contextualStaticStrings.map(({ name }) => name),
@@ -2009,6 +2012,24 @@ const analyzeRSource = (
     ['SpatialExperiment', 'SpatialExperiment']
   ])
   const phyloseqConstructors = new Set(phyloseqConstructorCalls)
+  const contractConstructors = new Map<string, ReadonlySet<string>>([
+    ['phyloseq', new Set(['import_biom'])],
+    ['VariantAnnotation', new Set(['readVcf'])],
+    ['DropletUtils', new Set(['read10xCounts'])],
+    ['SpatialExperiment', new Set(['read10xVisium'])],
+    ['MultiAssayExperiment', multiAssayAccessors],
+    ['HDF5Array', new Set(['HDF5Array'])],
+    [
+      'DESeq2',
+      new Set([
+        ...deSeq2ConstructorCalls,
+        ...deSeq2DataSetTransforms,
+        ...deSeq2TransformCalls,
+        ...deSeq2ValueCalls
+      ])
+    ],
+    ['sf', new Set(['st_read', ...sfTransformCalls])]
+  ])
   const modelMask = new Set(modelDataMaskCalls)
   const pureSafe = new Set(pureSafeCalls)
   const outputSafe = new Set(outputSafeCalls)
@@ -10716,37 +10737,26 @@ const analyzeRSource = (
             (xcmsContainerTransforms.has(valueQualified.name) ||
               xcmsValueTransforms.has(valueQualified.name) ||
               xcmsParameterConstructors.has(valueQualified.name)))
-        if (
+        const constructorName =
           valueName &&
           (dataTableConstructors.has(valueName) ||
             valueName === 'copy' ||
             biocConstructors.has(valueName) ||
-            phyloseqConstructors.has(valueName) ||
-            (valueQualified?.package === 'phyloseq' && valueName === 'import_biom') ||
-            (valueQualified?.package === 'VariantAnnotation' && valueName === 'readVcf') ||
-            (valueQualified?.package === 'DropletUtils' && valueName === 'read10xCounts') ||
-            (valueQualified?.package === 'SpatialExperiment' && valueName === 'read10xVisium') ||
-            (valueQualified?.package === 'MultiAssayExperiment' &&
-              multiAssayAccessors.has(valueName)) ||
-            (valueQualified?.package === 'HDF5Array' && valueName === 'HDF5Array') ||
-            (valueQualified?.package === 'DESeq2' &&
-              [
-                ...deSeq2ConstructorCalls,
-                ...deSeq2DataSetTransforms,
-                ...deSeq2TransformCalls,
-                ...deSeq2ValueCalls
-              ].includes(valueName)) ||
-            (valueQualified?.package === 'sf' &&
-              ['st_read', ...sfTransformCalls].includes(valueName)) ||
-            Boolean(biocTransform) ||
-            Boolean(seuratTransform) ||
-            Boolean(seuratAnchorTransform) ||
-            Boolean(seuratValueTransform) ||
-            phyloseqToDESeq2Transform ||
-            Boolean(massSpecTransform)) &&
-          valueDependency &&
-          valueContractAvailable
-        ) {
+            phyloseqConstructors.has(valueName))
+        const qualifiedConstructor =
+          valueName &&
+          valueQualified &&
+          contractConstructors.get(valueQualified.package)?.has(valueName)
+        const recognizedValueCall =
+          constructorName ||
+          qualifiedConstructor ||
+          biocTransform ||
+          seuratTransform ||
+          seuratAnchorTransform ||
+          seuratValueTransform ||
+          phyloseqToDESeq2Transform ||
+          massSpecTransform
+        if (valueName && valueDependency && valueContractAvailable && recognizedValueCall) {
           used.push(valueDependency)
           if (!defined.includes(valueDependency)) priorUsed.push(valueDependency)
           const sfReadArgument =
@@ -18209,19 +18219,7 @@ const analyzeRSources = async (
   const results: NotebookRunDependencyFacts[] = []
   for (const source of sources) {
     const parsed = await withParsedNotebookSource('r', source, (root) =>
-      analyzeRSource(
-        root,
-        context?.localFileWrappers,
-        context?.staticStrings,
-        context?.staticCollections,
-        context?.rFunctions,
-        context?.resolvedKernelNames,
-        context?.rAtomicValueNames,
-        context?.rCopyOnModifyNames,
-        context?.verifiedSerializedValues,
-        context?.rAtomicTableNames,
-        context?.rSearchPathUncertain
-      )
+      analyzeRSource(root, context)
     )
     results.push(
       parsed.state === 'ok' ? parsed.value : { state: 'unknown', reasons: [parsed.reason] }
@@ -18243,20 +18241,7 @@ const analyzeRNotebookSource = async (
 }> => {
   const parsed = await withParsedNotebookSource('r', source, (root) => {
     const readOnlyMapCalls = new Map<number, boolean>()
-    const facts = analyzeRSource(
-      root,
-      context?.localFileWrappers,
-      context?.staticStrings,
-      context?.staticCollections,
-      context?.rFunctions,
-      context?.resolvedKernelNames,
-      context?.rAtomicValueNames,
-      context?.rCopyOnModifyNames,
-      context?.verifiedSerializedValues,
-      context?.rAtomicTableNames,
-      context?.rSearchPathUncertain,
-      readOnlyMapCalls
-    )
+    const facts = analyzeRSource(root, context, readOnlyMapCalls)
     const fileContext = fileContextForFacts ? fileContextForFacts(facts) : context
     // The public caller filters whole-cell definitions from its other context.
     // Wrapper replacement is handled in statement order, including earlier calls.

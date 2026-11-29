@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
+import { TableCrop } from './literature-pdf-table-crop.mjs'
 import { proveNativePostfixHeaderCuts } from './literature-pdf-native-postfix-header.mjs'
 import {
   proveNativeFencedSectionRows,
@@ -169,17 +170,13 @@ import {
   recoverSmallCompleteRecordGrid
 } from './literature-pdf-native-complete-record-grid.mjs'
 import { proveNativeClosedMathOrder } from './literature-pdf-native-closed-math-order.mjs'
-import {
-  recoverNativeEqualFontStackRecordGrid,
-  recoverNativeFusedStackedScalarOwners
-} from './literature-pdf-native-stacked-uncertainty.mjs'
+import { recoverNativeFusedStackedScalarOwners } from './literature-pdf-native-stacked-uncertainty.mjs'
 import {
   proveNativeScientificLeafGutters,
   recoverNativeScientificLeafRecordGrid
 } from './literature-pdf-native-scientific-leaf-gutters.mjs'
 import {
   readSourceRow,
-  recoverTwoCohortSectionGrid,
   recoverSampleQualifiedSparseCohortGrid
 } from './literature-pdf-source-records.mjs'
 import {
@@ -195,8 +192,6 @@ import {
   recoverClinicalCountSections,
   recoverParenthesizedStubUnitCut,
   recoverCountHeaderFrameCrop,
-  recoverResourceCohortRecords,
-  recoverWrappedCohortStatistics,
   recoverMixedCohortSummaries,
   recoverPairedOutcomeRecords,
   recoverRuledCategoricalRecords,
@@ -210,9 +205,7 @@ import {
 } from './literature-pdf-table-rules.mjs'
 import {
   recoverRuledColumnGrid,
-  recoverClosedCellGrid,
-  recoverVerticalRuleGrid,
-  recoverHeaderlessRuledRecords
+  recoverVerticalRuleGrid
 } from './literature-pdf-ruled-column-grid.mjs'
 import {
   recoverSegmentedRecordGrid,
@@ -220,7 +213,6 @@ import {
 } from './literature-pdf-segmented-record-grid.mjs'
 import {
   recoverRegressionGrid,
-  recoverRepeatedRegressionGrid,
   recoverSectionedCoefficientsGrid
 } from './literature-pdf-regression-grid.mjs'
 import {
@@ -247,12 +239,7 @@ import {
   recoverClippedUnnumberedTitleCrop,
   recoverWrappedSampleHeaderBand,
   recoverCompactNumericHeader,
-  recoverCohortSummaryRows,
-  recoverCohortDistributionRecords,
   recoverPairedCountGrid,
-  recoverRuledComparisonRecords,
-  recoverAlleleDistributionGrid,
-  recoverRuledIntervalRecords,
   recoverClippedHeading,
   recoverClippedColumnHeader,
   recoverCountDistributionGrid,
@@ -267,13 +254,7 @@ import {
   recoverWrappedProportionGrid,
   recoverWrappedCountPairsGrid
 } from './literature-pdf-wrapped-proportion-grid.mjs'
-import {
-  recoverRuledNarrativeGrid,
-  recoverQuestionnaireGrid,
-  recoverStudyParagraphGrid,
-  recoverParallelCountLists,
-  recoverSharedScoreTimepointGrid
-} from './literature-pdf-ruled-narrative-grid.mjs'
+import { recoverRuledNarrativeGrid } from './literature-pdf-ruled-narrative-grid.mjs'
 import { recoverRuledEffectGrid } from './literature-pdf-ruled-effect-grid.mjs'
 import { recoverDeviationGrid, recoverSingleValueGrid } from './literature-pdf-deviation-grid.mjs'
 import { recoverBinaryComparisonGrid } from './literature-pdf-binary-comparison-grid.mjs'
@@ -335,19 +316,10 @@ import {
 import { captionKind } from './literature-pdf-caption-group.mjs'
 import { hasNativeBibliographyAmbiguity } from './literature-pdf-native-bibliography-ambiguity.mjs'
 import { recoverSegmentedLeafHeaderBand } from './literature-pdf-segmented-header-band.mjs'
-import { recoverRuledProgramGrid } from './literature-pdf-program-grid.mjs'
-import { recoverRuledScaleCohortGrid } from './literature-pdf-scale-cohort-grid.mjs'
-import { recoverRuledSurveyRecordGrid } from './literature-pdf-survey-record-grid.mjs'
-import {
-  recoverNativeQuestionRecordGrid,
-  recoverNativeSparseModelRecordGrid,
-  recoverNativeCohortRecordGrid
-} from './literature-pdf-long-question-record-grid.mjs'
+
 import { recoverRepeatedVisitGrid } from './literature-pdf-repeated-visit-grid.mjs'
 import { recoverRuledStubGrid, recoverRuledHeaderGrid } from './literature-pdf-ruled-stub-grid.mjs'
 import {
-  recoverWrappedSummaryGrid,
-  recoverPairedIntervalGrid,
   recoverRepeatedComparisonGrid,
   recoverCurrencySummaryGrid,
   recoverEstimateIntervalGrid,
@@ -355,7 +327,6 @@ import {
   recoverStratifiedIntervalGrid
 } from './literature-pdf-wrapped-summary-grid.mjs'
 import {
-  recoverRecordGrid,
   recoverRuledSparseSummaryRecords,
   recoverDemographicRecords,
   recoverBaselineComparisonGrid,
@@ -3178,7 +3149,7 @@ function hasNativeFencedListContinuation(group, items, row, columns, rules) {
 }
 
 export function refineTable(
-  table,
+  initialTable,
   pageItems,
   captions = [],
   notes = [],
@@ -3189,72 +3160,72 @@ export function refineTable(
   nativeRecordContext,
   nativeFontRoleWitness
 ) {
+  const tableCrop = new TableCrop(initialTable)
   const originalPageItems = pageItems
   const segmentedHeader = recoverNativeSegmentedHeaderRecords(
-    table,
+    tableCrop.table,
     pageItems,
     captions,
     rules,
     nativeRecordContext
   )
   const leadingCoefficientHeader = recoverNativeRuledCoefficientHeader(
-    table,
+    tableCrop.table,
     pageItems,
     captions,
     rules
   )
   if (
     leadingCoefficientHeader &&
-    !table.structure.objects.some(
+    !tableCrop.table.structure.objects.some(
       (o) =>
         o.label === 'table row' &&
         leadingCoefficientHeader.items.some(
           (i) =>
-            i.baseline >= table.cropRect[1] + o.rect[1] &&
-            i.baseline <= table.cropRect[1] + o.rect[3]
+            i.baseline >= tableCrop.table.cropRect[1] + o.rect[1] &&
+            i.baseline <= tableCrop.table.cropRect[1] + o.rect[3]
         )
     )
   ) {
-    const rect = leadingCoefficientHeader.rect.map((x, n) => x - table.cropRect[n % 2])
-    table = {
-      ...table,
-      structure: {
-        ...table.structure,
-        objects: [
-          ...table.structure.objects.filter((o) => o.label !== 'table column header'),
-          { label: 'table row', rect },
-          { label: 'table column header', rect }
-        ]
-      }
-    }
+    const rect = leadingCoefficientHeader.rect.map((x, n) => x - tableCrop.table.cropRect[n % 2])
+    tableCrop.replaceDetectorObjects('table column header', [
+      { label: 'table row', rect },
+      { label: 'table column header', rect }
+    ])
   }
   let leadingDenseRecordRecovered = false
-  const terminalRecordSeed = table
-  const sideTableBoundary = boundNativeSideBySideTable(table, pageItems, captions, rules)
-  if (sideTableBoundary) table = sideTableBoundary
-  table = recoverNativeScientificColumns(table, pageItems, rules) ?? table
+  const terminalRecordSeed = tableCrop.table
+  const sideTableBoundary = boundNativeSideBySideTable(tableCrop.table, pageItems, captions, rules)
+  tableCrop.adopt(sideTableBoundary)
+  tableCrop.adopt(recoverNativeScientificColumns(tableCrop.table, pageItems, rules))
   const nativeTwoTierParentHeader = recoverNativeTwoTierParentHeaderGrid(
-    table,
+    tableCrop.table,
     pageItems,
     captions,
     rules,
     nativeRecordContext
   )
   const nativeIntervalColumns = recoverNativeRuledIntervalColumns(
-    table,
+    tableCrop.table,
     pageItems,
     rules,
     observedRuns,
     nativeRecordContext
   )
-  if (nativeIntervalColumns) table = nativeIntervalColumns.table
+  tableCrop.adopt(nativeIntervalColumns?.table)
   const nativeClosedRecords =
-    recoverNativeClosedParameterRows(table, pageItems, rules, nativeRecordContext) ??
-    recoverNativeClosedProseSymbolRows(table, pageItems, rules, nativeRecordContext) ??
-    recoverNativeCaptionedTwoFieldRows(table, pageItems, captions, rules, nativeRecordContext)
-  if (nativeClosedRecords) table = rebaseTableCrop(table, nativeClosedRecords.cropRect)
+    recoverNativeClosedParameterRows(tableCrop.table, pageItems, rules, nativeRecordContext) ??
+    recoverNativeClosedProseSymbolRows(tableCrop.table, pageItems, rules, nativeRecordContext) ??
+    recoverNativeCaptionedTwoFieldRows(
+      tableCrop.table,
+      pageItems,
+      captions,
+      rules,
+      nativeRecordContext
+    )
+  if (nativeClosedRecords) tableCrop.rebase(nativeClosedRecords.cropRect)
   const alignedLiteralColumns = recoverNativeAlignedLiteralLeafColumns(
-    table,
+    tableCrop.table,
     pageItems,
     captions,
     rules,
@@ -3262,99 +3233,108 @@ export function refineTable(
   )
   if (alignedLiteralColumns) {
     const { cuts } = alignedLiteralColumns
-    pageItems = recoverNativePrintedLaneTokens(table, pageItems, captions, rules, observedRuns)
-    table = {
-      ...table,
-      columnCount: cuts.length - 1,
-      structure: {
-        ...table.structure,
-        objects: [
-          ...table.structure.objects.filter((o) => o.label !== 'table column'),
-          ...cuts.slice(1).map((right, n) => ({
-            label: 'table column',
-            score: 1,
-            rect: [
-              cuts[n] - table.cropRect[0],
-              0,
-              right - table.cropRect[0],
-              table.cropRect[3] - table.cropRect[1]
-            ]
-          }))
+    pageItems = recoverNativePrintedLaneTokens(
+      tableCrop.table,
+      pageItems,
+      captions,
+      rules,
+      observedRuns
+    )
+    tableCrop.replaceDetectorObjects(
+      'table column',
+      cuts.slice(1).map((right, n) => ({
+        label: 'table column',
+        score: 1,
+        rect: [
+          cuts[n] - tableCrop.table.cropRect[0],
+          0,
+          right - tableCrop.table.cropRect[0],
+          tableCrop.table.cropRect[3] - tableCrop.table.cropRect[1]
         ]
-      }
-    }
+      })),
+      cuts.length - 1
+    )
   }
   const closedSingleNativeRecord = recoverNativeClosedSingleRecord(
-    table,
+    tableCrop.table,
     pageItems,
     captions,
     rules,
     observedRuns
   )
   const pairedLiteralRows = recoverNativePairedLiteralRowBands(
-    table,
+    tableCrop.table,
     pageItems,
     captions,
     rules,
     observedRuns
   )
   if (pairedLiteralRows) {
-    table = {
-      ...table,
-      structure: {
-        ...table.structure,
-        objects: [
-          ...table.structure.objects.filter((o) => o.label !== 'table row'),
-          ...pairedLiteralRows.rows.map((rect) => ({
-            label: 'table row',
-            score: 1,
-            rect: rect.map((v, n) => v - table.cropRect[n % 2])
-          }))
-        ]
-      }
-    }
+    tableCrop.replaceDetectorObjects(
+      'table row',
+      pairedLiteralRows.rows.map((rect) => ({
+        label: 'table row',
+        score: 1,
+        rect: rect.map((v, n) => v - tableCrop.table.cropRect[n % 2])
+      }))
+    )
   }
-  const rowlessNativeRecords = recoverNativeRowlessPrintedPlan(table, pageItems, captions, rules)
+  const rowlessNativeRecords = recoverNativeRowlessPrintedPlan(
+    tableCrop.table,
+    pageItems,
+    captions,
+    rules
+  )
   const fencedPairedNativeRecords = recoverNativeFencedPairedLiteralPlan(
-    table,
+    tableCrop.table,
     pageItems,
     captions,
     rules
   )
   const observedLiteralNativeRecords = recoverNativeObservedLiteralHeaderRecords(
-    table,
+    tableCrop.table,
     pageItems,
     captions,
     rules,
     observedRuns
   )
   const captionWidthNativeRecords = recoverNativeCaptionWidthLiteralRecords(
-    table,
+    tableCrop.table,
     pageItems,
     captions,
     rules
   )
-  const doubleRuledParameters = recoverNativeDoubleRuledParameterRows(
-    table,
+  const doubleRuledParameters = tableCrop.acceptRecords(
+    recoverNativeDoubleRuledParameterRows(
+      tableCrop.table,
+      pageItems,
+      captions,
+      rules,
+      nativeRecordContext
+    )
+  )
+  const definitionNativeFields = tableCrop.acceptRecords(
+    recoverNativeParameterDefinitionRecords(tableCrop.table, pageItems, captions, rules)
+  )
+  const wrappedNativeFields = tableCrop.acceptRecords(
+    recoverNativeWrappedFieldRecords(tableCrop.table, pageItems, rules)
+  )
+  pageItems = recoverNativeMeasuredGutterTokens(
+    tableCrop.table,
     pageItems,
     captions,
     rules,
-    nativeRecordContext
+    observedRuns
   )
-  if (doubleRuledParameters) table = rebaseTableCrop(table, doubleRuledParameters.cropRect)
-  const definitionNativeFields = recoverNativeParameterDefinitionRecords(
-    table,
+  pageItems = recoverNativePrintedLaneTokens(
+    tableCrop.table,
     pageItems,
     captions,
-    rules
+    rules,
+    observedRuns
   )
-  if (definitionNativeFields) table = rebaseTableCrop(table, definitionNativeFields.cropRect)
-  const wrappedNativeFields = recoverNativeWrappedFieldRecords(table, pageItems, rules)
-  if (wrappedNativeFields) table = rebaseTableCrop(table, wrappedNativeFields.cropRect)
-  pageItems = recoverNativeMeasuredGutterTokens(table, pageItems, captions, rules, observedRuns)
-  pageItems = recoverNativePrintedLaneTokens(table, pageItems, captions, rules, observedRuns)
   const indicatorRecordPlan = recoverNativeIndicatorRecordPlan(
-    table,
+    tableCrop.table,
     pageItems,
     captions,
     rules,
@@ -3362,7 +3342,7 @@ export function refineTable(
   )
   if (indicatorRecordPlan) pageItems = indicatorRecordPlan.pageItems
   const scalarRecordPlan = recoverNativeScalarRecordPlan(
-    table,
+    tableCrop.table,
     pageItems,
     captions,
     rules,
@@ -3370,55 +3350,70 @@ export function refineTable(
   )
   if (scalarRecordPlan) pageItems = scalarRecordPlan.pageItems
   const repeatedTuplePlan = recoverNativeRepeatedTuplePlan(
-    table,
+    tableCrop.table,
     pageItems,
     captions,
     rules,
     observedRuns
   )
   if (repeatedTuplePlan) pageItems = repeatedTuplePlan.pageItems
-  const independentTextRecords = recoverNativeTextRecordGrid(table, pageItems, captions, rules)
-  if (independentTextRecords?.cropRect)
-    table = rebaseTableCrop(table, independentTextRecords.cropRect)
-  table = separateAdjacentNumericPanel(table, pageItems, rules)
-  const originalCrop = table.cropRect
+  const independentTextRecords = recoverNativeTextRecordGrid(
+    tableCrop.table,
+    pageItems,
+    captions,
+    rules
+  )
+  if (independentTextRecords?.cropRect) tableCrop.rebase(independentTextRecords.cropRect)
+  tableCrop.adopt(separateAdjacentNumericPanel(tableCrop.table, pageItems, rules))
+  const originalCrop = tableCrop.table.cropRect
   let rightmostNumericColumn
-  const ruledTerminalColumn = recoverRuledTerminalColumn(table, pageItems, rules, captions)
-  if (ruledTerminalColumn) {
-    table = rebaseTableCrop(table, ruledTerminalColumn.cropRect)
-    const lastColumn = table.structure.objects
-      .filter((o) => o.label === 'table column')
-      .sort((a, b) => a.rect[2] - b.rect[2])
-      .at(-1)
-    lastColumn.rect[2] = ruledTerminalColumn.left - table.cropRect[0]
-    table.structure.objects.push({
-      label: 'table column',
-      score: 1,
-      rect: [
-        ruledTerminalColumn.left - table.cropRect[0],
-        0,
-        ruledTerminalColumn.right - table.cropRect[0],
-        table.cropRect[3] - table.cropRect[1]
-      ]
-    })
-  }
-  const separatedTerminalCrop = recoverSeparatedTerminalRecordsCrop(
-    table,
+  const ruledTerminalColumn = recoverRuledTerminalColumn(
+    tableCrop.table,
     pageItems,
     rules,
     captions
   )
-  if (separatedTerminalCrop) table = rebaseTableCrop(table, separatedTerminalCrop, true)
-  const wideBottomCrop = recoverWideTableBottomCrop(table, pageItems, rules)
-  if (wideBottomCrop) table = rebaseTableCrop(table, wideBottomCrop, true)
-  const completeTerminalSourceRowCrop = recoverCompleteTerminalSourceRowCrop(table, pageItems)
-  if (completeTerminalSourceRowCrop)
-    table = rebaseTableCrop(table, completeTerminalSourceRowCrop, true)
-  const ruledBottomBoundaryCrop = recoverRuledBottomBoundaryCrop(table, pageItems, rules)
-  if (ruledBottomBoundaryCrop) table = rebaseTableCrop(table, ruledBottomBoundaryCrop, true)
+  if (ruledTerminalColumn) {
+    tableCrop.rebase(ruledTerminalColumn.cropRect)
+    const lastColumn = tableCrop.table.structure.objects
+      .filter((o) => o.label === 'table column')
+      .sort((a, b) => a.rect[2] - b.rect[2])
+      .at(-1)
+    lastColumn.rect[2] = ruledTerminalColumn.left - tableCrop.table.cropRect[0]
+    tableCrop.table.structure.objects.push({
+      label: 'table column',
+      score: 1,
+      rect: [
+        ruledTerminalColumn.left - tableCrop.table.cropRect[0],
+        0,
+        ruledTerminalColumn.right - tableCrop.table.cropRect[0],
+        tableCrop.table.cropRect[3] - tableCrop.table.cropRect[1]
+      ]
+    })
+  }
+  const separatedTerminalCrop = recoverSeparatedTerminalRecordsCrop(
+    tableCrop.table,
+    pageItems,
+    rules,
+    captions
+  )
+  if (separatedTerminalCrop) tableCrop.rebase(separatedTerminalCrop, true)
+  const wideBottomCrop = recoverWideTableBottomCrop(tableCrop.table, pageItems, rules)
+  if (wideBottomCrop) tableCrop.rebase(wideBottomCrop, true)
+  const completeTerminalSourceRowCrop = recoverCompleteTerminalSourceRowCrop(
+    tableCrop.table,
+    pageItems
+  )
+  if (completeTerminalSourceRowCrop) tableCrop.rebase(completeTerminalSourceRowCrop, true)
+  const ruledBottomBoundaryCrop = recoverRuledBottomBoundaryCrop(tableCrop.table, pageItems, rules)
+  if (ruledBottomBoundaryCrop) tableCrop.rebase(ruledBottomBoundaryCrop, true)
   const sourceRules = rules
-  const unnumberedTitleCrop = recoverClippedUnnumberedTitleCrop(table, pageItems, sourceRules)
-  if (unnumberedTitleCrop) table = rebaseTableCrop(table, unnumberedTitleCrop)
+  const unnumberedTitleCrop = recoverClippedUnnumberedTitleCrop(
+    tableCrop.table,
+    pageItems,
+    sourceRules
+  )
+  if (unnumberedTitleCrop) tableCrop.rebase(unnumberedTitleCrop)
   // Several aligned dotted leaders can serve as native group underlines.
   // Require separate, substantial segments near the top of a captioned table.
   const dotted = pageItems.filter(
@@ -3445,17 +3440,22 @@ export function refineTable(
   // or through its own stub. Matching header/footer rules and a nearby caption
   // establish ownership independently of that detector edge.
   const captionSeparatedCrop = recoverCaptionSeparatedHeaderCrop(
-    table,
+    tableCrop.table,
     pageItems,
     captions,
     sourceRules
   )
-  if (captionSeparatedCrop) table = rebaseTableCrop(table, captionSeparatedCrop)
-  const modelColumns = table.structure.objects.filter((o) => o.label === 'table column')
-  const closedNumericCrop = recoverClosedNumericFrameCrop(table, pageItems, captions, sourceRules)
-  if (closedNumericCrop) table = rebaseTableCrop(table, closedNumericCrop)
-  const countHeaderFrameCrop = recoverCountHeaderFrameCrop(table, pageItems, sourceRules)
-  if (countHeaderFrameCrop) table = rebaseTableCrop(table, countHeaderFrameCrop)
+  if (captionSeparatedCrop) tableCrop.rebase(captionSeparatedCrop)
+  const modelColumns = tableCrop.table.structure.objects.filter((o) => o.label === 'table column')
+  const closedNumericCrop = recoverClosedNumericFrameCrop(
+    tableCrop.table,
+    pageItems,
+    captions,
+    sourceRules
+  )
+  if (closedNumericCrop) tableCrop.rebase(closedNumericCrop)
+  const countHeaderFrameCrop = recoverCountHeaderFrameCrop(tableCrop.table, pageItems, sourceRules)
+  if (countHeaderFrameCrop) tableCrop.rebase(countHeaderFrameCrop)
   // A page can end with a ruled category heading whose measurements continue
   // on the next page. Matching native column ends bound its clipped label and
   // probability even though there is no closing horizontal stroke.
@@ -3498,13 +3498,8 @@ export function refineTable(
       Math.abs(tail[0].baseline - tail[1].baseline) < tail[0].height * 0.2 &&
       tail.every((i) => i.rect[3] > originalCrop[3])
     ) {
-      table = rebaseTableCrop(table, [
-        originalCrop[0],
-        originalCrop[1],
-        originalCrop[2],
-        ends[0][3]
-      ])
-      table.structure.objects.push({
+      tableCrop.rebase([originalCrop[0], originalCrop[1], originalCrop[2], ends[0][3]])
+      tableCrop.table.structure.objects.push({
         label: 'table row',
         score: 1,
         rect: [
@@ -3560,7 +3555,7 @@ export function refineTable(
               /^[-+−]?\d+(?:\.\d+)?(?:\s*\([−–+\d., -]+\))?$/.test(i.text.trim())))
       )
     )
-      table = rebaseTableCrop(table, [
+      tableCrop.rebase([
         originalCrop[0],
         originalCrop[1],
         originalCrop[2],
@@ -3607,13 +3602,13 @@ export function refineTable(
           /^\d+(?:\.\d+)?%?$/.test(i.text)
       ).length >= 4
     ) {
-      table = rebaseTableCrop(table, [
+      tableCrop.rebase([
         originalCrop[0],
         Math.min(...leading.map((i) => i.rect[1])) - 1,
         originalCrop[2],
         originalCrop[3]
       ])
-      const firstRow = table.structure.objects
+      const firstRow = tableCrop.table.structure.objects
         .filter((o) => o.label === 'table row')
         .sort((a, b) => a.rect[1] - b.rect[1])[0]
       if (firstRow) firstRow.rect[1] = 0
@@ -3667,12 +3662,7 @@ export function refineTable(
         ).length >= 2
     )
     if (clippedValues.length >= (continuedCountTable ? 3 : 1))
-      table = rebaseTableCrop(table, [
-        originalCrop[0],
-        originalCrop[1],
-        sideRule[2] + 1,
-        originalCrop[3]
-      ])
+      tableCrop.rebase([originalCrop[0], originalCrop[1], sideRule[2] + 1, originalCrop[3]])
   }
   const border = horizontalRules.find((header) => {
     const width = header[2] - header[0]
@@ -3760,12 +3750,12 @@ export function refineTable(
       border[2] + 2,
       originalCrop[3]
     ]
-    table = rebaseTableCrop(table, cropRect)
+    tableCrop.rebase(cropRect)
   }
   // A continued two-column grid may start above the detector crop. Require
   // a label/value pair enclosed by three vertical borders and a shared bottom
   // rule; nearby prose alone cannot extend the table.
-  if (modelColumns.length === 2 && table.cropRect === originalCrop) {
+  if (modelColumns.length === 2 && tableCrop.table.cropRect === originalCrop) {
     const above = pageItems.filter(
       (i) =>
         i.horizontal &&
@@ -3807,41 +3797,46 @@ export function refineTable(
     ) {
       const cropRect = [...originalCrop]
       cropRect[1] = Math.min(...above.map((i) => i.rect[1])) - 1
-      table = rebaseTableCrop(table, cropRect)
+      tableCrop.rebase(cropRect)
     }
   }
   const segmentedLeafHeader = recoverSegmentedLeafHeaderBand(
-    table,
+    tableCrop.table,
     pageItems,
     captions,
     sourceRules
   )
   if (segmentedLeafHeader) {
-    table = rebaseTableCrop(table, segmentedLeafHeader.cropRect)
-    table.structure.objects = table.structure.objects.filter(
+    tableCrop.rebase(segmentedLeafHeader.cropRect)
+    tableCrop.table.structure.objects = tableCrop.table.structure.objects.filter(
       (o) =>
         !['table column', 'table column header'].includes(o.label) &&
         !(
           o.label === 'table row' &&
-          (o.rect[1] + o.rect[3]) / 2 + table.cropRect[1] < segmentedLeafHeader.headerRect[3]
+          (o.rect[1] + o.rect[3]) / 2 + tableCrop.table.cropRect[1] <
+            segmentedLeafHeader.headerRect[3]
         )
     )
-    const headerRect = segmentedLeafHeader.headerRect.map((v, n) => v - table.cropRect[n % 2])
-    table.structure.objects.push(
+    const headerRect = segmentedLeafHeader.headerRect.map(
+      (v, n) => v - tableCrop.table.cropRect[n % 2]
+    )
+    tableCrop.table.structure.objects.push(
       { label: 'table row', score: 1, rect: headerRect },
       { label: 'table column header', score: 1, rect: headerRect },
       ...segmentedLeafHeader.columnRects.map((rect) => ({
         label: 'table column',
         score: 1,
-        rect: rect.map((v, n) => v - table.cropRect[n % 2])
+        rect: rect.map((v, n) => v - tableCrop.table.cropRect[n % 2])
       }))
     )
   }
-  const demographicRecords = recoverDemographicRecords(table, pageItems, captions, rules)
-  if (demographicRecords?.cropRect) table = rebaseTableCrop(table, demographicRecords.cropRect)
-  const coefficientGrid = recoverSectionedCoefficientsGrid(table, pageItems, rules)
-  if (coefficientGrid) table = rebaseTableCrop(table, coefficientGrid.cropRect)
-  const ruledColumnGrid = recoverRuledColumnGrid(table, pageItems, captions, sourceRules)
+  const demographicRecords = tableCrop.acceptOptionalCrop(
+    recoverDemographicRecords(tableCrop.table, pageItems, captions, rules)
+  )
+  const coefficientGrid = tableCrop.acceptRecords(
+    recoverSectionedCoefficientsGrid(tableCrop.table, pageItems, rules)
+  )
+  const ruledColumnGrid = recoverRuledColumnGrid(tableCrop.table, pageItems, captions, sourceRules)
   if (ruledColumnGrid?.ownedTokens instanceof Set && rulePaintBounds instanceof Map) {
     const crop = ruledColumnGrid.cropRect
     const edges = sourceRules.filter(
@@ -3873,116 +3868,80 @@ export function refineTable(
         ruledColumnGrid.cropRect = expanded
     }
   }
-  if (ruledColumnGrid) table = rebaseTableCrop(table, ruledColumnGrid.cropRect)
-  const ruledHeaderGrid = recoverRuledHeaderGrid(table, pageItems, captions, sourceRules)
-  if (ruledHeaderGrid?.cropRect) table = rebaseTableCrop(table, ruledHeaderGrid.cropRect)
-  const clippedHeader = recoverClippedColumnHeader(table, pageItems, rules, captions)
+  tableCrop.acceptRecords(ruledColumnGrid)
+  const ruledHeaderGrid = tableCrop.acceptOptionalCrop(
+    recoverRuledHeaderGrid(tableCrop.table, pageItems, captions, sourceRules)
+  )
+  const clippedHeader = recoverClippedColumnHeader(tableCrop.table, pageItems, rules, captions)
   if (clippedHeader) {
-    table = rebaseTableCrop(table, clippedHeader.cropRect)
-    const rect = clippedHeader.rect.map((v, i) => v - table.cropRect[i % 2])
-    table.structure.objects.push(
+    tableCrop.rebase(clippedHeader.cropRect)
+    const rect = clippedHeader.rect.map((v, i) => v - tableCrop.table.cropRect[i % 2])
+    tableCrop.table.structure.objects.push(
       { label: 'table row', rect, score: 1 },
       { label: 'table column header', rect, score: 1 },
       ...(clippedHeader.spans ?? []).map((span) => ({
         label: 'table spanning cell',
-        rect: span.map((v, i) => v - table.cropRect[i % 2]),
+        rect: span.map((v, i) => v - tableCrop.table.cropRect[i % 2]),
         score: 1
       }))
     )
   }
-  const headerlessRecords = recoverHeaderlessRuledRecords(table, pageItems, captions, rules)
-  if (headerlessRecords) table = rebaseTableCrop(table, headerlessRecords.cropRect)
-  const intervalRecords = recoverRuledIntervalRecords(table, pageItems, captions, rules)
-  if (intervalRecords) table = rebaseTableCrop(table, intervalRecords.cropRect)
-  const alleleGrid = recoverAlleleDistributionGrid(table, pageItems, captions, rules)
-  if (alleleGrid) table = rebaseTableCrop(table, alleleGrid.cropRect)
-  const regressionBlocks = recoverRepeatedRegressionGrid(table, pageItems, captions, rules)
-  if (regressionBlocks) table = rebaseTableCrop(table, regressionBlocks.cropRect)
-  const wrappedSummaryGrid = recoverWrappedSummaryGrid(table, pageItems, captions, rules)
-  const comparisonRecords =
-    wrappedSummaryGrid ||
-    (ruledColumnGrid?.headerRows?.length === 1 && ruledColumnGrid.spans?.length === 0)
-      ? undefined
-      : recoverRuledComparisonRecords(table, pageItems, captions, rules)
-  if (comparisonRecords) table = rebaseTableCrop(table, comparisonRecords.cropRect)
-  const recordCandidate = recoverRecordGrid(table, pageItems, captions, rules)
-  if (recordCandidate?.cropRect) table = rebaseTableCrop(table, recordCandidate.cropRect)
-  const cohortRecords = recoverCohortDistributionRecords(table, pageItems, sourceRules)
-  if (cohortRecords) table = rebaseTableCrop(table, cohortRecords.cropRect)
-  const longQuestionGrid = recoverNativeQuestionRecordGrid(table, pageItems, captions, sourceRules)
-  if (longQuestionGrid?.cropRect) table = rebaseTableCrop(table, longQuestionGrid.cropRect)
-  const sparseModelGrid = recoverNativeSparseModelRecordGrid(
-    table,
-    pageItems,
-    captions,
-    sourceRules
-  )
-  if (sparseModelGrid?.cropRect) table = rebaseTableCrop(table, sparseModelGrid.cropRect)
-  const nativeCohortGrid = recoverNativeCohortRecordGrid(table, pageItems, captions, sourceRules)
-  if (nativeCohortGrid?.cropRect) table = rebaseTableCrop(table, nativeCohortGrid.cropRect)
-  const questionnaireGrid = recoverQuestionnaireGrid(table, pageItems, captions, sourceRules)
-  if (questionnaireGrid) table = rebaseTableCrop(table, questionnaireGrid.cropRect)
-  const studyParagraphGrid = recoverStudyParagraphGrid(table, pageItems, captions, sourceRules)
-  if (studyParagraphGrid) table = rebaseTableCrop(table, studyParagraphGrid.cropRect)
-  const parallelCountLists = recoverParallelCountLists(table, pageItems, captions, sourceRules)
-  if (parallelCountLists) table = rebaseTableCrop(table, parallelCountLists.cropRect)
-  const cohortSummaryRows = recoverCohortSummaryRows(table, pageItems, captions, sourceRules)
-  if (cohortSummaryRows) table = rebaseTableCrop(table, cohortSummaryRows.cropRect)
-  const pairedIntervalGrid = recoverPairedIntervalGrid(table, pageItems, captions, sourceRules)
-  if (pairedIntervalGrid) table = rebaseTableCrop(table, pairedIntervalGrid.cropRect)
-  const closedCellGrid = recoverClosedCellGrid(table, pageItems, captions, sourceRules)
-  const twoCohortSections = recoverTwoCohortSectionGrid(table, pageItems, captions, sourceRules)
-  if (twoCohortSections?.cropRect) table = rebaseTableCrop(table, twoCohortSections.cropRect)
-  const programGrid = recoverRuledProgramGrid(table, pageItems, captions, sourceRules)
-  if (programGrid?.cropRect) table = rebaseTableCrop(table, programGrid.cropRect)
-  const scaleCohortGrid = recoverRuledScaleCohortGrid(table, pageItems, captions, sourceRules)
-  const surveyRecordGrid = recoverRuledSurveyRecordGrid(table, pageItems, captions, sourceRules)
-  const resourceCohortGrid = recoverResourceCohortRecords(table, pageItems, captions, sourceRules)
-  if (resourceCohortGrid?.cropRect) table = rebaseTableCrop(table, resourceCohortGrid.cropRect)
-  const wrappedCohortStatistics = recoverWrappedCohortStatistics(
-    table,
-    pageItems,
-    captions,
-    sourceRules
-  )
-  const sharedScoreGrid = recoverSharedScoreTimepointGrid(table, pageItems, captions, sourceRules)
-  if (sharedScoreGrid) table = rebaseTableCrop(table, sharedScoreGrid.cropRect)
-  const equalFontStackGrid = recoverNativeEqualFontStackRecordGrid(
-    table,
-    pageItems,
-    captions,
-    sourceRules
-  )
-  if (equalFontStackGrid?.cropRect) table = rebaseTableCrop(table, equalFontStackGrid.cropRect)
+  const {
+    headerlessRecords,
+    intervalRecords,
+    alleleGrid,
+    regressionBlocks,
+    wrappedSummaryGrid,
+    comparisonRecords,
+    recordCandidate,
+    cohortRecords,
+    longQuestionGrid,
+    sparseModelGrid,
+    nativeCohortGrid,
+    questionnaireGrid,
+    studyParagraphGrid,
+    parallelCountLists,
+    cohortSummaryRows,
+    pairedIntervalGrid,
+    closedCellGrid,
+    twoCohortSections,
+    programGrid,
+    scaleCohortGrid,
+    surveyRecordGrid,
+    resourceCohortGrid,
+    wrappedCohortStatistics,
+    sharedScoreGrid,
+    equalFontStackGrid
+  } = tableCrop.recoverRecordGrids(pageItems, captions, rules, sourceRules, ruledColumnGrid)
   const scientificLeafProof = proveNativeScientificLeafGutters(
-    table,
+    tableCrop.table,
     pageItems,
     captions,
     sourceRules
   )
   const scientificLeafGrid = recoverNativeScientificLeafRecordGrid(
-    table,
+    tableCrop.table,
     pageItems,
     captions,
     sourceRules,
     scientificLeafProof
   )
-  let [left, top, right, bottom] = table.cropRect
+  let [left, top, right, bottom] = tableCrop.table.cropRect
   const coefficientRecordGrid = recoverNativeCoefficientRecordGrid(
-    table,
+    tableCrop.table,
     pageItems,
     captions,
     sourceRules
   )
   const fencedCohortGrid = recoverNativeFencedCohortGrid(
-    table,
+    tableCrop.table,
     originalPageItems,
     captions,
     sourceRules,
     nativeRecordContext
   )
   const sparseCitedHierarchyGrid = recoverNativeSparseCitedHierarchyGrid(
-    table,
+    tableCrop.table,
     originalPageItems,
     captions,
     sourceRules,
@@ -3991,7 +3950,7 @@ export function refineTable(
   const fourRuleRecordGrid =
     !fencedCohortGrid && !sparseCitedHierarchyGrid
       ? recoverNativeFourRuleRecordGrid(
-          table,
+          tableCrop.table,
           originalPageItems,
           captions,
           sourceRules,
@@ -4002,77 +3961,95 @@ export function refineTable(
     fencedCohortGrid ??
     sparseCitedHierarchyGrid ??
     fourRuleRecordGrid ??
-    recoverNativeOverlappingLiteralColumns(table, pageItems, sourceRules) ??
-    recoverDashedNarrativeRecords(table, pageItems, sourceRules) ??
+    recoverNativeOverlappingLiteralColumns(tableCrop.table, pageItems, sourceRules) ??
+    recoverDashedNarrativeRecords(tableCrop.table, pageItems, sourceRules) ??
     nativeTwoTierParentHeader ??
     nativeClosedRecords ??
     indicatorRecordPlan?.grid ??
     recoverNativeCitedProseRecordGrid(
-      table,
+      tableCrop.table,
       pageItems,
       captions,
       sourceRules,
       nativeRecordContext
     ) ??
-    recoverNativeProseLaneRecords(table, pageItems, captions, sourceRules, nativeRecordContext) ??
-    recoverNativeIndexedDirectoryGrid(table, pageItems, sourceRules) ??
-    recoverNativeRuledPairedRecordGrid(table, pageItems, sourceRules) ??
-    recoverCompleteNativeLeafRecords(table, pageItems, captions, sourceRules) ??
-    recoverNativeRepeatedMetricSourceGrid(table, pageItems, captions, sourceRules, observedRuns) ??
-    recoverNativeSparseComparisonGrid(table, pageItems, captions, sourceRules) ??
+    recoverNativeProseLaneRecords(
+      tableCrop.table,
+      pageItems,
+      captions,
+      sourceRules,
+      nativeRecordContext
+    ) ??
+    recoverNativeIndexedDirectoryGrid(tableCrop.table, pageItems, sourceRules) ??
+    recoverNativeRuledPairedRecordGrid(tableCrop.table, pageItems, sourceRules) ??
+    recoverCompleteNativeLeafRecords(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverNativeRepeatedMetricSourceGrid(
+      tableCrop.table,
+      pageItems,
+      captions,
+      sourceRules,
+      observedRuns
+    ) ??
+    recoverNativeSparseComparisonGrid(tableCrop.table, pageItems, captions, sourceRules) ??
     recoverNativeSegmentedStubRecords(
-      table,
+      tableCrop.table,
       pageItems,
       captions,
       sourceRules,
       nativeRecordContext
     ) ??
-    recoverNativeWrappedMathRecords(table, pageItems, captions, sourceRules) ??
-    recoverNativeMathFieldRecords(table, pageItems, captions, sourceRules) ??
+    recoverNativeWrappedMathRecords(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverNativeMathFieldRecords(tableCrop.table, pageItems, captions, sourceRules) ??
     scalarRecordPlan?.grid ??
     repeatedTuplePlan?.grid ??
     independentTextRecords ??
-    recoverNativePairedParentRecordGrid(table, pageItems, captions, sourceRules) ??
-    recoverNativeStackedRecordGrid(table, pageItems, captions, sourceRules) ??
-    recoverNativeSharedPairRecordGrid(table, pageItems, captions, sourceRules) ??
-    recoverNativePairedTextRecordGrid(table, pageItems, captions, sourceRules, adjacent) ??
+    recoverNativePairedParentRecordGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverNativeStackedRecordGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverNativeSharedPairRecordGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverNativePairedTextRecordGrid(
+      tableCrop.table,
+      pageItems,
+      captions,
+      sourceRules,
+      adjacent
+    ) ??
     recoverNativeOrdinalWrappedRecordGrid(
-      table,
+      tableCrop.table,
       pageItems,
       captions,
       sourceRules,
       nativeRecordContext
     ) ??
-    recoverNativeSingleMathRecordGrid(table, pageItems, captions, sourceRules) ??
-    recoverNativeCitedMeasurementGrid(table, pageItems, captions, sourceRules) ??
-    recoverNativeConfigurationGrid(table, pageItems, captions, sourceRules) ??
-    recoverNativeSymbolDefinitionGrid(table, pageItems, captions, sourceRules) ??
-    recoverNativeWrappedCountNarrativeGrid(table, pageItems, captions, sourceRules) ??
+    recoverNativeSingleMathRecordGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverNativeCitedMeasurementGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverNativeConfigurationGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverNativeSymbolDefinitionGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverNativeWrappedCountNarrativeGrid(tableCrop.table, pageItems, captions, sourceRules) ??
     recoverNativeSegmentedScientificGrid(
-      table,
+      tableCrop.table,
       pageItems,
       captions,
       sourceRules,
       nativeRecordContext
     ) ??
-    recoverNativeRuledFormulaGrid(table, pageItems, captions, sourceRules) ??
-    recoverNativeGroupedParameterGrid(table, pageItems, captions, sourceRules) ??
-    recoverNativeMeasuredRecordGrid(table, pageItems, captions, sourceRules) ??
-    recoverNativeHeaderOwnershipGrid(table, pageItems, captions, sourceRules) ??
-    recoverSmallCompleteRecordGrid(table, pageItems, captions, sourceRules) ??
+    recoverNativeRuledFormulaGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverNativeGroupedParameterGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverNativeMeasuredRecordGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverNativeHeaderOwnershipGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverSmallCompleteRecordGrid(tableCrop.table, pageItems, captions, sourceRules) ??
     scientificLeafGrid ??
     equalFontStackGrid ??
     coefficientRecordGrid ??
-    recoverNativePairedRecordGrid(table, pageItems, captions, sourceRules) ??
-    recoverNativeGroupedFlagRecordGrid(table, pageItems, captions, sourceRules) ??
+    recoverNativePairedRecordGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverNativeGroupedFlagRecordGrid(tableCrop.table, pageItems, captions, sourceRules) ??
     (ruledColumnGrid?.repair === 'native-body-records-recovered' ? ruledColumnGrid : undefined) ??
-    recoverRuledSparseSummaryRecords(table, pageItems, captions, sourceRules) ??
+    recoverRuledSparseSummaryRecords(tableCrop.table, pageItems, captions, sourceRules) ??
     longQuestionGrid ??
     sparseModelGrid ??
     nativeCohortGrid ??
     (closedCellGrid?.repair === 'native-body-records-recovered' ? closedCellGrid : undefined) ??
-    recoverWrappedCountPairsGrid(table, pageItems, captions, sourceRules) ??
-    recoverSampleQualifiedSparseCohortGrid(table, pageItems, captions, sourceRules) ??
+    recoverWrappedCountPairsGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverSampleQualifiedSparseCohortGrid(tableCrop.table, pageItems, captions, sourceRules) ??
     twoCohortSections ??
     programGrid ??
     scaleCohortGrid ??
@@ -4086,23 +4063,23 @@ export function refineTable(
     cohortSummaryRows ??
     pairedIntervalGrid ??
     (closedCellGrid?.headerRows.some((r) => r > 1) ? closedCellGrid : undefined) ??
-    recoverCompactNumericHeader(table, pageItems) ??
-    recoverSingleValueGrid(table, pageItems, captions, sourceRules) ??
-    recoverMixedCohortSummaries(table, pageItems) ??
-    recoverClinicalCountSections(table, pageItems, sourceRules) ??
-    recoverNumberedModelSections(table, pageItems, sourceRules) ??
-    recoverNestedCountRecords(table, pageItems) ??
-    recoverWrappedRepeatedMeasures(table, pageItems, sourceRules) ??
-    recoverRepeatedLeafSections(table, pageItems, sourceRules) ??
-    recoverAdditiveCohortRecords(table, pageItems, sourceRules) ??
-    recoverSectionLocalColumns(table, pageItems, sourceRules) ??
-    recoverRuledComparisonPanel(table, pageItems, rules) ??
-    recoverRuledCategoricalRecords(table, pageItems, sourceRules) ??
-    recoverNestedMeasureRecords(table, pageItems, sourceRules) ??
-    recoverIdentifierRecords(table, pageItems, sourceRules) ??
-    recoverPairedOutcomeRecords(table, pageItems, sourceRules) ??
+    recoverCompactNumericHeader(tableCrop.table, pageItems) ??
+    recoverSingleValueGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverMixedCohortSummaries(tableCrop.table, pageItems) ??
+    recoverClinicalCountSections(tableCrop.table, pageItems, sourceRules) ??
+    recoverNumberedModelSections(tableCrop.table, pageItems, sourceRules) ??
+    recoverNestedCountRecords(tableCrop.table, pageItems) ??
+    recoverWrappedRepeatedMeasures(tableCrop.table, pageItems, sourceRules) ??
+    recoverRepeatedLeafSections(tableCrop.table, pageItems, sourceRules) ??
+    recoverAdditiveCohortRecords(tableCrop.table, pageItems, sourceRules) ??
+    recoverSectionLocalColumns(tableCrop.table, pageItems, sourceRules) ??
+    recoverRuledComparisonPanel(tableCrop.table, pageItems, rules) ??
+    recoverRuledCategoricalRecords(tableCrop.table, pageItems, sourceRules) ??
+    recoverNestedMeasureRecords(tableCrop.table, pageItems, sourceRules) ??
+    recoverIdentifierRecords(tableCrop.table, pageItems, sourceRules) ??
+    recoverPairedOutcomeRecords(tableCrop.table, pageItems, sourceRules) ??
     cohortRecords ??
-    recoverRepeatedVisitGrid(table, pageItems, captions, sourceRules) ??
+    recoverRepeatedVisitGrid(tableCrop.table, pageItems, captions, sourceRules) ??
     headerlessRecords ??
     intervalRecords ??
     alleleGrid ??
@@ -4110,46 +4087,46 @@ export function refineTable(
     comparisonRecords ??
     ruledColumnGrid ??
     ruledHeaderGrid ??
-    recoverVerticalRuleGrid(table, pageItems, captions, sourceRules) ??
-    recoverRuledTimeSeriesGrid(table, pageItems, captions, sourceRules) ??
-    recoverCountDistributionGrid(table, pageItems, captions, sourceRules) ??
-    recoverCountedCategoryGrid(table, pageItems, captions, sourceRules) ??
-    recoverRuledCategoryGrid(table, pageItems, captions, sourceRules) ??
+    recoverVerticalRuleGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverRuledTimeSeriesGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverCountDistributionGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverCountedCategoryGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverRuledCategoryGrid(tableCrop.table, pageItems, captions, sourceRules) ??
     coefficientGrid ??
-    table.wrappedCountGrid ??
-    recoverSegmentedRecordGrid(table, pageItems, sourceRules) ??
-    recoverRepeatedCountSections(table, pageItems, captions, rules) ??
-    recoverRepeatedUnitGrid(table, pageItems, captions, sourceRules) ??
-    recoverRepeatedHeaderGrid(table, pageItems, captions, sourceRules) ??
-    recoverPairedCountGrid(table, pageItems, captions) ??
-    recoverNativeHeaderGrid(table, pageItems, captions, sourceRules) ??
-    recoverRuledNarrativeGrid(table, pageItems, captions, rules, sourceRules) ??
-    recoverNumberedMatrix(table, pageItems, captions, rules) ??
-    recoverWrappedProportionGrid(table, pageItems, captions, rules) ??
-    recoverPairedDeviationGrid(table, pageItems, captions, rules) ??
-    recoverNumberedCaseGrid(table, pageItems, captions, rules) ??
-    recoverSingleRowContinuation(table, pageItems, captions, rules) ??
-    recoverEnrichmentGrid(table, pageItems, captions) ??
-    recoverDeviationGrid(table, pageItems, captions) ??
-    recoverRegressionGrid(table, pageItems, captions) ??
-    recoverRuledEffectGrid(table, pageItems, captions, rules) ??
-    recoverEstimateIntervalGrid(table, pageItems, captions) ??
-    recoverMixedCohortGrid(table, pageItems, captions) ??
-    recoverStratifiedIntervalGrid(table, pageItems, captions) ??
-    recoverBinaryComparisonGrid(table, pageItems, captions) ??
-    recoverCodedRecordGrid(table, pageItems, captions, rules) ??
-    recoverRuledTimepointGrid(table, pageItems, captions, rules) ??
-    recoverAnchoredStubGrid(table, pageItems, captions, rules) ??
-    recoverAlignedNumericGrid(table, pageItems, captions, rules) ??
-    recoverRepeatedComparisonGrid(table, pageItems, captions) ??
-    recoverCurrencySummaryGrid(table, pageItems, captions) ??
+    tableCrop.table.wrappedCountGrid ??
+    recoverSegmentedRecordGrid(tableCrop.table, pageItems, sourceRules) ??
+    recoverRepeatedCountSections(tableCrop.table, pageItems, captions, rules) ??
+    recoverRepeatedUnitGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverRepeatedHeaderGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverPairedCountGrid(tableCrop.table, pageItems, captions) ??
+    recoverNativeHeaderGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverRuledNarrativeGrid(tableCrop.table, pageItems, captions, rules, sourceRules) ??
+    recoverNumberedMatrix(tableCrop.table, pageItems, captions, rules) ??
+    recoverWrappedProportionGrid(tableCrop.table, pageItems, captions, rules) ??
+    recoverPairedDeviationGrid(tableCrop.table, pageItems, captions, rules) ??
+    recoverNumberedCaseGrid(tableCrop.table, pageItems, captions, rules) ??
+    recoverSingleRowContinuation(tableCrop.table, pageItems, captions, rules) ??
+    recoverEnrichmentGrid(tableCrop.table, pageItems, captions) ??
+    recoverDeviationGrid(tableCrop.table, pageItems, captions) ??
+    recoverRegressionGrid(tableCrop.table, pageItems, captions) ??
+    recoverRuledEffectGrid(tableCrop.table, pageItems, captions, rules) ??
+    recoverEstimateIntervalGrid(tableCrop.table, pageItems, captions) ??
+    recoverMixedCohortGrid(tableCrop.table, pageItems, captions) ??
+    recoverStratifiedIntervalGrid(tableCrop.table, pageItems, captions) ??
+    recoverBinaryComparisonGrid(tableCrop.table, pageItems, captions) ??
+    recoverCodedRecordGrid(tableCrop.table, pageItems, captions, rules) ??
+    recoverRuledTimepointGrid(tableCrop.table, pageItems, captions, rules) ??
+    recoverAnchoredStubGrid(tableCrop.table, pageItems, captions, rules) ??
+    recoverAlignedNumericGrid(tableCrop.table, pageItems, captions, rules) ??
+    recoverRepeatedComparisonGrid(tableCrop.table, pageItems, captions) ??
+    recoverCurrencySummaryGrid(tableCrop.table, pageItems, captions) ??
     wrappedSummaryGrid ??
     demographicRecords ??
-    recoverBaselineComparisonGrid(table, pageItems, captions) ??
-    recoverResponseScaleGrid(table, pageItems, captions, rules) ??
-    recoverLongitudinalSummaryGrid(table, pageItems, captions, rules) ??
-    recoverFollowupGrid(table, pageItems, captions, rules) ??
-    recoverThresholdSweepGrid(table, pageItems) ??
+    recoverBaselineComparisonGrid(tableCrop.table, pageItems, captions) ??
+    recoverResponseScaleGrid(tableCrop.table, pageItems, captions, rules) ??
+    recoverLongitudinalSummaryGrid(tableCrop.table, pageItems, captions, rules) ??
+    recoverFollowupGrid(tableCrop.table, pageItems, captions, rules) ??
+    recoverThresholdSweepGrid(tableCrop.table, pageItems) ??
     recordCandidate ??
     closedCellGrid
   // Keep the rightmost-lane crop recovery on detector-owned tables. A native
@@ -4158,83 +4135,92 @@ export function refineTable(
   // recovered lane.
   if (!recordGrid) {
     rightmostNumericColumn = recoverNativeRightmostNumericColumn(
-      table,
+      tableCrop.table,
       pageItems,
       rules,
       captions,
       recordGrid
     )
     if (rightmostNumericColumn) {
-      table = rebaseTableCrop(table, rightmostNumericColumn.cropRect, true)
-      const lastColumn = table.structure.objects
+      tableCrop.rebase(rightmostNumericColumn.cropRect, true)
+      const lastColumn = tableCrop.table.structure.objects
         .filter((o) => o.label === 'table column')
         .sort((a, b) => a.rect[2] - b.rect[2])
         .at(-1)
       if (lastColumn) {
-        lastColumn.rect[2] = rightmostNumericColumn.left - table.cropRect[0]
-        table.structure.objects.push({
+        lastColumn.rect[2] = rightmostNumericColumn.left - tableCrop.table.cropRect[0]
+        tableCrop.table.structure.objects.push({
           label: 'table column',
           score: 1,
           rect: [
-            rightmostNumericColumn.left - table.cropRect[0],
+            rightmostNumericColumn.left - tableCrop.table.cropRect[0],
             0,
-            rightmostNumericColumn.right - table.cropRect[0],
-            table.cropRect[3] - table.cropRect[1]
+            rightmostNumericColumn.right - tableCrop.table.cropRect[0],
+            tableCrop.table.cropRect[3] - tableCrop.table.cropRect[1]
           ]
         })
       }
-      ;[left, top, right, bottom] = table.cropRect
+      ;[left, top, right, bottom] = tableCrop.table.cropRect
     }
   }
   if (!recordGrid)
-    pageItems = recoverNativeFencedScalarTokens(table, pageItems, sourceRules, observedRuns)
+    pageItems = recoverNativeFencedScalarTokens(
+      tableCrop.table,
+      pageItems,
+      sourceRules,
+      observedRuns
+    )
   if (
     (recordGrid === closedCellGrid ||
       recordGrid?.repair === 'native-body-records-recovered' ||
       recordGrid?.repair === 'native-count-footer-crop-recovered') &&
     recordGrid?.cropRect &&
-    recordGrid.cropRect.some((v, n) => v !== table.cropRect[n])
+    recordGrid.cropRect.some((v, n) => v !== tableCrop.table.cropRect[n])
   ) {
-    table = rebaseTableCrop(table, recordGrid.cropRect, true)
-    ;[left, top, right, bottom] = table.cropRect
+    tableCrop.rebase(recordGrid.cropRect, true)
+    ;[left, top, right, bottom] = tableCrop.table.cropRect
   }
-  const sideBySideCrop = recoverClippedSideBySideCrop(table, pageItems)
+  const sideBySideCrop = recoverClippedSideBySideCrop(tableCrop.table, pageItems)
   if (sideBySideCrop) {
-    table = rebaseTableCrop(table, sideBySideCrop, true)
-    ;[left, top, right, bottom] = table.cropRect
+    tableCrop.rebase(sideBySideCrop, true)
+    ;[left, top, right, bottom] = tableCrop.table.cropRect
   }
-  const clippedLeftLabelCrop = recoverClippedLeftLabelCrop(table, pageItems)
+  const clippedLeftLabelCrop = recoverClippedLeftLabelCrop(tableCrop.table, pageItems)
   if (clippedLeftLabelCrop) {
-    table = rebaseTableCrop(table, clippedLeftLabelCrop, true)
-    ;[left, top, right, bottom] = table.cropRect
+    tableCrop.rebase(clippedLeftLabelCrop, true)
+    ;[left, top, right, bottom] = tableCrop.table.cropRect
   }
-  const clippedRightLabelCrop = recoverClippedRightLabelCrop(table, pageItems, sourceRules)
+  const clippedRightLabelCrop = recoverClippedRightLabelCrop(
+    tableCrop.table,
+    pageItems,
+    sourceRules
+  )
   if (clippedRightLabelCrop) {
-    table = rebaseTableCrop(table, clippedRightLabelCrop, true)
-    ;[left, top, right, bottom] = table.cropRect
+    tableCrop.rebase(clippedRightLabelCrop, true)
+    ;[left, top, right, bottom] = tableCrop.table.cropRect
   }
-  const clippedSimpleBody = recoverClippedSimpleBodyCrop(table, pageItems, captions)
+  const clippedSimpleBody = recoverClippedSimpleBodyCrop(tableCrop.table, pageItems, captions)
   if (clippedSimpleBody) {
-    table = rebaseTableCrop(table, clippedSimpleBody.cropRect, true)
-    const firstColumn = table.structure.objects
+    tableCrop.rebase(clippedSimpleBody.cropRect, true)
+    const firstColumn = tableCrop.table.structure.objects
       .filter((object) => object.label === 'table column')
       .sort((a, b) => a.rect[0] - b.rect[0])[0]
     if (firstColumn)
       firstColumn.rect[0] = Math.min(
         firstColumn.rect[0],
-        clippedSimpleBody.left - table.cropRect[0]
+        clippedSimpleBody.left - tableCrop.table.cropRect[0]
       )
-    ;[left, top, right, bottom] = table.cropRect
+    ;[left, top, right, bottom] = tableCrop.table.cropRect
   }
-  const groupedStubRowRecovered = recoverGroupedStubSourceRow(table, pageItems)
-  const objects = table.structure.objects.map((o) => ({
+  const groupedStubRowRecovered = recoverGroupedStubSourceRow(tableCrop.table, pageItems)
+  const objects = tableCrop.table.structure.objects.map((o) => ({
     ...o,
     rect: o.rect.map((v, i) => v + (i % 2 ? top : left))
   }))
   const issues = new Set(),
-    repairs = table.wrappedCountGrid
+    repairs = tableCrop.table.wrappedCountGrid
       ? ['wrapped-count-grid-recovered']
-      : table.recoveredGrid
+      : tableCrop.table.recoveredGrid
         ? ['closed-numeric-grid-recovered']
         : []
   if (nativeIntervalColumns) repairs.push('native-ruled-interval-columns-recovered')
@@ -4250,7 +4236,7 @@ export function refineTable(
   if (rightmostNumericColumn?.repair) repairs.push(rightmostNumericColumn.repair)
   if (groupedStubRowRecovered) repairs.push('grouped-stub-row-recovered')
   if (recordGrid?.repair) repairs.push(recordGrid.repair)
-  if (table.cropRect !== originalCrop) repairs.push('captioned-rule-crop-recovered')
+  if (tableCrop.table.cropRect !== originalCrop) repairs.push('captioned-rule-crop-recovered')
   const rows = []
   // Remove duplicate row predictions by containment overlap, preserving the higher score.
   for (const row of objects
@@ -4277,13 +4263,16 @@ export function refineTable(
       repairs.push('duplicate-column-removed')
     }
   }
-  if (!recordGrid) recoverSourceWideMathColumns(table, columns, pageItems, top, bottom, repairs)
+  if (!recordGrid)
+    recoverSourceWideMathColumns(tableCrop.table, columns, pageItems, top, bottom, repairs)
   // Rotated continuations occasionally lose one narrow data column in the
   // structure prediction. A populated source cluster in a large model gap is
   // stronger evidence than the empty prediction on either side; insert one
   // source-bounded column and let the normal cell resolver handle its text.
-  if (table.readingRotation === 90 || table.readingRotation === 270) {
-    const source = pageItems.filter((item) => item.horizontal && inside(table.cropRect, item))
+  if (tableCrop.table.readingRotation === 90 || tableCrop.table.readingRotation === 270) {
+    const source = pageItems.filter(
+      (item) => item.horizontal && inside(tableCrop.table.cropRect, item)
+    )
     for (let index = 0; index < columns.length - 1; index++) {
       const gapStart = columns[index].rect[2]
       const gapEnd = columns[index + 1].rect[0]
@@ -4312,7 +4301,7 @@ export function refineTable(
   // Rebuild row bands from repeated source baselines only for this explicit
   // rotated, dense, unmerged shape; ordinary tables retain model rows.
   if (
-    (table.readingRotation === 90 || table.readingRotation === 270) &&
+    (tableCrop.table.readingRotation === 90 || tableCrop.table.readingRotation === 270) &&
     !captions.some((c) => captionKind(c.lines[0]) === 'table') &&
     columns.length >= 6
   ) {
@@ -4320,7 +4309,7 @@ export function refineTable(
       .filter(
         (item) =>
           item.horizontal &&
-          inside(table.cropRect, item) &&
+          inside(tableCrop.table.cropRect, item) &&
           item.rect[3] <= bottom + item.height * 0.1
       )
       .sort((a, b) => a.baseline - b.baseline || a.rect[0] - b.rect[0])
@@ -4370,7 +4359,7 @@ export function refineTable(
       (i) =>
         i.horizontal &&
         /^P(?:[- ]?value)?$/i.test(i.text.trim()) &&
-        inside(table.cropRect, i) &&
+        inside(tableCrop.table.cropRect, i) &&
         i.rect[1] < top + (bottom - top) * 0.15
     )
     if (pHeader) {
@@ -4378,7 +4367,7 @@ export function refineTable(
         .filter(
           (i) =>
             i.horizontal &&
-            inside(table.cropRect, i) &&
+            inside(tableCrop.table.cropRect, i) &&
             Math.abs(i.baseline - pHeader.baseline) < pHeader.height * 0.3
         )
         .sort((a, b) => a.rect[0] - b.rect[0])
@@ -4397,7 +4386,7 @@ export function refineTable(
         ]
         const sourceColumns = xs.slice(1).map((x, c) => [xs[c], top, x, bottom])
         const body = pageItems.filter(
-          (i) => i.horizontal && inside(table.cropRect, i) && i.rect[1] > pHeader.rect[3]
+          (i) => i.horizontal && inside(tableCrop.table.cropRect, i) && i.rect[1] > pHeader.rect[3]
         )
         const anchors = body.filter(
           (i) => inside(sourceColumns[1], i) && /^\d+(?:\.\d+)?\s*\(/.test(i.text)
@@ -4436,10 +4425,10 @@ export function refineTable(
   ) {
     letteredNoteBoundary = horizontalRules.find((rule) => {
       if (
-        Math.abs(rule[0] - table.cropRect[0]) > 18 ||
-        Math.abs(rule[2] - table.cropRect[2]) > 18 ||
-        rule[1] > table.cropRect[3] ||
-        table.cropRect[3] - rule[1] > 30
+        Math.abs(rule[0] - tableCrop.table.cropRect[0]) > 18 ||
+        Math.abs(rule[2] - tableCrop.table.cropRect[2]) > 18 ||
+        rule[1] > tableCrop.table.cropRect[3] ||
+        tableCrop.table.cropRect[3] - rule[1] > 30
       )
         return false
       const below = pageItems.filter(
@@ -4500,7 +4489,7 @@ export function refineTable(
   )
   const excluded = new Set(excludedCaptionItems)
   const raisedCaptionGlyphs = proveNativeCaptionRaisedGlyphOwnership(
-    table,
+    tableCrop.table,
     pageItems,
     externalCaptions,
     sourceRules
@@ -4515,9 +4504,9 @@ export function refineTable(
       i.horizontal &&
       /^\(?continu(?:ed|es)(?: on (?:next|following) page)?\)?$/i.test(i.text.trim()) &&
       i.rect[1] >= (recordGrid?.rows.at(-1)?.[3] ?? rows.at(-1).rect[3]) - i.height * 0.1 &&
-      i.rect[0] >= table.cropRect[0] &&
-      i.rect[2] <= table.cropRect[2] &&
-      intersect(table.cropRect, i.rect) > 0
+      i.rect[0] >= tableCrop.table.cropRect[0] &&
+      i.rect[2] <= tableCrop.table.cropRect[2] &&
+      intersect(tableCrop.table.cropRect, i.rect) > 0
   )) {
     excluded.add(marker)
     for (const part of pageItems) {
@@ -4590,8 +4579,8 @@ export function refineTable(
   )
   const boundaryClipped = sourceItems.filter(
     (item) =>
-      intersect(item.rect, table.cropRect) > 0 &&
-      intersect(item.rect, table.cropRect) / area(item.rect) < 0.999
+      intersect(item.rect, tableCrop.table.cropRect) > 0 &&
+      intersect(item.rect, tableCrop.table.cropRect) / area(item.rect) < 0.999
   )
   // A continuation-page crop can graze a two-part running header by less than
   // one glyph height. When the clipped line is a journal masthead paired with
@@ -4599,10 +4588,10 @@ export function refineTable(
   // than table text. Keep ordinary single clipped labels diagnostic.
   const topRunningHeaderItems = boundaryClipped.filter(
     (item) =>
-      item.rect[1] < table.cropRect[1] &&
-      table.cropRect[1] - item.rect[3] <= Math.max(1, item.height * 0.25) &&
-      item.rect[0] >= table.cropRect[0] - 2 &&
-      item.rect[2] <= table.cropRect[2] + 2
+      item.rect[1] < tableCrop.table.cropRect[1] &&
+      tableCrop.table.cropRect[1] - item.rect[3] <= Math.max(1, item.height * 0.25) &&
+      item.rect[0] >= tableCrop.table.cropRect[0] - 2 &&
+      item.rect[2] <= tableCrop.table.cropRect[2] + 2
   )
   const topRunningHeader =
     topRunningHeaderItems.length >= 2 &&
@@ -4614,8 +4603,8 @@ export function refineTable(
   const bottomFootnoteMarker =
     boundaryClipped.length === 1 &&
     /^[a-z]$/i.test(boundaryClipped[0].text.trim()) &&
-    boundaryClipped[0].rect[3] > table.cropRect[3] &&
-    boundaryClipped[0].rect[1] >= table.cropRect[3] - boundaryClipped[0].height * 0.25 &&
+    boundaryClipped[0].rect[3] > tableCrop.table.cropRect[3] &&
+    boundaryClipped[0].rect[1] >= tableCrop.table.cropRect[3] - boundaryClipped[0].height * 0.25 &&
     !rows.some((row) => inside(row.rect, boundaryClipped[0])) &&
     rows.some((row) => boundaryClipped[0].height < (row.rect[3] - row.rect[1]) * 0.75)
   const clipped = bottomFootnoteMarker
@@ -4628,7 +4617,7 @@ export function refineTable(
   if (clipped.length) issues.add('text-crosses-crop-boundary')
   const items = sourceItems.filter(
     (i) =>
-      inside(table.cropRect, i) &&
+      inside(tableCrop.table.cropRect, i) &&
       !/^\(Table\s+\d+\s+continued on next column\)$/i.test(i.text.trim())
   )
   if (!items.length) issues.add('no-source-text')
@@ -4746,10 +4735,10 @@ export function refineTable(
       repairs.push(ordinal ? 'repeated-ordinal-column-recovered' : 'count-percent-column-recovered')
     }
   }
-  const intervalGrid = recoverRepeatedIntervalGrid(table, items, captions, rules)
-  const gradedGrid = recoverGradedCountGrid(table, items, captions)
-  const scheduleGrid = recoverTreatmentScheduleGrid(table, items, captions)
-  const centeredGrid = recoverCenteredValueGrid(table, items, captions, rules)
+  const intervalGrid = recoverRepeatedIntervalGrid(tableCrop.table, items, captions, rules)
+  const gradedGrid = recoverGradedCountGrid(tableCrop.table, items, captions)
+  const scheduleGrid = recoverTreatmentScheduleGrid(tableCrop.table, items, captions)
+  const centeredGrid = recoverCenteredValueGrid(tableCrop.table, items, captions, rules)
   const sourceGrid = intervalGrid ?? gradedGrid ?? scheduleGrid ?? centeredGrid
   if (sourceGrid && !recordGrid?.completeSpans)
     columns.splice(0, columns.length, ...sourceGrid.columns)
@@ -4805,7 +4794,7 @@ export function refineTable(
       items,
       [left, ...columns.slice(1).map((c, i) => (columns[i].rect[2] + c.rect[0]) / 2), right],
       sourceRules,
-      table.cropRect
+      tableCrop.table.cropRect
     )
   if (unitStubCut) {
     columns[0].rect[2] = unitStubCut
@@ -4886,7 +4875,7 @@ export function refineTable(
     !recordGrid &&
     externalCaptions.length &&
     wholeMeanDeviationColumnPlan({
-      table,
+      table: tableCrop.table,
       items: originalPageItems,
       columnRects,
       rows,
@@ -5146,7 +5135,7 @@ export function refineTable(
   // detector row. Native band ownership keeps all four titles in one row.
   const wrappedSampleBand =
     !recordGrid && rows.length
-      ? recoverWrappedSampleHeaderBand(table, pageItems, captions, sourceRules)
+      ? recoverWrappedSampleHeaderBand(tableCrop.table, pageItems, captions, sourceRules)
       : undefined
   if (wrappedSampleBand) {
     rows[0].rect[1] = Math.min(rows[0].rect[1], wrappedSampleBand[1])
@@ -6419,26 +6408,21 @@ export function refineTable(
             )
           )
         )
-      if (
-        (cols.size < Math.max(2, Math.ceil(columns.length / 2)) &&
-          !parentHeader &&
-          !finalStatistic &&
-          !projectedSection &&
-          !numberedSection &&
-          !terminalSectionStatistic &&
-          !sparseCategoryRecord &&
-          !(
+      if (rect[0] < left || rect[2] > right || rect[1] < top || rect[3] > bottom) continue
+      if (!parentHeader && !sparseCategoryRecord) {
+        const sparseColumns = cols.size < Math.max(2, Math.ceil(columns.length / 2))
+        const sectionOrStatistic =
+          finalStatistic || projectedSection || numberedSection || terminalSectionStatistic
+        if (sparseColumns && !sectionOrStatistic) {
+          const betweenNumericRecords =
             groupedNumericTable &&
             sectionGroup(group) &&
             numericGroup(groups[groups.indexOf(group) - 1] ?? [], 1) &&
             numericGroup(groups[groups.indexOf(group) + 1] ?? [])
-          )) ||
-        (!cols.has(0) &&
-          !parentHeader &&
-          !finalSubrecord &&
-          !denseSubrecord &&
-          !sparseCategoryRecord &&
-          !(
+          if (!betweenNumericRecords) continue
+        }
+        if (!cols.has(0) && !finalSubrecord && !denseSubrecord) {
+          const terminalRule =
             rect[1] >= rows.at(-1).rect[1] &&
             rules.some(
               (r) =>
@@ -6446,13 +6430,9 @@ export function refineTable(
                 r[1] >= rect[3] &&
                 r[1] - rect[3] <= Math.max(...group.map((i) => i.height)) * 2
             )
-          )) ||
-        rect[0] < left ||
-        rect[2] > right ||
-        rect[1] < top ||
-        rect[3] > bottom
-      )
-        continue
+          if (!terminalRule) continue
+        }
+      }
       const overlapping = rows.filter(
         (r) => Math.min(r.rect[3], rect[3]) - Math.max(r.rect[1], rect[1]) > 0
       )
@@ -6660,7 +6640,7 @@ export function refineTable(
             r[1] - rect[3] <= Math.max(...group.map((i) => i.height)) * 2
         ) ||
           proveNativeIntervalTerminalRecord({
-            table,
+            table: tableCrop.table,
             group,
             groups,
             inventory: originalPageItems,
@@ -8968,7 +8948,7 @@ export function refineTable(
       repairs.push('small-caps-header-recovered')
     }
   }
-  if (table.splitCaptionedRegion) {
+  if (tableCrop.table.splitCaptionedRegion) {
     // Discard empty bands left where the detector crossed the second caption.
     for (let r = rows.length - 1; r >= 0; r--)
       if (!items.some((i) => inside(rows[r].rect, i))) rows.splice(r, 1)
@@ -9079,7 +9059,7 @@ export function refineTable(
   // Do not collapse an already verified grid back into physical rule bands.
   const ruledStubGrid =
     externalCaptions.length && !recordGrid?.completeSpans
-      ? recoverRuledStubGrid(table.cropRect, columns, items, rules)
+      ? recoverRuledStubGrid(tableCrop.table.cropRect, columns, items, rules)
       : undefined
   if (ruledStubGrid) {
     const { xs, ys } = ruledStubGrid
@@ -10468,7 +10448,7 @@ export function refineTable(
     !items.some((i) => inside(rows[0].rect, i)) &&
     precedingTitle.length &&
     precedingTitle.every(
-      (i) => excluded.has(i) || (i.horizontal && i.rect[3] < table.cropRect[1])
+      (i) => excluded.has(i) || (i.horizontal && i.rect[3] < tableCrop.table.cropRect[1])
     ) &&
     horizontalRules.some(
       (r) => Math.abs(r[1] - rows[0].rect[3]) < 0.1 && r[0] <= left + 16 && r[2] >= right - 16
@@ -10497,7 +10477,9 @@ export function refineTable(
       columnRects,
       rules,
       repairs,
-      externalItems: pageItems.filter((item) => intersect(item.rect, table.cropRect) === 0)
+      externalItems: pageItems.filter(
+        (item) => intersect(item.rect, tableCrop.table.cropRect) === 0
+      )
     })
   remapSourceRowSpans(recordGrid, priorSourceRows, rows)
   // Source recovery can insert a band that duplicates an existing model band.
@@ -11261,7 +11243,7 @@ export function refineTable(
     repairs
   })
   const postfixHeader = proveNativePostfixHeaderCuts({
-    table,
+    table: tableCrop.table,
     items,
     rows,
     columnRects,
@@ -11308,7 +11290,7 @@ export function refineTable(
       items,
       columnRects,
       rules: sourceRules,
-      crop: table.cropRect,
+      crop: tableCrop.table.cropRect,
       repairs,
       cuts,
       inventory: originalPageItems
@@ -13231,7 +13213,7 @@ export function refineTable(
     repairs.push('header-span-inferred')
   }
   const fencedSectionRows = proveNativeFencedSectionRows({
-    table,
+    table: tableCrop.table,
     items,
     rows,
     columnRects,
@@ -13260,7 +13242,7 @@ export function refineTable(
     repairs
   })
   recoverNativeTypographicCategoryRows({
-    table,
+    table: tableCrop.table,
     items,
     inventory: originalPageItems,
     rows,
@@ -13276,7 +13258,7 @@ export function refineTable(
     notes
   })
   const nativeMathOrder = proveNativeClosedMathOrder(
-    table,
+    tableCrop.table,
     pageItems,
     captions,
     sourceRules,
@@ -13296,13 +13278,14 @@ export function refineTable(
     nativeMathOrder,
     captions,
     measuredRuns: observedRuns,
-    rotatedContinuation: table.readingRotation === 90 || table.readingRotation === 270,
+    rotatedContinuation:
+      tableCrop.table.readingRotation === 90 || tableCrop.table.readingRotation === 270,
     issues,
     repairs
   })
   normalizeNativeRightmostHeader({ cells, items, repairs, unassigned, issues })
   recoverNativeThreeColumnParameterRows({
-    table,
+    table: tableCrop.table,
     items: originalPageItems,
     rows,
     cells,
@@ -13315,7 +13298,7 @@ export function refineTable(
     repairs
   })
   recoverNativeCompleteNumericRows({
-    table,
+    table: tableCrop.table,
     items: unassigned.reconciliationItems?.length
       ? unassigned.reconciliationItems
       : originalPageItems,
@@ -13330,7 +13313,7 @@ export function refineTable(
     repairs
   })
   recoverNativeSixColumnMicrobenchmarkRows({
-    table,
+    table: tableCrop.table,
     cells,
     rows,
     baseCells,
@@ -13343,7 +13326,7 @@ export function refineTable(
     observedRuns
   })
   recoverNativeInlineGroupLabels({
-    table,
+    table: tableCrop.table,
     cells,
     rows,
     baseCells,
@@ -13355,7 +13338,7 @@ export function refineTable(
     repairs
   })
   recoverNativeInteriorPairedRows({
-    table,
+    table: tableCrop.table,
     rows,
     groups,
     items,
@@ -13826,7 +13809,7 @@ export function refineTable(
         items,
         repairs,
         preserveRecoveredRotatedColumns:
-          table.readingRotation === 90 || table.readingRotation === 270
+          tableCrop.table.readingRotation === 90 || tableCrop.table.readingRotation === 270
       })
     : 0
   // Removing an empty detector slot can leave the original overlap marker
@@ -13878,7 +13861,7 @@ export function refineTable(
     repairs.push('reconciled-section-span-conflict-discarded')
   }
   recoverNativeUnassignedNumericCell({
-    table,
+    table: tableCrop.table,
     cells,
     rows,
     columnRects,
@@ -13896,10 +13879,10 @@ export function refineTable(
   })
   const reconciledItems = unassigned.reconciliationItems ?? []
   const boundaryWitnessItems = pageItems.filter(
-    (item) => item.rect[1] >= table.cropRect[3] - 2 && !reconciledItems.includes(item)
+    (item) => item.rect[1] >= tableCrop.table.cropRect[3] - 2 && !reconciledItems.includes(item)
   )
   const finalBounds = reconcileNativeFinalCellBounds({
-    table,
+    table: tableCrop.table,
     cells,
     rows,
     columnRects,
@@ -13913,8 +13896,8 @@ export function refineTable(
     clipped,
     repairs
   })
-  if (finalBounds.cropRect !== table.cropRect)
-    table = rebaseTableCrop(table, finalBounds.cropRect, true)
+  if (finalBounds.cropRect !== tableCrop.table.cropRect)
+    tableCrop.rebase(finalBounds.cropRect, true)
   if (clipped.length && !finalBounds.clipped.length) issues.delete('text-crosses-crop-boundary')
   // A neighboring prose column can leave one or more empty detector columns
   // in front of an otherwise complete native table. If the only text crossing
@@ -13923,7 +13906,7 @@ export function refineTable(
   // table. The source ownership and alignment checks above make this narrow.
   let outputCells = cells
   let outputClipped = finalBounds.clipped
-  let outputCrop = table.cropRect
+  let outputCrop = tableCrop.table.cropRect
   // The wrapped header plan proves every source token and native lane before
   // replacing the model spans. Retain a small glyph margin when the detector
   // cuts into those proved header tokens; unrelated unassigned ink still
@@ -13981,7 +13964,7 @@ export function refineTable(
   const nativeVerticalRules = sourceRules.filter(
     (rule) =>
       Math.abs(rule[2] - rule[0]) < 0.5 &&
-      rule[3] - rule[1] >= (table.cropRect[3] - table.cropRect[1]) * 0.45
+      rule[3] - rule[1] >= (tableCrop.table.cropRect[3] - tableCrop.table.cropRect[1]) * 0.45
   )
   const nativeLeft = nativeVerticalRules.length
     ? Math.min(...nativeVerticalRules.map((rule) => rule[0]))
@@ -14004,7 +13987,10 @@ export function refineTable(
     clippedProseOnly &&
     Number.isFinite(firstOwnedLeft)
   ) {
-    outputCrop = [Math.max(table.cropRect[0], firstOwnedLeft - 1.5), ...table.cropRect.slice(1)]
+    outputCrop = [
+      Math.max(tableCrop.table.cropRect[0], firstOwnedLeft - 1.5),
+      ...tableCrop.table.cropRect.slice(1)
+    ]
     outputCells = cells
       .filter((cell) => cell.column >= firstOwnedColumn)
       .map((cell) => ({ ...cell, column: cell.column - firstOwnedColumn }))
@@ -15158,62 +15144,128 @@ export function refineTable(
   // every row and leaf lane independently of a merged detector prediction.
   // Rebuild only a complete proof: each selected source token has one owner.
   const nativeRecordPlan =
-    table.nativeGroupedMetricPlan ??
+    tableCrop.table.nativeGroupedMetricPlan ??
     (segmentedHeader?.groups ? segmentedHeader : undefined) ??
-    recoverNativeOverlayMathRecords(table, pageItems, captions, sourceRules) ??
-    recoverNativeRuledGroupedStubColumns(table, pageItems, columns, sourceRules) ??
+    recoverNativeOverlayMathRecords(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverNativeRuledGroupedStubColumns(tableCrop.table, pageItems, columns, sourceRules) ??
     closedSingleNativeRecord ??
     fencedPairedNativeRecords ??
     rowlessNativeRecords ??
     captionWidthNativeRecords ??
     observedLiteralNativeRecords ??
     (!nativeTwoTierParentHeader && !fencedCohortGrid
-      ? recoverNativePrintedLeafPlan(table, pageItems, captions, sourceRules, observedRuns)
+      ? recoverNativePrintedLeafPlan(
+          tableCrop.table,
+          pageItems,
+          captions,
+          sourceRules,
+          observedRuns
+        )
       : undefined) ??
-    recoverNativeLiteralKeyedPeers(table, pageItems, captions, sourceRules, outputCells) ??
-    recoverNativeCenteredLiteralPeers(table, pageItems, captions, sourceRules, outputCells) ??
-    recoverNativeCompactLiteralRecords(table, pageItems, captions, sourceRules, observedRuns) ??
-    proveNativeVariableGutterLeafGrid(table, pageItems, captions, sourceRules) ??
-    recoverNativeMetricDirectionPeers(table, pageItems, sourceRules, outputCells) ??
-    recoverNativePartialRuleRecords(table, pageItems, captions, sourceRules, observedRuns) ??
+    recoverNativeLiteralKeyedPeers(
+      tableCrop.table,
+      pageItems,
+      captions,
+      sourceRules,
+      outputCells
+    ) ??
+    recoverNativeCenteredLiteralPeers(
+      tableCrop.table,
+      pageItems,
+      captions,
+      sourceRules,
+      outputCells
+    ) ??
+    recoverNativeCompactLiteralRecords(
+      tableCrop.table,
+      pageItems,
+      captions,
+      sourceRules,
+      observedRuns
+    ) ??
+    proveNativeVariableGutterLeafGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverNativeMetricDirectionPeers(tableCrop.table, pageItems, sourceRules, outputCells) ??
+    recoverNativePartialRuleRecords(
+      tableCrop.table,
+      pageItems,
+      captions,
+      sourceRules,
+      observedRuns
+    ) ??
     (!recordGrid
-      ? proveNativeFullyRuledLiteralGrid(table, pageItems, captions, sourceRules)
+      ? proveNativeFullyRuledLiteralGrid(tableCrop.table, pageItems, captions, sourceRules)
       : undefined) ??
-    recoverNativeClosedPanelFaces(table, pageItems, sourceRules) ??
-    recoverNativeWrappedStubScalarRecords(table, pageItems, captions, sourceRules) ??
-    recoverNativeCenteredStubPeers(table, pageItems, captions, sourceRules) ??
-    recoverNativeSectionScalarPeers(table, pageItems, captions, sourceRules, observedRuns) ??
+    recoverNativeClosedPanelFaces(tableCrop.table, pageItems, sourceRules) ??
+    recoverNativeWrappedStubScalarRecords(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverNativeCenteredStubPeers(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverNativeSectionScalarPeers(
+      tableCrop.table,
+      pageItems,
+      captions,
+      sourceRules,
+      observedRuns
+    ) ??
     (!recordGrid
-      ? recoverNativePeerScalarRecords(table, pageItems, captions, sourceRules, observedRuns)
+      ? recoverNativePeerScalarRecords(
+          tableCrop.table,
+          pageItems,
+          captions,
+          sourceRules,
+          observedRuns
+        )
       : undefined) ??
     (!recordGrid
-      ? recoverNativeAnchoredProsePeers(table, pageItems, captions, sourceRules)
+      ? recoverNativeAnchoredProsePeers(tableCrop.table, pageItems, captions, sourceRules)
       : undefined) ??
     doubleRuledParameters ??
     definitionNativeFields ??
     wrappedNativeFields ??
-    recoverNativeScientificBaselineRecords(table, pageItems, captions, sourceRules) ??
-    recoverNativeStubAnchoredRecords(table, pageItems, captions, sourceRules) ??
-    recoverNativePhysicalValueFaces(table, pageItems, sourceRules) ??
-    recoverNativePairedScalarRecords(table, pageItems, captions, sourceRules, observedRuns) ??
-    recoverNativePosteriorSectionRecords(table, pageItems, captions, sourceRules, observedRuns) ??
-    recoverNativePairedPrecisionColumns(table, pageItems, captions, sourceRules) ??
-    recoverNativeDenseDeviationRecords(table, pageItems, sourceRules) ??
-    recoverNativeClosedScalarFaces(table, pageItems, sourceRules) ??
-    recoverNativeScalarPairRecords(table, pageItems, sourceRules) ??
-    recoverNativeRuledFieldFaces(table, pageItems, captions, sourceRules) ??
-    recoverNativeMeasuredFourLeafRecords(table, pageItems, captions, sourceRules, observedRuns) ??
-    recoverNativeTinyConfigurationRecords(table, pageItems, sourceRules) ??
+    recoverNativeScientificBaselineRecords(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverNativeStubAnchoredRecords(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverNativePhysicalValueFaces(tableCrop.table, pageItems, sourceRules) ??
+    recoverNativePairedScalarRecords(
+      tableCrop.table,
+      pageItems,
+      captions,
+      sourceRules,
+      observedRuns
+    ) ??
+    recoverNativePosteriorSectionRecords(
+      tableCrop.table,
+      pageItems,
+      captions,
+      sourceRules,
+      observedRuns
+    ) ??
+    recoverNativePairedPrecisionColumns(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverNativeDenseDeviationRecords(tableCrop.table, pageItems, sourceRules) ??
+    recoverNativeClosedScalarFaces(tableCrop.table, pageItems, sourceRules) ??
+    recoverNativeScalarPairRecords(tableCrop.table, pageItems, sourceRules) ??
+    recoverNativeRuledFieldFaces(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverNativeMeasuredFourLeafRecords(
+      tableCrop.table,
+      pageItems,
+      captions,
+      sourceRules,
+      observedRuns
+    ) ??
+    recoverNativeTinyConfigurationRecords(tableCrop.table, pageItems, sourceRules) ??
     (!nativeTwoTierParentHeader && !fencedCohortGrid
-      ? recoverNativeProvedHeaderRecords(table, pageItems, captions, sourceRules, observedRuns)
+      ? recoverNativeProvedHeaderRecords(
+          tableCrop.table,
+          pageItems,
+          captions,
+          sourceRules,
+          observedRuns
+        )
       : undefined) ??
-    recoverNativeOperatorRecords(items, table.cropRect) ??
-    recoverNativeAcquisitionRecords(items, table.cropRect, sourceRules) ??
-    recoverNativeSparsePairedRuledColumns(table, pageItems, captions, sourceRules) ??
-    recoverNativeSingleBodyRuledColumns(table, pageItems, captions, sourceRules) ??
-    recoverNativeRuledMetricRecords(table, pageItems, sourceRules) ??
+    recoverNativeOperatorRecords(items, tableCrop.table.cropRect) ??
+    recoverNativeAcquisitionRecords(items, tableCrop.table.cropRect, sourceRules) ??
+    recoverNativeSparsePairedRuledColumns(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverNativeSingleBodyRuledColumns(tableCrop.table, pageItems, captions, sourceRules) ??
+    recoverNativeRuledMetricRecords(tableCrop.table, pageItems, sourceRules) ??
     recoverNativeClosedLeafRecords(
-      table,
+      tableCrop.table,
       pageItems,
       captions,
       sourceRules,
@@ -15223,20 +15275,26 @@ export function refineTable(
       rulePaintBounds
     ) ??
     (!recordGrid
-      ? (recoverNativeLiteralPeerFaces(table, pageItems, captions, sourceRules, outputCells) ??
-        recoverNativeBoundedProseRecords(table, pageItems, captions, sourceRules) ??
-        recoverNativeVerticalWrappedRecords(table, pageItems, captions, sourceRules) ??
-        recoverNativePairedIntervalRecords(table, pageItems, captions, sourceRules) ??
-        recoverNativePanelFieldUnions(table, pageItems, captions, sourceRules) ??
+      ? (recoverNativeLiteralPeerFaces(
+          tableCrop.table,
+          pageItems,
+          captions,
+          sourceRules,
+          outputCells
+        ) ??
+        recoverNativeBoundedProseRecords(tableCrop.table, pageItems, captions, sourceRules) ??
+        recoverNativeVerticalWrappedRecords(tableCrop.table, pageItems, captions, sourceRules) ??
+        recoverNativePairedIntervalRecords(tableCrop.table, pageItems, captions, sourceRules) ??
+        recoverNativePanelFieldUnions(tableCrop.table, pageItems, captions, sourceRules) ??
         recoverNativeRepeatedDeviationRecords(
-          table,
+          tableCrop.table,
           pageItems,
           captions,
           sourceRules,
           observedRuns
         ) ??
         recoverNativeEstimatorIntervalRecords(
-          table,
+          tableCrop.table,
           pageItems,
           captions,
           sourceRules,
@@ -15431,7 +15489,7 @@ export function refineTable(
         0,
         columns.length,
         ...cuts.slice(1).map((right, index) => ({
-          rect: [cuts[index], table.cropRect[1], right, table.cropRect[3]]
+          rect: [cuts[index], tableCrop.table.cropRect[1], right, tableCrop.table.cropRect[3]]
         }))
       )
       cells.splice(0, cells.length, ...conservedNativeCells)
@@ -15507,7 +15565,7 @@ export function refineTable(
   }
   reconcileNativeRepeatedMeasureOwners(outputCells, rows, repairs)
   reconcileNativeWrappedReferenceTail(
-    table,
+    tableCrop.table,
     outputCells,
     pageItems,
     captions,
@@ -15516,9 +15574,16 @@ export function refineTable(
     repairs,
     issues
   )
-  reconcileNativePairedParentStubTail(table, outputCells, pageItems, unassigned, repairs, issues)
+  reconcileNativePairedParentStubTail(
+    tableCrop.table,
+    outputCells,
+    pageItems,
+    unassigned,
+    repairs,
+    issues
+  )
   const peerHeader = proveNativePeerScalarLeafHeader(
-    table,
+    tableCrop.table,
     pageItems,
     captions,
     sourceRules,
@@ -15641,7 +15706,7 @@ export function refineTable(
     return crop
   }
   const nativeBodyCrop = recoverNativeClosedLeafBodyCrop(
-    table,
+    tableCrop.table,
     outputCrop,
     outputCells,
     pageItems,
@@ -15680,7 +15745,7 @@ export function refineTable(
     repairs.push('native-closing-rule-crop-trimmed')
   }
   let isolatedHeader = recoverNativeIsolatedPrintedHeader(
-    table,
+    tableCrop.table,
     pageItems,
     sourceRules,
     outputCells,
@@ -15875,7 +15940,7 @@ export function refineTable(
       repairs.push('native-paired-header-column-boundaries-proved')
   }
   const unownedFirst = recoverNativeUnownedFirstRecord(
-    table,
+    tableCrop.table,
     pageItems,
     captions,
     sourceRules,
@@ -15912,7 +15977,7 @@ export function refineTable(
     repairs.push('native-unowned-first-record-recovered')
   }
   const closingGlyphOwners = proveNativeStubClosingGlyphOwners(
-    table,
+    tableCrop.table,
     pageItems,
     captions,
     sourceRules,
@@ -15948,7 +16013,7 @@ export function refineTable(
     repairs.push('native-stub-closing-glyph-owner-recovered')
   }
   const descriptiveRunOwners = proveNativeDescriptiveRunOwners(
-    table,
+    tableCrop.table,
     pageItems,
     captions,
     sourceRules,
@@ -16014,7 +16079,12 @@ export function refineTable(
     repairs.push(proof.repair)
   }
   const fusedStackedScalar = recoverNativeFusedStackedScalarOwners(
-    { cropRect: outputCrop, readingRotation: table.readingRotation, cells: outputCells, grid },
+    {
+      cropRect: outputCrop,
+      readingRotation: tableCrop.table.readingRotation,
+      cells: outputCells,
+      grid
+    },
     pageItems,
     sourceRules,
     observedRuns,
@@ -16101,7 +16171,7 @@ export function refineTable(
   }
   // This Source-only repair follows crop proofs and grants no new crop authority.
   const terminalSection = proveNativeTerminalFencedSection({
-    table: { ...table, cropRect: outputCrop },
+    table: { ...tableCrop.table, cropRect: outputCrop },
     items,
     rows,
     columnRects,
@@ -16139,7 +16209,7 @@ export function refineTable(
       grid,
       cells: outputCells,
       notes,
-      readingRotation: table.readingRotation
+      readingRotation: tableCrop.table.readingRotation
     },
     pageItems,
     captions,
@@ -16165,7 +16235,7 @@ export function refineTable(
     grid,
     cells: outputCells,
     notes,
-    readingRotation: table.readingRotation
+    readingRotation: tableCrop.table.readingRotation
   }
   const terminalOwners = proveNativeTerminalLiteralOwners(
     literalOwnerTable,
@@ -16691,7 +16761,7 @@ export function refineTable(
     grid.splice(row, 1, ...fields.map((group) => group.map((tokens) => nativeRecordText(tokens))))
   }
   const comparisonPair =
-    !table.readingRotation &&
+    !tableCrop.table.readingRotation &&
     recoverNativeFencedComparisonPair(outputCells, rows, grid, sourceRules, outputCrop, pageItems)
   if (comparisonPair) {
     const { row, cells: recovered, rows: bands, grid: values } = comparisonPair
@@ -16776,7 +16846,7 @@ export function refineTable(
       rows,
       unassigned,
       clipped: outputClipped,
-      readingRotation: table.readingRotation
+      readingRotation: tableCrop.table.readingRotation
     },
     pageItems,
     captions,
@@ -16842,7 +16912,7 @@ export function refineTable(
 
   const firstContinuations = recoverNativeFirstRecordContinuations(
     {
-      ...table,
+      ...tableCrop.table,
       cropRect: outputCrop,
       cells: outputCells,
       grid,
@@ -16895,7 +16965,7 @@ export function refineTable(
     repairs.push('native-centered-numeric-rows-recovered')
   }
   const splitNumericRows =
-    !table.readingRotation &&
+    !tableCrop.table.readingRotation &&
     recoverNativeParallelNumericRows(outputCells, rows, grid, sourceRules, outputCrop, pageItems)
   if (splitNumericRows) {
     outputCells = splitNumericRows.cells
@@ -16904,7 +16974,7 @@ export function refineTable(
     repairs.push('native-parallel-numeric-rows-recovered')
   }
   const interiorSections =
-    !table.readingRotation &&
+    !tableCrop.table.readingRotation &&
     recoverRuledInteriorSectionRows({ cells: outputCells, rows, items, rules, grid, unassigned })
   if (interiorSections) {
     repairs.push('native-ruled-interior-sections-recovered')
@@ -16913,7 +16983,7 @@ export function refineTable(
   const segmentedHeaderUnresolved =
     segmentedHeader && (segmentedHeader.ambiguous || !repairs.includes(segmentedHeader.repair))
   const result = {
-    id: table.id,
+    id: tableCrop.table.id,
     cropRect: outputCrop,
     grid,
     cells: outputCells,
@@ -16933,7 +17003,7 @@ export function refineTable(
   }
   const headerResult =
     recoverNativePairedPrintedHeaderOwners(
-      table,
+      tableCrop.table,
       pageItems,
       captions,
       sourceRules,
@@ -16942,10 +17012,15 @@ export function refineTable(
       notes
     ) ?? result
   const groupedResult =
-    recoverGroupedHeaderTiers(table, pageItems, sourceRules, observedRuns, headerResult) ??
-    headerResult
+    recoverGroupedHeaderTiers(
+      tableCrop.table,
+      pageItems,
+      sourceRules,
+      observedRuns,
+      headerResult
+    ) ?? headerResult
   const wrappedHeaderResult =
-    recoverWrappedHeaderStubContinuation(groupedResult, pageItems, table, sourceRules) ??
+    recoverWrappedHeaderStubContinuation(groupedResult, pageItems, tableCrop.table, sourceRules) ??
     groupedResult
   const calibratedResult =
     recoverNativeCalibratedTerminalSymbolicRecords(
@@ -16958,8 +17033,14 @@ export function refineTable(
       rulePaintBounds
     ) ?? wrappedHeaderResult
   const groupedStubs =
-    recoverNativeRuledGroupedStubSpans(calibratedResult, table, pageItems, sourceRules) ??
-    recoverNativeRuledGroupedStubSpans(calibratedResult, table, pageItems, sourceRules, true) ??
+    recoverNativeRuledGroupedStubSpans(calibratedResult, tableCrop.table, pageItems, sourceRules) ??
+    recoverNativeRuledGroupedStubSpans(
+      calibratedResult,
+      tableCrop.table,
+      pageItems,
+      sourceRules,
+      true
+    ) ??
     calibratedResult
   const bandedStubs =
     reconcileNativeRuledStubBands(groupedStubs, pageItems, sourceRules) ?? groupedStubs
