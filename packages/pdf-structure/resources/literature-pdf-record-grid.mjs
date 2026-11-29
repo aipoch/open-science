@@ -2162,11 +2162,12 @@ function recoverSubgroupEstimateRecords(table, items, captions, rules) {
         .trim()
     )
   )
-  const parent = source.find((i) => i.text === 'Adjusted predicted estimates (SE)')
+  const parents = groups[0].filter((i) => i.rect[0] >= cuts[2] && i.rect[2] <= cuts[6])
+  const [parent] = parents
   if (
-    !parent ||
-    text[0][1] !== 'Subgroup at baseline' ||
-    text[1].slice(2, 6).join('|') !== 'n|Group A|n|Group B'
+    parents.length !== 1 ||
+    !text[0][1] ||
+    text[1].some((value, c) => Boolean(value) !== (c >= 2 && c < 6))
   )
     return
   if (
@@ -2192,15 +2193,9 @@ function recoverSubgroupEstimateRecords(table, items, captions, rules) {
       continue
     }
     const b = text[r + 1]
-    if (
-      !b ||
-      !a[0] ||
-      b[0] ||
-      !/^High\b/.test(a[1]) ||
-      !/^Low\b/.test(b[1]) ||
-      a[1].replace(/^High/, '').replace(/≥/g, '<') !== b[1].replace(/^Low/, '')
-    )
-      return
+    if (!b || !a[0] || b[0] || a[1] === b[1]) return
+    // A dangling numeric or script fragment cannot establish a subgroup label.
+    if (![a[1], b[1]].every((label) => /\p{L}/u.test(label))) return
     for (const row of [a, b])
       if (
         ![2, 4].every((c) => /^\d+$/.test(row[c])) ||

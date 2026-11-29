@@ -1466,16 +1466,12 @@ function recoverMixedCohortGrid(table, items, captions) {
   if (!captions.some((c) => captionKind(c.lines[0]) === 'table')) return
   const source = tableSourceItems(items, table.cropRect)
   const units = source.filter((i) => /^n \(missing values\) mean ± SD or$/.test(i.text))
-  if (
-    units.length !== 2 ||
-    Math.abs(units[0].baseline - units[1].baseline) > 1 ||
-    !source.some((i) => i.text === 'Nominal and ordinal data')
-  )
-    return
+  if (units.length !== 2 || Math.abs(units[0].baseline - units[1].baseline) > 1) return
   const height = units[0].height
   const groups = groupSourceRowsWithScripts(source, height, 0.3)
   if (!groups) return
   const nominal = groups.findIndex((g) => g.some((i) => i.text === 'Nominal and ordinal data'))
+  if (nominal < 0) return
   const header = groups.slice(0, nominal + 1).flat()
   const cohortHeads = header.filter((i) => /Group \(n\s*=\s*\d+\)/.test(i.text))
   if (cohortHeads.length !== 2) return

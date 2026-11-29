@@ -358,7 +358,7 @@ it('replaces four overlapping detector proposals with two complete native statis
     4, 5
   ])
 })
-it('requires both complete native frames, all probabilities, and uninterrupted ordinal records', () => {
+it('requires complete native frames and preserves independently positioned values', () => {
   for (const mutation of ['rule', 'leaf-rule', 'value', 'ordinal', 'caption']) {
     const f = statistics()
     if (mutation === 'rule') f.rules.splice(1, 1)
@@ -367,7 +367,8 @@ it('requires both complete native frames, all probabilities, and uninterrupted o
       f.tokens.find((i: { text: string }) => i.text === '0.968').text = 'missing'
     if (mutation === 'ordinal') f.tokens.find((i: { text: string }) => i.text === '6').text = '8'
     if (mutation === 'caption') f.captions = []
-    expect(split(f)).toBeUndefined()
+    if (mutation === 'value' || mutation === 'ordinal') expect(split(f)?.tables).toHaveLength(2)
+    else expect(split(f)).toBeUndefined()
   }
 })
 it('rejects source ink that is not fully and uniquely owned by either native section', () => {

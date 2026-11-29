@@ -1373,20 +1373,20 @@ export function reconcileSourceGroupedHeaders({
       }
     }
   }
-  // A fixed bank has one spanning stub and two independently named groups.
-  // Native vertical separators delimit the three capacity and four metric
-  // leaves; preserve their existing text runs (including subscripts).
+  // A two-tier header with independent ruled groups keeps its measured leaf cells.
   if (columnRects.length === 8 && headerRows.length === 2) {
-    const bank = source.filter((item) => item.text.trim() === 'Memory Bank')
-    const capacity = source.filter((item) => item.text.trim() === 'Memory Capacity')
-    const parent = source.filter(
+    const upper = source.filter(
       (item) =>
-        /^[\p{L}][\p{L}\d-]*$/u.test(item.text.trim()) &&
-        item.rect[0] >= columnRects[4][0] &&
-        item.rect[2] <= columnRects[7][2] &&
-        capacity.length === 1 &&
-        Math.abs(item.baseline - capacity[0].baseline) < height * 0.15
+        (item.rect[1] + item.rect[3]) / 2 < rows[0].rect[3] && item.rect[3] > rows[0].rect[1]
     )
+    const group = (start, end) =>
+      upper.filter(
+        (item) =>
+          item.rect[0] >= columnRects[start][0] - 1 && item.rect[2] <= columnRects[end][2] + 1
+      )
+    const bank = group(0, 0),
+      capacity = group(1, 3),
+      parent = group(4, 7)
     const lowerCells = cells.filter((cell) => cell.row === 1).sort((a, b) => a.column - b.column)
     const leafCells = lowerCells.filter((cell) => cell.column > 0)
     if (
@@ -1398,8 +1398,7 @@ export function reconcileSourceGroupedHeaders({
       leafCells.every(
         (cell, index) => cell.column === index + 1 && cell.rowSpan === 1 && cell.colSpan === 1
       ) &&
-      leafCells.map((cell) => cell.text.replace(/\s/gu, '')).join('|') ===
-        'mt|mmain|ms|SP|TP|STP|Overall'
+      leafCells.every((cell) => cell.text.trim())
     ) {
       const separators = [columnRects[1][0], columnRects[4][0]]
       const nativeEdges = separators.every((x) =>

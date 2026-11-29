@@ -39458,6 +39458,12 @@ function joinNativeDatedCoverTitle(units: LayoutUnit[], pages: PdfLayoutPage[]):
   units.splice(1, 1)
 }
 
+// Compare the actual source runs in reading order, starting at the first owner.
+function consecutiveSourceRuns(visible: PdfLayoutTextItem[], owned: PdfLayoutTextItem[]): boolean {
+  const start = visible.indexOf(owned[0])
+  return start >= 0 && owned.every((item, offset) => visible[start + offset] === item)
+}
+
 // A short, centered continuation can follow a title above a two-row author block.
 function joinNativeDatedTitleTail(units: LayoutUnit[], pages: PdfLayoutPage[]): void {
   const [page] = pages,
@@ -39501,7 +39507,9 @@ function joinNativeDatedTitleTail(units: LayoutUnit[], pages: PdfLayoutPage[]): 
     return
 
   const text = (unit: LayoutUnit): PdfLayoutTextItem[] => nativeReferenceItems(unit, pages)
-  const [top, bottom, bylineBreak] = page.items
+  const [top] = text(title),
+    [bottom] = text(tail)
+  const openingRuns = page.items.filter((item) => item.str.trim())
   const authorRows = [text(firstAuthorRow), text(secondAuthorRow)]
   const offices = [text(firstOffice), text(secondOffice)]
   const [dated] = text(date),
@@ -39511,13 +39519,9 @@ function joinNativeDatedTitleTail(units: LayoutUnit[], pages: PdfLayoutPage[]): 
     ![top, bottom, dated, opening, classification, ...authorRows.flat(), ...offices.flat()].every(
       nativeHorizontalSourceItem
     ) ||
-    title.items[0] !== '1:0' ||
-    tail.items[0] !== '1:1' ||
+    !consecutiveSourceRuns(openingRuns, [top, bottom, authorRows[0][0]]) ||
     !top.hasEOL ||
     bottom.hasEOL ||
-    bylineBreak?.str !== '' ||
-    !bylineBreak.hasEOL ||
-    page.items[3] !== authorRows[0][0] ||
     authorRows.some((row) => row.length < 4) ||
     offices.some((row) => row.length < 2)
   )
@@ -40328,22 +40332,16 @@ function joinNativeRepeatedTitleTail(
     abstract.fragments[0]?.page !== 1
   )
     return
-  const start = multiwordTail ? Number(title.items[0].split(':')[1]) : 0
-  const [top, last, blank, author, gap, introduction] = page.items.slice(start)
+  const [top] = nativeReferenceItems(title, pages),
+    [last] = nativeReferenceItems(tail, pages),
+    [author] = nativeReferenceItems(byline, pages),
+    [introduction] = nativeReferenceItems(abstract, pages)
+  const visible = page.items.filter(
+    (i) => i.str.trim() && (!multiwordTail || i.transform[0] !== 0 || i.transform[3] !== 0)
+  )
   if (
     ![top, last, author, introduction].every(nativeHorizontalSourceItem) ||
-    title.items[0] !== '1:' + start ||
-    tail.items[0] !== '1:' + (start + 1) ||
-    byline.items[0] !== '1:' + (start + 3) ||
-    abstract.items[0] !== '1:' + (start + 5) ||
-    (multiwordTail &&
-      page.items
-        .slice(0, start)
-        .some((item) => item.str.trim() && (item.transform[0] !== 0 || item.transform[3] !== 0))) ||
-    blank?.str.trim() !== '' ||
-    !blank.hasEOL ||
-    gap?.str.trim() !== '' ||
-    !gap.hasEOL ||
+    !consecutiveSourceRuns(visible, [top, last, author, introduction]) ||
     introduction.str !== 'Abstract.' ||
     top.str !== title.source ||
     last.str !== tail.source ||
@@ -40457,7 +40455,8 @@ function joinNativeShortenedRunningTitle(units: LayoutUnit[], pages: PdfLayoutPa
     byline.items.length > 4
   )
     return
-  const [top, last] = page.items,
+  const [top] = nativeReferenceItems(title, pages),
+    [last] = nativeReferenceItems(tail, pages),
     authors = nativeReferenceItems(byline, pages).sort(
       (a, b) => page.items.indexOf(a) - page.items.indexOf(b)
     ),
@@ -40469,14 +40468,12 @@ function joinNativeShortenedRunningTitle(units: LayoutUnit[], pages: PdfLayoutPa
     ![top, last, ...authors, intro].every(nativeHorizontalSourceItem) ||
     !nameStart ||
     !nameEnd ||
-    title.items[0] !== '1:0' ||
-    tail.items[0] !== '1:1' ||
     top.str !== title.source ||
     last.str !== tail.source ||
     !top.hasEOL ||
     last.hasEOL ||
     intro.str !== 'Abstract.' ||
-    [top, last, ...authors, intro].some((item, i) => item !== nonempty[i])
+    !consecutiveSourceRuns(nonempty, [top, last, ...authors, intro])
   )
     return
   const em = top.height
@@ -40509,7 +40506,7 @@ function joinNativeShortenedRunningTitle(units: LayoutUnit[], pages: PdfLayoutPa
   const shortened = full.slice(full.indexOf(' ') + 1)
   const witness = (p: PdfLayoutPage): boolean => {
     if (p.rotation || p.width !== page.width || p.height !== page.height) return false
-    const [heading, gap, folio, marker] = p.items
+    const [heading, folio] = p.items.filter((item) => item.str.trim())
     return (
       [heading, folio].every(nativeHorizontalSourceItem) &&
       heading.str === shortened &&
@@ -40521,10 +40518,7 @@ function joinNativeShortenedRunningTitle(units: LayoutUnit[], pages: PdfLayoutPa
       y(heading) === y(folio) &&
       p.height - y(heading) < p.height * 0.15 &&
       folio.str === String(p.page) &&
-      gap?.str === ' ' &&
-      x(folio) > right(heading) &&
-      marker?.str === '' &&
-      marker.hasEOL === true
+      x(folio) > right(heading)
     )
   }
   if (pages[2]?.page !== 3 || pages[4]?.page !== 5 || !witness(pages[2]) || !witness(pages[4]))
@@ -41340,19 +41334,22 @@ function joinNativeStyledTitleTail(units: LayoutUnit[], pages: PdfLayoutPage[]):
         unit.risks.length ||
         unit.fragments.length !== 1 ||
         unit.fragments[0].page !== 1
-    ) ||
-    title.items.join('|') !== '1:0' ||
-    tail.items.join('|') !== '1:2|1:3' ||
-    author.items.join('|') !== '1:5'
+    )
   )
     return
-  const [top, firstBreak, name, ending, secondBreak, byline] = page.items
+  const titleRuns = nativeReferenceItems(title, pages)
+  const tailRuns = nativeReferenceItems(tail, pages)
+  const authorRuns = nativeReferenceItems(author, pages)
+  const [top] = titleRuns,
+    [name, ending] = tailRuns,
+    [byline] = authorRuns
+  const visible = page.items.filter((item) => item.str.trim())
   if (
     ![top, name, ending, byline].every(nativeHorizontalSourceItem) ||
-    !firstBreak.hasEOL ||
-    !!firstBreak.str.trim() ||
-    !secondBreak.hasEOL ||
-    !!secondBreak.str.trim() ||
+    titleRuns.length !== 1 ||
+    tailRuns.length !== 2 ||
+    authorRuns.length !== 1 ||
+    !consecutiveSourceRuns(visible, [top, name, ending, byline]) ||
     title.source !== top.str ||
     tail.source !== name.str + ending.str ||
     name.fontName === top.fontName ||
@@ -44169,9 +44166,14 @@ function joinNativeComparisonAcrossFacingHeader(units: LayoutUnit[], pages: PdfL
       b.rect.y > next.height * 0.12
     )
       continue
-    const [leftNumber, , author] = old.items
-    const [rightTitle, , rightNumber, first, second] = next.items
-    const [prior, last] = old.items.slice(-2)
+    const oldRuns = old.items.filter((item) => item.str.trim())
+    const nextRuns = next.items.filter((item) => item.str.trim())
+    const [leftNumber, author] = oldRuns
+    const [rightTitle] = nativeReferenceItems(running, pages)
+    const [rightNumber] = nativeReferenceItems(folio, pages)
+    const continuation = nativeReferenceItems(tail, pages)
+    const [first, second] = continuation
+    const [prior, last] = oldRuns.slice(-2)
     if (
       ![leftNumber, author, rightTitle, rightNumber, first, second, prior, last].every(
         nativeHorizontalSourceItem
@@ -44206,8 +44208,9 @@ function joinNativeComparisonAcrossFacingHeader(units: LayoutUnit[], pages: PdfL
       !first.hasEOL ||
       second.hasEOL ||
       !near(y(prior) - y(last), y(first) - y(second)) ||
-      head.items.at(-1) !== `${old.page}:${old.items.length - 1}` ||
-      tail.items.join('|') !== `${next.page}:3|${next.page}:4`
+      nativeReferenceItems(head, pages).at(-1) !== last ||
+      continuation.length !== 2 ||
+      !consecutiveSourceRuns(nextRuns, [rightTitle, rightNumber, first, second])
     )
       continue
     head.source += ' ' + tail.source
@@ -45679,7 +45682,9 @@ function joinNativeCoverClausePastAuthorFolio(units: LayoutUnit[], pages: PdfLay
     !tail ||
     !next ||
     imprint.items.length !== 1 ||
-    imprint.items[0] !== '1:0' ||
+    imprint.fragments.length !== 1 ||
+    imprint.fragments[0].page !== cover.page ||
+    nativeReferenceItems(imprint, pages)[0]?.str.trim() !== imprint.source.trim() ||
     !imprint.risks.includes('unsupported-orientation') ||
     !/^arXiv:/u.test(imprint.source) ||
     !/^2 (?:\p{Lu}\. ?){1,3}\p{Lu}[\p{L}'’-]+$/u.test(header.source) ||
@@ -45724,10 +45729,7 @@ function joinNativeCoverClausePastAuthorFolio(units: LayoutUnit[], pages: PdfLay
     copyright.str !== '©' ||
     !/^(?:19|20)\d{2} (?:The )?Authors?$/u.test(owner.str) ||
     folio.str !== '2' ||
-    following[0] !== folio ||
-    following[1] !== author ||
-    !continuation.every((item, i) => following[i + 2] === item) ||
-    following[continuation.length + 2] !== fresh ||
+    !consecutiveSourceRuns(following, [folio, author, ...continuation, fresh]) ||
     !previous.hasEOL ||
     lead.hasEOL ||
     !first.hasEOL ||

@@ -396,31 +396,24 @@ async function unreliableTextItems(
             Array.isArray(font.differences) &&
             Object.hasOwn(font.differences, glyph.originalCharCode) &&
             /^gid\d+$/u.test(font.differences[glyph.originalCharCode])
-          // CMEX10 slot 80 can paint a sum while exposing the fallback letter P.
-          const legacySummation =
+          // These Type1 extension fonts can paint a math operator in a Latin encoding slot.
+          const slot = glyph.originalCharCode
+          const legacyMathOperator =
             font?.type === 'Type1' &&
-            /^(?:[A-Z]{6}\+)?CMEX10$/u.test(font.name ?? '') &&
+            privateRenderSlot &&
             font.isInvalidPDFjsFont === false &&
             font.systemFontInfo === null &&
-            glyph.originalCharCode === 80 &&
-            glyph.width === 1055.6 &&
-            font.widths?.[80] === glyph.width &&
-            font.defaultEncoding?.[80] === 'P' &&
-            !Object.hasOwn(font.differences ?? {}, 80) &&
-            privateRenderSlot
-          // The txex integral paints from its original slot even without a Unicode map.
-          const legacyIntegral =
-            font?.type === 'Type1' &&
-            /^(?:[A-Z]{6}\+)?txex$/u.test(font.name ?? '') &&
-            font.isInvalidPDFjsFont === false &&
-            font.systemFontInfo === null &&
-            glyph.originalCharCode === 90 &&
-            glyph.unicode === 'Z' &&
-            glyph.width === 640 &&
-            font.widths?.[90] === glyph.width &&
-            font.defaultEncoding?.[90] === 'Z' &&
-            !Object.hasOwn(font.differences ?? {}, 90) &&
-            privateRenderSlot
+            font.widths?.[slot] === glyph.width &&
+            !Object.hasOwn(font.differences ?? {}, slot) &&
+            ((slot === 80 &&
+              /^(?:[A-Z]{6}\+)?CMEX10$/u.test(font.name ?? '') &&
+              glyph.width === 1055.6 &&
+              font.defaultEncoding?.[slot] === 'P') ||
+              (slot === 90 &&
+                /^(?:[A-Z]{6}\+)?txex$/u.test(font.name ?? '') &&
+                glyph.unicode === 'Z' &&
+                glyph.width === 640 &&
+                font.defaultEncoding?.[slot] === 'Z'))
           // This legacy extension face maps large operators to accented Latin text.
           // Keep their original ink; the font metrics prove ownership, not a new spelling.
           if (
@@ -458,8 +451,7 @@ async function unreliableTextItems(
             (glyph.unicode.charCodeAt(0) <= 31 ||
               symbolicRenderSlot ||
               numericType1RenderSlot ||
-              legacySummation ||
-              legacyIntegral) &&
+              legacyMathOperator) &&
             map &&
             !Object.hasOwn(map, glyph.originalCharCode)
           if (
@@ -478,8 +470,7 @@ async function unreliableTextItems(
             continue
           stream.missing.push({ start, end: stream.text.length })
           if (
-            legacySummation ||
-            legacyIntegral ||
+            legacyMathOperator ||
             (font.composite === true &&
               font.type === 'CIDFontType2' &&
               /^(?:[A-Z]{6}\+)?CambriaMath$/u.test(font.name ?? '') &&

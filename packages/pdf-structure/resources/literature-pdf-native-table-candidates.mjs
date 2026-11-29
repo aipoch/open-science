@@ -968,19 +968,12 @@ export function recoverAdjacentStatisticalSections(tables, items, captions, rule
   )
     return
   if (
-    upper.length !== 5 ||
-    lower.length < 5 ||
-    lower.length > 10 ||
-    !/^Repeated measures analyses\b/i.test(text(upper[0])) ||
-    !/^Regression model:/i.test(text(lower[0]))
-  )
-    return
-  if (
+    upper.length < 3 ||
+    lower.length < 3 ||
     upper[0].length !== 1 ||
     lower[0].length !== 1 ||
-    upper[1].length !== 4 ||
-    text(upper[1]) !== 'Response Curvature Main arm effect Arm*Week' ||
-    text(lower[1]) !== 'Week R2 RSME Estimate P value'
+    upper[1].length < 2 ||
+    lower[1].length < 2
   )
     return
   if (
@@ -988,24 +981,30 @@ export function recoverAdjacentStatisticalSections(tables, items, captions, rule
     lower[1].some((i) => i.rect[1] < full[3][1] || i.rect[3] > full[4][1])
   )
     return
-  const headerLow = [
-    ...lower[1].slice(0, 4),
-    {
-      ...lower[1][4],
-      text: lower[1]
-        .slice(4)
-        .map((i) => i.text)
-        .join(' '),
-      rect: [lower[1][4].rect[0], lower[1][4].rect[1], lower[1].at(-1).rect[2], lower[1][4].rect[3]]
-    }
+  // Repeated single-run records establish the lower section's gutters. A
+  // multi-run heading or comparison value must fit wholly in one of them.
+  const records = lower.slice(2)
+  const columnCount = Math.min(...records.map((row) => row.length))
+  const peers = records.filter((row) => row.length === columnCount)
+  if (columnCount < 2 || peers.length < 2) return
+  const domains = Array.from({ length: columnCount }, (_, c) => [
+    Math.min(...peers.map((row) => row[c].rect[0])),
+    Math.max(...peers.map((row) => row[c].rect[2]))
+  ])
+  if (domains.slice(1).some((range, c) => range[0] <= domains[c][1])) return
+  const cutsBetween = (ranges) => [
+    left,
+    ...ranges.slice(1).map((range, c) => (ranges[c][1] + range[0]) / 2),
+    right
   ]
-  if (lower[1].length < 5 || lower[1].length > 6) return
-  const build = (band, header, width, start, end, bodyTop) => {
-    const cuts = [left]
-    for (let c = 1; c < width; c++) cuts.push((header[c - 1].rect[2] + header[c].rect[0]) / 2)
-    cuts.push(right)
+  const lowerCuts = cutsBetween(domains)
+  const build = (band, cuts, start, end, bodyTop) => {
+    const lanes = cuts
+      .slice(1)
+      .map((x, c) => band[1].filter((i) => i.rect[0] >= cuts[c] && i.rect[2] <= x))
+    if (lanes.some((lane) => !lane.length) || lanes.flat().length !== band[1].length) return
     const body = band.slice(2)
-    for (const [n, g] of body.entries()) {
+    for (const g of body) {
       if (g.some((i) => i.rect[1] < bodyTop)) return
       const values = cuts
         .slice(1)
@@ -1016,16 +1015,7 @@ export function recoverAdjacentStatisticalSections(tables, items, captions, rule
         )
       )
         return
-      if (
-        width === 4
-          ? !/^[A-Za-z]\*-baseline$/.test(values[0]) ||
-            values.slice(1).some((v) => !/^P\s*=\s*(?:0(?:\.\d+)?|1(?:\.0+)?)$/.test(v))
-          : Number(values[0]) !== n + 1 ||
-            values
-              .slice(1)
-              .some((v) => !/^<?(?:0(?:\.\d+)?|1(?:\.0+)?)$/.test(v.replace(/\s/g, '')))
-      )
-        return
+      if (values.some((value) => !value)) return
     }
     const y = band.map((g) => [
       Math.min(...g.map((i) => i.rect[1])),
@@ -1068,13 +1058,14 @@ export function recoverAdjacentStatisticalSections(tables, items, captions, rule
     )
     .sort((a, b) => a[0] - b[0])
   if (
-    underline.length !== 4 ||
+    underline.length !== upper[1].length ||
     upper[1].some((i, c) => underline[c][0] > i.rect[0] || underline[c][2] < i.rect[2]) ||
     underline.some((r, n) => n && r[0] > underline[n - 1][2])
   )
     return
-  const first = build(upper, upper[1], 4, top, divider, underline[0][1]),
-    second = build(lower, headerLow, 5, divider, bottom, full[4][1])
+  const upperCuts = cutsBetween(upper[1].map((i) => [i.rect[0], i.rect[2]]))
+  const first = build(upper, upperCuts, top, divider, underline[0][1]),
+    second = build(lower, lowerCuts, divider, bottom, full[4][1])
   if (!first || !second) return
   const replaced = tables.filter((t) => {
     const b = t.cropRect

@@ -2497,16 +2497,18 @@ export function proveNativeNarrativeHeader(table, items, captions, rules) {
   if (!header.length || header.some((i) => Math.abs(i.baseline - header[0].baseline) > h * 0.15))
     return
   const labels = header.map((i) => ({ text: i.text.trim(), tokens: [i], rect: i.rect }))
-  const names = labels.map((g) => g.text).join('|')
+  if (labels.length < 3 || labels.slice(1).some((g, c) => g.rect[0] <= labels[c].rect[2])) return
   if (
-    names !== 'Benchmark|Arm|Ideas by|Prose by|Label' &&
-    names !== '#|Role|Extracted item|Paraphrased item'
-  )
-    return
-  // Keep the established combined ordinal/role stub in narrative inventories.
-  if (labels[0].text === '#') {
+    labels[0].text === '#' &&
+    labels.length > 2 &&
+    !source.some((i) => i.rect[1] > divider[1] && i.rect[2] <= labels[1].rect[0])
+  ) {
     const tokens = labels.slice(0, 2).flatMap((g) => g.tokens)
-    labels.splice(0, 2, { text: '# Role', tokens, rect: union(tokens) })
+    labels.splice(0, 2, {
+      text: tokens.map((i) => i.text.trim()).join(' '),
+      tokens,
+      rect: union(tokens)
+    })
   }
   const body = source.filter((i) => i.rect[1] > divider[1] && i.rect[3] < closing[1])
   const lanes = labels.map(() => [])
@@ -2517,6 +2519,10 @@ export function proveNativeNarrativeHeader(table, items, captions, rules) {
     lanes[column].push(item)
   }
   if (lanes.some((l) => l.length < 4)) return
+  // A narrative record has independent prose fields. A wrapped numeric
+  // or two-column key/value table has no evidence for this grouping.
+  const prose = labels[0].tokens.length > 1 ? lanes.slice(1) : lanes.slice(2)
+  if (prose.filter((lane) => lane.some((i) => /\p{L}\s+\p{L}/u.test(i.text))).length < 2) return
   const domains = labels.map((g, c) => [
     Math.min(g.rect[0], ...lanes[c].map((i) => i.rect[0])),
     Math.max(g.rect[2], ...lanes[c].map((i) => i.rect[2]))
@@ -5481,29 +5487,27 @@ function recoverRepeatedLimbComparisonGrid(table, items, captions, rules) {
     ...columns.slice(1).map((c, n) => left + (columns[n].rect[2] + c.rect[0]) / 2),
     right
   ]
-  const col = (i) => cuts.slice(1).findIndex((x) => (i.rect[0] + i.rect[2]) / 2 < x)
-  const leaves = source.filter((i) => [1, 4].includes(col(i)) && i.text === 'IL*')
-  if (leaves.length !== 2 || Math.abs(leaves[0].baseline - leaves[1].baseline) > height * 0.1)
-    return
-  const nativeBottom = joinHorizontalTableRules(rules, 1).find(
-    (r) =>
-      r[1] > leaves[0].rect[3] &&
-      r[1] - leaves[0].rect[3] < height * 2 &&
-      Math.abs(r[0] - cuts[1]) < height &&
-      Math.abs(r[2] - right) < height
-  )?.[1]
-  if (nativeBottom === undefined) return
-  const head = source.filter((i) => i.rect[3] < nativeBottom)
-  const lower = head.filter((i) => Math.abs(i.baseline - leaves[0].baseline) < height * 0.4)
-  const v = readSourceRow(lower, cuts)
-  if (!v || v[0] || v.slice(1).join('|') !== 'IL*|CL†|p|IL*|CL†|p|P') return
-  const comparison = head.filter((i) => col(i) === 7 && !lower.includes(i))
-  if (
-    comparison.length !== 2 ||
-    comparison[0].text !== 'IL*' ||
-    !/^\p{L}+\s+vs\.\s+\p{L}+$/u.test(comparison[1].text)
+  const dividers = joinHorizontalTableRules(rules, 1).filter(
+    (r) => Math.abs(r[0] - cuts[1]) < height && Math.abs(r[2] - right) < height
   )
-    return
+  const candidates = dividers.flatMap((rule) => {
+    const head = source.filter((i) => i.rect[3] < rule[1])
+    if (!head.length) return []
+    const baseline = Math.max(...head.map((i) => i.baseline))
+    const lower = head.filter((i) => Math.abs(i.baseline - baseline) < height * 0.4)
+    const labels = readSourceRow(lower, cuts)
+    if (
+      !labels ||
+      labels[0] ||
+      !labels.slice(1).every(Boolean) ||
+      !labels.slice(1, 4).every((label, c) => label === labels[c + 4]) ||
+      rule[1] - Math.max(...lower.map((i) => i.rect[3])) > height * 2
+    )
+      return []
+    return [{ head, nativeBottom: rule[1] }]
+  })
+  if (candidates.length !== 1) return
+  const [{ head, nativeBottom }] = candidates
   const recovered = recoverRuledHeaderBands(head, cuts, rules, top, nativeBottom)
   if (
     recovered?.rows.length !== 2 ||

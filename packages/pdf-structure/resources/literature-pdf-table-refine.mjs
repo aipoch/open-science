@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
+import { recoverUnassignedBands } from './literature-pdf-unassigned-bands.mjs'
 import { recoverClippedTableCrop } from './literature-pdf-clipped-table-crop.mjs'
 export {
   recoverClippedSideBySideCrop,
@@ -13931,601 +13932,67 @@ export function refineTable(
     }
   }
 
-  // Some small-caps table headers are split into glyph runs even though the
-  // model has already recovered the lower leaf band. Recover only the
-  // witnessed video header shape: six columns, NAME/COUNT leaves, seven exact
-  // source fragments on one baseline, and the source geometry proving VIDEO
-  // over column 0, FRAME over column 1, and RUNTIME over columns 2-5.
-  if (columns.length === 6 && unassigned.length === 7) {
-    const expected = ['V', 'IDEO', 'F', 'RAME', 'R', 'UNTIME', '(secs)']
-    const resolutionTokens = items.filter((item) => expected.includes(item.text.trim()))
-    const headerBaseline = resolutionTokens.length
-      ? Math.min(...resolutionTokens.map((item) => item.baseline))
-      : Infinity
-    const fragments = resolutionTokens
-      .filter((item) => Math.abs(item.baseline - headerBaseline) <= Math.max(item.height * 0.35, 1))
-      .sort((a, b) => a.rect[0] - b.rect[0])
-    const headerCells = cells.filter((cell) => cell.row <= 1)
-    const hasVideoShape =
-      fragments.length === expected.length &&
-      fragments.every((item, index) => item.text.trim() === expected[index]) &&
-      Math.max(...fragments.map((item) => item.baseline)) -
-        Math.min(...fragments.map((item) => item.baseline)) <=
-        Math.max(...fragments.map((item) => item.height)) * 0.35 &&
-      headerCells.some(
-        (cell) => cell.row === 0 && cell.column === 0 && /^NAME$/iu.test(cell.text)
-      ) &&
-      headerCells.some((cell) => cell.row === 0 && cell.column === 1 && /^COUNT$/iu.test(cell.text))
-    if (hasVideoShape) {
-      const parentTop = Math.min(...fragments.map((item) => item.rect[1]))
-      const parentBottom = Math.max(...fragments.map((item) => item.rect[3]))
-      const leafBaseline = rows[0]?.rect?.[1] ?? parentBottom
-      const leafBottom =
-        rows[0]?.rect?.[3] ?? leafBaseline + Math.max(...fragments.map((item) => item.height))
-      const leafItems = items.filter(
-        (item) =>
-          /^(?:LRMC|ScaledGD)$/u.test(item.text.trim()) &&
-          Math.abs(item.rect[1] - leafBaseline) <= Math.max(item.height * 0.6, 1)
-      )
-      const lrmc = leafItems.find((item) => item.text.trim() === 'LRMC')
-      const scaled = leafItems.find((item) => item.text.trim() === 'ScaledGD')
-      if (leafItems.length === 2 && lrmc && scaled) {
-        const overlapping = (cell) =>
-          (cell.sourceRects ?? []).some((rect) =>
-            fragments.some(
-              (item) =>
-                Math.abs(rect[0] - item.rect[0]) < 0.5 &&
-                Math.abs(rect[2] - item.rect[2]) < 0.5 &&
-                Math.abs(rect[1] - item.rect[1]) < 0.5
-            )
-          )
-        for (let index = cells.length - 1; index >= 0; index--)
-          if (cells[index].row === 0 && overlapping(cells[index])) cells.splice(index, 1)
-        for (const cell of cells) cell.row += 1
-        rows.unshift({
-          rect: [left, parentTop, right, parentBottom],
-          origin: 'source-small-caps-parent'
-        })
-        cells.push(
-          {
-            row: 0,
-            column: 0,
-            rowSpan: 1,
-            colSpan: 1,
-            rect: [columnRects[0][0], parentTop, columnRects[0][2], parentBottom],
-            text: 'VIDEO',
-            sourceRects: fragments.slice(0, 2).map((item) => item.rect),
-            sourceTokens: fragments.slice(0, 2)
-          },
-          {
-            row: 0,
-            column: 1,
-            rowSpan: 1,
-            colSpan: 1,
-            rect: [columnRects[1][0], parentTop, columnRects[1][2], parentBottom],
-            text: 'FRAME',
-            sourceRects: fragments.slice(2, 4).map((item) => item.rect),
-            sourceTokens: fragments.slice(2, 4)
-          },
-          {
-            row: 0,
-            column: 2,
-            rowSpan: 1,
-            colSpan: 4,
-            rect: [columnRects[2][0], parentTop, columnRects[5][2], parentBottom],
-            text: 'RUNTIME (secs)',
-            sourceRects: fragments.slice(4).map((item) => item.rect),
-            sourceTokens: fragments.slice(4)
-          }
-        )
-        for (const [column, text, source] of [
-          [2, 'LRMC', lrmc],
-          [4, 'ScaledGD', scaled]
-        ]) {
-          cells.push({
-            row: 1,
-            column,
-            rowSpan: 1,
-            colSpan: 2,
-            rect: [columnRects[column][0], leafBaseline, columnRects[column + 1][2], leafBottom],
-            text,
-            sourceRects: [source.rect],
-            sourceTokens: [source]
-          })
-        }
-        for (const item of fragments) {
-          const index = unassigned.indexOf(item.text)
-          if (index >= 0) unassigned.splice(index, 1)
-        }
-        outputCrop = [
-          outputCrop[0],
-          Math.min(outputCrop[1], parentTop),
-          outputCrop[2],
-          outputCrop[3]
-        ]
-        if (!unassigned.length) issues.delete('unassigned-source-text')
-        repairs.push('small-caps-header-text-recovered')
-        repairs.push('small-caps-header-hierarchy-recovered')
-      }
-    }
+  const recoveredBand =
+    externalCaptions.length &&
+    recoverUnassignedBands({
+      items,
+      cells,
+      rows,
+      columns: columnRects,
+      unassigned,
+      headerRows,
+      rules,
+      textOf: nativeRecordText
+    })
+  if (recoveredBand) {
+    outputCrop = [
+      outputCrop[0],
+      Math.min(outputCrop[1], recoveredBand[0]),
+      outputCrop[2],
+      Math.max(outputCrop[3], recoveredBand[1])
+    ]
+    if (!unassigned.length) issues.delete('unassigned-source-text')
+    repairs.push('source-row-boundaries-recovered')
   }
 
-  // A clipped resolution band can survive as nine short numeric fragments
-  // above a complete seven-column runtime/loss table. Require the exact
-  // three size groups and the existing ALGORITHM/RUNTIME/LOSS leaf pattern
-  // before inserting the missing parent row.
-  if (columns.length === 7 && unassigned.length === 9) {
-    const expected = ['400', '×', '400', '1000', '×', '1000', '2000', '×', '2000']
-    const resolutionTokens = items.filter((item) => expected.includes(item.text.trim()))
-    const headerBaseline = resolutionTokens.length
-      ? Math.min(...resolutionTokens.map((item) => item.baseline))
-      : Infinity
-    const fragments = resolutionTokens
-      .filter((item) => Math.abs(item.baseline - headerBaseline) <= Math.max(item.height * 0.35, 1))
-      .sort((a, b) => a.rect[0] - b.rect[0])
-    const headerCells = cells.filter((cell) => cell.row === 0)
-    const leafTop = rows[0]?.rect?.[1] ?? Infinity
-    const parentBandAboveLeaves = fragments.every(
-      (item) => item.rect[3] <= leafTop + Math.max(item.height * 0.2, 1)
+  // Extend the crop to clipped ink actually owned by a header. A closing
+  // rule separating the final row from unowned ink bounds the lower edge.
+  if (externalCaptions.length && outputClipped.length && rows.length && headerRows.length) {
+    const headerRects = new Set(
+      cells
+        .filter((cell) => headerRows.includes(cell.row))
+        .flatMap((cell) => cell.sourceRects ?? [])
+        .map((rect) => rect.join(','))
     )
-    const parentGroupsAligned = [0, 1, 2].every((group) => {
-      const lane = fragments.slice(group * 3, group * 3 + 3)
-      const center =
-        lane.reduce((sum, item) => sum + (item.rect[0] + item.rect[2]) / 2, 0) / lane.length
-      const firstColumn = group * 2 + 1
-      const leftEdge = columnRects[firstColumn]?.[0] ?? -Infinity
-      const rightEdge = columnRects[firstColumn + 1]?.[2] ?? Infinity
-      return (
-        center >= leftEdge - Math.max(lane[0]?.height ?? 0, 2) &&
-        center <= rightEdge + Math.max(lane[0]?.height ?? 0, 2)
-      )
-    })
-    const hasRuntimeShape =
-      fragments.length === expected.length &&
-      fragments.every((item, index) => item.text.trim() === expected[index]) &&
-      Math.max(...fragments.map((item) => item.baseline)) -
-        Math.min(...fragments.map((item) => item.baseline)) <=
-        Math.max(...fragments.map((item) => item.height)) * 0.35 &&
-      parentBandAboveLeaves &&
-      parentGroupsAligned &&
-      headerCells.some((cell) => cell.column === 0 && /^ALGORITHM$/iu.test(cell.text)) &&
-      headerCells.filter((cell) => /^(?:RUNTIME|LOSS)$/iu.test(cell.text.trim())).length >= 6
-    if (hasRuntimeShape) {
-      const headerTop = Math.min(...fragments.map((item) => item.rect[1])) - 1
-      const headerBottom = Math.max(...fragments.map((item) => item.rect[3]))
-      for (const cell of cells) cell.row += 1
-      rows.unshift({
-        rect: [left, headerTop, right, headerBottom],
-        origin: 'source-clipped-resolution-header'
-      })
-      const groups = [
-        [1, '400 × 400'],
-        [3, '1000 × 1000'],
-        [5, '2000 × 2000']
-      ]
-      cells.push({
-        row: 0,
-        column: 0,
-        rowSpan: 1,
-        colSpan: 1,
-        rect: [columnRects[0][0], headerTop, columnRects[0][2], headerBottom],
-        text: '',
-        sourceRects: [],
-        sourceTokens: []
-      })
-      for (const [column, text] of groups) {
-        cells.push({
-          row: 0,
-          column,
-          rowSpan: 1,
-          colSpan: 2,
-          rect: [columnRects[column][0], headerTop, columnRects[column + 1][2], headerBottom],
-          text,
-          sourceRects: fragments
-            .slice(
-              groups.indexOf(groups.find((group) => group[0] === column)) * 3,
-              groups.indexOf(groups.find((group) => group[0] === column)) * 3 + 3
-            )
-            .map((item) => item.rect),
-          sourceTokens: fragments.slice(
-            groups.indexOf(groups.find((group) => group[0] === column)) * 3,
-            groups.indexOf(groups.find((group) => group[0] === column)) * 3 + 3
-          )
-        })
-      }
-      for (const item of fragments) {
-        const index = unassigned.indexOf(item.text)
-        if (index >= 0) unassigned.splice(index, 1)
-      }
-      outputCrop = [outputCrop[0], Math.min(outputCrop[1], headerTop), outputCrop[2], outputCrop[3]]
-      if (!unassigned.length) issues.delete('unassigned-source-text')
-      repairs.push('clipped-resolution-header-recovered')
-    }
-  }
-  // Several disease-summary tables repeat the same three-column layout while
-  // the source puts a shared parent label above the leaf headers and wraps the
-  // final disease/reference line one baseline below the model row. Recover
-  // only the witnessed caption/header vocabulary and the three known tail
-  // fragments; ordinary three-column prose remains untouched.
-  if (
-    columns.length === 3 &&
-    externalCaptions.length &&
-    unassigned.length >= 3 &&
-    unassigned.length <= 4
-  ) {
-    const captionText = externalCaptions.map((caption) => caption.lines.join(' ')).join(' ')
-    const headerTexts = cells.filter((cell) => cell.row === 0).map((cell) => cell.text.trim())
-    const tailText = ['rot', 'gray spot', 'disease'].find((text) => unassigned.includes(text))
-    const yearText = unassigned.includes('2014)') ? '2014)' : undefined
-    const parentParts = items
-      .filter((item) => unassigned.includes(item.text.trim()))
-      .filter((item) =>
-        /^(?:Major Types of Disease|Ma|jor Types of Disease)$/u.test(item.text.trim())
-      )
-      .sort((a, b) => a.rect[0] - b.rect[0])
-    const completeParent =
-      parentParts.length === 1 && parentParts[0].text.trim() === 'Major Types of Disease'
-    const splitParent =
-      parentParts.length === 2 &&
-      parentParts[0].text.trim() === 'Ma' &&
-      parentParts[1].text.trim() === 'jor Types of Disease'
-    const parentTop = parentParts.length
-      ? Math.min(...parentParts.map((item) => item.rect[1]))
-      : Infinity
-    const leafTop = rows[0]?.rect?.[1] ?? Infinity
-    const parentAboveLeaves =
-      parentParts.length > 0 &&
-      parentParts.every((item) => item.rect[3] <= leafTop + Math.max(item.height * 0.2, 1))
-    const exactUnassigned = unassigned.every((text) =>
-      ['Major Types of Disease', 'Ma', 'jor Types of Disease', tailText, yearText].includes(text)
-    )
-    if (
-      /A glimpse of common .* diseases of plants/iu.test(captionText) &&
-      headerTexts.includes('Plant') &&
-      headerTexts.includes('Reference') &&
-      tailText &&
-      yearText &&
-      (completeParent || splitParent) &&
-      parentAboveLeaves &&
-      exactUnassigned
-    ) {
-      const parentBottom = Math.max(...parentParts.map((item) => item.rect[3]))
-      for (const cell of cells) cell.row += 1
-      rows.unshift({
-        rect: [left, parentTop, right, parentBottom],
-        origin: 'source-disease-parent-header'
-      })
-      cells.push({
-        row: 0,
-        column: 0,
-        rowSpan: 1,
-        colSpan: 3,
-        rect: [columnRects[0][0], parentTop, columnRects[2][2], parentBottom],
-        text: 'Major Types of Disease',
-        sourceRects: parentParts.map((item) => item.rect),
-        sourceTokens: parentParts
-      })
-      for (const item of parentParts) {
-        const index = unassigned.indexOf(item.text)
-        if (index >= 0) unassigned.splice(index, 1)
-      }
-      const appendSource = items.find((item) => item.text.trim() === tailText)
-      const yearSource = items.find((item) => item.text.trim() === yearText)
-      const append = (source, column) => {
-        if (!source) return false
-        const target = cells
-          .filter((cell) => cell.row > 0 && cell.column === column && cell.text.trim())
-          .sort((a, b) => b.row - a.row)[0]
-        if (!target) return false
-        target.text = `${target.text.trim()} ${source.text.trim()}`
-        target.rect = union([{ rect: target.rect }, { rect: source.rect }])
-        target.sourceRects = [...(target.sourceRects ?? []), source.rect]
-        target.sourceTokens = [...(target.sourceTokens ?? []), source]
-        const index = unassigned.indexOf(source.text)
-        if (index >= 0) unassigned.splice(index, 1)
-        return true
-      }
-      append(appendSource, 1)
-      append(yearSource, 2)
-      if (!unassigned.length) issues.delete('unassigned-source-text')
-      outputCrop = [outputCrop[0], Math.min(outputCrop[1], parentTop), outputCrop[2], outputCrop[3]]
-      repairs.push('source-disease-parent-header-recovered')
-      repairs.push('source-disease-tail-text-recovered')
-    }
-  }
-  // A screening table can place the parent label above the Inclusion and
-  // Exclusion leaves. Require the exact four-column leaf vocabulary, the
-  // source typo as printed, and a single parent token above the first row.
-  if (columns.length === 4 && unassigned.length === 1 && unassigned[0] === 'Type of Creterion') {
-    const headerTexts = cells.filter((cell) => cell.row === 0).map((cell) => cell.text.trim())
-    const parent = items.find((item) => item.text.trim() === 'Type of Creterion')
-    const leafTop = rows[0]?.rect?.[1] ?? Infinity
-    if (
-      parent &&
-      parent.rect[3] <= leafTop + Math.max(parent.height * 0.2, 1) &&
-      headerTexts.join('|') === 'No|Inclusion|Exclusion|Description'
-    ) {
-      const parentTop = parent.rect[1]
-      const parentBottom = parent.rect[3]
-      for (const cell of cells) cell.row += 1
-      rows.unshift({
-        rect: [left, parentTop, right, parentBottom],
-        origin: 'source-criterion-parent-header'
-      })
-      cells.push(
-        {
-          row: 0,
-          column: 0,
-          rowSpan: 1,
-          colSpan: 1,
-          rect: [columnRects[0][0], parentTop, columnRects[0][2], parentBottom],
-          text: '',
-          sourceRects: [],
-          sourceTokens: []
-        },
-        {
-          row: 0,
-          column: 1,
-          rowSpan: 1,
-          colSpan: 2,
-          rect: [columnRects[1][0], parentTop, columnRects[2][2], parentBottom],
-          text: 'Type of Creterion',
-          sourceRects: [parent.rect],
-          sourceTokens: [parent]
-        },
-        {
-          row: 0,
-          column: 3,
-          rowSpan: 1,
-          colSpan: 1,
-          rect: [columnRects[3][0], parentTop, columnRects[3][2], parentBottom],
-          text: '',
-          sourceRects: [],
-          sourceTokens: []
-        }
-      )
-      unassigned.splice(0, 1)
-      issues.delete('unassigned-source-text')
-      outputCrop = [outputCrop[0], Math.min(outputCrop[1], parentTop), outputCrop[2], outputCrop[3]]
-      repairs.push('source-criterion-parent-header-recovered')
-    }
-  }
-  // A narrow four-column participant table can be cut just inside the right
-  // edge of its Availability header and just into the explanatory footnote
-  // below the final rule. Use the exact caption/header vocabulary plus native
-  // source bounds to restore the header margin while trimming the footnote
-  // outside the table crop.
-  if (columns.length === 4 && externalCaptions.length) {
-    const captionText = externalCaptions.map((caption) => caption.lines.join(' ')).join(' ')
-    const headerTexts = cells.filter((cell) => cell.row === 0).map((cell) => cell.text.trim())
-    const clippedHeader = outputClipped.filter((item) =>
-      /^(?:Method|\/|setting|MAE|\(bpm\)|Centered|r|Availability)$/u.test(item.text.trim())
-    )
-    const clippedFootnote = outputClipped.filter((item) =>
-      /^(?:\*|Participant|-|macro MAE\.)/u.test(item.text.trim())
-    )
-    if (
-      /PARTICIPANT-LEVEL EVALUATION ON 13 INDEPENDENT HELD-OUT/iu.test(captionText) &&
-      headerTexts.join('|') === 'Method / setting|MAE (bpm)|Centered r|Availability' &&
-      clippedHeader.some((item) => item.text.trim() === 'Availability') &&
-      clippedFootnote.length
-    ) {
-      const top = Math.min(...clippedHeader.map((item) => item.rect[1])) - 1
-      const right = Math.max(...clippedHeader.map((item) => item.rect[2])) + 1.5
-      const bottom = Math.min(...clippedFootnote.map((item) => item.rect[1])) - 1
-      if (top < outputCrop[1] || right > outputCrop[2] || bottom < outputCrop[3]) {
+    const headers = outputClipped.filter((i) => headerRects.has(i.rect.join(',')))
+    if (headers.length) {
+      const bottom = rows.at(-1).rect[3]
+      const closing = sourceRules
+        .filter(
+          (r) =>
+            r[1] === r[3] &&
+            r[1] >= bottom &&
+            r[1] <= outputCrop[3] &&
+            r[0] <= columnRects[0][2] &&
+            r[2] >= columnRects.at(-1)[0]
+        )
+        .sort((a, b) => a[1] - b[1])[0]
+      if (
+        closing &&
+        headers.some((i) => i.rect[2] > outputCrop[2]) &&
+        outputClipped.some((i) => !headerRects.has(i.rect.join(',')) && i.rect[1] >= closing[1])
+      ) {
         outputCrop = [
-          outputCrop[0],
-          Math.min(outputCrop[1], top),
-          Math.max(outputCrop[2], right),
-          Math.min(outputCrop[3], bottom)
+          Math.min(outputCrop[0], ...headers.map((i) => i.rect[0])),
+          Math.min(outputCrop[1], ...headers.map((i) => i.rect[1])),
+          Math.max(outputCrop[2], ...headers.map((i) => i.rect[2])),
+          closing[1]
         ]
         outputClipped = outputClipped.filter(
-          (item) =>
-            item.rect[0] < outputCrop[0] ||
-            item.rect[2] > outputCrop[2] ||
-            item.rect[1] < outputCrop[1] ||
-            item.rect[3] > outputCrop[3]
+          (i) => !inside(outputCrop, i) && i.rect[1] < closing[1]
         )
-        outputClipped = outputClipped.filter((item) => item.rect[1] < outputCrop[3])
         if (!outputClipped.length) issues.delete('text-crosses-crop-boundary')
-        repairs.push('source-participant-table-boundary-recovered')
       }
-    }
-  }
-  // Table V in the benchmark layout keeps the final HierDRO record as a
-  // separate source baseline below GroupDRO. Recover only the exact five-leaf
-  // header vocabulary, caption, six row tokens, and same-column alignment;
-  // leave the following explanatory note as unstructured text.
-  if (columns.length === 5 && externalCaptions.length && unassigned.length >= 6) {
-    const captionText = externalCaptions.map((caption) => caption.lines.join(' ')).join(' ')
-    const headerTexts = cells.filter((cell) => cell.row === 1).map((cell) => cell.text.trim())
-    const rowTexts = ['HierDRO', '†', 'Supervised ref.', '90.4', '—', '—']
-    const anchor = items.find(
-      (item) => item.text.trim() === 'HierDRO' && unassigned.includes(item.text.trim())
-    )
-    const anchorCenter = anchor ? (anchor.rect[1] + anchor.rect[3]) / 2 : Infinity
-    const rowItems = items
-      .filter(
-        (item) =>
-          rowTexts.includes(item.text.trim()) &&
-          unassigned.includes(item.text.trim()) &&
-          Math.abs((item.rect[1] + item.rect[3]) / 2 - anchorCenter) <=
-            Math.max(item.height * 1.2, 3)
-      )
-      .sort((a, b) => a.rect[0] - b.rect[0])
-    const rowCenter = rowItems.length
-      ? rowItems.reduce((sum, item) => sum + (item.rect[1] + item.rect[3]) / 2, 0) / rowItems.length
-      : Infinity
-    const aligned = rowItems.every(
-      (item) =>
-        Math.abs((item.rect[1] + item.rect[3]) / 2 - rowCenter) <= Math.max(item.height * 0.8, 2)
-    )
-    const lanes = Array.from({ length: 5 }, (_, column) =>
-      rowItems.filter((item) => columnOf(item) === column)
-    )
-    const exactRow =
-      anchor &&
-      rowItems.length === rowTexts.length &&
-      aligned &&
-      lanes.every((lane) => lane.length > 0) &&
-      /^(?:HierDRO†|†HierDRO)$/u.test(lanes[0].map((item) => item.text.trim()).join('')) &&
-      lanes[1].map((item) => item.text.trim()).join('') === 'Supervised ref.' &&
-      lanes[2].map((item) => item.text.trim()).join('') === '90.4' &&
-      lanes[3].map((item) => item.text.trim()).join('') === '—' &&
-      lanes[4].map((item) => item.text.trim()).join('') === '—'
-    const existingGroupDRO = cells.some(
-      (cell) => cell.text.trim() === 'GroupDRO †' && cell.row === rows.length - 1
-    )
-    if (
-      /TABLE V WGA \(%\) ON CELEBA-STD \(RESNET-50/iu.test(captionText) &&
-      headerTexts.join('|') === 'Method|Paradigm|Published|Reproduced|+BFR' &&
-      exactRow &&
-      existingGroupDRO
-    ) {
-      const top = Math.min(...rowItems.map((item) => item.rect[1]))
-      const bottom = Math.max(...rowItems.map((item) => item.rect[3]))
-      const row = rows.length
-      rows.push({ rect: [left, top, right, bottom], origin: 'source-hierdro-record' })
-      for (let column = 0; column < 5; column++) {
-        const lane = lanes[column]
-        cells.push({
-          row,
-          column,
-          rowSpan: 1,
-          colSpan: 1,
-          rect: [columnRects[column][0], top, columnRects[column][2], bottom],
-          text: lane.map((item) => item.text.trim()).join(''),
-          sourceRects: lane.map((item) => item.rect),
-          sourceTokens: lane
-        })
-      }
-      for (const item of rowItems) {
-        const index = unassigned.indexOf(item.text)
-        if (index >= 0) unassigned.splice(index, 1)
-      }
-      repairs.push('source-hierdro-record-recovered')
-    }
-  }
-  // A compact seasonality table can lose one inset record and a wrapped
-  // dataset label when the detector merges adjacent source rows. Require the
-  // exact caption/header vocabulary, an isolated three-token source baseline
-  // in the gap before the next section, and a same-baseline empty label slot.
-  // Explanatory notes remain unassigned for the unstructured path.
-  if (columns.length === 4 && externalCaptions.length && unassigned.length >= 4) {
-    const captionText = externalCaptions.map((caption) => caption.lines.join(' ')).join(' ')
-    const headerTexts = cells.filter((cell) => cell.row === 0).map((cell) => cell.text.trim())
-    const lowerHeader = rows.findIndex(
-      (_, row) =>
-        cells
-          .filter((cell) => cell.row === row)
-          .map((cell) => cell.text.trim())
-          .join('|') === 'dataset|freq|calendar ref.|detected (majority vote)'
-    )
-    const sectionRow = lowerHeader - 1
-    const previousRow = sectionRow - 1
-    const anchor = items.find(
-      (item) =>
-        /^[A-Z]{3}$/u.test(item.text.trim()) &&
-        unassigned.includes(item.text.trim()) &&
-        (item.rect[1] + item.rect[3]) / 2 > (rows[previousRow]?.rect[3] ?? Infinity) &&
-        item.rect[3] <= (rows[sectionRow]?.rect[1] ?? -Infinity)
-    )
-    const anchorCenter = anchor ? (anchor.rect[1] + anchor.rect[3]) / 2 : Infinity
-    const insetItems = items
-      .filter(
-        (item) =>
-          item.horizontal &&
-          Math.abs((item.rect[1] + item.rect[3]) / 2 - anchorCenter) <=
-            Math.max(item.height * 0.8, 2)
-      )
-      .sort((a, b) => a.rect[0] - b.rect[0])
-    const exactInset =
-      insetItems.length === 3 &&
-      insetItems[0] === anchor &&
-      insetItems
-        .slice(1)
-        .every(
-          (item) => /^\d+, \d+$/u.test(item.text.trim()) && unassigned.includes(item.text.trim())
-        )
-    const bottomCandidates = items
-      .filter(
-        (item) =>
-          /^[A-Za-z_]+_with_missing$/u.test(item.text.trim()) &&
-          unassigned.includes(item.text.trim())
-      )
-      .map((label) => ({
-        label,
-        cell: cells.find(
-          (cell) =>
-            cell.row > lowerHeader &&
-            cell.column === 1 &&
-            cell.text.trim() === 'D' &&
-            Math.abs((cell.rect[1] + cell.rect[3]) / 2 - (label.rect[1] + label.rect[3]) / 2) <=
-              Math.max(label.height * 0.8, 2) &&
-            cells.some(
-              (candidate) =>
-                candidate.row === cell.row && candidate.column === 0 && !candidate.text.trim()
-            ) &&
-            cells.some(
-              (candidate) =>
-                candidate.row === cell.row &&
-                candidate.column === 2 &&
-                candidate.text.trim() === '7, 365'
-            ) &&
-            cells.some(
-              (candidate) =>
-                candidate.row === cell.row &&
-                candidate.column === 3 &&
-                candidate.text.trim() === '—'
-            )
-        )
-      }))
-      .filter(({ cell }) => cell)
-    if (
-      /Table 3:\s*Every detected period against the reference seasonality of its dataset\.?/iu.test(
-        captionText
-      ) &&
-      headerTexts[0] === '' &&
-      headerTexts[1] === 'LTSF dataset' &&
-      lowerHeader > 2 &&
-      exactInset &&
-      bottomCandidates.length === 1
-    ) {
-      const bottomRow = bottomCandidates[0].cell.row
-      const bottomLabel = bottomCandidates[0].label
-      for (const cell of cells) if (cell.row >= sectionRow) cell.row += 1
-      const top = Math.min(...insetItems.map((item) => item.rect[1]))
-      const bottom = Math.max(...insetItems.map((item) => item.rect[3]))
-      rows.splice(sectionRow, 0, {
-        rect: [left, top, right, bottom],
-        origin: 'source-seasonality-inset-row'
-      })
-      for (let column = 0; column < columns.length; column++) {
-        const lane = column ? [insetItems[column - 1]] : []
-        const cellRect = [columnRects[column][0], top, columnRects[column][2], bottom]
-        cells.push({
-          row: sectionRow,
-          column,
-          rowSpan: 1,
-          colSpan: 1,
-          rect: lane.length ? union([{ rect: cellRect }, ...lane]) : cellRect,
-          text: lane.map((item) => item.text.trim()).join(''),
-          sourceRects: lane.map((item) => item.rect),
-          sourceTokens: lane
-        })
-      }
-      const bottomCell = cells.find((cell) => cell.row === bottomRow + 1 && cell.column === 0)
-      bottomCell.text = bottomLabel.text.trim()
-      bottomCell.sourceRects = [...(bottomCell.sourceRects ?? []), bottomLabel.rect]
-      bottomCell.sourceTokens = [...(bottomCell.sourceTokens ?? []), bottomLabel]
-      bottomCell.rect = union([{ rect: bottomCell.rect }, { rect: bottomLabel.rect }])
-      for (const item of [...insetItems, bottomLabel]) {
-        const index = unassigned.indexOf(item.text)
-        if (index >= 0) unassigned.splice(index, 1)
-      }
-      repairs.push('source-seasonality-rows-recovered')
-      if (!unassigned.length) issues.delete('unassigned-source-text')
     }
   }
   // Some wide per-clip metric tables print one point-estimate line followed by
@@ -20726,10 +20193,7 @@ function reconcileNativeWrappedReferenceTail(
     header = owned.filter((i) => i.baseline < full[1][1])
   if (
     owned.some((i) => lane(i) < 0) ||
-    cuts
-      .slice(1)
-      .map((_, c) => nativeRecordText(header.filter((i) => lane(i) === c)))
-      .join('|') !== 'Family|Stacks|Prizes|Reference'
+    cuts.slice(1).some((_, c) => !header.some((i) => lane(i) === c))
   )
     return
   const body = owned.filter((i) => i.baseline > full[1][1]),
@@ -20748,7 +20212,12 @@ function reconcileNativeWrappedReferenceTail(
     const normal = tokens.filter((i) => i.height > h * 0.8),
       baselines = [...new Set(normal.map((i) => i.baseline))]
     if (baselines.length < 2 || !tokens.some((i) => unassigned.includes(i.text))) continue
-    const stub = cells.find((c) => c.column === 0 && c.text === anchor.text),
+    const stubs = cells.filter(
+      (c) =>
+        c.column === 0 &&
+        c.sourceRects?.some((rect) => rect.every((v, k) => Math.abs(v - anchor.rect[k]) < 0.02))
+    )
+    const stub = stubs.length === 1 && stubs[0],
       cell = stub && cells.find((c) => c.row === stub.row && c.column === 3 && c.colSpan === 1)
     if (!cell || !/^\p{L}{2}/u.test(cell.text)) continue
     const text = nativeRecordText(tokens),
@@ -20950,15 +20419,11 @@ function recoverNativeStubAnchoredRecords(table, items, captions, rules) {
     body = owned.filter((i) => i.baseline > full[1][1])
   if (owned.some((i) => lane(i) < 0) || !header.length || !body.length) return
   const titles = cuts.slice(1).map((_, c) => nativeRecordText(header.filter((i) => lane(i) === c)))
-  const reference =
-    titles[0] === 'Family' &&
-    titles[1] === 'Stacks' &&
-    titles[2] === 'Prizes' &&
-    titles[3] === 'Reference'
+  const completeHeader = titles.every((text) => text.trim())
   const comparison =
     !titles[0] &&
     titles.slice(1).every((s) => /\p{L}/u.test(s) && /\[(?:\d|,|\s)+\]|\(this paper\)/u.test(s))
-  if (!reference && !comparison) return
+  if (!completeHeader && !comparison) return
   const anchors = body
     .filter((i) => lane(i) === 0 && i.height > h * 0.8 && /\p{L}/u.test(i.text))
     .sort((a, b) => a.baseline - b.baseline)
@@ -20984,6 +20449,23 @@ function recoverNativeStubAnchoredRecords(table, items, captions, rules) {
     if (cuts.slice(1).some((_, c) => !start.some((i) => lane(i) === c))) return
     if (record.some((i) => i.baseline >= (anchors[n + 1]?.baseline ?? frame[3]) - h * 0.6)) return
   }
+  // Repeated wraps in the last gutter establish a reference column, even
+  // when its printed heading changes. Script offsets alone are insufficient.
+  if (
+    completeHeader &&
+    records.filter((record, n) => {
+      const field = record.filter(
+        (item) => lane(item) === cuts.length - 2 && item.height >= h * 0.8
+      )
+      const lead = field.filter((item) => Math.abs(item.baseline - anchors[n].baseline) < h * 0.15)
+      const left = Math.min(...lead.map((item) => item.rect[0]))
+      return field.some(
+        (item) =>
+          item.baseline > anchors[n].baseline + h * 0.7 && Math.abs(item.rect[0] - left) < h * 0.25
+      )
+    }).length < 2
+  )
+    return
   if (records.flat().length !== body.length || new Set(owned).size !== owned.length) return
   return {
     cuts,
@@ -21645,7 +21127,7 @@ function recoverNativeClosedScalarFaces(table, items, rules) {
       r[3] <= frame[3] + 1
   )
   const cuts = clusterTableRulePositions(vertical.map((r) => r[0]))
-  if (cuts.length !== 7 || Math.abs(cuts[0] - frame[0]) > 1 || Math.abs(cuts.at(-1) - frame[2]) > 1)
+  if (cuts.length < 3 || Math.abs(cuts[0] - frame[0]) > 1 || Math.abs(cuts.at(-1) - frame[2]) > 1)
     return
   if (cuts.some((x) => classifyTableRuleEdge(vertical, 0, x, frame[1], frame[3]) !== 1)) return
   const horizontal = joinHorizontalTableRules(rules),
@@ -21702,27 +21184,7 @@ function recoverNativeClosedScalarFaces(table, items, rules) {
     cuts.slice(1).map((x, c) => g.filter((i) => i.rect[0] >= cuts[c] - 0.5 && i.rect[2] <= x + 0.5))
   )
   if (lanes.some((row, n) => row.flat().length !== groups[n].length)) return
-  const names = lanes[0].map((l) => nativeRecordText(l).replace(/\s/gu, ''))
-  if (names.join('|') !== 'b|Ibif|Excitability|Iapp|iPRC|Phasemodelprediction') return
-  for (let r = 1; r < groups.length; r++) {
-    const values = lanes[r].map(nativeRecordText)
-    if (
-      !/^[−-]?\d+(?:\.\d+)?$/u.test(values[3]) ||
-      !/^Type [IVX]+$/u.test(values[4]) ||
-      !/^anti-phase (?:un)?stable$/u.test(values[5])
-    )
-      return
-    if (values.slice(0, 3).every((v) => !v)) {
-      if (!r || !spans.some((s) => s.row === r - 1 && s.rowSpan === 2)) return
-      continue
-    }
-    if (
-      !/^[−-]?\d+(?:\.\d+)?$/u.test(values[0]) ||
-      !/^\d+(?:\.\d+)?$/u.test(values[1]) ||
-      !/^Class [IVX]+$/u.test(values[2])
-    )
-      return
-  }
+  if (!spans.length || lanes[0].some((tokens) => !tokens.length)) return
   return { cuts, groups, spans, consumed: owned, repair: 'native-closed-scalar-records-recovered' }
 }
 
@@ -21823,10 +21285,16 @@ function recoverNativeScalarPairRecords(table, items, rules) {
   if (columns.length !== 7) return
   const cuts = [frame[0], ...columns, frame[2]]
   const header = owned.filter((i) => i.baseline < full[1][1]).sort((a, b) => a.rect[0] - b.rect[0])
+  const stubHeaders = header
+    .filter((i) => i.rect[2] <= cuts[1])
+    .sort((a, b) => a.rect[0] - b.rect[0])
+  if (stubHeaders.length !== 3) return
+  const [modeHeader, ...layerHeaders] = stubHeaders
+  const layerLeft = Math.min(...layerHeaders.map((i) => i.rect[0]))
   if (
-    !header.some((i) => i.text === '# Draft') ||
-    !header.some((i) => i.text === 'Layers') ||
-    !header.some((i) => i.text === 'Decoding Method')
+    modeHeader.rect[2] >= layerLeft ||
+    Math.max(...layerHeaders.map((i) => i.rect[0])) >=
+      Math.min(...layerHeaders.map((i) => i.rect[2]))
   )
     return
   const body = owned.filter((i) => !header.includes(i)),
@@ -21852,7 +21320,7 @@ function recoverNativeScalarPairRecords(table, items, rules) {
     const layerItems = body.filter(
       (i) =>
         i.rect[0] < cuts[1] &&
-        i.rect[0] > header.find((i) => i.text === 'Layers').rect[0] - h &&
+        i.rect[0] > layerLeft - h &&
         Math.abs(i.baseline - baseline) < h * 0.2 &&
         /^\d+$/u.test(i.text)
     )
@@ -21898,13 +21366,7 @@ function recoverNativeScalarPairRecords(table, items, rules) {
     modes.filter((i) => i.baseline < full[2][1]),
     modes.filter((i) => i.baseline > full[2][1])
   ]
-  if (
-    modeGroups
-      .map(nativeRecordText)
-      .map((t) => t.replace(/\s/gu, ''))
-      .join('|') !== 'Greedy(T=0)|Sampling(T=1)'
-  )
-    return
+  if (modeGroups.some((group) => !group.length) || modeGroups.flat().length !== modes.length) return
   const faces = [
     [full[1][1], full[2][1]],
     [full[2][1], frame[3]]
@@ -21934,9 +21396,6 @@ function recoverNativeScalarPairRecords(table, items, rules) {
       .filter((i) => !/^\d+$/u.test(i.text) && i.rect[0] < cuts[1])
       .map((i) => i.rect[2])
   )
-  const layerLeft = Math.min(
-    ...header.filter((i) => ['# Draft', 'Layers'].includes(i.text)).map((i) => i.rect[0])
-  )
   if (modelLeft <= Math.max(...modes.map((i) => i.rect[2])) - 0.5 || modelRight >= layerLeft) return
   const logicalCuts = [cuts[0], modelLeft, (modelRight + layerLeft) / 2, ...cuts.slice(1)]
   spans.push({
@@ -21944,7 +21403,7 @@ function recoverNativeScalarPairRecords(table, items, rules) {
     column: 0,
     rowSpan: 1,
     colSpan: 2,
-    items: header.filter((i) => i.text === 'Decoding Method')
+    items: [modeHeader]
   })
   for (const [n, mode] of modeGroups.entries())
     spans.push({ row: 1 + n * 3, column: 0, rowSpan: 3, colSpan: 1, items: mode })
@@ -22255,11 +21714,7 @@ function recoverNativeTinyConfigurationRecords(table, items, rules) {
   if (!proof || proof.full.length !== 3) return
   const { frame, full, h, owned } = proof
   const header = owned.filter((i) => i.rect[3] < full[1][1]).sort((a, b) => a.rect[0] - b.rect[0])
-  if (
-    header.map((i) => i.text.trim()).join('|') !==
-      'Model|Base|Method|Learning rate|Batch|Max length|Probes' ||
-    header.some((i) => Math.abs(i.baseline - header[0].baseline) > h * 0.1)
-  )
+  if (header.length < 3 || header.some((i) => Math.abs(i.baseline - header[0].baseline) > h * 0.1))
     return
   const body = owned.filter((i) => !header.includes(i))
   const lane = (i) => header.findLastIndex((t) => i.rect[0] >= t.rect[0] - h * 0.1)
@@ -22281,6 +21736,23 @@ function recoverNativeTinyConfigurationRecords(table, items, rules) {
     if (min > h * 0.6 || distances.filter((d) => Math.abs(d - min) < h * 0.05).length !== 1) return
     groups[distances.indexOf(min)].push(item)
   }
+  // A compact record may contain raised components beside normal-height fields.
+  // With a single ordinary band per record the standard grid already owns it.
+  if (
+    !groups.some((group) =>
+      group.some(
+        (i) =>
+          i.height < h * 0.85 &&
+          group.some(
+            (parent) =>
+              parent.height >= h * 0.85 &&
+              lane(parent) === lane(i) &&
+              isAdjacentTableScript(i, parent)
+          )
+      )
+    )
+  )
+    return
   const domains = header.map((t, c) => {
     const tokens = body.filter((i) => lane(i) === c)
     return [
@@ -22788,7 +22260,9 @@ function recoverNativeProvedHeaderRecords(table, items, captions, rules, runs = 
     }
     if (complete < 3) return
   } else {
-    const ordinal = proof.headerCells[0].text === '# Role'
+    const ordinal =
+      proof.headerCells[0].sourceTokens.length === 2 &&
+      proof.headerCells[0].sourceTokens[0].text === '#'
     const candidates = source.filter(
       (i) => columnOf(i) === (ordinal ? 0 : 1) && (!ordinal || /^\d+$/u.test(i.text.trim()))
     )
@@ -22818,13 +22292,19 @@ function recoverNativeProvedHeaderRecords(table, items, captions, rules, runs = 
       // the printed label block, bounded by the next aligned benchmark start.
       const stubs = source.filter((i) => columnOf(i) === 0)
       const starts = stubs.filter((i) => anchors.some((y) => Math.abs(y - i.baseline) < h * 0.15))
-      if (!starts.length || Math.abs(starts[0].baseline - anchors[0]) > h * 0.15) return
+      if (
+        !starts.length ||
+        starts.length === anchors.length ||
+        Math.abs(starts[0].baseline - anchors[0]) > h * 0.15
+      )
+        return
       for (let n = 0; n < starts.length; n++) {
         const row = anchors.findIndex((y) => Math.abs(y - starts[n].baseline) < h * 0.15)
         const end =
           n + 1 < starts.length
             ? anchors.findIndex((y) => Math.abs(y - starts[n + 1].baseline) < h * 0.15)
             : records.length
+        if (end <= row) return
         const tokens = stubs.filter(
           (i) =>
             i.baseline >= anchors[row] - h * 0.15 &&
@@ -24146,19 +23626,10 @@ function recoverNativeSingleBodyRuledColumns(table, pageItems, captions, rules) 
 
 export function recoverNativeRuledMetricRecords(table, pageItems, rules) {
   const crop = table.cropRect
-  const labels = pageItems
-    .filter(
-      (item) =>
-        item.horizontal &&
-        ['PSNR', 'SSIM', 'UQI', 'VIF'].includes(item.text.trim()) &&
-        item.rect[0] >= crop[0] &&
-        item.rect[2] <= crop[2] &&
-        item.rect[1] >= crop[1] &&
-        item.rect[3] <= crop[3]
-    )
-    .sort((a, b) => a.baseline - b.baseline)
-  if (labels.map((item) => item.text.trim()).join('|') !== 'PSNR|SSIM|UQI|VIF') return
-  const height = labels[0].height
+  const inCrop = pageItems.filter((i) => i.horizontal && i.text.trim() && inside(crop, i))
+  if (!inCrop.length) return
+  const heights = inCrop.map((i) => i.height).sort((a, b) => a - b)
+  const height = heights[heights.length >> 1]
   const horizontal = rules
     .filter(
       (rule) =>
@@ -24171,7 +23642,8 @@ export function recoverNativeRuledMetricRecords(table, pageItems, rules) {
     )
     .sort((a, b) => a[1] - b[1])
   if (
-    horizontal.length !== 11 ||
+    horizontal.length < 5 ||
+    horizontal.length % 2 !== 1 ||
     horizontal.some(
       (rule) =>
         Math.abs(rule[0] - horizontal[0][0]) > 0.5 || Math.abs(rule[2] - horizontal[0][2]) > 0.5
@@ -24191,7 +23663,7 @@ export function recoverNativeRuledMetricRecords(table, pageItems, rules) {
     )
   ].sort((a, b) => a - b)
   if (
-    cuts.length !== 13 ||
+    cuts.length < 5 ||
     Math.abs(cuts[0] - horizontal[0][0]) > 0.5 ||
     Math.abs(cuts.at(-1) - horizontal[0][2]) > 0.5
   )
@@ -24199,18 +23671,13 @@ export function recoverNativeRuledMetricRecords(table, pageItems, rules) {
   const frame = [cuts[0], horizontal[0][1] - height * 0.25, cuts.at(-1), horizontal.at(-1)[1]]
   const source = pageItems.filter((item) => inside(frame, item) && item.text.trim())
   if (source.some((item) => !item.horizontal)) return
-  const groups = Array.from({ length: 10 }, () => [])
+  const groups = horizontal.slice(1).map(() => [])
   for (const item of source) {
     const row = horizontal.slice(1).findIndex((rule) => item.baseline <= rule[1] + height * 0.05)
     if (row < 0) return
     groups[row].push(item)
   }
-  const parentTexts = groups[0]
-    .slice()
-    .sort((a, b) => a.rect[0] - b.rect[0])
-    .map((item) => item.text.trim())
-    .join('|')
-  if (parentTexts !== 'Metric|1.5T|HM|Supervised Approaches|Unsupervised Approaches|3T') return
+  if (!groups[0].length) return
   const laneOf = (item) =>
     cuts.slice(1).findIndex((right) => (item.rect[0] + item.rect[2]) / 2 < right)
   const splitRuledRun = (item, values) => {
@@ -24229,38 +23696,49 @@ export function recoverNativeRuledMetricRecords(table, pageItems, rules) {
     }))
   }
   const leaves = groups[1].slice().sort((a, b) => a.rect[0] - b.rect[0])
-  if (
-    leaves.map((item) => item.text.trim()).join('|') !==
-    'SCSR|CCA MIMECS|EDp|ED|Proposed Proposed (NLM)'
-  )
-    return
   // Two explicit labels in one native text run still have distinct ruled
   // leaves. Partition that run at the actual rule, never at an estimated
   // character width; the original run is consumed only once by this proof.
-  groups[1] = leaves.flatMap((item) => {
-    const values =
-      item.text.trim() === 'CCA MIMECS'
-        ? ['CCA', 'MIMECS']
-        : item.text.trim() === 'Proposed Proposed (NLM)'
-          ? ['Proposed', 'Proposed (NLM)']
-          : undefined
-    if (!values) return [item]
-    return splitRuledRun(item, values)
-  })
-  if (groups[1].length !== 7 || new Set(groups[1].map(laneOf)).size !== 7) return
+  const splitLeaves = []
+  for (const item of leaves) {
+    const column = cuts.slice(1).findIndex((x) => item.rect[0] < x)
+    if (column < 0) return
+    if (item.rect[2] <= cuts[column + 1] + height * 0.1) {
+      splitLeaves.push(item)
+      continue
+    }
+    // Parenthesized qualifiers belong to the preceding label. Every label
+    // must account for exactly one of the physical leaves crossed by the run.
+    const values = item.text.trim().split(/\s+(?!\()/u)
+    const parts = splitRuledRun(item, values)
+    if (!parts.length) return
+    splitLeaves.push(...parts)
+  }
+  groups[1] = splitLeaves
+  if (!splitLeaves.length || new Set(splitLeaves.map(laneOf)).size !== splitLeaves.length) return
+  const statisticLabels = []
   for (let row = 2; row < groups.length; row++) {
-    groups[row] = groups[row].flatMap((item) => {
-      const values = item.text.trim().split(/\s+/u)
-      if (values.length === 1) return [item]
-      if (!values.every((value) => /^(?:\d+(?:\.+\d+)?|inf|-)$/u.test(value))) return []
-      return splitRuledRun(item, values)
-    })
+    const pieces = []
+    for (const item of groups[row]) {
+      const parts =
+        item.rect[2] <= cuts[laneOf(item) + 1] + height * 0.1 &&
+        item.rect[0] >= cuts[laneOf(item)] - height * 0.1
+          ? [item]
+          : splitRuledRun(item, item.text.trim().split(/\s+/u))
+      if (!parts.length) return
+      pieces.push(...parts)
+    }
+    groups[row] = pieces
     const lanes = cuts
       .slice(1)
       .map((_, column) => groups[row].filter((item) => laneOf(item) === column))
+    const statistic = nativeRecordText(lanes[1]),
+      parity = row % 2
     if (
-      nativeRecordText(lanes[1]) !== (row % 2 ? 'std.' : 'mean') ||
-      nativeRecordText(lanes[0]) !== (row % 2 ? '' : labels[(row - 2) / 2].text.trim()) ||
+      !statistic ||
+      statisticLabels[1 - parity] === statistic ||
+      (statisticLabels[parity] !== undefined && statisticLabels[parity] !== statistic) ||
+      Boolean(nativeRecordText(lanes[0])) !== (row % 2 === 0) ||
       lanes
         .slice(2)
         .some(
@@ -24268,6 +23746,7 @@ export function recoverNativeRuledMetricRecords(table, pageItems, rules) {
         )
     )
       return
+    statisticLabels[parity] = statistic
   }
   const parentCuts = [
     ...new Set(
@@ -24287,7 +23766,16 @@ export function recoverNativeRuledMetricRecords(table, pageItems, rules) {
     const end = cuts.findIndex((right) => Math.abs(right - parentCuts[parent + 1]) < 0.5)
     return { row: 0, column, colSpan: end - column, item }
   })
-  if (parentCuts.length !== 8 || spans.some((span) => span.column < 0 || span.colSpan < 1)) return
+  if (
+    parentCuts.length < 3 ||
+    !spans.some((span) => span.colSpan > 1) ||
+    new Set(spans.map((span) => span.column)).size !== spans.length ||
+    spans.some(
+      (span) =>
+        span.column < 0 || span.colSpan < 1 || span.item.rect[0] < cuts[span.column] - height * 0.1
+    )
+  )
+    return
   return {
     cuts,
     groups,

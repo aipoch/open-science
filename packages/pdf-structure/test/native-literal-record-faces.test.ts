@@ -67,6 +67,18 @@ for (const [kind, [rows, columns]] of Object.entries(sizes)) {
   })
 }
 
+it('keeps wrapped reference fields when all four printed headings change', () => {
+  const input = fixture('wrapped-reference')
+  const original = run(input)
+  const names = ['Group', 'Layers', 'Values', 'Sources']
+  original.grid[0].forEach((name: string, column: number) => {
+    input.items.find((item: { text: string }) => item.text === name).text = names[column]
+  })
+  const renamed = run(input)
+  expect(renamed.grid).toEqual([names, ...original.grid.slice(1)])
+  expect(renamed.unassigned).toEqual([])
+})
+
 it('keeps every E/F pair separate while sharing only printed pair fields', () => {
   const result = run(fixture('paired-scalar-lanes'))
   expect(result.repairs).toContain('native-paired-scalar-source-records-recovered')

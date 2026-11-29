@@ -2259,12 +2259,29 @@ export function repairWrappedTableRows({
             .slice(1)
             .every((_, c) => g.some((i) => columnOf(i) === c + 1 && /^\d/.test(i.text)))
       ).length >= 2
-    const dosingTail =
-      columnRects.length === 4 &&
-      items.some((i) => i.text === 'Dosing recommendations') &&
-      stub.some((i) => /substrates?$/.test(i.text)) &&
-      !tail.some((i) => columnOf(i) === 0) &&
-      [1, 2, 3].every((c) => tail.some((i) => columnOf(i) === c && /\p{L}/u.test(i.text)))
+    const valueContinuation =
+      // Two source-proven record bands already have independent owners.
+      (rows[r - 1].origin !== 'source-record' || rows[r].origin !== 'source-record') &&
+      stub.length &&
+      !headers.some((h) =>
+        [...prior, ...tail].some((i) => intersection(h.rect, i.rect) > area(i.rect) * 0.1)
+      ) &&
+      tail.some((i) => /^\p{Ll}/u.test(i.text.trim())) &&
+      prior.some((i) => columnOf(i) > 0 && /\p{L}\s+\p{L}/u.test(i.text)) &&
+      columnRects.length > 2 &&
+      !tail.some((i) => columnOf(i) <= 0) &&
+      columnRects
+        .slice(1)
+        .every(
+          (_, c) =>
+            tail.some(
+              (i) =>
+                columnOf(i) === c + 1 &&
+                i.rect[0] >= columnRects[c + 1][0] &&
+                i.rect[2] <= columnRects[c + 1][2] &&
+                /\p{L}/u.test(i.text)
+            ) && prior.some((i) => columnOf(i) === c + 1)
+        )
     const thresholdTail =
       stub.length === 1 &&
       /\p{L}/u.test(stub[0].text) &&
@@ -2283,7 +2300,7 @@ export function repairWrappedTableRows({
     if (
       !tail.length ||
       !stub.length ||
-      !(joinedTreatment || dosingTail || thresholdTail || statisticTail || narrativeTail) ||
+      !(joinedTreatment || valueContinuation || thresholdTail || statisticTail || narrativeTail) ||
       Math.min(...tail.map((i) => i.baseline)) - Math.max(...prior.map((i) => i.baseline)) >
         (statisticTail ? Math.max(...stub.map((i) => i.height)) : stub[0].height) * 1.8 ||
       rules.some(

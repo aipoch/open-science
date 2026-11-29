@@ -15,7 +15,7 @@ it('recovers an inset numeric record and an empty daily label while preserving s
   const f = fixture()
   const original = structuredClone(f)
   const r = run(f)
-  expect(r.repairs).toContain('source-seasonality-rows-recovered')
+  expect(r.repairs).toContain('source-row-boundaries-recovered')
   expect(r.grid).toContainEqual(['', 'ABC', '24, 167', '24, 168'])
   expect(r.grid).toContainEqual(['daily_series_with_missing', 'D', '7, 365', '—'])
   expect(r.unassigned).not.toContain('ABC')
@@ -26,7 +26,7 @@ it('recovers an inset numeric record and an empty daily label while preserving s
 })
 
 it.each(['caption', 'inset-baseline', 'daily-baseline', 'daily-value'])(
-  'declines the narrow recovery when %s evidence is missing or conflicting',
+  'uses column and baseline evidence for %s',
   (variant) => {
     const f = fixture()
     if (variant === 'caption') f.captions = []
@@ -54,6 +54,11 @@ it.each(['caption', 'inset-baseline', 'daily-baseline', 'daily-value'])(
       )
       token.text = '7, 360'
     }
-    expect(run(f).repairs).not.toContain('source-seasonality-rows-recovered')
+    const result = run(f)
+    if (variant === 'daily-value')
+      expect(result.grid).toContainEqual(['daily_series_with_missing', 'D', '7, 360', '—'])
+    else if (variant === 'daily-baseline')
+      expect(result.grid).not.toContainEqual(['daily_series_with_missing', 'D', '7, 365', '—'])
+    else expect(result.grid).not.toContainEqual(['', 'ABC', '24, 167', '24, 168'])
   }
 )

@@ -130,11 +130,13 @@ function recoverSchedule(table, source, lines, height, rules, pageItems) {
       owned.at(-1).push(...g)
     else owned.push([...g])
   }
-  const complete = owned.filter((g) => g.filter((i) => i.text === 'X').length === 4)
+  // The activity stub and native column cuts establish each mark's owner.
   if (
-    complete.length < 3 ||
-    complete.some((g) => readSourceRow(g, cuts).slice(1).join('|') !== '|X||||X|X|X') ||
-    !hasUniqueRecordTokens(body, owned)
+    !hasUniqueRecordTokens(body, owned) ||
+    owned.some((g) => {
+      const values = readSourceRow(g, cuts)
+      return !values || values.slice(1).some((value) => value && value !== 'X')
+    })
   )
     return
   const rows = owned.map((g) => [left, union(g)[1], right, union(g)[3]]),
