@@ -1,5 +1,9 @@
 import { z } from 'zod'
-import { createPlanDocumentV1, generatePlanContentSchema } from '../../shared/session-plan/contract'
+import {
+  createPlanDocumentV1,
+  generatePlanContentSchema,
+  resolvePlanToolDecision
+} from '../../shared/session-plan/contract'
 import { NOTEBOOK_RPC_TOOLS } from '../notebook/mcp-server'
 import { requestSkillImportToolSchema } from '../skills/mcp-server'
 import { generatePlanToolSchema } from '../session-plan/plan-mcp-server'
@@ -63,11 +67,14 @@ export const classifyAppAutoOperation = (
       // Neither this handoff nor the provider's one-call response supplies user consent.
       const decisionInput = planDecisionSchema.safeParse(input)
       if (decisionInput.success) {
-        const { decision, approve } = decisionInput.data
-        if ((decision !== undefined) !== (approve === true)) {
+        const decision = resolvePlanToolDecision(
+          decisionInput.data.decision,
+          decisionInput.data.approve
+        )
+        if (decision) {
           return {
             kind: 'inner_authorization',
-            reason: `plan_record_${decision ?? 'approved'}`
+            reason: `plan_record_${decision}`
           }
         }
         return legacy

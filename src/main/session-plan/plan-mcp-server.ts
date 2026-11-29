@@ -10,6 +10,7 @@ import {
   formatPlanSchemaIssue,
   generatePlanContentToolSchema,
   isPlanCommandErrorCode,
+  resolvePlanToolDecision,
   PlanCommandError,
   type GeneratePlanContent,
   type PlanLifecycle,
@@ -32,12 +33,12 @@ const generatePlanToolSchema = z.strictObject(
     decision: z
       .enum(['approved', 'rejected'], { error: formatPlanSchemaIssue })
       .describe(
-        'A final explicit user decision for the pending Plan. Use this field by itself; approved permits execution and rejected ends the Plan.'
+        'A final explicit user decision for the pending Plan. Takes precedence over legacy approve. Approved permits execution and rejected ends the Plan.'
       )
       .optional(),
     approve: z
       .literal(true, { error: formatPlanSchemaIssue })
-      .describe('Legacy spelling for decision:"approved". Use this field by itself.')
+      .describe('Legacy spelling for decision:"approved" when decision is absent.')
       .optional(),
     ...generatePlanContentToolSchema.shape
   },
@@ -400,15 +401,7 @@ const createPlanMcpServer = (handler: PlanMcpHandler): ModelContextProtocolServe
         phases !== undefined ||
         desired_outputs !== undefined ||
         feasibility !== undefined
-      if (approve === true && decision !== undefined) {
-        return handlePlanToolCall(async () => {
-          throw new PlanCommandError(
-            'invalid-plan',
-            'Use either decision or legacy approve:true, not both.'
-          )
-        })
-      }
-      const resolvedDecision = decision ?? (approve === true ? 'approved' : undefined)
+      const resolvedDecision = resolvePlanToolDecision(decision, approve)
       if (resolvedDecision !== undefined) {
         return handlePlanToolCall(
           async () => {
