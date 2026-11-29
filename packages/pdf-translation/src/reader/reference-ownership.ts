@@ -223,42 +223,42 @@ function nativeBracketedSingularReferenceOwners(
 
 export type LayoutSource = { pages: PdfLayoutPage[]; pageCount?: number }
 
+type ReferenceEvidence = {
+  readonly boundedReferencePackets: ReturnType<typeof nativeBoundedReferencePackets>
+  readonly ordinalReferencePackets: ReturnType<typeof nativeOrdinalReferencePackets>
+  readonly bracketedSingularReferenceOwners: ReturnType<
+    typeof nativeBracketedSingularReferenceOwners
+  >
+  readonly unheadedReferencePackets: ReturnType<typeof nativeClosedUnheadedReferencePackets>
+  readonly superscriptReferencePackets: ReturnType<typeof nativeSuperscriptReferencePackets>
+  readonly wrappedSectionProse: ReturnType<typeof nativeWrappedSectionProse>
+  readonly supplementCaptionOwners: ReturnType<typeof nativeSupplementCaptionOwners>
+}
+
+export function captureReferenceEvidence(
+  units: LayoutUnit[],
+  raw: LayoutSource
+): ReferenceEvidence {
+  return {
+    boundedReferencePackets: nativeBoundedReferencePackets(units, raw.pages),
+    ordinalReferencePackets: nativeOrdinalReferencePackets(units, raw.pages, raw.pageCount),
+    bracketedSingularReferenceOwners: nativeBracketedSingularReferenceOwners(
+      units,
+      raw.pages,
+      raw.pageCount
+    ),
+    unheadedReferencePackets: nativeClosedUnheadedReferencePackets(units, raw.pages),
+    superscriptReferencePackets: nativeSuperscriptReferencePackets(units, raw.pages, raw.pageCount),
+    wrappedSectionProse: nativeWrappedSectionProse(units, raw.pages),
+    supplementCaptionOwners: nativeSupplementCaptionOwners(units, raw.pages)
+  }
+}
+
 export class ReferenceOwnership {
   private readonly claimedUnder = new Map<LayoutUnit, LayoutUnit>()
 
   get overrides(): ReadonlyMap<LayoutUnit, LayoutUnit> {
     return this.claimedUnder
-  }
-
-  private readonly boundedReferencePackets: ReturnType<typeof nativeBoundedReferencePackets>
-  private readonly ordinalReferencePackets: ReturnType<typeof nativeOrdinalReferencePackets>
-  private readonly bracketedSingularReferenceOwners: ReturnType<
-    typeof nativeBracketedSingularReferenceOwners
-  >
-  private readonly unheadedReferencePackets: ReturnType<typeof nativeClosedUnheadedReferencePackets>
-  private readonly superscriptReferencePackets: ReturnType<typeof nativeSuperscriptReferencePackets>
-  private readonly wrappedSectionProse: ReturnType<typeof nativeWrappedSectionProse>
-  private readonly supplementCaptionOwners: ReturnType<typeof nativeSupplementCaptionOwners>
-
-  constructor(
-    private readonly units: LayoutUnit[],
-    private readonly raw: LayoutSource
-  ) {
-    this.boundedReferencePackets = nativeBoundedReferencePackets(units, raw.pages)
-    this.ordinalReferencePackets = nativeOrdinalReferencePackets(units, raw.pages, raw.pageCount)
-    this.bracketedSingularReferenceOwners = nativeBracketedSingularReferenceOwners(
-      units,
-      raw.pages,
-      raw.pageCount
-    )
-    this.unheadedReferencePackets = nativeClosedUnheadedReferencePackets(units, raw.pages)
-    this.superscriptReferencePackets = nativeSuperscriptReferencePackets(
-      units,
-      raw.pages,
-      raw.pageCount
-    )
-    this.wrappedSectionProse = nativeWrappedSectionProse(units, raw.pages)
-    this.supplementCaptionOwners = nativeSupplementCaptionOwners(units, raw.pages)
   }
 
   claim(unit: LayoutUnit, heading?: LayoutUnit): void {
@@ -284,16 +284,15 @@ export class ReferenceOwnership {
     for (const unit of candidates) if (isUnclaimed(unit)) this.claim(unit)
   }
 
-  resolve(): void {
-    const { units, raw } = this
+  resolve(units: LayoutUnit[], raw: LayoutSource, evidence: ReferenceEvidence): void {
     for (const reference of units)
-      if (!reference.sourceOnly && this.boundedReferencePackets.has(reference.items.join('|')))
+      if (!reference.sourceOnly && evidence.boundedReferencePackets.has(reference.items.join('|')))
         this.claim(reference)
     for (const reference of units)
-      if (isUnclaimed(reference) && this.ordinalReferencePackets.has(reference.items.join('|')))
+      if (isUnclaimed(reference) && evidence.ordinalReferencePackets.has(reference.items.join('|')))
         this.claim(reference)
     for (const reference of units)
-      if (this.bracketedSingularReferenceOwners.has(reference.items.join('|')))
+      if (evidence.bracketedSingularReferenceOwners.has(reference.items.join('|')))
         this.claim(reference)
     this.claimAll(centeredBibliographyLeads(units, raw.pages))
     this.claimAll(leadingReferencesAtColumnTurn(units, raw.pages))
@@ -316,8 +315,8 @@ export class ReferenceOwnership {
         this.claim(reference)
     for (const unit of units)
       if (
-        (this.wrappedSectionProse.has(unit.items.join('|')) ||
-          this.supplementCaptionOwners.has(unit.items.join('|'))) &&
+        (evidence.wrappedSectionProse.has(unit.items.join('|')) ||
+          evidence.supplementCaptionOwners.has(unit.items.join('|'))) &&
         unit.preserve === 'reference'
       ) {
         this.release(unit)
@@ -326,7 +325,7 @@ export class ReferenceOwnership {
       units,
       raw.pages,
       raw.pageCount,
-      this.unheadedReferencePackets
+      evidence.unheadedReferencePackets
     ))
       this.keepSource(reference)
     this.claimAvailable(nativeFullWidthReferenceSuffix(units, raw.pages, raw.pageCount))
@@ -353,8 +352,8 @@ export class ReferenceOwnership {
     for (const reference of units)
       if (
         isUnclaimed(reference) &&
-        (this.unheadedReferencePackets.has(reference.items.join('|')) ||
-          this.superscriptReferencePackets.has(reference.items.join('|')) ||
+        (evidence.unheadedReferencePackets.has(reference.items.join('|')) ||
+          evidence.superscriptReferencePackets.has(reference.items.join('|')) ||
           hasNativeOwnedReferenceRole(nativeOwnedReferences, reference))
       )
         this.claim(reference)
