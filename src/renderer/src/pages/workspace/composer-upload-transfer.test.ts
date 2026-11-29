@@ -65,7 +65,7 @@ describe('stageComposerFile', () => {
   ] as const)('acknowledges file chunks on %s Web', async (location, expectedProgress) => {
     document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, location)
     const file = new File([new Uint8Array(512 * 1024 + 1)], 'dataset.csv')
-    const api = createApi({ stageLocalFile: undefined })
+    const api = createApi({ stageLocalFile: undefined, onTransferProgress: undefined })
     const received: number[] = []
 
     await stageComposerFile(file, api, {
@@ -76,6 +76,23 @@ describe('stageComposerFile', () => {
 
     expect(received).toEqual(expectedProgress)
     expect(api.finishTransfer).toHaveBeenCalledWith({ transferId: 'transfer-2' })
+  })
+
+  it('reports the append failure when a disconnected host also rejects cleanup', async () => {
+    const file = new File(['data'], 'dataset.csv')
+    const failure = new Error('Append timed out')
+    const api = createApi({
+      appendTransfer: vi.fn().mockRejectedValue(failure),
+      getTransferStatus: vi.fn().mockResolvedValue({ receivedBytes: 0 }),
+      abortTransfer: vi.fn().mockRejectedValue(new Error('Host disconnected'))
+    })
+
+    await expect(
+      stageComposerFile(file, api, { transferId: 'lost', name: file.name })
+    ).rejects.toBe(failure)
+    expect(api.appendTransfer).toHaveBeenCalledTimes(3)
+    expect(api.abortTransfer).toHaveBeenCalledWith({ transferId: 'lost' })
+    expect(api.finishTransfer).not.toHaveBeenCalled()
   })
 
   it('deletes a finalized upload when cancellation wins the finish race', async () => {
