@@ -1,4 +1,4 @@
-import { stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, type Locator } from '@playwright/test'
 import type { AcpPermissionRequest } from '../src/shared/acp-permission-contract'
@@ -193,6 +193,11 @@ test('resumes an approved CSV analysis and publishes its chosen measurement @pr-
       expect((await runs()).filter((r) => r.status === 'completed')).toEqual([])
       expect(host.requests).toHaveLength(requestCount)
     }
+    const [planPermission] = await readRequests()
+    expect(planPermission.sessionId).toBe(initial.id)
+    expect(initial.runtimeContext?.plan).toBeUndefined()
+    expect(await runs()).toEqual([])
+    await paused(1, message.id)
     await decide('allow-primary')
     const approve = page
       .getByTestId('plan-composer')
@@ -246,6 +251,9 @@ test('resumes an approved CSV analysis and publishes its chosen measurement @pr-
       messageBranchId: branch
     })
     expect(denied.rawInput).toMatchObject({ notebookCodeRisk: { runId: deniedRun.runId } })
+    await expect(stat(join(deniedRun.cwdBefore!, rejectedFile))).rejects.toMatchObject({
+      code: 'ENOENT'
+    })
     await paused(4, message.id)
     await decide('deny-button')
     await expect
@@ -276,6 +284,9 @@ test('resumes an approved CSV analysis and publishes its chosen measurement @pr-
       promptMessageId: message.id
     })
     expect(allowed.rawInput).toMatchObject({ notebookCodeRisk: { runId: admitted.runId } })
+    await expect(stat(join(admitted.cwdBefore!, filename))).rejects.toMatchObject({
+      code: 'ENOENT'
+    })
     await paused(5, message.id)
     await decide('allow-primary')
     await expect
@@ -300,11 +311,16 @@ test('resumes an approved CSV analysis and publishes its chosen measurement @pr-
         code: 'ENOENT'
       })
       expect(saved.artifacts?.some((a) => a.name === rejectedFile)).toBeFalsy()
-      const activities = saved.conversationGraph!.activities
+      expect(saved.id).toBe(initial.id)
+      const savedGraph = saved.conversationGraph!
+      expect(
+        savedGraph.frames.find((frame) => frame.id === savedGraph.activeFrameId)?.activeBranchId
+      ).toBe(branch)
+      const activities = savedGraph.activities
       const owner = { messageBranchId: branch, promptMessageId: message.id }
       expect(
         activities.filter((a) => a.providerToolName?.endsWith('__generate_plan'))
-      ).toMatchObject([{ ...owner, status: 'completed' }])
+      ).toMatchObject([{ ...owner, id: planPermission.toolCallId, status: 'completed' }])
       expect(
         saved.artifacts?.filter((a) => a.artifactId === plan.artifactId).map((a) => a.versionId)
       ).toEqual([plan.artifactVersionId])
@@ -360,6 +376,7 @@ test('resumes an approved CSV analysis and publishes its chosen measurement @pr-
         message: `Publish the saved chart from Notebook Run ${computed.runId}?`
       }
     })
+    const savedSvg = await readFile(join(computed.cwdBefore!, filename), 'utf8')
     const publicationState = await session()
     page = await app.restart()
     await openRecentSession(page, prompt)
@@ -465,6 +482,7 @@ test('resumes an approved CSV analysis and publishes its chosen measurement @pr-
         })
         const svg = new DOMParser().parseFromString(content, 'image/svg+xml')
         return {
+          content,
           versions: history.value.versions.map((v) => v.id),
           provenance,
           label: svg.querySelector('text')?.textContent
@@ -473,6 +491,7 @@ test('resumes an approved CSV analysis and publishes its chosen measurement @pr-
       { projectId, sessionId: initial.id, chart }
     )
     expect(result).toMatchObject({
+      content: savedSvg,
       versions: [chart.versionId],
       provenance: { execution: { producerRunId: computed.runId } },
       label: 'Treated 18'
