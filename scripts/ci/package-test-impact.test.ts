@@ -237,6 +237,122 @@ it('uses only trusted registry data, includes renames/deletions and preserves sy
   }
 })
 
+it('narrows only package expansion for added Playwright specs and preserves merge-side inputs', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'e2e-package-filters-'))
+  const git = (...args: string[]): string =>
+    execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+  const write = (path: string, body: string): void => {
+    mkdirSync(join(cwd, path, '..'), { recursive: true })
+    writeFileSync(join(cwd, path), body)
+  }
+  const commit = (message: string): string => {
+    git('add', '.')
+    git('commit', '-qm', message)
+    return git('rev-parse', 'HEAD')
+  }
+  const manifest = (command: string): string =>
+    JSON.stringify({ scripts: { 'test:e2e:workspace': command } })
+  const original = 'playwright test e2e/original.spec.ts'
+  const expanded = original + ' e2e/added.spec.ts'
+  const reader = `${mcp}/fixture-reader.test.ts`
+  const adapter = 'packages/adapter'
+  const packages = [...registry.packages, { root: adapter, dependencies: [providers] }]
+  try {
+    git('init', '-qb', 'target')
+    git('config', 'user.name', 'Fixture')
+    git('config', 'user.email', 'fixture@example.test')
+    write('scripts/ci/package-test-boundaries.json', JSON.stringify({ ...registry, packages }))
+    for (const { root } of packages)
+      write(`${root}/package.json`, JSON.stringify({ name: root, scripts: { test: 'vitest run' } }))
+    write('package.json', manifest(original))
+    const base = commit('base')
+    git('checkout', '-qb', 'candidate')
+    write('package.json', manifest(expanded))
+    const head = commit('add E2E spec')
+    const select = (): ReturnType<typeof packageTestPlanFromRevisions> =>
+      packageTestPlanFromRevisions(base, head, base, { cwd, affectedFilters: true })
+    expect(select()).toMatchObject({
+      selected: [core, providers, mcp, adapter],
+      excluded: [],
+      affectedRoots: []
+    })
+
+    git('checkout', '-q', 'target')
+    write('README.md', 'updated target')
+    commit('advance target')
+    git('merge', '-q', '--no-ff', 'candidate', '-m', 'synthetic merge')
+    write(`${providers}/src/library.ts`, 'export const value = 1')
+    write('test/fixtures/case.jsonl', '{}')
+    const amend = (): void => {
+      git('add', '.')
+      git('commit', '--amend', '--no-edit', '-q')
+    }
+    amend()
+    expect(select()).toMatchObject({ excluded: [], affectedRoots: [providers, adapter] })
+
+    const envFile = join(cwd, '.git', 'runner-env')
+    const policy = join(process.cwd(), 'scripts/ci/package-test-impact.mjs')
+    const env = {
+      ...process.env,
+      VITEST_PORTABLE_CI: '1',
+      OPEN_SCIENCE_CI_PORTABLE_SCOPE: 'packages',
+      GITHUB_ENV: envFile
+    }
+    execFileSync(process.execPath, [policy, '--base', base, '--head', head, '--github-env'], {
+      cwd,
+      env
+    })
+    const output = Object.fromEntries(
+      readFileSync(envFile, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => line.split('='))
+    )
+    let filters: string[] = []
+    executeModuleTestPlan(
+      {
+        mode: 'selective',
+        modules: [],
+        testFiles: [reader],
+        reasonChains: [],
+        capabilityOverlays: [],
+        fallbackCapabilities: []
+      },
+      {
+        platform: 'linux',
+        environment: { ...env, ...output },
+        testArguments: ['--shard=1/2'],
+        spawn: (_cmd: string, args: string[]) => {
+          filters = args.slice(args.indexOf('--shard=1/2') + 1)
+          return { status: 0 }
+        }
+      }
+    )
+    expect(filters.sort()).toEqual([reader, providers, adapter].sort())
+    write('package-lock.json', '{}')
+    amend()
+    expect(select()).not.toHaveProperty('affectedRoots')
+    git('rm', 'package-lock.json')
+    for (const unsafe of [
+      expanded.replace('original.spec', 'replacement.spec'),
+      expanded + ' --grep=fast',
+      expanded + ' && npm test'
+    ]) {
+      write('package.json', manifest(unsafe))
+      amend()
+      expect(select()).not.toHaveProperty('affectedRoots')
+    }
+    const unsafeHead = git('rev-parse', 'HEAD')
+    write('package.json', manifest(expanded))
+    commit('restore safe manifest at checkout only')
+    expect(
+      packageTestPlanFromRevisions(base, unsafeHead, base, { cwd, affectedFilters: true })
+    ).not.toHaveProperty('affectedRoots')
+  } finally {
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})
+
 it('applies exclusions to real Vitest discovery across inherited projects while local discovery stays complete', () => {
   const fixture = mkdtempSync(join(tmpdir(), 'package-vitest-discovery-'))
   const cwd = process.cwd()
