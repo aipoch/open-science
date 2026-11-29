@@ -24231,6 +24231,17 @@ function extractPage(
     Object.assign(outside, area)
     blocks.splice(blocks.indexOf(owner), 1)
   }
+  function appendVerifiedProseLine(preceding: Block, tail: Block): void {
+    const [line] = tail.lines
+    const [item] = line.items
+    verifiedProseLines.add(line)
+    preceding.lines.push(line)
+    preceding.items.push(item)
+    preceding.source = joinLines(preceding.source, line.text)
+    Object.assign(preceding, bounds(preceding.items))
+    blocks.splice(blocks.indexOf(tail), 1)
+  }
+
   // A figure panel can finish a bracketed body reference on the next row.
   // Prove the closed reference and the independent sentence on the same row.
   for (const tail of [...blocks]) {
@@ -24274,12 +24285,7 @@ function extractPage(
         (item) => nativeHorizontalSourceItem(item) && !codeItems.has(item) && !tableItems.has(item)
       )
     ) {
-      verifiedProseLines.add(line)
-      preceding.lines.push(line)
-      preceding.items.push(panel)
-      preceding.source = joinLines(preceding.source, line.text)
-      Object.assign(preceding, bounds(preceding.items))
-      blocks.splice(blocks.indexOf(tail), 1)
+      appendVerifiedProseLine(preceding, tail)
     }
   }
   // A cited name can wrap just before its final noun and the closing parenthesis.
@@ -24330,12 +24336,7 @@ function extractPage(
       )
     )
       continue
-    verifiedProseLines.add(line)
-    preceding.lines.push(line)
-    preceding.items.push(item)
-    preceding.source = joinLines(preceding.source, line.text)
-    Object.assign(preceding, bounds(preceding.items))
-    blocks.splice(blocks.indexOf(tail), 1)
+    appendVerifiedProseLine(preceding, tail)
   }
   // A definition prefix and its predicate can already own complete, adjacent
   // prose blocks on one physical row. Join those owners without extending the

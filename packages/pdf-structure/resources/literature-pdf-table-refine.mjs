@@ -6,6 +6,16 @@ export {
   recoverClippedRightLabelCrop,
   recoverClippedSimpleBodyCrop
 } from './literature-pdf-clipped-table-crop.mjs'
+import {
+  selectPairedNativeRecordGrid,
+  selectLinedScientificGrid,
+  selectMeasuredScientificGrid,
+  selectSectionRecordGrid,
+  selectCategoryCountGrid,
+  selectRuledNumericGrid,
+  selectCohortComparisonGrid,
+  selectAlignedRuledGrid
+} from './literature-pdf-record-grid-selection.mjs'
 import { recoverRecordGrids } from './literature-pdf-record-grid-recovery.mjs'
 import { TableCrop } from './literature-pdf-table-crop.mjs'
 import { proveNativePostfixHeaderCuts } from './literature-pdf-native-postfix-header.mjs'
@@ -148,21 +158,9 @@ import {
 } from './literature-pdf-native-bounded-text-record-grid.mjs'
 import { recoverNativeSingleMathRecordGrid } from './literature-pdf-native-single-math-record-grid.mjs'
 import { recoverNativeRepeatedTuplePlan } from './literature-pdf-native-repeated-tuple-grid.mjs'
-import { recoverNativeSharedPairRecordGrid } from './literature-pdf-native-shared-pair-record-grid.mjs'
-import { recoverNativePairedParentRecordGrid } from './literature-pdf-native-paired-parent-record-grid.mjs'
-import { recoverNativeStackedRecordGrid } from './literature-pdf-native-stacked-records.mjs'
-import {
-  recoverNativeSegmentedScientificGrid,
-  recoverNativeWrappedCountNarrativeGrid,
-  recoverNativeSymbolDefinitionGrid,
-  recoverNativeConfigurationGrid,
-  recoverNativeCitedMeasurementGrid
-} from './literature-pdf-native-lined-record-grid.mjs'
-import {
-  recoverNativeMeasuredRecordGrid,
-  recoverNativeGroupedParameterGrid,
-  recoverNativeRuledFormulaGrid
-} from './literature-pdf-native-measured-record-grid.mjs'
+
+import { recoverNativeSegmentedScientificGrid } from './literature-pdf-native-lined-record-grid.mjs'
+
 import { proveNativeCaptionRaisedGlyphOwnership } from './literature-pdf-native-caption-raised-glyphs.mjs'
 import {
   recoverNativeCoefficientRecordGrid,
@@ -189,8 +187,6 @@ import {
 } from './literature-pdf-source-records.mjs'
 import {
   recoverRuledComparisonPanel,
-  recoverNestedMeasureRecords,
-  recoverIdentifierRecords,
   recoverSectionLocalColumns,
   recoverAdditiveCohortRecords,
   recoverRepeatedLeafSections,
@@ -201,8 +197,6 @@ import {
   recoverParenthesizedStubUnitCut,
   recoverCountHeaderFrameCrop,
   recoverMixedCohortSummaries,
-  recoverPairedOutcomeRecords,
-  recoverRuledCategoricalRecords,
   separateAdjacentNumericPanel
 } from './literature-pdf-sectional-records.mjs'
 import {
@@ -250,32 +244,17 @@ import {
   recoverPairedCountGrid,
   recoverClippedHeading,
   recoverClippedColumnHeader,
-  recoverCountDistributionGrid,
-  recoverCountedCategoryGrid,
-  recoverRuledCategoryGrid,
   recoverRepeatedUnitGrid,
   recoverRepeatedHeaderGrid,
   recoverRepeatedCountSections
 } from './literature-pdf-native-header-grid.mjs'
-import { recoverNumberedMatrix } from './literature-pdf-numbered-matrix.mjs'
-import {
-  recoverWrappedProportionGrid,
-  recoverWrappedCountPairsGrid
-} from './literature-pdf-wrapped-proportion-grid.mjs'
+
+import { recoverWrappedCountPairsGrid } from './literature-pdf-wrapped-proportion-grid.mjs'
 import { recoverRuledNarrativeGrid } from './literature-pdf-ruled-narrative-grid.mjs'
 import { recoverRuledEffectGrid } from './literature-pdf-ruled-effect-grid.mjs'
 import { recoverDeviationGrid, recoverSingleValueGrid } from './literature-pdf-deviation-grid.mjs'
-import { recoverBinaryComparisonGrid } from './literature-pdf-binary-comparison-grid.mjs'
-import {
-  recoverAlignedNumericGrid,
-  recoverPairedDeviationGrid,
-  recoverNumberedCaseGrid,
-  recoverCodedRecordGrid,
-  recoverRuledTimepointGrid,
-  recoverAnchoredStubGrid,
-  recoverEnrichmentGrid,
-  recoverSingleRowContinuation
-} from './literature-pdf-aligned-numeric-grid.mjs'
+
+import { recoverEnrichmentGrid } from './literature-pdf-aligned-numeric-grid.mjs'
 import {
   proveNativeIntervalTerminalRecord,
   separateCompleteScriptedRecord,
@@ -330,9 +309,7 @@ import { recoverRuledStubGrid, recoverRuledHeaderGrid } from './literature-pdf-r
 import {
   recoverRepeatedComparisonGrid,
   recoverCurrencySummaryGrid,
-  recoverEstimateIntervalGrid,
-  recoverMixedCohortGrid,
-  recoverStratifiedIntervalGrid
+  recoverEstimateIntervalGrid
 } from './literature-pdf-wrapped-summary-grid.mjs'
 import {
   recoverRuledSparseSummaryRecords,
@@ -3600,9 +3577,7 @@ export function refineTable(
     scalarRecordPlan?.grid ??
     repeatedTuplePlan?.grid ??
     independentTextRecords ??
-    recoverNativePairedParentRecordGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    recoverNativeStackedRecordGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    recoverNativeSharedPairRecordGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    selectPairedNativeRecordGrid(tableCrop.table, pageItems, captions, sourceRules) ??
     recoverNativePairedTextRecordGrid(
       tableCrop.table,
       pageItems,
@@ -3618,10 +3593,7 @@ export function refineTable(
       nativeRecordContext
     ) ??
     recoverNativeSingleMathRecordGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    recoverNativeCitedMeasurementGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    recoverNativeConfigurationGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    recoverNativeSymbolDefinitionGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    recoverNativeWrappedCountNarrativeGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    selectLinedScientificGrid(tableCrop.table, pageItems, captions, sourceRules) ??
     recoverNativeSegmentedScientificGrid(
       tableCrop.table,
       pageItems,
@@ -3629,9 +3601,7 @@ export function refineTable(
       sourceRules,
       nativeRecordContext
     ) ??
-    recoverNativeRuledFormulaGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    recoverNativeGroupedParameterGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    recoverNativeMeasuredRecordGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    selectMeasuredScientificGrid(tableCrop.table, pageItems, captions, sourceRules) ??
     recoverNativeHeaderOwnershipGrid(tableCrop.table, pageItems, captions, sourceRules) ??
     recoverSmallCompleteRecordGrid(tableCrop.table, pageItems, captions, sourceRules) ??
     scientificLeafGrid ??
@@ -3671,10 +3641,7 @@ export function refineTable(
     recoverAdditiveCohortRecords(tableCrop.table, pageItems, sourceRules) ??
     recoverSectionLocalColumns(tableCrop.table, pageItems, sourceRules) ??
     recoverRuledComparisonPanel(tableCrop.table, pageItems, rules) ??
-    recoverRuledCategoricalRecords(tableCrop.table, pageItems, sourceRules) ??
-    recoverNestedMeasureRecords(tableCrop.table, pageItems, sourceRules) ??
-    recoverIdentifierRecords(tableCrop.table, pageItems, sourceRules) ??
-    recoverPairedOutcomeRecords(tableCrop.table, pageItems, sourceRules) ??
+    selectSectionRecordGrid(tableCrop.table, pageItems, sourceRules) ??
     cohortRecords ??
     recoverRepeatedVisitGrid(tableCrop.table, pageItems, captions, sourceRules) ??
     headerlessRecords ??
@@ -3686,9 +3653,7 @@ export function refineTable(
     ruledHeaderGrid ??
     recoverVerticalRuleGrid(tableCrop.table, pageItems, captions, sourceRules) ??
     recoverRuledTimeSeriesGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    recoverCountDistributionGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    recoverCountedCategoryGrid(tableCrop.table, pageItems, captions, sourceRules) ??
-    recoverRuledCategoryGrid(tableCrop.table, pageItems, captions, sourceRules) ??
+    selectCategoryCountGrid(tableCrop.table, pageItems, captions, sourceRules) ??
     coefficientGrid ??
     tableCrop.table.wrappedCountGrid ??
     recoverSegmentedRecordGrid(tableCrop.table, pageItems, sourceRules) ??
@@ -3698,23 +3663,14 @@ export function refineTable(
     recoverPairedCountGrid(tableCrop.table, pageItems, captions) ??
     recoverNativeHeaderGrid(tableCrop.table, pageItems, captions, sourceRules) ??
     recoverRuledNarrativeGrid(tableCrop.table, pageItems, captions, rules, sourceRules) ??
-    recoverNumberedMatrix(tableCrop.table, pageItems, captions, rules) ??
-    recoverWrappedProportionGrid(tableCrop.table, pageItems, captions, rules) ??
-    recoverPairedDeviationGrid(tableCrop.table, pageItems, captions, rules) ??
-    recoverNumberedCaseGrid(tableCrop.table, pageItems, captions, rules) ??
-    recoverSingleRowContinuation(tableCrop.table, pageItems, captions, rules) ??
+    selectRuledNumericGrid(tableCrop.table, pageItems, captions, rules) ??
     recoverEnrichmentGrid(tableCrop.table, pageItems, captions) ??
     recoverDeviationGrid(tableCrop.table, pageItems, captions) ??
     recoverRegressionGrid(tableCrop.table, pageItems, captions) ??
     recoverRuledEffectGrid(tableCrop.table, pageItems, captions, rules) ??
     recoverEstimateIntervalGrid(tableCrop.table, pageItems, captions) ??
-    recoverMixedCohortGrid(tableCrop.table, pageItems, captions) ??
-    recoverStratifiedIntervalGrid(tableCrop.table, pageItems, captions) ??
-    recoverBinaryComparisonGrid(tableCrop.table, pageItems, captions) ??
-    recoverCodedRecordGrid(tableCrop.table, pageItems, captions, rules) ??
-    recoverRuledTimepointGrid(tableCrop.table, pageItems, captions, rules) ??
-    recoverAnchoredStubGrid(tableCrop.table, pageItems, captions, rules) ??
-    recoverAlignedNumericGrid(tableCrop.table, pageItems, captions, rules) ??
+    selectCohortComparisonGrid(tableCrop.table, pageItems, captions) ??
+    selectAlignedRuledGrid(tableCrop.table, pageItems, captions, rules) ??
     recoverRepeatedComparisonGrid(tableCrop.table, pageItems, captions) ??
     recoverCurrencySummaryGrid(tableCrop.table, pageItems, captions) ??
     wrappedSummaryGrid ??
