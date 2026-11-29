@@ -51,17 +51,17 @@
   <a href="./docs/es/README.md"><img alt="Español README" src="https://img.shields.io/badge/Español-d9d9d9"></a>
 </p>
 
-### 💡 AIPOCH Open-Science v1.3.5 updates
+### 💡 AIPOCH Open-Science v1.4.0 updates
 
-_November 24, 2026_
+_November 29, 2026_
 
-- **Smaller macOS updates**: In-app updates now download signed deltas instead of full installers, so most updates transfer a fraction of the bytes.
-- **Read literature without losing your place**: Figures and tables preview from in-text references, and selected passages translate in place in the PDF reader.
-- **More ways to connect models**: Cloud gateways (Cloudflare AI Gateway, AWS Bedrock Runtime, Microsoft Foundry, Vectrust) and local presets (Ollama, LM Studio, llama.cpp, vLLM) join the provider catalog.
-- **A lighter, steadier app**: Transcript history and Notebook figures load on demand, and Notebook memory admission rechecks before continuing work.
-- **Better recovery**: Session resume survives unavailable providers, and PDF translation preserves native layout more faithfully.
+- **A refreshed first-run setup**: New installations open with a welcome animation, then guide you through connecting a provider and optional advanced setup to a ready-to-explore confirmation.
+- **Find sessions faster**: The session sidebar gains collapse/expand all, last-updated or title sorting, and title search across long projects.
+- **A faster, more capable PDF reader**: Search the text you selected with Cmd/Ctrl+F — even across line breaks — with faster dense-page rendering and figures plus model management over remote web access.
+- **Shared model destinations for Notebooks**: A saved custom provider with a remote HTTP base URL can now grant Notebook code access to the same destination, with a plaintext warning and explicit revocation.
+- **Steadier sessions and updates**: Notebooks recover while prior cleanup is pending, discovered Anthropic models report context windows again, and update toasts stay clear of the Windows title bar.
 
-[View the full v1.3.5 release notes](https://github.com/aipoch/open-science/releases/tag/v1.3.5)
+[View the full v1.4.0 release notes](https://github.com/aipoch/open-science/releases/tag/v1.4.0)
 
 <a id="share-your-research"></a>
 

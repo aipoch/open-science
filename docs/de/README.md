@@ -53,17 +53,17 @@
 
 > Dieses Dokument ist eine Übersetzung der englischen `README.md`. Bei Abweichungen ist die [englische Version](../../README.md) maßgeblich.
 
-### 💡 AIPOCH Open-Science v1.3.5 — Neuerungen
+### 💡 AIPOCH Open-Science v1.4.0 — Neuerungen
 
-_24. November 2026_
+_29. November 2026_
 
-- **Kleinere macOS-Updates**: In-App-Updates laden jetzt signierte Deltas statt vollständiger Installer herunter, sodass die meisten Updates nur noch einen Bruchteil der Datenmenge übertragen.
-- **Literatur lesen, ohne den Faden zu verlieren**: Abbildungen und Tabellen lassen sich aus Verweisen im Text heraus in der Vorschau anzeigen, und markierte Passagen werden im PDF-Reader direkt vor Ort übersetzt.
-- **Mehr Möglichkeiten, Modelle anzubinden**: Cloud-Gateways (Cloudflare AI Gateway, AWS Bedrock Runtime, Microsoft Foundry, Vectrust) und lokale Presets (Ollama, LM Studio, llama.cpp, vLLM) ergänzen den Provider-Katalog.
-- **Eine leichtere, stabilere App**: Verlaufsprotokolle und Notebook-Abbildungen werden bei Bedarf geladen, und die Notebook-Speicherfreigabe wird vor dem Fortsetzen der Arbeit erneut geprüft.
-- **Bessere Wiederherstellung**: Das Fortsetzen von Sitzungen übersteht nicht verfügbare Provider, und die PDF-Übersetzung bewahrt das native Layout noch getreuer.
+- **Eine erneuerte Ersteinrichtung**: Neue Installationen öffnen sich mit einer Willkommensanimation und führen durch das Verbinden eines Providers und eine optionale erweiterte Einrichtung bis zu einer startklaren Bestätigung.
+- **Sitzungen schneller finden**: Die Sitzungsseitenleiste erhält Alle ein-/ausklappen, Sortierung nach letzter Aktualisierung oder Titel sowie eine Titelsuche in langen Projekten.
+- **Ein schnellerer, leistungsfähigerer PDF-Reader**: Den markierten Text mit Cmd/Ctrl+F durchsuchen — auch über Zeilenumbrüche hinweg — mit schnellerem Rendern dichter Seiten sowie Abbildungen und Modellverwaltung über den Remote-Webzugriff.
+- **Geteilte Modellziele für Notebooks**: Ein gespeicherter benutzerdefinierter Provider mit einer Remote-HTTP-Basis-URL kann nun Notebook-Code Zugriff auf dasselbe Ziel gewähren — mit Klartext-Warnhinweis und ausdrücklichem Widerruf.
+- **Stabilere Sitzungen und Updates**: Notebooks erholen sich, während eine frühere Bereinigung noch aussteht, erkannte Anthropic-Modelle melden wieder ihre Kontextfenster, und Update-Hinweise verbergen sich nicht mehr hinter der Windows-Titelleiste.
 
-[Vollständige Versionshinweise v1.3.5](https://github.com/aipoch/open-science/releases/tag/v1.3.5)
+[Vollständige Versionshinweise v1.4.0](https://github.com/aipoch/open-science/releases/tag/v1.4.0)
 
 <a id="share-your-research"></a>
 

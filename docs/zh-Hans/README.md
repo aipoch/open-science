@@ -53,17 +53,17 @@
 
 > 本文档是英文 `README.md` 的翻译。如内容存在差异，请以[英文原文](../../README.md)为准。
 
-### 💡 AIPOCH Open-Science v1.3.5 更新
+### 💡 AIPOCH Open-Science v1.4.0 更新
 
-_2026 年 11 月 24 日_
+_2026 年 11 月 29 日_
 
-- **macOS 更新更小**：应用内更新现在下载签名增量包，而非完整安装器，大多数更新只需传输一小部分数据。
-- **阅读文献不再打断思路**：图表可从正文引用处直接预览，选中的段落在 PDF 阅读器中原位翻译。
-- **更多模型连接方式**：云网关（Cloudflare AI Gateway、AWS Bedrock Runtime、Microsoft Foundry、Vectrust）与本地预设（Ollama、LM Studio、llama.cpp、vLLM）加入提供商目录。
-- **更轻、更稳的应用**：对话记录历史与 Notebook 图表按需加载，Notebook 在继续工作前会重新检查内存准入。
-- **更可靠的恢复**：会话恢复在提供商不可用时仍可继续，PDF 翻译更忠实地保留原始版式。
+- **焕然一新的首次运行引导**：新安装以欢迎动画开场，随后引导你连接提供商并完成可选的高级设置，直至“即可开始探索”的确认。
+- **更快找到会话**：会话侧边栏新增全部折叠/展开、按最近更新或标题排序，以及跨长项目的标题搜索。
+- **更快、更强大的 PDF 阅读器**：用 Cmd/Ctrl+F 搜索选中的文本——即使跨行——密集页面渲染更快，图表与模型管理也可通过远程网页访问使用。
+- **Notebook 共享模型目的地**：保存的带远程 HTTP base URL 的自定义提供商现在可以授予 Notebook 代码对同一目的地的访问权限，附明文警告与显式撤销。
+- **更稳的会话与更新**：Notebook 在先前的清理仍在等待时也能恢复，已发现的 Anthropic 模型重新正确报告上下文窗口，更新提示不再被 Windows 标题栏遮挡。
 
-[查看 v1.3.5 完整版本说明](https://github.com/aipoch/open-science/releases/tag/v1.3.5)
+[查看 v1.4.0 完整版本说明](https://github.com/aipoch/open-science/releases/tag/v1.4.0)
 
 <a id="share-your-research"></a>
 
