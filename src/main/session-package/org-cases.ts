@@ -38,11 +38,7 @@ export type OrgCaseServiceOptions = {
   getLabCase: (caseId: string, signal?: AbortSignal) => Promise<OrgCaseDetail>
   getLabCaseDownload: (caseId: string, signal?: AbortSignal) => Promise<OrgCaseDownloadTicket>
   uploadLabCase?: (input: UploadOrgCaseInput, signal?: AbortSignal) => Promise<OrgCaseDetail>
-  enqueuePackageFile: (
-    path: string,
-    onReleased?: () => void,
-    validateBeforeTarget?: boolean
-  ) => Promise<boolean>
+  enqueuePackageFile: (path: string, onReleased?: () => void) => Promise<boolean>
   isImportBusy?: () => boolean
   cancelQueuedFile?: (path: string) => Promise<void> | void
   publishDownloadChanged?: (snapshot: OrgCaseDownloadSnapshot | null) => void
@@ -501,7 +497,7 @@ export class OrgCaseService {
       const releaseTempDir = (): Promise<void> =>
         rm(tempDir, { recursive: true, force: true }).catch(() => undefined)
 
-      const accepted = await this.options.enqueuePackageFile(destPath, releaseTempDir, true)
+      const accepted = await this.options.enqueuePackageFile(destPath, releaseTempDir)
       if (!accepted) {
         await releaseTempDir()
         if (this.disposed || epoch !== this.connectionEpoch || controller.signal.aborted) {

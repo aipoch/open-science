@@ -203,16 +203,13 @@ describe('OrgCaseService', () => {
     let handedOffPath: string | undefined
     let handedOffRelease: (() => void) | undefined
 
-    const enqueuePackageFile = vi.fn(
-      async (path: string, onReleased?: () => void, validateBeforeTarget?: boolean) => {
-        expect(validateBeforeTarget).toBe(true)
-        expect(existsSync(path)).toBe(true)
-        expect(path.endsWith('.science')).toBe(true)
-        handedOffPath = path
-        handedOffRelease = onReleased
-        return true
-      }
-    )
+    const enqueuePackageFile = vi.fn(async (path: string, onReleased?: () => void) => {
+      expect(existsSync(path)).toBe(true)
+      expect(path.endsWith('.science')).toBe(true)
+      handedOffPath = path
+      handedOffRelease = onReleased
+      return true
+    })
 
     const mockFetch: typeof fetch = vi.fn(async (input, init) => {
       const headers = new Headers(init?.headers)

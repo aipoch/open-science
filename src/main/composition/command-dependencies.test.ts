@@ -479,10 +479,9 @@ it('resolves Web uploads and releases the resolved package under the write gate'
     'web:client',
     'project',
     '/staged/package.science',
-    false,
     { ...options, onReleased: expect.any(Function) }
   )
-  const released = f.desktop.import.mock.calls[0][5].onReleased
+  const released = f.desktop.import.mock.calls[0][4].onReleased
   await released()
   expect(infrastructure.write).toHaveBeenCalledOnce()
   expect(f.input.uploadRepository.deleteUpload).toHaveBeenCalledWith({
@@ -506,14 +505,7 @@ it('passes the local CLI package directly to import without scheduling upload de
       ...invocation('web', [target, path, options]),
       callerContext: context
     } as never)
-    expect(f.desktop.import).toHaveBeenLastCalledWith(
-      'cli',
-      'web:cli',
-      target,
-      path,
-      false,
-      options
-    )
+    expect(f.desktop.import).toHaveBeenLastCalledWith('cli', 'web:cli', target, path, options)
   }
   expect(f.input.uploadRepository.resolveManagedUploadPath).not.toHaveBeenCalled()
 })
@@ -532,7 +524,6 @@ it('preserves explicit native package paths without upload resolution or release
     'lifecycle',
     'project',
     '/native.science',
-    false,
     options
   )
 })
