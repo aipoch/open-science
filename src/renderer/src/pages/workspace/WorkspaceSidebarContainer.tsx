@@ -129,6 +129,7 @@ const WorkspaceSidebarContainer = ({
 
   return (
     <WorkspaceSidebar
+      key={projectId}
       {...sidebarProps}
       importProjectId={projectId}
       onMobileClose={onMobileClose}

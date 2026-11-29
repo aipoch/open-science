@@ -3,6 +3,13 @@ import { ResearchVideoDialog } from '@/components/research-video-button'
 import type { ResearchVideoPresentationRequest } from '../../../../shared/research-video-presentation'
 import type { ScheduleSummary } from '../../../../shared/session-schedules'
 import { OverlayLayerProvider } from '@/components/ui/overlay-layer'
+import { SessionListControls } from './SessionListControls'
+import {
+  type SidebarSessionList,
+  useSessionList,
+  getSessionSections,
+  getNextSessionSectionRefreshAt
+} from './use-sidebar-session-list'
 import { SchedulePage } from './schedules/SchedulePage'
 import { useSessionStore } from '@/stores/session-store'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
@@ -164,6 +171,7 @@ type WorkspaceSidebarViewProps = WorkspaceSidebarProps & {
   rowActions?: SessionRowCallbacks
   now: number
   packageBusy?: boolean
+  sessionList?: SidebarSessionList
   showSessionShortcuts?: boolean
   openSessionActionsId?: string | null
   onSessionActionsOpenChange?: (sessionId: string, open: boolean) => void
@@ -256,7 +264,6 @@ const sessionStatusLabelKeys = {
   error: 'Error'
 } as const satisfies Record<SessionStatus, string>
 
-const ACTIVE_SESSION_GRACE_MS = 15 * 60_000
 const EMPTY_CREDENTIAL_SESSION_IDS = new Set<string>()
 const EMPTY_ACTIVE_FILM_SESSION_IDS: ReadonlySet<string> = new Set()
 const EMPTY_PENDING_INTERACTION_FACTS = new Map<string, SessionPendingInteractionFacts>()
@@ -279,85 +286,6 @@ const getPresentedSessionStatus = (
   return projection.activity === 'inactive' && projection.attention
     ? 'error'
     : projection.presentedStatus
-}
-
-const isLiveSession = (
-  session: ChatSession,
-  credentialPendingSessionIds: ReadonlySet<string>,
-  pendingInteractionFactsBySession: ReadonlyMap<string, SessionPendingInteractionFacts>
-): boolean => {
-  const activity = projectPresentedSessionActionability(session, {
-    ...pendingInteractionFactsBySession.get(session.id),
-    credentialPending:
-      credentialPendingSessionIds.has(session.id) ||
-      pendingInteractionFactsBySession.get(session.id)?.credentialPending === true
-  }).activity
-  return activity === 'running' || activity === 'waiting'
-}
-
-// The label is English source text that travels to the header as data, so it is translated where it
-// is read rather than here. Keeping the union closed means a section added upstream fails typecheck
-// until its text is added, instead of silently rendering untranslated.
-type SidebarSessionSection = {
-  label: 'Pinned' | 'Imported research' | 'Active' | 'Recents'
-  items: ChatSession[]
-}
-
-const getSessionSections = (
-  sessions: ChatSession[],
-  now: number,
-  credentialPendingSessionIds: ReadonlySet<string>,
-  pendingInteractionFactsBySession: ReadonlyMap<string, SessionPendingInteractionFacts>,
-  activeFilmSessionIds: ReadonlySet<string>
-): SidebarSessionSection[] => {
-  const imports = sessions.filter(isImportedSession)
-  const children = new Map(imports.map((source) => [source.id, [] as ChatSession[]]))
-  const pinned: ChatSession[] = []
-  const active: ChatSession[] = []
-  const recents: ChatSession[] = []
-
-  sessions.forEach((session) => {
-    if (isImportedSession(session)) return
-    const siblings = session.parentSessionId && children.get(session.parentSessionId)
-    if (siblings) {
-      siblings.push(session)
-      return
-    }
-    if (session.pinned) {
-      pinned.push(session)
-    } else if (
-      activeFilmSessionIds.has(session.id) ||
-      isLiveSession(session, credentialPendingSessionIds, pendingInteractionFactsBySession) ||
-      (session.status === 'idle' && now - session.updatedAt < ACTIVE_SESSION_GRACE_MS)
-    ) {
-      active.push(session)
-    } else {
-      recents.push(session)
-    }
-  })
-
-  const sections: SidebarSessionSection[] = [
-    { label: 'Pinned', items: pinned },
-    {
-      label: 'Imported research',
-      items: imports.flatMap((source) => [source, ...children.get(source.id)!])
-    },
-    { label: 'Active', items: active },
-    { label: 'Recents', items: recents }
-  ]
-  return sections.filter((section) => section.items.length > 0)
-}
-
-const getNextSessionSectionRefreshAt = (
-  sessions: ChatSession[],
-  now: number
-): number | undefined => {
-  return sessions.reduce<number | undefined>((nextRefreshAt, session) => {
-    if (session.pinned || session.status !== 'idle') return nextRefreshAt
-    const activeUntil = session.updatedAt + ACTIVE_SESSION_GRACE_MS
-    if (activeUntil <= now) return nextRefreshAt
-    return nextRefreshAt === undefined ? activeUntil : Math.min(nextRefreshAt, activeUntil)
-  }, undefined)
 }
 
 const sidebarInteractiveTransitionClassName = 'transition-none'
@@ -838,12 +766,10 @@ const SessionRow = memo(function SessionRow({
 
 const SessionList = ({
   activeSessionId,
-  activeSectionLabel,
   visible,
   children
 }: {
   activeSessionId: string | undefined
-  activeSectionLabel: SidebarSessionSection['label'] | undefined
   visible: boolean
   children: React.ReactNode
 }): React.JSX.Element => {
@@ -854,13 +780,6 @@ const SessionList = ({
       ?.querySelector<HTMLElement>('[aria-current="page"]')
       ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }, [activeSessionId, visible])
-  useLayoutEffect(() => {
-    if (!activeSectionLabel) return
-    const section = Array.from(
-      listRef.current?.querySelectorAll<HTMLDetailsElement>('details[data-section]') ?? []
-    ).find((details) => details.dataset.section === activeSectionLabel)
-    if (section && !section.open) section.open = true
-  }, [activeSectionLabel, activeSessionId])
   return (
     <div ref={listRef} className="scrollbar-auto-hide min-h-0 flex-1 overflow-y-auto py-1">
       {children}
@@ -929,21 +848,20 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
   } = props
   const { t } = useTranslation()
   const rowActions = props.rowActions ?? sessionRowCallbacks(props)
-  const sections = getSessionSections(
-    sessions,
-    now,
-    credentialPendingSessionIds,
-    pendingInteractionFactsBySession,
-    activeFilmSessionIds
-  )
-  const activeSectionLabel = sections.find((section) =>
-    section.items.some((session) => session.id === activeSessionId)
-  )?.label
+  const list = props.sessionList
+  const sections =
+    list?.sections ??
+    getSessionSections(
+      sessions,
+      now,
+      credentialPendingSessionIds,
+      pendingInteractionFactsBySession,
+      activeFilmSessionIds
+    )
   const shortcutNumberBySessionId = new Map(
-    sections
-      .flatMap((section) => section.items)
-      .slice(0, 9)
-      .map((session, index) => [session.id, index + 1])
+    (list?.shortcuts ?? sections.flatMap((section) => section.items).slice(0, 9)).map(
+      (session, index) => [session.id, index + 1]
+    )
   )
   const isMac = window.api?.platform === 'darwin'
   const scheduleProjectId = isScheduleOpen ? importProjectId : undefined
@@ -1477,6 +1395,7 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
 
           <div className="mx-2 my-1 h-px bg-border-300/15" />
 
+          {list && <SessionListControls list={list} />}
           <SessionHoverPreviewProvider>
             <ActionMenuProvider
               testId="session-context-menu"
@@ -1491,20 +1410,37 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
             >
               <SessionList
                 activeSessionId={activeSessionId}
-                activeSectionLabel={activeSectionLabel}
                 visible={
                   (!mobileMode || isMobileOpen) &&
                   sessions.some((session) => session.id === activeSessionId)
                 }
               >
+                {list?.filtered && !sections.length && (
+                  <div className="space-y-1 px-2 py-5 text-center text-sm text-muted-foreground">
+                    <p>{t('No matching sessions')}</p>
+                    <Button size="sm" variant="ghost" onClick={list.clearFilters}>
+                      {t('Clear filters')}
+                    </Button>
+                  </div>
+                )}
                 {sections.map((section) => (
                   <details
                     key={section.label}
-                    open
+                    open={!list?.collapsed.has(section.label)}
                     data-section={section.label}
                     className="group/section"
                   >
-                    <summary className="flex cursor-pointer list-none items-center gap-1 px-2 pb-[5px] pt-3.5 text-[11px] font-medium text-muted-foreground outline-none [&::-webkit-details-marker]:hidden focus-visible:text-text-000">
+                    <summary
+                      onClick={
+                        list
+                          ? (event) => {
+                              event.preventDefault()
+                              list.toggleGroups([section.label], !list.collapsed.has(section.label))
+                            }
+                          : undefined
+                      }
+                      className="flex cursor-pointer list-none items-center gap-1 px-2 pb-[5px] pt-3.5 text-[11px] font-medium text-muted-foreground outline-none [&::-webkit-details-marker]:hidden focus-visible:text-text-000"
+                    >
                       <ChevronRight
                         className="size-3 shrink-0 transition-transform group-open/section:rotate-90 motion-reduce:transition-none"
                         aria-hidden="true"
@@ -1755,6 +1691,15 @@ const WorkspaceSidebar = (props: WorkspaceSidebarProps): React.JSX.Element => {
     sessions
   } = props
   const [now, setNow] = useState(Date.now)
+  const sessionList = useSessionList(
+    sessions,
+    now,
+    credentialPendingSessionIds,
+    pendingInteractionFactsBySession,
+    activeFilmSessionIds,
+    props.activeSessionId
+  )
+  const { shortcuts } = sessionList
   const [showSessionShortcuts, setShowSessionShortcuts] = useState(false)
   const [openSessionActionsId, setOpenSessionActionsId] = useState<string | null>(null)
   const [showAllProjects, setShowAllProjects] = useState(false)
@@ -1808,15 +1753,7 @@ const WorkspaceSidebar = (props: WorkspaceSidebarProps): React.JSX.Element => {
       const shortcutNumber = Number(event.key)
       if (!Number.isInteger(shortcutNumber) || shortcutNumber < 1 || shortcutNumber > 9) return
 
-      const session = getSessionSections(
-        sessions,
-        now,
-        credentialPendingSessionIds,
-        pendingInteractionFactsBySession,
-        activeFilmSessionIds
-      )
-        .flatMap((section) => section.items)
-        .at(shortcutNumber - 1)
+      const session = shortcuts[shortcutNumber - 1]
       if (!session) return
 
       event.preventDefault()
@@ -1837,15 +1774,7 @@ const WorkspaceSidebar = (props: WorkspaceSidebarProps): React.JSX.Element => {
       window.removeEventListener('keyup', handleKeyUp)
       window.removeEventListener('blur', hideSessionShortcuts)
     }
-  }, [
-    activeFilmSessionIds,
-    credentialPendingSessionIds,
-    isMac,
-    now,
-    onOpenSession,
-    pendingInteractionFactsBySession,
-    sessions
-  ])
+  }, [isMac, onOpenSession, shortcuts])
 
   return (
     <WorkspaceSidebarConnectedView
@@ -1853,6 +1782,7 @@ const WorkspaceSidebar = (props: WorkspaceSidebarProps): React.JSX.Element => {
       pendingInteractionFactsBySession={pendingInteractionFactsBySession}
       packageBusy={packageBusy}
       now={now}
+      sessionList={sessionList}
       showSessionShortcuts={showSessionShortcuts}
       openSessionActionsId={openSessionActionsId}
       onSessionActionsOpenChange={(sessionId, open) => {

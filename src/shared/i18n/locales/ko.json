@@ -9003,6 +9003,10 @@
     "Claude Agent": "Claude Agent",
     "OpenCode": "OpenCode",
     "Guide 2 of 2": "가이드 2/2",
-    "Could not skip setup. You can retry or use Advanced options.": "설정을 건너뛰지 못했습니다. 다시 시도하거나 고급 옵션을 사용하세요."
+    "Could not skip setup. You can retry or use Advanced options.": "설정을 건너뛰지 못했습니다. 다시 시도하거나 고급 옵션을 사용하세요.",
+    "Session view options": "세션 보기 옵션",
+    "Show groups": "표시할 그룹",
+    "Title A–Z": "제목순(A–Z)",
+    "Search session titles": "세션 제목 검색"
   }
 }

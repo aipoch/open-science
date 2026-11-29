@@ -9365,6 +9365,10 @@
     "Claude Agent": "Claude Agent",
     "OpenCode": "OpenCode",
     "Guide 2 of 2": "Guide 2 sur 2",
-    "Could not skip setup. You can retry or use Advanced options.": "Impossible d’ignorer la configuration. Réessayez ou utilisez les options avancées."
+    "Could not skip setup. You can retry or use Advanced options.": "Impossible d’ignorer la configuration. Réessayez ou utilisez les options avancées.",
+    "Session view options": "Options d’affichage des sessions",
+    "Show groups": "Groupes à afficher",
+    "Title A–Z": "Titre A–Z",
+    "Search session titles": "Rechercher dans les titres des sessions"
   }
 }

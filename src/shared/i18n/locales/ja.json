@@ -9005,6 +9005,10 @@
     "Claude Agent": "Claude Agent",
     "OpenCode": "OpenCode",
     "Guide 2 of 2": "ガイド 2/2",
-    "Could not skip setup. You can retry or use Advanced options.": "セットアップをスキップできませんでした。もう一度試すか、高度なオプションを使用してください。"
+    "Could not skip setup. You can retry or use Advanced options.": "セットアップをスキップできませんでした。もう一度試すか、高度なオプションを使用してください。",
+    "Session view options": "セッションの表示設定",
+    "Show groups": "表示するグループ",
+    "Title A–Z": "タイトル順（A–Z）",
+    "Search session titles": "セッションのタイトルを検索"
   }
 }
