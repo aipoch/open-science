@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, readdir, rename, rm } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { lstat, mkdir, readdir, realpath, rename, rm } from 'node:fs/promises'
+import { dirname, join, relative, sep } from 'node:path'
 import { writeDurableJsonFile } from '@aipoch/durable-files'
 import {
   RESEARCH_VIDEO_STATUS_TIMEOUT_MS,
@@ -18,6 +18,7 @@ import {
   type ResearchVideoPresentationStatus
 } from '../../shared/research-video-presentation'
 import type { ResearchVideoStep } from '@aipoch/research-film/contracts'
+import type { LocalPreviewFile } from '../managed-preview-resources'
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import type { LocalModelOwner, createLocalModelOwner } from '../local-models/owner'
 import { researchVideoSessionSource, researchVideoGenerationBlock } from './session-source'
@@ -99,6 +100,7 @@ async function checkFilmReadiness<T>(
 }
 
 export type ResearchVideoPresentationOwner = {
+  isSceneVideoFile(file: LocalPreviewFile): Promise<boolean>
   activeSessions(): readonly ResearchVideoActiveSession[]
   status(request: ResearchVideoStatusRequest): Promise<ResearchVideoPresentationStatus>
   start(request: ResearchVideoStartRequest): Promise<ResearchVideoPresentationStatus>
@@ -142,7 +144,7 @@ export function createResearchVideoPresentationOwner(options: {
   engineDirectory: string
   loadImportedFilm?: (
     request: ResearchVideoPresentationRequest,
-    options?: { includeUnavailable?: boolean }
+    options?: { includeUnavailable?: boolean; filmId?: string }
   ) => Promise<ResearchVideoPresentationStatus['result']>
   lifecycle?: ResearchFilmLifecycle
 }): ResearchVideoPresentationOwner {
@@ -1055,6 +1057,39 @@ export function createResearchVideoPresentationOwner(options: {
     }
   }
   return {
+    async isSceneVideoFile({ projectId, sessionId, path }) {
+      const root = await realpath(options.dataRoot())
+      const parts = relative(root, path).split(sep)
+      const scope = { projectId, sessionId, mode: 'scene-video' as const }
+      let film: ResearchVideoPresentation | undefined
+      if (
+        parts.length === 5 &&
+        parts[0] === 'research-video-presentations' &&
+        parts[3] === 'output' &&
+        parts[4] === 'player.html'
+      ) {
+        const session = await options.loadSession(projectId, sessionId)
+        if (!session) return false
+        const scopes = [
+          undefined,
+          ...(session.conversationGraph?.branches.map((branch) => branch.id) ?? [])
+        ]
+        const match = scopes
+          .map((branchId) => ({ ...scope, branchId }))
+          .find((request) => scopeKey(request) === parts[1])
+        if (match) film = await readStoredResearchFilm(root, match)
+      } else if (
+        parts.length === 6 &&
+        parts[0] === 'artifacts' &&
+        parts[1] === projectId &&
+        parts[2] === sessionId &&
+        parts[3] === '.scene-video-films' &&
+        parts[5] === 'player.html'
+      ) {
+        film = await options.loadImportedFilm?.(scope, { filmId: parts[4] })
+      }
+      return !!film && (await realpath(film.playerPath)) === path
+    },
     activeSessions,
     status,
     async start(rawRequest: ResearchVideoStartRequest): Promise<ResearchVideoPresentationStatus> {

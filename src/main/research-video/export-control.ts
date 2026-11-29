@@ -18,6 +18,7 @@ import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { z } from 'zod'
 import type { ManagedPreviewOwnerRegistry } from '../managed-preview-owner-registry'
+import type { LocalPreviewFile } from '../managed-preview-resources'
 import type { ApplicationCallerLease } from '../application-command-router'
 import { callerLeaseOwnershipKey } from '../caller-lifecycle'
 import { desktopFileInteraction } from '../desktop-interaction'
@@ -32,8 +33,9 @@ const exportRequestSchema = requestSchema
   })
   .strict()
 export function createResearchVideoExportControl(
-  previews: Pick<ManagedPreviewOwnerRegistry, 'readRange'>,
-  tools?: ReturnType<typeof createVideoExportTools<LocalModelSnapshot>>
+  previews: Pick<ManagedPreviewOwnerRegistry, 'readRange' | 'getLocalFile'>,
+  tools?: ReturnType<typeof createVideoExportTools<LocalModelSnapshot>>,
+  isSceneVideoFile?: (file: LocalPreviewFile) => Promise<boolean>
 ): {
   export(
     lease: ApplicationCallerLease,
@@ -147,6 +149,11 @@ export function createResearchVideoExportControl(
           }
         }
         await pipeline(playerBytes(), createWriteStream(htmlPath, { flags: 'wx' }), { signal })
+        const localFile = previews.getLocalFile?.(lease, resourceId)
+        const sceneVideo =
+          localFile &&
+          isSceneVideoFile &&
+          (await waitForFilmStep(signal, () => isSceneVideoFile(localFile).catch(() => false)))
         const encoders = await tools.acquire(directory, signal)
         releaseTools = encoders.release
         current.htmlPath = htmlPath
@@ -156,6 +163,7 @@ export function createResearchVideoExportControl(
             {
               htmlPath,
               resolution,
+              ...(sceneVideo && { sceneVideo: true as const }),
               encoderPath: encoders.encoderPath,
               probePath: encoders.probePath
             },

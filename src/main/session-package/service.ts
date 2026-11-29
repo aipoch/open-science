@@ -3095,7 +3095,7 @@ export class SessionPackageService {
 
   async readResearchFilm(
     request: ResearchVideoPresentationRequest,
-    options: { includeUnavailable?: boolean } = {}
+    options: { includeUnavailable?: boolean; filmId?: string } = {}
   ): Promise<ResearchVideoPresentation | undefined> {
     const loaded = await loadSessionMutationAuthority(
       new SessionRepository(this.configRoot),
@@ -3118,7 +3118,7 @@ export class SessionPackageService {
     ) as PackageResearchFilms
     const film = films.find(
       (film) =>
-        film.branchId === branchId &&
+        (options.filmId ? film.id === options.filmId : film.branchId === branchId) &&
         (film.mode ?? 'research-explanation') === (request.mode ?? 'research-explanation')
     )
     if (!film) return undefined

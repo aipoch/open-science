@@ -194,6 +194,7 @@ export const desktopNativeOperationSchema = z.discriminatedUnion('operation', [
   z
     .object({
       operation: z.literal('research-video-mp4'),
+      sceneVideo: z.literal(true).optional(),
       resolution: researchVideoResolutionSchema.optional(),
       htmlPath: path,
       encoderPath: path,

@@ -649,7 +649,13 @@ it('keeps three modes on one branch through import, re-export, fork and mode-iso
   expect((await f.service.readResearchFilm({ ...scope, mode: 'operation-replay' }))?.title).toBe(
     'Replay'
   )
-  expect((await f.service.readResearchFilm({ ...scope, mode: 'scene-video' }))?.title).toBe('Scene')
+  const scene = await f.service.readResearchFilm({ ...scope, mode: 'scene-video' })
+  expect(scene?.title).toBe('Scene')
+  expect(
+    (await f.service.readResearchFilm({ ...imported, mode: 'scene-video' }, { filmId: scene!.id }))
+      ?.playerPath
+  ).toBe(scene!.playerPath)
+  expect(await f.service.readResearchFilm(imported, { filmId: scene!.id })).toBeUndefined()
   const forwarded = join(f.root, 'three-modes-forwarded.science')
   await f.service.exportTo(imported, forwarded, { selectFiles: include })
   const again = await unpack(forwarded, join(f.root, 'forwarded-three'))

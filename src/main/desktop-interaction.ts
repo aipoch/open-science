@@ -29,7 +29,11 @@ export type DesktopInteraction = Readonly<{
     signal: AbortSignal
   ) => Promise<FilmVisualResult>
   renderResearchVideo?: (
-    request: { htmlPath: string; resolution?: ResearchVideoResolution } & VideoEncoderPaths,
+    request: {
+      htmlPath: string
+      resolution?: ResearchVideoResolution
+      sceneVideo?: true
+    } & VideoEncoderPaths,
     signal: AbortSignal
   ) => Promise<string>
   researchVideoProgress?: (request: { htmlPath: string }) => Promise<ResearchVideoProgress | null>
