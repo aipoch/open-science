@@ -163,6 +163,7 @@
     "packages/pdf-structure/resources/literature-pdf-table-group.mjs",
     "packages/pdf-structure/resources/literature-pdf-table-layout-conflicts.mjs",
     "packages/pdf-structure/resources/literature-pdf-table-notes.mjs",
+    "packages/pdf-structure/resources/literature-pdf-table-crop.mjs",
     "packages/pdf-structure/resources/literature-pdf-table-refine.mjs",
     "packages/pdf-structure/resources/literature-pdf-table-regions.mjs",
     "packages/pdf-structure/resources/literature-pdf-table-row-repair.mjs",

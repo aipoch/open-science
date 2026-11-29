@@ -58,6 +58,7 @@
     "packages/pdf-translation/src/reader/fragments.ts",
     "packages/pdf-translation/src/reader/glossary.ts",
     "packages/pdf-translation/src/reader/latin-accents.ts",
+    "packages/pdf-translation/src/reader/reference-ownership.ts",
     "packages/pdf-translation/src/reader/layout.ts",
     "packages/pdf-translation/src/reader/math-diagram.ts",
     "packages/pdf-translation/src/reader/native-literal-math.ts",
