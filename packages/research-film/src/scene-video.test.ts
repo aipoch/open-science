@@ -34,6 +34,25 @@ const tour = {
   ]
 }
 
+it('validates camera track timing and references before sampling', () => {
+  const shot = { ...tour.shots[0]!, cameraTrack: 'orbit' }
+  const tracked = (times: number[], name = 'orbit'): unknown => ({
+    ...tour,
+    shots: [{ ...shot, cameraTrack: name }],
+    cameraTracks: { orbit: times.map((at) => ({ ...shot.start, at })) }
+  })
+  expect(parseSceneVideoTour(tracked([0, tour.duration])).shots[0]?.cameraTrack).toBe('orbit')
+  for (const times of [
+    [1, 1],
+    [2, 1],
+    [0, tour.duration + 1],
+    [0, Infinity]
+  ]) {
+    expect(() => parseSceneVideoTour(tracked(times))).toThrow()
+  }
+  expect(() => parseSceneVideoTour(tracked([0, 1], 'constructor'))).toThrow(/valid camera track/)
+})
+
 it('validates scene tours and produces word timings without Python tooling', async () => {
   const root = await mkdtemp(join(tmpdir(), 'scene-video-'))
   roots.push(root)

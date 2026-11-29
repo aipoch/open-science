@@ -137,6 +137,12 @@ export function parseSceneVideoTour(value: unknown): SceneVideoTour {
     )
   if (!tour.narration.some((cue) => cue.role !== 'signoff'))
     throw new Error('A scene film needs spoken scientific content.')
+  for (const [name, keys] of Object.entries(tour.cameraTracks ?? {})) {
+    if (keys.some((key, i) => key.at > tour.duration || (i > 0 && key.at <= keys[i - 1]!.at)))
+      throw new Error(
+        `Camera track "${name}" keyframe times must increase within the tour duration.`
+      )
+  }
   for (const shot of tour.shots) {
     if (
       shot.productionCreditAt !== undefined &&
@@ -146,7 +152,11 @@ export function parseSceneVideoTour(value: unknown): SceneVideoTour {
         shot.productionCreditAt >= tour.duration)
     )
       throw new Error('Place the production credit within the closing shot.')
-    if (shot.cameraTrack ? !tour.cameraTracks?.[shot.cameraTrack] : !shot.start || !shot.finish)
+    if (
+      shot.cameraTrack
+        ? !Object.hasOwn(tour.cameraTracks ?? {}, shot.cameraTrack)
+        : !shot.start || !shot.finish
+    )
       throw new Error('Each scene shot needs a valid camera track or start and finish poses.')
   }
   return tour
