@@ -11,7 +11,9 @@ import {
 import { tmpdir } from 'node:os'
 import { join, normalize, sep } from 'node:path'
 import { parse } from 'yaml'
-import { executeModuleTestPlan } from './module-test-impact.mjs'
+import { runModuleImpactAuthorityCli } from './module-impact-authority.mjs'
+import { executeModuleTestPlan, runModuleTestCli } from './module-test-impact.mjs'
+import { loadDerivedConsumers } from './module-graph/policy.mjs'
 import { describe, expect, it } from 'vitest'
 import {
   createPackageTestPlan,
@@ -237,7 +239,7 @@ it('uses only trusted registry data, includes renames/deletions and preserves sy
   }
 })
 
-it('narrows only package expansion for added Playwright specs and preserves merge-side inputs', () => {
+it('narrows only package expansion for added Playwright specs and preserves merge-side inputs', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'e2e-package-filters-'))
   const git = (...args: string[]): string =>
     execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
@@ -254,7 +256,7 @@ it('narrows only package expansion for added Playwright specs and preserves merg
     JSON.stringify({ scripts: { 'test:e2e:workspace': command } })
   const original = 'playwright test e2e/original.spec.ts'
   const expanded = original + ' e2e/added.spec.ts'
-  const reader = `${mcp}/fixture-reader.test.ts`
+  const reader = 'packages/pdf-translation/test/writer.test.ts'
   const adapter = 'packages/adapter'
   const packages = [...registry.packages, { root: adapter, dependencies: [providers] }]
   try {
@@ -268,7 +270,20 @@ it('narrows only package expansion for added Playwright specs and preserves merg
     const base = commit('base')
     git('checkout', '-qb', 'candidate')
     write('package.json', manifest(expanded))
-    const head = commit('add E2E spec')
+    const manifestOnly = commit('add E2E spec')
+    const preflight = (revision: string): ReturnType<typeof runModuleImpactAuthorityCli> =>
+      runModuleImpactAuthorityCli(
+        ['--base', base, '--head', revision],
+        {
+          PR_GATE_PLATFORM_POLICY: 'risk-v1',
+          EVENT_NAME: 'pull_request'
+        },
+        { cwd, write: () => undefined }
+      )
+    expect(preflight(manifestOnly).plan.bundles).not.toContain('unit')
+    write('test/fixtures/pdf-translation/case.jsonl', '{}')
+    const head = commit('change registered PDF fixture')
+    expect(preflight(head).plan).toMatchObject({ mode: 'full', unitFloor: true })
     const select = (): ReturnType<typeof packageTestPlanFromRevisions> =>
       packageTestPlanFromRevisions(base, head, base, { cwd, affectedFilters: true })
     expect(select()).toMatchObject({
@@ -282,7 +297,6 @@ it('narrows only package expansion for added Playwright specs and preserves merg
     commit('advance target')
     git('merge', '-q', '--no-ff', 'candidate', '-m', 'synthetic merge')
     write(`${providers}/src/library.ts`, 'export const value = 1')
-    write('test/fixtures/case.jsonl', '{}')
     const amend = (): void => {
       git('add', '.')
       git('commit', '--amend', '--no-edit', '-q')
@@ -309,26 +323,38 @@ it('narrows only package expansion for added Playwright specs and preserves merg
         .map((line) => line.split('='))
     )
     let filters: string[] = []
-    executeModuleTestPlan(
+    await runModuleTestCli(
+      [
+        'affected',
+        '--base',
+        base,
+        '--head',
+        head,
+        '--tier',
+        'pr',
+        '--require-selective',
+        '--full-floor',
+        '--',
+        '--shard=1/2'
+      ],
       {
-        mode: 'selective',
-        modules: [],
-        testFiles: [reader],
-        reasonChains: [],
-        capabilityOverlays: [],
-        fallbackCapabilities: []
-      },
-      {
+        cwd,
+        derivedConsumers: loadDerivedConsumers(),
         platform: 'linux',
         environment: { ...env, ...output },
-        testArguments: ['--shard=1/2'],
         spawn: (_cmd: string, args: string[]) => {
-          filters = args.slice(args.indexOf('--shard=1/2') + 1)
+          const vitestArgs: string[] = args.includes('test:module:arguments')
+            ? JSON.parse(readFileSync(args.at(-1)!, 'utf8'))
+            : args
+          filters = vitestArgs.slice(vitestArgs.indexOf('--shard=1/2') + 1)
           return { status: 0 }
         }
       }
     )
-    expect(filters.sort()).toEqual([reader, providers, adapter].sort())
+    expect(filters).toContain(reader)
+    expect(filters.filter((path) => packages.some(({ root }) => root === path)).sort()).toEqual(
+      [providers, adapter].sort()
+    )
     write('package-lock.json', '{}')
     amend()
     expect(select()).not.toHaveProperty('affectedRoots')
