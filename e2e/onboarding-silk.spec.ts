@@ -409,13 +409,15 @@ const tap = async (cdp: CDPSession, action: Locator): Promise<void> => {
 
 test('reveals individual actions on a hybrid mouse and touchscreen', async ({ app }) => {
   const page = await app.openAdditionalRenderer({ mouseAndTouch: true })
+  // Welcome reads the reduced-motion preference when it mounts.
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.reload()
   expect(
     await page.evaluate(
       () =>
         matchMedia('(any-hover: hover) and (any-pointer: coarse) and (any-pointer: fine)').matches
     )
   ).toBe(true)
-  await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.getByRole('button', { name: 'Next', exact: true }).click()
   const connect = page.locator('[data-onboarding-entry="connect"]')
   const card = connect.locator('.onboarding-provider-card-anthropic')
