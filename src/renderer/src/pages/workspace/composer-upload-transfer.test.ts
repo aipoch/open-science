@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../shared/web-caller-location'
 import type { UploadedAttachment } from '../../../../shared/uploads'
 import { stageComposerFile, type UploadStagingApi } from './composer-upload-transfer'
 
@@ -56,29 +57,24 @@ describe('stageComposerFile', () => {
     expect(api.beginTransfer).not.toHaveBeenCalled()
   })
 
-  it('falls back to bounded chunks when no native path is available', async () => {
-    const file = new File(['0123456789'], 'dataset.csv', { type: 'text/csv' })
-    const api = createApi()
+  afterEach(() => document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE))
+
+  it.each([
+    ['remote', [0, 512 * 1024, 512 * 1024 + 1]],
+    ['local', [0, 512 * 1024 + 1]]
+  ] as const)('acknowledges file chunks on %s Web', async (location, expectedProgress) => {
+    document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, location)
+    const file = new File([new Uint8Array(512 * 1024 + 1)], 'dataset.csv')
+    const api = createApi({ stageLocalFile: undefined })
     const received: number[] = []
 
     await stageComposerFile(file, api, {
       transferId: 'transfer-2',
       name: file.name,
-      chunkBytes: 4,
       onProgress: (progress) => received.push(progress.receivedBytes)
     })
 
-    expect(api.appendTransfer).toHaveBeenCalledTimes(3)
-    expect(
-      vi
-        .mocked(api.appendTransfer)
-        .mock.calls.map(([request]) => [request.offset, request.chunk.byteLength])
-    ).toEqual([
-      [0, 4],
-      [4, 4],
-      [8, 2]
-    ])
-    expect(received).toEqual([0, 4, 8, 10])
+    expect(received).toEqual(expectedProgress)
     expect(api.finishTransfer).toHaveBeenCalledWith({ transferId: 'transfer-2' })
   })
 
