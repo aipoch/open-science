@@ -786,7 +786,35 @@ for (const fixtureCase of frozenImportFixtures) {
     })
     expect(literatureVersions).toHaveLength(fixtureCase.literatureVersionCount)
 
+    const forwardedArchive = join(target.storageRoot, 'forwarded-original.science')
+    await target.service.exportTo(imported, forwardedArchive)
+    expect((await target.service.inspect(forwardedArchive)).title).toBe(session?.title)
+    const fork = await target.service.fork(imported)
+    const repository = new SessionRepository(target.storageRoot)
+    const child = (await repository.loadSession(fork.projectId, fork.sessionId))!
+    const title = child.title + ' (continued)'
+    await repository.saveSession({ ...child, title }, child.revision)
+    expect((await repository.loadSession(imported.projectId, imported.sessionId))?.title).toBe(
+      session?.title
+    )
+    const archive = join(target.storageRoot, 'forwarded-fork.science')
+    await target.service.exportTo(fork, archive)
+    const recipient = await setup()
+    const roundTrip = await recipient.service.importFrom(archive)
+    const result = await new SessionRepository(recipient.storageRoot).loadSession(
+      roundTrip.projectId,
+      roundTrip.sessionId
+    )
+    expect(result?.packageOrigin?.sourceSessionId).toBe(fork.sessionId)
+    expect(result?.title).toBe(title)
+    expect(result?.messages.length).toBe(session?.messages.length)
+    expect(await recipient.client.artifactVersion.count()).toBe(fixtureCase.artifactCount)
+
     if (fixtureCase.pdfBytes) {
+      const [forwarded] = await recipient.client.uploadVersion.findMany()
+      expect(await readFile(join(recipient.storageRoot, forwarded.contentStorageKey))).toEqual(
+        fixtureCase.pdfBytes
+      )
       const [version] = literatureVersions
       expect(version).toMatchObject({
         filename: 'paper.pdf',

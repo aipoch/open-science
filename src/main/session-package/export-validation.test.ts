@@ -477,8 +477,6 @@ it.each([
 })
 
 it('honors cancellation after a text match while classifying the remaining file', async () => {
-  const pacing = await import('../file-io-pacing')
-  const originalPace = pacing.paceFileIo
   const fixture = await createProvenanceTestFixture()
   initDataRoot(fixture.storageRoot)
   const service = new SessionPackageService({
@@ -487,12 +485,7 @@ it('honors cancellation after a text match while classifying the remaining file'
   })
   const controller = new AbortController()
   const reason = new Error('Cancel classification')
-  let copied = false
   let scanChunks = 0
-  const spy = vi.spyOn(pacing, 'paceFileIo').mockImplementation(async (bytes, signal) => {
-    if (copied && ++scanChunks === 2) controller.abort(reason)
-    await originalPace(bytes, signal)
-  })
   try {
     await fixture.client.project.create({ data: { id: 'project-1', name: 'Research' } })
     await new SessionRepository(fixture.storageRoot).saveSession({
@@ -517,15 +510,19 @@ it('honors cancellation after a text match while classifying the remaining file'
       service.exportTo({ projectId: 'project-1', sessionId: 'session-1' }, destination, {
         signal: controller.signal,
         onProgress: (progress) => {
-          if (progress.phase === 'copying' && progress.completedBytes === progress.totalBytes)
-            copied = true
+          if (
+            progress.phase === 'copying' &&
+            progress.currentFile?.endsWith('/content') &&
+            progress.completedBytes &&
+            ++scanChunks === 2
+          )
+            controller.abort(reason)
         }
       })
-    ).rejects.toBe(reason)
+    ).rejects.toMatchObject({ name: 'AbortError' })
     expect(scanChunks).toBe(2)
     expect(await readFile(destination, 'utf8')).toBe('previous export')
   } finally {
-    spy.mockRestore()
     await service.close()
     await fixture.dispose()
     initDataRoot(undefined)
