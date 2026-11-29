@@ -9005,6 +9005,10 @@
     "Claude Agent": "Claude Agent",
     "OpenCode": "OpenCode",
     "Guide 2 of 2": "指南 2/2",
-    "Could not skip setup. You can retry or use Advanced options.": "無法略過設定。請重試，或使用進階選項。"
+    "Could not skip setup. You can retry or use Advanced options.": "無法略過設定。請重試，或使用進階選項。",
+    "Session view options": "工作階段檢視選項",
+    "Show groups": "顯示群組",
+    "Title A–Z": "標題 A–Z",
+    "Search session titles": "搜尋工作階段標題"
   }
 }
