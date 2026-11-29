@@ -7870,6 +7870,8 @@
     "Could not show the installer. Try again.": "Das Installationsprogramm konnte nicht angezeigt werden. Versuchen Sie es erneut.",
     "Download another installer": "Anderes Installationsprogramm herunterladen",
     "Download from website": "Von der Website herunterladen",
+    "Download installer": "Installationspaket herunterladen",
+    "Show installer": "Installationspaket anzeigen",
     "Download the installer": "Installationsprogramm herunterladen",
     "Follow the instructions for your package on the official download page, then reopen Open-Science.": "Folgen Sie den Anweisungen für Ihr Paket auf der offiziellen Downloadseite und öffnen Sie Open-Science anschließend erneut.",
     "For a website download (DMG)": "Bei einem Download von der Website (DMG)",

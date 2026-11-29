@@ -29,12 +29,14 @@ export const ManualUpdateLinks = ({
   manual,
   align = 'end',
   showGuide = true,
-  showDownload = true
+  showDownload = true,
+  directInstall = false
 }: {
   manual: ManualUpdate
   align?: 'start' | 'end'
   showGuide?: boolean
   showDownload?: boolean
+  directInstall?: boolean
 }): React.JSX.Element => {
   const { t } = useTranslation()
   const revealLabel = useRevealLabel(manual.installer)
@@ -46,7 +48,20 @@ export const ManualUpdateLinks = ({
           align === 'end' ? 'justify-end text-right' : 'justify-start text-left'
         )}
       >
-        {manual.installer ? (
+        {directInstall ? (
+          manual.installer ? (
+            <Button variant="outline" className="min-h-10" onClick={() => void manual.reveal()}>
+              {t('Show installer')}
+            </Button>
+          ) : (
+            <Button asChild variant="outline" className="min-h-10">
+              <ExternalTextLink href={APP.update.downloadPage} className="no-underline">
+                {t('Download installer')}
+              </ExternalTextLink>
+            </Button>
+          )
+        ) : null}
+        {!directInstall && manual.installer ? (
           <button
             type="button"
             className={cn(textLink, 'min-h-8')}
@@ -55,7 +70,7 @@ export const ManualUpdateLinks = ({
             {revealLabel}
           </button>
         ) : null}
-        {showDownload ? (
+        {!directInstall && showDownload ? (
           <ExternalTextLink
             href={APP.update.downloadPage}
             className="min-h-8 text-xs font-normal text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"

@@ -7706,6 +7706,8 @@
     "Could not show the installer. Try again.": "インストーラーを表示できませんでした。もう一度お試しください。",
     "Download another installer": "別のインストーラーをダウンロード",
     "Download from website": "ウェブサイトからダウンロード",
+    "Download installer": "インストーラーをダウンロード",
+    "Show installer": "インストーラーを表示",
     "Download the installer": "インストーラーをダウンロード",
     "Follow the instructions for your package on the official download page, then reopen Open-Science.": "公式ダウンロードページにある、お使いのパッケージの手順に従い、Open-Science を再度開いてください。",
     "For a website download (DMG)": "ウェブサイトからダウンロードした場合（DMG）",

@@ -7704,6 +7704,8 @@
     "Could not show the installer. Try again.": "설치 프로그램을 표시할 수 없습니다. 다시 시도하세요.",
     "Download another installer": "다른 설치 프로그램 다운로드",
     "Download from website": "웹사이트에서 다운로드",
+    "Download installer": "설치 파일 다운로드",
+    "Show installer": "설치 파일 표시",
     "Download the installer": "설치 프로그램 다운로드",
     "Follow the instructions for your package on the official download page, then reopen Open-Science.": "공식 다운로드 페이지에서 해당 패키지의 안내를 따른 다음 Open-Science를 다시 여세요.",
     "For a website download (DMG)": "웹사이트에서 다운로드한 경우(DMG)",

@@ -7706,6 +7706,8 @@
     "Could not show the installer. Try again.": "无法显示安装程序。请重试。",
     "Download another installer": "下载其他安装程序",
     "Download from website": "从网站下载",
+    "Download installer": "下载安装包",
+    "Show installer": "显示安装包",
     "Download the installer": "下载安装程序",
     "Follow the instructions for your package on the official download page, then reopen Open-Science.": "请按照官方下载页面中适用于您安装包的说明操作，然后重新打开 Open-Science。",
     "For a website download (DMG)": "从网站下载时（DMG）",

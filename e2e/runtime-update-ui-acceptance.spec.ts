@@ -345,7 +345,7 @@ test('captures all runtime update states in isolated Electron (presentation-only
         await expect(dialog).toContainText('Close the process listed below, then check again.')
         await expect(dialog.getByTestId('runtime-blocking-processes')).toContainText('PID 4218')
         await expect(dialog.getByRole('button', { name: 'Cancel', exact: true })).toBeEnabled()
-        await expect(dialog.getByRole('button', { name: 'Retry', exact: true })).toBeEnabled()
+        await expect(dialog.getByRole('button', { name: 'Check again', exact: true })).toBeEnabled()
       }
       if (await page.getByTestId('runtime-update-dialog').isVisible()) {
         await expect(page.getByRole('dialog')).toHaveCount(1)

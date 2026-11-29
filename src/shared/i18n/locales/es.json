@@ -8042,6 +8042,8 @@
     "Could not show the installer. Try again.": "No se pudo mostrar el instalador. Vuelva a intentarlo.",
     "Download another installer": "Descargar otro instalador",
     "Download from website": "Descargar desde el sitio web",
+    "Download installer": "Descargar el instalador",
+    "Show installer": "Mostrar el instalador",
     "Download the installer": "Descargar el instalador",
     "Follow the instructions for your package on the official download page, then reopen Open-Science.": "Siga las instrucciones para su paquete en la página oficial de descargas y vuelva a abrir Open-Science.",
     "For a website download (DMG)": "Para una descarga del sitio web (DMG)",
