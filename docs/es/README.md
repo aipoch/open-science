@@ -53,17 +53,17 @@
 
 > Este documento es una traducción del `README.md` en inglés. En caso de discrepancia, prevalece la [versión en inglés](../../README.md).
 
-### 💡 AIPOCH Open-Science v1.3.5 — Novedades
+### 💡 AIPOCH Open-Science v1.4.0 — Novedades
 
-_24 de noviembre de 2026_
+_29 de noviembre de 2026_
 
-- **Actualizaciones de macOS más pequeñas**: Las actualizaciones dentro de la aplicación ahora descargan deltas firmados en lugar de instaladores completos, por lo que la mayoría de las actualizaciones transfieren una fracción de los bytes.
-- **Lea la literatura sin perder su lugar**: Las figuras y tablas se previsualizan desde las referencias en el texto, y los pasajes seleccionados se traducen in situ en el lector de PDF.
-- **Más formas de conectar modelos**: Las puertas de enlace en la nube (Cloudflare AI Gateway, AWS Bedrock Runtime, Microsoft Foundry, Vectrust) y los ajustes predefinidos locales (Ollama, LM Studio, llama.cpp, vLLM) se suman al catálogo de proveedores.
-- **Una aplicación más ligera y estable**: El historial de transcripciones y las figuras de Notebook se cargan bajo demanda, y la admisión de memoria de Notebook se reverifica antes de continuar el trabajo.
-- **Mejor recuperación**: La reanudación de sesiones resiste proveedores no disponibles, y la traducción de PDF conserva el diseño nativo con mayor fidelidad.
+- **Una configuración inicial renovada**: Las nuevas instalaciones se abren con una animación de bienvenida y luego le guían para conectar un proveedor y realizar una configuración avanzada opcional hasta una confirmación de que todo está listo para explorar.
+- **Encuentre sesiones más rápido**: La barra lateral de sesiones gana las opciones de contraer/expandir todo, ordenación por última actualización o por título, y búsqueda por título en proyectos largos.
+- **Un lector de PDF más rápido y capaz**: Busque el texto que seleccionó con Cmd/Ctrl+F —incluso entre saltos de línea—, con renderizado de páginas densas más rápido y figuras más gestión de modelos en el acceso web remoto.
+- **Destinos de modelos compartidos para Notebooks**: Un proveedor personalizado guardado con una URL base HTTP remota ahora puede conceder al código de Notebook acceso al mismo destino, con una advertencia sobre texto sin cifrar y revocación explícita.
+- **Sesiones y actualizaciones más estables**: Los Notebooks se recuperan mientras la limpieza anterior aún está pendiente, los modelos de Anthropic descubiertos vuelven a informar sus ventanas de contexto, y las notificaciones de actualización no quedan ocultas bajo la barra de título de Windows.
 
-[Notas completas v1.3.5](https://github.com/aipoch/open-science/releases/tag/v1.3.5)
+[Notas completas v1.4.0](https://github.com/aipoch/open-science/releases/tag/v1.4.0)
 
 <a id="share-your-research"></a>
 
