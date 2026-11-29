@@ -10,9 +10,14 @@ export const withFileIoPacing = <T>(pacer: FileIoPacer, work: () => T): T => pac
 export const paceFileIo = (bytes: number, signal?: AbortSignal): Promise<void> | undefined =>
   pacing.getStore()?.(bytes, signal)
 
-export const pacedFileTransform = (signal?: AbortSignal, passes = 1): Transform =>
+export const pacedFileTransform = (
+  signal?: AbortSignal,
+  passes = 1,
+  onChunk?: (chunk: Buffer) => void
+): Transform =>
   new Transform({
     transform(chunk: Buffer, _encoding, callback) {
+      onChunk?.(chunk)
       const pending = paceFileIo(chunk.byteLength * passes, signal)
       if (pending)
         pending.then(

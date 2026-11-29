@@ -17,12 +17,13 @@ import { createPackageMaterializer } from './materialize'
 import { executionEvidenceKeys, hasComputeLogEvidence } from './execution-evidence'
 import { validatePackageLiterature } from './literature'
 import {
+  immutableUploadKeys,
   nativeStorageKeys,
   prepareNativePublication,
   projectIncludedHeads,
   readPackageNotebooks
 } from './native-snapshot'
-import type { PackageRecords } from './records-contract'
+import type { NativeRow, PackageRecords } from './records-contract'
 import { installPackageReproducibility, validatePackageReproducibility } from './reproducibility'
 import { validatePackageRoCrateMetadata } from './ro-crate'
 import { assertNoExcludedContentCopies, validateExcludedFiles } from './selection'
@@ -125,7 +126,8 @@ export const validatePackageRecords = async (
   sourceIdentity = manifest.source,
   temporaryRoot = tmpdir(),
   onProgress?: (progress: PackageProgress) => void,
-  destination = false
+  destination = false,
+  verifiedUploadKeys: ReadonlySet<string> = new Set()
 ): Promise<void> => {
   if (records.webEvidence) validatePackageWebEvidence(records.webEvidence)
   if (
@@ -230,7 +232,10 @@ export const validatePackageRecords = async (
   const validationStage = destination ? 'validate-import' : 'validate-preview'
   const reportValidation = (stageProgress: number): void =>
     onProgress?.({ phase: 'validating', importStage: validationStage, stageProgress })
-  const totalBytes = [...files.values()].reduce((sum, entry) => sum + entry.sizeBytes, 0)
+  const materialized = [...files.values()].filter(
+    (entry) => !verifiedUploadKeys.has(entry.storageKey!)
+  )
+  const totalBytes = materialized.reduce((sum, entry) => sum + entry.sizeBytes, 0)
   let completedBytes = 0
   onProgress?.({ phase: 'validating', importStage: materializeStage, completedBytes, totalBytes })
   const root = await mkdtemp(join(temporaryRoot, 'open-science-package-validation-'))
@@ -239,11 +244,13 @@ export const validatePackageRecords = async (
     const materialize = await createPackageMaterializer(
       directory,
       root,
-      [...files.values()],
+      materialized,
       signal,
-      nativeStorageKeys(records)
+      nativeStorageKeys(records),
+      immutableUploadKeys(records)
     )
-    for (const [key, entry] of files) {
+    for (const entry of materialized) {
+      const key = entry.storageKey!
       await materialize(entry, key, (bytes) =>
         onProgress?.({
           phase: 'validating',
@@ -293,6 +300,12 @@ export const validatePackageRecords = async (
         await transaction.project.create({ data: { id, name: 'Package validation' } })
       await publishRecords(transaction)
     })
+    const byId = (rows: NativeRow[]): Map<NativeRow['id'], NativeRow> =>
+      new Map(rows.map((row) => [row.id, row]))
+    const lineages = byId(records.tables.ArtifactLineage)
+    const artifactVersions = byId(records.tables.ArtifactVersion)
+    const uploadVersions = byId(records.tables.UploadVersion)
+    const uploads = byId(records.tables.UploadFile)
     const tasksById = new Map(records.imageTasks?.map((task) => [task.id, task]))
     for (const task of records.imageTasks ?? []) {
       if (
@@ -304,12 +317,10 @@ export const validatePackageRecords = async (
         throw new Error('Invalid Session image task ownership or state.')
       const source = task.edit.source
       const artifactSource = source.sourceKind === 'artifact-version'
-      const sourceVersion = records.tables[
-        artifactSource ? 'ArtifactVersion' : 'UploadVersion'
-      ].find((row) => row.id === source.sourceVersionId)
-      const sourceFile = records.tables[artifactSource ? 'ArtifactLineage' : 'UploadFile'].find(
-        (row) => row.id === source.sourceFileId
+      const sourceVersion = (artifactSource ? artifactVersions : uploadVersions).get(
+        source.sourceVersionId
       )
+      const sourceFile = (artifactSource ? lineages : uploads).get(source.sourceFileId)
       if (
         !sourceVersion ||
         !sourceFile ||
@@ -321,8 +332,8 @@ export const validatePackageRecords = async (
         throw new Error('Image task source Version ownership does not match.')
       if (task.result) {
         const result = task.result
-        const output = records.tables.ArtifactVersion.find((row) => row.id === result.versionId)
-        const lineage = records.tables.ArtifactLineage.find((row) => row.id === result.artifactId)
+        const output = artifactVersions.get(result.versionId)
+        const lineage = lineages.get(result.artifactId)
         if (
           !output ||
           !lineage ||
@@ -348,7 +359,7 @@ export const validatePackageRecords = async (
     })
     for (const version of records.tables.ArtifactVersion) {
       signal?.throwIfAborted()
-      const lineage = records.tables.ArtifactLineage.find((row) => row.id === version.artifactId)
+      const lineage = lineages.get(version.artifactId)
       if (!lineage) throw new Error('Session package Artifact lineage is missing.')
       const identity = {
         projectId: String(lineage.projectId),
