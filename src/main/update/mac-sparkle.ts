@@ -1,12 +1,26 @@
 import { createHash, createPublicKey, randomUUID, verify } from 'node:crypto'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { readFileSync } from 'node:fs'
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  rmdir,
+  stat,
+  writeFile
+} from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { z } from 'zod'
 import { APP } from '../../shared/app-config'
 
+const run = promisify(execFile)
 const signature = z.string().regex(/^[A-Za-z0-9+/]{86}==$/)
 const stable = z.string().regex(/^\d+\.\d+\.\d+$/)
 const build = z.string().regex(/^\d+(?:\.\d+){0,3}$/)
@@ -171,6 +185,64 @@ export class MacSparkleUpdate {
     if (this.offer !== offer) return false
     this.staged = offer
     return true
+  }
+
+  async exportApplication(
+    version: string,
+    sourceBundle: string,
+    destinationDirectory: string,
+    isCurrent: () => boolean,
+    binaryDelta = join(sourceBundle, 'Contents/MacOS/BinaryDelta')
+  ): Promise<string> {
+    const offer = this.staged
+    if (!offer) throw new Error('No prepared update')
+    const checkOffer = (): void => {
+      if (this.staged !== offer || !this.isReady(version) || !isCurrent())
+        throw new Error('The prepared update has changed')
+    }
+    checkOffer()
+    const bytes = await this.cached(offer)
+    if (!bytes) throw new Error('Cached Sparkle patch is missing or invalid')
+    const parent = await realpath(destinationDirectory)
+    if (parent.split(sep).some((part) => part.toLowerCase().endsWith('.app')))
+      throw new Error('Choose a folder outside an application bundle')
+    const target = join(parent, 'Open-Science.app')
+    const temp = await mkdtemp(join(parent, '.open-science-update-'))
+    try {
+      const patch = join(temp, 'update.delta')
+      const rebuilt = join(temp, 'Open-Science.app')
+      await writeFile(patch, bytes, { mode: 0o600, flag: 'wx' })
+      await run(binaryDelta, ['apply', sourceBundle, rebuilt, patch])
+      const plist = join(rebuilt, 'Contents/Info.plist')
+      const field = async (name: string): Promise<string> =>
+        (await run('/usr/bin/plutil', ['-extract', name, 'raw', '-o', '-', plist])).stdout.trim()
+      if (
+        (await field('CFBundleShortVersionString')) !== version ||
+        (await field('CFBundleVersion')) !== offer.sparkleDelta.targetBuild
+      )
+        throw new Error('The reconstructed app has an unexpected version')
+      await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', rebuilt])
+      await run('/usr/bin/codesign', [
+        '--verify',
+        '--architecture',
+        this.arch === 'x64' ? 'x86_64' : this.arch,
+        '-R=anchor apple generic and identifier "com.aipoch.open-science" and certificate leaf[subject.OU] = "87G9WFU9H3"',
+        rebuilt
+      ])
+      checkOffer()
+      // Reserve a new name exclusively. POSIX rename can replace our empty directory atomically.
+      await mkdir(target, { mode: 0o700 })
+      try {
+        checkOffer()
+        await rename(rebuilt, target)
+      } catch (error) {
+        await rmdir(target)
+        throw error
+      }
+      return target
+    } finally {
+      await rm(temp, { recursive: true, force: true })
+    }
   }
 
   async install(version: string, relaunch: boolean): Promise<void> {

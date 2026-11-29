@@ -25,6 +25,21 @@ const useRevealLabel = (installer: UpdateInstaller | null): string => {
       : t('Show in file manager')
 }
 
+function ExportAppButton({ manual }: { manual: ManualUpdate }): React.JSX.Element {
+  const { t } = useTranslation()
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      className="min-h-10"
+      disabled={manual.exportingApp}
+      onClick={manual.exportApp}
+    >
+      {manual.exportingApp ? t('Preparing app…') : t('Install manually…')}
+    </Button>
+  )
+}
+
 export const ManualUpdateLinks = ({
   manual,
   align = 'end',
@@ -48,7 +63,9 @@ export const ManualUpdateLinks = ({
           align === 'end' ? 'justify-end text-right' : 'justify-start text-left'
         )}
       >
-        {directInstall ? (
+        {manual.exportApp && showDownload ? (
+          <ExportAppButton manual={manual} />
+        ) : directInstall ? (
           manual.installer ? (
             <Button variant="outline" className="min-h-10" onClick={() => void manual.reveal()}>
               {t('Show installer')}
@@ -70,7 +87,7 @@ export const ManualUpdateLinks = ({
             {revealLabel}
           </button>
         ) : null}
-        {!directInstall && showDownload ? (
+        {!directInstall && showDownload && !manual.exportApp ? (
           <ExternalTextLink
             href={APP.update.downloadPage}
             className="min-h-8 text-xs font-normal text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -251,8 +268,16 @@ export const ManualUpdateGuide = ({
         ) : null}
         <ol className="list-decimal space-y-6 pl-5 marker:text-muted-foreground [&>li]:pl-1 [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:text-foreground [&_p]:mt-1.5">
           <li>
-            <h3>{installer ? t('Locate the downloaded package') : t('Download the installer')}</h3>
-            {installer ? (
+            <h3>
+              {manual.exportApp
+                ? t('Save the updated app')
+                : installer
+                  ? t('Locate the downloaded package')
+                  : t('Download the installer')}
+            </h3>
+            {manual.exportApp ? (
+              <ExportAppButton manual={manual} />
+            ) : installer ? (
               <>
                 <p className="break-all text-xs">{installer.fileName}</p>
                 <p>{t('Keep the installer folder open when you quit.')}</p>
@@ -293,11 +318,17 @@ export const ManualUpdateGuide = ({
           </li>
           <li>
             <h3>{t('Install and reopen')}</h3>
-            <p>{installStep(format)}</p>
+            <p>
+              {manual.exportApp
+                ? t(
+                    'Drag the saved Open-Science.app to Applications and choose Replace. Open it from Applications.'
+                  )
+                : installStep(format)}
+            </p>
             <p>{t('Check the version in Settings → General → About after reopening.')}</p>
           </li>
         </ol>
-        {installer ? (
+        {installer || manual.exportApp ? (
           <details className="mt-6 border-t border-border pt-4 text-xs">
             <summary className={cn(textLink, 'w-fit')}>
               {platform === 'darwin' && format === 'zip'

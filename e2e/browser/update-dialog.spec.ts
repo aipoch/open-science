@@ -67,6 +67,37 @@ test('reveals the verified installer directly when application files are in use'
   await page.screenshot({ path: testInfo.outputPath('blocked-update-show-installer.png') })
 })
 
+test('exports a prepared macOS patch from the ready and blocked dialogs', async ({ page }) => {
+  await page.goto('/update-dialog.html?blocker')
+  const dialog = page.getByRole('dialog')
+  await page.evaluate(() => {
+    ;(
+      window as unknown as { updateFixture: { setStatus(status: object): void } }
+    ).updateFixture.setStatus({
+      canExportManualApp: true
+    })
+  })
+  await dialog.getByRole('button', { name: 'Install manually…' }).click()
+  expect(
+    await page.evaluate(
+      () =>
+        (window as unknown as { updateFixture: { exportedVersion: string } }).updateFixture
+          .exportedVersion
+    )
+  ).toBe('1.3.3')
+  await page.evaluate(() => {
+    ;(
+      window as unknown as { updateFixture: { setStatus(status: object): void } }
+    ).updateFixture.setStatus({
+      reason: undefined,
+      recovery: undefined,
+      applyKind: 'restart'
+    })
+  })
+  await expect(dialog.getByRole('button', { name: 'Install manually…' })).toBeVisible()
+  await expect(dialog.getByRole('link', { name: /Download/ })).toHaveCount(0)
+})
+
 test('recovers historical records only after confirmation in the update dialog', async ({
   page
 }, testInfo) => {

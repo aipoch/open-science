@@ -52,6 +52,7 @@ const INSTALLED_BUT_NOT_DELIVERED_EVENTS = {} as const satisfies Record<
 const GENERATED_SOURCE_OMISSIONS = [
   'acp.continueNotebookExecution',
   'update.openProcessManager',
+  'update.exportManualApp',
   'previewResources.cancelResearchVideoExport',
   'previewResources.exportResearchVideo',
   'previewResources.researchVideoExportProgress',

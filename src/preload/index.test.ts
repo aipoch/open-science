@@ -966,6 +966,7 @@ describe('preload bridge — public surface inventory', () => {
       'update.cancel',
       'update.check',
       'update.download',
+      'update.exportManualApp',
       'update.getAppInfo',
       'update.getInstaller',
       'update.getStatus',

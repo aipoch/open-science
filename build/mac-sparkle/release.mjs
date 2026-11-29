@@ -119,7 +119,12 @@ try {
       const size = statSync(patch).size
       if (size < file.size && size <= 64 * 1024 ** 2) {
         const rebuilt = join(temp, 'rebuilt.app')
-        command(tool, ['apply', old.bundle, rebuilt, patch])
+        command(join(target.bundle, 'Contents/MacOS/BinaryDelta'), [
+          'apply',
+          old.bundle,
+          rebuilt,
+          patch
+        ])
         command('codesign', ['--verify', '--deep', '--strict', rebuilt])
         command('xcrun', ['stapler', 'validate', rebuilt])
         const cdhash = (bundle) => {

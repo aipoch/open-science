@@ -363,6 +363,7 @@ const LegacyUpdateDialog = ({
                   ) : isReady ? (
                     <button
                       type="button"
+                      disabled={manual.exportingApp}
                       onClick={() => void apply()}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
                     >

@@ -36,7 +36,11 @@ const installer: UpdateInstaller | null = params.has('package')
             : 'Open-Science-1.0.12.deb'
     }
   : null
+let exportedVersion: string | undefined
 const manualApi = {
+  exportManualApp: async (version: string) => {
+    exportedVersion = version
+  },
   getInstaller: async () => installer,
   revealInstaller: async () => {
     actions.reveal += 1
@@ -50,6 +54,9 @@ const manualApi = {
 window.api = { platform, update: manualApi } as unknown as typeof window.api
 ;(window as unknown as { updateFixture: unknown }).updateFixture = {
   actions,
+  get exportedVersion() {
+    return exportedVersion
+  },
   setStatus: (next: Partial<UpdateStatus>) =>
     useUpdateStore.setState({ status: { ...useUpdateStore.getState().status, ...next } })
 }

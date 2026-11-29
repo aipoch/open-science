@@ -3,7 +3,7 @@ import { MacSparkleUpdate } from './mac-sparkle'
 import type { WindowsUpdateHandoff } from './windows-update-handoff'
 import { UPDATE_INSTALLATION_REQUIRED, UpdateLifecycleError } from '../../shared/update'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { windowsDownloadPreference } from './windows-background-download'
@@ -204,6 +204,16 @@ describe('ElectronUpdaterStrategy', () => {
         expect(updater.downloadUpdate).toHaveBeenCalledOnce()
         return
       }
+      if (scenario === 'success') {
+        const cache = join(directory, 'update.delta')
+        await writeFile(cache, Buffer.alloc(patch.length))
+        await expect(
+          sparkle.exportApplication('0.3.0', directory, directory, () => true)
+        ).rejects.toThrow('Cached Sparkle patch is missing or invalid')
+        await writeFile(cache, patch)
+      }
+      expect(ready.canExportManualApp).toBe(true)
+      await expect(strategy.exportManualApp('0.4.0')).rejects.toThrow('No prepared macOS update')
       expect(ready.localPath).toBeUndefined()
       expect(updater.downloadUpdate).not.toHaveBeenCalled()
       expect(native.begin).not.toHaveBeenCalled()

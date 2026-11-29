@@ -855,6 +855,7 @@ async function startDesktop(): Promise<void> {
     'update:set-automatic-downloads',
     'update:get-status',
     'update:get-installer',
+    'update:export-manual-app',
     'update:reveal-installer',
     'update:check',
     'update:download',

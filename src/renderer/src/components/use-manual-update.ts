@@ -19,6 +19,8 @@ export type ManualUpdateController = {
   feedback: string | undefined
   openGuide: (event: MouseEvent<HTMLElement>) => void
   closeGuide: () => void
+  exportApp?: () => Promise<void>
+  exportingApp: boolean
   reveal: () => Promise<void>
 }
 
@@ -44,7 +46,9 @@ export const useManualUpdate = (open: boolean): ManualUpdateController => {
   const originKey = useRef<string | null>(null)
   const returning = useRef(false)
   const revision = useRef(0)
+  const [exportingApp, setExportingApp] = useState(false)
   const revealing = useRef(false)
+  const version = status.latest
   const artifactKey = installerIdentity(status)
 
   useLayoutEffect(() => {
@@ -107,6 +111,29 @@ export const useManualUpdate = (open: boolean): ManualUpdateController => {
       guideOpenRef.current = false
       setView({ open, guideOpen: false })
     },
+    exportingApp,
+    exportApp:
+      status.canExportManualApp &&
+      version &&
+      typeof window.api?.update?.exportManualApp === 'function'
+        ? async (): Promise<void> => {
+            if (exportingApp) return
+            setExportingApp(true)
+            setFeedback(undefined)
+            try {
+              await window.api.update.exportManualApp(version)
+            } catch {
+              setFeedback({
+                key: artifactKey,
+                text: t(
+                  'Could not save the updated app. Choose an empty folder or download the installer.'
+                )
+              })
+            } finally {
+              setExportingApp(false)
+            }
+          }
+        : undefined,
     reveal: async (): Promise<void> => {
       if (revealing.current) return
       revealing.current = true

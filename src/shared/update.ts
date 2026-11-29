@@ -59,6 +59,8 @@ export type UpdateStatus = {
   // A previously confirmed current artifact disappeared or changed. Separate from lifecycle errors
   // so read-only inspection can report it without hiding an existing install/recovery failure.
   installerMissing?: boolean
+  // This signed macOS delta can reconstruct a separate application bundle offline.
+  canExportManualApp?: boolean
   // Terminal lifecycle failure, or retryable action feedback while a ready installer remains usable.
   error?: string
   canForce?: boolean

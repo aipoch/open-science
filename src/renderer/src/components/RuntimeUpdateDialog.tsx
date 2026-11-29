@@ -604,7 +604,7 @@ export const RuntimeUpdateDialog = ({
                       ) : null}
                       {!progress && !recovery && !checking && id !== 'S29' ? (
                         <Button
-                          disabled={busy || downloading}
+                          disabled={busy || downloading || manual.exportingApp}
                           onClick={() => {
                             if (checkFailed) void request(check)
                             else if (needsDownload) void request(download)
