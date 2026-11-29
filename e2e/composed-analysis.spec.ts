@@ -43,7 +43,12 @@ function cohortAnalyst(): (body: HarnessRequest) => HarnessReply {
   let cohort = ''
   return (body) => {
     const last = body.messages.at(-1)!
-    const content = String(last.content)
+    const content = Array.isArray(last.content)
+      ? last.content
+          .filter((part) => part?.type === 'text' && typeof part.text === 'string')
+          .map((part) => part.text)
+          .join('\n')
+      : String(last.content)
     if (last.role === 'user') {
       const answer = content.match(/^Answer: (.+)$/m)?.[1]
       if (answer === 'Publish chart') {
