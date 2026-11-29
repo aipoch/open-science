@@ -1,11 +1,11 @@
-import { join } from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { expect } from '@playwright/test'
 import type { Page } from 'playwright'
-import { runWithCleanup, test } from './fixtures/electron-app'
+import { test } from './fixtures/electron-app'
 import { openRecentSession, sendPrompt } from './certification/helpers'
 import { homeNewProjectButton } from './fixtures/project'
+import { withNotebookProtection } from './fixtures/notebook-protection'
 
 const PROJECT_NAME = 'Electron E2E project'
 
@@ -20,21 +20,10 @@ test('plots uploaded measurements in Python and reopens the published chart @pr-
     { encoding: 'utf8' }
   ).trim()
   await app.completeOnboarding()
-  const previousPath = process.env.PATH
-  // Interpreters and the fake agent use absolute executables; PATH only needs Windows tools.
-  // AppContainer grants inherited PATH roots recursively before the kernel can start.
-  if (process.platform === 'win32') {
-    process.env.PATH = [
-      join(process.env.SystemRoot!, 'System32'),
-      join(process.env.SystemRoot!, 'System32', 'Wbem'),
-      join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0')
-    ].join(';')
-  }
-  let protectionAttempted = false
-  let page: Page
-  await runWithCleanup(
-    async () => {
-      page = await app.configureFakeAgent()
+  await withNotebookProtection(
+    app,
+    () => app.configureFakeAgent(),
+    async (page) => {
       // Enable an existing interpreter; the journey never provisions environments or installs packages.
       await page.evaluate(async (path) => {
         await window.api.runtime.registerInterpreter('python', path)
@@ -45,14 +34,6 @@ test('plots uploaded measurements in Python and reopens the published chart @pr-
         if (!runtime) throw new Error('The research interpreter was not registered.')
         await window.api.runtime.setEnvironmentEnabled('python', runtime.envId, true)
       }, pythonPath)
-      if (process.platform === 'win32') {
-        protectionAttempted = true
-        expect(
-          await page.evaluate(() => window.api.settings.installNotebookNetwork())
-        ).toMatchObject({
-          kind: 'ready'
-        })
-      }
       await createProject(page, 'Measurements research')
       await page.locator('input[type="file"][multiple]').setInputFiles({
         name: 'measurements.csv',
@@ -126,18 +107,6 @@ test('plots uploaded measurements in Python and reopens the published chart @pr-
       await openRecentSession(page, prompt)
       expect(await openChart()).toBe(publishedVersion)
       await page.screenshot({ path: testInfo.outputPath('measurement-chart.png') })
-    },
-    async () => {
-      try {
-        if (protectionAttempted) {
-          expect(
-            await app.page.evaluate(() => window.api.settings.removeNotebookNetwork())
-          ).toMatchObject({ kind: 'setupRequired' })
-        }
-      } finally {
-        if (previousPath === undefined) delete process.env.PATH
-        else process.env.PATH = previousPath
-      }
     }
   )
 })
