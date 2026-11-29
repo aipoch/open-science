@@ -43,7 +43,7 @@ import type {
   ResearchVideoPresentationStatus,
   ResearchFilmMode
 } from '../../../shared/research-video-presentation'
-import { isDesktopRenderer } from '@/lib/interface-scale'
+import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
@@ -429,7 +429,7 @@ function ResearchVideoModeButton({
       {label}
     </button>
   )
-  const desktop = isDesktopRenderer()
+  const filmAvailable = !isRemoteWebSurface()
   const wasInstalling = useEffectEvent((target: ResearchFilmMode) => mode === target && installing)
   const watching = Object.values(statuses).some(filmInProgress)
   const pollingDelay = useEffectEvent((next: ResearchVideoPresentationStatus): number =>
@@ -445,7 +445,7 @@ function ResearchVideoModeButton({
     return true
   })
   useEffect(() => {
-    if (!desktop) return
+    if (!filmAvailable) return
     live.current = true
     let subscribed = true
     // Each mode can settle independently. A slow read for one film does not block the other.
@@ -493,7 +493,7 @@ function ResearchVideoModeButton({
       subscribed = false
       stopPolling.forEach((stop) => stop())
     }
-  }, [projectId, sessionId, viewedBranchId, desktop, open, watching])
+  }, [projectId, sessionId, viewedBranchId, filmAvailable, open, watching])
   const checkSelectedReadiness = useEffectEvent(() => {
     let current = true
     const version = ++statusVersion.current[mode]
@@ -516,9 +516,9 @@ function ResearchVideoModeButton({
     }
   })
   useEffect(() => {
-    if (open && desktop) return checkSelectedReadiness()
+    if (open && filmAvailable) return checkSelectedReadiness()
     return undefined
-  }, [open, desktop, viewedBranchId])
+  }, [open, filmAvailable, viewedBranchId])
   const selectMode = (next: ResearchFilmMode): void => {
     if (next === mode) return
     wasDeleting.current = false
@@ -645,7 +645,7 @@ function ResearchVideoModeButton({
     setMode(mode)
     setOpen(true)
   }
-  if (!desktop) return renderTrigger ? <>{renderTrigger(undefined, triggerState)}</> : null
+  if (!filmAvailable) return renderTrigger ? <>{renderTrigger(undefined, triggerState)}</> : null
   return (
     <>
       <span ref={triggerRef} className="contents">

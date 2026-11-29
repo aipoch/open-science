@@ -1,4 +1,4 @@
-import { isDesktopRenderer } from '@/lib/interface-scale'
+import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { ResearchVideoDialog } from '@/components/research-video-button'
 import type { ResearchVideoPresentationRequest } from '../../../../shared/research-video-presentation'
 import type { ScheduleSummary } from '../../../../shared/session-schedules'
@@ -1960,7 +1960,7 @@ const WorkspaceSidebarConnectedView = (props: WorkspaceSidebarViewProps): React.
   })
   const rowActions = useMemo<SessionRowCallbacks>(
     () => ({
-      onOpenResearchFilm: isDesktopRenderer()
+      onOpenResearchFilm: !isRemoteWebSurface()
         ? async (session) => {
             const revision = ++filmInvocation.current
             const sidebar = latestProps.current

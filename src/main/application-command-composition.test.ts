@@ -373,19 +373,20 @@ describe('application command composition', () => {
     expect(composition.localWeb.commandNames()).toEqual(expectedLocalWebCommands())
   })
 
-  it('keeps research film generation and export desktop-only without conversation progress', async () => {
+  it('admits Film generation and export only from desktop and local Web', async () => {
     const composition = createApplicationCommandComposition(dependencies())
     for (const name of [
       'preview-resources:export-research-video',
       'preview-resources:cancel-research-video-export',
       'preview-resources:research-video-progress',
+      'research-video:active-sessions',
       'research-video:start',
       'research-video:status',
       'research-video:remove',
       'research-video:cancel'
     ]) {
       expect(composition.desktop.commandNames()).toContain(name)
-      expect(composition.localWeb.commandNames()).not.toContain(name)
+      expect(composition.localWeb.commandNames()).toContain(name)
       expect(composition.remoteWeb.commandNames()).not.toContain(name)
       expect(composition.task.commandNames()).not.toContain(name)
     }

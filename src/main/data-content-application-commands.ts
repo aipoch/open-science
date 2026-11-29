@@ -1148,11 +1148,12 @@ const registerDataContentApplicationCommands = (
         return dependencies.managedPreview.acquire(invocation.callerLease, invocation.args[0])
       },
       'preview-resources:export-research-video': (invocation) => {
-        assertElectronCaller(invocation, 'preview-resources:export-research-video')
+        assertElectronOrLocalWebCaller(invocation, 'preview-resources:export-research-video')
         return videoExports.export(
           invocation.callerLease,
           invocation.args[0],
-          invocation.callerContext.clientId
+          invocation.callerContext.clientId,
+          invocation.callerContext.surface === 'web'
         )
       },
       'image-tasks:start': async (invocation) => {
@@ -1177,41 +1178,44 @@ const registerDataContentApplicationCommands = (
         return dependencies.imageTasks.cancel(invocation.args[0])
       },
       'research-video:active-sessions': (invocation) => {
-        assertElectronCaller(invocation, 'research-video:active-sessions')
+        assertElectronOrLocalWebCaller(invocation, 'research-video:active-sessions')
         if (!dependencies.researchVideoPresentation)
           throw new Error('Research explanation service is unavailable.')
         return dependencies.researchVideoPresentation.activeSessions()
       },
       'research-video:start': (invocation) => {
-        assertElectronCaller(invocation, 'research-video:start')
+        assertElectronOrLocalWebCaller(invocation, 'research-video:start')
         if (!dependencies.researchVideoPresentation)
           throw new Error('Research explanation service is unavailable.')
-        return dependencies.researchVideoPresentation.start(invocation.args[0])
+        return dependencies.researchVideoPresentation.start(
+          invocation.args[0],
+          invocation.callerContext.surface === 'web' ? 'web' : 'electron'
+        )
       },
       'research-video:status': (invocation) => {
-        assertElectronCaller(invocation, 'research-video:status')
+        assertElectronOrLocalWebCaller(invocation, 'research-video:status')
         if (!dependencies.researchVideoPresentation)
           throw new Error('Research explanation service is unavailable.')
         return dependencies.researchVideoPresentation.status(invocation.args[0])
       },
       'research-video:remove': (invocation) => {
-        assertElectronCaller(invocation, 'research-video:remove')
+        assertElectronOrLocalWebCaller(invocation, 'research-video:remove')
         if (!dependencies.researchVideoPresentation)
           throw new Error('Research explanation service is unavailable.')
         return dependencies.researchVideoPresentation.remove(invocation.args[0])
       },
       'research-video:cancel': (invocation) => {
-        assertElectronCaller(invocation, 'research-video:cancel')
+        assertElectronOrLocalWebCaller(invocation, 'research-video:cancel')
         if (!dependencies.researchVideoPresentation)
           throw new Error('Research explanation service is unavailable.')
         return dependencies.researchVideoPresentation.cancel(invocation.args[0])
       },
       'preview-resources:research-video-progress': (invocation) => {
-        assertElectronCaller(invocation, 'preview-resources:research-video-progress')
+        assertElectronOrLocalWebCaller(invocation, 'preview-resources:research-video-progress')
         return videoExports.progress(invocation.callerLease, invocation.args[0])
       },
       'preview-resources:cancel-research-video-export': (invocation) => {
-        assertElectronCaller(invocation, 'preview-resources:cancel-research-video-export')
+        assertElectronOrLocalWebCaller(invocation, 'preview-resources:cancel-research-video-export')
         return videoExports.cancel(invocation.callerLease, invocation.args[0])
       },
       'preview-resources:read-range': ({ args, callerLease }) =>

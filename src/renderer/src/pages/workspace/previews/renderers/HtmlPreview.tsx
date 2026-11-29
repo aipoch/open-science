@@ -21,7 +21,7 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator
 } from '@/components/ui/dropdown-menu'
-import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../../../../shared/web-event-connection'
+import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -230,6 +230,12 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
       })
       if (current()) {
         setInstallBytes(result.needsInstallation?.downloadBytes)
+        if (result.download) {
+          const link = document.createElement('a')
+          link.href = result.download.url
+          link.download = result.download.filename
+          link.click()
+        }
         if (!result.canceled && !result.needsInstallation && result.filePath)
           setExportedPath(result.filePath)
       }
@@ -290,7 +296,7 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
         videoKey === requestKey &&
         !hasFailed &&
         resourceState.status === 'ready' &&
-        document.documentElement.getAttribute(WEB_EVENT_SURFACE_ATTRIBUTE) !== 'true' && (
+        !isRemoteWebSurface() && (
           <div className="ml-auto flex min-w-0 flex-wrap justify-end gap-2">
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -390,7 +396,7 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
     installBytes !== undefined &&
     mode === 'render' &&
     videoKey === requestKey &&
-    document.documentElement.getAttribute(WEB_EVENT_SURFACE_ATTRIBUTE) !== 'true' && (
+    !isRemoteWebSurface() && (
       <div className="flex min-w-0 shrink-0 items-center gap-3 border-b border-border-300 bg-bg-000 px-3 py-2">
         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
           {RESEARCH_VIDEO_EXPORT_OPTIONS[exportResolution].label} ·{' '}
