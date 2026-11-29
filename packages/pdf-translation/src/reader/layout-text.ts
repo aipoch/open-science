@@ -23,3 +23,23 @@ export const isPdfTranslationCaption = (text: string): boolean =>
 
 export const captionLabel =
   /^(?:Table|Tab\.|(?:(?:Extended Data\s+)?(?:Figure|Fig\.)))\s*\d+[.:]\s/iu
+
+// Same conservative source policy as joinCaptionLines in the Node caption pipeline.
+// Keep this browser entry independent of its Node imports and unrelated caption heuristics.
+export function joinCaptionLines(lines: string[], pageWords: ReadonlySet<string>): string {
+  return lines.reduce((text, line) => {
+    const next = line.trim()
+    if (!next) return text
+    if (text.endsWith('\u00ad')) return text.slice(0, -1) + next
+    const prefix = /(\p{L}+)-$/u.exec(text)?.[1]
+    const suffix = /^(\p{Ll}+)/u.exec(next)?.[1]
+    if (
+      prefix &&
+      suffix &&
+      pageWords?.has((prefix + suffix).toLowerCase()) &&
+      !pageWords.has((prefix + '-' + suffix).toLowerCase())
+    )
+      return text.slice(0, -1) + next
+    return text + (text && !/[-\u2010\u2011]$/.test(text) ? ' ' : '') + next
+  }, '')
+}

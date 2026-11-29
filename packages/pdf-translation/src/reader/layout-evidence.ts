@@ -236,3 +236,51 @@ export function nativeReferenceRows(
       allowLocatorPeriod
     )
 }
+
+export function nativeAffineTextDomain(i: PdfLayoutTextItem): Rect | undefined {
+  if (!nativeAffineTextItem(i)) return
+  const [a, b, c, d, x, y] = i.transform,
+    advance = Math.hypot(a, b),
+    font = Math.hypot(c, d)
+  if (
+    advance <= 0 ||
+    font <= 0 ||
+    Math.abs((a * c + b * d) / (advance * font)) > 0.0001 ||
+    a * d - b * c <= 0
+  )
+    return
+  const points = [0, i.width].flatMap((u) =>
+    [i.fontDescent! * font, i.fontAscent! * font].map((v) => [
+      x + (a / advance) * u + (c / font) * v,
+      y + (b / advance) * u + (d / font) * v
+    ])
+  )
+  // Retain the exact navigation extent, including its near-quarter-turn snap, separately
+  // from the metric extent measured along the actual font axis.
+  const quarter = ((Math.round(Math.atan2(-b, a) / (Math.PI / 2)) % 4) + 4) % 4
+  let [ux, uy] = [
+    [1, 0],
+    [0, 1],
+    [-1, 0],
+    [0, -1]
+  ][quarter]
+  if (Math.hypot(a / advance - ux, -b / advance - uy) > 0.0001) {
+    ux = a / advance
+    uy = -b / advance
+  }
+  const nav = [0, i.width].flatMap((u) =>
+    [(i.fontAscent! - 1) * font, i.fontAscent! * font].map((v) => [
+      x + ux * u + uy * v,
+      y - uy * u + ux * v
+    ])
+  )
+  return [...points, ...nav].reduce(
+    (r, [x, y]) => ({
+      x: Math.min(r.x, x),
+      right: Math.max(r.right, x),
+      y: Math.min(r.y, y),
+      bottom: Math.max(r.bottom, y)
+    }),
+    { x: Infinity, right: -Infinity, y: Infinity, bottom: -Infinity }
+  )
+}
