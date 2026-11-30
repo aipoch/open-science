@@ -284,7 +284,7 @@ const REMOTE_LOCAL_ONLY_CHANNELS: GroupedInventory = {
     'research-video-progress'
   ],
   'remote-access': ['probe'],
-  'research-video': ['active-sessions', 'cancel', 'remove', 'start', 'status'],
+  'research-video': ['active-sessions', 'remove'],
   sessions: [
     'fork',
     'export-package',

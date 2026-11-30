@@ -252,6 +252,7 @@ export const WEB_INVOKE_CHANNELS = {
   'remoteAccess.reject': 'remote-access:reject',
   'remoteAccess.revokeBrowser': 'remote-access:revoke-browser',
   'remoteAccess.revokeBrowsers': 'remote-access:revoke-browsers',
+  'researchVideo.acquirePreview': 'research-video:acquire-preview',
   'researchVideo.activeSessions': 'research-video:active-sessions',
   'researchVideo.cancel': 'research-video:cancel',
   'researchVideo.remove': 'research-video:remove',

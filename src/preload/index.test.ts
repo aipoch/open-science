@@ -628,6 +628,7 @@ describe('preload bridge — public surface inventory', () => {
       'remoteAccess.setMode',
       'remoteAccess.setPinggyRegion',
       'remoteAccess.setPinggyToken',
+      'researchVideo.acquirePreview',
       'researchVideo.activeSessions',
       'researchVideo.cancel',
       'researchVideo.onActivityChanged',

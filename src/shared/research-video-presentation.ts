@@ -57,6 +57,17 @@ export type ResearchVideoPresentationStatus = {
   preflightError?: string
 }
 
+// Browser clients receive only display metadata when the host filesystem is remote.
+export type FilmClientResult = Omit<ResearchVideoPresentation, 'playerPath' | 'sourcePath'> &
+  Partial<Pick<ResearchVideoPresentation, 'playerPath' | 'sourcePath'>>
+export type FilmClientStatus = Omit<ResearchVideoPresentationStatus, 'result'> & {
+  result?: FilmClientResult
+}
+export const filmPreviewRequestSchema = researchVideoPresentationRequestSchema.extend({
+  filmId: z.string().min(1).max(512)
+})
+export type FilmPreviewRequest = z.infer<typeof filmPreviewRequestSchema>
+
 /** Read-only projection of admitted Film work for sidebar activity, independent of Session status. */
 export type ResearchVideoActiveSession = {
   projectId: string

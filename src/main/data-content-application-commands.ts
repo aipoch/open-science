@@ -20,6 +20,11 @@ import type {
   ResearchVideoStatusRequest,
   ResearchVideoPresentationStatus
 } from '../shared/research-video-presentation'
+import {
+  filmPreviewRequestSchema,
+  type FilmClientStatus,
+  type FilmPreviewRequest
+} from '../shared/research-video-presentation'
 import type { createResearchVideoPresentationOwner } from './research-video/presentation'
 import type {
   ResearchVideoProgress,
@@ -534,15 +539,20 @@ const dataContentApplicationCommands = Object.freeze({
     readonly [],
     readonly ResearchVideoActiveSession[]
   >('research-video:active-sessions'),
+  filmPreview: defineApplicationCommand<
+    'research-video:acquire-preview',
+    readonly [request: FilmPreviewRequest],
+    PreviewResources.ManagedPreviewResource
+  >('research-video:acquire-preview'),
   researchVideoPresentationStart: defineApplicationCommand<
     'research-video:start',
     readonly [request: ResearchVideoStartRequest],
-    ResearchVideoPresentationStatus
+    FilmClientStatus
   >('research-video:start'),
   researchVideoPresentationStatus: defineApplicationCommand<
     'research-video:status',
     readonly [request: ResearchVideoStatusRequest],
-    ResearchVideoPresentationStatus
+    FilmClientStatus
   >('research-video:status'),
   researchVideoPresentationRemove: defineApplicationCommand<
     'research-video:remove',
@@ -857,6 +867,7 @@ const dataContentApplicationCommandGroups = Object.freeze([
     dataContentApplicationCommands.imageTaskList,
     dataContentApplicationCommands.imageTaskCancel,
     dataContentApplicationCommands.researchVideoPresentationActive,
+    dataContentApplicationCommands.filmPreview,
     dataContentApplicationCommands.researchVideoPresentationStart,
     dataContentApplicationCommands.researchVideoPresentationStatus,
     dataContentApplicationCommands.researchVideoPresentationRemove,
@@ -1022,6 +1033,43 @@ const assertElectronOrLocalWebCaller = (
   throw new Error(`Channel only available from the desktop app or local Web session: ${name}`)
 }
 
+const assertFilmCaller = (invocation: ApplicationInvocation<readonly unknown[]>): void => {
+  const { surface, isAuthorizationCurrent } = invocation.callerContext
+  if ((surface !== 'electron' && surface !== 'web') || !isAuthorizationCurrent())
+    throw new Error('Research film access is unavailable.')
+}
+
+async function filmStatusForCaller(
+  invocation: ApplicationInvocation<readonly unknown[]>,
+  read: () => Promise<ResearchVideoPresentationStatus>
+): Promise<FilmClientStatus> {
+  assertFilmCaller(invocation)
+  if (invocation.callerContext.location === 'local') return read()
+  try {
+    const { result, error, preflightError, generationBlock, progress, canResume, filmStep } =
+      await read()
+    return {
+      generationBlock,
+      progress,
+      canResume,
+      filmStep,
+      ...(error && { error: 'Research film generation failed.' }),
+      ...(preflightError && { preflightError: 'Research film generation is unavailable.' }),
+      ...(result && {
+        result: {
+          id: result.id,
+          title: result.title,
+          duration: result.duration,
+          scriptScore: result.scriptScore,
+          sessionAppMode: result.sessionAppMode
+        }
+      })
+    }
+  } catch {
+    throw new Error('Research film generation is unavailable.')
+  }
+}
+
 const assertSessionDelegationPolicyCaller = (
   invocation: ApplicationInvocation<readonly unknown[]>,
   name: string
@@ -1141,6 +1189,22 @@ const registerDataContentApplicationCommands = (
       'preview:save': ({ args }) => dependencies.preview.save(args[0])
     })
     scope.registerGroup(dataContentApplicationCommandGroups[3], {
+      'research-video:acquire-preview': async (invocation) => {
+        assertFilmCaller(invocation)
+        const { filmId, ...scope } = filmPreviewRequestSchema.parse(invocation.args[0])
+        try {
+          const status = await dependencies.researchVideoPresentation?.status(scope)
+          if (!status?.result || status.result.id !== filmId) throw new Error()
+          assertFilmCaller(invocation)
+          return await dependencies.managedPreview.acquire(invocation.callerLease, {
+            source: 'local',
+            path: status.result.playerPath,
+            purpose: 'download'
+          })
+        } catch {
+          throw new Error('Research film preview is unavailable.')
+        }
+      },
       'preview-resources:acquire': (invocation) => {
         if (invocation.args[0].source === 'local') {
           assertLocalCaller(invocation, 'preview-resources:acquire')
@@ -1184,19 +1248,25 @@ const registerDataContentApplicationCommands = (
         return dependencies.researchVideoPresentation.activeSessions()
       },
       'research-video:start': (invocation) => {
-        assertElectronOrLocalWebCaller(invocation, 'research-video:start')
+        assertFilmCaller(invocation)
+        if (invocation.callerContext.location !== 'local' && invocation.args[0].installNarration)
+          throw new Error('Film component installation requires a local caller.')
         if (!dependencies.researchVideoPresentation)
           throw new Error('Research explanation service is unavailable.')
-        return dependencies.researchVideoPresentation.start(
-          invocation.args[0],
-          invocation.callerContext.surface === 'web' ? 'web' : 'electron'
+        const owner = dependencies.researchVideoPresentation
+        return filmStatusForCaller(invocation, () =>
+          owner.start(
+            invocation.args[0],
+            invocation.callerContext.surface === 'web' ? 'web' : 'electron'
+          )
         )
       },
       'research-video:status': (invocation) => {
-        assertElectronOrLocalWebCaller(invocation, 'research-video:status')
+        assertFilmCaller(invocation)
         if (!dependencies.researchVideoPresentation)
           throw new Error('Research explanation service is unavailable.')
-        return dependencies.researchVideoPresentation.status(invocation.args[0])
+        const owner = dependencies.researchVideoPresentation
+        return filmStatusForCaller(invocation, () => owner.status(invocation.args[0]))
       },
       'research-video:remove': (invocation) => {
         assertElectronOrLocalWebCaller(invocation, 'research-video:remove')
@@ -1205,7 +1275,7 @@ const registerDataContentApplicationCommands = (
         return dependencies.researchVideoPresentation.remove(invocation.args[0])
       },
       'research-video:cancel': (invocation) => {
-        assertElectronOrLocalWebCaller(invocation, 'research-video:cancel')
+        assertFilmCaller(invocation)
         if (!dependencies.researchVideoPresentation)
           throw new Error('Research explanation service is unavailable.')
         return dependencies.researchVideoPresentation.cancel(invocation.args[0])

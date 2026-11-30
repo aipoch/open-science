@@ -874,6 +874,14 @@ describe('startWebHttpServer', () => {
     })
     servers.push(server)
 
+    const viewerUrl = `http://127.0.0.1:${server.port}/film-viewer`
+    expect((await fetch(viewerUrl)).status).toBe(401)
+    const viewer = await fetch(viewerUrl, { headers: { authorization: 'Bearer test-token' } })
+    expect(viewer.status).toBe(200)
+    expect(viewer.headers.get('content-security-policy')).toContain("connect-src 'none'")
+    expect(viewer.headers.get('content-security-policy')).toContain("frame-ancestors 'self'")
+    expect(await viewer.text()).toContain('src="data:text/html;base64,')
+
     for (const path of ['/', '/app.js']) {
       const response = await fetch(`http://127.0.0.1:${server.port}${path}`, {
         headers: { authorization: 'Bearer test-token' }
