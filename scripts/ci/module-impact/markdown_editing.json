@@ -1,5 +1,6 @@
 {
   "ownerPaths": [
+    "src/main/manuscript-proposal/commands.test.ts",
     "src/main/manuscript-proposal/commands.ts",
     "src/main/manuscript-proposal/review.test.ts",
     "src/main/manuscript-proposal/review.ts",
@@ -14,6 +15,7 @@
   "consumerModules": ["acp_runtime", "ipc_surfaces", "session_persistence", "workspace_document_editor"],
   "testFiles": {
     "owner": [
+      "src/main/manuscript-proposal/commands.test.ts",
       "src/main/manuscript-proposal/review.test.ts",
       "src/shared/manuscript-proposal.test.ts"
     ],

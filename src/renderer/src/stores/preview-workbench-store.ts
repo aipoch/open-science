@@ -181,7 +181,8 @@ const withProjectScope = (item: PreviewItem, projectId: string | undefined): Pre
 // Normalizes incoming preview items so callers never persist or manage timestamps themselves.
 const createStoredPreviewItem = (
   item: PreviewItem,
-  existingItem?: StoredPreviewItem
+  existingItem?: StoredPreviewItem,
+  restoring = false
 ): StoredPreviewItem => {
   const now = Date.now()
   const sameFile =
@@ -198,6 +199,11 @@ const createStoredPreviewItem = (
 
   return {
     ...item,
+    // A durable tab has no thread-entry flag. A late restore must not turn an already-open
+    // manuscript into a read-only preview; an explicit file open still chooses its own mode.
+    ...(restoring && sameFile && existingItem.fromThreadArtifact
+      ? { fromThreadArtifact: true }
+      : {}),
     fileViewState: sameFile ? existingItem.fileViewState : undefined,
     createdAt: existingItem?.createdAt ?? now,
     updatedAt: now
@@ -297,7 +303,8 @@ const mergeRestoredPreviewSlice = (
         .map((item) =>
           createStoredPreviewItem(
             item,
-            current.items.find((previous) => previous.id === item.id)
+            current.items.find((previous) => previous.id === item.id),
+            true
           )
         ),
       ...runtimeItems
