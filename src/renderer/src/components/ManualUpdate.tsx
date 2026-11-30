@@ -25,20 +25,6 @@ const useRevealLabel = (installer: UpdateInstaller | null): string => {
       : t('Show in file manager')
 }
 
-function ExportAppLink({ manual }: { manual: ManualUpdate }): React.JSX.Element {
-  const { t } = useTranslation()
-  return (
-    <button
-      type="button"
-      className={cn(textLink, 'min-h-8')}
-      disabled={manual.exportingApp}
-      onClick={manual.exportApp}
-    >
-      {manual.exportingApp ? t('Preparing app…') : t('Install manually…')}
-    </button>
-  )
-}
-
 export const ManualUpdateLinks = ({
   manual,
   align = 'end',
@@ -60,9 +46,7 @@ export const ManualUpdateLinks = ({
           align === 'end' ? 'justify-end text-right' : 'justify-start text-left'
         )}
       >
-        {manual.exportApp && showDownload ? (
-          <ExportAppLink manual={manual} />
-        ) : manual.installer ? (
+        {manual.installer ? (
           <button
             type="button"
             className={cn(textLink, 'min-h-8')}
@@ -191,6 +175,10 @@ export const ManualUpdateGuide = ({
         return t(
           'Open the DMG. Drag Open-Science to Applications and choose Replace. Open it from Applications.'
         )
+      case 'app':
+        return t(
+          'Drag the saved Open-Science.app to Applications and choose Replace. Open it from Applications.'
+        )
       case 'zip':
         return t(
           'Unzip the file. Drag Open-Science to Applications and choose Replace. Open it from Applications.'
@@ -252,16 +240,8 @@ export const ManualUpdateGuide = ({
         ) : null}
         <ol className="list-decimal space-y-6 pl-5 marker:text-muted-foreground [&>li]:pl-1 [&_h3]:text-sm [&_h3]:font-semibold [&_h3]:text-foreground [&_p]:mt-1.5">
           <li>
-            <h3>
-              {manual.exportApp
-                ? t('Save the updated app')
-                : installer
-                  ? t('Locate the downloaded package')
-                  : t('Download the installer')}
-            </h3>
-            {manual.exportApp ? (
-              <ExportAppLink manual={manual} />
-            ) : installer ? (
+            <h3>{installer ? t('Locate the downloaded package') : t('Download the installer')}</h3>
+            {installer ? (
               <>
                 <p className="break-all text-xs">{installer.fileName}</p>
                 <p>{t('Keep the installer folder open when you quit.')}</p>
@@ -302,17 +282,11 @@ export const ManualUpdateGuide = ({
           </li>
           <li>
             <h3>{t('Install and reopen')}</h3>
-            <p>
-              {manual.exportApp
-                ? t(
-                    'Drag the saved Open-Science.app to Applications and choose Replace. Open it from Applications.'
-                  )
-                : installStep(format)}
-            </p>
+            <p>{installStep(format)}</p>
             <p>{t('Check the version in Settings → General → About after reopening.')}</p>
           </li>
         </ol>
-        {installer || manual.exportApp ? (
+        {installer ? (
           <details className="mt-6 border-t border-border pt-4 text-xs">
             <summary className={cn(textLink, 'w-fit')}>
               {platform === 'darwin' && format === 'zip'

@@ -24,23 +24,22 @@ const platform =
     : params.get('platform') === 'linux'
       ? 'linux'
       : 'darwin'
-const installer: UpdateInstaller | null = params.has('package')
-  ? {
-      platform,
-      format: platform === 'darwin' ? 'zip' : platform === 'win32' ? 'exe' : 'deb',
-      fileName:
-        platform === 'darwin'
-          ? 'Open-Science-1.0.12-mac-arm64.zip'
-          : platform === 'win32'
-            ? 'Open-Science-1.0.12-setup.exe'
-            : 'Open-Science-1.0.12.deb'
-    }
-  : null
-let exportedVersion: string | undefined
+const installer: UpdateInstaller | null =
+  platform === 'darwin' && params.get('package') === 'app'
+    ? { platform, format: 'app', fileName: 'Open-Science.app' }
+    : params.has('package')
+      ? {
+          platform,
+          format: platform === 'darwin' ? 'zip' : platform === 'win32' ? 'exe' : 'deb',
+          fileName:
+            platform === 'darwin'
+              ? 'Open-Science-1.0.12-mac-arm64.zip'
+              : platform === 'win32'
+                ? 'Open-Science-1.0.12-setup.exe'
+                : 'Open-Science-1.0.12.deb'
+        }
+      : null
 const manualApi = {
-  exportManualApp: async (version: string) => {
-    exportedVersion = version
-  },
   getInstaller: async () => installer,
   revealInstaller: async () => {
     actions.reveal += 1
@@ -54,9 +53,6 @@ const manualApi = {
 window.api = { platform, update: manualApi } as unknown as typeof window.api
 ;(window as unknown as { updateFixture: unknown }).updateFixture = {
   actions,
-  get exportedVersion() {
-    return exportedVersion
-  },
   setStatus: (next: Partial<UpdateStatus>) =>
     useUpdateStore.setState({ status: { ...useUpdateStore.getState().status, ...next } })
 }

@@ -165,7 +165,18 @@ const bootstrapLog = createLogger('desktop-bootstrap')
 const webServiceLog = createLogger('web-service')
 // macOS can deliver a launch URL before ready or any asynchronous backend initialization.
 const browserImports = new BrowserImportLaunchRelay()
+let quittingImageLaunch: { requested: boolean; args: Set<string> } | undefined
 app.on('open-url', (event, url) => {
+  if (
+    process.platform === 'darwin' &&
+    quittingImageLaunch &&
+    (parseBrowserImportUrl(url) || /^open-science:\/\/open\/?$/.test(url))
+  ) {
+    event.preventDefault()
+    quittingImageLaunch.requested = true
+    quittingImageLaunch.args.add(url)
+    return
+  }
   browserImports.receiveOpenUrl(event, url)
 })
 let startupDiagnostics: DiagnosticOperation | undefined
@@ -277,7 +288,16 @@ async function startDesktop(): Promise<void> {
   })
   app.on('open-file', (event, path) => {
     event.preventDefault()
-    packageFiles.receive(path)
+    if (
+      quittingImageLaunch &&
+      packagePathsFromArgv([process.execPath, path], process.cwd()).length
+    ) {
+      quittingImageLaunch.requested = true
+      quittingImageLaunch.args.add(path)
+    } else packageFiles.receive(path)
+  })
+  app.on('activate', () => {
+    if (process.platform === 'darwin' && quittingImageLaunch) quittingImageLaunch.requested = true
   })
   for (const path of packagePathsFromArgv(process.argv, process.cwd())) packageFiles.receive(path)
   browserImports.receiveArgv(process.argv)
@@ -459,7 +479,6 @@ async function startDesktop(): Promise<void> {
   app.on('before-quit', holdStartupQuit)
   let showMainWindow: (() => BrowserWindow) | undefined = undefined
   let secondInstancePending = false
-  let quittingImageLaunch: { requested: boolean; args: Set<string> } | undefined
   app.on('second-instance', (_event, argv, cwd) => {
     if (quittingImageLaunch) {
       quittingImageLaunch.requested = true
@@ -855,7 +874,6 @@ async function startDesktop(): Promise<void> {
     'update:set-automatic-downloads',
     'update:get-status',
     'update:get-installer',
-    'update:export-manual-app',
     'update:reveal-installer',
     'update:check',
     'update:download',
@@ -1926,7 +1944,9 @@ async function startDesktop(): Promise<void> {
       ? (await import('./update/mac-sparkle')).loadMacSparkle(
           process.resourcesPath,
           macCache,
-          netFetchStandard
+          allowedInstallationProcessIds,
+          netFetchStandard,
+          app.getVersion()
         )
       : undefined
   const update = createUpdateStrategy(process.platform, {
@@ -2090,7 +2110,12 @@ async function startDesktop(): Promise<void> {
     hasActiveReviewerWork: () => work?.reviewerActive ?? false,
     getActiveSettingsInstallId: () => work?.settingsInstallId,
     holdPendingLaunchOnQuit: () => {
-      if (process.platform !== 'linux' || !process.env.APPIMAGE || quittingImageLaunch) return
+      if (
+        !(process.platform === 'linux' && process.env.APPIMAGE) &&
+        !macSparkle?.isReady(update.getStatus().latest)
+      )
+        return
+      if (quittingImageLaunch) return
       const offer = update.getStatus()
       if (offer.automaticDownloads && offer.state === 'ready' && !offer.recovery)
         quittingImageLaunch = { requested: false, args: new Set() }
@@ -2204,6 +2229,11 @@ async function startDesktop(): Promise<void> {
       relay?.uninstall()
     },
     forwardPendingLaunchOnExit: () => {
+      if (process.platform === 'darwin' && quittingImageLaunch?.requested) {
+        if (macSparkle?.canRelaunch())
+          app.relaunch({ args: [...credentialArgs, ...quittingImageLaunch.args] })
+        return
+      }
       if (quittingImageLaunch?.requested && process.env.APPIMAGE) {
         forwardLinuxAppImageLaunch(
           process.env.APPIMAGE,
@@ -2214,6 +2244,7 @@ async function startDesktop(): Promise<void> {
       }
     },
     beforeExit: async (cleanOrdinaryQuit) => {
+      if (macSparkle && update.getStatus().state === 'downloading') await update.cancel()
       const { completeMacInstallationHandoff } = await import('./mac-installation')
       completeMacInstallationHandoff()
       if (
@@ -2270,11 +2301,8 @@ async function startDesktop(): Promise<void> {
             run: async () => {
               await stage()
               if (
-                !(await macQuitHandoff('watch', app.getVersion(), [
-                  macCache,
-                  targetVersion,
-                  ...(patch ? ['sparkle'] : [])
-                ]))
+                !patch &&
+                !(await macQuitHandoff('watch', app.getVersion(), [macCache, targetVersion]))
               )
                 bootstrapLog.warn('macOS update handoff observer unavailable')
             }

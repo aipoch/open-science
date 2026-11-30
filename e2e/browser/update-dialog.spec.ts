@@ -45,37 +45,6 @@ test('offers Windows Task Manager for known installation blockers', async ({ pag
   await page.screenshot({ path: testInfo.outputPath('update-blocking-process-manager.png') })
 })
 
-test('exports a prepared macOS patch from the ready and blocked dialogs', async ({ page }) => {
-  await page.goto('/update-dialog.html?blocker')
-  const dialog = page.getByRole('dialog')
-  await page.evaluate(() => {
-    ;(
-      window as unknown as { updateFixture: { setStatus(status: object): void } }
-    ).updateFixture.setStatus({
-      canExportManualApp: true
-    })
-  })
-  await dialog.getByRole('button', { name: 'Install manually…' }).click()
-  expect(
-    await page.evaluate(
-      () =>
-        (window as unknown as { updateFixture: { exportedVersion: string } }).updateFixture
-          .exportedVersion
-    )
-  ).toBe('1.3.3')
-  await page.evaluate(() => {
-    ;(
-      window as unknown as { updateFixture: { setStatus(status: object): void } }
-    ).updateFixture.setStatus({
-      reason: undefined,
-      recovery: undefined,
-      applyKind: 'restart'
-    })
-  })
-  await expect(dialog.getByRole('button', { name: 'Install manually…' })).toBeVisible()
-  await expect(dialog.getByRole('link', { name: 'Download from website' })).toBeVisible()
-})
-
 test('recovers historical records only after confirmation in the update dialog', async ({
   page
 }, testInfo) => {
@@ -462,6 +431,18 @@ test('keeps manual instructions and package reveal available during restricted i
     reveal: 1,
     openProcessManager: 0
   })
+})
+
+test('reveals the prepared macOS app from the existing Finder link', async ({ page }, testInfo) => {
+  await page.goto('/update-dialog.html?continuous&short&locale=zh-Hans&stage=ready&package=app')
+  const dialog = page.getByRole('dialog')
+  const links = dialog.getByTestId('manual-update-links')
+  const reveal = links.getByRole('button', { name: '在访达中显示', exact: true })
+  await expect(reveal).toBeVisible()
+  await dialog.screenshot({ path: testInfo.outputPath('prepared-mac-app.png') })
+  await reveal.click()
+  await links.getByRole('button', { name: '安装说明', exact: true }).click()
+  await expect(dialog.getByText('Open-Science.app', { exact: true })).toBeVisible()
 })
 
 test('offers external manual installation guidance in About', async ({ page }) => {

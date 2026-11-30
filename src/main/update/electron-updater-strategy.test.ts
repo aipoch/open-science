@@ -3,7 +3,7 @@ import { MacSparkleUpdate } from './mac-sparkle'
 import type { WindowsUpdateHandoff } from './windows-update-handoff'
 import { UPDATE_INSTALLATION_REQUIRED, UpdateLifecycleError } from '../../shared/update'
 import { EventEmitter } from 'node:events'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { windowsDownloadPreference } from './windows-background-download'
@@ -23,6 +23,10 @@ afterEach(() => clearApplicationShutdownTrigger())
 // The default autoUpdater is never exercised here (every test injects a FakeUpdater); mock the module
 // so importing the strategy doesn't pull a real Electron runtime into the test process. A stub
 // CancellationToken stands in for the real class so the default token factory works in download().
+vi.mock('electron', async (load) => {
+  const electron = await load<typeof import('electron')>()
+  return { ...electron, app: { ...electron.app, quit: vi.fn(), relaunch: vi.fn() } }
+})
 vi.mock('electron-updater', () => ({
   AppImageUpdater: class {},
   DebUpdater: class {},
@@ -155,25 +159,28 @@ describe('ElectronUpdaterStrategy', () => {
         }
       }
       const request = vi.fn(async () => new Response(new Uint8Array(patch)))
-      const native = {
-        begin: vi.fn(async (url: string) => {
-          if (scenario === 'handoff-failure') throw new Error('could not prepare application')
-          const xml = await (await fetch(url)).text()
-          expect(xml).toContain('sparkle:deltaFrom="2"')
-          expect(
-            Buffer.from(await (await fetch(new URL('update.delta', url))).arrayBuffer())
-          ).toEqual(patch)
-        }),
-        commit: vi.fn(),
-        abandon: vi.fn()
-      }
+      const source = join(directory, 'installed.app')
+      await mkdir(source)
+      const applyDelta = vi.fn(async (target: string, input: string) => {
+        expect(await readFile(input)).toEqual(patch)
+        await mkdir(target)
+      })
+      const verifyBundle = vi.fn(async (path: string) => {
+        expect((await stat(path)).isDirectory()).toBe(true)
+      })
       const sparkle = new MacSparkleUpdate(
         Buffer.from(publicKey.export({ format: 'jwk' }).x!, 'base64url').toString('base64'),
         directory,
         'arm64',
-        () => native,
-        request
+        source,
+        { exchange: vi.fn(), allowedProcessIds: () => [] },
+        request,
+        applyDelta,
+        verifyBundle
       )
+      const install = vi.spyOn(sparkle, 'install').mockImplementation(async () => {
+        if (scenario === 'handoff-failure') throw new Error('Replacement failed')
+      })
       const recoverInstall = vi.fn(async () => ({}))
       const beforeInstallHandoff = vi.fn(async () => {})
       const strategy = createStrategy({
@@ -204,22 +211,18 @@ describe('ElectronUpdaterStrategy', () => {
         expect(updater.downloadUpdate).toHaveBeenCalledOnce()
         return
       }
-      if (scenario === 'success') {
-        const cache = join(directory, 'update.delta')
-        await writeFile(cache, Buffer.alloc(patch.length))
-        await expect(
-          sparkle.exportApplication('0.3.0', directory, directory, () => true)
-        ).rejects.toThrow('Cached Sparkle patch is missing or invalid')
-        await writeFile(cache, patch)
-      }
-      expect(ready.canExportManualApp).toBe(true)
-      await expect(strategy.exportManualApp('0.4.0')).rejects.toThrow('No prepared macOS update')
-      expect(ready.localPath).toBeUndefined()
-      expect(updater.downloadUpdate).not.toHaveBeenCalled()
-      expect(native.begin).not.toHaveBeenCalled()
-      await strategy.apply()
+      expect(await strategy.getInstaller()).toMatchObject({
+        fileName: 'Open-Science.app',
+        format: 'app'
+      })
+      expect(applyDelta).toHaveBeenCalledOnce()
+      expect(verifyBundle).toHaveLastResolvedWith(undefined)
+      expect(install).not.toHaveBeenCalled()
+      expect(await sparkle.prepare('0.3.0', new AbortController().signal)).toBe(ready.localPath)
+      await strategy.apply({ relaunch: false })
+      expect(applyDelta).toHaveBeenCalledOnce()
       expect(beforeInstallHandoff.mock.invocationCallOrder[0]).toBeLessThan(
-        native.begin.mock.invocationCallOrder[0]
+        install.mock.invocationCallOrder[0]
       )
       expect(request).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
@@ -228,10 +231,9 @@ describe('ElectronUpdaterStrategy', () => {
         expect.anything()
       )
       if (scenario === 'success') {
-        expect(native.commit).toHaveBeenCalledOnce()
+        expect(install).toHaveBeenCalledOnce()
         expect(updater.quitAndInstall).not.toHaveBeenCalled()
       } else {
-        expect(native.abandon).toHaveBeenCalledOnce()
         expect(recoverInstall).toHaveBeenCalledOnce()
         expect(updater.downloadUpdate).toHaveBeenCalledOnce()
         expect(beforeInstallHandoff).toHaveBeenCalledTimes(2)

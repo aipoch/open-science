@@ -1,6 +1,6 @@
 import type { MacSparkleUpdate } from './mac-sparkle'
-import { basename, join } from 'node:path'
-import { app, dialog, shell } from 'electron'
+import { basename } from 'node:path'
+import { app, shell } from 'electron'
 import { spawnSync } from 'node:child_process'
 import type { RuntimeStartupOptions } from '../runtime-startup-options'
 import { autoUpdater, CancellationToken, AppImageUpdater, DebUpdater } from 'electron-updater'
@@ -91,10 +91,7 @@ export type UpdateInstallationHooks = {
   recheckInstall?: () => Promise<Partial<UpdateStatus>>
 }
 export type ElectronUpdaterDeps = UpdateInstallationHooks & {
-  macSparkle?: Pick<
-    MacSparkleUpdate,
-    'select' | 'prepare' | 'isReady' | 'install' | 'artifact' | 'exportApplication'
-  >
+  macSparkle?: Pick<MacSparkleUpdate, 'select' | 'prepare' | 'isReady' | 'install' | 'artifact'>
   downloadPreference?: Promise<DownloadPreference | undefined>
   translate?: NativeTranslator
   prepareInstallHandoff?: () => Promise<WindowsUpdateHandoff>
@@ -264,7 +261,6 @@ export class ElectronUpdaterStrategy implements UpdateStrategy {
   private readyCheckStatus?: UpdateStatus
   private readyCheckError?: unknown
   private status: UpdateStatus
-  private exportingApplication = false
   private applying = false
   private cancelledDownloadVersion?: string
   private installerStarted = false
@@ -581,17 +577,6 @@ export class ElectronUpdaterStrategy implements UpdateStrategy {
       this.status = withoutMissingInstaller(this.status)
     if (this.confirmedInstaller && !installerMatchesStatus(this.confirmedInstaller, this.status))
       this.confirmedInstaller = undefined
-    delete this.status.canExportManualApp
-    if (
-      this.status.state === 'ready' &&
-      !this.status.outcome &&
-      (!this.status.recovery ||
-        (this.status.recovery.runtime === 'running' &&
-          this.status.recovery.installation === 'unchanged')) &&
-      this.patchReadyVersion === this.status.latest &&
-      this.macSparkle?.isReady(this.status.latest)
-    )
-      this.status.canExportManualApp = true
     this.broadcast('update:status', this.status)
   }
 
@@ -633,34 +618,6 @@ export class ElectronUpdaterStrategy implements UpdateStrategy {
       installerMatchesStatus(result.artifact, this.status)
       ? result.installer
       : null
-  }
-
-  async exportManualApp(version: string): Promise<void> {
-    const sparkle = this.macSparkle
-    const isCurrent = (): boolean =>
-      this.status.canExportManualApp === true &&
-      this.status.latest === version &&
-      !this.applying &&
-      !this.installerStarted &&
-      sparkle?.isReady(version) === true
-    if (!sparkle || !isCurrent()) throw new Error('No prepared macOS update')
-    if (this.exportingApplication) return
-    this.exportingApplication = true
-    try {
-      const destination = await dialog.showOpenDialog({
-        properties: ['openDirectory', 'createDirectory']
-      })
-      if (destination.canceled || !destination.filePaths[0]) return
-      const path = await sparkle.exportApplication(
-        version,
-        join(process.resourcesPath, '..', '..'),
-        destination.filePaths[0],
-        isCurrent
-      )
-      this.showItemInFolder(path)
-    } finally {
-      this.exportingApplication = false
-    }
   }
 
   async revealInstaller(): Promise<UpdateInstallerRevealResult> {
@@ -795,7 +752,8 @@ export class ElectronUpdaterStrategy implements UpdateStrategy {
 
   private async startDownload(
     options: UpdateDownloadOptions,
-    background: boolean
+    background: boolean,
+    usePatch = true
   ): Promise<UpdateStatus> {
     // An active download is in flight; ignore repeat clicks / concurrent renderers. Starting a second
     // would overwrite downloadToken and orphan the first (cancel() could no longer stop it). This guard
@@ -856,7 +814,7 @@ export class ElectronUpdaterStrategy implements UpdateStrategy {
         // A cancel() during the drain means never start this download.
         if (token.cancelled) return
         const artifact = this.macSparkle?.artifact
-        if (this.macSparkle && artifact) {
+        if (usePatch && this.macSparkle && artifact) {
           const cancellation = new AbortController()
           this.patchDownload = cancellation
           try {
@@ -875,19 +833,20 @@ export class ElectronUpdaterStrategy implements UpdateStrategy {
             if (token.cancelled) return
             if (prepared) {
               this.patchReadyVersion = this.status.latest
-              this.confirmedInstaller = undefined
               this.installerInvalidated = false
-              this.setStatus({
+              const ready: UpdateStatus = {
                 ...this.status,
                 state: 'ready',
                 progress: 100,
-                localPath: undefined,
+                localPath: prepared,
                 installerMissing: undefined,
                 backgroundDownload: undefined,
                 totalBytes: artifact.patchSize,
                 downloadedBytes: artifact.patchSize,
                 artifactSha512: artifact.zipSha512
-              })
+              }
+              this.confirmedInstaller = confirmInstaller(ready, 'darwin', this.inspectInstallerFile)
+              this.setStatus(ready)
               operation.complete({ result: 'sparkle-patch' })
               return
             }
@@ -1067,12 +1026,7 @@ export class ElectronUpdaterStrategy implements UpdateStrategy {
     // then claim the update synchronously so repeat clicks or concurrent renderers cannot start a
     // second teardown/install. The broadcast also gives the renderer immediate feedback during the
     // shutdown gate, which can take up to 15 seconds on Windows.
-    if (
-      this.status.state !== 'ready' ||
-      this.applying ||
-      this.exportingApplication ||
-      this.installerInvalidated
-    )
+    if (this.status.state !== 'ready' || this.applying || this.installerInvalidated)
       return this.status
     if (this.blockForInstallation(options.relaunch !== false)) return this.status
     this.applying = true
@@ -1226,8 +1180,18 @@ export class ElectronUpdaterStrategy implements UpdateStrategy {
     const patchVersion = this.patchReadyVersion
     try {
       if (patchVersion && this.macSparkle) {
-        await this.macSparkle.install(patchVersion, options.relaunch ?? true)
-        if (options.relaunch === false) app.quit()
+        await this.macSparkle.install(
+          patchVersion,
+          () => this.applying && this.patchReadyVersion === patchVersion
+        )
+        try {
+          if (options.relaunch !== false) app.relaunch()
+        } catch (error) {
+          this.log.warn('Could not schedule relaunch after macOS replacement', {
+            error: String(error)
+          })
+        }
+        app.quit()
         operation.complete({ result: 'sparkle-handoff' })
         return this.status
       }
@@ -1264,8 +1228,13 @@ export class ElectronUpdaterStrategy implements UpdateStrategy {
           this.setLifecycleFailure(recoveryError)
           return this.status
         }
+        if (error instanceof UpdateLifecycleError && error.reason === 'installation-busy') {
+          this.setLifecycleFailure(error)
+          return this.status
+        }
+        this.patchReadyVersion = undefined
         this.setStatus(toAvailableUpdateStatus(this.status))
-        const downloaded = await this.download({ nonInteractive: true })
+        const downloaded = await this.startDownload({ nonInteractive: true }, false, false)
         if (
           downloaded.state === 'ready' &&
           downloaded.localPath &&

@@ -239,11 +239,18 @@ the previous stable release with the same key. Release checks the reconstructed 
 notarization ticket and code directory hash. Clearing the public variable returns future releases
 to ZIP/blockmap delivery. A key rotation uses another bridge release.
 
-The desktop caches one verified patch per installation under
-`~/Library/Caches/com.aipoch.open-science.sparkle/`. At handoff it records the attempted digest
-and removes the consumed patch. An interrupted or rejected handoff uses the ZIP path on the next
-download. Explicit restart restores the stopped service and rechecks installation admission before
-retrying with a ZIP. Ordinary quit leaves that download for the next launch.
+The desktop authenticates the delta and applies it to a separate application under the
+installation-specific `~/Library/Caches/com.aipoch.open-science.sparkle/` directory. It verifies the
+publisher, bundle identifier, architecture, version, build and code signature before offering the
+application in Finder or marking the update ready. An interrupted preparation preserves the installed
+application and the authenticated delta. On restart the updater can verify and reuse a completed
+bundle, or restart an unfinished reconstruction from the cached delta.
+
+Explicit installation and eligible ordinary quit verify the prepared bundle and check occupancy
+before atomically exchanging it with the installed app. If another process occupies the installation,
+the prepared app remains available. Across filesystems the updater copies and verifies the prepared
+bundle on the installation volume before the exchange. Subsequent clients reclaim superseded bundles
+and abandoned preparation directories at startup. A failed reconstruction falls back to the signed ZIP.
 
 Process Lifecycle runs its fixed source process collection daily on
 macOS, Linux and Windows at **19:23 UTC** (02:23 the next day in Asia/Saigon), even when the

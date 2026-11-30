@@ -44,7 +44,6 @@ describe('registerUpdateIpcHandlers', () => {
       'update:recover',
       'update:recheck',
       'update:get-installer',
-      'update:export-manual-app',
       'update:reveal-installer',
       'update:get-status'
     ])
@@ -90,7 +89,6 @@ describe('registerUpdateIpcHandlers', () => {
       'update:recover',
       'update:get-app-info',
       'update:get-status',
-      'update:export-manual-app',
       'update:get-installer',
       'update:reveal-installer',
       'update:check',

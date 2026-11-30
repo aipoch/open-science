@@ -9,6 +9,8 @@ import type { MacSparkleUpdate } from './mac-sparkle'
 import { verifyArtifactChecksum } from './installation-artifact'
 import type { UpdateStrategy } from './strategy'
 
+import { currentApplicationShutdownTrigger } from '../application-shutdown-trigger'
+
 const run = promisify(execFile)
 
 async function writableInstallation(bundle: string): Promise<boolean> {
@@ -64,33 +66,23 @@ export async function planMacUpdateOnQuit(
     !ready.artifactSha512
   )
     return false
-  if (!ready.localPath) {
+  const installer = await strategy.getInstaller()
+  if (installer?.format === 'app' && sparkle?.isReady(ready.latest)) {
     const version = ready.latest
-    const artifact = sparkle?.artifact
     if (
       !version ||
-      !artifact ||
-      !sparkle?.isReady(version) ||
-      artifact.zipSha512 !== ready.artifactSha512
-    )
-      return false
-    const space = BigInt(artifact.zipSize) * 4n
-    if (
-      !(await writableInstallation(bundle)) ||
-      (await availableBytes(cache)) < space ||
-      (await availableBytes(bundle)) < space
-    )
-      return false
-    await checkOccupancy()
-    if (
-      strategy.getStatus() !== ready ||
-      !sparkle.isReady(version) ||
+      sparkle.artifact?.zipSha512 !== ready.artifactSha512 ||
       !(await writableInstallation(bundle))
     )
       return false
-    return () => sparkle.install(version, false)
+    return () =>
+      sparkle.install(
+        version,
+        () => strategy.getStatus() === ready && currentApplicationShutdownTrigger() === 'quit',
+        AbortSignal.timeout(MAC_NATIVE_PREPARATION_TIMEOUT_MS - 2000)
+      )
   }
-  if ((await strategy.getInstaller())?.format !== 'zip' || !(await writableInstallation(bundle)))
+  if (!ready.localPath || installer?.format !== 'zip' || !(await writableInstallation(bundle)))
     return false
   // MacUpdater 6.8.9 has already opened an authenticated loopback feed over this exact ZIP.
   // Calling the provider's downloadUpdate again could pull another copy during quit.

@@ -17,10 +17,6 @@ export const updateApplyContracts = {
   ),
   'update.recheck': callable<() => Promise<UpdateStatus>>()('update', ['update:recheck', LOCAL]),
   'update.recover': callable<() => Promise<UpdateStatus>>()('update', ['update:recover', LOCAL]),
-  'update.exportManualApp': callable<(version: string) => Promise<void>>()('update', [
-    'update:export-manual-app',
-    ELECTRON
-  ]),
   'update.openProcessManager': callable<() => Promise<boolean>>()('update', [
     'update:open-process-manager',
     ELECTRON

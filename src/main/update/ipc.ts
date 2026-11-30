@@ -28,10 +28,6 @@ export const registerUpdateIpcHandlers = (
   handle('update:recover', () => commandOwner.recover())
   handle('update:get-app-info', () => commandOwner.getAppInfo())
   handle('update:get-status', () => commandOwner.getStatus())
-  handle('update:export-manual-app', (_event, version: string) => {
-    if (!strategy.exportManualApp) throw new Error('Manual application export is unavailable')
-    return strategy.exportManualApp(version)
-  })
   handle('update:get-installer', () => commandOwner.getInstaller())
   handle('update:reveal-installer', () => commandOwner.revealInstaller())
   handle('update:check', () => commandOwner.check())

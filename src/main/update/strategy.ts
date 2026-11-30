@@ -159,7 +159,6 @@ export interface UpdateStrategy {
   recheck?(): Promise<UpdateStatus>
   recover?(): Promise<UpdateStatus>
   getStatus(): UpdateStatus
-  exportManualApp?(version: string): Promise<void>
   getInstaller(): Promise<UpdateInstaller | null>
   revealInstaller(): Promise<UpdateInstallerRevealResult>
   check(): Promise<UpdateStatus>
