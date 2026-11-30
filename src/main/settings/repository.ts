@@ -502,9 +502,13 @@ class SettingsRepository {
       }
 
       const localModelIds = catalogPatch.localModels?.map(({ id }) => id)
-      const nextModel = localModelIds?.includes(currentProvider.model ?? '')
-        ? currentProvider.model
-        : (fetchedModels?.find((id) => localModelIds?.includes(id)) ?? localModelIds?.[0])
+      const defaultModel = currentProvider.model
+      const keepsDefault = defaultModel !== undefined && localModelIds?.includes(defaultModel)
+      const syncedFallback =
+        keepsDefault && fetchedModels?.includes(defaultModel)
+          ? defaultModel
+          : localModelIds && fetchedModels?.find((id) => localModelIds.includes(id))
+      const nextModel = keepsDefault ? defaultModel : (syncedFallback ?? localModelIds?.[0])
       const revision = currentProvider.configRevision ?? 0
       if (localModelIds && revision >= Number.MAX_SAFE_INTEGER)
         throw new Error('Provider revision limit reached.')
@@ -515,7 +519,7 @@ class SettingsRepository {
         settings.activeProviderId === currentProvider.id &&
         (!activeModel || !localModelIds.includes(activeModel))
       ) {
-        activeModel = nextModel
+        activeModel = syncedFallback ?? nextModel
       }
 
       const providers = [...settings.providers]
