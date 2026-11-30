@@ -16,7 +16,11 @@ import type { AcpBackendGenerationView } from './backend-generation-owner'
 import type { ContextWindowTurnHandle } from './context-usage-tracker'
 import { AcpPromptOutcomeFinalizer } from './prompt-outcome-finalizer'
 import type { ReadyPreparedPromptHandle } from './prompt-preparation-owner'
-import { AcpPromptTurnWorkflow, type AcpPromptTurnWorkflowOptions } from './prompt-turn-workflow'
+import {
+  AcpPromptTurnWorkflow,
+  attachScheduleTurnContext,
+  type AcpPromptTurnWorkflowOptions
+} from './prompt-turn-workflow'
 import { AcpProviderPromptExecutor } from './provider-prompt-executor'
 import { AcpProviderPromptSerializationOwner } from './provider-prompt-serialization-owner'
 import { AcpSessionAggregate } from './session-aggregate'
@@ -614,6 +618,38 @@ describe('Provider suspension for Session Plan review', () => {
         }
       })
     )
+  })
+})
+
+describe('attachScheduleTurnContext', () => {
+  it('folds the turn metadata into the trailing block instead of appending an empty text block', () => {
+    const meta = { 'open-science/schedule-turn': 'schedule-turn-1' }
+    const blocks = [
+      { type: 'text' as const, text: 'Hello' },
+      { type: 'text' as const, text: 'Provider content' }
+    ]
+    expect(attachScheduleTurnContext(blocks, '', meta)).toEqual([
+      { type: 'text', text: 'Hello' },
+      { type: 'text', text: 'Provider content', _meta: meta }
+    ])
+  })
+
+  it('appends a text block when the schedule text is non-empty', () => {
+    expect(
+      attachScheduleTurnContext([{ type: 'text' as const, text: 'Hello' }], 'wake note', undefined)
+    ).toEqual([
+      { type: 'text', text: 'Hello' },
+      { type: 'text', text: 'wake note' }
+    ])
+    const meta = { 'open-science/schedule-turn': 'schedule-turn-1' }
+    expect(attachScheduleTurnContext('Hello', 'wake note', meta)).toEqual([
+      { type: 'text', text: 'Hello' },
+      { type: 'text', _meta: meta, text: 'wake note' }
+    ])
+  })
+
+  it('leaves the content unchanged when there is neither text nor metadata', () => {
+    expect(attachScheduleTurnContext('Hello', '', undefined)).toBe('Hello')
   })
 })
 

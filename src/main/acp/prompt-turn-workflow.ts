@@ -6,6 +6,7 @@ import type { AuthorizedDirectoryNotices } from '../local-fs/authorized-director
 import type {
   ActiveSession,
   ClientConnection,
+  ContentBlock,
   PromptResponse,
   SessionNotification
 } from '@agentclientprotocol/sdk'
@@ -303,6 +304,24 @@ type AcpPromptTurnWorkflowOptions = Readonly<{
   onPromptStarted: (sessionId: string, turnToken: string, promptAttemptId?: string) => void
   emitState: () => void
 }>
+
+// Appends the Schedule turn text as a new block only when non-empty; otherwise folds the turn
+// metadata into the trailing existing block so the prompt never carries an empty text block.
+function attachScheduleTurnContext(
+  content: string | ContentBlock[],
+  text: string,
+  meta: { [key: string]: unknown } | undefined
+): string | ContentBlock[] {
+  const blocks: ContentBlock[] =
+    typeof content === 'string' ? [{ type: 'text', text: content }] : content
+  if (text) {
+    return [...blocks, { type: 'text', ...(meta ? { _meta: meta } : {}), text }]
+  }
+  if (!meta) return content
+  const last = blocks[blocks.length - 1]
+  if (!last) return [...blocks, { type: 'text', _meta: meta, text: '' }]
+  return [...blocks.slice(0, -1), { ...last, _meta: { ...(last._meta ?? {}), ...meta } }]
+}
 
 class AcpPromptTurnWorkflow {
   // A send outlives the provider generation replaced by a forced Skill reload.
@@ -841,22 +860,17 @@ class AcpPromptTurnWorkflow {
         executor.execute({
           session,
           content: scheduleTurn
-            ? [
-                ...(typeof providerContent === 'string'
-                  ? [{ type: 'text' as const, text: providerContent }]
-                  : providerContent),
-                {
-                  type: 'text',
-                  ...((promptSnapshot?.frameworkId ?? framework.id) === 'open-science-agent'
-                    ? { _meta: { [SCHEDULE_TURN_META]: scheduleTurn.ref } }
-                    : {}),
-                  text: scheduleTurnPromptText({
-                    frameworkId: promptSnapshot?.frameworkId ?? framework.id,
-                    turnRef: scheduleTurn.ref,
-                    scheduled
-                  })
-                }
-              ]
+            ? attachScheduleTurnContext(
+                providerContent,
+                scheduleTurnPromptText({
+                  frameworkId: promptSnapshot?.frameworkId ?? framework.id,
+                  turnRef: scheduleTurn.ref,
+                  scheduled
+                }),
+                (promptSnapshot?.frameworkId ?? framework.id) === 'open-science-agent'
+                  ? { [SCHEDULE_TURN_META]: scheduleTurn.ref }
+                  : undefined
+              )
             : providerContent,
           cwd,
           frameworkId,
@@ -1239,7 +1253,7 @@ class AcpPromptTurnWorkflow {
   }
 }
 
-export { AcpPromptTurnWorkflow }
+export { AcpPromptTurnWorkflow, attachScheduleTurnContext }
 export type {
   AcpPromptTurnMode,
   AcpPromptTurnPlanContext,
