@@ -8065,6 +8065,7 @@
     "Show in File Explorer": "Mostrar en el Explorador de archivos",
     "Show in file manager": "Mostrar en el administrador de archivos",
     "The installer is unavailable. Download it from the website.": "El instalador no está disponible. Descárguelo desde el sitio web.",
+    "Drag the saved Open-Science.app to Applications and choose Replace. Open it from Applications.": "Arrastre Open-Science.app a Aplicaciones y seleccione Reemplazar. Abra la aplicación desde Aplicaciones.",
     "Unzip the file. Drag Open-Science to Applications and choose Replace. Open it from Applications.": "Descomprima el archivo. Arrastre Open-Science a Aplicaciones y elija Reemplazar. Abra la aplicación desde Aplicaciones.",
     "Update in progress. Wait before installing manually.": "Actualización en curso. Espere antes de instalar manualmente.",
     "You can <packageAction>locate the downloaded package</packageAction> and follow the <instructionsAction>installation instructions</instructionsAction>.": "Puede <packageAction>localizar el paquete descargado</packageAction> y seguir las <instructionsAction>instrucciones de instalación</instructionsAction>.",

@@ -752,7 +752,8 @@ export class ElectronUpdaterStrategy implements UpdateStrategy {
 
   private async startDownload(
     options: UpdateDownloadOptions,
-    background: boolean
+    background: boolean,
+    usePatch = true
   ): Promise<UpdateStatus> {
     // An active download is in flight; ignore repeat clicks / concurrent renderers. Starting a second
     // would overwrite downloadToken and orphan the first (cancel() could no longer stop it). This guard
@@ -813,7 +814,7 @@ export class ElectronUpdaterStrategy implements UpdateStrategy {
         // A cancel() during the drain means never start this download.
         if (token.cancelled) return
         const artifact = this.macSparkle?.artifact
-        if (this.macSparkle && artifact) {
+        if (usePatch && this.macSparkle && artifact) {
           const cancellation = new AbortController()
           this.patchDownload = cancellation
           try {
@@ -832,19 +833,20 @@ export class ElectronUpdaterStrategy implements UpdateStrategy {
             if (token.cancelled) return
             if (prepared) {
               this.patchReadyVersion = this.status.latest
-              this.confirmedInstaller = undefined
               this.installerInvalidated = false
-              this.setStatus({
+              const ready: UpdateStatus = {
                 ...this.status,
                 state: 'ready',
                 progress: 100,
-                localPath: undefined,
+                localPath: prepared,
                 installerMissing: undefined,
                 backgroundDownload: undefined,
                 totalBytes: artifact.patchSize,
                 downloadedBytes: artifact.patchSize,
                 artifactSha512: artifact.zipSha512
-              })
+              }
+              this.confirmedInstaller = confirmInstaller(ready, 'darwin', this.inspectInstallerFile)
+              this.setStatus(ready)
               operation.complete({ result: 'sparkle-patch' })
               return
             }
@@ -1178,8 +1180,18 @@ export class ElectronUpdaterStrategy implements UpdateStrategy {
     const patchVersion = this.patchReadyVersion
     try {
       if (patchVersion && this.macSparkle) {
-        await this.macSparkle.install(patchVersion, options.relaunch ?? true)
-        if (options.relaunch === false) app.quit()
+        await this.macSparkle.install(
+          patchVersion,
+          () => this.applying && this.patchReadyVersion === patchVersion
+        )
+        try {
+          if (options.relaunch !== false) app.relaunch()
+        } catch (error) {
+          this.log.warn('Could not schedule relaunch after macOS replacement', {
+            error: String(error)
+          })
+        }
+        app.quit()
         operation.complete({ result: 'sparkle-handoff' })
         return this.status
       }
@@ -1216,8 +1228,13 @@ export class ElectronUpdaterStrategy implements UpdateStrategy {
           this.setLifecycleFailure(recoveryError)
           return this.status
         }
+        if (error instanceof UpdateLifecycleError && error.reason === 'installation-busy') {
+          this.setLifecycleFailure(error)
+          return this.status
+        }
+        this.patchReadyVersion = undefined
         this.setStatus(toAvailableUpdateStatus(this.status))
-        const downloaded = await this.download({ nonInteractive: true })
+        const downloaded = await this.startDownload({ nonInteractive: true }, false, false)
         if (
           downloaded.state === 'ready' &&
           downloaded.localPath &&

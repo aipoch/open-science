@@ -7729,6 +7729,7 @@
     "Show in File Explorer": "在文件资源管理器中显示",
     "Show in file manager": "在文件管理器中显示",
     "The installer is unavailable. Download it from the website.": "安装程序不可用。请从网站下载。",
+    "Drag the saved Open-Science.app to Applications and choose Replace. Open it from Applications.": "将保存的 Open-Science.app 拖到“应用程序”文件夹，选择“替换”，然后从“应用程序”打开。",
     "Unzip the file. Drag Open-Science to Applications and choose Replace. Open it from Applications.": "解压文件。将 Open-Science 拖到“应用程序”，然后选择“替换”。从“应用程序”中打开它。",
     "Update in progress. Wait before installing manually.": "正在更新。请等待更新结束后再手动安装。",
     "You can <packageAction>locate the downloaded package</packageAction> and follow the <instructionsAction>installation instructions</instructionsAction>.": "您可以<packageAction>找到已下载的安装包</packageAction>，然后按照<instructionsAction>安装说明</instructionsAction>操作。",

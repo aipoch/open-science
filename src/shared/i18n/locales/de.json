@@ -7893,6 +7893,7 @@
     "Show in File Explorer": "Im Datei-Explorer anzeigen",
     "Show in file manager": "Im Dateimanager anzeigen",
     "The installer is unavailable. Download it from the website.": "Das Installationsprogramm ist nicht verfügbar. Laden Sie es von der Website herunter.",
+    "Drag the saved Open-Science.app to Applications and choose Replace. Open it from Applications.": "Ziehen Sie die gesicherte Open-Science.app in den Ordner „Programme“ und wählen Sie „Ersetzen“. Öffnen Sie die App dort.",
     "Unzip the file. Drag Open-Science to Applications and choose Replace. Open it from Applications.": "Entpacken Sie die Datei. Ziehen Sie Open-Science in den Ordner Programme und wählen Sie Ersetzen. Öffnen Sie die App aus dem Ordner Programme.",
     "Update in progress. Wait before installing manually.": "Das Update läuft. Warten Sie, bevor Sie die App manuell installieren.",
     "You can <packageAction>locate the downloaded package</packageAction> and follow the <instructionsAction>installation instructions</instructionsAction>.": "Sie können <packageAction>das heruntergeladene Paket finden</packageAction> und der <instructionsAction>Installationsanleitung</instructionsAction> folgen.",

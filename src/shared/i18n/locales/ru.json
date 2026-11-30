@@ -8210,6 +8210,7 @@
     "Show in File Explorer": "Показать в Проводнике",
     "Show in file manager": "Показать в файловом менеджере",
     "The installer is unavailable. Download it from the website.": "Установщик недоступен. Скачайте его с сайта.",
+    "Drag the saved Open-Science.app to Applications and choose Replace. Open it from Applications.": "Перетащите сохранённое Open-Science.app в папку «Программы» и выберите «Заменить». Откройте приложение из этой папки.",
     "Unzip the file. Drag Open-Science to Applications and choose Replace. Open it from Applications.": "Распакуйте файл. Перетащите Open-Science в папку «Программы» и выберите «Заменить». Откройте приложение из папки «Программы».",
     "Update in progress. Wait before installing manually.": "Идёт обновление. Подождите, прежде чем устанавливать вручную.",
     "You can <packageAction>locate the downloaded package</packageAction> and follow the <instructionsAction>installation instructions</instructionsAction>.": "Вы можете <packageAction>найти загруженный пакет</packageAction> и следовать <instructionsAction>инструкциям по установке</instructionsAction>.",

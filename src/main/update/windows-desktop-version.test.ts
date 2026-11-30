@@ -11,13 +11,14 @@ import {
   writeFile
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { UpdateLifecycleError } from '../../shared/update'
 import * as windowsProcesses from '../windows-process-query'
 import {
   applyPreparedWindowsUpdate,
   checkColdLaunchOccupancy,
+  claimWindowsDesktopVersion,
   preparedWindowsUpdateId,
   readPreparedWindowsUpdate,
   reclaimInstalledWindowsUpdates,
@@ -51,14 +52,16 @@ it('hands a staged update to the supervisor only after a cached live holder is r
   const sha512 = createHash('sha512').update('downloaded fixture').digest('base64')
   const current = '1.3.3'
   await writeFile(join(pending, 'update-info.json'), JSON.stringify({ fileName, sha512 }))
-  extract.mockImplementationOnce((_exe, _args, _options, done) => done(null, ''))
-  await stageWindowsDesktopVersion({
-    state: 'ready',
+  const status = {
+    state: 'ready' as const,
     current,
     latest: '1.3.4',
     artifactSha512: sha512,
     localPath: join(pending, fileName)
-  })
+  }
+  await writeFile(status.localPath, 'downloaded fixture')
+  extract.mockImplementationOnce((_exe, _args, _options, done) => done(null, ''))
+  await stageWindowsDesktopVersion(status)
   const id = preparedWindowsUpdateId(await realpath(process.execPath), sha512)
   const marker = join(root, 'cache', 'open-science-prepared', id, 'occupant-123-456')
   await writeFile(marker, '')
@@ -92,12 +95,38 @@ it('hands a staged update to the supervisor only after a cached live holder is r
     expect.any(String),
     expect.any(Array),
     expect.objectContaining({
+      detached: false,
+      windowsHide: true,
       env: expect.objectContaining({
         OPEN_SCIENCE_PREPARED_ID: id,
         OPEN_SCIENCE_UPDATE_VERSION: '1.3.4'
       })
     })
   )
+  // The SDK installer can be cancelled after the desktop has exited. Its handoff must
+  // consume the same cold-start receipt without removing the SDK's retryable package.
+  await claimWindowsDesktopVersion(status)
+  expect(await apply()).toBe(false)
+  expect(spawn).toHaveBeenCalledTimes(1)
+  expect(JSON.parse(await readFile(join(pending, 'update-info.json'), 'utf8'))).toEqual({
+    fileName,
+    sha512
+  })
+  expect(await readFile(status.localPath, 'utf8')).toBe('downloaded fixture')
+
+  // Reverse the order: finish an in-flight extraction after the explicit handoff.
+  await rm(dirname(marker), { recursive: true })
+  const extracting = Promise.withResolvers<() => void>()
+  extract.mockImplementationOnce((_exe, _args, _options, done) =>
+    extracting.resolve(() => done(null, ''))
+  )
+  const staging = stageWindowsDesktopVersion(status)
+  const finish = await extracting.promise
+  await claimWindowsDesktopVersion(status)
+  finish()
+  await staging
+  expect(await apply()).toBe(false)
+  expect(spawn).toHaveBeenCalledTimes(1)
 })
 
 it.runIf(process.platform === 'win32')(
