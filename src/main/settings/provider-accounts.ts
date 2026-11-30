@@ -1419,10 +1419,17 @@ class ProviderAccountsModule {
     },
     healthPolicy: 'all' | 'definitive-failures' = 'all'
   ): Promise<ValidateProviderResult> {
-    const startedAt = performance.now()
     const storedValidationTarget = resolved.storedId
       ? settings.providers.find((provider) => provider.id === resolved.storedId)
       : undefined
+    // 没有可探测模型时只返回校验结果，避免把目录状态写成连接失败。
+    if (
+      resolved.provider.type === 'custom' &&
+      (!resolved.provider.model || storedValidationTarget?.localModels?.length === 0)
+    )
+      return { ok: false, category: 'model-not-found' }
+
+    const startedAt = performance.now()
     const validationGeneration = resolved.storedId
       ? this.advanceProviderValidationGeneration(resolved.storedId)
       : undefined
@@ -1456,12 +1463,9 @@ class ProviderAccountsModule {
         }
       }
     }
-    const noCustomModel =
-      resolved.provider.type === 'custom' &&
-      (!resolved.provider.model || storedValidationTarget?.localModels?.length === 0)
-    // 没有可探测模型或路由时直接在本地失败，仍沿用保存卡片的状态更新流程。
+    // 缺少所选模型的路由时在本地失败，仍更新该模型的连接状态。
     const localResult: ValidateProviderResult | undefined =
-      noCustomModel || (resolved.provider.vendorId && resolved.provider.apiEndpoints?.length === 0)
+      resolved.provider.vendorId && resolved.provider.apiEndpoints?.length === 0
         ? { ok: false, category: 'model-not-found' }
         : resolved.provider.type === 'codebuddy-subscription' && resolved.provider.codeBuddySite
           ? await this.codeBuddyAccount({ site: resolved.provider.codeBuddySite, action: 'status' })
