@@ -21,6 +21,7 @@ import {
   publishedManualProviderContextWindow,
   resolveConfiguredProviderConnection,
   selectConfiguredModelId,
+  resolveLocalModelCatalogOptions,
   supportsConfiguredProviderModelList,
   validCloudflareAccountId,
   validCloudflareGatewayId,
@@ -394,11 +395,24 @@ const positiveWholeNumberError = (value: string): boolean => {
   return !Number.isSafeInteger(number) || number <= 0
 }
 
+export const hasConfirmedEmptyLocalModelList = (
+  value: ProviderFormValue,
+  catalog: CatalogSnapshot | undefined
+): boolean =>
+  value.type === 'custom' &&
+  value.localModels?.length === 0 &&
+  catalog?.models.length === 0 &&
+  resolveLocalModelCatalogOptions(value.localPresetId)?.allowEmpty === true
+
 // Computes required-field errors for a draft. On edit, an already-stored key satisfies the key
 // requirement, so the user can leave the key blank to keep it.
 export const getProviderFormErrors = (
   value: ProviderFormValue,
-  options: { hasStoredKey?: boolean; modelCatalog?: CatalogSnapshot } = {}
+  options: {
+    hasStoredKey?: boolean
+    modelCatalog?: CatalogSnapshot
+    allowEmptyLocalModels?: boolean
+  } = {}
 ): ProviderFormErrors => {
   const errors: ProviderFormErrors = {}
   const rows = value.manualModels ?? (value.localPresetId ? (value.localModels ?? []) : undefined)
@@ -438,7 +452,8 @@ export const getProviderFormErrors = (
   }
   if (rows) {
     const ids = rows.map(({ id }) => id.trim())
-    if (!ids.length || ids.some((id) => !id)) errors.model = 'Model is required.'
+    if ((!ids.length && !options.allowEmptyLocalModels) || ids.some((id) => !id))
+      errors.model = 'Model is required.'
     else if (new Set(ids).size !== ids.length) errors.model = 'Model IDs must be unique.'
     if (rows.some(({ contextWindow }) => positiveWholeNumberError(contextWindow)))
       errors.contextWindow = 'Context window must be a positive whole number of tokens.'

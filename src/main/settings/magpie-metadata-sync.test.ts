@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -284,6 +284,63 @@ describe('Magpie local preset metadata sync and override layering', () => {
         getAgentFramework('open-science-agent')
       )
     ).toThrow('no longer available')
+  })
+
+  it('saves and reopens an empty Magpie editor draft without a model', async () => {
+    let catalogIds = ['retired-model']
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ data: catalogIds.map((id) => ({ id })) }))
+    )
+    const draft: ProviderDraft = {
+      type: 'custom',
+      localPresetId: 'magpie',
+      name: 'Magpie',
+      baseUrl: 'http://127.0.0.1:3425/v1',
+      apiEndpoints: ['chat-completions'],
+      localModels: [{ id: 'retired-model' }]
+    }
+    const initial = await module.refreshProviderModels({ draft })
+    await module.upsertProvider({ ...draft, catalogDraftToken: initial.draftToken })
+    const [saved] = (await repository.getSettings()).providers
+    await repository.setActiveProvider(saved.id, 'retired-model')
+
+    const edit = {
+      ...draft,
+      id: saved.id,
+      requireExisting: true,
+      expectedConfigRevision: saved.configRevision,
+      model: '',
+      localModels: []
+    }
+    await expect(module.upsertProvider(edit)).rejects.toThrow('Enter a valid local model list.')
+    catalogIds = []
+    const preview = await module.refreshProviderModels({ providerId: saved.id, draft: edit })
+    expect(preview).toMatchObject({ ok: true, models: [], draftToken: expect.any(String) })
+    await module.upsertProvider({ ...edit, catalogDraftToken: preview.draftToken })
+
+    const reloaded = await new SettingsRepository(dir).getSettings()
+    expect(reloaded.activeProviderId).toBe(saved.id)
+    expect(reloaded.activeModel).toBeUndefined()
+    expect(reloaded.providers[0]).toMatchObject({ localModels: [], modelCatalog: { models: [] } })
+    expect(reloaded.providers[0].model).toBeUndefined()
+    expect(reloaded.providers[0].fetchedModels).toBeUndefined()
+    const persisted = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'))
+    expect(persisted).not.toHaveProperty('activeModel')
+    expect(persisted.providers[0]).not.toHaveProperty('model')
+    expect(persisted.providers[0].fetchedModels ?? []).toEqual([])
+    expect(persisted.providers[0].localModels).toEqual([])
+
+    await module.upsertProvider({
+      ...edit,
+      name: 'Renamed Magpie',
+      expectedConfigRevision: reloaded.providers[0].configRevision
+    })
+    expect((await new SettingsRepository(dir).getSettings()).providers[0]).toMatchObject({
+      name: 'Renamed Magpie',
+      localModels: [],
+      modelCatalog: { models: [] }
+    })
   })
 
   it('refreshes a saved Magpie provider in place while preserving user overrides and manual models', async () => {

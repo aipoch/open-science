@@ -116,6 +116,7 @@ import {
   defaultProviderKindKey,
   providerKindAvailability,
   getProviderFormErrors,
+  hasConfirmedEmptyLocalModelList,
   hasProviderFormErrors,
   providerFormApiEndpoints,
   providerFormLocalModels,
@@ -1175,9 +1176,13 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
   ])
   const visibleCatalogPreview =
     catalogPreview?.signature === catalogSignature ? catalogPreview.result : undefined
+  const visibleModelCatalog = visibleCatalogPreview?.catalog ?? catalogSource?.modelCatalog
+  const saveEmptyLocalModels =
+    modelView.kind === 'edit' && hasConfirmedEmptyLocalModelList(formValue, visibleModelCatalog)
   const formErrors = getProviderFormErrors(formValue, {
     hasStoredKey: credentialSource?.hasKey,
-    modelCatalog: visibleCatalogPreview?.catalog ?? catalogSource?.modelCatalog
+    modelCatalog: visibleModelCatalog,
+    allowEmptyLocalModels: saveEmptyLocalModels
   })
   const canSave = canRunProviderOperation && !hasProviderFormErrors(formErrors)
   const [seededModelView, setSeededModelView] = useState<string | undefined>(modelViewKey)
@@ -1290,7 +1295,8 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
     setPendingSkillLeave(null)
     closeForm()
   }
-  const canTestConnection = formValue.type === 'custom' || formValue.type === 'official'
+  const canTestConnection =
+    !saveEmptyLocalModels && (formValue.type === 'custom' || formValue.type === 'official')
   const prospectiveRequest = (): UpsertProviderRequest => ({
     ...toUpsertRequest(formValue, editingProvider?.id),
     catalogDraftToken: visibleCatalogPreview?.draftToken,
@@ -1345,10 +1351,10 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
           result.runtimeReconnectFailed ? 'reconnect' : result.refreshFailed ? 'refresh' : undefined
         )
       } else {
-        // Subscription authentication continues through its existing flow.
         const providerId = await persistProvider(prospectiveRequest())
         if (generation !== formOperationGeneration.current) return
-        if (providerId) {
+        // 目录已确认没有可用模型时，只保存配置，不发起模型探活。
+        if (providerId && !saveEmptyLocalModels) {
           const validationGeneration = ++postSaveValidationGeneration.current
           postSaveValidationProviderId.current = providerId
           setBusyProviderId(providerId)
@@ -2203,9 +2209,7 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                           onRefreshModels={
                             canRunProviderOperation ? handleRefreshModels : undefined
                           }
-                          modelCatalog={
-                            visibleCatalogPreview?.catalog ?? catalogSource?.modelCatalog
-                          }
+                          modelCatalog={visibleModelCatalog}
                           modelCatalogStatus={
                             visibleCatalogPreview?.catalogStatus ??
                             catalogSource?.modelCatalogStatus

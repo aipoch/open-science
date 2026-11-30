@@ -33,6 +33,7 @@ import {
   isLocalProviderPresetId,
   isOfficialVendorId,
   normalizeLocalModelReasoningOverrides,
+  resolveLocalModelCatalogOptions,
   sameConfiguredProviderConnection,
   sameProviderCredentialScope,
   selectConfiguredModelId,
@@ -714,6 +715,7 @@ class ProviderAccountsModule {
     }
 
     let credentialsChanged = false
+    let catalogBaseline: ProviderCatalogState | undefined
     if (isCodexSubscriptionProvider(request.type)) {
       provider.apiEndpoints = ['responses']
       provider.codexAuthMode = request.type === 'codex-shared' ? 'imported' : 'isolated'
@@ -841,26 +843,9 @@ class ProviderAccountsModule {
       if (baseUrlError) throw new Error(baseUrlError)
       const localPresetId =
         request.localPresetId === undefined ? existing?.localPresetId : request.localPresetId
-      let model = request.model?.trim() || existing?.model
-      if (isLocalProviderPresetId(localPresetId)) {
-        provider.localPresetId = localPresetId
-        const models =
-          request.localModels === undefined
-            ? existing?.localModels
-            : decodeLocalProviderModels(request.localModels)
-        if (request.localModels !== undefined && !models)
-          throw new Error('Enter a valid local model list.')
-        if (models) {
-          provider.localModels =
-            request.localModels === undefined
-              ? models
-              : normalizeLocalModelReasoningOverrides(localPresetId, models, true)
-          model = selectConfiguredModelId(
-            model,
-            models.map(({ id }) => id)
-          )
-        }
-      }
+      if (isLocalProviderPresetId(localPresetId)) provider.localPresetId = localPresetId
+      provider.baseUrl = baseUrl
+
       const requestedKey = provider.localPresetId ? request.key?.trim() : request.key
       if (
         existing &&
@@ -876,10 +861,35 @@ class ProviderAccountsModule {
             existing.modelCatalog?.models.map(({ id }) => id) ?? existing.fetchedModels
         }
       }
-      if (!model) throw new Error('Model is required for a custom provider.')
-      provider.baseUrl = baseUrl
+      const hasKey = carryKey(requestedKey)
+      // 空模型列表只有在当前连接的目录已经确认无模型时才有效。
+      catalogBaseline = this.modelCatalog.applyDraft(request.catalogDraftToken, provider, existing)
+      const allowEmptyLocalModels =
+        resolveLocalModelCatalogOptions(provider.localPresetId)?.allowEmpty === true &&
+        provider.modelCatalog?.models.length === 0
+      let model = request.model?.trim() || existing?.model
+      if (provider.localPresetId) {
+        const models =
+          request.localModels === undefined
+            ? existing?.localModels
+            : decodeLocalProviderModels(request.localModels, allowEmptyLocalModels)
+        if (request.localModels !== undefined && !models)
+          throw new Error('Enter a valid local model list.')
+        if (models) {
+          provider.localModels =
+            request.localModels === undefined
+              ? models
+              : normalizeLocalModelReasoningOverrides(provider.localPresetId, models, true)
+          model = selectConfiguredModelId(
+            model,
+            models.map(({ id }) => id)
+          )
+        }
+      }
+      if (!model && !(allowEmptyLocalModels && provider.localModels?.length === 0))
+        throw new Error('Model is required for a custom provider.')
       // Local services may allow anonymous access. Remote gateways require credentials.
-      if (!carryKey(requestedKey) && customProviderRequiresKey(baseUrl)) {
+      if (!hasKey && customProviderRequiresKey(baseUrl)) {
         throw new Error('API key is required for a custom provider.')
       }
       provider.model = model
@@ -909,11 +919,8 @@ class ProviderAccountsModule {
     if (existing?.lastValidationFailure !== undefined && preserveValidationFailure)
       provider.lastValidationFailure = existing.lastValidationFailure
 
-    const catalogBaseline = this.modelCatalog.applyDraft(
-      request.catalogDraftToken,
-      provider,
-      existing
-    )
+    if (request.type !== 'custom')
+      catalogBaseline = this.modelCatalog.applyDraft(request.catalogDraftToken, provider, existing)
     if (
       provider.type === 'official' &&
       !provider.keyRef &&
