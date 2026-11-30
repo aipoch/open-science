@@ -101,7 +101,10 @@ function installerEnv(pending: string, receipt: Prepared): NodeJS.ProcessEnv {
   }
 }
 
-export async function stageWindowsDesktopVersion(status: UpdateStatus): Promise<void> {
+async function publishWindowsDesktopVersion(
+  status: UpdateStatus,
+  marker: 'ready.json' | 'installing.json'
+): Promise<void> {
   const { latest, localPath, artifactSha512 } = status
   if (
     !latest ||
@@ -121,27 +124,50 @@ export async function stageWindowsDesktopVersion(status: UpdateStatus): Promise<
   }
   const root = preparedRoot(pending)
   const destination = join(root, preparedWindowsUpdateId(receipt.executable, artifactSha512))
-  if (existsSync(destination)) return
-  await fs.mkdir(root, { recursive: true })
-  const stage = await fs.mkdtemp(join(pending, 'prepare-'))
-  try {
-    await exec(resolveWindowsPowerShellExecutable(), powershellArguments(verifiedScript(extract)), {
-      windowsHide: true,
-      env: { ...installerEnv(pending, receipt), OPEN_SCIENCE_UPDATE_STAGING: stage }
-    })
-    await fs.writeFile(join(stage, 'ready.json'), JSON.stringify(receipt), {
-      flag: 'wx',
-      flush: true
-    })
-    // Concurrent preparation of identical signed bytes can share the first published result.
+  if (!existsSync(destination)) {
+    await fs.mkdir(root, { recursive: true })
+    const stage = await fs.mkdtemp(join(pending, 'prepare-'))
     try {
-      await fs.rename(stage, destination)
-    } catch (error) {
-      if (!existsSync(destination)) throw error
+      if (marker === 'ready.json')
+        await exec(
+          resolveWindowsPowerShellExecutable(),
+          powershellArguments(verifiedScript(extract)),
+          {
+            windowsHide: true,
+            env: { ...installerEnv(pending, receipt), OPEN_SCIENCE_UPDATE_STAGING: stage }
+          }
+        )
+      await fs.writeFile(join(stage, marker), JSON.stringify(receipt), {
+        flag: 'wx',
+        flush: true
+      })
+      // Concurrent preparation of identical signed bytes can share the first published result.
+      try {
+        await fs.rename(stage, destination)
+      } catch (error) {
+        if (!existsSync(destination)) throw error
+      }
+    } finally {
+      await fs.rm(stage, { recursive: true, force: true })
     }
-  } finally {
-    await fs.rm(stage, { recursive: true, force: true })
   }
+  // If extraction published first, consume its receipt. If the SDK handoff published first,
+  // the nonempty directory already excludes a late extraction. Neither path removes the .exe.
+  if (marker === 'installing.json') {
+    try {
+      await fs.rename(join(destination, 'ready.json'), join(destination, marker))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+  }
+}
+
+export function stageWindowsDesktopVersion(status: UpdateStatus): Promise<void> {
+  return publishWindowsDesktopVersion(status, 'ready.json')
+}
+
+export function claimWindowsDesktopVersion(status: UpdateStatus): Promise<void> {
+  return publishWindowsDesktopVersion(status, 'installing.json')
 }
 
 export async function readPreparedWindowsUpdate(

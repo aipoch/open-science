@@ -79,7 +79,10 @@ import {
   inspectInstallationAvailability,
   installationRootForEntry
 } from './update/installation-protection'
-import { applyPreparedWindowsUpdate } from './update/windows-desktop-version'
+import {
+  applyPreparedWindowsUpdate,
+  claimWindowsDesktopVersion
+} from './update/windows-desktop-version'
 import { openSystemProcessManager } from './system-process-manager'
 import {
   discardPreparedMacInstallation,
@@ -1968,6 +1971,7 @@ async function startDesktop(): Promise<void> {
     ...(['darwin', 'linux', 'win32'].includes(process.platform)
       ? {
           executeInstall: async (status, options) => {
+            if (process.platform === 'win32') await claimWindowsDesktopVersion(status)
             const operationId = status.recovery?.operationId
             if (isLegacyInstall(status)) return 'legacy' as const
             if (!preparedMacInstallation || !operationId)
