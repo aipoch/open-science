@@ -95,6 +95,8 @@ it('hands a staged update to the supervisor only after a cached live holder is r
     expect.any(String),
     expect.any(Array),
     expect.objectContaining({
+      detached: false,
+      windowsHide: true,
       env: expect.objectContaining({
         OPEN_SCIENCE_PREPARED_ID: id,
         OPEN_SCIENCE_UPDATE_VERSION: '1.3.4'

@@ -232,8 +232,8 @@ export function startWindowsUpdateSupervisor(
 ): Promise<boolean> {
   const root = env.SystemRoot || env.WINDIR
   if (!root) throw new Error('Windows system directory unavailable')
-  // PowerShell 5.1 can exit 0 without evaluating a command when started directly with
-  // DETACHED_PROCESS. Detach the command processor and let it host the hidden PowerShell.
+  // Let PowerShell inherit cmd's hidden console. Detaching cmd makes Windows open a
+  // terminal for its child. PowerShell survives the desktop as a grandchild.
   // Only the fixed switches and base64-encoded script enter cmd. All launch data stays in env.
   const command =
     '""%OPEN_SCIENCE_UPDATE_POWERSHELL%" ' + powershellArguments(script).join(' ') + '"'
@@ -244,7 +244,7 @@ export function startWindowsUpdateSupervisor(
     {
       // Avoid pinning the payload directory while the successor reclaims it.
       cwd: dirname(stage),
-      detached: true,
+      detached: false,
       windowsHide: true,
       windowsVerbatimArguments: true,
       stdio: 'ignore',
@@ -256,8 +256,8 @@ export function startWindowsUpdateSupervisor(
     }
   )
   return new Promise((resolve, reject) => {
-    // A detached console does not reliably forward stdout. Only the claimant for this
-    // launch writes this marker, after it has opened the parent and claimed the receipt.
+    // Only the claimant for this launch writes the marker, after it has opened the
+    // parent and claimed the receipt.
     const timer = setInterval(() => {
       if (existsSync(ack)) {
         clearInterval(timer)
