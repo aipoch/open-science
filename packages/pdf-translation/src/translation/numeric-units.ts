@@ -113,12 +113,13 @@ const canonicalValue = (value: string): string => {
 const splitUnit = (value: string): string[] =>
   value
     // Percentage words contain "per", "por" or "प्रति" without denoting a ratio.
-    .split(/\s*(?:\/|\b(?:per|por)\b(?!\s+(?:cent(?:o)?|ciento)\b)|प्रति(?!शत)|لكل|每)\s*/iu)
+    .split(/\/|\b(?:per|por)\b(?!\s+(?:cent(?:o)?|ciento)\b)|प्रति(?!शत)|لكل|每/iu)
+    .map((part) => part.trim())
 const quantityMatches = (text: string): RegExpMatchArray[] =>
   [...text.matchAll(quantity)].filter((match) =>
     // The SI symbol for a metre is case-sensitive. Capital M can be a
     // variable or denote molarity, neither of which represents a length.
-    splitUnit(match[2]).every((part) => !/^M(?:\^?[23])?$/u.test(part.trim()))
+    splitUnit(match[2]).every((part) => !/^M(?:\^?[23])?$/u.test(part))
   )
 const canonicalUnit = (value: string): string =>
   splitUnit(value)
