@@ -141,7 +141,9 @@ const SourceWebPreviewContent = ({
   const [progress, setProgress] = useState<number | null>(INITIAL_PROGRESS)
   const handleState = useCallback((state: SourcePreviewLoadState) => {
     setLoadState(state)
-    setProgress(state.phase === 'loaded' ? 1 : INITIAL_PROGRESS)
+    if (state.phase === 'loading') setProgress(INITIAL_PROGRESS)
+    else if (state.phase === 'loaded') setProgress((current) => (current === null ? null : 1))
+    else setProgress(null)
   }, [])
 
   useEffect(() => {

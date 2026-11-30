@@ -771,6 +771,16 @@ describe('PreviewPanel', () => {
     await act(async () => vi.advanceTimersByTimeAsync(250))
     expect(container.querySelector('[data-source-preview-progress]')).toBeNull()
     expect(container.querySelector('[data-source-preview-skeleton]')).toBeNull()
+
+    await act(async () => {
+      container.querySelector('[data-source-preview-frame]')!.dispatchEvent(
+        Object.assign(new Event('did-navigate-in-page'), {
+          isMainFrame: true,
+          url: 'https://example.com/paper#results'
+        })
+      )
+    })
+    expect(container.querySelector('[data-source-preview-progress]')).toBeNull()
   })
 
   it('shows a retryable ErrorNotice with the blocked-frame failure reason', async () => {
