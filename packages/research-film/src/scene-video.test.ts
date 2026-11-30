@@ -5,6 +5,7 @@ import { generateResearchVideoInWorker } from './generation.js'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, expect, it, vi } from 'vitest'
+import { strFromU8, unzipSync } from 'fflate'
 import {
   buildSceneVideoPlayer,
   parseSceneVideoTour,
@@ -178,7 +179,18 @@ it('builds a self-contained scene player and source archive', async () => {
   const root = await mkdtemp(join(tmpdir(), 'scene-player-'))
   roots.push(root)
   await writeFile(join(root, 'tour.json'), JSON.stringify(tour))
-  await writeFile(join(root, 'scene.html'), '<!doctype html><canvas></canvas>')
+  // Native lab geometry can already have its own producer-supplied frame controller.
+  const scene = `<head></head><canvas></canvas><script>
+const stations = []; const PANELS = {}; PANELS.viewer = {};
+function draw() { renderer.render(scene, camera) }
+window.__lab.ready = true;
+window.addEventListener('message', ({ data }) => {
+  if (data.kind === 'tour-frame') { draw(); parent.postMessage({ kind: 'tour-painted', seq: data.seq }, '*') }
+});
+parent.postMessage({ kind: 'tour-ready' }, '*');
+</script>`
+  expect(inspectSceneAdapter(scene)?.kind).toBe('panels')
+  await writeFile(join(root, 'scene.html'), scene)
   const result = await buildSceneVideoPlayer({
     tourPath: join(root, 'tour.json'),
     scenePath: join(root, 'scene.html'),
@@ -198,7 +210,8 @@ it('builds a self-contained scene player and source archive', async () => {
   expect(player).toContain('background: #f4f4f4')
   expect(player).not.toContain('id="wordmark"')
   expect(player).toContain('id="closingLogo"')
-  expect((await readFile(result.sourcePath)).length).toBeGreaterThan(0)
+  const sources = unzipSync(await readFile(result.sourcePath))
+  expect(strFromU8(sources['scene.html']!)).toBe(scene)
 })
 
 it('binds the native viewer after its assets load and keeps embedded source text intact', async () => {

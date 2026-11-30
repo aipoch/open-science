@@ -203,17 +203,11 @@ export function createResearchFilmAuthor(
                   )
                 })),
                 narration: [
-                  { at: 0.4, role: 'body', text: source.sessionTitle },
+                  { at: 0.4, role: 'body', text: '<introduce the scientific subject>' },
                   {
                     at: 3,
                     role: 'body',
-                    text:
-                      source.messages
-                        .filter((m) => m.role !== 'user')
-                        .at(-1)
-                        ?.md.split(/\n/u)
-                        .find((s) => s.trim() && !s.trimStart().startsWith('#'))
-                        ?.slice(0, 100) || source.sessionTitle
+                    text: '<describe the visible research observation>'
                   },
                   { at: 8.3, role: 'signoff', text: 'Science, Open to All' }
                 ]
