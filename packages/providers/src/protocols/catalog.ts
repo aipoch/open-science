@@ -84,6 +84,7 @@ export type CatalogRequestOptions = {
   inputs?: readonly CatalogInput[]
   itemsPath?: string
   idPath?: string
+  allowEmpty?: boolean
   fields?: CatalogMapping
   pagination?: CatalogPagination
   successPath?: string

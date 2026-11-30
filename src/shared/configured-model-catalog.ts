@@ -190,9 +190,9 @@ export const buildConfiguredModelInventory = (
           .filter(isCatalogModelAvailable)
           .map((metadata) => entry(metadata.id, metadata))
       }
-      // An empty Lab catalog means the organization has no available models.
+      // Lab 和保存过的本地模型列表为空时，没有可用模型。
       const models =
-        provider.type === 'lab' || provider.models.length > 0
+        provider.type === 'lab' || provider.localModels !== undefined || provider.models.length > 0
           ? provider.models
           : [provider.model ?? '']
       return models.map((model) => entry(model, localModelMetadata(provider, model)))

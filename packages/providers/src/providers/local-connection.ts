@@ -133,7 +133,6 @@ export function mergeLocalCatalogModels<
     limit?: number
   }>
 ): TModel[] {
-  if (!nextCatalog.length) return [...existingModels]
   const limit = options.limit ?? 2_000
   const hasOverrides =
     options.hasOverrides ??

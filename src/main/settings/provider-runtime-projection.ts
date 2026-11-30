@@ -245,6 +245,7 @@ class ProviderRuntimeProjectionOwner {
           : undefined
     if (
       (storedProvider.modelCatalog && pinned && !availableModels.includes(pinned)) ||
+      (storedProvider.type === 'custom' && storedProvider.localModels?.length === 0) ||
       (storedProvider.type === 'lab' && availableModels.length === 0)
     ) {
       throw new Error(

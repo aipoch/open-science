@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { buildConfiguredModelCatalog } from '../../shared/configured-model-catalog'
+import type { ProviderDraft } from '../../shared/settings'
 import {
   resolveReasoningEffortControl,
   resolveReasoningEffortValue
@@ -180,6 +181,44 @@ describe('Magpie local preset metadata sync and override layering', () => {
     expect(catalogEntries.find((entry) => entry.model === 'local/text-only')?.supportsImageInput).toBe(
       false
     )
+  })
+
+  it('reloads an empty Magpie catalog without restoring its retired default model', async () => {
+    let models = ['retired-model']
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ data: models.map((id) => ({ id })) }))
+    )
+    const draft: ProviderDraft = {
+      type: 'custom',
+      localPresetId: 'magpie',
+      name: 'Magpie',
+      baseUrl: 'http://127.0.0.1:3425/v1',
+      apiEndpoints: ['chat-completions'],
+      localModels: [{ id: 'retired-model' }]
+    }
+    const preview = await module.refreshProviderModels({ draft })
+    await module.upsertProvider({ ...draft, catalogDraftToken: preview.draftToken })
+    const { id } = (await repository.getSettings()).providers[0]
+    await repository.setActiveProvider(id, 'retired-model')
+
+    models = []
+    expect(await module.refreshProviderModels({ providerId: id })).toMatchObject({
+      ok: true,
+      models: []
+    })
+    const settings = await new SettingsRepository(dir).getSettings()
+    const [saved] = settings.providers
+    expect(saved).toMatchObject({ localModels: [], modelCatalog: { models: [] } })
+    expect(saved.model).toBeUndefined()
+    expect(settings.activeModel).toBeUndefined()
+    expect(() =>
+      module.resolveRuntimeTarget(
+        saved,
+        { kind: 'required', model: 'retired-model' },
+        getAgentFramework('open-science-agent')
+      )
+    ).toThrow('no longer available')
   })
 
   it('refreshes a saved Magpie provider in place while preserving user overrides and manual models', async () => {

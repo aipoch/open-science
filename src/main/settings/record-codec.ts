@@ -32,6 +32,7 @@ import {
   isLocalProviderPresetId,
   isOfficialVendorId,
   normalizeLocalModelReasoningOverrides,
+  resolveLocalModelCatalogOptions,
   recoverConfiguredProviderModels,
   resolveConfiguredProviderConnection,
   selectConfiguredModelId,
@@ -422,11 +423,19 @@ export const sanitizeProvider = (value: unknown): StoredProvider | undefined => 
     characterCount(model) <= PROVIDER_RESOURCE_LIMITS.modelIdCharacters
   )
     provider.model = model
-  const modelCatalog = decodeModelCatalog(value.modelCatalog)
+  const localPresetId =
+    type === 'custom' && isLocalProviderPresetId(value.localPresetId)
+      ? value.localPresetId
+      : undefined
+  const modelCatalog = decodeModelCatalog(
+    value.modelCatalog,
+    resolveLocalModelCatalogOptions(localPresetId)?.allowEmpty
+  )
   if (type === 'custom') {
-    if (isLocalProviderPresetId(value.localPresetId)) {
-      provider.localPresetId = value.localPresetId
-      const models = decodeLocalProviderModels(value.localModels)
+    if (localPresetId) {
+      provider.localPresetId = localPresetId
+      // 同步确认当前无模型时，保留显式空列表，防止回退到旧默认模型。
+      const models = decodeLocalProviderModels(value.localModels, modelCatalog?.models.length === 0)
       if (models) {
         provider.localModels = normalizeLocalModelReasoningOverrides(
           provider.localPresetId,

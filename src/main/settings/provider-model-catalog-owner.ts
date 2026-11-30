@@ -173,7 +173,9 @@ export class ProviderModelCatalogOwner {
     }
     const entries = result.catalog ?? result.models?.map((id) => ({ id }))
     const attemptedAt = Date.now()
-    const catalog = result.ok ? decodeModelCatalog({ fetchedAt: attemptedAt, models: entries }) : undefined
+    const catalog = result.ok
+      ? decodeModelCatalog({ fetchedAt: attemptedAt, models: entries }, catalogOptions?.allowEmpty)
+      : undefined
     const code = result.ok && !catalog ? 'invalid-response' : result.code
     const catalogStatus: CatalogStatus = {
       attemptedAt,
@@ -255,7 +257,9 @@ export class ProviderModelCatalogOwner {
 
     const entries = result.catalog ?? result.models?.map((id) => ({ id }))
     const attemptedAt = Date.now()
-    const catalog = result.ok ? decodeModelCatalog({ fetchedAt: attemptedAt, models: entries }) : undefined
+    const catalog = result.ok
+      ? decodeModelCatalog({ fetchedAt: attemptedAt, models: entries }, catalogOptions?.allowEmpty)
+      : undefined
     const code = result.ok && !catalog ? 'invalid-response' : result.code
     const catalogStatus: CatalogStatus = {
       attemptedAt,

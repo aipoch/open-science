@@ -18,8 +18,16 @@ export const PROVIDER_MODEL_LIMIT = 2_000
 const isPositiveSafeInteger = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value > 0
 
-export function decodeProviderModels(value: unknown): ProviderModel[] | undefined {
-  if (!Array.isArray(value) || !value.length || value.length > PROVIDER_MODEL_LIMIT) return
+export function decodeProviderModels(
+  value: unknown,
+  allowEmpty = false
+): ProviderModel[] | undefined {
+  if (
+    !Array.isArray(value) ||
+    (!allowEmpty && !value.length) ||
+    value.length > PROVIDER_MODEL_LIMIT
+  )
+    return
   const models: ProviderModel[] = []
   const ids = new Set<string>()
   for (const item of value) {

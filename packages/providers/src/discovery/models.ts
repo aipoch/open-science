@@ -396,7 +396,7 @@ export const listProviderModels = async (
       }
     }
     if (
-      !catalog.size ||
+      (!catalog.size && (!options.allowEmpty || rawCount !== 0)) ||
       (options.knownModelsOnly && !target.knownModelIds?.some((id) => catalog.has(id))) ||
       (options.routes &&
         ![...catalog.values()].some((model) => Object.keys(model.routes ?? {}).length))

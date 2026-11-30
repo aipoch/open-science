@@ -44,6 +44,7 @@ export const resolveProviderEffectiveModel = (
   requestedModel: string | undefined
 ): string | undefined => {
   if (!provider) return undefined
+  if (provider.type === 'custom' && provider.localModels?.length === 0) return undefined
 
   const availableModels = provider.models ?? []
   if (

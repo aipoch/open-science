@@ -65,6 +65,7 @@ export const openCodeCatalog: CatalogRequestOptions = {
 }
 export const magpieCatalog: CatalogRequestOptions = {
   auth: { header: 'authorization', prefix: 'Bearer ', required: false },
+  allowEmpty: true,
   fields: {
     name: 'display_name',
     contextWindow: { anyOf: ['context_window', 'context_length'] },

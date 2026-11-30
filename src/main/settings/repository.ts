@@ -502,9 +502,7 @@ class SettingsRepository {
       }
 
       const localModelIds = catalogPatch.localModels?.map(({ id }) => id)
-      const nextModel = localModelIds?.length
-        ? selectConfiguredModelId(currentProvider.model, localModelIds)
-        : currentProvider.model
+      const nextModel = selectConfiguredModelId(currentProvider.model, localModelIds)
       const revision = currentProvider.configRevision ?? 0
       if (localModelIds && revision >= Number.MAX_SAFE_INTEGER)
         throw new Error('Provider revision limit reached.')
@@ -524,8 +522,7 @@ class SettingsRepository {
         ...(fetchedModels ? { fetchedModels } : {}),
         ...catalogPatch,
         // 本地目录会改写可选模型列表，打开中的草稿必须基于同一版本保存。
-        ...(localModelIds && { configRevision: revision + 1 }),
-        ...(nextModel !== undefined ? { model: nextModel } : {})
+        ...(localModelIds && { configRevision: revision + 1, model: nextModel })
       })
       applied = true
       return {
