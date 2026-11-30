@@ -39,13 +39,11 @@ if ((await host.capabilities()).artifacts) {
 
 For images, use `await host.viewImage({ versionId })` in a foreground `repl_execute` when the capability is available.
 
-## Build and verify the scene
+## Build the scene
 
-When revising a scene, start from its editable source when available. Use reference images to match the subject's silhouette, setting, lighting, framing and level of detail. Preserve source units and identify geometry reconstructed from text or estimated from images.
+Use [Scene production](references/scene-production.md) for scale, geometry, materials, lighting and camera placement. When revising a scene, start from its editable source and match its reference views.
 
-For an immersive scene, fill the opening view with the subject and its surroundings. Keep inspection controls clear of the subject. For a stand-alone object, frame the object itself.
-
-Deliver editable sources and a preview that opens offline. Open the delivered scene, compare its opening view and a second angle with the reference, and check a relevant measurement or control against the source. For moving parts, inspect contact from both sides at several points in the cycle. For an exhibit with linked evidence, open a reference and return to the same room.
+For exhibits that let the viewer inspect figures, tables, papers or Notebook results, use [Research readers](references/readers.md) to connect each exhibit to its source.
 
 ## Publish the HTML scene
 
@@ -60,3 +58,5 @@ For a small, self-contained scene, pass the complete HTML to `write_artifact_fil
 ```
 
 For a scene assembled on disk, pass `source: { kind: 'localPath', path: scenePath }` and the producing run's ID as `producerRunId`.
+
+Deliver the editable source with the offline preview. Apply the [acceptance checks](references/acceptance.md) that cover the delivered asset and its requested interactions.
