@@ -152,6 +152,7 @@ const createHarness = (
     planPause?: Partial<AcpPromptTurnWorkflowOptions['plan']>
     admitPlan?: AcpPromptTurnWorkflowOptions['plan']['admit']
     authorize?: () => TurnSkillHandle | Promise<TurnSkillHandle>
+    notebookInterruptionCause?: AcpPromptTurnWorkflowOptions['environment']['notebookInterruptionCause']
     backend?: AcpBackendGenerationView
     beforePromptDispatch?: AcpPromptTurnWorkflowOptions['environment']['beforePromptDispatch']
     cancellationCheckpoint?: AcpPromptTurnWorkflowOptions['interactions']['cancellationCheckpoint']
@@ -364,6 +365,7 @@ const createHarness = (
       routeNotification,
       diagnosticContext: () => ({}),
       pushUserMessage,
+      notebookInterruptionCause: input.notebookInterruptionCause,
       ...(input.beforePromptDispatch ? { beforePromptDispatch: input.beforePromptDispatch } : {})
     },
     artifacts,
@@ -1320,6 +1322,25 @@ describe('AcpPromptTurnWorkflow', () => {
     expect(handles).not.toHaveProperty('context')
     await handles.disposeArtifact()
     expect(harness.artifacts.dispose).toHaveBeenCalledWith(expect.any(Object))
+  })
+
+  it('marks a cancelled cold Notebook Resume as requiring a new user message', async () => {
+    const intent = new NotebookExecutionIntent({ projectId: 'project-1', sessionId: 's1' })
+    intent.block('originating-execution-context-unavailable')
+    const harness = createHarness({
+      cancellationCheckpoint: async () => 'cancelled',
+      notebookInterruptionCause: (request) =>
+        request === turn && intent.refusalReason === 'originating-execution-context-unavailable'
+          ? 'notebook-authority-lost'
+          : undefined
+    })
+    const turn = withNotebookExecutionIntent(request(), intent)
+
+    await expect(harness.workflow.run(turn, { kind: 'app-continuation' })).resolves.toEqual({
+      stopReason: 'cancelled'
+    })
+
+    expect(harness.finalizer.mock.calls[0][0].interruptionCause).toBe('notebook-authority-lost')
   })
 
   it.each(

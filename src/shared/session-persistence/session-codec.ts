@@ -92,7 +92,8 @@ const sanitizeSessionResumeRecovery = (
   if (
     recovery.cause !== 'app-restart' &&
     recovery.cause !== 'cancelled' &&
-    recovery.cause !== 'connection-lost'
+    recovery.cause !== 'connection-lost' &&
+    recovery.cause !== 'notebook-authority-lost'
   ) {
     return undefined
   }

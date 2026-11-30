@@ -7248,6 +7248,57 @@ describe('ConversationPanel interrupted Session recovery', () => {
     }
   )
 
+  it('replaces an unusable cold Notebook Resume with new-message guidance', () => {
+    const prompt = planOriginMessages()[0]
+    const changeDoc = vi.fn()
+    renderPanel({
+      composer: { actions: { changeDoc } },
+      view: {
+        activeSession: {
+          id: 'session-cold-notebook-resume',
+          projectId: 'project-a',
+          title: 'Cold Notebook Resume',
+          cwd: '/workspace',
+          status: 'error',
+          resumeRecovery: {
+            kind: 'resume-required',
+            promptMessageId: prompt.id,
+            cause: 'notebook-authority-lost'
+          },
+          messages: [
+            {
+              ...prompt,
+              turnOutcome: {
+                kind: 'interrupted',
+                cause: 'notebook-authority-lost',
+                settledAt: 4,
+                recovery: 'resume'
+              }
+            }
+          ],
+          createdAt: 1,
+          updatedAt: 4
+        }
+      },
+      conversation: { availability: { submit: true } }
+    })
+
+    const banner = container.querySelector('[data-slot="session-recovery-notice"]')
+    expect(banner?.textContent).toContain(
+      'Previous Notebook run ended after restart. Send a new message to continue.'
+    )
+    expect(container.querySelector('button[aria-label="Resume session"]')).toBeNull()
+    const useExample = container.querySelector<HTMLButtonElement>(
+      '[data-notice-action="notebook-authority-lost-confirm"]'
+    )
+    expect(useExample?.textContent).toBe('Confirm and use example')
+    act(() => useExample?.click())
+    expect(changeDoc).toHaveBeenCalledWith(docFromText('Continue the current task.'))
+    expect(
+      container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')?.disabled
+    ).toBe(false)
+  })
+
   it('shows message-area progress while the Session resume is in flight', async () => {
     let resolveResume: (() => void) | undefined
     const onResumeSession = vi.fn(

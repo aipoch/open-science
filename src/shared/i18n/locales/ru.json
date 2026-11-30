@@ -9527,6 +9527,10 @@
     "First use the 3d-assets skill in this branch to create a film-ready 3D scene.": "Сначала создайте в этой ветке 3D-сцену для съёмки с помощью навыка 3d-assets.",
     "This branch needs a film-ready 3D scene.": "В этой ветке нужна 3D-сцена для съёмки.",
     "Send this in the conversation, then return once the scene is ready.": "Отправьте это сообщение в диалоге и вернитесь, когда сцена будет готова.",
-    "Use the 3d-assets skill to create a film-ready scene from this conversation and publish it as an artifact.": "Используй навык 3d-assets, чтобы создать по этому диалогу сцену для съёмки, и опубликуй её как артефакт."
+    "Use the 3d-assets skill to create a film-ready scene from this conversation and publish it as an artifact.": "Используй навык 3d-assets, чтобы создать по этому диалогу сцену для съёмки, и опубликуй её как артефакт.",
+    "Walks through a 3D scene with synchronized narration and captions.": "Показывает 3D-сцену с синхронной озвучкой и субтитрами.",
+    "Previous Notebook run ended after restart. Send a new message to continue.": "Предыдущее выполнение Notebook завершилось после перезапуска. Отправьте новое сообщение, чтобы продолжить.",
+    "Confirm and use example": "Подтвердить и использовать пример",
+    "Continue the current task.": "Продолжить текущую задачу."
   }
 }

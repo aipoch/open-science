@@ -262,7 +262,10 @@ const terminalize = (
   event: AcpRuntimeEvent
 ): void => {
   const graph = session.conversationGraph!
-  const cancelled = event.kind === 'stop' && event.text === 'cancelled'
+  const cancelled =
+    event.kind === 'stop' &&
+    event.text === 'cancelled' &&
+    event.interruptionCause !== 'notebook-authority-lost'
   const connectionLost =
     event.kind === 'error' &&
     (event.interruptionCause === 'connection-lost' ||
@@ -270,6 +273,7 @@ const terminalize = (
   const interrupted =
     connectionLost ||
     event.interruptionCause === 'app-restart' ||
+    event.interruptionCause === 'notebook-authority-lost' ||
     event.interruptionCause === 'terminal-commit-failed'
   const failed = event.kind === 'error' || cancelled
   const responses = graph.messages.filter(

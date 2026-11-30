@@ -9370,6 +9370,10 @@
     "First use the 3d-assets skill in this branch to create a film-ready 3D scene.": "Use primero la habilidad 3d-assets en esta rama para crear una escena 3D lista para grabar.",
     "This branch needs a film-ready 3D scene.": "Esta rama necesita una escena 3D lista para grabar.",
     "Send this in the conversation, then return once the scene is ready.": "Envíe este mensaje en la conversación y vuelva cuando la escena esté lista.",
-    "Use the 3d-assets skill to create a film-ready scene from this conversation and publish it as an artifact.": "Use la habilidad 3d-assets para crear una escena lista para grabar a partir de esta conversación y publíquela como artefacto."
+    "Use the 3d-assets skill to create a film-ready scene from this conversation and publish it as an artifact.": "Use la habilidad 3d-assets para crear una escena lista para grabar a partir de esta conversación y publíquela como artefacto.",
+    "Walks through a 3D scene with synchronized narration and captions.": "Recorre una escena 3D con narración y subtítulos sincronizados.",
+    "Previous Notebook run ended after restart. Send a new message to continue.": "La ejecución anterior de Notebook terminó tras reiniciar. Envíe un mensaje nuevo para continuar.",
+    "Confirm and use example": "Confirmar y usar ejemplo",
+    "Continue the current task.": "Continuar con la tarea actual."
   }
 }

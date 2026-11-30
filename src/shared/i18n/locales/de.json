@@ -9186,6 +9186,10 @@
     "First use the 3d-assets skill in this branch to create a film-ready 3D scene.": "Erstellen Sie zuerst in diesem Zweig mit der Fähigkeit 3d-assets eine filmreife 3D-Szene.",
     "This branch needs a film-ready 3D scene.": "Dieser Zweig benötigt eine 3D-Szene für die Aufnahme.",
     "Send this in the conversation, then return once the scene is ready.": "Senden Sie diese Nachricht in der Konversation und kehren Sie zurück, sobald die Szene bereit ist.",
-    "Use the 3d-assets skill to create a film-ready scene from this conversation and publish it as an artifact.": "Erstelle mit der Fähigkeit 3d-assets aus dieser Konversation eine 3D-Szene für die Aufnahme und veröffentliche sie als Artefakt."
+    "Use the 3d-assets skill to create a film-ready scene from this conversation and publish it as an artifact.": "Erstelle mit der Fähigkeit 3d-assets aus dieser Konversation eine 3D-Szene für die Aufnahme und veröffentliche sie als Artefakt.",
+    "Walks through a 3D scene with synchronized narration and captions.": "Führt mit synchroner Erzählung und Untertiteln durch eine 3D-Szene.",
+    "Previous Notebook run ended after restart. Send a new message to continue.": "Vorheriger Notebook-Lauf nach Neustart beendet. Senden Sie eine neue Nachricht, um fortzufahren.",
+    "Confirm and use example": "Bestätigen und Beispiel verwenden",
+    "Continue the current task.": "Aktuelle Aufgabe fortsetzen."
   }
 }

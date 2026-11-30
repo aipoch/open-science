@@ -632,6 +632,28 @@ describe('runtime Session structural sharing', () => {
 })
 
 describe('runtime Session projection', () => {
+  it('requires a new message only after a lost Notebook authority cancels the resumed turn', () => {
+    const { session, scope } = fixture()
+    const result = applyRuntimeSessionEvents(session, scope, [
+      event('stop', {
+        id: 'cold-notebook-resume',
+        timestamp: 4,
+        text: 'cancelled',
+        interruptionCause: 'notebook-authority-lost'
+      })
+    ])
+    expect(result.resumeRecovery).toEqual({
+      kind: 'resume-required',
+      cause: 'notebook-authority-lost',
+      promptMessageId: scope.promptMessageId
+    })
+    expect(result.messages[0].turnOutcome).toMatchObject({
+      kind: 'interrupted',
+      cause: 'notebook-authority-lost',
+      recovery: 'resume'
+    })
+  })
+
   it('projects an unexpected ACP close as a resumable, non-reportable interruption without provider wording', () => {
     const { session, scope } = fixture()
     const result = applyRuntimeSessionEvents(session, scope, [

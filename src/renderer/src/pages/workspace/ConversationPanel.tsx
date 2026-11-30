@@ -683,6 +683,11 @@ const ConversationPanel = ({
     const validation = validateAnnotations(annotations, docToText(nextDoc))
     onSetComposerError(validation ? annotationValidationMessage(validation, t) : null)
   }
+  const onNotebookAuthorityLostConfirm = (): void => {
+    if (!canEditDraft) return
+    onValidatedDraftDocChange(docFromText(t('Continue the current task.')), undefined, false)
+    window.dispatchEvent(new CustomEvent(FOCUS_COMPOSER_EVENT))
+  }
   const {
     availability: {
       submit: canSendMessage,
@@ -2126,6 +2131,7 @@ const ConversationPanel = ({
                   }
                   notices={composerNotices.notices}
                   handlers={noticeHandlers}
+                  onNotebookAuthorityLostConfirm={onNotebookAuthorityLostConfirm}
                   onDismiss={composerNotices.dismiss}
                   persistence={
                     persistenceBlocked
