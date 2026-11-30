@@ -10772,6 +10772,7 @@ it.each(['question', 'delegated question', 'plan', 'permission', 'delegated perm
   'does not reactivate an imported historical %s',
   async (kind) => {
     window.api.researchVideo = {
+      start: vi.fn(),
       status: vi.fn().mockResolvedValue({})
     } as unknown as typeof window.api.researchVideo
     const activeSession: ChatSession = {
@@ -10844,6 +10845,7 @@ it.each(['question', 'delegated question', 'plan', 'permission', 'delegated perm
     expect(importedHistory?.textContent).not.toContain('Imported on')
     expect(importedHistory?.textContent).toContain('View replay')
     expect(importedHistory?.textContent).toContain('Generate research film')
+    expect(window.api.researchVideo.start).not.toHaveBeenCalled()
     expect(getConversationHeader().textContent).not.toContain('Generate research film')
     expect(getConversationHeader().querySelector('[aria-label="Play research film"]')).toBeNull()
     expect(importedHistory?.textContent).toContain('Fork to continue')

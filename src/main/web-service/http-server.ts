@@ -1000,6 +1000,34 @@ const taskError = (response: ServerResponse, error: unknown): void => {
   })
 }
 
+// Only this fixed bridge shares the application's origin. Film bytes execute in a data
+// document so a 3D player's nested srcdoc frames can share its opaque origin.
+const filmBootstrap = `<script>
+onmessage = event => {
+  if (event.source !== parent || !(event.data instanceof ArrayBuffer)) return
+  onmessage = null
+  document.open()
+  document.write(new TextDecoder().decode(event.data))
+  document.close()
+}
+parent.postMessage('film-frame-ready', '*')
+</script>`
+const filmViewer = `<!doctype html><meta charset="utf-8"><style>
+html,body,iframe{width:100%;height:100%;margin:0;border:0;display:block}
+</style><script>
+let bytes, ready = false
+onmessage = event => {
+  const frame = document.querySelector('iframe').contentWindow
+  if (event.source === parent && event.origin === location.origin && event.data instanceof ArrayBuffer) bytes = event.data
+  if (event.source === frame && event.origin === 'null' && event.data === 'film-frame-ready') ready = true
+  if (bytes && ready) {
+    onmessage = null
+    frame.postMessage(bytes, '*', [bytes])
+    bytes = undefined
+  }
+}
+</script><iframe sandbox="allow-scripts allow-same-origin" src="data:text/html;base64,${Buffer.from(filmBootstrap).toString('base64')}"></iframe>`
+
 const streamPreview = async (
   request: IncomingMessage,
   response: ServerResponse,
@@ -1990,6 +2018,18 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
         url.searchParams.delete('token')
         response.writeHead(302, { location: `${url.pathname}${url.search}${url.hash}` })
         response.end()
+        return
+      }
+
+      if (url.pathname === '/film-viewer' && request.method === 'GET') {
+        response.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy':
+            "default-src 'none'; script-src 'unsafe-inline' data: blob:; style-src 'unsafe-inline'; frame-src data: about:; img-src data: blob:; font-src data:; media-src data: blob:; worker-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+        })
+        response.end(filmViewer)
         return
       }
 

@@ -8,6 +8,8 @@ import type {
 import type {
   ResearchVideoActiveSession,
   ResearchVideoPresentationRequest,
+  FilmClientStatus,
+  FilmPreviewRequest,
   ResearchVideoStartRequest,
   ResearchVideoStatusRequest,
   ResearchVideoPresentationStatus
@@ -206,18 +208,21 @@ export const previewDeleteContracts = {
     'preview-resources',
     ['research-video:active-sessions', LOCAL]
   ),
+  'researchVideo.acquirePreview': callable<
+    (request: FilmPreviewRequest) => Promise<ManagedPreviewResource>
+  >()('preview-resources', ['research-video:acquire-preview']),
   'researchVideo.start': callable<
-    (request: ResearchVideoStartRequest) => Promise<ResearchVideoPresentationStatus>
-  >()('preview-resources', ['research-video:start', LOCAL]),
+    (request: ResearchVideoStartRequest) => Promise<FilmClientStatus>
+  >()('preview-resources', ['research-video:start']),
   'researchVideo.status': callable<
-    (request: ResearchVideoStatusRequest) => Promise<ResearchVideoPresentationStatus>
-  >()('preview-resources', ['research-video:status', LOCAL]),
+    (request: ResearchVideoStatusRequest) => Promise<FilmClientStatus>
+  >()('preview-resources', ['research-video:status']),
   'researchVideo.remove': callable<
     (request: ResearchVideoPresentationRequest) => Promise<ResearchVideoPresentationStatus>
   >()('preview-resources', ['research-video:remove', LOCAL]),
   'researchVideo.cancel': callable<(request: ResearchVideoPresentationRequest) => Promise<void>>()(
     'preview-resources',
-    ['research-video:cancel', LOCAL]
+    ['research-video:cancel']
   ),
   'researchVideo.onActivityChanged': callable<
     (listener: (sessions: readonly ResearchVideoActiveSession[]) => void) => RemoveListener
