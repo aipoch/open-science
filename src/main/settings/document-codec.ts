@@ -1,4 +1,8 @@
-import { configuredProviderConnectionKind, selectConfiguredModelId } from '@aipoch/providers'
+import {
+  configuredProviderConnectionKind,
+  selectConfiguredModelId,
+  selectSyncedLocalModel
+} from '@aipoch/providers'
 import { computePythonSelectionSchema } from '../../shared/compute-python-runtime'
 import { isAbsolute } from 'node:path'
 import { classificationSettingsSchema } from './classification-config'
@@ -297,11 +301,17 @@ const sanitizeSettings = (value: unknown): StoredSettings => {
   const activeProvider = providers.find((provider) => provider.id === activeProviderId)
   if (activeProvider) {
     settings.activeProviderId = activeProvider.id
-    let activeModel = asString(value.activeModel) ?? activeProvider.model
+    const savedActiveModel = asString(value.activeModel)
+    let activeModel = savedActiveModel ?? activeProvider.model
     if (activeProvider.type === 'custom' && activeProvider.localModels) {
       const availableIds = activeProvider.localModels.map(({ id }) => id)
-      if (!activeModel || !availableIds.includes(activeModel))
-        activeModel = selectConfiguredModelId(activeProvider.model, availableIds)
+      if (!savedActiveModel || !availableIds.includes(savedActiveModel)) {
+        const syncedIds =
+          activeProvider.modelCatalog?.models.map(({ id }) => id) ?? activeProvider.fetchedModels
+        activeModel =
+          selectSyncedLocalModel(activeProvider.model, availableIds, syncedIds) ??
+          selectConfiguredModelId(activeProvider.model, availableIds)
+      }
     } else if (
       activeProvider.type === 'official' &&
       configuredProviderConnectionKind(activeProvider.vendorId)

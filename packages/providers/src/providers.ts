@@ -66,6 +66,7 @@ export {
   resolveLocalModelCapabilities,
   resolveLocalModelCatalogOptions,
   resolveLocalModelDiscoveryUrl,
+  selectSyncedLocalModel,
   type LocalModelOverride,
   type LocalModelPreset,
   type LocalProviderPresetId,

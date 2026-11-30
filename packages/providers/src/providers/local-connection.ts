@@ -119,6 +119,17 @@ export function resolveLocalModelCapabilities<TReasoningPreset extends string = 
   }
 }
 
+/** 从仍可选的同步模型中选择回退项，优先使用提供商默认模型。 */
+export function selectSyncedLocalModel(
+  defaultModel: string | undefined,
+  availableIds: readonly string[],
+  syncedIds?: readonly string[]
+): string | undefined {
+  return defaultModel && availableIds.includes(defaultModel) && syncedIds?.includes(defaultModel)
+    ? defaultModel
+    : syncedIds?.find((id) => availableIds.includes(id))
+}
+
 /** Merge refreshed local catalog entries while keeping manual rows and user overrides intact. */
 export function mergeLocalCatalogModels<
   TModel extends { id: string },

@@ -18,7 +18,8 @@ import {
   configuredProviderConnectionKind,
   getOfficialVendor,
   sameConfiguredProviderConnection,
-  selectConfiguredModelId
+  selectConfiguredModelId,
+  selectSyncedLocalModel
 } from '@aipoch/providers'
 import type { LanguagePreference } from '../../shared/locale'
 import type { PackageMirror } from '../../shared/mirror'
@@ -158,15 +159,6 @@ const sameCatalogTarget = (left: StoredProvider, right: StoredProvider): boolean
   ((!left.cloudflare && !left.manualConnection) || left.model === right.model) &&
   left.keyRef === right.keyRef &&
   isDeepStrictEqual(left.catalogParameters ?? {}, right.catalogParameters ?? {})
-
-const selectSyncedLocalModel = (
-  defaultModel: string | undefined,
-  availableIds: readonly string[],
-  syncedIds: readonly string[] | undefined
-): string | undefined =>
-  defaultModel && availableIds.includes(defaultModel) && syncedIds?.includes(defaultModel)
-    ? defaultModel
-    : syncedIds?.find((id) => availableIds.includes(id))
 
 // Stable mutation facade; the document store owns atomic IO, and secrets stay above this layer.
 class SettingsRepository {
