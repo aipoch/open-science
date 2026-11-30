@@ -316,17 +316,27 @@ it('keeps scene navigation buttons visible and seekable in preview mode', async 
     const buttons = [
       ...window.document.querySelectorAll<HTMLButtonElement>('#controls .dv-scene-button')
     ]
+    // JSDOM has no layout engine. Supply the measured height of three wrapped rows.
+    const controls = window.document.getElementById('controls')!
+    Object.defineProperty(controls, 'offsetHeight', { value: 100 })
+    Object.defineProperty(window, 'innerWidth', { value: 640 })
+    Object.defineProperty(window, 'innerHeight', { value: 360 })
+    window.dispatchEvent(new preview.window.Event('resize'))
+    const stageRoot = window.document.getElementById('root')!
+    expect(parseFloat(stageRoot.style.height)).toBeCloseTo(220)
+    expect(parseFloat(stageRoot.style.width)).toBeCloseTo((220 * 16) / 9)
     expect(buttons.map((b) => b.textContent)).toEqual(
       timeline.scenes.map((scene: { id: string }) => scene.id)
     )
-    for (const button of buttons)
-      expect(window.getComputedStyle(button).display).not.toBe('none')
+    for (const button of buttons) expect(window.getComputedStyle(button).display).not.toBe('none')
     expect(window.__replayState()).toMatchObject({ kind: 'opening' })
     buttons[2].click()
     const targetStart = Number(timeline.scenes[2].start)
     expect(window.__replayState()).toMatchObject({ sourceId: 'm2', kind: 'conversation' })
     expect(window.__replayState().time).toBeGreaterThanOrEqual(targetStart)
-    const scrubber = window.document.querySelector<HTMLInputElement>('#controls input[type="range"]')
+    const scrubber = window.document.querySelector<HTMLInputElement>(
+      '#controls input[type="range"]'
+    )
     expect(Number(scrubber?.value)).toBeGreaterThanOrEqual(targetStart)
     buttons[1].click()
     expect(window.__replayState()).toMatchObject({ sourceId: 'm1', kind: 'prompt' })
