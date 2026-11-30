@@ -5,17 +5,25 @@ description: Create or revise editable 3D assets and interactive scenes from the
 
 ## Read evidence from the current Session
 
-Start with the visible request, corrections and attachments. When context is missing, use the JavaScript control tool `repl_execute` with the Host SDK. Use the invoking Session, Frame and Branch IDs for `sessionId`, `frameId` and `branchId` below. Keep these Host calls out of the delivered HTML so the scene works offline.
+Start with the visible request, corrections and attachments. When earlier evidence is needed, use the Host SDK in the JavaScript control tool `repl_execute`. Keep these calls out of the delivered HTML so the scene works offline. If the invoking Frame IDs are missing, inspect the Project's Frame metadata first:
 
 ```js
-const caps = await host.capabilities()
-if (caps.frames) {
-  const scope = { sessionId, branchId }
-  const page = await host.frames.get(frameId, scope)
-  console.log(page.transcript)
-  // When the referenced turn is older, pass this cursor in the next scoped read.
-  const before = page.transcript.previousCursor
-  if (before) console.log((await host.frames.get(frameId, { ...scope, before })).transcript)
+if ((await host.capabilities()).frames) {
+  console.log(await host.frames.list({ rootsOnly: false }))
+}
+```
+
+Match the invoking Session and Frame against the visible conversation context. Follow `nextCursor` with the list option `cursor` if needed. If the identity is ambiguous, use the visible evidence and identify the missing input. In a new call, replace the two string placeholders below with the confirmed IDs. If the invocation supplies a Branch ID, include it as `branchId` in the first read. Otherwise the Host returns the Frame's active Branch. Pin subsequent reads to the Branch returned by the first read.
+
+```js
+const sessionId = '<confirmed Session ID>'
+const frameId = '<confirmed Frame ID>'
+const page = await host.frames.get(frameId, { sessionId })
+console.log(page.transcript)
+const before = page.transcript.previousCursor
+if (before) {
+  const branchId = page.branch.branchId
+  console.log((await host.frames.get(frameId, { sessionId, branchId, before })).transcript)
 }
 ```
 
@@ -23,6 +31,7 @@ For a Version identified on this conversation path, use its immutable `versionId
 
 ```js
 if ((await host.capabilities()).artifacts) {
+  const versionId = '<Version ID from the selected conversation path>'
   const sourcePath = await host.artifactPath(versionId)
   console.log(sourcePath)
 }
