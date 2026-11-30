@@ -7,12 +7,12 @@ import { OPS, getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import type { PDFPageProxy } from 'pdfjs-dist'
 import type { TextItem } from 'pdfjs-dist/types/src/display/api.js'
 import { afterAll, beforeAll, expect, it } from 'vitest'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
-import { getPdfTranslationTextContent } from '../../src/reader/text-content.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
+import { getPdfTranslationTextContent } from '../../src/reader/extraction/text-content.js'
 import {
   readNativeType3Navigation,
   readOutlierFontNavigation
-} from '../../src/reader/outlier-font-navigation.js'
+} from '../../src/reader/native/outlier-font-navigation.js'
 
 type Fixture = {
   font: Record<string, unknown>

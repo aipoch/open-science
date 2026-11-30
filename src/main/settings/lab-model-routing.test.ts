@@ -108,12 +108,35 @@ describe('Lab provider model routing', () => {
     ])
   })
 
+  it('chooses an implicit Lab model compatible with the Agent', () => {
+    const stored = buildLabProviderRecord('https://lab.example.com', {
+      user: { id: 'usr_1' },
+      device: { id: 'dev_1' },
+      models: [
+        { id: 'gemini', protocols: ['gemini'] },
+        { id: 'haiku', protocols: ['messages'] },
+        { id: 'responses', protocols: ['responses'] }
+      ]
+    })
+    const projection = new ProviderRuntimeProjectionOwner()
+    const framework = { id: 'codex', supportedApiTypes: ['responses'] } as const
+    expect(
+      projection.resolveRuntimeTarget(stored, { kind: 'configured' }, framework)
+    ).toMatchObject({
+      effectiveModel: 'lab:responses',
+      frameworkCompatible: true
+    })
+    expect(
+      projection.resolveRuntimeTarget(stored, { kind: 'required', model: 'lab:haiku' }, framework)
+    ).toMatchObject({ effectiveModel: 'lab:haiku', frameworkCompatible: false })
+  })
+
   it('rejects a model gateway outside the configured deployment', () => {
     expect(() =>
       buildLabProviderRecord('https://lab.example.com', {
         user: { id: 'usr_1' },
         device: { id: 'dev_1' },
-        models: [{ id: 'research-default', protocol: 'openai' }],
+        models: [{ id: 'research-default', protocols: ['chat-completions'] }],
         model_base_url: 'https://evil.example/v1'
       })
     ).toThrow('Lab model_base_url must stay on the configured deployment.')

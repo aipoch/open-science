@@ -3,10 +3,10 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 
 const { associateFigures, recoverNativePeerFigureBarrier } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const { nativeCaptionedRasterVectorStrip } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-captioned-illustration.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/captioned-illustration.mjs')).href
 )
 
 const image = (rect: number[]): { kind: string; normalizedRect: number[] } => ({

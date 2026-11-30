@@ -145,7 +145,8 @@ describe('WorkspaceSidebar mobile session gestures', () => {
   it('closes the drawer like conversation export without opening the film’s target session', async () => {
     const sidebar = await mountSessionGestureSidebar()
     const status = vi.fn(async () => ({}))
-    vi.stubGlobal('api', { ...window.api, researchVideo: { status } })
+    const start = vi.fn()
+    vi.stubGlobal('api', { ...window.api, researchVideo: { status, start } })
     try {
       const row = sidebar.container.querySelector<HTMLElement>('[data-session-id="second"]')!
       await act(async () => row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })))
@@ -155,6 +156,7 @@ describe('WorkspaceSidebar mobile session gestures', () => {
       expect(sidebar.container.querySelector('aside')?.hasAttribute('inert')).toBe(true)
       expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Research film')
       expect(status).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'second' }))
+      expect(start).not.toHaveBeenCalled()
       expect(sidebar.onOpenSession).not.toHaveBeenCalled()
     } finally {
       sidebar.cleanup()

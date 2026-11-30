@@ -400,6 +400,7 @@ const packageFeatureSchema = z.enum([
   'ro-crate',
   'content-dedupe',
   'research-film',
+  'scene-video-film',
   'log-evidence',
   'compute-log-evidence',
   'web-evidence-v2',

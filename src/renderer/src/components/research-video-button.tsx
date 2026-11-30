@@ -28,21 +28,23 @@ import {
   ListVideo,
   MessageSquare,
   Terminal,
-  FileCheck2
+  FileCheck2,
+  Box
 } from 'lucide-react'
 import { Trans, useTranslation } from 'react-i18next'
 import { Button } from './ui/button'
 import { ErrorNotice } from './error-notice'
 import { DownloadProgressLine } from './DownloadProgressLine'
 import { ResearchVideoProgressLine } from './research-video-progress'
+import { assertResearchVideoPlayerSize } from '@aipoch/research-film/contracts'
 import { localModelDownloadProgress, type LocalModelSnapshot } from '../../../shared/local-models'
 import type {
-  ResearchVideoPresentation,
+  FilmClientResult as ResearchVideoPresentation,
   ResearchVideoPresentationRequest,
-  ResearchVideoPresentationStatus,
+  FilmClientStatus as ResearchVideoPresentationStatus,
   ResearchFilmMode
 } from '../../../shared/research-video-presentation'
-import { isDesktopRenderer } from '@/lib/interface-scale'
+import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
@@ -152,7 +154,7 @@ type FilmButtonProps = ResearchVideoPresentationRequest & {
   ) => React.ReactNode
 }
 
-const filmModes = ['research-explanation', 'operation-replay'] as const
+const filmModes = ['research-explanation', 'operation-replay', 'scene-video'] as const
 
 function FilmModeIllustration({ mode }: { mode: ResearchFilmMode }): React.JSX.Element {
   return (
@@ -173,7 +175,7 @@ function FilmModeIllustration({ mode }: { mode: ResearchFilmMode }): React.JSX.E
             <span className="h-1 w-2/3 rounded-full bg-muted-foreground/25" />
           </span>
         </span>
-      ) : (
+      ) : mode === 'operation-replay' ? (
         <span className="relative grid w-full max-w-36 gap-1.5">
           <span className="absolute inset-y-2 left-[9px] w-px bg-primary/30" />
           {[MessageSquare, Terminal, FileCheck2].map((Icon, index) => (
@@ -184,6 +186,12 @@ function FilmModeIllustration({ mode }: { mode: ResearchFilmMode }): React.JSX.E
               </span>
             </span>
           ))}
+        </span>
+      ) : (
+        <span className="grid w-full max-w-36 place-items-center gap-2">
+          <Box className="size-12 stroke-[1.4]" aria-hidden="true" />
+          <span className="h-1.5 w-3/4 rounded-full bg-primary/45" />
+          <span className="h-1 w-1/2 rounded-full bg-muted-foreground/25" />
         </span>
       )}
     </span>
@@ -196,7 +204,12 @@ function filmRequest(
   branchId: string | undefined,
   mode: ResearchFilmMode
 ): ResearchVideoPresentationRequest {
-  return { projectId, sessionId, branchId, ...(mode === 'operation-replay' ? { mode } : {}) }
+  return {
+    projectId,
+    sessionId,
+    branchId,
+    ...(mode !== 'research-explanation' ? { mode } : {})
+  }
 }
 
 export function ResearchVideoButton(props: FilmButtonProps): React.JSX.Element | null {
@@ -212,6 +225,72 @@ export function ResearchVideoDialog(
   props: ResearchVideoPresentationRequest & { onDismiss: () => void }
 ): React.JSX.Element {
   return <ResearchVideoModeButton {...props} renderTrigger={() => null} />
+}
+
+function RemoteFilmPlayer({
+  scope,
+  film,
+  onClose
+}: {
+  scope: ResearchVideoPresentationRequest
+  film: ResearchVideoPresentation
+  onClose: () => void
+}): React.JSX.Element {
+  const { t } = useTranslation()
+  const frame = useRef<HTMLIFrameElement>(null)
+  const [viewer, setViewer] = useState<Window | null>(null)
+  const [failed, setFailed] = useState(false)
+  const { projectId, sessionId, branchId, mode = 'research-explanation' } = scope
+  useEffect(() => {
+    if (!viewer) return
+    const controller = new AbortController()
+    const load = async (): Promise<void> => {
+      const resource = await window.api.researchVideo.acquirePreview({
+        projectId,
+        sessionId,
+        branchId,
+        mode,
+        filmId: film.id
+      })
+      try {
+        assertResearchVideoPlayerSize(resource.size)
+        const response = await fetch(resource.url, { signal: controller.signal })
+        if (!response.ok) throw new Error()
+        const bytes = await response.arrayBuffer()
+        if (!controller.signal.aborted) viewer.postMessage(bytes, location.origin, [bytes])
+      } finally {
+        await window.api.previewResources
+          .release({ resourceId: resource.id })
+          .catch(() => undefined)
+      }
+    }
+    void load().catch(() => {
+      if (!controller.signal.aborted) setFailed(true)
+    })
+    return () => controller.abort()
+  }, [viewer, projectId, sessionId, branchId, mode, film.id])
+  return (
+    <WorkflowDialogFrame
+      title={film.title}
+      onClose={onClose}
+      busy={false}
+      footer={null}
+      className="w-[min(1200px,95vw)]"
+    >
+      {failed ? (
+        <ErrorNotice title={t("HTML couldn't be read for preview")} />
+      ) : (
+        <iframe
+          ref={frame}
+          title={film.title}
+          src="/film-viewer"
+          className="h-[70vh] w-full border-0"
+          sandbox="allow-scripts allow-same-origin"
+          onLoad={() => setViewer(frame.current?.contentWindow ?? null)}
+        />
+      )}
+    </WorkflowDialogFrame>
+  )
 }
 
 function ResearchVideoModeButton({
@@ -280,7 +359,8 @@ function ResearchVideoModeButton({
   const settingsAfterClose = useRef(false)
   const statusVersion = useRef<Record<ResearchFilmMode, number>>({
     'research-explanation': 0,
-    'operation-replay': 0
+    'operation-replay': 0,
+    'scene-video': 0
   })
   const live = useRef(true)
   const resetFilmScope = (): void => {
@@ -416,7 +496,12 @@ function ResearchVideoModeButton({
       {label}
     </button>
   )
-  const desktop = isDesktopRenderer()
+  const remote = isRemoteWebSurface()
+  const [remoteFilm, setRemoteFilm] = useState<{
+    film: ResearchVideoPresentation
+    scope: ResearchVideoPresentationRequest
+  }>()
+  const filmAvailable = Boolean(window.api?.researchVideo?.start)
   const wasInstalling = useEffectEvent((target: ResearchFilmMode) => mode === target && installing)
   const watching = Object.values(statuses).some(filmInProgress)
   const pollingDelay = useEffectEvent((next: ResearchVideoPresentationStatus): number =>
@@ -432,7 +517,7 @@ function ResearchVideoModeButton({
     return true
   })
   useEffect(() => {
-    if (!desktop) return
+    if (!filmAvailable) return
     live.current = true
     let subscribed = true
     // Each mode can settle independently. A slow read for one film does not block the other.
@@ -448,7 +533,7 @@ function ResearchVideoModeButton({
           failures = 0
           delay = pollingDelay(next)
           const refreshedModel =
-            subscribed && wasInstalling(target) && !next.narrationDownload
+            subscribed && !remote && wasInstalling(target) && !next.narrationDownload
               ? await window.api.localModels.getSnapshot('research-narration')
               : undefined
           if (subscribed && version === statusVersion.current[target] && !followRunningFilm(next)) {
@@ -480,7 +565,7 @@ function ResearchVideoModeButton({
       subscribed = false
       stopPolling.forEach((stop) => stop())
     }
-  }, [projectId, sessionId, viewedBranchId, desktop, open, watching])
+  }, [projectId, sessionId, viewedBranchId, filmAvailable, open, watching, remote])
   const checkSelectedReadiness = useEffectEvent(() => {
     let current = true
     const version = ++statusVersion.current[mode]
@@ -503,9 +588,9 @@ function ResearchVideoModeButton({
     }
   })
   useEffect(() => {
-    if (open && desktop) return checkSelectedReadiness()
+    if (open && filmAvailable) return checkSelectedReadiness()
     return undefined
-  }, [open, desktop, viewedBranchId])
+  }, [open, filmAvailable, viewedBranchId])
   const selectMode = (next: ResearchFilmMode): void => {
     if (next === mode) return
     wasDeleting.current = false
@@ -549,6 +634,11 @@ function ResearchVideoModeButton({
       if (resume) {
         if (current.canResume)
           setStatus(await window.api.researchVideo.start({ ...request, resume: true }))
+        return
+      }
+      if (remote) {
+        if (!current.canResume || regenerate)
+          setStatus(await window.api.researchVideo.start(request))
         return
       }
       const snapshot = await window.api.localModels.getSnapshot('research-narration')
@@ -614,6 +704,11 @@ function ResearchVideoModeButton({
     }
   }
   const preview = (result: ResearchVideoPresentation): void => {
+    if (remote) {
+      setRemoteFilm({ film: result, scope: request })
+      return
+    }
+    if (!result.playerPath) return
     usePreviewWorkbenchStore.getState().upsertAndActivateItem({
       id: `research-video-${result.id}-player`,
       type: 'file',
@@ -621,6 +716,7 @@ function ResearchVideoModeButton({
       projectId,
       sessionId,
       path: result.playerPath,
+      researchFilmDuration: result.duration,
       name: researchVideoFilename(result.title, 'html'),
       title: result.title,
       format: 'html'
@@ -632,7 +728,7 @@ function ResearchVideoModeButton({
     setMode(mode)
     setOpen(true)
   }
-  if (!desktop) return renderTrigger ? <>{renderTrigger(undefined, triggerState)}</> : null
+  if (!filmAvailable) return renderTrigger ? <>{renderTrigger(undefined, triggerState)}</> : null
   return (
     <>
       <span ref={triggerRef} className="contents">
@@ -681,7 +777,7 @@ function ResearchVideoModeButton({
             }
           }}
           // Let the panel reveal the full layout without shrinking the scroll area mid-transition.
-          className="w-[min(480px,calc(100vw-2rem))] *:h-auto *:flex-none"
+          className="w-[min(720px,calc(100vw-2rem))] *:h-auto *:flex-none"
           footer={
             !statusLoaded ? (
               !diagnostic && (
@@ -814,7 +910,7 @@ function ResearchVideoModeButton({
                         {t('Retry', { context: 'step' })}
                       </Button>
                     )}
-                    {status.result && (
+                    {status.result && !remote && (
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
                           <Button
@@ -848,18 +944,21 @@ function ResearchVideoModeButton({
         >
           <div className={`${dialogBodyClassName} min-h-0 overflow-y-auto`} data-workflow-body>
             <div className="space-y-4" data-workflow-content>
-              <div
-                className="grid gap-3 min-[420px]:grid-cols-2"
-                role="group"
-                aria-label={t('Film mode')}
-              >
+              <div className="grid gap-3 sm:grid-cols-3" role="group" aria-label={t('Film mode')}>
                 {filmModes.map((value) => {
                   const isExplanation = value === 'research-explanation'
-                  const label = isExplanation ? t('Research explanation') : t('Operation replay')
+                  const isReplay = value === 'operation-replay'
+                  const label = isExplanation
+                    ? t('Research explanation')
+                    : isReplay
+                      ? t('Operation replay')
+                      : t('Scene video')
                   const description = isExplanation
                     ? t('Explains the research question, methods, and findings with visuals.')
-                    : t('Replays the conversation, actions, and results in order.')
-                  const Icon = isExplanation ? BookOpen : ListVideo
+                    : isReplay
+                      ? t('Replays the conversation, actions, and results in order.')
+                      : t('Walks through a 3D scene with synchronized narration and captions.')
+                  const Icon = isExplanation ? BookOpen : isReplay ? ListVideo : Box
                   const descriptionId = `${modeDescriptionId}-${value}`
                   return (
                     <button
@@ -1012,6 +1111,13 @@ function ResearchVideoModeButton({
             </div>
           </div>
         </WorkflowDialogFrame>
+      )}
+      {open && remoteFilm && (
+        <RemoteFilmPlayer
+          film={remoteFilm.film}
+          scope={remoteFilm.scope}
+          onClose={() => setRemoteFilm(undefined)}
+        />
       )}
     </>
   )

@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { reconcileNativeRuledStubBands } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-sparse-comparison-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-sparse-comparison-grid.mjs')).href
 )
 type Fixture = ReturnType<typeof JSON.parse>
 

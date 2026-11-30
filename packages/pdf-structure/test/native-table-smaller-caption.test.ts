@@ -6,13 +6,13 @@ const { anonymousSmallerTableCaption } = await import(
   pathToFileURL(resolve('test/fixtures/smaller-table-caption.mjs')).href
 )
 const { findCaptionCandidates, applyRuledCaptionRecovery } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
 const { associateTableCaptions } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const { nativePageTextPacketInventory } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
 
 it('retains the complete smaller-font paragraph above a closed native numeric table', async () => {

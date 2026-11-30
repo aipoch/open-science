@@ -213,13 +213,16 @@ describe('Auto operation completeness against real tool registrations', () => {
         // Directory discovery publishes its existing result fields using the MCP default dialect.
         // Output paging reads one persisted Run through the existing session-scoped state route.
         // Paging and handoff extraction project results only; no Auto operation branch changed.
+        // notebook_restart describes starting fresh on the next execution. Its schema and dispatch are unchanged.
+        // Reviewed: memory refusals carry a code and ask for a new message through the existing
+        // tool schemas, RPC dispatch and authorization paths.
         'notebook/mcp-server.ts':
-          '246821c41c360ed03b33b39d42dd5600d2339edc245814f1acb4949b052b187e',
+          'f37d0dd8b0811b653b95c6a8742c0b75a61ef086da629564a112734252515086',
 
-        // Reviewed: invalid-plan errors carry repair guidance; the handler call, its result and the
-        // Plan operation dispositions are unchanged.
+        // Reviewed: explicit decisions take precedence over legacy approval and still reach
+        // the existing Plan authorization checks. Decisions mixed with Plan content are rejected.
         'session-plan/plan-mcp-server.ts':
-          '1451e969ed1af4ddea333c4005f11713d39f8590083099c0ce3c73b47937d326',
+          'b855d00999c97ace5f7b319bc973232a15542f133f25a48afe95bb65eaef2c66',
         // Reviewed: import errors carry codes and next steps; the schema and preview handoff are unchanged.
         'skills/mcp-server.ts': '75e23698e0b11be9919ae224e1516ba82241aa703a20ae29c50448c35ce1d8da',
         // Reviewed: strict shared inputs enter the host-owned route. Search sends queries to
@@ -239,10 +242,9 @@ describe('Auto operation completeness against real tool registrations', () => {
       sharedContracts: {
         activityDeclaration: '1739b6cfadd2912aa53f4d11bf69d908da37d5f822476a998b928e9de7ddffdc',
         literatureDiscovery: '3ded9eab859b472f0d20d7a232c8971a517f3b493db318efb0a07753278fdee6',
-        planSchema: '16f6ba38e7ae9320c2fb9d1a215592c11ada256781882e5e3f16336eb303cfb7',
-        // Reviewed: Task decision receipts and branch identity extend the Plan response types.
-        // The generated Plan schema and Auto operation classifier still validate the same inputs.
-        planValidation: 'c20f73fec42da43bccadf93b575910aebf4820a826730da53e0a1db1036c5495',
+        planSchema: 'c2ad11adc69debd0b7bc3ef591f1b6f4f7b50f3a80e7ecb35158788878dbe002',
+        // Reviewed: the MCP handler and Auto classifier share explicit-decision precedence.
+        planValidation: '5aec4540357ad278d0f7a836a67a3f275a5a8a08a30718521f5d13fc11a3f72c',
         // Reviewed: strict search/fetch inputs reject provider, network and replay options.
         // Bounded attempts, usage and provenance fields grant no permission or execution authority.
         // The saved-envelope reader validates results for evidence and presentation.

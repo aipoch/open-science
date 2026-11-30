@@ -4,12 +4,12 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { refineTable, recoverRuledTable, recoverCaptionedRuledTables, hasTableEvidence } =
-  await import(pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href)
+  await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { captionKind } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/shared/caption-kind.mjs')).href
 )
 const { associateTableCaptions } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const token = (text: string, x: number, y: number): object => ({
   text,

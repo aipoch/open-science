@@ -12,11 +12,9 @@ const {
   nativePhysicalFramePixelPngSafe,
   nativeClosedProgramPixelCrop,
   nativeClosedPaintPixelCrop
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-closed-program.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native/closed-program.mjs')).href)
 const { collectClosedFigureFrames } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 
 it('recovers a physically closed native text pipeline without changing centerline tolerance', () => {

@@ -1,20 +1,20 @@
 import { expect, it, vi } from 'vitest'
 import { PDFDocument, StandardFonts } from 'pdf-lib'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { applyPdfContentFirstPolicy } from '../../src/reader/content-policy.js'
-import type { PdfTranslationExtraction } from '../../src/reader/extraction.js'
-import { createPdfTranslationSource } from '../../src/reader/source.js'
+import { applyPdfContentFirstPolicy } from '../../src/reader/extraction/content-policy.js'
+import type { PdfTranslationExtraction } from '../../src/reader/extraction/extraction.js'
+import { createPdfTranslationSource } from '../../src/reader/extraction/source.js'
 import {
   getPdfTranslationLayoutSnapshot,
   rememberPdfTranslationExtraction,
   restorePdfTranslationExtraction
-} from '../../src/reader/snapshot.js'
+} from '../../src/reader/extraction/snapshot.js'
 import {
   type PdfTranslationLayoutSnapshot,
   pdfTranslationLayoutSnapshotSchema
-} from '../../src/snapshot.js'
-import { applyCachedPdfStructureSources } from '../../src/reader/structure-source.js'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
+} from '../../src/contracts/snapshot.js'
+import { applyCachedPdfStructureSources } from '../../src/reader/structure/source.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
 
 function fixture(): PdfTranslationExtraction {
   return {

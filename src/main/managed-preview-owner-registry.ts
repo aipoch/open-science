@@ -7,8 +7,9 @@ import type {
   ReadManagedPreviewRangeRequest,
   ReleaseManagedPreviewRequest
 } from '../shared/preview-resources'
-import type { AcquireManagedPreviewOptions } from './managed-preview-resources'
+import type { AcquireManagedPreviewOptions, LocalPreviewFile } from './managed-preview-resources'
 type ManagedPreviewHandlers = {
+  getLocalFile?: (ownerId: number, resourceId: string) => LocalPreviewFile | undefined
   inspect: (
     request: AcquireManagedPreviewRequest
   ) => Promise<AcquireManagedPreviewOptions['snapshot']>
@@ -27,6 +28,7 @@ type ManagedPreviewHandlers = {
 
 type OwnerTicket = { ownerId: number; ownershipKey: string; generation: number }
 type ManagedPreviewOwnerRegistry = {
+  getLocalFile?: (lease: ApplicationCallerLease, resourceId: string) => LocalPreviewFile | undefined
   acquire: (
     lease: ApplicationCallerLease,
     request: AcquireManagedPreviewRequest
@@ -121,7 +123,13 @@ export const buildManagedPreviewOwnerRegistry = (
   const release = (lease: ApplicationCallerLease, request: ReleaseManagedPreviewRequest): void =>
     handlers.release(register(lease).ownerId, request)
 
-  return { acquire, readRange, register, release }
+  return {
+    acquire,
+    readRange,
+    register,
+    release,
+    getLocalFile: (lease, id) => handlers.getLocalFile?.(register(lease).ownerId, id)
+  }
 }
 
 const createManagedPreviewOwnerRegistry = (

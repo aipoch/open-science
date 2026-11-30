@@ -879,7 +879,7 @@ describe('worker result boundary', () => {
             pathToFileURL(resolve('test/ordinary-three-line-fixture.mjs')).href
           ),
           { recoverOrdinaryThreeLineTables } = await import(
-            pathToFileURL(resolve('resources/literature-pdf-native-ordinary-three-line.mjs')).href
+            pathToFileURL(resolve('resources/table/native-ordinary-three-line.mjs')).href
           ),
           example = ordinaryExample(),
           [proof] = recoverOrdinaryThreeLineTables(example.page, example.tokens, example.context)

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import { researchVideoSessionSource } from './session-source'
+import { stageSceneVideoSource } from './scene-source'
 import { stageResearchVideoSessionImages } from './session-images'
 const roots: string[] = []
 afterEach(async () => {
@@ -172,4 +173,21 @@ it('freezes linked result text with checksum validation and leaves unlinked file
   await expect(
     stageResearchVideoSessionImages(source, session, root, undefined, new AbortController().signal)
   ).rejects.toThrow('content changed')
+})
+
+it('reuses only a linked playable scene and ignores Session packages', async () => {
+  const { root, session, source } = await fixture()
+  const [archive, unrelated, otherBranch] = session.artifacts!
+  archive.name = 'input.science'
+  unrelated.name = otherBranch.name = 'scene.html'
+  const html = '<canvas></canvas><script>function draw(t, pose) {}</script>'
+  await writeFile(otherBranch.path, html)
+  const signal = new AbortController().signal
+  expect(
+    (await stageSceneVideoSource(source, session, root, undefined, signal)).scene
+  ).toBeUndefined()
+  await writeFile(unrelated.path, html)
+  const staged = await stageSceneVideoSource(source, session, root, root, signal)
+  expect(staged.scene?.artifactId).toBe(unrelated.id)
+  expect(await readFile(join(root, 'scene.html'), 'utf8')).toBe(html)
 })

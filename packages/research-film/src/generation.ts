@@ -9,6 +9,12 @@ import { availableParallelism, totalmem } from 'node:os'
 import type { VideoSpec } from './timeline.js'
 import type { SpeechSynthesizer } from './narration.js'
 import type { RemoteSpeechConfig } from './remote-speech.js'
+import {
+  SCENE_VIDEO_ALIGNMENT_ENGINE,
+  buildSceneVideoPlayer,
+  parseSceneVideoTour,
+  prepareSceneVideoNarration
+} from './scene-video.js'
 import { createRemoteSpeechSynthesizer } from './remote-speech.js'
 import {
   forkSpeechProcess,
@@ -19,7 +25,7 @@ import {
 export { ResearchVideoSpeechCleanupError } from './speech-client.js'
 
 export type ResearchVideoGenerationInput = {
-  mode?: 'research-explanation' | 'operation-replay'
+  mode?: 'research-explanation' | 'operation-replay' | 'scene-video'
   retainNarration?: boolean
   speechConcurrency?: 1 | 2
   specPath: string
@@ -39,6 +45,7 @@ export type ResearchVideoGenerationResult = {
 export type ResearchVideoWorkerInput = ResearchVideoGenerationInput & { temporaryDirectory: string }
 export type ResearchVideoSpeechInput = {
   kind: 'speech'
+  alignWords?: boolean
   modelDirectory: string
   runtimeDirectory: string
   threads: number
@@ -297,6 +304,7 @@ export const createResearchVideoGenerator = (options: {
                 ...value,
                 input: {
                   kind: 'speech',
+                  ...(input.mode === 'scene-video' && { alignWords: true }),
                   modelDirectory: input.modelDirectory,
                   runtimeDirectory: join(temporaryDirectory, `runtime-${value.lane}`),
                   threads: Math.max(
@@ -376,6 +384,59 @@ export const createResearchVideoGenerator = (options: {
   return Object.assign(run, { assertReady })
 }
 
+async function narrationCheckpoint(
+  speech: string,
+  inputKey: string,
+  retain: boolean
+): Promise<{ ready: boolean; save(): Promise<void> }> {
+  // Check the bytes once before using a previous run's speech/timing files.
+  const marker = join(speech, 'complete.json')
+  const voiceDirectory = join(speech, 'voice')
+  const signature = async (): Promise<string> => {
+    const hash = createHash('sha256').update(inputKey)
+    if (!(await lstat(voiceDirectory)).isDirectory()) throw new Error('Invalid narration directory')
+    const names = await readdir(voiceDirectory)
+    if (names.length > 256) throw new Error('Too many narration files')
+    let bytes = 0
+    for (const name of names.sort()) {
+      const path = join(voiceDirectory, name)
+      const stat = await lstat(path)
+      bytes += stat.size
+      if (!stat.isFile() || bytes > 200 * 1024 * 1024)
+        throw new Error('Invalid narration checkpoint')
+      hash.update(JSON.stringify([name, stat.size])).update(await readFile(path))
+    }
+    return hash.digest('hex')
+  }
+  let ready = false
+  if (retain) {
+    const stat = await lstat(speech).catch((e: NodeJS.ErrnoException) => {
+      if (e.code !== 'ENOENT') throw e
+    })
+    if (stat?.isDirectory()) {
+      try {
+        const receipt = await lstat(marker)
+        ready =
+          receipt.isFile() &&
+          receipt.size === 64 &&
+          (await readFile(marker, 'utf8')) === (await signature())
+      } catch {
+        /* An interrupted or incomplete cache is rebuilt below. */
+      }
+    }
+    if (!ready) {
+      await rm(speech, { recursive: true, force: true })
+      await mkdir(speech, { mode: 0o700 })
+    }
+  }
+  return {
+    ready,
+    async save() {
+      if (retain) await writeFile(marker, await signature(), { flag: 'wx', mode: 0o600 })
+    }
+  }
+}
+
 export async function generateResearchVideoInWorker(
   input: ResearchVideoWorkerInput,
   progress: (progress: ResearchVideoStep) => void,
@@ -384,6 +445,55 @@ export async function generateResearchVideoInWorker(
   const { prepareVideoNarration, mixFilmNarration } = await import('./narration.js')
   const { buildResearchVideoPlayer, readFilmVoiceTimings } = await import('./build-player.js')
   const { freezeResearchVideoSource } = await import('./freeze-source.js')
+  if (input.mode === 'scene-video') {
+    const tour = parseSceneVideoTour(JSON.parse(await readFile(input.specPath, 'utf8')))
+    progress({ phase: 'loading' })
+    const speech = join(dirname(input.specPath), 'speech')
+    const inputKey = JSON.stringify([
+      SCENE_VIDEO_ALIGNMENT_ENGINE,
+      input.provenance?.modelRevision,
+      synthesizers[0].identity,
+      tour
+    ])
+    const cache = await narrationCheckpoint(speech, inputKey, !!input.retainNarration)
+    const voice = join(speech, 'voice')
+    const mixPath = join(voice, 'mix.wav')
+    const timingPath = join(voice, 'timing.json')
+    let narration: Awaited<ReturnType<typeof prepareSceneVideoNarration>>
+    if (cache.ready) {
+      const [mix, timing] = await Promise.all([readFile(mixPath), readFile(timingPath, 'utf8')])
+      narration = { ...JSON.parse(timing), mix }
+    } else {
+      narration = await prepareSceneVideoNarration({
+        tour,
+        synthesizer: synthesizers[0],
+        outputDirectory: join(input.temporaryDirectory, 'scene-voice'),
+        signal: new AbortController().signal,
+        onProgress: progress
+      })
+      if (input.retainNarration) {
+        await mkdir(voice)
+        await writeFile(mixPath, narration.mix, { flag: 'wx' })
+        await writeFile(
+          timingPath,
+          JSON.stringify({ clock: narration.clock, captions: narration.captions }),
+          { flag: 'wx' }
+        )
+        await cache.save()
+      }
+    }
+    progress({ phase: 'build' })
+    return buildSceneVideoPlayer({
+      tourPath: input.specPath,
+      scenePath: join(dirname(input.specPath), 'scene.html'),
+      session: JSON.parse(await readFile(join(dirname(input.specPath), 'session.json'), 'utf8')),
+      mix: narration.mix,
+      clock: narration.clock,
+      captions: narration.captions,
+      outputDirectory: input.outputDirectory,
+      signal: new AbortController().signal
+    })
+  }
   const replay = input.mode === 'operation-replay'
   const { freezeReplaySource, buildReplayPlayer } = await import('./replay-player.js')
   const { replayNarrationSpec, REPLAY_RUNTIME_VERSION } = await import('./replay-case.js')
@@ -407,7 +517,6 @@ export async function generateResearchVideoInWorker(
     : input.temporaryDirectory
   const voiceDirectory = join(speech, 'voice')
   const mixPath = join(input.temporaryDirectory, 'mix.wav')
-  const marker = join(speech, 'complete.json')
   const inputKey = createHash('sha256')
     .update(
       JSON.stringify([
@@ -422,46 +531,9 @@ export async function generateResearchVideoInWorker(
       ])
     )
     .digest('hex')
-  // Check the bytes once before using a previous run's speech/timing files.
-  const signature = async (): Promise<string> => {
-    const hash = createHash('sha256').update(inputKey)
-    if (!(await lstat(voiceDirectory)).isDirectory()) throw new Error('Invalid narration directory')
-    const names = await readdir(voiceDirectory)
-    if (names.length > 256) throw new Error('Too many narration files')
-    let bytes = 0
-    for (const name of names.sort()) {
-      const path = join(voiceDirectory, name)
-      const stat = await lstat(path)
-      bytes += stat.size
-      if (!stat.isFile() || bytes > 200 * 1024 * 1024)
-        throw new Error('Invalid narration checkpoint')
-      hash.update(JSON.stringify([name, stat.size])).update(await readFile(path))
-    }
-    return hash.digest('hex')
-  }
-  let ready = false
-  if (input.retainNarration) {
-    const stat = await lstat(speech).catch((e: NodeJS.ErrnoException) => {
-      if (e.code !== 'ENOENT') throw e
-    })
-    if (stat?.isDirectory()) {
-      try {
-        const receipt = await lstat(marker)
-        ready =
-          receipt.isFile() &&
-          receipt.size === 64 &&
-          (await readFile(marker, 'utf8')) === (await signature())
-      } catch {
-        /* An interrupted or incomplete cache is rebuilt below. */
-      }
-    }
-    if (!ready) {
-      await rm(speech, { recursive: true, force: true })
-      await mkdir(speech, { mode: 0o700 })
-    }
-  }
+  const cache = await narrationCheckpoint(speech, inputKey, !!input.retainNarration)
   let mix: Buffer
-  if (ready) {
+  if (cache.ready) {
     progress({ phase: 'mixing' })
     mix = await mixFilmNarration(
       narrationSpec,
@@ -479,8 +551,7 @@ export async function generateResearchVideoInWorker(
       signal: new AbortController().signal
     })
     mix = narration.mix
-    if (input.retainNarration)
-      await writeFile(marker, await signature(), { flag: 'wx', mode: 0o600 })
+    await cache.save()
   }
   await writeFile(mixPath, mix, { flag: 'wx' })
   progress({ phase: 'build' })

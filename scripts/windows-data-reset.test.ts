@@ -94,7 +94,8 @@ New-Item -ItemType Directory -Path $cache | Out-Null
   ConvertTo-Json | Set-Content -LiteralPath (Join-Path $cache '.open-science-cache.json') -Encoding UTF8
 $aclIdentity = ([Security.Principal.WindowsIdentity]::GetCurrent().User).Value
 foreach ($path in @($parent, $cache)) {
-  & "$env:SystemRoot\\System32\\icacls.exe" $path /inheritance:r /grant:r ($aclIdentity + ':(OI)(CI)F') '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+  & "$env:SystemRoot\\System32\\icacls.exe" $path /inheritance:r /grant:r ('*' + $aclIdentity + ':(OI)(CI)F') '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'Fixture ACL setup failed' }
 }
 [pscustomobject]@{
   Parent = Test-TrustedManagedParent $parent $identity
@@ -115,14 +116,17 @@ foreach ($path in @($parent, $cache)) {
       ],
       { encoding: 'utf8', timeout: 30_000 }
     )
+    expect(reset.error).toBeUndefined()
     expect(reset.status, reset.stderr).toBe(0)
+    const expected = JSON.parse(reset.stdout)
+    expect(expected).toMatchObject({ Parent: true, Cache: true })
     const helper = runUninstallHelper(
       [
         'test-inspect-cache',
         '--parent',
         parent,
         '--cache',
-        join(parent, JSON.parse(reset.stdout).Leaf),
+        join(parent, expected.Leaf),
         '--runtime-root',
         runtime,
         '--identity',
@@ -131,7 +135,7 @@ foreach ($path in @($parent, $cache)) {
       process.env
     )
     expect(helper.status, helper.stderr).toBe(0)
-    expect(JSON.parse(helper.stdout)).toMatchObject(JSON.parse(reset.stdout))
+    expect(JSON.parse(helper.stdout)).toMatchObject(expected)
   }
 )
 

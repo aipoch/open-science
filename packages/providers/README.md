@@ -23,6 +23,9 @@ is optional metadata for model pickers. `/protocol` and `/transport` serve appli
 chat gateways and protocol bridges. They are not required to construct or invoke a model. Internal
 vendor lookup helpers and unused endpoint builders are not public API.
 
+For gateways using Messages, `resolveMessagesUrl(baseUrl)` from `/protocol` builds the full
+`/v1/messages` endpoint and preserves the deployment path and query parameters.
+
 ## Provider and model management
 
 Capabilities are named by the operation they provide: `textGenerationModel` and `classificationModel`.

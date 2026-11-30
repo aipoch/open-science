@@ -53,17 +53,17 @@
 
 > Este documento es una traducción del `README.md` en inglés. En caso de discrepancia, prevalece la [versión en inglés](../../README.md).
 
-### 💡 AIPOCH Open-Science v1.3.5 — Novedades
+### 💡 AIPOCH Open-Science v1.4.0 — Novedades
 
-_24 de noviembre de 2026_
+_29 de noviembre de 2026_
 
-- **Actualizaciones de macOS más pequeñas**: Las actualizaciones dentro de la aplicación ahora descargan deltas firmados en lugar de instaladores completos, por lo que la mayoría de las actualizaciones transfieren una fracción de los bytes.
-- **Lea la literatura sin perder su lugar**: Las figuras y tablas se previsualizan desde las referencias en el texto, y los pasajes seleccionados se traducen in situ en el lector de PDF.
-- **Más formas de conectar modelos**: Las puertas de enlace en la nube (Cloudflare AI Gateway, AWS Bedrock Runtime, Microsoft Foundry, Vectrust) y los ajustes predefinidos locales (Ollama, LM Studio, llama.cpp, vLLM) se suman al catálogo de proveedores.
-- **Una aplicación más ligera y estable**: El historial de transcripciones y las figuras de Notebook se cargan bajo demanda, y la admisión de memoria de Notebook se reverifica antes de continuar el trabajo.
-- **Mejor recuperación**: La reanudación de sesiones resiste proveedores no disponibles, y la traducción de PDF conserva el diseño nativo con mayor fidelidad.
+- **Una configuración inicial renovada**: Las nuevas instalaciones se abren con una animación de bienvenida y luego le guían para conectar un proveedor y realizar una configuración avanzada opcional hasta una confirmación de que todo está listo para explorar.
+- **Encuentre sesiones más rápido**: La barra lateral de sesiones gana las opciones de contraer/expandir todo, ordenación por última actualización o por título, y búsqueda por título en proyectos largos.
+- **Un lector de PDF más rápido y capaz**: Busque el texto que seleccionó con Cmd/Ctrl+F —incluso entre saltos de línea—, con renderizado de páginas densas más rápido y figuras más gestión de modelos en el acceso web remoto.
+- **Destinos de modelos compartidos para Notebooks**: Un proveedor personalizado guardado con una URL base HTTP remota ahora puede conceder al código de Notebook acceso al mismo destino, con una advertencia sobre texto sin cifrar y revocación explícita.
+- **Sesiones y actualizaciones más estables**: Los Notebooks se recuperan mientras la limpieza anterior aún está pendiente, los modelos de Anthropic descubiertos vuelven a informar sus ventanas de contexto, y las notificaciones de actualización no quedan ocultas bajo la barra de título de Windows.
 
-[Notas completas v1.3.5](https://github.com/aipoch/open-science/releases/tag/v1.3.5)
+[Notas completas v1.4.0](https://github.com/aipoch/open-science/releases/tag/v1.4.0)
 
 <a id="share-your-research"></a>
 
@@ -71,7 +71,7 @@ _24 de noviembre de 2026_
 
 Entregue un [paquete `.science`](https://aipoch.com/docs/guides/research-packages/) con las ramas de conversación, versiones de archivos, registros del Notebook y comprobaciones que desee compartir. Quien lo reciba podrá importarlo en su proyecto y consultar el registro de solo lectura para rastrear una figura o tabla hasta sus datos de entrada. Las verificaciones corresponden a quien envía el paquete. En la aplicación de escritorio, una bifurcación crea una copia editable.
 
-Presente el trabajo en un [vídeo de investigación](https://aipoch.com/docs/guides/research-films/). En la aplicación de escritorio, genere el vídeo a partir de una rama de conversación finalizada. El modelo configurado prepara la presentación a partir del registro y el motor de voz local genera la narración en inglés. Revise el vídeo y descargue el reproductor HTML o exporte un MP4. El paquete `.science` también puede incluir el reproductor de un vídeo ya generado en una de sus ramas.
+Presente el trabajo en un [vídeo de investigación](https://aipoch.com/docs/guides/research-films/). En la aplicación de escritorio, genere el vídeo a partir de una rama de conversación finalizada. El modelo configurado prepara la presentación a partir del registro y el vídeo incluye narración en inglés. Revise el vídeo y descargue el reproductor HTML o exporte un MP4. El paquete `.science` también puede incluir el reproductor de un vídeo ya generado en una de sus ramas.
 
 ## 🚀 Inicio rápido
 
@@ -127,24 +127,11 @@ En Windows, reinstalar conserva los datos de investigación. Para una limpieza c
 
 ### 2. Complete la configuración inicial
 
-Siga el asistente: **Entorno → Ubicación de datos → Entorno de ejecución del agente → Proveedor de modelo → Entorno de ejecución de Notebook**.
-
-Complete las comprobaciones obligatorias del entorno y del runtime del agente y pruebe la conexión al modelo. Python/R Notebook es opcional; Notebook y la ubicación de datos pueden ajustarse más adelante en Configuración.
+Al iniciar la aplicación por primera vez, siga el asistente para conectar su proveedor de modelos. En la configuración avanzada opcional puede elegir dónde guardar los datos o configurar el agente o el Notebook. Confirme la configuración para empezar a usar la aplicación.
 
 En los ajustes del sistema encontrará las opciones de apariencia y notificaciones. La sección **General** incluye la guía de instalación y actualización manuales.
 
-La antigua pestaña Modelo ahora se llama **Capacidades locales** e incluye extracción de PDF, paquetes de idioma OCR y narración de investigaciones. La narración requiere un modelo de voz instalado localmente.
-
-<table>
-<tr>
-<td width="50%"> <img src="../images/readme/onboarding-environment.jpg" alt="Comprobaciones automáticas del entorno durante el primer inicio de AIPOCH Open-Science"> </td>
-<td width="50%"> <img src="../images/readme/onboarding-model-provider.jpg" alt="Configuración del proveedor de modelos durante el primer inicio de AIPOCH Open-Science"> </td>
-</tr>
-<tr>
-<td align="center"> <sub> Comprobaciones de red, almacenamiento y compatibilidad del host </sub> </td>
-<td align="center"> <sub> Proveedor, clave API, endpoint y validación de modelo </sub> </td>
-</tr>
-</table>
+La antigua pestaña Modelo ahora se llama **Capacidades locales** e incluye extracción de PDF, paquetes de idioma OCR y narración de investigaciones. La narración local requiere un modelo de voz instalado localmente.
 
 ### 3. Iniciar un proyecto de investigación
 
@@ -173,17 +160,18 @@ La antigua pestaña Modelo ahora se llama **Capacidades locales** e incluye extr
 
 AIPOCH evaluó AIPOCH Open-Science en tareas que abarcan encontrar un artículo, responder preguntas sobre su contenido y ejecutar un plan de investigación. Los resultados siguientes proceden de ejecuciones propias de AIPOCH. Cada puntuación corresponde a una tarea y una configuración de evaluación concretas. La evaluación también abarca la reproducción de resultados computacionales y la formulación de hipótesis a partir de datos.
 
-| Tarea                                | Benchmark              | Resultado de AIPOCH Open-Science                                                                                                                                                                           |
-| ------------------------------------ | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Encontrar el artículo objetivo       | LitQA2-FullText-Search | En **68 de las 75 preguntas de prueba**, el artículo objetivo apareció entre los primeros 30 resultados de LitQA2-FullText-Search (**90.67% Recall@30**, gpt-6-astra).                                     |
-| Responder a partir de la literatura  | LitQA2-FullText        | En una ejecución independiente de LitQA2-FullText, Open-Science respondió correctamente **70 de 75 preguntas** (**93.33% de exactitud**, deepseek-flash con razonamiento Max).                             |
-| Elaborar una síntesis con citas      | ScholarQA-CS2          | En 100 preguntas de validación de ScholarQA-CS2, Open-Science obtuvo una **puntuación compuesta de calidad de 0.9289/1** con deepseek-v4-flash. Las referencias de la prueba oficial usan otras preguntas. |
-| Ejecutar flujos de investigación     | ASI-Bench              | En ejecuciones locales de ASI-Bench con el mismo modelo, Open-Science obtuvo **59.46** en B4 y Codex **55.45**. En B2 las puntuaciones fueron casi idénticas (**56.11** y **56.09**).                      |
-| Reproducir experimentos de ML/PLN    | AstaBench SUPER-Expert | **46.30%** en output_match/mean en una prueba local de 45 tareas con DeepSeek Flash/Max.                                                                                                                   |
-| Ejecutar tareas científicas          | TB-Science 0.1         | En 70 tareas, **145 de 210** ejecuciones locales superadas (**69.05%**) con GPT-6 Astra/max. No es una posición oficial; no hay registros individuales públicos.                                           |
-| Analizar datos biomédicos            | BiomniBench-DA         | En BiomniBench-DA Public 50, dos modelos jueces puntuaron los resultados con **81.04** y **77.06**. Su media con igual ponderación fue **79.05**.                                                          |
-| Reproducir resultados publicados     | CORE-Bench-Hard        | CORE-Bench-Hard — 36 de 37 tareas de prueba correctas (97,30 %) en la evaluación local. El recuento incluye repeticiones.                                                                                  |
-| Formular hipótesis a partir de datos | DiscoveryBench         | DiscoveryBench — En un subconjunto de 25 tareas de validación, la puntuación media del modelo evaluador local fue de 0,7467/1.                                                                             |
+| Tarea                                | Benchmark                                    | Resultado de AIPOCH Open-Science                                                                                                                                                                           |
+| ------------------------------------ | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Encontrar el artículo objetivo       | LitQA2-FullText-Search                       | En **68 de las 75 preguntas de prueba**, el artículo objetivo apareció entre los primeros 30 resultados de LitQA2-FullText-Search (**90.67% Recall@30**, gpt-6-astra).                                     |
+| Responder a partir de la literatura  | LitQA2-FullText                              | En una ejecución independiente de LitQA2-FullText, Open-Science respondió correctamente **70 de 75 preguntas** (**93.33% de exactitud**, deepseek-flash con razonamiento Max).                             |
+| Elaborar una síntesis con citas      | ScholarQA-CS2                                | En 100 preguntas de validación de ScholarQA-CS2, Open-Science obtuvo una **puntuación compuesta de calidad de 0.9289/1** con deepseek-v4-flash. Las referencias de la prueba oficial usan otras preguntas. |
+| Ejecutar flujos de investigación     | ASI-Bench                                    | En ejecuciones locales de ASI-Bench con el mismo modelo, Open-Science obtuvo **59.46** en B4 y Codex **55.45**. En B2 las puntuaciones fueron casi idénticas (**56.11** y **56.09**).                      |
+| Reproducir experimentos de ML/PLN    | AstaBench SUPER-Expert                       | **46.30%** en output_match/mean en una prueba local de 45 tareas con DeepSeek Flash/Max.                                                                                                                   |
+| Ejecutar tareas científicas          | TB-Science 0.1                               | En 70 tareas, **145 de 210** ejecuciones locales superadas (**69.05%**) con GPT-6 Astra/max. No es una posición oficial; no hay registros individuales públicos.                                           |
+| Analizar datos biomédicos            | BiomniBench-DA                               | En BiomniBench-DA Public 50, dos modelos jueces puntuaron los resultados con **81.04** y **77.06**. Su media con igual ponderación fue **79.05**.                                                          |
+| Reproducir resultados publicados     | CORE-Bench-Hard                              | CORE-Bench-Hard — 36 de 37 tareas de prueba correctas (97,30 %) en la evaluación local. El recuento incluye repeticiones.                                                                                  |
+| Formular hipótesis a partir de datos | DiscoveryBench                               | DiscoveryBench — En un subconjunto de 25 tareas de validación, la puntuación media del modelo evaluador local fue de 0,7467/1.                                                                             |
+| Comparar artículos científicos       | ArxivDIGESTables-Clean, 100 tareas de prueba | **49.03%** (`score_tables/mean`). Evaluación local con un modelo evaluador alternativo.                                                                                                                    |
 
 <details>
 <summary>Alcance de la evaluación e informes</summary>
@@ -193,6 +181,8 @@ AIPOCH evaluó AIPOCH Open-Science en tareas que abarcan encontrar un artículo,
 Consulte el [informe de AstaBench y ASI-Bench](https://aipoch.com/benchmark/open-science) y el [informe de BiomniBench-DA](https://aipoch.com/blog/open-science-biomnibench-da) para conocer los detalles. Véase también el [resultado local de TB-Science 0.1](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result). Véase también el [resultado local de SUPER-Expert](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result).
 
 [CORE-Bench-Hard · Informe de reproducibilidad](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
+
+[ArxivDIGESTables-Clean · Informe](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean)
 
 </details>
 

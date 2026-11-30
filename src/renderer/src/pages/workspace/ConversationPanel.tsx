@@ -6,7 +6,6 @@ import { ScheduleCardsProvider } from './schedules/ScheduleMessageCard'
 import { ResearchVideoButton } from '../../components/research-video-button'
 import type { TFunction } from 'i18next'
 import { ComposerNoticeSlot } from '@/components/notices/ComposerNoticeSlot'
-import { NotebookMemoryContinuationNotice } from './NotebookMemoryNoticeBridge'
 import type { SessionWriteIssue } from '@/lib/session-persistence/session-write-recovery'
 import { useComposerNotices } from '@/lib/composer-notice/use-composer-notices'
 import {
@@ -381,6 +380,7 @@ type ConversationPanelView = {
   sendPreparing?: boolean
   persistenceBlocked?: boolean
   persistenceIssue?: SessionWriteIssue
+  actionErrorCode?: string
   actionError: string | null
   sideChatDisabledReason?: string
   sessionImport?: { projectId: string; projectName?: string; canImport: boolean }
@@ -546,6 +546,7 @@ const ConversationPanel = ({
     persistenceBlocked,
     persistenceIssue,
     actionError,
+    actionErrorCode,
     sideChatDisabledReason,
     sessionImport
   } = view
@@ -1179,6 +1180,7 @@ const ConversationPanel = ({
       },
       {
         id: 'action',
+        code: actionErrorCode,
         message: attachmentNotice && actionError === composerError ? undefined : actionError,
         failure: operationFailure ?? (actionError === composerError ? composerFailure : undefined),
         detail:
@@ -2108,7 +2110,6 @@ const ConversationPanel = ({
                 />
               )}
               <div className="px-1 md:px-3">
-                <NotebookMemoryContinuationNotice session={activeSession} />
                 <ComposerNoticeSlot
                   draftConflict={
                     composerError === DISCUSSION_DRAFT_CONFLICT

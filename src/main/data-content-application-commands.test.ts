@@ -428,6 +428,7 @@ const WRAPPED_COMMAND_KEYS = [
   'previewResearchVideoExport',
   'previewResearchVideoCancel',
   'researchVideoPresentationActive',
+  'filmPreview',
   'researchVideoPresentationStart',
   'researchVideoPresentationStatus',
   'researchVideoPresentationRemove',
@@ -505,6 +506,71 @@ const dispatchCommand = (
 }
 
 describe('Data and content application commands', () => {
+  it('publishes a path-free Film card and acquires only the matching scoped player for paired callers', async () => {
+    const deps = createDependencies()
+    const scope = { projectId: 'p', sessionId: 's', branchId: 'b', mode: 'scene-video' } as const
+    const film = {
+      id: 'published',
+      title: 'A Film',
+      duration: 46,
+      playerPath: '/host/player.html',
+      sourcePath: '/host/source.zip'
+    }
+    const status = vi.fn(async () => ({
+      result: film,
+      error: '/host/model.log',
+      blockingSession: { projectId: 'other', sessionId: 'private' }
+    }))
+    const start = vi.fn(async () => ({}))
+    const cancel = vi.fn()
+    const router = createApplicationCommandRouter()
+    registerDataContentApplicationCommands(router.registrar, {
+      ...deps.dependencies,
+      researchVideoPresentation: {
+        status,
+        start,
+        cancel
+      } as unknown as DataContentApplicationCommandDependencies['researchVideoPresentation']
+    })
+    const card = await dispatchCommand(
+      router,
+      'researchVideoPresentationStatus',
+      [scope],
+      remoteCaller
+    ).result
+    expect(card).toMatchObject({ result: { id: film.id, duration: 46 } })
+    expect(JSON.stringify(card)).not.toMatch(/\/host|private|playerPath|sourcePath/)
+    await dispatchCommand(router, 'researchVideoPresentationStart', [scope], remoteCaller).result
+    expect(start).toHaveBeenCalledExactlyOnceWith(scope, 'web')
+    await expect(
+      dispatchCommand(
+        router,
+        'researchVideoPresentationStart',
+        [{ ...scope, installNarration: true }],
+        remoteCaller
+      ).result
+    ).rejects.toThrow()
+    expect(start).toHaveBeenCalledTimes(1)
+    await dispatchCommand(router, 'researchVideoPresentationCancel', [scope], remoteCaller).result
+    expect(cancel).toHaveBeenCalledWith(scope)
+    await expect(
+      dispatchCommand(router, 'filmPreview', [{ ...scope, filmId: 'different' }], remoteCaller)
+        .result
+    ).rejects.toThrow()
+    expect(deps.managedPreview.acquire).not.toHaveBeenCalled()
+    await dispatchCommand(router, 'filmPreview', [{ ...scope, filmId: film.id }], remoteCaller)
+      .result
+    expect(status).toHaveBeenLastCalledWith(scope)
+    expect(deps.managedPreview.acquire).toHaveBeenCalledWith(
+      expect.objectContaining({ leaseId: remoteCaller.leaseId }),
+      {
+        source: 'local',
+        path: film.playerPath,
+        purpose: 'download'
+      }
+    )
+  })
+
   it('routes organization case commands to orgCases for local callers and rejects remote or malformed requests', async () => {
     const deps = createDependencies()
     const router = createApplicationCommandRouter()
@@ -723,6 +789,7 @@ describe('Data and content application commands', () => {
         'image-tasks:list',
         'image-tasks:cancel',
         'research-video:active-sessions',
+        'research-video:acquire-preview',
         'research-video:start',
         'research-video:status',
         'research-video:remove',

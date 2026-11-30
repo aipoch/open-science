@@ -5,11 +5,9 @@ import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 const { anonymousMeasuredHeadingOwners } = await import(
   pathToFileURL(resolve('test/fixtures/native-measured-heading-owners.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { repairNativeMeasuredHeadingOwners } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-measured-heading-owners.mjs')).href
+  pathToFileURL(resolve('resources/table/headers/native-measured-heading-owners.mjs')).href
 )
 it('owns both measured headings using the independent complete body gutter', () => {
   const f = anonymousMeasuredHeadingOwners(),
@@ -57,7 +55,7 @@ const prove = (
 it('leaves the ordinary single-TJ program gate unchanged', async () => {
   const f = anonymousMeasuredHeadingOwners(),
     { proveOrdinaryNativeTablePrograms } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-native-bounded-text-record-grid.mjs')).href
+      pathToFileURL(resolve('resources/table/grids/native-bounded-text-record-grid.mjs')).href
     )
   expect(proveOrdinaryNativeTablePrograms(f.tokens, f.context, 1)).not.toBe(true)
   expect(prove(f)?.grid[0]).toEqual(['Year', 'Study', 'Focus', 'Main'])

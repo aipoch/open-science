@@ -6,13 +6,13 @@ import { createCanvas, loadImage } from '@napi-rs/canvas'
 import { resolve } from './paths'
 
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const {
   retainCaptionedRuledMathTableBody: retain,
   recoverCaptionedNativeMathematicalBodies: recover
 } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-captioned-ruled-math-body.mjs')).href
+  pathToFileURL(resolve('resources/display/native-captioned-ruled-math-body.mjs')).href
 )
 
 // Two anonymous table-only mathematical source islands, separated by complete
@@ -330,10 +330,10 @@ it.each([
   } else assert.equal(out, undefined)
 })
 const { getInitialPdfCropRaster } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-crop.mjs')).href
+  pathToFileURL(resolve('resources/shared/crop.mjs')).href
 )
 const { nativePageTextPacketInventory, nativeWholeCellInkPacket } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
 
 type Glyph = { unicode: string; fontChar: string; width: number; isInFont: boolean }
@@ -775,7 +775,7 @@ it('keeps the original secondary-viewport refusal for existing mathematical body
 })
 
 const pixelMathApi = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-captioned-ruled-math-body.mjs')).href
+  pathToFileURL(resolve('resources/display/native-captioned-ruled-math-body.mjs')).href
 )
 
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type -- anonymous native paint fixture

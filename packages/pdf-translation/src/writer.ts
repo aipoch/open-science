@@ -4,8 +4,18 @@ import {
   silentDiagnostics,
   type TranslationDiagnostics,
   type TranslationCallerLease as ApplicationCallerLease
-} from './ports.js'
+} from './contracts/ports.js'
 import { pdfTranslationWorkerPath } from './resources.js'
+import {
+  PdfGenerationError,
+  isPdfGenerationFailure,
+  type PdfGenerationFailure,
+  pdfTranslationLayoutFailureSchema,
+  pdfTranslationLinkLocationSchema,
+  type PdfTranslationPdfResult,
+  pdfTranslationReflowLayoutSchema,
+  type PdfTranslationPdfRequest as CachedPdfRequest
+} from './contracts/contracts.js'
 
 const measurement = z.number().finite().nonnegative()
 const workerDiagnostics = z.object({
@@ -36,16 +46,6 @@ const workerDiagnostics = z.object({
     )
     .max(20)
 })
-import {
-  PdfGenerationError,
-  isPdfGenerationFailure,
-  type PdfGenerationFailure,
-  pdfTranslationLayoutFailureSchema,
-  pdfTranslationLinkLocationSchema,
-  type PdfTranslationPdfResult,
-  pdfTranslationReflowLayoutSchema,
-  type PdfTranslationPdfRequest as CachedPdfRequest
-} from './contracts.js'
 
 type PdfTranslationPdfRequest = Omit<CachedPdfRequest, 'cache'>
 

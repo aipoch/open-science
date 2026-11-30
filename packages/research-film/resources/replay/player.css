@@ -11,9 +11,12 @@ body.preview #root {
 }
 #controls {
   flex: none;
+  max-width: min(100%, 1400px);
+  max-height: 50%;
+  overflow-y: auto;
 }
-#controls .dv-scene-button {
-  display: none;
+#controls input {
+  max-width: 100%;
 }
 .dv-report {
   overflow: auto;

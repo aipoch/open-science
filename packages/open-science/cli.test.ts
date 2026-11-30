@@ -13,7 +13,6 @@ import { join, resolve } from 'node:path'
 import { readdirSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 
-import { MODEL_REASONING_EFFORTS } from '../../src/shared/model-preference-contract'
 import type { ReasoningEffort } from './index'
 import { PUBLIC_TERMINAL_FIXTURE } from './test/fixtures'
 import {
@@ -114,9 +113,18 @@ describe('CLI help', () => {
     })
   })
 
-  it('accepts each exact desktop reasoning level as a CLI option', () => {
-    for (const level of MODEL_REASONING_EFFORTS) {
-      const effort: ReasoningEffort = `model:${level}`
+  it('accepts each exact model reasoning level as a CLI option', () => {
+    const efforts: readonly ReasoningEffort[] = [
+      'model:none',
+      'model:minimal',
+      'model:low',
+      'model:medium',
+      'model:high',
+      'model:xhigh',
+      'model:max',
+      'model:ultra'
+    ]
+    for (const effort of efforts) {
       const parsed = parseCliArgs([
         'session',
         'config',

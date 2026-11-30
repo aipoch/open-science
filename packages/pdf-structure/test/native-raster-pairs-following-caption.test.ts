@@ -4,10 +4,10 @@ import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
 const { nativeCaptionedAlignedRasterPair } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-captioned-illustration.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/captioned-illustration.mjs')).href
 )
 const { associateFigures, associatePreviousPageRasterFigure } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const fixture = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids/native-raster-pairs-following-caption.jsonl'))

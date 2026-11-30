@@ -6,18 +6,15 @@ import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import {
   rememberNativeCaptionTerminal,
   isNativeCaptionTerminal
-} from '../../src/reader/caption-terminal.js'
+} from '../../src/reader/captions/terminal.js'
 import {
   rememberPdfTranslationExtraction,
   getPdfTranslationLayoutSnapshot,
   restorePdfTranslationExtraction
-} from '../../src/reader/snapshot.js'
-import {
-  groupPdfTranslationPages,
-  type PdfLayoutPage,
-  type PdfLayoutTextItem
-} from '../../src/reader/layout.js'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
+} from '../../src/reader/extraction/snapshot.js'
+import { groupPdfTranslationPages } from '../../src/reader/layout/layout.js'
+import { type PdfLayoutPage, type PdfLayoutTextItem } from '../../src/reader/layout/types.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
 
 // Anonymous embedded Noto font, shared by three native pages. Page 1 uses one
 // closed caption text program; pages 2/3 draw the same terminal as a peer panel.

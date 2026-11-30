@@ -19,10 +19,10 @@ type SourceLine = {
   fontSize: number
 }
 const { findCaptionCandidates } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
 const { recoverNativeCaptionOverlayAccentLines } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-caption-overlay-accents.mjs')).href
+  pathToFileURL(resolve('resources/caption/native-caption-overlay-accents.mjs')).href
 )
 const line = (text: string, x: number, y: number, width: number): SourceLine => ({
   text,

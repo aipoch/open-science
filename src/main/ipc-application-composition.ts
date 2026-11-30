@@ -881,12 +881,8 @@ export const createApplicationModules = async (
       settingsBootstrap.settingsService.getLabCaseDownload(caseId, signal),
     uploadLabCase: (input, signal) =>
       settingsBootstrap.settingsService.uploadLabCase(input, signal),
-    enqueuePackageFile: (path, onReleased, validateBeforeTarget) =>
-      sessionPackageSurfaces.sessionPackageDesktop.enqueueFile(
-        path,
-        onReleased,
-        validateBeforeTarget
-      ),
+    enqueuePackageFile: (path, onReleased) =>
+      sessionPackageSurfaces.sessionPackageDesktop.enqueueFile(path, onReleased),
     isImportBusy: () =>
       sessionPackageSurfaces.sessionPackageDesktop.operations.active ||
       sessionPackageSurfaces.browserPackageImport.active,

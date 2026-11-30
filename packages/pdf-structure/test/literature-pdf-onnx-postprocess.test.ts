@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { deduplicateTableDetections, intersectionOverUnion } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-onnx-postprocess.mjs')).href
+  pathToFileURL(resolve('resources/runtime/onnx-postprocess.mjs')).href
 )
 
 const table = (

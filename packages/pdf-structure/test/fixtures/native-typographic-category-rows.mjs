@@ -28,18 +28,12 @@ import {
   matchNativeFigureRenderContext,
   bindNativeMesh4RenderContext,
   recordPaintedOperationBounds
-} from '../../resources/literature-pdf-render-bounds.mjs'
-import {
-  collectGraphicsBounds,
-  collectTableRules
-} from '../../resources/literature-pdf-graphics.mjs'
-import { tableTextToken } from '../../resources/literature-pdf-orientation.mjs'
-import { nativeFigureLabelBounds } from '../../resources/literature-pdf-figure-crop-geometry.mjs'
-import {
-  findCaptionCandidates,
-  projectPdfTextLines
-} from '../../resources/literature-pdf-caption-group.mjs'
-import { createNativeTableFontRoleWitness } from '../../resources/literature-pdf-native-table-font-role.mjs'
+} from '../../resources/paint/render-bounds.mjs'
+import { collectGraphicsBounds, collectTableRules } from '../../resources/paint/graphics.mjs'
+import { tableTextToken } from '../../resources/shared/orientation.mjs'
+import { nativeFigureLabelBounds } from '../../resources/figure/crop-geometry.mjs'
+import { findCaptionCandidates, projectPdfTextLines } from '../../resources/caption/group.mjs'
+import { createNativeTableFontRoleWitness } from '../../resources/table/native-table-font-role.mjs'
 
 export async function categoryFixture(mode = 'base') {
   const document = await PDFDocument.create({ updateMetadata: false }),

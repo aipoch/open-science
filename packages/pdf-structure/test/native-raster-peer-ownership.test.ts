@@ -4,16 +4,14 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { associateFigures, recoverNativePeerFigureBarrier } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const {
   nativeCaptionAboveRasterStack,
   nativeRasterPeerOwnership,
   nativeRasterCaptionPacket,
   nativeWhiteBackedTiledFigures
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-raster-peer-ownership.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native-raster-peer-ownership.mjs')).href)
 function fixture(): ReturnType<typeof JSON.parse> {
   const captions = [
     { page: 1, lines: ['Fig. 1: First independent plate.'], rect: [30, 330, 280, 340] },

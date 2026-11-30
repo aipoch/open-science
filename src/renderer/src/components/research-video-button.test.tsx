@@ -34,7 +34,13 @@ let snapshot: LocalModelSnapshot
 let status: ResearchVideoPresentationStatus
 const request = { projectId: 'p', sessionId: 'imported', branchId: 'branch' }
 const api = {
+  previewResources: { release: vi.fn(async () => {}) },
   researchVideo: {
+    acquirePreview: vi.fn(async () => ({
+      id: 'preview',
+      url: '/preview/preview/player.html',
+      size: 32
+    })),
     status: vi.fn<(scope?: ResearchVideoStatusRequest) => Promise<ResearchVideoPresentationStatus>>(
       async () => status
     ),
@@ -103,6 +109,59 @@ it('chooses a mode before starting without a chat or fork API, and supports canc
   expect(api.researchVideo.start).toHaveBeenCalledTimes(1)
   await click('Cancel')
   expect(api.researchVideo.cancel).toHaveBeenCalledExactlyOnceWith(request)
+})
+
+it('runs and cancels a Film on the viewed branch from paired Web without local model management', async () => {
+  document.documentElement.setAttribute('data-open-science-web-events', 'true')
+  document.documentElement.setAttribute('data-open-science-web-caller-location', 'remote')
+  try {
+    await click('Generate research film')
+    await click('Start generation')
+    expect(api.researchVideo.start).toHaveBeenCalledExactlyOnceWith(request)
+    expect(api.localModels.getSnapshot).not.toHaveBeenCalled()
+    await click('Cancel')
+    expect(api.researchVideo.cancel).toHaveBeenCalledExactlyOnceWith(request)
+  } finally {
+    document.documentElement.removeAttribute('data-open-science-web-events')
+    document.documentElement.removeAttribute('data-open-science-web-caller-location')
+  }
+})
+
+it('opens the published Film by scope for paired Web and releases its resource after delivery', async () => {
+  document.documentElement.setAttribute('data-open-science-web-events', 'true')
+  document.documentElement.setAttribute('data-open-science-web-caller-location', 'remote')
+  const bytes = new ArrayBuffer(32)
+  const fetchResource = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(bytes))
+  try {
+    status = {
+      result: {
+        id: 'film-1',
+        title: 'Film',
+        duration: 2,
+        playerPath: '/local-only',
+        sourcePath: '/local-source'
+      }
+    }
+    await click('Generate research film')
+    await click('Play research film')
+    const frame = document.querySelector<HTMLIFrameElement>('iframe[src="/film-viewer"]')!
+    const send = vi.spyOn(frame.contentWindow!, 'postMessage').mockImplementation(() => {})
+    await act(async () => {
+      frame.dispatchEvent(new Event('load'))
+    })
+    expect(api.researchVideo.acquirePreview).toHaveBeenCalledExactlyOnceWith({
+      ...request,
+      mode: 'research-explanation',
+      filmId: 'film-1'
+    })
+    expect(send).toHaveBeenCalledOnce()
+    expect(api.previewResources.release).toHaveBeenCalledExactlyOnceWith({ resourceId: 'preview' })
+    expect(openPreview).not.toHaveBeenCalled()
+  } finally {
+    fetchResource.mockRestore()
+    document.documentElement.removeAttribute('data-open-science-web-events')
+    document.documentElement.removeAttribute('data-open-science-web-caller-location')
+  }
 })
 
 it('opens the conversation generating the other film from the busy notice', async () => {
@@ -317,8 +376,7 @@ it('opens Film after a status RPC never returns without stacking requests', asyn
   )
   await act(async () => root.render(<ResearchVideoButton {...request} sessionId="stalled" />))
   const stalledModeCalls = (): number =>
-    api.researchVideo.status.mock.calls.filter(([scope]) => scope?.mode !== 'operation-replay')
-      .length
+    api.researchVideo.status.mock.calls.filter(([scope]) => scope?.mode === undefined).length
   const calls = stalledModeCalls()
   await act(async () => vi.advanceTimersByTimeAsync(120_000))
   expect(container.querySelector('button')?.disabled).toBe(false)
@@ -777,7 +835,7 @@ it('backs off failed status reads, preserves the player, and clears read errors 
   await act(async () => vi.advanceTimersByTimeAsync(4_999))
   expect(api.researchVideo.status).not.toHaveBeenCalled()
   await act(async () => vi.advanceTimersByTimeAsync(1))
-  expect(api.researchVideo.status).toHaveBeenCalledTimes(2)
+  expect(api.researchVideo.status).toHaveBeenCalledTimes(3)
   api.researchVideo.status.mockClear()
   await act(async () => vi.advanceTimersByTimeAsync(9_999))
   expect(api.researchVideo.status).not.toHaveBeenCalled()

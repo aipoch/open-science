@@ -21,7 +21,8 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator
 } from '@/components/ui/dropdown-menu'
-import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../../../../shared/web-event-connection'
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../../../shared/web-caller-location'
+import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -101,8 +102,7 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
     versionId: item.selectedVersionId,
     suggestedName: item.name
   })
-  const [videoKey, setVideoKey] = useState<string>()
-  const [videoDuration, setVideoDuration] = useState<number>()
+  const [video, setVideo] = useState<{ key: string; duration?: number }>()
   const [exportResolution, setExportResolution] = useState<ResearchVideoResolution>('720p')
   const [exporting, setExporting] = useState(false)
   const [exportProgress, setExportProgress] = useState<ResearchVideoProgress>()
@@ -141,16 +141,17 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
         event.source === iframeRef.current?.contentWindow &&
         event.data?.type === 'open-science-research-video-ready'
       ) {
-        setVideoKey(requestKey)
         const duration: unknown = event.data.duration
-        setVideoDuration(
-          typeof duration === 'number' &&
+        setVideo({
+          key: requestKey,
+          duration:
+            typeof duration === 'number' &&
             Number.isFinite(duration) &&
             duration > 0 &&
             duration <= 3600
-            ? duration
-            : undefined
-        )
+              ? duration
+              : undefined
+        })
       }
       if (
         event.data === MANAGED_PREVIEW_LOAD_ERROR &&
@@ -164,6 +165,39 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
     window.addEventListener('message', handleMessage)
     return () => window.removeEventListener('message', handleMessage)
   }, [requestKey, resourceState])
+
+  useEffect(() => {
+    if (
+      document.documentElement.getAttribute(WEB_CALLER_LOCATION_ATTRIBUTE) !== 'local' ||
+      item.source !== 'local' ||
+      !item.id.startsWith('research-video-') ||
+      !item.id.endsWith('-player') ||
+      item.researchFilmDuration !== undefined ||
+      resourceState.status !== 'ready'
+    )
+      return
+
+    // Restored Film tabs retain their identity. Check the same file header as the exporter.
+    const { id, size } = resourceState.resource
+    if (size <= 0) return
+    let current = true
+    void window.api.previewResources
+      .readRange({ resourceId: id, begin: 0, end: Math.min(size, 4096) })
+      .then(({ data }) => {
+        if (
+          current &&
+          new TextDecoder()
+            .decode(data)
+            .includes('<meta name="open-science-research-video" content="1">')
+        ) {
+          setVideo((previous) => (previous?.key === requestKey ? previous : { key: requestKey }))
+        }
+      })
+      .catch(() => {}) // Playback readiness can still enable export if this read fails.
+    return () => {
+      current = false
+    }
+  }, [item.id, item.source, item.researchFilmDuration, requestKey, resourceState])
 
   useEffect(() => {
     return () => {
@@ -230,6 +264,12 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
       })
       if (current()) {
         setInstallBytes(result.needsInstallation?.downloadBytes)
+        if (result.download) {
+          const link = document.createElement('a')
+          link.href = result.download.url
+          link.download = result.download.filename
+          link.click()
+        }
         if (!result.canceled && !result.needsInstallation && result.filePath)
           setExportedPath(result.filePath)
       }
@@ -256,8 +296,15 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
         })
     }
   }
+  // Historical scene players can be exported directly from their receipt. Playback in the
+  // preview iframe is independent of the isolated renderer that produces the actual frames.
+  const savedFilmDuration =
+    document.documentElement.getAttribute(WEB_CALLER_LOCATION_ATTRIBUTE) === 'local'
+      ? item.researchFilmDuration
+      : undefined
+  const canExportFilm = video?.key === requestKey || savedFilmDuration !== undefined
   const resolutionLabel = (resolution: ResearchVideoResolution): string => {
-    const estimate = researchVideoExportEstimate(resolution, videoDuration)
+    const estimate = researchVideoExportEstimate(resolution, savedFilmDuration ?? video?.duration)
     const values = { ...estimate, resolution: RESEARCH_VIDEO_EXPORT_OPTIONS[resolution].label }
     return estimate.perMinute
       ? t('{{resolution}} (allow {{min}}–{{max}} min per minute of film)', values)
@@ -287,10 +334,10 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
       </div>
       {!exporting &&
         mode === 'render' &&
-        videoKey === requestKey &&
+        canExportFilm &&
         !hasFailed &&
         resourceState.status === 'ready' &&
-        document.documentElement.getAttribute(WEB_EVENT_SURFACE_ATTRIBUTE) !== 'true' && (
+        !isRemoteWebSurface() && (
           <div className="ml-auto flex min-w-0 flex-wrap justify-end gap-2">
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -389,8 +436,8 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
   const installPrompt = !exporting &&
     installBytes !== undefined &&
     mode === 'render' &&
-    videoKey === requestKey &&
-    document.documentElement.getAttribute(WEB_EVENT_SURFACE_ATTRIBUTE) !== 'true' && (
+    canExportFilm &&
+    !isRemoteWebSurface() && (
       <div className="flex min-w-0 shrink-0 items-center gap-3 border-b border-border-300 bg-bg-000 px-3 py-2">
         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
           {RESEARCH_VIDEO_EXPORT_OPTIONS[exportResolution].label} ·{' '}

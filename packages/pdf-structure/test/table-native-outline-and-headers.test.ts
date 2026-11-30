@@ -4,16 +4,16 @@ import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
 const { refineTable, hasTableEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const { recoverRuledNarrativeGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-ruled-narrative-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/ruled-narrative-grid.mjs')).href
 )
 const { recoverNativeHeaderGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-header-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
 )
 const { recoverSectionedCoefficientsGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-regression-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/regression-grid.mjs')).href
 )
 const fixture = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids', name + '.jsonl'))
@@ -441,7 +441,7 @@ it.each(['broken-cycle', 'crossing-gutter', 'duplicate-source-token'])(
   'declines repeated-record recovery with %s',
   async (variant) => {
     const { recoverRepeatedVisitGrid } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-repeated-visit-grid.mjs')).href
+      pathToFileURL(resolve('resources/table/grids/repeated-visit-grid.mjs')).href
     )
     const f = fixture('nested-cohorts-with-duplicate-count-columns')
     if (variant === 'broken-cycle')
@@ -583,7 +583,7 @@ it('retains separate values when a numeric category is incorrectly predicted as 
 })
 it('joins bibliography references and continuation fragments in an explicit long footnote', async () => {
   const { associateTableNotes } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-table-notes.mjs')).href
+    pathToFileURL(resolve('resources/table/notes/associate.mjs')).href
   )
   const f = fixture('bibliographic-references-in-long-footnote'),
     original = structuredClone(f),
@@ -725,7 +725,7 @@ it.each([
 )
 it('requires the native parent underlines before reconstructing paired statistical headers', async () => {
   const { recoverNativeHeaderGrid } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-native-header-grid.mjs')).href
+    pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
   )
   const f = fixture('moderator-records-below-wrapped-parent-headings')
   f.rules = f.rules.filter((r: number[]) => r[2] - r[0] > 500)
@@ -752,7 +752,7 @@ it.each([
 })
 it('retains a cited row definition after significance notes without swallowing unrelated prose', async () => {
   const { associateTableNotes } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-table-notes.mjs')).href
+    pathToFileURL(resolve('resources/table/notes/associate.mjs')).href
   )
   const f = fixture('unmarked-definition-after-significance-notes'),
     t = refine(f)
@@ -817,7 +817,7 @@ it.each([
 })
 it('requires complete category test and P-value pairs', async () => {
   const { recoverAlignedNumericGrid } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-aligned-numeric-grid.mjs')).href
+    pathToFileURL(resolve('resources/table/grids/aligned-numeric-grid.mjs')).href
   )
   const f = fixture('shared-category-statistics-and-wrapped-stubs')
   f.tokens = f.tokens.filter((i: { text: string }) => i.text !== '= 0.68')
@@ -848,7 +848,7 @@ it.each([
 })
 it('rejects an incomplete interior standard-error row', async () => {
   const { recoverRepeatedRegressionGrid } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-regression-grid.mjs')).href
+    pathToFileURL(resolve('resources/table/grids/regression-grid.mjs')).href
   )
   const f = fixture('paired-regressions-under-numbered-parent-headings')
   const missing = f.tokens.findIndex((i: { text: string }) => i.text === '(0.010)')
@@ -861,7 +861,7 @@ it.each([
   ['inset-note-touching-double-bottom-rule', 'surrounding months.']
 ])('keeps the complete native explanatory note: %s', async (name, ending) => {
   const { associateTableNotes } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-table-notes.mjs')).href
+    pathToFileURL(resolve('resources/table/notes/associate.mjs')).href
   )
   const f = fixture(name),
     t = refine(f)
@@ -1164,7 +1164,7 @@ it('preserves both native header tiers and section rows inside a closed grid', (
 })
 it('rejects incomplete source cycles and categorical estimates instead of inventing missing values', async () => {
   const { recoverNumberedCaseGrid } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-aligned-numeric-grid.mjs')).href
+    pathToFileURL(resolve('resources/table/grids/aligned-numeric-grid.mjs')).href
   )
   const cases = fixture('numbered-cases-with-qualitative-assay-cycles')
   const last = cases.tokens.findLastIndex((i: { text: string }) => i.text === 'Her2neu')
@@ -1173,7 +1173,7 @@ it('rejects incomplete source cycles and categorical estimates instead of invent
     recoverNumberedCaseGrid(cases.models[0], cases.tokens, cases.captions, cases.rules)
   ).toBeUndefined()
   const { recoverRegressionGrid } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-regression-grid.mjs')).href
+    pathToFileURL(resolve('resources/table/grids/regression-grid.mjs')).href
   )
   const risk = fixture('categorical-risk-records-with-section-probabilities')
   risk.tokens = risk.tokens.filter((i: { text: string }) => i.text !== '0.64 (0.49–0.83)')

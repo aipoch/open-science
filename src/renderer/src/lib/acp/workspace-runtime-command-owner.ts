@@ -1,3 +1,5 @@
+import { errorDetail } from '@/lib/error-detail'
+import type { AcpPromptRequest } from '../../../../shared/acp'
 import type { AcpMessageImage } from '../../../../shared/acp-image-contract'
 import * as annotationProtocol from '../../../../shared/annotations'
 import type { FileReference } from '../../../../shared/artifacts'
@@ -112,7 +114,7 @@ type SendWorkspaceMessageIntent = {
   requireExistingSession?: boolean
   turnIntent?: 'plan-first'
   // One human click; consumed only by fresh prompt dispatch and never persisted.
-  notebookContinuation?: { refusalId: string; messageBranchId?: string; kind?: 'memory' }
+  notebookSubmission?: AcpPromptRequest['notebookSubmission']
   attachments?: UploadedAttachment[]
   annotations?: annotationProtocol.Annotation[]
   cwd?: string
@@ -184,12 +186,7 @@ type WorkspaceCommandRuntime = Pick<
   ReturnType<typeof useAcpRuntime>,
   'state' | 'createSession' | 'resumeSession' | 'resetSessionContext' | 'sendPrompt'
 > &
-  Partial<
-    Pick<
-      ReturnType<typeof useAcpRuntime>,
-      'currentRuntimeEvents' | 'deleteSession' | 'continueNotebookExecution'
-    >
-  >
+  Partial<Pick<ReturnType<typeof useAcpRuntime>, 'currentRuntimeEvents' | 'deleteSession'>>
 type HistoryReplayContext = {
   historyPreamble?: string
   historyAttachments?: UploadedAttachment[]
@@ -221,7 +218,7 @@ const resolveSendAgentTarget = (
   }
 }
 const createSessionFailureMessage = (error: unknown): string =>
-  errorMessage(error)
+  (errorDetail(error) ?? errorMessage(error))
     .replace(/^Error invoking remote method '[^']*':\s*/i, '')
     .replace(/^Error(?::\s*|$)/i, '')
     .trim() || 'Agent session could not be created.'
@@ -255,7 +252,7 @@ const rejectPreparedPrompt = async (
   rejected:
     ((error: string, sessionId?: string, attachments?: UploadedAttachment[]) => void) | undefined,
   providerTarget: Pick<SessionAgentConfiguration, 'providerId' | 'model'> | undefined,
-  showConversationError = true
+  rawError?: unknown
 ): Promise<void> => {
   if (preparingSessionAttempts.get(sessionId)?.cancelled) return
   if (preparation && !ownsWorkspacePromptPreparation(preparation)) return
@@ -270,7 +267,7 @@ const rejectPreparedPrompt = async (
   if (attempt) attempt.rollback = cleanup
   if (preparation) withdrawWorkspacePrompt(preparation)
   markPendingSessionRetryable(sessionId)
-  if (showConversationError) reportWorkspaceOperationError(sessionId, message, { providerTarget })
+  reportWorkspaceOperationError(sessionId, message, { providerTarget, rawError })
   rejected?.(message, sessionId, restoredAttachments)
   void cleanup?.then(({ failure }) => {
     if (failure !== undefined) console.warn('Unsent prompt rollback failed', failure)
@@ -300,29 +297,6 @@ const promptContext = (
   return graph ? getActiveConversationContext(graph, messageId) : { promptMessageId: messageId }
 }
 
-const notebookBranchMatches = (
-  sessionId: string | undefined,
-  branchId: string | undefined
-): boolean => {
-  if (!branchId) return true
-  const graph = useSessionStore
-    .getState()
-    .sessions.find((session) => session.id === sessionId)?.conversationGraph
-  return (
-    graph?.frames.find((frame) => frame.id === graph.activeFrameId)?.activeBranchId === branchId
-  )
-}
-
-export class NotebookContinuationBranchError extends Error {
-  constructor() {
-    super(
-      i18next.t(
-        'Return to the conversation branch where Notebook execution stopped before continuing.'
-      )
-    )
-  }
-}
-
 const ownsPrompt = (sessionId: string, messageId: string): boolean => {
   const session = useSessionStore.getState().sessions.find((item) => item.id === sessionId)
   return session?.status === 'running' && session.activeRun?.promptMessageId === messageId
@@ -344,7 +318,7 @@ type PromptDispatch = {
     contextReset?: boolean
   }
   turnIntent?: SendWorkspaceMessageIntent['turnIntent']
-  notebookContinuation?: { refusalId: string; projectId: string; kind?: 'memory' }
+  notebookSubmission?: AcpPromptRequest['notebookSubmission']
   accepted?: () => void
   onPromptAccepted?: SendWorkspaceMessageIntent['onPromptAccepted']
   preparation?: WorkspacePromptPreparation
@@ -380,9 +354,8 @@ const dispatchPrompt = (
   void admission.then((accepted) => {
     if (accepted) request.onPromptAccepted?.()
   })
-  const memoryRecheck = request.notebookContinuation?.kind === 'memory'
   const unsubscribe = useSessionStore.subscribe(() => {
-    if (!request.preparation || memoryRecheck) return
+    if (!request.preparation) return
     const session = useSessionStore
       .getState()
       .sessions.find((candidate) => candidate.id === request.sessionId)
@@ -425,38 +398,19 @@ const dispatchPrompt = (
   let result: ReturnType<WorkspaceCommandRuntime['sendPrompt']>
   try {
     request.beforeDispatch?.()
-    if (request.notebookContinuation) {
-      if (!runtime.continueNotebookExecution)
-        throw new Error(
-          i18next.t('Notebook continuation is unavailable. Update the application before retrying.')
+    result = request.notebookSubmission
+      ? runtime.sendPrompt(
+          ...args,
+          referencedSessions,
+          currentImages,
+          request.parts,
+          request.notebookSubmission
         )
-      result = runtime.continueNotebookExecution({
-        projectId: request.notebookContinuation.projectId,
-        refusalId: request.notebookContinuation.refusalId,
-        sessionId: request.sessionId,
-        text: preparedAnnotations.promptText,
-        attachments: request.attachments,
-        forcedSkillIds: request.forcedSkillIds,
-        referencedArtifacts: preparedAnnotations.referencedArtifacts,
-        referencedSessions,
-        currentImages,
-        parts: request.parts,
-        historyPreamble: request.replay?.historyPreamble,
-        historyAttachments: request.replay?.historyAttachments,
-        historyImages: request.replay?.historyImages,
-        resumeFallback: request.replay?.resumeFallback,
-        contextReset: request.replay?.contextReset,
-        provenanceContext: promptContext(request.sessionId, request.messageId),
-        memoryEnabled: args[12]
-      })
-    } else {
-      result =
-        currentImages?.length || request.parts?.length
-          ? runtime.sendPrompt(...args, referencedSessions, currentImages, request.parts)
-          : referencedSessions
-            ? runtime.sendPrompt(...args, referencedSessions)
-            : runtime.sendPrompt(...args)
-    }
+      : currentImages?.length || request.parts?.length
+        ? runtime.sendPrompt(...args, referencedSessions, currentImages, request.parts)
+        : referencedSessions
+          ? runtime.sendPrompt(...args, referencedSessions)
+          : runtime.sendPrompt(...args)
   } catch (error) {
     unsubscribe()
     throw error
@@ -485,7 +439,7 @@ const dispatchPrompt = (
           request.preparation,
           request.rejected,
           request.providerTarget,
-          !memoryRecheck
+          error
         )
       }
       resolveAdmission(false)
@@ -756,11 +710,19 @@ const rejectUnboundPendingPrompt = async (
   pending: SendWorkspaceMessageResult,
   message: string,
   rejected: SendWorkspaceMessageIntent['onPreparationRejected'],
-  providerTarget: Pick<SessionAgentConfiguration, 'providerId' | 'model'> | undefined
+  providerTarget: Pick<SessionAgentConfiguration, 'providerId' | 'model'> | undefined,
+  rawError?: unknown
 ): Promise<void> => {
   if (!ownsPrompt(pending.sessionId, pending.messageId)) return
   withdrawUnboundPendingPrompt(pending)
-  await rejectPreparedPrompt(pending.sessionId, message, undefined, rejected, providerTarget)
+  await rejectPreparedPrompt(
+    pending.sessionId,
+    message,
+    undefined,
+    rejected,
+    providerTarget,
+    rawError
+  )
 }
 
 const startPendingPrompt = (
@@ -806,7 +768,8 @@ const startPendingPrompt = (
           pending,
           createSessionFailureMessage(error),
           request.onPreparationRejected,
-          request.agentConfiguration
+          request.agentConfiguration,
+          error
         )
       }
       return undefined
@@ -1650,10 +1613,6 @@ const performSendWorkspaceMessage = async (
       }
       return undefined
     }
-    if (!notebookBranchMatches(sessionId, input.notebookContinuation?.messageBranchId)) {
-      await rollbackWorkspacePrompt(promptPreparation)
-      throw new NotebookContinuationBranchError()
-    }
     if (input.truncateFromMessageId) {
       useSessionStore
         .getState()
@@ -1765,14 +1724,7 @@ const performSendWorkspaceMessage = async (
           ? { ...replay, historyAttachments: promptMedia.historyAttachments }
           : replay,
         turnIntent: input.turnIntent,
-        notebookContinuation:
-          input.notebookContinuation && projectId
-            ? {
-                refusalId: input.notebookContinuation.refusalId,
-                kind: input.notebookContinuation.kind,
-                projectId
-              }
-            : undefined,
+        notebookSubmission: input.notebookSubmission,
         onPromptAccepted: input.onPromptAccepted,
         accepted: () => prepared.acceptPrompt(appended.messageId),
         beforeDispatch: () => {
@@ -1793,9 +1745,8 @@ const performSendWorkspaceMessage = async (
         rejected: input.onPreparationRejected
       })
       if (attempt) attempt.promptAdmission = admission
-      const memoryRecheck = input.notebookContinuation?.kind === 'memory'
-      if ((lifecycle.awaitPromptAdmission || memoryRecheck) && !(await admission))
-        return !memoryRecheck && attempt?.cancelled && attempt.dispatched ? appended : undefined
+      if (lifecycle.awaitPromptAdmission && !(await admission))
+        return attempt?.cancelled && attempt.dispatched ? appended : undefined
     } catch (error) {
       if (ownsWorkspacePromptPreparation(promptPreparation)) {
         await rejectPreparedPrompt(
@@ -1932,19 +1883,6 @@ const sendWorkspaceMessage = async (
 ): Promise<SendWorkspaceMessageResult | undefined> => {
   const sessionId = input.sessionId
   const previousSession = useSessionStore.getState().sessions.find(({ id }) => id === sessionId)
-  if (!notebookBranchMatches(sessionId, input.notebookContinuation?.messageBranchId)) {
-    throw new NotebookContinuationBranchError()
-  }
-  if (
-    input.notebookContinuation &&
-    (!previousSession ||
-      previousSession.isPending ||
-      !input.projectId ||
-      input.messageId ||
-      input.truncateFromMessageId ||
-      input.branchSourceSessionId)
-  )
-    return undefined
   const existingAttempt = sessionId ? preparingSessionAttempts.get(sessionId) : undefined
   if (
     existingAttempt?.dispatched === false &&

@@ -2,9 +2,7 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const fixture = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids', name + '.jsonl'))
 it('separates centered parents using original border segments and repeated children', () => {
@@ -47,10 +45,10 @@ it('keeps independently hanging eligibility paragraphs and separate final exclus
 })
 it('keeps the trial flowchart below preceding full-width prose', async () => {
   const { associateFigures } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+    pathToFileURL(resolve('resources/figure/association.mjs')).href
   )
   const { findCaptionCandidates } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+    pathToFileURL(resolve('resources/caption/group.mjs')).href
   )
   const x = fixture('trial-flowchart-below-multiline-prose')
   const result = associateFigures(x.page, findCaptionCandidates([x.page]), [], x.rules)
@@ -60,7 +58,7 @@ it('keeps the trial flowchart below preceding full-width prose', async () => {
 })
 it('retains a complete side-caption frame when neighboring prose only touches its corridor', async () => {
   const { associateFigures } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+    pathToFileURL(resolve('resources/figure/association.mjs')).href
   )
   const x = fixture('side-legend-frame-with-floating-neighbor-edge')
   const result = associateFigures(x.page, x.captions, [], x.rules)
@@ -71,7 +69,7 @@ it('retains a complete side-caption frame when neighboring prose only touches it
 })
 it('finds the centered graphical abstract beside an unrelated vertical manuscript watermark', async () => {
   const { associateGraphicalAbstract } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+    pathToFileURL(resolve('resources/figure/association.mjs')).href
   )
   const x = fixture('centered-abstract-with-description-and-vertical-watermark')
   const result = associateGraphicalAbstract(x.page)

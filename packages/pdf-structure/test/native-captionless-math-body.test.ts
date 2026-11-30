@@ -8,7 +8,7 @@ const { anonymousCaptionlessMathBody: fixture } = await import(
   pathToFileURL(resolve('test/fixtures/native-captionless-math-body.mjs')).href
 )
 const { retainCaptionlessMathTableBody: retain } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-captionless-math-body.mjs')).href
+  pathToFileURL(resolve('resources/display/native-captionless-math-body.mjs')).href
 )
 
 it('retains a closed symbolic table without inventing cells or changing its original PNG', async () => {
@@ -191,7 +191,7 @@ it('declines a correctly rendered crop that cuts part of a retained rail stroke'
     crop = [19, 39.9, 181, 111],
     scale = f.table.sourceViewport.scale,
     { getInitialPdfCropRaster, matchesInitialPdfCropPng } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-crop.mjs')).href
+      pathToFileURL(resolve('resources/shared/crop.mjs')).href
     ),
     raster = getInitialPdfCropRaster(crop, page)
   assert(raster)

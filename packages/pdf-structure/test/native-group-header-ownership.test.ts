@@ -2,11 +2,9 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { recoverNativeHeaderOwnershipGrid: recover } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-header-ownership.mjs')).href
+  pathToFileURL(resolve('resources/table/headers/native-header-ownership.mjs')).href
 )
 const load = (): ReturnType<typeof readPdfFixture> =>
   readPdfFixture(resolve('test/fixtures/centered-native-group-stubs.jsonl'))

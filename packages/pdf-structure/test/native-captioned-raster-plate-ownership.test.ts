@@ -4,10 +4,10 @@ import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const { nativeCaptionedRasterVectorStrip, nativeCaptionedRasterHorizontalArray } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-captioned-illustration.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/captioned-illustration.mjs')).href
 )
 const fixture = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(
@@ -272,7 +272,7 @@ it('retains a native raster form legend above every panel row', () => {
 })
 
 const { nativeRasterFormEnvelope } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-panel-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native-panel-labels.mjs')).href
 )
 const proveForm = (f: ReturnType<typeof formPlate>): ReturnType<typeof JSON.parse> =>
   nativeRasterFormEnvelope(

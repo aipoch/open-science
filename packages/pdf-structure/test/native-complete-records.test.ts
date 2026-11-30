@@ -10,27 +10,23 @@ import { readWorkerResult } from '../src/worker-result.js'
 import { readPdfFixture } from './read-fixture'
 
 const { refineTable, recoverCaptionedRuledTables, nativeRecordReadingOrder } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
-const panelRefineHelpers = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const panelRefineHelpers = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { nativeWhitespaceGaps: measureOrdinaryPrograms } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-symbol-text.mjs')).href
+  pathToFileURL(resolve('resources/shared/symbol-text.mjs')).href
 )
 const {
   proveNativeCompleteOrdinaryRecordOwners,
   proveNativeSingleOrdinaryRecordOwners,
   proveNativeFencedMergedRecordOwners,
   proveNativeCalibratedWrappedLeafOwners
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-leaf-record-repair.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/table/native-leaf-record-repair.mjs')).href)
 const { recoverNativeMixedSectionParts } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-mixed-section-parts.mjs')).href
+  pathToFileURL(resolve('resources/table/native-mixed-section-parts.mjs')).href
 )
 const { repairWrappedTableRows } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-row-repair.mjs')).href
+  pathToFileURL(resolve('resources/table/row-repair.mjs')).href
 )
 const examples = readFileSync(resolve('test/fixtures/native-complete-records.jsonl'), 'utf8')
   .trim()
@@ -46,7 +42,7 @@ const run = (f: ReturnType<typeof fixture>): ReturnType<typeof refineTable> => {
 const characters = (text: string): string => [...text.replace(/\s/gu, '')].sort().join('')
 
 const lateFencedGroupHelpers = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-leaf-record-repair.mjs')).href
+  pathToFileURL(resolve('resources/table/native-leaf-record-repair.mjs')).href
 )
 
 // Small synthetic source, including real marked/Tj and opaque rectangular paint
@@ -2383,7 +2379,7 @@ const sectionedMergedRecord = (): ReturnType<typeof JSON.parse> => {
   }
 }
 const { collectTableRules: lateRules } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 const sectionedRecordOutput = (f: ReturnType<typeof JSON.parse>): ReturnType<typeof JSON.parse> =>
   lateFencedGroupHelpers.recoverNativeSectionedOrdinaryRecordOwners?.(
@@ -10632,7 +10628,7 @@ it('recovers independent multiplier leaves and complete native-fenced model grou
 
 it('bounds anchor inspection when a dense ruled face must fall through to another recovery', async () => {
   const { recoverRuledRecordFaces } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-ruled-record-faces.mjs')).href
+    pathToFileURL(resolve('resources/table/grids/ruled-record-faces.mjs')).href
   )
   const f = fixture('fenced-smallcaps-stub-owner')
   let textReads = 0
@@ -11631,7 +11627,7 @@ it('requires the existing serializer at the middle-record proof seam and keeps s
   const f = fixture('terminal-complete-ordinary-peer-records'),
     oracle = middleOrdinarySourceOracle(f),
     { proveNativeMiddleOrdinaryPeerRecords } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-native-leaf-record-repair.mjs')).href
+      pathToFileURL(resolve('resources/table/native-leaf-record-repair.mjs')).href
     ),
     before = structuredClone({ table: oracle.baseline, f }),
     serialize = middleOracleSerializer(oracle)
@@ -11686,7 +11682,7 @@ it.each([
       table = structuredClone(oracle.baseline),
       serialize = middleOracleSerializer(oracle),
       { proveNativeMiddleOrdinaryPeerRecords } = await import(
-        pathToFileURL(resolve('resources/literature-pdf-native-leaf-record-repair.mjs')).href
+        pathToFileURL(resolve('resources/table/native-leaf-record-repair.mjs')).href
       ),
       donor = table.cells.find(
         (c: ReturnType<typeof JSON.parse>) => c.row === oracle.row && c.column === 1
@@ -11951,7 +11947,7 @@ it.each([
   const f = fixture('terminal-complete-ordinary-peer-records'),
     table = structuredClone(f.expectedBefore),
     { proveNativeTerminalOrdinaryPeerRecords } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-native-leaf-record-repair.mjs')).href
+      pathToFileURL(resolve('resources/table/native-leaf-record-repair.mjs')).href
     ),
     donor = table.cells.find(
       (c: { row: number; column: number }) => c.row === f.targetRow && c.column === 2
@@ -13555,7 +13551,7 @@ for (const [name, alter] of [
 }
 
 const existingRecordRowHelpers = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-leaf-record-repair.mjs')).href
+  pathToFileURL(resolve('resources/table/native-leaf-record-repair.mjs')).href
 )
 function anonymousWholeRecordRowCase(): ReturnType<typeof JSON.parse> {
   const viewport = { width: 918, height: 1188, scale: 1.5 },
@@ -16028,10 +16024,10 @@ it('refuses a first-baseline blank accessor without evaluating or discarding it'
 })
 
 const { collectTableRules: collectMiddleRecordRules } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 const { tableTextToken: middleRecordToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 
 const anonymousMergedMiddleSource = (includeMarginRule = false): ReturnType<typeof JSON.parse> => {
@@ -16354,7 +16350,7 @@ it.each(['missing', 'incomplete', 'contradicting'])(
 // Complete native glyph/paint and original owners, across two semantic rows.
 const { isDeepStrictEqual: visualExact } = await import('node:util')
 const { tableTextToken: visualTableToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 function visualFractionFixture(
   options: Record<string, boolean | number> = {}

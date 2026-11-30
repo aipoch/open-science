@@ -25,7 +25,7 @@ import { configureSecureStorageCipher } from '../secure-storage'
 import { createProjectDbClient, migrateApplicationDatabase } from '../projects/prisma-client'
 import { NotebookRunRepository } from '../notebook/repository'
 import { NotebookIdleReclamation, NOTEBOOK_SESSION_IDLE_MS } from '../notebook/idle-reclamation'
-import type { NotebookRuntimeService } from '../notebook/runtime-service'
+import { NotebookRuntimeService } from '../notebook/runtime-service'
 import * as windowsNotebookRuntime from '../notebook/windows-notebook-runtime'
 import { composeApplicationRuntime } from '../application-runtime'
 import { initDataRoot } from '../storage-root'
@@ -228,6 +228,23 @@ async function notebookComposition(
   }
 }
 
+function interpreterPid(stdout: string): number {
+  expect(stdout.trim()).toMatch(/^[1-9]\d*$/)
+  const pid = Number(stdout.trim())
+  expect(() => process.kill(pid, 0)).not.toThrow()
+  return pid
+}
+
+async function expectInterpreterExit(pid: number): Promise<void> {
+  await vi.waitFor(
+    () =>
+      expect(() => process.kill(pid, 0), `Interpreter PID ${pid} should exit`).toThrow(
+        expect.objectContaining({ code: 'ESRCH' })
+      ),
+    { timeout: 5_000 }
+  )
+}
+
 it.each([
   ['submitted', 'expiry'],
   ['running', 'expiry'],
@@ -252,6 +269,17 @@ it.each([
     let now = Date.now()
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
     const check = vi.spyOn(NotebookIdleReclamation.prototype, 'check')
+    // Keep host memory pressure from triggering reclamation before the idle deadline.
+    const healthyMemory = {
+      status: 'healthy',
+      reason: { code: 'healthy' },
+      source: 'test',
+      executionScope: 'test:host'
+    } as const
+    vi.spyOn(NotebookRuntimeService.prototype, 'getMemoryPolicy').mockResolvedValue({
+      getState: async () => healthyMemory,
+      currentState: () => healthyMemory
+    })
     // As in kernel-executor.test.ts, use the test host Node for real REPL children on Windows.
     // These cases exercise process ownership/reclamation, without preparing the protected runtime
     // or running PowerShell; retain the real executor and process-tree cleanup.
@@ -300,10 +328,10 @@ it.each([
       )
       expect(first.status, JSON.stringify(first)).toBe('completed')
       if (process.platform === 'win32') expect(runtimeResolver).toHaveBeenCalled()
-      const pid = Number(first.stdout.trim())
-      expect(pid).toBeGreaterThan(0)
+      const pid = interpreterPid(first.stdout)
       const ordinary = await execute('ordinary', 'console.log(process.pid)')
       expect(ordinary.status).toBe('completed')
+      const ordinaryPid = interpreterPid(ordinary.stdout)
       const input = Buffer.from(Array.from({ length: 65536 }, (_, i) => i % 256))
       await writeFile(join(workspace, 'source.bin'), input)
       const approval = new ComputeApprovalBroker({
@@ -376,11 +404,11 @@ it.each([
         expect(notebook.getProjectActivity(scope).kernels).toHaveLength(2)
         now++
         await sweep()
-        // Before this fix only the ordinary session reaches terminated here.
+        // Idle retirement removes kernels from activity before process cleanup finishes.
         const kernels = notebook.getProjectActivity(scope).kernels
         expect(kernels.some((kernel) => kernel.sessionId === 'ordinary')).toBe(false)
         expect(kernels).toHaveLength(0)
-        expect(() => process.kill(Number(ordinary.stdout.trim()), 0)).toThrow()
+        await expectInterpreterExit(ordinaryPid)
       } else {
         now++
         expect((await execute('capacity-2', 'console.log(2)')).status).toBe('completed')
@@ -390,9 +418,9 @@ it.each([
         const kernels = notebook.getProjectActivity(scope).kernels
         expect(kernels).toHaveLength(3)
         expect(kernels.some((kernel) => kernel.sessionId === scope.sessionId)).toBe(false)
-        expect(() => process.kill(Number(ordinary.stdout.trim()), 0)).not.toThrow()
+        expect(() => process.kill(ordinaryPid, 0)).not.toThrow()
       }
-      expect(() => process.kill(pid, 0)).toThrow()
+      await expectInterpreterExit(pid)
       expect((await jobs.get(jobId))?.status).toBe(stage)
 
       ray.start()
@@ -495,7 +523,7 @@ it.each([
         await sweep()
         now += NOTEBOOK_SESSION_IDLE_MS
         await sweep()
-        expect(() => process.kill(livePid, 0)).toThrow()
+        await expectInterpreterExit(livePid)
         expect((await execute(scope.sessionId, 'console.log(42)')).stdout.trim()).toBe('42')
         expect((await jobs.get(jobId))?.status).toBe('running')
       }

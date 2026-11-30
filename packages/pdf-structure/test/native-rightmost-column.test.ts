@@ -7,7 +7,7 @@ const {
   recoverNativeRightmostNumericColumn,
   normalizeNativeRightmostHeader,
   recoverNativeUnassignedNumericCell
-} = await import(pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 
 it('recovers a proved rightmost numeric lane beyond the detector crop', () => {
   let index = 0

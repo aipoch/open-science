@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 export function researchFilmResources(): {
   stageDirectory: string
   replayDirectory: string
+  sceneDirectory: string
   authoringDirectory: string
   workerPath: string
   speechProcessPath: string
@@ -13,6 +14,7 @@ export function researchFilmResources(): {
   return {
     stageDirectory: join(directory, '../resources/stage'),
     replayDirectory: join(directory, '../resources/replay'),
+    sceneDirectory: join(directory, '../resources/scene'),
     authoringDirectory: join(directory, '../resources/authoring'),
     workerPath: join(directory, 'generation-worker.js'),
     speechProcessPath: join(directory, 'speech-process.js')

@@ -1,9 +1,7 @@
 import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 type Token = { text: string; rect: number[]; height: number; baseline: number; horizontal: boolean }
 const token = (text: string, x: number, y: number, w: number): Token => ({
   text,
@@ -58,7 +56,7 @@ it('retains the whole unnumbered title above the intact table frame', () => {
 
 it('does not extend the crop to an off-center prose line or an unframed comparison', async () => {
   const { recoverClippedUnnumberedTitleCrop } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-native-header-grid.mjs')).href
+    pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
   )
   const f = input()
   expect(recoverClippedUnnumberedTitleCrop(f.table, f.tokens, f.rules.slice(0, 2))).toBeUndefined()

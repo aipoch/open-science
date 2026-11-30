@@ -24,7 +24,7 @@ import { join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 import { macAcceptance } from './macos-acceptance.mjs'
 import { researchPrompt, runResearchAnalysis } from './research-analysis.mjs'
-import { fencePrompt, retryFencePrompt, exerciseKernelFence } from './kernel-fence.mjs'
+import { kernelRecoveryRequest, exerciseKernelRecovery } from './kernel-fence.mjs'
 
 // A provider-boundary fault used by the Resume recovery journey. Application state and IPC stay real.
 const failResumeAttachmentWhenRequested = async (cwd) => {
@@ -1043,7 +1043,7 @@ const verifyWindowsReplLifecycle = async (sessionId) =>
       exited.status !== 'failed' ||
       kernel?.kind !== 'repl' ||
       kernel.exitCode !== 23 ||
-      kernel.cleanup !== 'verified'
+      exited.recovery?.retryAfter !== 'runtime-ready'
     )
       throw new Error(`Unexpected result for the deliberate REPL exit: ${JSON.stringify(exited)}`)
     const shell = await call('bash_execute', { command: "Write-Output 'REPL_CLEANUP_SHELL_OK'" })
@@ -3197,24 +3197,9 @@ if (process.argv.includes('--version')) {
               return `Notebook update ready: ${JSON.stringify({ replPid: repl.pid, shellPid })}`
             }
           )
-        } else if (
-          prompt.includes(fencePrompt) ||
-          prompt.includes(retryFencePrompt) ||
-          (() => {
-            const normalized = prompt.replace(/\s+/gu, '')
-            return (
-              normalized.includes('inspect_packages') &&
-              normalized.includes('reportlab') &&
-              normalized.includes('PyMuPDF')
-            )
-          })()
-        ) {
-          const normalized = prompt.replace(/\s+/gu, '')
-          const retry =
-            prompt.includes(retryFencePrompt) ||
-            (!normalized.includes('manage_packages') && !normalized.includes('manage_environments'))
+        } else if (prompt.includes(kernelRecoveryRequest)) {
           reply = await withMcpClient(context.params.sessionId, 'open-science-notebook', (client) =>
-            exerciseKernelFence(client, retry)
+            exerciseKernelRecovery(client, prompt, toolResult)
           )
         } else if (prompt.includes('Verify Windows REPL lifecycle.')) {
           reply = await verifyWindowsReplLifecycle(context.params.sessionId)
@@ -3247,7 +3232,7 @@ if (process.argv.includes('--version')) {
           reply = await verifyComputeMonitor(context.params.sessionId)
         } else if (prompt.includes('Read Compute stop feedback.')) {
           reply = await verifyComputeMonitor(context.params.sessionId, true)
-        } else if (prompt.includes('Continue the blocked Notebook work. Keep completed results')) {
+        } else if (prompt.includes('Try the Notebook again with a smaller dataset.')) {
           const sessionId = context.params.sessionId
           const gate = notebookMemoryContinuationGates.get(sessionId)
           if (!gate) {
@@ -4177,7 +4162,7 @@ if (process.argv.includes('--version')) {
               response.writeHead(mode.endsWith('500') ? 500 : 404).end()
               return
             }
-            // Leave both attempts unanswered so the real client deadlines close them.
+            // Leave each attempt unanswered so the real client deadline closes it.
             if (mode === 'timeout') return
             if (mode === 'body-reset' || (mode === 'transient-body-reset' && attempt === 1)) {
               response.writeHead(200, { 'content-type': 'application/json' })

@@ -1,4 +1,3 @@
-import { isDesktopRenderer } from '@/lib/interface-scale'
 import { ResearchVideoDialog } from '@/components/research-video-button'
 import type { ResearchVideoPresentationRequest } from '../../../../shared/research-video-presentation'
 import type { ScheduleSummary } from '../../../../shared/session-schedules'
@@ -18,6 +17,8 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  CopyMinus,
+  CopyPlus,
   Download,
   Files,
   Clock,
@@ -29,6 +30,7 @@ import {
   Plus,
   Search,
   Settings,
+  SlidersHorizontal,
   Store,
   Toolbox,
   Video,
@@ -38,7 +40,9 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useTranslation } from 'react-i18next'
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuLabel,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger
@@ -164,6 +168,7 @@ type WorkspaceSidebarViewProps = WorkspaceSidebarProps & {
   rowActions?: SessionRowCallbacks
   now: number
   packageBusy?: boolean
+  sessionList?: SidebarSessionList
   showSessionShortcuts?: boolean
   openSessionActionsId?: string | null
   onSessionActionsOpenChange?: (sessionId: string, open: boolean) => void
@@ -256,7 +261,6 @@ const sessionStatusLabelKeys = {
   error: 'Error'
 } as const satisfies Record<SessionStatus, string>
 
-const ACTIVE_SESSION_GRACE_MS = 15 * 60_000
 const EMPTY_CREDENTIAL_SESSION_IDS = new Set<string>()
 const EMPTY_ACTIVE_FILM_SESSION_IDS: ReadonlySet<string> = new Set()
 const EMPTY_PENDING_INTERACTION_FACTS = new Map<string, SessionPendingInteractionFacts>()
@@ -281,6 +285,12 @@ const getPresentedSessionStatus = (
     : projection.presentedStatus
 }
 
+const ACTIVE_SESSION_GRACE_MS = 15 * 60_000
+const sessionGroups = ['Pinned', 'Imported research', 'Active', 'Recents'] as const
+type SessionGroup = (typeof sessionGroups)[number]
+type Sort = 'updated' | 'title'
+const sortKey = 'open-science:session-sidebar-sort'
+
 const isLiveSession = (
   session: ChatSession,
   credentialPendingSessionIds: ReadonlySet<string>,
@@ -299,7 +309,7 @@ const isLiveSession = (
 // is read rather than here. Keeping the union closed means a section added upstream fails typecheck
 // until its text is added, instead of silently rendering untranslated.
 type SidebarSessionSection = {
-  label: 'Pinned' | 'Imported research' | 'Active' | 'Recents'
+  label: SessionGroup
   items: ChatSession[]
 }
 
@@ -358,6 +368,294 @@ const getNextSessionSectionRefreshAt = (
     if (activeUntil <= now) return nextRefreshAt
     return nextRefreshAt === undefined ? activeUntil : Math.min(nextRefreshAt, activeUntil)
   }, undefined)
+}
+
+type SidebarSessionList = {
+  sections: SidebarSessionSection[]
+  shortcuts: ChatSession[]
+  collapsed: ReadonlySet<SessionGroup>
+  toggleGroups: (groups: SessionGroup[], close: boolean) => void
+  hidden: SessionGroup[]
+  toggleFilter: (group: SessionGroup) => void
+  query: string | null
+  changeQuery: (value: string | null) => void
+  sort: Sort
+  changeSort: (value: Sort) => void
+  filtered: boolean
+  clearFilters: () => void
+}
+
+function createSessionSorter(sort: Sort, locale: string | undefined) {
+  const collator =
+    sort === 'title' ? new Intl.Collator(locale, { numeric: true, sensitivity: 'base' }) : null
+  const compare = (a: ChatSession, b: ChatSession): number =>
+    (collator ? collator.compare(a.title, b.title) : b.updatedAt - a.updatedAt) ||
+    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  const field = sort === 'title' ? 'title' : 'updatedAt'
+  let previous: ChatSession[] = []
+  let order: number[] | undefined
+  return (sessions: ChatSession[]): ChatSession[] => {
+    // Streaming can replace a row without changing its sort key. Reuse positions, never stale rows.
+    const sameKeys =
+      previous.length === sessions.length &&
+      sessions.every(
+        (row, i) =>
+          row === previous[i] || (row.id === previous[i].id && row[field] === previous[i][field])
+      )
+    if (!sameKeys) {
+      const alreadySorted = sessions.every(
+        (row, i) => i === 0 || compare(sessions[i - 1], row) <= 0
+      )
+      order = alreadySorted
+        ? undefined
+        : sessions.map((_, i) => i).sort((a, b) => compare(sessions[a], sessions[b]))
+    }
+    previous = sessions
+    return order ? order.map((i) => sessions[i]) : sessions
+  }
+}
+
+function useSessionList(
+  sessions: ChatSession[],
+  now: number,
+  credentials: ReadonlySet<string>,
+  interactions: ReadonlyMap<string, SessionPendingInteractionFacts>,
+  films: ReadonlySet<string>,
+  activeSessionId: string | undefined
+): SidebarSessionList {
+  const { i18n } = useTranslation()
+  const locale = i18n?.resolvedLanguage || i18n?.language
+  const [sort, setSort] = useState<Sort>(() => {
+    try {
+      return localStorage.getItem(sortKey) === 'title' ? 'title' : 'updated'
+    } catch {
+      return 'updated'
+    }
+  })
+  const [query, setQuery] = useState<string | null>(null)
+  const search = query?.trim().toLocaleLowerCase(locale) ?? ''
+  const [hidden, setHidden] = useState<SessionGroup[]>([])
+  const [browseCollapsed, setBrowseCollapsed] = useState<Set<SessionGroup>>(() => new Set())
+  const [searchCollapsed, setSearchCollapsed] = useState<Set<SessionGroup>>(() => new Set())
+  const collapsed = search ? searchCollapsed : browseCollapsed
+  function changeQuery(value: string | null): void {
+    setQuery(value)
+    setSearchCollapsed(new Set())
+  }
+  function changeSort(value: Sort): void {
+    setSort(value)
+    try {
+      localStorage.setItem(sortKey, value)
+    } catch {
+      /* Keep the in-memory preference when storage is unavailable. */
+    }
+  }
+  const sortSessions = useMemo(() => createSessionSorter(sort, locale), [sort, locale])
+  const sorted = useMemo(() => sortSessions(sessions), [sessions, sortSessions])
+  const allSections = useMemo(
+    () => getSessionSections(sorted, now, credentials, interactions, films),
+    [sorted, now, credentials, interactions, films]
+  )
+  const activeGroup = allSections.find((group) =>
+    group.items.some((session) => session.id === activeSessionId)
+  )?.label
+  // Navigation reveals its destination. Changing a query alone preserves the browsing disclosures.
+  const previousSelection = useRef({ activeSessionId, activeGroup })
+  useLayoutEffect(() => {
+    const previous = previousSelection.current
+    previousSelection.current = { activeSessionId, activeGroup }
+    if (
+      search ||
+      !activeGroup ||
+      (previous.activeSessionId === activeSessionId && previous.activeGroup === activeGroup)
+    )
+      return
+    setBrowseCollapsed((current) => {
+      if (!current.has(activeGroup)) return current
+      const next = new Set(current)
+      next.delete(activeGroup)
+      return next
+    })
+  }, [activeSessionId, activeGroup, search])
+  const sections = useMemo(
+    () =>
+      allSections.flatMap((section) => {
+        if (hidden.includes(section.label)) return []
+        if (!search) return [section]
+        const items = section.items.filter((session) =>
+          session.title.toLocaleLowerCase(locale).includes(search)
+        )
+        return items.length ? [{ ...section, items }] : []
+      }),
+    [allSections, hidden, search, locale]
+  )
+  const shortcuts = useMemo(() => {
+    const visible: ChatSession[] = []
+    for (const section of sections) {
+      if (!collapsed.has(section.label)) visible.push(...section.items.slice(0, 9 - visible.length))
+      if (visible.length === 9) break
+    }
+    return visible
+  }, [sections, collapsed])
+  function toggleGroups(labels: SessionGroup[], close: boolean): void {
+    const setCollapsed = search ? setSearchCollapsed : setBrowseCollapsed
+    setCollapsed((current) => {
+      const next = new Set(current)
+      for (const label of labels) {
+        if (close) next.add(label)
+        else next.delete(label)
+      }
+      return next
+    })
+  }
+  function toggleFilter(group: SessionGroup): void {
+    setHidden((current) =>
+      current.includes(group) ? current.filter((item) => item !== group) : [...current, group]
+    )
+  }
+  function clearFilters(): void {
+    setHidden([])
+    changeQuery(query === null ? null : '')
+  }
+  return {
+    sections,
+    shortcuts,
+    collapsed,
+    toggleGroups,
+    hidden,
+    toggleFilter,
+    query,
+    changeQuery,
+    sort,
+    changeSort,
+    filtered: Boolean(search || hidden.length),
+    clearFilters
+  }
+}
+
+function SessionListControls({ list }: { list: SidebarSessionList }): React.JSX.Element {
+  const { t } = useTranslation()
+  const trigger = useRef<HTMLButtonElement>(null)
+  const input = useRef<HTMLInputElement>(null)
+  const labels = list.sections.map((section) => section.label)
+  const canCollapse = labels.some((label) => !list.collapsed.has(label))
+  const FoldIcon = canCollapse ? CopyMinus : CopyPlus
+  function closeSearch(): void {
+    list.changeQuery(null)
+    trigger.current?.focus()
+  }
+  return (
+    <div className="shrink-0 px-2">
+      <div className="flex items-center gap-1">
+        <Button
+          size="sm"
+          variant="ghost"
+          className="me-auto min-w-0 gap-1.5 px-1.5 text-xs text-muted-foreground"
+          disabled={!labels.length}
+          onClick={() => list.toggleGroups(labels, canCollapse)}
+        >
+          <FoldIcon className="size-3.5" />
+          {canCollapse ? t('Collapse all') : t('Expand all')}
+        </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className={
+                list.hidden.length ? 'relative bg-primary/10 text-primary' : 'text-muted-foreground'
+              }
+              title={t('Session view options')}
+              aria-label={t('Session view options')}
+            >
+              <SlidersHorizontal className="size-3.5" />
+              {list.hidden.length > 0 && (
+                <span
+                  className="absolute end-1 top-1 size-1 rounded-full bg-primary"
+                  aria-hidden="true"
+                />
+              )}
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="min-w-44">
+            <DropdownMenuLabel>{t('Sort by')}</DropdownMenuLabel>
+            {(['updated', 'title'] as const).map((mode) => (
+              <DropdownMenuCheckboxItem
+                key={mode}
+                role="menuitemradio"
+                checked={list.sort === mode}
+                onCheckedChange={() => list.changeSort(mode)}
+              >
+                {mode === 'title' ? t('Title A–Z') : t('Last updated')}
+              </DropdownMenuCheckboxItem>
+            ))}
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel>{t('Show groups')}</DropdownMenuLabel>
+            {sessionGroups.map((group) => (
+              <DropdownMenuCheckboxItem
+                key={group}
+                checked={!list.hidden.includes(group)}
+                onSelect={(event) => event.preventDefault()}
+                onCheckedChange={() => list.toggleFilter(group)}
+              >
+                {t(group)}
+              </DropdownMenuCheckboxItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <Button
+          ref={trigger}
+          variant={list.query === null ? 'ghost' : 'secondary'}
+          size="icon-sm"
+          title={t('Search session titles')}
+          aria-label={t('Search session titles')}
+          aria-expanded={list.query !== null}
+          onClick={() => (list.query === null ? list.changeQuery('') : closeSearch())}
+        >
+          <Search className="size-3.5" />
+        </Button>
+      </div>
+      {list.query !== null && (
+        <div className="relative mt-1">
+          <Search
+            aria-hidden="true"
+            className="pointer-events-none absolute start-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+          />
+          <Input
+            autoFocus
+            ref={input}
+            type="search"
+            aria-label={t('Search session titles')}
+            placeholder={t('Search session titles')}
+            value={list.query}
+            onChange={(event) => list.changeQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                event.stopPropagation()
+                closeSearch()
+              }
+            }}
+            className="h-8 rounded-full border-transparent bg-muted ps-8 pe-8 [&::-webkit-search-cancel-button]:hidden"
+          />
+          {list.query && (
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              className="absolute inset-y-0 end-1 my-auto size-6"
+              aria-label={t('Clear search')}
+              onClick={() => {
+                list.changeQuery('')
+                input.current?.focus()
+              }}
+            >
+              <X className="size-3.5" />
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  )
 }
 
 const sidebarInteractiveTransitionClassName = 'transition-none'
@@ -838,12 +1136,10 @@ const SessionRow = memo(function SessionRow({
 
 const SessionList = ({
   activeSessionId,
-  activeSectionLabel,
   visible,
   children
 }: {
   activeSessionId: string | undefined
-  activeSectionLabel: SidebarSessionSection['label'] | undefined
   visible: boolean
   children: React.ReactNode
 }): React.JSX.Element => {
@@ -854,13 +1150,6 @@ const SessionList = ({
       ?.querySelector<HTMLElement>('[aria-current="page"]')
       ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
   }, [activeSessionId, visible])
-  useLayoutEffect(() => {
-    if (!activeSectionLabel) return
-    const section = Array.from(
-      listRef.current?.querySelectorAll<HTMLDetailsElement>('details[data-section]') ?? []
-    ).find((details) => details.dataset.section === activeSectionLabel)
-    if (section && !section.open) section.open = true
-  }, [activeSectionLabel, activeSessionId])
   return (
     <div ref={listRef} className="scrollbar-auto-hide min-h-0 flex-1 overflow-y-auto py-1">
       {children}
@@ -929,21 +1218,20 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
   } = props
   const { t } = useTranslation()
   const rowActions = props.rowActions ?? sessionRowCallbacks(props)
-  const sections = getSessionSections(
-    sessions,
-    now,
-    credentialPendingSessionIds,
-    pendingInteractionFactsBySession,
-    activeFilmSessionIds
-  )
-  const activeSectionLabel = sections.find((section) =>
-    section.items.some((session) => session.id === activeSessionId)
-  )?.label
+  const list = props.sessionList
+  const sections =
+    list?.sections ??
+    getSessionSections(
+      sessions,
+      now,
+      credentialPendingSessionIds,
+      pendingInteractionFactsBySession,
+      activeFilmSessionIds
+    )
   const shortcutNumberBySessionId = new Map(
-    sections
-      .flatMap((section) => section.items)
-      .slice(0, 9)
-      .map((session, index) => [session.id, index + 1])
+    (list?.shortcuts ?? sections.flatMap((section) => section.items).slice(0, 9)).map(
+      (session, index) => [session.id, index + 1]
+    )
   )
   const isMac = window.api?.platform === 'darwin'
   const scheduleProjectId = isScheduleOpen ? importProjectId : undefined
@@ -1477,6 +1765,7 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
 
           <div className="mx-2 my-1 h-px bg-border-300/15" />
 
+          {list && <SessionListControls list={list} />}
           <SessionHoverPreviewProvider>
             <ActionMenuProvider
               testId="session-context-menu"
@@ -1491,20 +1780,37 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
             >
               <SessionList
                 activeSessionId={activeSessionId}
-                activeSectionLabel={activeSectionLabel}
                 visible={
                   (!mobileMode || isMobileOpen) &&
                   sessions.some((session) => session.id === activeSessionId)
                 }
               >
+                {list?.filtered && !sections.length && (
+                  <div className="space-y-1 px-2 py-5 text-center text-sm text-muted-foreground">
+                    <p>{t('No matching sessions')}</p>
+                    <Button size="sm" variant="ghost" onClick={list.clearFilters}>
+                      {t('Clear filters')}
+                    </Button>
+                  </div>
+                )}
                 {sections.map((section) => (
                   <details
                     key={section.label}
-                    open
+                    open={!list?.collapsed.has(section.label)}
                     data-section={section.label}
                     className="group/section"
                   >
-                    <summary className="flex cursor-pointer list-none items-center gap-1 px-2 pb-[5px] pt-3.5 text-[11px] font-medium text-muted-foreground outline-none [&::-webkit-details-marker]:hidden focus-visible:text-text-000">
+                    <summary
+                      onClick={
+                        list
+                          ? (event) => {
+                              event.preventDefault()
+                              list.toggleGroups([section.label], !list.collapsed.has(section.label))
+                            }
+                          : undefined
+                      }
+                      className="flex cursor-pointer list-none items-center gap-1 px-2 pb-[5px] pt-3.5 text-[11px] font-medium text-muted-foreground outline-none [&::-webkit-details-marker]:hidden focus-visible:text-text-000"
+                    >
                       <ChevronRight
                         className="size-3 shrink-0 transition-transform group-open/section:rotate-90 motion-reduce:transition-none"
                         aria-hidden="true"
@@ -1653,32 +1959,29 @@ const WorkspaceSidebarConnectedView = (props: WorkspaceSidebarViewProps): React.
   })
   const rowActions = useMemo<SessionRowCallbacks>(
     () => ({
-      onOpenResearchFilm: isDesktopRenderer()
-        ? async (session) => {
-            const revision = ++filmInvocation.current
-            const sidebar = latestProps.current
-            filmReturnFocus.current = sidebar.mobileMode
-              ? (sidebar.onMobileClose?.() ?? null)
-              : document.getElementById(sessionButtonId(session.id, false))
-            const request = { projectId: session.projectId, sessionId: session.id }
-            const source =
-              session.contentLoaded === false ? await window.api.sessions.loadOne(request) : session
-            if (
-              !mounted.current ||
-              revision !== filmInvocation.current ||
-              !latestProps.current.sessions.some(
-                (row) => row.id === session.id && row.projectId === session.projectId
-              )
-            )
-              return
-            const graph = source?.conversationGraph
-            setFilm({
-              ...request,
-              branchId: graph?.frames.find((frame) => frame.id === graph.rootFrameId)
-                ?.activeBranchId
-            })
-          }
-        : undefined,
+      onOpenResearchFilm: async (session) => {
+        const revision = ++filmInvocation.current
+        const sidebar = latestProps.current
+        filmReturnFocus.current = sidebar.mobileMode
+          ? (sidebar.onMobileClose?.() ?? null)
+          : document.getElementById(sessionButtonId(session.id, false))
+        const request = { projectId: session.projectId, sessionId: session.id }
+        const source =
+          session.contentLoaded === false ? await window.api.sessions.loadOne(request) : session
+        if (
+          !mounted.current ||
+          revision !== filmInvocation.current ||
+          !latestProps.current.sessions.some(
+            (row) => row.id === session.id && row.projectId === session.projectId
+          )
+        )
+          return
+        const graph = source?.conversationGraph
+        setFilm({
+          ...request,
+          branchId: graph?.frames.find((frame) => frame.id === graph.rootFrameId)?.activeBranchId
+        })
+      },
       onSessionContextMenu: cancelPendingOpen,
       onOpenSession: (sessionId, clickDetail = 0) => {
         cancelPendingOpen()
@@ -1755,6 +2058,15 @@ const WorkspaceSidebar = (props: WorkspaceSidebarProps): React.JSX.Element => {
     sessions
   } = props
   const [now, setNow] = useState(Date.now)
+  const sessionList = useSessionList(
+    sessions,
+    now,
+    credentialPendingSessionIds,
+    pendingInteractionFactsBySession,
+    activeFilmSessionIds,
+    props.activeSessionId
+  )
+  const { shortcuts } = sessionList
   const [showSessionShortcuts, setShowSessionShortcuts] = useState(false)
   const [openSessionActionsId, setOpenSessionActionsId] = useState<string | null>(null)
   const [showAllProjects, setShowAllProjects] = useState(false)
@@ -1808,15 +2120,7 @@ const WorkspaceSidebar = (props: WorkspaceSidebarProps): React.JSX.Element => {
       const shortcutNumber = Number(event.key)
       if (!Number.isInteger(shortcutNumber) || shortcutNumber < 1 || shortcutNumber > 9) return
 
-      const session = getSessionSections(
-        sessions,
-        now,
-        credentialPendingSessionIds,
-        pendingInteractionFactsBySession,
-        activeFilmSessionIds
-      )
-        .flatMap((section) => section.items)
-        .at(shortcutNumber - 1)
+      const session = shortcuts[shortcutNumber - 1]
       if (!session) return
 
       event.preventDefault()
@@ -1837,15 +2141,7 @@ const WorkspaceSidebar = (props: WorkspaceSidebarProps): React.JSX.Element => {
       window.removeEventListener('keyup', handleKeyUp)
       window.removeEventListener('blur', hideSessionShortcuts)
     }
-  }, [
-    activeFilmSessionIds,
-    credentialPendingSessionIds,
-    isMac,
-    now,
-    onOpenSession,
-    pendingInteractionFactsBySession,
-    sessions
-  ])
+  }, [isMac, onOpenSession, shortcuts])
 
   return (
     <WorkspaceSidebarConnectedView
@@ -1853,6 +2149,7 @@ const WorkspaceSidebar = (props: WorkspaceSidebarProps): React.JSX.Element => {
       pendingInteractionFactsBySession={pendingInteractionFactsBySession}
       packageBusy={packageBusy}
       now={now}
+      sessionList={sessionList}
       showSessionShortcuts={showSessionShortcuts}
       openSessionActionsId={openSessionActionsId}
       onSessionActionsOpenChange={(sessionId, open) => {

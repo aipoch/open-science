@@ -6,7 +6,7 @@ import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 // @ts-expect-error Worker-private JavaScript is exercised through its native runtime.
 import * as pdfium from '../resources/pdfium.mjs'
 const { engine } = pdfium
-import { extractPdfTranslationSource } from '../src/reader/extraction.js'
+import { extractPdfTranslationSource } from '../src/reader/extraction/extraction.js'
 import {
   matchingOverprintFormObjects,
   preserveOpenRectanglePaths,

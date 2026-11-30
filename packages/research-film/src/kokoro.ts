@@ -14,7 +14,9 @@ type RuntimeTensor = {
 export async function createKokoroNarrator(
   modelDirectory: string,
   runtimeDirectory: string,
-  threads?: number
+  threads?: number,
+  alignWords = false,
+  speed = 1
 ): Promise<SpeechSynthesizer> {
   const requireRuntime = await prepareNarrationRuntime(modelDirectory, runtimeDirectory)
   const { KokoroTTS } = requireRuntime('kokoro-js') as {
@@ -63,6 +65,13 @@ export async function createKokoroNarrator(
     result.status === 'fulfilled' ? result.value : undefined
   )
   const model = new KokoroTTS(weights, tokenizer)
+  let separator: number | undefined
+  if (alignWords) {
+    const vocabulary = JSON.parse(await readFile(join(modelDirectory, 'tokenizer.json'), 'utf8'))
+      .model.vocab
+    separator = vocabulary[' ']
+  }
+  let wordEdges: number[] = []
   let durationModel: Promise<((text: string) => Promise<number>) | undefined> | undefined
   const loadDurationModel = async (): Promise<((text: string) => Promise<number>) | undefined> => {
     const bytes = createKokoroDurationModel(
@@ -102,33 +111,52 @@ export async function createKokoroNarrator(
       if (!frames || frames.type !== 'int64' || frames.data.length !== feeds.input_ids.data.length)
         throw new Error('Invalid Kokoro duration output')
       let total = 0
-      for (const frame of frames.data) {
+      wordEdges = [0]
+      for (const [index, frame] of frames.data.entries()) {
         const value = Number(frame)
         if (!Number.isSafeInteger(value) || value <= 0)
           throw new Error('Invalid Kokoro duration frame')
+        if (alignWords && Number(feeds.input_ids.data[index]) === separator)
+          wordEdges.push((total + value / 2) / 40)
         total += value
       }
       // The pinned decoder emits exactly 600 samples at 24 kHz per predicted frame.
       duration = total / 40
+      wordEdges.push(duration)
       if (!Number.isFinite(duration) || duration <= 0 || duration > 300)
         throw new Error('Invalid Kokoro duration')
       return { waveform: { data: new Float32Array(1) } }
     }, tokenizer)
     return async (text) => {
-      await predictor.generate(text, { voice: 'af_heart', speed: 1 })
+      await predictor.generate(text, { voice: 'af_heart', speed })
       return duration
     }
   }
   return {
-    identity: 'kokoro-js-1.2.1/af_heart/q8/speed-1',
+    identity: `kokoro-js-1.2.1/af_heart/q8/speed-${speed}`,
     async measureDuration(text) {
       const measure = await (durationModel ??= loadDurationModel())
       if (measure) return measure(text)
-      const audio = await model.generate(text, { voice: 'af_heart', speed: 1 })
+      const audio = await model.generate(text, { voice: 'af_heart', speed })
       return audio.audio.length / audio.sampling_rate
     },
     async synthesize(text) {
-      const audio = await model.generate(text, { voice: 'af_heart', speed: 1 })
+      const audio = await model.generate(text, { voice: 'af_heart', speed })
+      if (alignWords) {
+        const measure = await (durationModel ??= loadDurationModel())
+        if (measure) {
+          const duration = await measure(text)
+          if (
+            wordEdges.length === text.trim().split(/\s+/u).length + 1 &&
+            Math.abs(duration - audio.audio.length / audio.sampling_rate) < 0.026
+          )
+            return {
+              samples: audio.audio,
+              sampleRate: audio.sampling_rate,
+              wordEdges: [...wordEdges]
+            }
+        }
+      }
       return { samples: audio.audio, sampleRate: audio.sampling_rate }
     }
   }

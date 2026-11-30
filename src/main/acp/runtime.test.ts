@@ -1574,6 +1574,87 @@ describe('completed coordinator process release', () => {
     }
   })
 
+  it.each(['same context', 'other runtime', 'other provider Session', 'history replay'] as const)(
+    'scopes successive Main sends after native OpenCode reconnects with %s',
+    async (transition) => {
+      const processes: FakeAgentProcess[] = []
+      const agents: ReturnType<typeof startFakeAgent>[] = []
+      const coordinator = new AcpRuntimeCoordinator(
+        (callbacks) =>
+          new AcpRuntime({
+            appVersion: 'test',
+            defaultCwd: '/workspace',
+            callbacks,
+            resolveBackend: () => {
+              const process = new FakeAgentProcess()
+              processes.push(process)
+              agents.push(startFakeAgent(process, [`opencode-session-${processes.length}`]))
+              return {
+                framework: { ...opencodeFramework, spawn: () => asAgentProcess(process) },
+                executablePath: '/bin/opencode',
+                env: {}
+              }
+            }
+          }),
+        {},
+        '/workspace'
+      )
+      const cwd = '/workspace'
+      const agentTarget = {
+        frameworkId: 'opencode',
+        providerId: 'test-provider',
+        reasoningEffort: 'medium'
+      } as const
+      try {
+        const { sessionId, providerSessionId } = await coordinator.createSession({
+          cwd,
+          agentTarget
+        })
+        for (const [index, text] of ['First task', 'Second task', 'Third task'].entries()) {
+          const targetProviderSessionId =
+            transition === 'other provider Session' && index === 1
+              ? 'another-provider-session'
+              : providerSessionId
+          if (index > 0) {
+            const resumed = await coordinator.resumeSession({
+              sessionId,
+              providerSessionId: targetProviderSessionId,
+              cwd,
+              agentTarget:
+                transition === 'other runtime' && index === 1
+                  ? { ...agentTarget, model: 'other-model' }
+                  : agentTarget
+            })
+            expect(resumed.providerSessionId).toBe(targetProviderSessionId)
+            expect(resumed.contextReset).not.toBe(true)
+            expect(agents[index].newSessions).toHaveLength(0)
+            expect(agents[index].resumedSessions).toMatchObject([
+              { sessionId: targetProviderSessionId }
+            ])
+          }
+          await coordinator.sendPrompt({
+            sessionId,
+            text,
+            ...(transition === 'history replay' && index === 1
+              ? { historyPreamble: 'Earlier conversation' }
+              : {})
+          })
+          expect(agents[index].prompts).toMatchObject([
+            { sessionId: targetProviderSessionId, text: expect.stringContaining(text) }
+          ])
+          await vi.waitFor(() => expect(processes[index].killed).toBe(true))
+          expect(coordinator.getSnapshot().sessionIds).not.toContain(sessionId)
+        }
+        const requiresRevocation = transition !== 'same context'
+        expect(
+          agents.map(({ prompts }) => prompts[0].text.includes('<open_science_main_agent_scope>'))
+        ).toEqual([false, requiresRevocation, requiresRevocation])
+      } finally {
+        await coordinator.shutdownForQuit()
+      }
+    }
+  )
+
   it.each([
     ['Claude Code', claudeCodeFramework, 'claude-anthropic'],
     ['OpenCode', opencodeFramework, 'opencode-openai'],
@@ -1666,6 +1747,10 @@ describe('completed coordinator process release', () => {
         })
         await vi.waitFor(() => expect(processes[1].killed).toBe(true))
         expect(agents[1].prompts).toHaveLength(1)
+        expect(agents[0].prompts[0].text).not.toContain('<open_science_main_agent_scope>')
+        expect(agents[1].prompts[0].text.includes('<open_science_main_agent_scope>')).toBe(
+          resumed.contextReset === true
+        )
         if (resumed.contextReset)
           expect(JSON.stringify(agents[1].prompts)).toContain('First task persisted transcript')
       } finally {
@@ -14452,7 +14537,7 @@ describe('ACP runtime session management', () => {
     expect(fakeAgent.prompts).toHaveLength(0)
   })
 
-  it('keeps backend-persistent Codex guidance out while adding current turn scope', async () => {
+  it('keeps backend-persistent guidance and Main scope out of fresh Codex turns', async () => {
     const process = new FakeAgentProcess()
     const fakeAgent = startFakeAgent(process, ['codex-session'], {
       modes: {
@@ -14484,10 +14569,13 @@ describe('ACP runtime session management', () => {
       expect.arrayContaining([expect.stringContaining('open_science_large_file_instructions')])
     )
     expect(fakeAgent.prompts.map(({ text }) => text)).toEqual([
-      expect.stringMatching(/Current agent: Main Agent\.[\s\S]+search PubMed$/),
-      expect.stringMatching(/Current agent: Main Agent\.[\s\S]+summarize the results$/)
+      expect.stringMatching(/search PubMed$/),
+      expect.stringMatching(/summarize the results$/)
     ])
-    expect(fakeAgent.prompts.every(({ text }) => !text.includes(persistentInstructions))).toBe(true)
+    for (const { text } of fakeAgent.prompts) {
+      expect(text).not.toContain(persistentInstructions)
+      expect(text).not.toContain('<open_science_main_agent_scope>')
+    }
   })
 
   it('initializes directory notice baselines on create and resume before the first user send', async () => {
@@ -14613,7 +14701,7 @@ describe('ACP runtime session management', () => {
     })
   })
 
-  it('keeps backend-persistent OpenCode guidance out while adding current turn scope', async () => {
+  it('keeps OpenCode Main scope out after reselecting the same fresh attachment', async () => {
     const process = new FakeAgentProcess()
     const fakeAgent = startFakeAgent(process, ['oc-session'])
     let resolvedContext: { forcedSkillIds: string[]; systemPromptAppends?: string[] } | undefined
@@ -14628,24 +14716,50 @@ describe('ACP runtime session management', () => {
           env: {},
           persistentSystemPrompt: 'Stable OpenCode instructions.'
         }
+      },
+      skills: {
+        needForceLoad: async (ids) => ids.filter((id) => id === 'mcp-disabled'),
+        namesForIds: async (ids) => ids
       }
     })
 
     const session = await runtime.createSession({ cwd: '/workspace' })
-    await runtime.sendPrompt({ sessionId: session.sessionId, text: 'hello opencode' })
-    await runtime.sendPrompt({ sessionId: session.sessionId, text: 'continue' })
+    await runtime.sendPrompt({
+      sessionId: session.sessionId,
+      text: 'hello opencode',
+      forcedSkillIds: ['mcp-enabled']
+    })
+    await expect(
+      runtime.sendPrompt({
+        sessionId: session.sessionId,
+        text: 'forged connector selection',
+        forcedSkillIds: ['mcp-disabled']
+      })
+    ).rejects.toThrow('Skill "mcp-disabled" is not available to Main Agent.')
+    await runtime.resumeSession({ sessionId: session.sessionId, cwd: '/workspace' })
+    const fallbackHistory = 'Only replay this after a provider context reset.'
+    await runtime.sendPrompt({
+      sessionId: session.sessionId,
+      text: 'continue',
+      resumeFallback: { historyPreamble: fallbackHistory }
+    })
 
     expect(fakeAgent.newSessions[0]._meta).toBeUndefined()
+    expect(fakeAgent.resumedSessions).toHaveLength(0)
     expect(resolvedContext?.systemPromptAppends).toEqual(
       expect.arrayContaining([expect.stringContaining('open_science_large_file_instructions')])
     )
     expect(fakeAgent.prompts.map(({ text }) => text)).toEqual([
-      expect.stringMatching(/Current agent: Main Agent\.[\s\S]+hello opencode$/),
-      expect.stringMatching(/Current agent: Main Agent\.[\s\S]+continue$/)
+      expect.stringMatching(
+        /Use the following skill\(s\) for this task: mcp-enabled\.[\s\S]+hello opencode$/
+      ),
+      expect.stringMatching(/continue$/)
     ])
-    expect(
-      fakeAgent.prompts.every(({ text }) => !text.includes('Stable OpenCode instructions.'))
-    ).toBe(true)
+    for (const { text } of fakeAgent.prompts) {
+      expect(text).not.toContain('Stable OpenCode instructions.')
+      expect(text).not.toContain(fallbackHistory)
+      expect(text).not.toContain('<open_science_main_agent_scope>')
+    }
   })
 
   it('waits for session-scoped MCP capability readiness before creating the agent session', async () => {
@@ -32816,6 +32930,113 @@ describe('Specialist Skill scoping', () => {
     }
   )
 
+  it('retains Main revocation after a Specialist is bound and unbound before the first turn', async () => {
+    const process = new FakeAgentProcess()
+    const agent = startFakeAgent(process, ['unprompted-specialist-session'])
+    const runtime = new AcpRuntime({
+      appVersion: '0.1.0',
+      defaultCwd: '/workspace',
+      spawnAgent: () => asAgentProcess(process),
+      framework: opencodeFramework,
+      resolveSpecialistIdentity: async () => ({ append: '', prefix: 'Specialist identity' }),
+      resolveSpecialistSkills: specialistSkillResolver
+    })
+
+    const { sessionId } = await runtime.createSession({ cwd: '/workspace' })
+    await runtime.switchSpecialist(sessionId, 'sp-1')
+    await runtime.switchSpecialist(sessionId, undefined)
+    await runtime.sendPrompt({ sessionId, text: 'start as Main' })
+
+    expect(agent.prompts).toHaveLength(1)
+    expect(agent.prompts[0].text).toContain('<open_science_main_agent_scope>')
+  })
+
+  it.each(['resume', 'adoption', 'reset'] as const)(
+    'sends Main revocation after provider %s',
+    async (operation) => {
+      const process = new FakeAgentProcess()
+      const agent = startFakeAgent(process, ['initial-provider', 'replacement-provider'], {
+        supportsResume: operation !== 'adoption'
+      })
+      const runtime = new AcpRuntime({
+        appVersion: '0.1.0',
+        defaultCwd: '/workspace',
+        spawnAgent: () => asAgentProcess(process),
+        framework: opencodeFramework
+      })
+
+      const cwd = '/workspace'
+      const sessionId =
+        operation === 'reset' ? (await runtime.createSession({ cwd })).sessionId : 'stored-session'
+      const session =
+        operation === 'reset'
+          ? await runtime.resetSessionContext({ sessionId, cwd })
+          : await runtime.resumeSession({ sessionId, cwd })
+      expect(session.contextReset === true).toBe(operation !== 'resume')
+      await runtime.sendPrompt({ sessionId, text: 'continue as Main' })
+
+      expect(agent.prompts).toEqual([
+        {
+          sessionId: session.providerSessionId,
+          text: expect.stringContaining('<open_science_main_agent_scope>')
+        }
+      ])
+    }
+  )
+
+  it.each(['text', 'images', 'attachments', 'reset marker'] as const)(
+    'retains Main revocation after admitting history via %s',
+    async (replay) => {
+      const process = new FakeAgentProcess()
+      const agent = startFakeAgent(process, ['main-replay-session'])
+      const repository =
+        replay === 'attachments' ? new UploadRepository(await createTemporaryRoot()) : undefined
+      const historyAttachments = repository
+        ? await stageUploadFixtures(repository, {
+            files: [
+              {
+                name: 'history.txt',
+                mimeType: 'text/plain',
+                content: Buffer.from('history upload').toString('base64')
+              }
+            ]
+          })
+        : undefined
+      const runtime = new AcpRuntime({
+        appVersion: '0.1.0',
+        defaultCwd: '/workspace',
+        spawnAgent: () => asAgentProcess(process),
+        framework: opencodeFramework,
+        ...(repository ? { uploads: { repository } } : {})
+      })
+
+      const { sessionId } = await runtime.createSession({ cwd: '/workspace' })
+      await runtime.sendPrompt({
+        sessionId,
+        text: 'restore context',
+        historyPreamble: replay === 'text' ? 'Prior conversation' : undefined,
+        historyImages:
+          replay === 'images'
+            ? [
+                {
+                  mimeType: 'image/png',
+                  data: imageBytes.toString('base64'),
+                  byteLength: imageBytes.length
+                }
+              ]
+            : undefined,
+        historyAttachments,
+        contextReset: replay === 'reset marker'
+      })
+      await runtime.sendPrompt({ sessionId, text: 'continue as Main' })
+
+      expect(agent.prompts).toHaveLength(2)
+      for (const { text } of agent.prompts) {
+        expect(text).toContain('<open_science_main_agent_scope>')
+      }
+    }
+  )
+
   it.each(['user', 'application', 'continuation'] as const)(
     'requires recovery before %s prompting after a writer close timeout',
     async (route) => {
@@ -34166,53 +34387,63 @@ it.each([
           expect(execute).toHaveBeenCalledTimes(2)
           return
         }
-        await expect(
+        const sendMessage = (
+          promptMessageId: string,
+          messageBranchId: string,
+          refusalId = stopped.refusalId!
+        ): Promise<PromptResponse> =>
           runtime.sendPrompt(
             withNotebookUserOperation(
               {
                 sessionId: scope.sessionId,
-                text: 'Continue on a different branch.',
-                provenanceContext: { promptMessageId: 'wrong-branch', messageBranchId: 'other' }
+                text: 'Try the analysis with a smaller dataset.',
+                notebookSubmission: { refusalId, sessionId: scope.sessionId, messageBranchId },
+                provenanceContext: { promptMessageId, messageBranchId }
               },
-              {
-                projectId: scope.projectId,
-                refusalId: stopped.refusalId,
-                assertCurrent: () => undefined
-              }
+              { assertCurrent: () => undefined }
             )
           )
-        ).rejects.toThrow('Notebook refusal changed')
+        await sendMessage('wrong-branch', 'other')
+        expect(promptResult).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
         expect(service.currentExecutionIntent(scope)).toBe(stopped)
-        await runtime.sendPrompt(
-          withNotebookUserOperation(
-            {
-              sessionId: scope.sessionId,
-              text: 'Explicitly continue a new Notebook execution.',
-              provenanceContext: {
-                promptMessageId: 'continue-task',
-                messageBranchId: 'task-branch'
-              }
-            },
-            {
-              projectId: scope.projectId,
-              refusalId: stopped.refusalId,
-              assertCurrent: () => undefined
-            }
-          )
-        )
+        await sendMessage('new-user-message', 'task-branch')
         expect(promptResult).toContain('"status":"completed"')
         expect(execute).toHaveBeenCalledTimes(2)
-        await expect(
-          service.inspectTaskExecution({ ...scope, promptMessageId: 'continue-task' })
-        ).resolves.toMatchObject({
-          continuedFromRefusalId: stopped.refusalId,
-          promptMessageId: 'continue-task',
-          messageBranchId: 'task-branch'
-        })
+        await sendMessage('queued-on-other-branch', 'other', 'older-observed-refusal')
+        expect(promptResult).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+        await sendMessage('fresh-on-other-branch', 'other')
+        expect(promptResult).toContain('"status":"completed"')
+        expect(execute).toHaveBeenCalledTimes(3)
+        await sendMessage('back-on-task-branch', 'task-branch')
+        expect(promptResult).toContain('"status":"completed"')
+        expect(execute).toHaveBeenCalledTimes(4)
+        const resumed = service.currentExecutionIntent(scope)!
         await task.prompt(acceptedTask)
         expect(service.currentExecutionIntent(scope)).toBe(stopped)
         expect(promptResult).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
-        expect(execute).toHaveBeenCalledTimes(2)
+        expect(execute).toHaveBeenCalledTimes(4)
+        const oldRefusalId = stopped.refusalId
+        service.blockExecutionIntents(scope)
+        expect(stopped.refusalId).toBe(oldRefusalId)
+        expect(stopped.latestRefusal).toBe(resumed)
+        expect(service.getProjectActivity(scope).executionRefusals).toEqual([
+          expect.objectContaining({ refusalId: resumed.refusalId })
+        ])
+        await sendMessage('queued-before-manual-stop', 'task-branch', oldRefusalId)
+        expect(promptResult).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+        await sendMessage('after-manual-stop', 'task-branch', resumed.refusalId)
+        expect(promptResult).toContain('"status":"completed"')
+        expect(execute).toHaveBeenCalledTimes(5)
+        const reproduction = service.createExecutionIntent({ ...scope, source: 'reproduction' })
+        const reproductionRefusalId = reproduction.block('pressured')
+        await sendMessage('before-reproduction-retry', 'task-branch', reproductionRefusalId)
+        expect(promptResult).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+        service.createExecutionIntent({ ...scope, source: 'reproduction' }).commitUserExecution()
+        await sendMessage('queued-before-reproduction-refusal', 'task-branch', stopped.refusalId)
+        expect(promptResult).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+        await sendMessage('after-reproduction-retry', 'task-branch', reproductionRefusalId)
+        expect(promptResult).toContain('"status":"completed"')
+        expect(execute).toHaveBeenCalledTimes(6)
         return
       } else
         await runtime.sendPrompt(
@@ -34237,7 +34468,7 @@ it.each([
   }
 )
 
-it.each(['Stop', 'caller revocation', 'refusal replacement'] as const)(
+it.each(['Stop', 'caller revocation', 'refusal replacement', 'a newer refusal'] as const)(
   'does not consume a Notebook memory refusal when %s wins during the durable write',
   async (change) => {
     const child = new FakeAgentProcess()
@@ -34300,15 +34531,23 @@ it.each(['Stop', 'caller revocation', 'refusal replacement'] as const)(
         messageBranchId: provenanceContext.messageBranchId
       }
       const refused = intents.create(scope)
-      const refusalId = refused.block('memory', async () => undefined)
+      refused.block('memory')
+      const current = change === 'a newer refusal' ? intents.create(scope) : refused
       let callerCurrent = true
       const starting = runtime.startPrompt(
         withNotebookUserOperation(
-          { sessionId, text: 'Continue the blocked Notebook work.', provenanceContext },
+          {
+            sessionId,
+            text: 'Continue the blocked Notebook work.',
+            provenanceContext,
+            notebookSubmission: {
+              refusalId: refused.refusalId!,
+              sessionId,
+              messageBranchId: scope.messageBranchId
+            }
+          },
           {
             projectId: scope.projectId,
-            refusalId,
-            desktopContinuation: true,
             assertCurrent: () => {
               if (!callerCurrent) throw new Error('Notebook caller is no longer current')
             }
@@ -34320,9 +34559,10 @@ it.each(['Stop', 'caller revocation', 'refusal replacement'] as const)(
         (error: Error) => error.message
       )
       await Promise.race([writeStarted.promise, starting])
-      let expected = refused
+      let expected = current
       if (change === 'Stop') await runtime.cancelPrompt({ sessionId, userInitiated: true })
       else if (change === 'caller revocation') callerCurrent = false
+      else if (change === 'a newer refusal') current.block('memory')
       else expected = intents.create(scope)
       finishWrite.resolve()
       expect(await admission).not.toBe('accepted')
@@ -34332,7 +34572,7 @@ it.each(['Stop', 'caller revocation', 'refusal replacement'] as const)(
       )
       expect(onPromptStarted).not.toHaveBeenCalled()
       expect(provider.prompts).toEqual([])
-      expect(refused.hasClaimedContinuation).toBe(false)
+      expect(refused.refusalWasContinued).toBe(false)
       expect(intents.current(scope)).toBe(expected)
     } finally {
       finishWrite.resolve()
@@ -34362,7 +34602,6 @@ it('pins each trusted Notebook user intent before provider dispatch and keeps re
   })
   let pressured = false
   const forcedSamples: boolean[] = []
-  let refusalId: string | undefined
   const healthy = healthyNotebookMemoryPolicy()
   const service = new NotebookRuntimeService({
     configRoot: root,
@@ -34389,11 +34628,6 @@ it('pins each trusted Notebook user intent before provider dispatch and keeps re
               reason: { code: 'low-memory' }
             }
           : healthy.currentState()
-    },
-    callbacks: {
-      onMemoryPolicyRejected: (context) => {
-        refusalId = context.refusalId
-      }
     }
   })
   const rpc = new NotebookLocalRpcServer(service, { transport: 'tcp' })
@@ -34468,38 +34702,22 @@ it('pins each trusted Notebook user intent before provider dispatch and keeps re
       )
       return response.text()
     }
+    const observedSubmission = (): NonNullable<AcpPromptRequest['notebookSubmission']> => ({
+      refusalId: service.currentExecutionIntent({
+        projectId: 'project',
+        sessionId: session.sessionId
+      })!.latestRefusal!.refusalId!,
+      sessionId: session.sessionId
+    })
     pressured = true
     expect(await run(old)).toContain('NOTEBOOK_MEMORY_PRESSURE')
     expect(forcedSamples).not.toContain(true)
-    const continuedScope = { projectId: 'project', sessionId: session.sessionId }
-    const stopped = service.currentExecutionIntent(continuedScope)!
-    const continueFromDesktop = (): ReturnType<typeof runtime.sendPrompt> =>
-      runtime.sendPrompt(
-        withNotebookUserOperation(
-          {
-            sessionId: session.sessionId,
-            text: 'Continue the blocked Notebook work.',
-            provenanceContext: { promptMessageId: 'desktop-notebook-continuation' }
-          },
-          {
-            projectId: 'project',
-            refusalId: stopped.refusalId,
-            desktopContinuation: true,
-            assertCurrent
-          }
-        )
-      )
-    await expect(continueFromDesktop()).rejects.toThrow('NOTEBOOK_MEMORY_PRESSURE')
-    expect(forcedSamples.at(-1)).toBe(true)
-    expect(agent.prompts).toHaveLength(1)
-    expect(service.currentExecutionIntent(continuedScope)).toBe(stopped)
-    expect(stopped.hasClaimedContinuation).toBe(false)
     pressured = false
     await runtime.sendPrompt(
       withNotebookUserOperation(
         {
           sessionId: session.sessionId,
-          text: 'Explain the refusal.',
+          text: 'Queued before the refusal.',
           provenanceContext: { promptMessageId: 'user-chat' }
         },
         { assertCurrent }
@@ -34542,9 +34760,10 @@ it('pins each trusted Notebook user intent before provider dispatch and keeps re
         {
           sessionId: session.sessionId,
           text: 'Continue execution after checking memory.',
+          notebookSubmission: observedSubmission(),
           provenanceContext: { promptMessageId: 'user-two' }
         },
-        { projectId: 'project', refusalId, assertCurrent }
+        { assertCurrent }
       )
     )
     expect(agent.resumedSessions).toHaveLength(3)
@@ -34583,9 +34802,10 @@ it('pins each trusted Notebook user intent before provider dispatch and keeps re
           {
             sessionId: session.sessionId,
             text: 'Start a new execution context.',
+            notebookSubmission: observedSubmission(),
             provenanceContext: { promptMessageId: 'failed-user-three' }
           },
-          { projectId: 'project', refusalId: oldIntent.refusalId, assertCurrent }
+          { assertCurrent }
         )
       )
     ).rejects.toThrow('Internal error')
@@ -34601,9 +34821,10 @@ it('pins each trusted Notebook user intent before provider dispatch and keeps re
         {
           sessionId: session.sessionId,
           text: 'Continue with a new execution after the failed preparation.',
+          notebookSubmission: observedSubmission(),
           provenanceContext: { promptMessageId: 'retry-failed-user-three' }
         },
-        { projectId: 'project', refusalId: failedIntent.refusalId, assertCurrent }
+        { assertCurrent }
       )
     )
     // Recovery is immediately usable; neither a reconnect nor the previous credential is needed.
@@ -34628,14 +34849,10 @@ it('pins each trusted Notebook user intent before provider dispatch and keeps re
           {
             sessionId: session.sessionId,
             text: 'Continue with a current human lease.',
+            notebookSubmission: observedSubmission(),
             provenanceContext: { promptMessageId: 'expired-user-four' }
           },
           {
-            projectId: 'project',
-            refusalId: service.currentExecutionIntent({
-              projectId: 'project',
-              sessionId: session.sessionId
-            })!.refusalId,
             assertCurrent: () => {
               if (!leaseCurrent) throw new Error('Human execution lease expired')
             }

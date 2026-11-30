@@ -5,7 +5,16 @@ import {
   ResearchVideoSpeechCleanupError
 } from '@aipoch/research-film'
 import { afterEach, expect, it, vi, type Mock } from 'vitest'
-import { mkdtemp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import {
+  mkdtemp,
+  mkdir,
+  readFile,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { PersistedChatSession } from '../../shared/session-persistence'
@@ -130,6 +139,51 @@ async function fixture(): Promise<{
     }
   }
 }
+it('grants scene export only to the recorded player in its Session scope', async () => {
+  const f = await fixture()
+  const owner = createResearchVideoPresentationOwner(f.options)
+  const root = await realpath(f.options.dataRoot())
+  const base = join(
+    root,
+    'research-video-presentations',
+    researchFilmScopeKey({ ...request, mode: 'scene-video' })
+  )
+  const id = '9d804b04-48fb-4d26-87c9-21812e37d774'
+  const output = join(base, id, 'output')
+  await mkdir(output, { recursive: true })
+  await writeFile(join(base, 'latest.json'), JSON.stringify({ id, title: 'Scene', duration: 1 }))
+  await writeFile(join(output, 'player.html'), '<html></html>')
+  await writeFile(join(output, 'sources.zip'), 'source')
+  const file = { ...request, path: join(output, 'player.html') }
+  await expect(owner.isSceneVideoFile(file)).resolves.toBe(true)
+  await expect(owner.isSceneVideoFile({ ...file, sessionId: 'other' })).resolves.toBe(false)
+  await expect(owner.isSceneVideoFile({ ...file, path: join(root, 'player.html') })).resolves.toBe(
+    false
+  )
+  await owner.close()
+})
+it('checks a local Web job in its own player when the host also serves desktop', async () => {
+  const f = await fixture()
+  const reviewPlayer = vi.fn(async () => [])
+  const webPlayer = { prepare: vi.fn(async () => {}), review: vi.fn(async () => []) }
+  const confirmSessionApp = vi.fn(async () => true)
+  const owner = createResearchVideoPresentationOwner({
+    ...f.options,
+    reviewPlayer,
+    webPlayer,
+    confirmSessionApp
+  })
+  try {
+    await owner.start(request, 'web')
+    await vi.waitFor(async () => expect((await owner.status(request)).result).toBeDefined())
+    expect(webPlayer.prepare).toHaveBeenCalledOnce()
+    expect(webPlayer.review).toHaveBeenCalledOnce()
+    expect(reviewPlayer).not.toHaveBeenCalled()
+    expect(confirmSessionApp).not.toHaveBeenCalled()
+  } finally {
+    await owner.close()
+  }
+})
 it('keeps the previous film available while reviewing a replacement, and withholds failed revisions', async () => {
   const f = await fixture()
   const first = Promise.withResolvers<[]>()
@@ -474,26 +528,36 @@ it('fails closed on missing source messages or model-authored code and unsupport
     'no research content'
   )
 })
-it('snapshots only the requested conversation branch', () => {
-  const graph = {
-    rootFrameId: 'frame',
-    activeFrameId: 'frame',
-    frames: [{ id: 'frame', activeBranchId: 'current' }],
-    branches: [
-      { id: 'current', agentFrameId: 'frame', headMessageId: 'a' },
-      { id: 'other', agentFrameId: 'frame', headMessageId: 'b' }
-    ],
-    messages: [
-      { ...session.messages[0], id: 'a', agentFrameId: 'frame' },
-      { ...session.messages[1], id: 'b', agentFrameId: 'frame' }
-    ]
-  } as NonNullable<PersistedChatSession['conversationGraph']>
-  const source = researchVideoSessionSource(
-    { ...session, conversationGraph: graph },
-    { ...request, branchId: 'other' }
-  )
-  expect(source.messages.map((message) => message.id)).toEqual(['b'])
-})
+it.each([undefined, 'scene-video'] as const)(
+  'snapshots only the requested conversation branch for %s',
+  (mode) => {
+    const graph = {
+      rootFrameId: 'frame',
+      activeFrameId: 'frame',
+      frames: [{ id: 'frame', activeBranchId: 'current' }],
+      branches: [
+        { id: 'current', agentFrameId: 'frame', headMessageId: 'a' },
+        { id: 'other', agentFrameId: 'frame', headMessageId: 'b' }
+      ],
+      messages: [
+        { ...session.messages[0], id: 'a', agentFrameId: 'frame' },
+        { ...session.messages[1], id: 'b', agentFrameId: 'frame' }
+      ]
+    } as NonNullable<PersistedChatSession['conversationGraph']>
+    const source = researchVideoSessionSource(
+      { ...session, conversationGraph: graph },
+      { ...request, branchId: 'other', mode }
+    )
+    expect(source.messages.map((message) => message.id)).toEqual(['b'])
+    expect(source.provenance.mode).toBe(mode)
+    expect(
+      researchVideoGenerationBlock(
+        { ...session, conversationGraph: graph },
+        { ...request, branchId: 'other', mode }
+      )
+    ).toBeUndefined()
+  }
+)
 
 it('corrects malformed screenplay output once against the same frozen source', async () => {
   const f = await fixture()

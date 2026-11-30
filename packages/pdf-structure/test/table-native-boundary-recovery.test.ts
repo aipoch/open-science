@@ -3,9 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const load = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids', name + '.jsonl'))
 const refine = (x: ReturnType<typeof load>): ReturnType<typeof JSON.parse> =>
@@ -242,7 +240,7 @@ it.each([
   'unmarked-note-font-box-touching-closing-rule'
 ])('retains complete source note blocks in %s', async (name) => {
   const { associateTableNotes } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-table-notes.mjs')).href
+    pathToFileURL(resolve('resources/table/notes/associate.mjs')).href
   )
   const x = load(name),
     first = refine(x)
@@ -347,7 +345,7 @@ it('attaches a raised full-em letter only to its adjacent statistic', async () =
   )
   expect(cell?.text).toBe('Friends with cancer, median (IQR)d')
   const { isAdjacentTableScript } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-table-geometry.mjs')).href
+    pathToFileURL(resolve('resources/table/geometry.mjs')).href
   )
   const marker = x.tokens.find((i: { text: string }) => i.text === 'd'),
     anchor = x.tokens.find((i: object) => isAdjacentTableScript(marker, i))
@@ -373,7 +371,7 @@ it.each(['no-bottom-rule', 'conflicting-statistic'])(
       x.rules = x.rules.filter((r: number[]) => r[1] !== y)
     }
     const { recoverRuledRecordFaces } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-ruled-record-faces.mjs')).href
+      pathToFileURL(resolve('resources/table/grids/ruled-record-faces.mjs')).href
     )
     if (variant === 'conflicting-statistic') {
       const row = x.tokens.find((i: { text: string }) => i.text === '0.519')
@@ -386,7 +384,7 @@ it('rejects reordered native visits instead of filling missing measurements', as
   const x = load('digit-prefixed-section-before-visit-records')
   x.tokens.find((i: { text: string }) => i.text === 't1').text = 't3'
   const { recoverRepeatedVisitGrid } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-repeated-visit-grid.mjs')).href
+    pathToFileURL(resolve('resources/table/grids/repeated-visit-grid.mjs')).href
   )
   expect(recoverRepeatedVisitGrid(x.table, x.tokens, x.captions, x.rules)).toBeUndefined()
 })
@@ -394,7 +392,7 @@ it('requires consecutive printed matrix headers before adding a missing column',
   const x = load('numbered-triangle-with-merged-final-columns')
   x.tokens.find((i: { text: string }) => i.text === '9').text = '11'
   const { recoverNumberedMatrix } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-numbered-matrix.mjs')).href
+    pathToFileURL(resolve('resources/table/grids/numbered-matrix.mjs')).href
   )
   expect(recoverNumberedMatrix(x.table, x.tokens, x.captions, x.rules)).toBeUndefined()
 })

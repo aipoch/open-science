@@ -480,6 +480,15 @@ export const derivePlanLifecycle = (
 
 export type SessionPlanApproval = 'pending' | 'approved' | 'rejected'
 
+export const resolvePlanToolDecision = (
+  decision: unknown,
+  approve: unknown
+): 'approved' | 'rejected' | undefined => {
+  if (approve !== undefined && approve !== true) return undefined
+  if (decision === undefined) return approve === true ? 'approved' : undefined
+  return decision === 'approved' || decision === 'rejected' ? decision : undefined
+}
+
 export type SessionPlanStepStatus = 'in_progress' | 'completed' | 'blocked' | 'skipped'
 
 export type SessionPlanDelivery = Readonly<{

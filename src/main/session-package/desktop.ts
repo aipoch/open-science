@@ -15,7 +15,7 @@ import {
 import { ForkPendingApprovalError, ForkRecoveryRequiredError } from './fork-session'
 import { NotebookExecutionAdmissionError } from '../notebook/execution-admission'
 import { redactSensitiveText } from '@aipoch/diagnostics'
-import { formatPackageBytes, packageImportPercent } from '../../shared/session-package'
+import { formatPackageBytes } from '../../shared/session-package'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, opendir, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
@@ -39,7 +39,7 @@ import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import { copyFileWithinBudget, digestFileWithinBudget } from '../bounded-file-io'
 import { PackageExportBlockedError, SessionPackageOperation } from './operation'
 import { PackageCleanupPendingError, withPackageCleanup } from './cleanup'
-import { assertPackageCapacity, PackageCapacityError, packageDiskReserveBytes } from './capacity'
+import { assertPackageCapacity, PackageCapacityError } from './capacity'
 import { withPackageTransfer } from './transfer'
 import type { OrgCaseDetail, OrgCaseErrorCode, OrgCaseUploadMetadata } from '../../shared/org-cases'
 import type { UploadOrgCaseInput } from '../settings/lab-api'
@@ -142,7 +142,6 @@ type NativeImportFile = {
   target?: import('../../shared/session-package').SessionPackageImportRequest
   originClientId?: string
   onReleased?: () => void
-  validateBeforeTarget?: boolean
   work?: Promise<void>
   recovery?: PackageImportRecoveryRequiredError
 }
@@ -177,6 +176,7 @@ export class SessionPackageDesktop {
   private pendingUseCase?: {
     requestId: string
     source: UseCaseSource
+    target: NonNullable<NativeImportFile['target']>
     callerId?: string
     originClientId?: string
   }
@@ -233,11 +233,7 @@ export class SessionPackageDesktop {
     )
   }
 
-  enqueueFile(
-    path: string,
-    onReleased?: () => void,
-    validateBeforeTarget = false
-  ): Promise<boolean> {
+  enqueueFile(path: string, onReleased?: () => void): Promise<boolean> {
     const releaseSource = onReleased
     let released = false
     onReleased = releaseSource
@@ -281,8 +277,7 @@ export class SessionPackageDesktop {
           id: randomUUID(),
           path: canonical,
           filename: basename(path),
-          onReleased,
-          validateBeforeTarget
+          onReleased
         })
         this.operations.setPendingImports(
           this.pendingFiles.map(({ id, filename }) => ({ id, filename }))
@@ -318,13 +313,7 @@ export class SessionPackageDesktop {
     this.operations.setPendingImports(
       this.pendingFiles.map(({ id, filename }) => ({ id, filename }))
     )
-    file.work = this.import(
-      undefined,
-      file.originClientId,
-      file.target ?? {},
-      file.path,
-      file.validateBeforeTarget
-    )
+    file.work = this.import(undefined, file.originClientId, file.target ?? {}, file.path)
       .then((result) => {
         if (result) file.onReleased?.()
       })
@@ -395,7 +384,7 @@ export class SessionPackageDesktop {
           'session-package-operation-conflict',
           'Resolve the current package operation before importing.'
         )
-      void this.import(undefined, undefined, target, sourcePath, false, {
+      void this.import(undefined, undefined, target, sourcePath, {
         nonInteractive: true,
         agent: { correlationId, sourcePath }
       }).catch(() => undefined)
@@ -530,9 +519,12 @@ export class SessionPackageDesktop {
         if (request.action === 'retry-import') {
           const pending = this.pendingUseCase
           if (pending && pending.requestId === this.operations.snapshot?.importRequestId) {
-            return this.import(pending.callerId, pending.originClientId, {}, pending.source).then(
-              () => this.operations.snapshot
-            )
+            return this.import(
+              pending.callerId,
+              pending.originClientId,
+              pending.target,
+              pending.source
+            ).then(() => this.operations.snapshot)
           }
           if (
             !this.lastImportFile ||
@@ -828,7 +820,7 @@ export class SessionPackageDesktop {
   private staged<T>(
     work: (directory: string) => Promise<T>,
     request?: SessionPackageRequest,
-    temporaryRoot = tmpdir(),
+    temporaryRoot = this.options.service.packageTemporaryRoot ?? tmpdir(),
     beforeStage?: () => Promise<void>
   ): Promise<T> {
     if (this.shutdown.signal.aborted) return Promise.reject(this.shutdown.signal.reason)
@@ -845,8 +837,8 @@ export class SessionPackageDesktop {
 
   private async stagedNow<T>(
     work: (directory: string) => Promise<T>,
-    request?: SessionPackageRequest,
-    temporaryRoot = tmpdir(),
+    request: SessionPackageRequest | undefined,
+    temporaryRoot: string,
     beforeStage?: () => Promise<void>
   ): Promise<T> {
     this.busy = true
@@ -1309,10 +1301,17 @@ export class SessionPackageDesktop {
               let orgCaseTarget: OrgCaseUploadMetadata | undefined
               let sessionTitle: string | undefined
               let sensitiveFinding: PackageSensitiveContentError | undefined
+              const localSave = (): boolean =>
+                Boolean(filePath && !destinationPath && !agent && !stage && !orgCaseTarget)
+              let archivedDigest: PackageFileDigest | undefined
               const evidence: SensitiveContentEvidence[] = []
               const { webOmissions, fileCount } = await this.options.withDataRootWrite(() =>
                 this.acceptCleanup(() =>
                   this.options.service.exportTo(request, archive, {
+                    onArchiveDigest: (digest) => {
+                      archivedDigest = digest
+                    },
+                    archiveDestination: () => (localSave() ? filePath! : archive),
                     onSensitiveContent: (finding) => {
                       sensitiveFinding ??= finding
                       if (finding.evidence && evidence.length < 20) evidence.push(finding.evidence)
@@ -1369,11 +1368,24 @@ export class SessionPackageDesktop {
                   })
                 )
               )
+              if (localSave()) {
+                if (sensitiveFinding) {
+                  this.reportSensitiveContent(request, evidence, sensitiveFinding)
+                  this.operations.setSensitiveContent(evidence)
+                }
+                this.operations.completeResult({
+                  filePath,
+                  ...(webOmissions?.length ? { webOmissions } : {})
+                })
+                return { saved: true, filePath }
+              }
               signal.throwIfAborted()
               let reviewedDigest: PackageFileDigest | undefined
               if (sensitiveFinding) {
                 this.reportSensitiveContent(request, evidence, sensitiveFinding)
-                reviewedDigest = await digestFileWithinBudget(archive, PACKAGE_MAX_BYTES, signal)
+                reviewedDigest =
+                  archivedDigest ??
+                  (await digestFileWithinBudget(archive, PACKAGE_MAX_BYTES, signal))
                 await this.waitForSensitiveReview(
                   evidence,
                   {
@@ -1495,7 +1507,6 @@ export class SessionPackageDesktop {
     originClientId?: string,
     target: import('../../shared/session-package').SessionPackageImportRequest = {},
     source?: string | UseCaseSource,
-    validateBeforeTarget = false,
     options?: {
       readonly nonInteractive?: true
       readonly onReleased?: () => Promise<void>
@@ -1535,7 +1546,6 @@ export class SessionPackageDesktop {
         target: { ...target },
         originClientId,
         onReleased,
-        validateBeforeTarget,
         recovery
       }
       importFile = this.lastImportFile
@@ -1572,7 +1582,13 @@ export class SessionPackageDesktop {
               this.failOperation(error)
             }
             const requestId = randomUUID()
-            this.pendingUseCase = { requestId, source: { useCase }, callerId, originClientId }
+            this.pendingUseCase = {
+              requestId,
+              source: { useCase },
+              target: { ...target },
+              callerId,
+              originClientId
+            }
             this.operations.setImportSource(requestId, `${useCase}.science`, target)
             await this.options.service.preparePackageTemporaryRoot()
             const downloaded = await downloadUseCase(
@@ -1590,7 +1606,6 @@ export class SessionPackageDesktop {
                 withPackageCleanup(async () => undefined, downloaded.release)
               ).catch(() => undefined)
             }
-            validateBeforeTarget = true
             this.operations.finishUseCaseDownload()
           }
           if (
@@ -1601,8 +1616,7 @@ export class SessionPackageDesktop {
           if (nonInteractive && !sourcePath)
             throw new Error('A package path is required for non-interactive import.')
           if (sourcePath) rememberSource(sourcePath)
-          if (nonInteractive || !sourcePath || target.projectId || target.projectName)
-            this.options.assertCanStart?.()
+          this.options.assertCanStart?.()
           this.operations.setCleanupPending(this.pendingCleanup.size > 0)
           const recovery = importFile?.recovery
           if (recovery) {
@@ -1642,44 +1656,13 @@ export class SessionPackageDesktop {
               release?.()
             }
           }
-          if (sourcePath && validateBeforeTarget) {
-            const inspectionPath = sourcePath
-            // Browser uploads are untrusted bytes: reuse archive inspection before target selection.
-            // importFrom still revalidates the staged archive and owns packageOrigin/receipt.json.
-            this.options.assertCanStart?.()
-            this.operations.report({ phase: 'validating' })
-            try {
-              await this.acceptCleanup(() =>
-                this.options.service.inspect(inspectionPath, signal, (progress) =>
-                  this.operations.report({
-                    ...progress,
-                    overallPercent: (packageImportPercent(progress) ?? 0) / 4
-                  })
-                )
-              )
-            } catch (error) {
-              this.failOperation(error)
-            }
-            signal.throwIfAborted()
-          }
-          // Headless callers name the destination up front (or accept the automatic
-          // import-<uuid> Project); there is no renderer to run target selection.
-          if (sourcePath && !target.projectId && !target.projectName && !nonInteractive) {
-            const selectedTarget = await this.operations.waitForImport({
-              requestId: this.operations.snapshot?.importRequestId,
-              filename: basename(sourcePath)
-            })
-            target = selectedTarget!
-            rememberSource(sourcePath)
-            this.options.assertCanStart?.()
-          }
           const release = target.projectId
             ? await this.options.reserveImport?.(target.projectId, signal)
             : undefined
           let selectedInput: string | undefined
           try {
             return await this.staged(
-              async (directory) => {
+              async () => {
                 const input = sourcePath ?? selectedInput!
                 rememberSource(input)
                 const info = await stat(input).catch((error: NodeJS.ErrnoException) => {
@@ -1693,35 +1676,24 @@ export class SessionPackageDesktop {
                   throw new PackageSourceUnavailableError('Package source is not a file.')
                 if (info.size > PACKAGE_MAX_BYTES)
                   throw new Error('Session package exceeds the archive limit.')
-                const archive = join(directory, 'session.science')
-                await this.copyArchive(input, archive, 'copying', signal, packageDiskReserveBytes)
                 this.operations.report({ phase: 'validating' })
-                let confirmed = false
+                let importing = false
                 const result = await this.options.withDataRootWrite(() =>
                   this.acceptCleanup(() =>
                     this.options.service
                       .importFrom(
-                        archive,
+                        input,
                         signal,
-                        // Inspection reports before confirmation; subsequent validation belongs to import.
-                        (progress) =>
-                          this.operations.report({
-                            ...progress,
-                            phase:
-                              confirmed && progress.phase === 'validating'
-                                ? 'importing'
-                                : progress.phase,
-                            ...(validateBeforeTarget
-                              ? {
-                                  overallPercent:
-                                    10 +
-                                    (packageImportPercent(progress) ?? (confirmed ? 40 : 0)) * 0.9
-                                }
-                              : {})
-                          }),
+                        (progress) => {
+                          if (progress.phase === 'importing') importing = true
+                          this.operations.report(
+                            importing && progress.phase === 'validating'
+                              ? { ...progress, phase: 'importing' }
+                              : progress
+                          )
+                        },
                         options?.agent
                           ? async ({ omissions, webOmissions, ...summary }) => {
-                              confirmed = true
                               packageSummary = {
                                 ...summary,
                                 omissionCount: omissions.length + (webOmissions?.length ?? 0),
@@ -1730,16 +1702,7 @@ export class SessionPackageDesktop {
                                 ).length
                               }
                             }
-                          : nonInteractive
-                            ? undefined
-                            : async (preview, budgetSignal) => {
-                                await this.operations.waitForImport(
-                                  { preview, filename: basename(input) },
-                                  budgetSignal
-                                )
-                                confirmed = true
-                                signal.throwIfAborted()
-                              },
+                          : undefined,
                         target
                       )
                       .catch((error: unknown) => {

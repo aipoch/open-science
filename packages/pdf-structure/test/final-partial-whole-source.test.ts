@@ -4,12 +4,13 @@ import { resolve } from './paths'
 const { anonymousPartialWholeSources } = await import(
   pathToFileURL(resolve('test/fixtures/partial-whole-source.mjs')).href
 )
-const segments = await import(
-  pathToFileURL(resolve('resources/literature-pdf-source-segments.mjs')).href
+const segments = await import(pathToFileURL(resolve('resources/table/source-segments.mjs')).href)
+const { measuredSourceRanges } = await import(
+  pathToFileURL(resolve('resources/shared/source-ranges.mjs')).href
 )
 const withdraw = segments.withdrawUnprovedPartialWholeSources
 const { splitNativeMeasuredFields } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-header-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
 )
 
 it.each([1, 4])(
@@ -150,7 +151,7 @@ it('preserves actual strict measured SourceSegments and their nonproportional gl
     const font = f.fonts[0],
       leaves = splitNativeMeasuredFields(font, f.runs, font.height)
     expect(leaves).toHaveLength(2)
-    const ranges = segments.measuredSourceRanges(
+    const ranges = measuredSourceRanges(
         { str: font.text, sourceItem: font.sourceItem },
         leaves.map((l) => l.text)
       ),

@@ -35,6 +35,7 @@ await (
 ).configureTestElectronHost(await import('electron'))
 
 type ExportToOptions = {
+  archiveDestination?: () => string
   onSensitiveContent?: (finding: PackageSensitiveContentError) => void
   signal: AbortSignal
   selectFiles?: (
@@ -197,7 +198,8 @@ it('keeps the Electron save-dialog path when stageDownload is not requested', as
   const exportTo = vi.fn(
     async (_request: SessionPackageRequest, archive: string, options: ExportToOptions) => {
       await selectEverything(options, 'Desktop Session')
-      return writeArchive(archive)
+      expect(options.archiveDestination?.()).toBe(destination)
+      return writeArchive(options.archiveDestination?.() ?? archive)
     }
   )
   const { desktop } = createDesktop(exportTo)

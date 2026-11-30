@@ -1,9 +1,6 @@
 import { expect, it } from 'vitest'
-import {
-  groupPdfTranslationPages,
-  type PdfLayoutPage,
-  type PdfLayoutTextItem
-} from '../../src/reader/layout.js'
+import { groupPdfTranslationPages } from '../../src/reader/layout/layout.js'
+import { type PdfLayoutPage, type PdfLayoutTextItem } from '../../src/reader/layout/types.js'
 
 type Variation = 'different rail' | 'trailing prose' | 'same-size entries'
 
