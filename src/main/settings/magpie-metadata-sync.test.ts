@@ -175,12 +175,12 @@ describe('Magpie local preset metadata sync and override layering', () => {
       frameworkId: 'open-science-agent',
       frameworkEndpoints: ['chat-completions']
     })
-    expect(catalogEntries.find((entry) => entry.model === 'openai/gpt-5.4')?.supportsImageInput).toBe(
-      true
-    )
-    expect(catalogEntries.find((entry) => entry.model === 'local/text-only')?.supportsImageInput).toBe(
-      false
-    )
+    expect(
+      catalogEntries.find((entry) => entry.model === 'openai/gpt-5.4')?.supportsImageInput
+    ).toBe(true)
+    expect(
+      catalogEntries.find((entry) => entry.model === 'local/text-only')?.supportsImageInput
+    ).toBe(false)
   })
 
   it('retires old synced models on a saved refresh after changing the address without a preview', async () => {

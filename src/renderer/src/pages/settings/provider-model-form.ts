@@ -28,10 +28,10 @@ export const providerModelFormRow = (model?: ProviderModel): ProviderModelFormRo
 export const hasProviderModelFormRowOverrides = (row: ProviderModelFormRow): boolean =>
   Boolean(
     row.displayName?.trim() ||
-      row.contextWindow.trim() ||
-      row.maxOutputTokens.trim() ||
-      row.reasoningEffortPreset !== undefined ||
-      row.supportsImageInput !== undefined
+    row.contextWindow.trim() ||
+    row.maxOutputTokens.trim() ||
+    row.reasoningEffortPreset !== undefined ||
+    row.supportsImageInput !== undefined
   )
 
 export const providerModelsFromForm = (rows: readonly ProviderModelFormRow[]): ProviderModel[] =>

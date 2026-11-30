@@ -412,7 +412,11 @@ describe('Magpie catalog metadata parsing and local capability merge', () => {
   })
 
   it('merges refreshed local catalogs while preserving overrides and manual rows and pruning untouched removed synced rows', () => {
-    const previousCatalog = [{ id: 'synced-kept' }, { id: 'synced-removed' }, { id: 'synced-customized' }]
+    const previousCatalog = [
+      { id: 'synced-kept' },
+      { id: 'synced-removed' },
+      { id: 'synced-customized' }
+    ]
     const nextCatalog = [{ id: 'synced-kept' }, { id: 'synced-added' }]
     const existing = [
       { id: 'synced-kept' },

@@ -1,6 +1,10 @@
 import { expect, expectTypeOf, it, vi } from 'vitest'
 import { createProvider, type ClassificationModel, type ProviderConfiguration } from '../client'
-import { getProviderDefinition, getProviderModels, resolveLocalModelCatalogOptions } from '../providers'
+import {
+  getProviderDefinition,
+  getProviderModels,
+  resolveLocalModelCatalogOptions
+} from '../providers'
 import { getVendorModelIds } from './lookup'
 import type { ModelIdentity } from '../models/types'
 

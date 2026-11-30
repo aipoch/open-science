@@ -88,10 +88,10 @@ export function hasLocalModelOverrides<TReasoningPreset extends string = string>
 ): boolean {
   return Boolean(
     model.displayName?.trim() ||
-      model.contextWindow !== undefined ||
-      model.maxOutputTokens !== undefined ||
-      model.reasoningEffortPreset !== undefined ||
-      model.supportsImageInput !== undefined
+    model.contextWindow !== undefined ||
+    model.maxOutputTokens !== undefined ||
+    model.reasoningEffortPreset !== undefined ||
+    model.supportsImageInput !== undefined
   )
 }
 
@@ -105,8 +105,7 @@ export function resolveLocalModelCapabilities<TReasoningPreset extends string = 
   const maxInputTokens = synced?.maxInputTokens
   const maxOutputTokens = override?.maxOutputTokens ?? synced?.maxOutputTokens
   const reasoningEffortPreset = override?.reasoningEffortPreset
-  const reasoningEffort =
-    reasoningEffortPreset === undefined ? synced?.reasoningEffort : undefined
+  const reasoningEffort = reasoningEffortPreset === undefined ? synced?.reasoningEffort : undefined
   const supportsImageInput = override?.supportsImageInput ?? synced?.supportsImageInput
   return {
     ...(displayName !== undefined ? { displayName } : {}),
