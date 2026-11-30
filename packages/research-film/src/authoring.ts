@@ -167,6 +167,16 @@ export function createResearchFilmAuthor(
                 layerDefaults: Object.fromEntries(
                   (source.scene?.layers ?? []).map((name) => [name, 0])
                 ),
+                cameraTracks: {
+                  walk: [
+                    { at: 0, eye: [5, 4, 6], aim: [0, 0, 0], fov: 42, shift: 0.19 },
+                    { at: 2.5, eye: [5, 4, 6], aim: [0, 0, 0], fov: 42, shift: 0.19 },
+                    { at: 4, eye: [3, 2, 4], aim: [0, 0, 0], fov: 40 },
+                    { at: 6, eye: [2, 1.8, 3.5], aim: [0, 0, 0], fov: 38 },
+                    { at: 8, eye: [2, 1.8, 3.5], aim: [0, 0, 0], fov: 38 },
+                    { at: 10, eye: [5, 4, 6], aim: [0, 0, 0], fov: 42 }
+                  ]
+                },
                 shots: [0, 2.5, 8].map((at, i) => ({
                   at,
                   title: [
@@ -175,26 +185,7 @@ export function createResearchFilmAuthor(
                     'Return to the session'
                   ][i],
                   treatment: ['open', 'middle', 'close'][i],
-                  start: {
-                    eye: [
-                      [5, 4, 6],
-                      [3, 2, 4],
-                      [3, 2, 4]
-                    ][i],
-                    aim: [0, 0, 0],
-                    fov: 38,
-                    shift: i === 0 ? 0.19 : 0
-                  },
-                  finish: {
-                    eye: [
-                      [5, 4, 6],
-                      [2, 1.8, 3.5],
-                      [5, 4, 6]
-                    ][i],
-                    aim: [0, 0, 0],
-                    fov: 38,
-                    shift: i === 0 ? 0.19 : 0
-                  },
+                  cameraTrack: 'walk',
                   layers: Object.fromEntries(
                     (source.scene?.layers ?? []).map((name) => [
                       name,

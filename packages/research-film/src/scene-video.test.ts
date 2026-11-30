@@ -209,7 +209,7 @@ parent.postMessage({ kind: 'tour-ready' }, '*');
   expect(player).toContain('@layer properties')
   expect(player).toContain('background: #f4f4f4')
   expect(player).not.toContain('id="wordmark"')
-  expect(player).toContain('id="closingLogo"')
+  expect(player.match(/<path [^>]+data-phase="/gu)).toHaveLength(84)
   const sources = unzipSync(await readFile(result.sourcePath))
   expect(strFromU8(sources['scene.html']!)).toBe(scene)
 })
