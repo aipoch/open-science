@@ -247,6 +247,7 @@ export class ElectronUpdaterStrategy implements UpdateStrategy {
   // Keep the actual transfer identity distinct from a retry waiting for it to drain. Retain the
   // cancelled token after settlement so queued SDK events cannot resurrect a cancelled operation.
   private transferToken?: MinimalCancellationToken
+  private downloadedForNextLaunch?: UpdateStatus
   // The current download()'s lifecycle promise, resolved only after the underlying downloadUpdate has
   // fully settled. A retry awaits this so it never reuses electron-updater's still-live downloadPromise
   // (which ignores a fresh token — see AppUpdater.downloadUpdate) or races an aborted download's cleanup.
@@ -329,7 +330,7 @@ export class ElectronUpdaterStrategy implements UpdateStrategy {
           }
         : undefined)
     this.status = { state: 'idle', current: this.currentVersion, applyKind: 'restart' }
-    void deps.downloadPreference?.then((preference) => {
+    this.preferenceLoaded = deps.downloadPreference?.then((preference) => {
       if (preference) {
         this.downloadPreference = preference
         this.publishDownloadPreference()
@@ -346,6 +347,7 @@ export class ElectronUpdaterStrategy implements UpdateStrategy {
   private patchReadyVersion?: string
   private readonly installationHooks: UpdateInstallationHooks
   private downloadPreference?: DownloadPreference
+  private readonly preferenceLoaded?: Promise<void>
 
   private subscribe(): void {
     this.updater.on('checking-for-update', () => {
@@ -489,19 +491,11 @@ export class ElectronUpdaterStrategy implements UpdateStrategy {
       this.patchReadyVersion = undefined
       delete readyStatus.installerMissing
       delete readyStatus.backgroundDownload
-      this.installerInvalidated = false
-      this.confirmedInstaller = confirmInstaller(
-        readyStatus,
-        this.platform,
-        this.inspectInstallerFile
-      )
-      this.setStatus(readyStatus)
-      if (this.downloadPreference?.enabled && this.confirmedInstaller)
-        void this.downloadPreference.stageForNextLaunch?.(readyStatus).catch((error: unknown) =>
-          this.log.warn('Could not prepare the desktop update for next launch', {
-            message: String(error)
-          })
-        )
+      if (this.downloadPreference?.enabled && this.downloadPreference.stageForNextLaunch) {
+        this.downloadedForNextLaunch = readyStatus
+      } else {
+        this.publishDownloadedInstaller(readyStatus)
+      }
     })
     this.updater.on('error', (err) => {
       if (this.applying && !this.installerStarted) return
@@ -578,6 +572,34 @@ export class ElectronUpdaterStrategy implements UpdateStrategy {
     if (this.confirmedInstaller && !installerMatchesStatus(this.confirmedInstaller, this.status))
       this.confirmedInstaller = undefined
     this.broadcast('update:status', this.status)
+  }
+
+  private publishDownloadedInstaller(status: UpdateStatus): void {
+    this.installerInvalidated = false
+    this.confirmedInstaller = confirmInstaller(status, this.platform, this.inspectInstallerFile)
+    this.setStatus(status)
+  }
+
+  private async finishNextLaunchPreparation(token: MinimalCancellationToken): Promise<void> {
+    const downloaded = this.downloadedForNextLaunch
+    this.downloadedForNextLaunch = undefined
+    if (!downloaded || token.cancelled || this.status.state !== 'downloading') return
+    const isCurrent = (): boolean =>
+      !token.cancelled &&
+      this.status.state === 'downloading' &&
+      this.status.latest === downloaded.latest
+    await this.downloadPreference?.stageForNextLaunch?.(downloaded, isCurrent)
+    if (isCurrent()) {
+      this.publishDownloadedInstaller({
+        ...this.status,
+        state: 'ready',
+        progress: 100,
+        localPath: downloaded.localPath,
+        artifactSha512: downloaded.artifactSha512,
+        backgroundDownload: undefined,
+        installerMissing: undefined
+      })
+    }
   }
 
   private blockForInstallation(interactive: boolean): boolean {
@@ -876,8 +898,15 @@ export class ElectronUpdaterStrategy implements UpdateStrategy {
           if (token.cancelled) return
         }
         operation.phase('transfer')
+        if (this.platform === 'win32' && !this.downloadPreference && this.preferenceLoaded) {
+          await this.preferenceLoaded
+          if (token.cancelled) return
+        }
         this.transferToken = token
+        this.downloadedForNextLaunch = undefined
         await this.updater.downloadUpdate(token)
+        await this.finishNextLaunchPreparation(token)
+        if (token.cancelled) return
         if (this.status.state === 'error') {
           operation.fail(new Error('Updater download failed'), { result: 'error' })
         } else {
