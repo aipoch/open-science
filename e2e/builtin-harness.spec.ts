@@ -217,6 +217,7 @@ test('independent schedules start new conversations in an empty project and reco
   const turns = new Set<string>()
   const host = await capabilityHost(app, (body) => {
     const prompt = lastUser(body) ?? ''
+    expect(prompt).not.toContain('Use Schedule tools when requested')
     const scheduleId = prompt.match(/This wake belongs to schedule ([a-f0-9-]+)\./)?.[1]
     if (!scheduleId || body.messages.at(-1)?.role !== 'user') return 'Training report complete'
     turns.add(String(turns.size))
@@ -389,6 +390,9 @@ test('Open-Science Agent creates a schedule and wakes its original conversation 
     const ref = String(body.messages.filter((m) => m.role === 'user').length) + ':' + prompt
     if (!ref || !body.tools?.length) return 'Ready'
     expect(prompt).not.toContain('schedule-turn-')
+    expect(prompt).not.toContain('Use Schedule tools when requested')
+    expect(prompt).not.toContain('Do not wrap arguments in draft or action')
+    expect(prompt).not.toContain('The host supplies the turn identity and creation request ID')
     for (const entry of body.tools.filter((t) => t.function.name.includes('schedule'))) {
       expect(JSON.stringify(entry.function.parameters)).not.toContain('turnRef')
       expect(JSON.stringify(entry.function.parameters)).not.toContain('requestId')

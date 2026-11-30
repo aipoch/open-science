@@ -1,5 +1,5 @@
 import { assertTaskRunTracingReady, requiresTaskRunTracing } from './task-run-tracing'
-import { SCHEDULE_TURN_META } from '../../shared/session-schedules'
+import { SCHEDULE_TURN_META, scheduleTurnPromptText } from '../../shared/session-schedules'
 import { taskPromptOwnerOf } from '../../shared/task-continuation'
 import { SessionPromptAdmissionError } from './runtime-activity-port'
 import type { AuthorizedDirectoryNotices } from '../local-fs/authorized-directories'
@@ -850,7 +850,11 @@ class AcpPromptTurnWorkflow {
                   ...((promptSnapshot?.frameworkId ?? framework.id) === 'open-science-agent'
                     ? { _meta: { [SCHEDULE_TURN_META]: scheduleTurn.ref } }
                     : {}),
-                  text: `\n\nUse Schedule tools when requested. For research, connector calls or summaries, create a task with name, message and rule; use script only for explicitly requested code. Do not wrap arguments in draft or action. ${(promptSnapshot?.frameworkId ?? framework.id) === 'open-science-agent' ? 'The host supplies the turn identity and creation request ID; do not pass either.' : 'Supply this private turnRef in Schedule calls: ' + scheduleTurn.ref + '. For creation supply a stable requestId and reuse it for retries. Do not repeat the reference in replies.'}${scheduled ? ' This wake belongs to schedule ' + scheduled.scheduleId + '. Report the result normally. One-time tasks complete automatically after a successful run; recurring tasks keep their schedule. Do not call close to mark this run complete. Use manage_current_schedule only to change the next run time or intentionally cancel future runs; close records the task as cancelled and does not stop this running turn.' : ''}`
+                  text: scheduleTurnPromptText({
+                    frameworkId: promptSnapshot?.frameworkId ?? framework.id,
+                    turnRef: scheduleTurn.ref,
+                    scheduled
+                  })
                 }
               ]
             : providerContent,
