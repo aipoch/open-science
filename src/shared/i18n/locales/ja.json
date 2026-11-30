@@ -6674,6 +6674,7 @@
     "List official openFDA adverse-event bulk download links.": "openFDA 有害事象データの公式一括ダウンロードリンクを一覧表示します。",
     "List maintained CTD public report links and usage terms.": "管理対象の CTD 公開レポートリンクと利用条件を一覧表示します。",
     "Create and improve reusable Skills.": "再利用可能なスキルを作成・改善します。",
+    "Create and edit 3D assets and scenes from the current Session.": "現在のセッションの内容をもとに、3D 素材とシーンを作成・編集します。",
     "Use the selected runtime if it is ready. Choose another only if you need its provider support. You will connect a model in the next step.": "選択したランタイムが準備済みなら、そのまま使用できます。別のプロバイダー対応が必要な場合のみ変更してください。次の手順でモデルを接続します。",
     "Predict protein structures and complexes.": "タンパク質の構造と複合体を予測します。",
     "Create and manage Specialists and Skills.": "スペシャリストとスキルを作成・管理します。",

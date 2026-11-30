@@ -6672,6 +6672,7 @@
     "List official openFDA adverse-event bulk download links.": "openFDA 이상사례 데이터의 공식 일괄 다운로드 링크를 나열합니다.",
     "List maintained CTD public report links and usage terms.": "관리되는 CTD 공개 보고서 링크와 이용 약관을 나열합니다.",
     "Create and improve reusable Skills.": "재사용 가능한 스킬을 만들고 개선합니다.",
+    "Create and edit 3D assets and scenes from the current Session.": "현재 세션의 내용을 바탕으로 3D 에셋과 장면을 만들고 편집합니다.",
     "Use the selected runtime if it is ready. Choose another only if you need its provider support. You will connect a model in the next step.": "선택한 런타임이 준비되었으면 그대로 사용하세요. 다른 모델 제공업체 지원이 필요한 경우에만 변경하세요. 다음 단계에서 모델을 연결합니다.",
     "Predict protein structures and complexes.": "단백질 구조와 복합체를 예측합니다.",
     "Create and manage Specialists and Skills.": "스페셜리스트와 스킬을 만들고 관리합니다.",

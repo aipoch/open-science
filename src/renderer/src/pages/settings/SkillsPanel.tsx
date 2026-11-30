@@ -126,6 +126,8 @@ const skillDescription = (
       return t('Discover available app tools and research files.')
     case 'skill-creator':
       return t('Create and improve reusable Skills.')
+    case '3d-assets':
+      return t('Create and edit 3D assets and scenes from the current Session.')
     default:
       return skill.description
   }
