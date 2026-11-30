@@ -127,24 +127,11 @@ Unter Windows bleiben Forschungsdaten bei einer Neuinstallation erhalten. Für e
 
 ### 2. Schließen Sie die Ersteinrichtung ab
 
-Folgen Sie dem Einrichtungsassistenten: **Umgebung → Datenspeicherort → Agent-Runtime → Modellanbieter → Notebook-Runtime**.
-
-Schließen Sie die erforderlichen Prüfungen für Umgebung und Agent-Runtime ab und testen Sie die Modellverbindung. Python/R Notebook ist optional; Notebook und Datenspeicherort lassen sich später in den Einstellungen ändern.
+Verbinden Sie beim ersten Start Ihren Modellanbieter über den Einrichtungsassistenten. In den optionalen erweiterten Einstellungen können Sie den Datenspeicherort wählen und den Agenten oder das Notebook konfigurieren. Bestätigen Sie die Einrichtung, um die App zu verwenden.
 
 Darstellung und Benachrichtigungen finden Sie in den Systemeinstellungen. Unter **Allgemein** finden Sie die Anleitung zur manuellen Installation und Aktualisierung.
 
 Der bisherige Einstellungsreiter „Modell“ heißt jetzt **Lokale Funktionen** und umfasst PDF-Extraktion, OCR-Sprachpakete und Forschungsnarration. Die lokale Sprachausgabe benötigt ein lokal installiertes Sprachmodell.
-
-<table>
-<tr>
-<td width="50%"><img src="../images/readme/onboarding-environment.jpg" alt="Automatische Umgebungsprüfungen beim ersten Start in AIPOCH Open-Science"></td>
-<td width="50%"><img src="../images/readme/onboarding-model-provider.jpg" alt="Erstausführung der Modellanbieterkonfiguration in AIPOCH Open-Science"></td>
-</tr>
-<tr>
-<td align="center"><sub>Hostkompatibilitäts-, Speicher- und Netzwerkprüfungen</sub></td>
-<td align="center"><sub>Anbieter, API-Schlüssel, Endpunkt und Modellvalidierung</sub></td>
-</tr>
-</table>
 
 ### 3. Starten Sie ein Forschungsprojekt
 

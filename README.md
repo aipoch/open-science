@@ -125,24 +125,11 @@ Windows reinstalls preserve research data. For a full cleanup, see the [data res
 
 ### 2. Complete first-time setup
 
-Follow the setup wizard: **Environment → Data location → Agent runtime → Model provider → Notebook runtime**.
-
-Complete the required environment and agent-runtime checks and test your model connection. Python/R Notebook setup is optional; Notebook and data-location settings can be changed later.
+On first launch, follow the wizard to connect your model provider. Use the optional advanced setup to choose where to store your data or configure the agent or Notebook. Confirm the setup to start using the app.
 
 After setup, open **System** settings to change appearance or notifications. In **General**, you can find diagnostics, command-line tools, and the guide to manual installation and updates.
 
 The former Model settings tab is now **Local capabilities**, covering PDF extraction, OCR language packs, and research narration. Local narration requires a locally installed voice model.
-
-<table>
-  <tr>
-    <td width="50%"><img src="docs/images/readme/onboarding-environment.jpg" alt="Automatic first-run environment checks in AIPOCH Open-Science"></td>
-    <td width="50%"><img src="docs/images/readme/onboarding-model-provider.jpg" alt="First-run model provider configuration in AIPOCH Open-Science"></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>Host compatibility, storage, and network checks</sub></td>
-    <td align="center"><sub>Provider, API Key, endpoint, and model validation</sub></td>
-  </tr>
-</table>
 
 ### 3. Start a research project
 
