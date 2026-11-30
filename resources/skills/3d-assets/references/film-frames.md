@@ -13,3 +13,5 @@ Use control names meaningful to the subject. Define each control on a 0 to 1 sca
 3. Draw the frame, then reply to the parent with `{ kind: 'tour-painted', seq: frame.seq, points: {} }`. Report rendering errors using `{ kind: 'tour-error', text: message }`.
 
 Before delivery, load the published HTML in an offline iframe harness. Wait for readiness, send two different poses and control values and then repeat the first frame. Inspect the rendered images as well as the sequence acknowledgements. Confirm that the subject and action are visible, overlays leave the scene unobscured, and the original camera and geometry return when seeking backwards. If the harness is unavailable, disclose the unverified playback behavior.
+
+In the Session handoff, list the requested stops in route order, including views reached with the camera alone. For each stop give its visible subject, a working eye and aim in scene coordinates, and any layer values or fixed scene-time windows needed to keep it visible. Preserve intermediate stops from the requested reference tour.
