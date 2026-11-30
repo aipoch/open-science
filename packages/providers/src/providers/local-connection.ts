@@ -52,8 +52,6 @@ export type LocalModelOverride<TReasoningPreset extends string = string> = Reado
   maxOutputTokens?: number
   reasoningEffortPreset?: TReasoningPreset
   supportsImageInput?: boolean
-  supportsVideoInput?: boolean
-  supportsAudioInput?: boolean
 }>
 
 export type ResolvedLocalModelCapabilities<TReasoningPreset extends string = string> = Readonly<{
@@ -64,8 +62,6 @@ export type ResolvedLocalModelCapabilities<TReasoningPreset extends string = str
   reasoningEffortPreset?: TReasoningPreset
   reasoningEffort?: ReasoningCapability
   supportsImageInput?: boolean
-  supportsVideoInput?: boolean
-  supportsAudioInput?: boolean
 }>
 
 /** Whether a local model row carries any explicit user override above synced defaults. */
@@ -77,9 +73,7 @@ export function hasLocalModelOverrides<TReasoningPreset extends string = string>
       model.contextWindow !== undefined ||
       model.maxOutputTokens !== undefined ||
       model.reasoningEffortPreset !== undefined ||
-      model.supportsImageInput !== undefined ||
-      model.supportsVideoInput !== undefined ||
-      model.supportsAudioInput !== undefined
+      model.supportsImageInput !== undefined
   )
 }
 
@@ -96,8 +90,6 @@ export function resolveLocalModelCapabilities<TReasoningPreset extends string = 
   const reasoningEffort =
     reasoningEffortPreset === undefined ? synced?.reasoningEffort : undefined
   const supportsImageInput = override?.supportsImageInput ?? synced?.supportsImageInput
-  const supportsVideoInput = override?.supportsVideoInput ?? synced?.supportsVideoInput
-  const supportsAudioInput = override?.supportsAudioInput ?? synced?.supportsAudioInput
   return {
     ...(displayName !== undefined ? { displayName } : {}),
     ...(contextWindow !== undefined ? { contextWindow } : {}),
@@ -105,9 +97,7 @@ export function resolveLocalModelCapabilities<TReasoningPreset extends string = 
     ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
     ...(reasoningEffortPreset !== undefined ? { reasoningEffortPreset } : {}),
     ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
-    ...(supportsImageInput !== undefined ? { supportsImageInput } : {}),
-    ...(supportsVideoInput !== undefined ? { supportsVideoInput } : {}),
-    ...(supportsAudioInput !== undefined ? { supportsAudioInput } : {})
+    ...(supportsImageInput !== undefined ? { supportsImageInput } : {})
   }
 }
 

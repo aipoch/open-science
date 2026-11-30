@@ -624,8 +624,6 @@ it('forwards explicit discovery options alongside a custom discovery URL', async
         contextWindow: 1_000_000,
         maxOutputTokens: 64_000,
         supportsImageInput: true,
-        supportsVideoInput: true,
-        supportsAudioInput: false,
         reasoningEffort: { supported: true, values: ['low', 'medium', 'high'] }
       }
     ]

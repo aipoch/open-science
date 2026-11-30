@@ -33,8 +33,6 @@ const syncedCatalog: CatalogModel[] = [
     contextWindow: 1_000_000,
     maxOutputTokens: 128_000,
     supportsImageInput: true,
-    supportsVideoInput: true,
-    supportsAudioInput: false,
     reasoningEffort: {
       supported: true,
       values: ['minimal', 'low', 'medium', 'high', 'xhigh']
@@ -85,21 +83,15 @@ describe('ProviderModelsEditor', () => {
     const imageSwitch = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Image input"]'
     )
-    const videoSwitch = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Video input"]'
-    )
-    const audioSwitch = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Audio input"]'
-    )
     expect(imageSwitch?.getAttribute('aria-checked')).toBe('true')
-    expect(videoSwitch?.getAttribute('aria-checked')).toBe('true')
-    expect(audioSwitch?.getAttribute('aria-checked')).toBe('false')
+    expect(container.querySelector('button[aria-label="Video input"]')).toBeNull()
+    expect(container.querySelector('button[aria-label="Audio input"]')).toBeNull()
 
-    act(() => audioSwitch!.click())
-    expect(rows[0].supportsAudioInput).toBe(true)
+    act(() => imageSwitch!.click())
+    expect(rows[0].supportsImageInput).toBe(false)
     expect(container.textContent).toContain('Manually overridden')
     expect(providerModelsFromForm(rows)).toEqual([
-      { id: 'openai/gpt-5.4', supportsAudioInput: true }
+      { id: 'openai/gpt-5.4', supportsImageInput: false }
     ])
 
     const resetButton = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
@@ -108,7 +100,7 @@ describe('ProviderModelsEditor', () => {
     expect(resetButton).toBeTruthy()
     act(() => resetButton!.click())
 
-    expect(rows[0].supportsAudioInput).toBeUndefined()
+    expect(rows[0].supportsImageInput).toBeUndefined()
     expect(container.textContent).toContain('Synced from provider')
     expect(providerModelsFromForm(rows)).toEqual([{ id: 'openai/gpt-5.4' }])
   })

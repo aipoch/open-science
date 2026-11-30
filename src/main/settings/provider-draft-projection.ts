@@ -93,13 +93,7 @@ export const resolveProviderDraft = (draft: ProviderDraft): ResolvedProvider => 
           ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
           ...(localCapabilities
             ? {
-                supportsImageInput: localCapabilities.supportsImageInput === true,
-                ...(localCapabilities.supportsVideoInput !== undefined
-                  ? { supportsVideoInput: localCapabilities.supportsVideoInput }
-                  : {}),
-                ...(localCapabilities.supportsAudioInput !== undefined
-                  ? { supportsAudioInput: localCapabilities.supportsAudioInput }
-                  : {})
+                supportsImageInput: localCapabilities.supportsImageInput === true
               }
             : {})
         }

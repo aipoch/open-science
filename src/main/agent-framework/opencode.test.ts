@@ -606,30 +606,6 @@ describe('opencodeFramework.prepareModelConfig', () => {
     })
   })
 
-  it('declares video and audio input modalities alongside image when supported', () => {
-    const config = opencodeFramework.prepareModelConfig(
-      {
-        type: 'custom',
-        baseUrl: 'http://127.0.0.1:3425/v1',
-        model: 'openai/gpt-5.4',
-        apiEndpoints: ['chat-completions'],
-        contextWindow: 1_000_000,
-        maxOutputTokens: 128_000,
-        supportsImageInput: true,
-        supportsVideoInput: true,
-        supportsAudioInput: true
-      },
-      { storageRoot: '/data', executablePath: '/bin/opencode' }
-    )
-
-    const content = JSON.parse(config.env?.OPENCODE_CONFIG_CONTENT ?? '{}')
-    expect(content.provider['openai-compatible'].models['openai/gpt-5.4']).toEqual({
-      attachment: true,
-      modalities: { input: ['text', 'image', 'video', 'audio'] },
-      limit: { context: 1_000_000, output: 128_000 }
-    })
-  })
-
   it('mirrors the config file provider/model in the OPENCODE_CONFIG_CONTENT layer (no divergence)', () => {
     const config = opencodeFramework.prepareModelConfig(
       {

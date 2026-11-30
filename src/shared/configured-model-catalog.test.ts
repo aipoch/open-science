@@ -121,8 +121,6 @@ describe('configured model catalog', () => {
             contextWindow: 1_000_000,
             maxOutputTokens: 128_000,
             supportsImageInput: true,
-            supportsVideoInput: true,
-            supportsAudioInput: true,
             reasoningEffort: { supported: true, values: ['low', 'medium', 'high'] }
           },
           {
@@ -149,8 +147,6 @@ describe('configured model catalog', () => {
           contextWindow: 1_000_000,
           maxOutputTokens: 128_000,
           supportsImageInput: true,
-          supportsVideoInput: true,
-          supportsAudioInput: true,
           reasoningEffort: { supported: true, values: ['low', 'medium', 'high'] }
         })
       }),

@@ -478,12 +478,6 @@ class ProviderRuntimeProjectionOwner {
       key,
       apiEndpoints: this.resolveProviderApiEndpoints(provider, model),
       supportsImageInput: this.providerSupportsImageInput(provider, model),
-      ...(localCapabilities?.supportsVideoInput !== undefined
-        ? { supportsVideoInput: localCapabilities.supportsVideoInput }
-        : {}),
-      ...(localCapabilities?.supportsAudioInput !== undefined
-        ? { supportsAudioInput: localCapabilities.supportsAudioInput }
-        : {}),
       ...(provider.type === 'custom'
         ? { reasoningEffortTransport: provider.reasoningEffortTransport }
         : {})
@@ -538,13 +532,7 @@ class ProviderRuntimeProjectionOwner {
         descriptor || provider.modelCatalog
           ? catalogModelApiEndpoints(descriptor)
           : resolveVendorApiEndpoints(vendorId),
-      supportsImageInput: descriptor?.supportsImageInput === true,
-      ...(descriptor?.supportsVideoInput !== undefined
-        ? { supportsVideoInput: descriptor.supportsVideoInput }
-        : {}),
-      ...(descriptor?.supportsAudioInput !== undefined
-        ? { supportsAudioInput: descriptor.supportsAudioInput }
-        : {})
+      supportsImageInput: descriptor?.supportsImageInput === true
     }
   }
 

@@ -103,8 +103,6 @@ describe('Magpie local preset metadata sync and override layering', () => {
       contextWindow: 1_000_000,
       maxOutputTokens: 128_000,
       supportsImageInput: true,
-      supportsVideoInput: true,
-      supportsAudioInput: true,
       reasoningEffort: { supported: true, values: ['minimal', 'low', 'medium', 'high', 'xhigh'] }
     })
 
@@ -135,9 +133,7 @@ describe('Magpie local preset metadata sync and override layering', () => {
     expect(visionTarget.provider).toMatchObject({
       contextWindow: 1_000_000,
       maxOutputTokens: 128_000,
-      supportsImageInput: true,
-      supportsVideoInput: true,
-      supportsAudioInput: true
+      supportsImageInput: true
     })
     expect(visionTarget.reasoningEffortProfile).toEqual({
       supported: true,
@@ -152,9 +148,7 @@ describe('Magpie local preset metadata sync and override layering', () => {
     expect(textTarget.provider).toMatchObject({
       contextWindow: 128_000,
       maxOutputTokens: 8_192,
-      supportsImageInput: false,
-      supportsVideoInput: false,
-      supportsAudioInput: false
+      supportsImageInput: false
     })
     expect(textTarget.reasoningEffortProfile).toEqual({ supported: false })
 
@@ -289,8 +283,7 @@ describe('Magpie local preset metadata sync and override layering', () => {
     expect(gpt.provider).toMatchObject({
       contextWindow: 512_000,
       maxOutputTokens: 128_000,
-      supportsImageInput: true,
-      supportsVideoInput: true
+      supportsImageInput: true
     })
     expect(gpt.reasoningEffortProfile).toEqual({ supported: false })
 

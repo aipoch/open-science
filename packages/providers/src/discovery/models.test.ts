@@ -336,8 +336,6 @@ describe('Magpie catalog metadata parsing and local capability merge', () => {
         maxInputTokens: 900_000,
         maxOutputTokens: 128_000,
         supportsImageInput: true,
-        supportsVideoInput: true,
-        supportsAudioInput: true,
         supportsTools: true,
         supportsReasoning: true,
         reasoningEffort: { supported: true, values: ['minimal', 'low', 'medium', 'high', 'xhigh'] },
@@ -349,8 +347,6 @@ describe('Magpie catalog metadata parsing and local capability merge', () => {
         contextWindow: 200_000,
         maxOutputTokens: 64_000,
         supportsImageInput: false,
-        supportsVideoInput: false,
-        supportsAudioInput: false,
         supportsReasoning: true,
         reasoningEffort: { supported: true, values: ['low', 'high'] },
         source: 'http://127.0.0.1:3425/v1/models'
@@ -378,8 +374,6 @@ describe('Magpie catalog metadata parsing and local capability merge', () => {
       maxInputTokens: 900_000,
       maxOutputTokens: 128_000,
       supportsImageInput: true,
-      supportsVideoInput: true,
-      supportsAudioInput: false,
       reasoningEffort: {
         supported: true as const,
         values: ['minimal', 'low', 'medium', 'high', 'xhigh'] as const
@@ -392,9 +386,7 @@ describe('Magpie catalog metadata parsing and local capability merge', () => {
       maxInputTokens: 900_000,
       maxOutputTokens: 128_000,
       reasoningEffort: synced.reasoningEffort,
-      supportsImageInput: true,
-      supportsVideoInput: true,
-      supportsAudioInput: false
+      supportsImageInput: true
     })
 
     expect(
@@ -405,8 +397,7 @@ describe('Magpie catalog metadata parsing and local capability merge', () => {
           contextWindow: 256_000,
           maxOutputTokens: 16_000,
           reasoningEffortPreset: 'unsupported',
-          supportsImageInput: false,
-          supportsAudioInput: true
+          supportsImageInput: false
         },
         synced
       )
@@ -416,9 +407,7 @@ describe('Magpie catalog metadata parsing and local capability merge', () => {
       maxInputTokens: 900_000,
       maxOutputTokens: 16_000,
       reasoningEffortPreset: 'unsupported',
-      supportsImageInput: false,
-      supportsVideoInput: true,
-      supportsAudioInput: true
+      supportsImageInput: false
     })
   })
 

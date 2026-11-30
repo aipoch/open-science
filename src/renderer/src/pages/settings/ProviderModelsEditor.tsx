@@ -122,8 +122,6 @@ export function ProviderModelsEditor({
           : t('Synced (Off)')
         const isExpanded = showCapabilities && Boolean(expandedRowIds[row.rowId])
         const imageEnabled = row.supportsImageInput ?? synced?.supportsImageInput ?? false
-        const videoEnabled = row.supportsVideoInput ?? synced?.supportsVideoInput ?? false
-        const audioEnabled = row.supportsAudioInput ?? synced?.supportsAudioInput ?? false
 
         return (
           <div
@@ -244,9 +242,7 @@ export function ProviderModelsEditor({
                             contextWindow: '',
                             maxOutputTokens: '',
                             reasoningEffortPreset: undefined,
-                            supportsImageInput: undefined,
-                            supportsVideoInput: undefined,
-                            supportsAudioInput: undefined
+                            supportsImageInput: undefined
                           })
                         }
                       >
@@ -295,36 +291,6 @@ export function ProviderModelsEditor({
                         }
                       />
                       <span>{t('Image input')}</span>
-                    </label>
-                    <label
-                      htmlFor={`model-video-${row.rowId}`}
-                      className="flex items-center gap-2 text-xs text-foreground"
-                    >
-                      <Switch
-                        id={`model-video-${row.rowId}`}
-                        aria-label={t('Video input')}
-                        checked={videoEnabled}
-                        disabled={disabled}
-                        onCheckedChange={(checked) =>
-                          update(row.rowId, { supportsVideoInput: checked })
-                        }
-                      />
-                      <span>{t('Video input')}</span>
-                    </label>
-                    <label
-                      htmlFor={`model-audio-${row.rowId}`}
-                      className="flex items-center gap-2 text-xs text-foreground"
-                    >
-                      <Switch
-                        id={`model-audio-${row.rowId}`}
-                        aria-label={t('Audio input')}
-                        checked={audioEnabled}
-                        disabled={disabled}
-                        onCheckedChange={(checked) =>
-                          update(row.rowId, { supportsAudioInput: checked })
-                        }
-                      />
-                      <span>{t('Audio input')}</span>
                     </label>
                   </div>
                 </div>

@@ -8,8 +8,6 @@ export type CatalogModel = {
   maxInputTokens?: number
   maxOutputTokens?: number
   supportsImageInput?: boolean
-  supportsVideoInput?: boolean
-  supportsAudioInput?: boolean
   supportsTools?: boolean
   supportsReasoning?: boolean
   supportsAnonymousAccess?: boolean
@@ -57,8 +55,6 @@ export type CatalogMapping = Partial<
     | 'maxInputTokens'
     | 'maxOutputTokens'
     | 'supportsImageInput'
-    | 'supportsVideoInput'
-    | 'supportsAudioInput'
     | 'supportsTools'
     | 'supportsReasoning'
     | 'efforts'

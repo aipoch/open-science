@@ -249,9 +249,7 @@ export function cloudModelRoutePatch(
       row.contextWindow ||
       row.maxOutputTokens ||
       (row.reasoningEffortPreset !== undefined && row.reasoningEffortPreset !== 'unsupported') ||
-      row.supportsImageInput !== undefined ||
-      row.supportsVideoInput !== undefined ||
-      row.supportsAudioInput !== undefined
+      row.supportsImageInput !== undefined
   )
   const presets: ProviderModelFormRow[] = []
   let availableRows = PROVIDER_MODEL_LIMIT - retained.length

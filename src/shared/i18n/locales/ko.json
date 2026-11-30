@@ -8999,8 +8999,6 @@
     "OpenCode": "OpenCode",
     "Guide 2 of 2": "가이드 2/2",
     "Could not skip setup. You can retry or use Advanced options.": "설정을 건너뛰지 못했습니다. 다시 시도하거나 고급 옵션을 사용하세요.",
-    "Video input": "동영상 입력",
-    "Audio input": "오디오 입력",
     "Model capabilities": "모델 기능",
     "Synced ({{levels}})": "동기화됨 ({{levels}})",
     "Synced (Off)": "동기화됨 (끄기)",

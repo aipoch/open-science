@@ -260,32 +260,4 @@ it('passes the selected provider image capability to the native harness model', 
         .authentication?._meta?.['open-science-agent']
     ).inputCapabilities
   ).toEqual({ images: true })
-  expect(
-    harnessConfigSchema.parse(
-      harnessFramework.prepareModelConfig(
-        {
-          ...base,
-          apiEndpoints: ['chat-completions'],
-          supportsImageInput: true,
-          supportsVideoInput: true,
-          supportsAudioInput: true
-        },
-        context
-      ).authentication?._meta?.['open-science-agent']
-    ).inputCapabilities
-  ).toEqual({ images: true, video: true, audio: true })
-  expect(
-    harnessConfigSchema.parse(
-      harnessFramework.prepareModelConfig(
-        {
-          ...base,
-          apiEndpoints: ['responses'],
-          supportsImageInput: true,
-          supportsVideoInput: true,
-          supportsAudioInput: true
-        },
-        context
-      ).authentication?._meta?.['open-science-agent']
-    ).inputCapabilities
-  ).toEqual({ images: true, video: true, audio: false })
 })

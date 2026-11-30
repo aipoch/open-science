@@ -13,8 +13,6 @@ export type ProviderModelFormRow = {
   maxOutputTokens: string
   reasoningEffortPreset?: ReasoningEffortPresetSetting
   supportsImageInput?: boolean
-  supportsVideoInput?: boolean
-  supportsAudioInput?: boolean
 }
 
 export const providerModelFormRow = (model?: ProviderModel): ProviderModelFormRow => ({
@@ -24,9 +22,7 @@ export const providerModelFormRow = (model?: ProviderModel): ProviderModelFormRo
   contextWindow: model?.contextWindow?.toString() ?? '',
   maxOutputTokens: model?.maxOutputTokens?.toString() ?? '',
   reasoningEffortPreset: model?.reasoningEffortPreset,
-  supportsImageInput: model?.supportsImageInput,
-  supportsVideoInput: model?.supportsVideoInput,
-  supportsAudioInput: model?.supportsAudioInput
+  supportsImageInput: model?.supportsImageInput
 })
 
 export const hasProviderModelFormRowOverrides = (row: ProviderModelFormRow): boolean =>
@@ -35,9 +31,7 @@ export const hasProviderModelFormRowOverrides = (row: ProviderModelFormRow): boo
       row.contextWindow.trim() ||
       row.maxOutputTokens.trim() ||
       row.reasoningEffortPreset !== undefined ||
-      row.supportsImageInput !== undefined ||
-      row.supportsVideoInput !== undefined ||
-      row.supportsAudioInput !== undefined
+      row.supportsImageInput !== undefined
   )
 
 export const providerModelsFromForm = (rows: readonly ProviderModelFormRow[]): ProviderModel[] =>
@@ -48,18 +42,14 @@ export const providerModelsFromForm = (rows: readonly ProviderModelFormRow[]): P
       contextWindow,
       maxOutputTokens,
       reasoningEffortPreset,
-      supportsImageInput,
-      supportsVideoInput,
-      supportsAudioInput
+      supportsImageInput
     }) => ({
       id: id.trim(),
       ...(displayName?.trim() && { displayName: displayName.trim() }),
       ...(contextWindow.trim() && { contextWindow: Number(contextWindow) }),
       ...(maxOutputTokens.trim() && { maxOutputTokens: Number(maxOutputTokens) }),
       ...(reasoningEffortPreset !== undefined && { reasoningEffortPreset }),
-      ...(supportsImageInput !== undefined && { supportsImageInput }),
-      ...(supportsVideoInput !== undefined && { supportsVideoInput }),
-      ...(supportsAudioInput !== undefined && { supportsAudioInput })
+      ...(supportsImageInput !== undefined && { supportsImageInput })
     })
   )
 

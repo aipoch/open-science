@@ -9518,8 +9518,6 @@
     "OpenCode": "OpenCode",
     "Guide 2 of 2": "Руководство 2 из 2",
     "Could not skip setup. You can retry or use Advanced options.": "Не удалось пропустить настройку. Повторите попытку или используйте расширенные параметры.",
-    "Video input": "Ввод видео",
-    "Audio input": "Ввод аудио",
     "Model capabilities": "Возможности модели",
     "Synced ({{levels}})": "Синхронизировано ({{levels}})",
     "Synced (Off)": "Синхронизировано (Выключено)",

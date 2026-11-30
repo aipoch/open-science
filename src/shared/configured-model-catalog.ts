@@ -144,12 +144,6 @@ export const buildConfiguredModelInventory = (
       ...(effective.supportsImageInput !== undefined
         ? { supportsImageInput: effective.supportsImageInput }
         : {}),
-      ...(effective.supportsVideoInput !== undefined
-        ? { supportsVideoInput: effective.supportsVideoInput }
-        : {}),
-      ...(effective.supportsAudioInput !== undefined
-        ? { supportsAudioInput: effective.supportsAudioInput }
-        : {}),
       ...(synced?.supportsTools !== undefined ? { supportsTools: synced.supportsTools } : {}),
       ...(synced?.supportsReasoning !== undefined
         ? { supportsReasoning: synced.supportsReasoning }

@@ -249,15 +249,9 @@ const buildModelCapabilities = (
   provider: ResolvedProvider,
   reasoningEffort?: ModelReasoningEffort
 ): Record<string, unknown> => {
-  const inputModalities = [
-    'text',
-    ...(provider.supportsImageInput ? ['image'] : []),
-    ...(provider.supportsVideoInput ? ['video'] : []),
-    ...(provider.supportsAudioInput ? ['audio'] : [])
-  ]
   return {
-    ...(inputModalities.length > 1
-      ? { attachment: true, modalities: { input: inputModalities } }
+    ...(provider.supportsImageInput
+      ? { attachment: true, modalities: { input: ['text', 'image'] } }
       : {}),
     ...(reasoningEffort ? { options: opencodeReasoningOptions(provider, reasoningEffort) } : {})
   }

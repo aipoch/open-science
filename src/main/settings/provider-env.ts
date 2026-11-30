@@ -61,12 +61,9 @@ export type ResolvedProvider = {
   // Which chat APIs the endpoint speaks; opencode uses this to pick anthropic vs openai-compatible.
   // Absent ⇒ ['messages'].
   apiEndpoints?: readonly ModelProtocol[]
-  // Whether the active model accepts image/video/audio input. opencode strips image parts for a
-  // custom/registered model whose config does not declare vision, so this is surfaced into its
-  // per-model capabilities alongside built-in harness input capabilities.
+  // Whether the active model accepts image input. opencode strips image parts for a custom/registered
+  // model whose config does not declare vision, so this is surfaced into its per-model capabilities.
   supportsImageInput?: boolean
-  supportsVideoInput?: boolean
-  supportsAudioInput?: boolean
   // Explicit only for user-defined gateways; official providers use vendorId for transport mapping.
   reasoningEffortTransport?: CustomReasoningEffortTransport
 }

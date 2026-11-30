@@ -10,8 +10,6 @@ export type ProviderModel = Readonly<{
   maxOutputTokens?: number
   reasoningEffortPreset?: ReasoningEffortPresetSetting
   supportsImageInput?: boolean
-  supportsVideoInput?: boolean
-  supportsAudioInput?: boolean
 }>
 
 export const PROVIDER_MODEL_LIMIT = 2_000
@@ -31,9 +29,7 @@ export function decodeProviderModels(value: unknown): ProviderModel[] | undefine
       contextWindow,
       maxOutputTokens,
       reasoningEffortPreset,
-      supportsImageInput,
-      supportsVideoInput,
-      supportsAudioInput
+      supportsImageInput
     } = item as Record<string, unknown>
     const modelId = typeof id === 'string' ? id.trim() : ''
     if (!modelId || modelId.length > 512 || ids.has(modelId)) return
@@ -47,8 +43,6 @@ export function decodeProviderModels(value: unknown): ProviderModel[] | undefine
     )
       return
     if (supportsImageInput !== undefined && typeof supportsImageInput !== 'boolean') return
-    if (supportsVideoInput !== undefined && typeof supportsVideoInput !== 'boolean') return
-    if (supportsAudioInput !== undefined && typeof supportsAudioInput !== 'boolean') return
     ids.add(modelId)
     models.push({
       id: modelId,
@@ -56,9 +50,7 @@ export function decodeProviderModels(value: unknown): ProviderModel[] | undefine
       ...(contextWindow !== undefined && { contextWindow }),
       ...(maxOutputTokens !== undefined && { maxOutputTokens }),
       ...(reasoningEffortPreset !== undefined && { reasoningEffortPreset }),
-      ...(supportsImageInput !== undefined && { supportsImageInput }),
-      ...(supportsVideoInput !== undefined && { supportsVideoInput }),
-      ...(supportsAudioInput !== undefined && { supportsAudioInput })
+      ...(supportsImageInput !== undefined && { supportsImageInput })
     })
   }
   return models
