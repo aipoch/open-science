@@ -1,4 +1,8 @@
-import type { PackageResearchFilms, PackageOperationReplayFilms } from './research-films-contract'
+import type {
+  PackageResearchFilms,
+  PackageOperationReplayFilms,
+  PackageSceneVideoFilms
+} from './research-films-contract'
 import type { ImageTask } from '../../shared/image-task'
 import { PackageHistory } from './history-schema'
 import { PackageLiterature } from './literature-contract'
@@ -43,6 +47,7 @@ export type PackageRecords = {
   imageTasks?: ImageTask[]
   researchFilms?: PackageResearchFilms
   operationReplayFilms?: PackageOperationReplayFilms
+  sceneVideoFilms?: PackageSceneVideoFilms
   pdfNotes?: PackagePdfNotes
   literature?: PackageLiterature
   history?: PackageHistory

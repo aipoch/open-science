@@ -150,7 +150,9 @@ const operationStatus = (
             ? t('Session imported')
             : operation.result?.uploadedCase
               ? t('Session package uploaded')
-              : t('Session package exported')
+              : operation.sensitiveContent?.length
+                ? t('Package saved. Review sensitive content before sharing.')
+                : t('Session package exported')
       : operation.state === 'failed'
         ? operation.kind === 'fork'
           ? t('Fork failed')
@@ -198,7 +200,7 @@ const importStageLabel = (
   ({
     'read-archive': t('Reading package…'),
     'verify-archive': t('Verifying package files…'),
-    'prepare-preview': t('Preparing package preview…'),
+    'prepare-preview': t('Validating package…'),
     'validate-preview': t('Checking package relationships…'),
     'import-files': t('Importing files…'),
     'verify-files': t('Verifying imported files…'),
@@ -702,6 +704,21 @@ export const SessionPackageOperation = ({
   useEffect(() => {
     if (
       isWeb ||
+      sourceOperation?.kind !== 'import' ||
+      sourceOperation.agent ||
+      sourceOperation.browserReceiptOnly
+    )
+      return
+    if (
+      sourceOperation.state === 'running' &&
+      navigationIntent.current?.operationId !== sourceOperation.id
+    ) {
+      navigationIntent.current = {
+        operationId: sourceOperation.id,
+        revision: useNavigationStore.getState().explicitNavigationRevision
+      }
+    }
+    if (
       navigationIntent.current?.operationId !== sourceOperation?.id ||
       sourceOperation?.state !== 'succeeded' ||
       !sourceOperation.result?.imported ||

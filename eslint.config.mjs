@@ -68,6 +68,7 @@ export default defineConfig(
     files: [
       'resources/notebook/*.js',
       'resources/find-overlay/*.js',
+      'packages/research-film/resources/scene/**/*.js',
       'scripts/build-pi-acp.mjs',
       'src/main/pi-acp/permission-guard.mjs'
     ],

@@ -18,6 +18,7 @@ tmp
 packages/notebook-network-sandbox/upstream
 packages/notebook-network-sandbox/vendor
 packages/notebook-network-sandbox/LICENSE.upstream
+packages/research-film/resources/scene/player/native/workspace.css
 
 # Preserve one source record per line in the PDF regression corpus.
 packages/pdf-structure/test/fixtures/**/*.jsonl

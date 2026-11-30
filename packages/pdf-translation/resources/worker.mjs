@@ -83,10 +83,11 @@ const diagnostics = () => ({
   workerExternalBytes: process.memoryUsage().external
 })
 let pageNumber
-const check = (value, code = 'unsupported-layout') => {
+const check = (value, code = 'unsupported-layout', omittableLink) => {
   if (!value)
     throw Object.assign(new Error('PDF generation rejected'), {
-      failure: { code, ...(pageNumber ? { pageNumber } : {}) }
+      failure: { code, ...(pageNumber ? { pageNumber } : {}) },
+      ...(omittableLink && { omittableLink })
     })
 }
 const normalized = (text) => [...text.normalize('NFKC')].filter((char) => !/\s/u.test(char))
@@ -1361,17 +1362,15 @@ async function generate({
       origin.toPdf((r.x + r.width) * size.width, (r.y + r.height) * size.height)
     )
   }
-  const retainRegions = (unit) => {
+  const retainedSourceRegions = (unit) => {
     // Even an unverified region owns its original space: neighboring replacements
     // must not delete objects that extend into it through the glyph tolerance.
-    plans.push(
-      ...unit.fragments.map((fragment) => ({
-        fragment,
-        rect: fragmentBounds(fragment),
-        unchanged: true,
-        unit
-      }))
-    )
+    return unit.fragments.map((fragment) => ({
+      fragment,
+      rect: fragmentBounds(fragment),
+      unchanged: true,
+      unit
+    }))
   }
   // Planning does not mutate page geometry. Reuse one live page and its object
   // snapshot, closing it on page changes and before the independent mutation pass.
@@ -1565,16 +1564,10 @@ async function generate({
       center < rect.top
     )
   }
-  const suppressedLinks = new Set(),
-    omissionsByUnit = new Map()
-  let planningLink
+  const omissionsByUnit = new Map()
   const planningLinkFor = (link, rect) =>
     allowLinkOmission && !link.hasVisibleAppearance && linkBelongsTo(link, rect) ? link : undefined
-  const planUnit = (
-    unit,
-    numericInitialProof,
-    originalUnit = numericInitialProof?.owner ?? unit
-  ) => {
+  const planUnit = (unit, { suppressedLinks, numericInitialProof, originalUnit = unit } = {}) => {
     pageNumber = unit.fragments[0]?.pageNumber
     const unchanged =
       unit.source === unit.translation ||
@@ -2444,12 +2437,15 @@ async function generate({
                   return planUnit(
                     { ...unit, fragments: [merged, ...unit.fragments.slice(2)] },
                     {
-                      owner: originalUnit,
-                      page,
-                      fragment: merged,
-                      capital: capital.obj,
-                      font,
-                      source: unit.source
+                      suppressedLinks,
+                      originalUnit,
+                      numericInitialProof: {
+                        page,
+                        fragment: merged,
+                        capital: capital.obj,
+                        font,
+                        source: unit.source
+                      }
                     }
                   )
               }
@@ -3987,9 +3983,8 @@ async function generate({
         // objects are retained even when a link covers only part of their glyphs.
         // Their entire label must survive verbatim; no text object is split.
         for (const link of origin.links) {
-          planningLink = undefined
           if (
-            suppressedLinks.has(link) ||
+            suppressedLinks?.has(link) ||
             link.right === link.left ||
             link.top === link.bottom ||
             link.right <= sourceRect.x ||
@@ -4031,8 +4026,8 @@ async function generate({
             }
           }
           const intersecting = selected.filter(intersectsLinkLine)
-          if (intersecting.length) planningLink = planningLinkFor(link, sourceRect)
-          check(link.wholeRegion, 'annotations')
+          const omittableLink = intersecting.length ? planningLinkFor(link, sourceRect) : undefined
+          check(link.wholeRegion, 'annotations', omittableLink)
           const centered = intersecting.filter(
             (o) =>
               (o.bounds[0] + o.bounds[2]) / 2 > link.left &&
@@ -4080,7 +4075,7 @@ async function generate({
             )
               continue
           }
-          check(anchor.length, 'annotations')
+          check(anchor.length, 'annotations', omittableLink)
           const rawLabel = anchor
             .map((o) =>
               latinAccents.some(
@@ -4105,7 +4100,7 @@ async function generate({
             anchor.some((o) => o.bounds[0] < link.left - 1 || o.bounds[2] > link.right + 1)
           ) {
             const text = snapshot.readTextPage()
-            check(text, 'annotations')
+            check(text, 'annotations', omittableLink)
             const at = e.alloc(32)
             try {
               const count = p.FPDFText_CountChars(text),
@@ -4117,7 +4112,7 @@ async function generate({
                 positions.set(object.obj, { text: object.text, offset, cursor: 0 })
                 offset += object.text.length
               }
-              check(count >= 0 && count <= 100000, 'annotations')
+              check(count >= 0 && count <= 100000, 'annotations', omittableLink)
               // A page can contain many links. Index native character ownership once,
               // retaining the original reading order within each text object.
               if (!snapshot.linkCharacters) {
@@ -4261,21 +4256,21 @@ async function generate({
             sourceLabel,
             sourceOffset
           )
-          if (bracketed !== undefined) check(bracketed, 'annotations')
+          if (bracketed !== undefined) check(bracketed, 'annotations', omittableLink)
           const commaDated = translatedPdfCommaDatedAuthorFragment(
             unit.source,
             unit.translation,
             sourceLabel,
             sourceOffset
           )
-          if (commaDated !== undefined) check(commaDated, 'annotations')
+          if (commaDated !== undefined) check(commaDated, 'annotations', omittableLink)
           const spaceDated = translatedPdfSpaceDatedYear(
             unit.source,
             unit.translation,
             sourceLabel,
             sourceOffset
           )
-          if (spaceDated !== undefined) check(spaceDated, 'annotations')
+          if (spaceDated !== undefined) check(spaceDated, 'annotations', omittableLink)
           localized ??=
             spaceDated ??
             commaDated ??
@@ -4323,14 +4318,14 @@ async function generate({
             localized.text.normalize('NFKC') === sourceLabel
           const unicodeFootnote = unicodeDigit && raisedFootnote()
           if (unicodeDigit && unit.source[sourceOffset - 1] === '.')
-            check(unicodeFootnote, 'annotations')
+            check(unicodeFootnote, 'annotations', omittableLink)
           // Linked fragments with proven complete citation/caption context must
           // retain that identity; an unchanged fragment alone is insufficient.
           if (
             (/^(?:[a-z]|\d{1,4}[.．。])$/u.test(sourceLabel) || /^[[［]/u.test(sourceLabel)) &&
             translatedPdfLinkFragment(unit.source, unit.source, sourceLabel, sourceOffset)
           )
-            check(localized, 'annotations')
+            check(localized, 'annotations', omittableLink)
           const label = localized?.text ?? sourceLabel,
             generated = partial || (label !== sourceLabel && !unicodeFootnote),
             targetOffset =
@@ -4343,7 +4338,8 @@ async function generate({
               targetOffset >= 0 &&
               unit.source.slice(sourceOffset, sourceOffset + sourceLabel.length) === sourceLabel &&
               unit.translation.slice(targetOffset, targetOffset + label.length) === label,
-            'annotations'
+            'annotations',
+            omittableLink
           )
           // Publishers may draw "1, 2" as one object with one link per number.
           // Move that unchanged object once, but retain every annotation/action.
@@ -4387,7 +4383,8 @@ async function generate({
             region.anchors.every((retained) =>
               retained.indices.every((i) => !anchor.some((o) => o.i === i))
             ),
-            'annotations'
+            'annotations',
+            omittableLink
           )
           const overhang =
             link.bottom < sourceRect.bottom - objectTolerance ||
@@ -4403,7 +4400,8 @@ async function generate({
                       object.bounds[1] >= sourceRect.bottom - 0.01 &&
                       object.bounds[3] <= sourceRect.top + 0.01
                   )),
-              'annotations'
+              'annotations',
+              omittableLink
             )
           region.anchors.push({
             annotation: link,
@@ -4460,7 +4458,6 @@ async function generate({
               )
           })
         }
-        planningLink = undefined
         for (const { label: object, mark } of underlines) {
           const label = object.text.trim(),
             sourceOffset = offsets.get(object.i),
@@ -6195,9 +6192,11 @@ async function generate({
         for (const annotation of anchor.annotation
           ? [anchor.annotation, ...(anchor.additionalAnnotations ?? [])]
           : []) {
-          planningLink = planningLinkFor(annotation, sourceRect)
-          check(linkFits(sourceRect, anchor, annotation), 'annotations')
-          planningLink = undefined
+          check(
+            linkFits(sourceRect, anchor, annotation),
+            'annotations',
+            planningLinkFor(annotation, sourceRect)
+          )
         }
         if (anchor.glyphBounds)
           anchor.localGlyphs = boundsBetween(
@@ -6353,8 +6352,7 @@ async function generate({
         !regions[0].objectIndices.length &&
         normalized(regions[0].source).join('').endsWith(normalized(unit.source).join(''))
       ) {
-        plans.push({ ...regions[0], verifiedObjects: false })
-        return
+        return [{ ...regions[0], verifiedObjects: false }]
       }
       // A fragmented paragraph can require object text in one region (e.g. an
       // independently proven math accent) and a bounded read in another (e.g.
@@ -6430,8 +6428,7 @@ async function generate({
       }
       const proof = proofs.get(unit.source.length)
       check(proof, 'source-mismatch')
-      plans.push(...regions.map((region, index) => ({ ...region, verifiedObjects: proof[index] })))
-      return
+      return regions.map((region, index) => ({ ...region, verifiedObjects: proof[index] }))
     }
     check(
       sourceMatches(
@@ -8417,7 +8414,7 @@ async function generate({
         })
       })
     }
-    plans.push(...fitted.map((region) => ({ ...region, unit: originalUnit })))
+    return fitted.map((region) => ({ ...region, unit: originalUnit }))
   }
   const pinnedSymbolSuffix = (unit) => {
     // A line may start inside a formula whose base is owned elsewhere. Keep the
@@ -8516,6 +8513,7 @@ async function generate({
   })
   const planWithLinks = (unit) => {
     if (!allowLinkOmission || unit.source === unit.translation) return planUnit(unit)
+    const suppressedLinks = new Set()
     for (const link of requestedDrops)
       if (
         unit.fragments.some(
@@ -8524,101 +8522,88 @@ async function generate({
         )
       )
         suppressedLinks.add(link)
-    try {
-      for (;;) {
-        planningLink = undefined
-        try {
-          planUnit(unit)
-          if (suppressedLinks.size) omissionsByUnit.set(unit, [...suppressedLinks])
-          return
-        } catch (error) {
-          // Only waive a link that failed its own mapping. Other native glyph,
-          // ownership and geometry checks still have to pass for the unit.
-          if (
-            error.failure?.code !== 'annotations' ||
-            !planningLink ||
-            suppressedLinks.has(planningLink) ||
-            suppressedLinks.size >= 8
-          )
-            throw error
-          suppressedLinks.add(planningLink)
-        }
+    for (;;) {
+      try {
+        const regions = planUnit(unit, { suppressedLinks })
+        if (suppressedLinks.size) omissionsByUnit.set(unit, [...suppressedLinks])
+        return regions
+      } catch (error) {
+        const planningLink = error.omittableLink
+        // Only waive a link that failed its own mapping. Other native glyph,
+        // ownership and geometry checks still have to pass for the unit.
+        if (
+          error.failure?.code !== 'annotations' ||
+          !planningLink ||
+          suppressedLinks.has(planningLink) ||
+          suppressedLinks.size >= 8
+        )
+          throw error
+        suppressedLinks.add(planningLink)
       }
-    } finally {
-      suppressedLinks.clear()
-      planningLink = undefined
     }
   }
   const fragmentRecovery = createSourceFragmentRecovery(data, pages)
-  try {
-    for (const unit of units) {
-      try {
-        planWithLinks(unit)
-      } catch (error) {
-        if (error.failure?.code === 'unsupported-layout') {
-          try {
-            const suffix = pinnedSymbolSuffix(unit)
-            if (suffix) {
-              planUnit(suffix, undefined, unit)
-              continue
-            }
-          } catch (suffixError) {
-            if (
-              ![
-                'annotations',
-                'overflow',
-                'unsupported-layout',
-                'source-mismatch',
-                'font'
-              ].includes(suffixError.failure?.code)
-            )
-              throw suffixError
-          }
-        }
-        // Retry only this region as unchanged, through the same source/geometry preflight.
-        // Invalid input and failures after page mutation still fail closed.
-        const canPreserveOriginal =
-          preserveUnmatched ||
-          unit.fragments.length > 2 ||
-          /^[\d\s,.;:–—-]+$/u.test(unit.source.trim())
-        if (
-          !preserveUnsupported ||
-          !['annotations', 'overflow', 'unsupported-layout', 'source-mismatch', 'font'].includes(
-            error.failure?.code
-          )
-        )
-          throw error
-        // A table cell may occupy only part of a native text object. Verify its
-        // bounded text before preserving it; a mismatched source still fails below.
+  const recoverablePlanningFailures = new Set([
+    'annotations',
+    'overflow',
+    'unsupported-layout',
+    'source-mismatch',
+    'font'
+  ])
+  const planWithRecovery = async (unit) => {
+    try {
+      return planWithLinks(unit)
+    } catch (error) {
+      if (error.failure?.code === 'unsupported-layout') {
         try {
-          planUnit({ ...unit, translation: unit.source })
-        } catch (fallbackError) {
-          if (fallbackError.failure?.code === 'source-mismatch') {
-            const recovered = await fragmentRecovery.recover(unit)
-            if (recovered) {
-              for (const fragment of recovered.fragments)
-                if (!unit.fragments.includes(fragment)) recoveredFragments.add(fragment)
-              try {
-                planUnit({ ...recovered, translation: unit.source })
-                if (unit.source !== unit.translation)
-                  diagnoseRetention(unit, error.failure.code, 'planning')
-                continue
-              } catch (recoveryError) {
-                if (recoveryError.failure?.code !== 'source-mismatch') throw recoveryError
-              }
+          const suffix = pinnedSymbolSuffix(unit)
+          if (suffix) return planUnit(suffix, { originalUnit: unit })
+        } catch (suffixError) {
+          if (!recoverablePlanningFailures.has(suffixError.failure?.code)) throw suffixError
+        }
+      }
+      // Retry only this region as unchanged, through the same source/geometry preflight.
+      // Invalid input and failures after page mutation still fail closed.
+      const canPreserveOriginal =
+        preserveUnmatched ||
+        unit.fragments.length > 2 ||
+        /^[\d\s,.;:–—-]+$/u.test(unit.source.trim())
+      if (!preserveUnsupported || !recoverablePlanningFailures.has(error.failure?.code)) throw error
+      // A table cell may occupy only part of a native text object. Verify its
+      // bounded text before preserving it; a mismatched source still fails below.
+      let regions
+      try {
+        regions = planUnit({ ...unit, translation: unit.source })
+      } catch (fallbackError) {
+        if (fallbackError.failure?.code === 'source-mismatch') {
+          const recovered = await fragmentRecovery.recover(unit)
+          if (recovered) {
+            for (const fragment of recovered.fragments)
+              if (!unit.fragments.includes(fragment)) recoveredFragments.add(fragment)
+            try {
+              const recoveredRegions = planUnit({ ...recovered, translation: unit.source })
+              if (unit.source !== unit.translation)
+                diagnoseRetention(unit, error.failure.code, 'planning')
+              return recoveredRegions
+            } catch (recoveryError) {
+              if (recoveryError.failure?.code !== 'source-mismatch') throw recoveryError
             }
           }
-          // Some publishers split one paragraph into multiple linked fragments;
-          // PDFium cannot verify that aggregate as one unchanged region. Leave that
-          // region untouched while retaining strict source checks for single regions.
-          if (fallbackError.failure?.code !== 'source-mismatch' || !canPreserveOriginal) {
-            throw fallbackError
-          }
-          retainRegions(unit)
         }
-        diagnoseRetention(unit, error.failure.code, 'planning')
+        // Some publishers split one paragraph into multiple linked fragments;
+        // PDFium cannot verify that aggregate as one unchanged region. Leave that
+        // region untouched while retaining strict source checks for single regions.
+        if (fallbackError.failure?.code !== 'source-mismatch' || !canPreserveOriginal) {
+          throw fallbackError
+        }
+        regions = retainedSourceRegions(unit)
       }
+      diagnoseRetention(unit, error.failure.code, 'planning')
+      return regions
     }
+  }
+  try {
+    for (const unit of units) plans.push(...(await planWithRecovery(unit)))
   } finally {
     closePlanningPage()
     await fragmentRecovery.close()

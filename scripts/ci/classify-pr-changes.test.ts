@@ -992,6 +992,7 @@ describe('desktop E2E routing', () => {
 
   it.each([
     ['e2e/accessibility.spec.ts', ['e2e_accessibility_macos']],
+    ['e2e/composed-analysis.spec.ts', ['e2e_workspace_macos', 'e2e_workspace_windows']],
     ['e2e/custom-provider-http.spec.ts', ['e2e_workspace_windows', 'e2e_regressions_macos']],
     ['e2e/desktop-runtime-recovery.spec.ts', ['e2e_regressions_macos']],
     ['e2e/delegation-resume.spec.ts', ['e2e_delegation_macos']],

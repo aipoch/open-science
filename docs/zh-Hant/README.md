@@ -53,17 +53,17 @@
 
 > 本文件是英文 `README.md` 的翻譯。若內容有差異，請以[英文原文](../../README.md)為準。
 
-### 💡 AIPOCH Open-Science v1.3.5 更新
+### 💡 AIPOCH Open-Science v1.4.0 更新
 
-_2026 年 11 月 24 日_
+_2026 年 11 月 29 日_
 
-- **macOS 更新更小**：應用程式內更新改為下載簽章差量，而非完整安裝程式，大多數更新只需傳輸一小部分資料。
-- **閱讀文獻不再打斷思路**：圖表可從內文引用處直接預覽，選取的段落會在 PDF 閱讀器中原位翻譯。
-- **更多模型連線方式**：雲端閘道（Cloudflare AI Gateway、AWS Bedrock Runtime、Microsoft Foundry、Vectrust）與本機預設（Ollama、LM Studio、llama.cpp、vLLM）加入供應商目錄。
-- **更輕、更穩的應用程式**：對話紀錄與 Notebook 圖表改為按需載入，Notebook 在繼續工作前會重新檢查記憶體准入。
-- **更可靠的復原**：工作階段復原在供應商無法使用時仍可繼續，PDF 翻譯更忠實地保留原生版面配置。
+- **煥然一新的首次啟動設定**：全新安裝以歡迎動畫開場，接著引導你連接供應商與選擇性的進階設定，最後抵達可立即探索的就緒確認。
+- **更快找到工作階段**：工作階段側邊欄新增全部收合/展開、依最近更新或標題排序，以及跨長專案的標題搜尋。
+- **更快、更強的 PDF 閱讀器**：用 Cmd/Ctrl+F 搜尋你選取的文字——即使跨行折行——密集頁面渲染更快，圖表與模型管理也可透過遠端網頁存取使用。
+- **Notebook 共享模型目的地**：已儲存、使用遠端 HTTP 基底 URL 的自訂供應商，現在可將同一目的地的存取權授予 Notebook 程式碼，並附明文警告與明確撤銷。
+- **更穩定的工作階段與更新**：Notebook 在先前清理仍擱置時即可復原，探索到的 Anthropic 模型再次回報上下文視窗，更新通知也不再被 Windows 標題列遮擋。
 
-[查看 v1.3.5 完整版本說明](https://github.com/aipoch/open-science/releases/tag/v1.3.5)
+[查看 v1.4.0 完整版本說明](https://github.com/aipoch/open-science/releases/tag/v1.4.0)
 
 <a id="share-your-research"></a>
 
@@ -71,7 +71,7 @@ _2026 年 11 月 24 日_
 
 用[`.science` 包](https://aipoch.com/docs/guides/research-packages/)交接研究結果。選擇要分享的對話分支、檔案版本、Notebook 紀錄與驗證證據。接收者可將包匯入自己的專案，開啟唯讀紀錄，檢視圖表所用的輸入。驗證紀錄反映傳送方做過的檢查。在桌面版建立分支即可取得可編輯的副本。
 
-用[研究影片](https://aipoch.com/docs/guides/research-films/)展示同一項工作。在桌面版對已完成的對話分支選擇「產生研究影片」。設定的模型根據工作階段紀錄撰寫展示內容，本機語音引擎產生英文旁白。預覽後可下載 HTML 播放器或匯出 MP4。如果所選分支已產生影片，`.science` 包也可攜帶其播放器。
+用[研究影片](https://aipoch.com/docs/guides/research-films/)展示同一項工作。在桌面版對已完成的對話分支選擇「產生研究影片」。設定的模型根據工作階段紀錄撰寫展示內容，影片配有英文旁白。預覽後可下載 HTML 播放器或匯出 MP4。如果所選分支已產生影片，`.science` 包也可攜帶其播放器。
 
 ## 🚀 快速開始
 
@@ -133,7 +133,7 @@ Windows 重新安裝會保留研究資料；如需徹底清理，請參閱[資�
 
 完成首次設定後，可在系統設定中調整外觀與通知。一般設定提供應用程式資訊、診斷、命令列工具，以及手動安裝與更新指南的連結。
 
-原「模型」設定頁現更名為**本機功能**，集中管理 PDF 擷取、OCR 語言套件與研究語音旁白；旁白需要本機安裝的語音模型。
+原「模型」設定頁現更名為**本機功能**，集中管理 PDF 擷取、OCR 語言套件與研究語音旁白；在本機產生旁白需安裝語音模型。
 
 <table>
   <tr>
@@ -173,17 +173,18 @@ Windows 重新安裝會保留研究資料；如需徹底清理，請參閱[資�
 
 AIPOCH 對 AIPOCH Open-Science 進行了評測，任務涵蓋尋找論文、回答論文內容相關問題和執行研究計畫。以下結果來自 AIPOCH 自行進行的測試，每項成績對應特定任務與評測設定。 評測也涵蓋計算結果重現及從資料提出假設。
 
-| 任務             | Benchmark              | AIPOCH Open-Science 的結果                                                                                                                  |
-| ---------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| 找到目標論文     | LitQA2-FullText-Search | 在 LitQA2-FullText-Search 的 **75 道測試題中，有 68 道的目標論文出現在前 30 筆結果中**（**Recall@30 為 90.67%**，gpt-6-astra）。            |
-| 根據文獻回答問題 | LitQA2-FullText        | 在獨立的 LitQA2-FullText 測試中，Open-Science **答對 75 題中的 70 題**（**準確率 93.33%**，deepseek-flash，Max 推理）。                     |
-| 綜合附引用的答案 | ScholarQA-CS2          | 使用 deepseek-v4-flash，在 ScholarQA-CS2 的 100 道驗證題上獲得 **0.9289/1 的綜合品質分數**。官方測試參考結果使用不同的題目。                |
-| 執行研究流程     | ASI-Bench              | 在使用相同模型的本機 ASI-Bench 測試中，Open-Science 的 B4 得分為 **59.46**，Codex 為 **55.45**。B2 得分幾乎相同（**56.11** 與 **56.09**）。 |
-| 重現 ML/NLP 實驗 | AstaBench SUPER-Expert | 使用 DeepSeek Flash/Max 在 45 題本機測試中取得 **46.30%** output_match/mean。                                                               |
-| 執行科研工作流程 | TB-Science 0.1         | 70 道任務，GPT-6 Astra/max：210 次本機執行中 **145 次通過**（**69.05%**）；非官方排行榜名次，逐次紀錄未公開。                               |
-| 分析生物醫學資料 | BiomniBench-DA         | 在 BiomniBench-DA Public 50 上，兩個評審模型的評分分別為 **81.04** 和 **77.06**，等權平均為 **79.05**。                                     |
-| 重現已發表的結果 | CORE-Bench-Hard        | CORE-Bench-Hard — 本機評測答對 37 項測試任務中的 36 項（97.30%），最終統計包含複測。                                                        |
-| 根據資料提出假設 | DiscoveryBench         | DiscoveryBench — 在驗證集的 25 項任務上，本機模型評分平均為 0.7467/1。                                                                      |
+| 任務             | Benchmark                              | AIPOCH Open-Science 的結果                                                                                                                  |
+| ---------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| 找到目標論文     | LitQA2-FullText-Search                 | 在 LitQA2-FullText-Search 的 **75 道測試題中，有 68 道的目標論文出現在前 30 筆結果中**（**Recall@30 為 90.67%**，gpt-6-astra）。            |
+| 根據文獻回答問題 | LitQA2-FullText                        | 在獨立的 LitQA2-FullText 測試中，Open-Science **答對 75 題中的 70 題**（**準確率 93.33%**，deepseek-flash，Max 推理）。                     |
+| 綜合附引用的答案 | ScholarQA-CS2                          | 使用 deepseek-v4-flash，在 ScholarQA-CS2 的 100 道驗證題上獲得 **0.9289/1 的綜合品質分數**。官方測試參考結果使用不同的題目。                |
+| 執行研究流程     | ASI-Bench                              | 在使用相同模型的本機 ASI-Bench 測試中，Open-Science 的 B4 得分為 **59.46**，Codex 為 **55.45**。B2 得分幾乎相同（**56.11** 與 **56.09**）。 |
+| 重現 ML/NLP 實驗 | AstaBench SUPER-Expert                 | 使用 DeepSeek Flash/Max 在 45 題本機測試中取得 **46.30%** output_match/mean。                                                               |
+| 執行科研工作流程 | TB-Science 0.1                         | 70 道任務，GPT-6 Astra/max：210 次本機執行中 **145 次通過**（**69.05%**）；非官方排行榜名次，逐次紀錄未公開。                               |
+| 分析生物醫學資料 | BiomniBench-DA                         | 在 BiomniBench-DA Public 50 上，兩個評審模型的評分分別為 **81.04** 和 **77.06**，等權平均為 **79.05**。                                     |
+| 重現已發表的結果 | CORE-Bench-Hard                        | CORE-Bench-Hard — 本機評測答對 37 項測試任務中的 36 項（97.30%），最終統計包含複測。                                                        |
+| 根據資料提出假設 | DiscoveryBench                         | DiscoveryBench — 在驗證集的 25 項任務上，本機模型評分平均為 0.7467/1。                                                                      |
+| 比較研究論文     | ArxivDIGESTables-Clean, 100 項測試任務 | **49.03%** (`score_tables/mean`). 使用替代評分模型的本機評測.                                                                               |
 
 <details>
 <summary>評測範圍與報告</summary>
@@ -193,6 +194,8 @@ AIPOCH 對 AIPOCH Open-Science 進行了評測，任務涵蓋尋找論文、回�
 評測詳情見 [AstaBench 與 ASI-Bench 報告](https://aipoch.com/benchmark/open-science)、[BiomniBench-DA 報告](https://aipoch.com/blog/open-science-biomnibench-da)及 [TB-Science 0.1 本機測試報告](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result)。另見 [SUPER-Expert 本機測試報告](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result)。
 
 [CORE-Bench-Hard · 重現性評測報告](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
+
+[ArxivDIGESTables-Clean · 評測報告](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean)
 
 </details>
 

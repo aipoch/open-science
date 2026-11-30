@@ -603,7 +603,8 @@ export function resolveTableCellMerges({
     repairs,
     wrappedOnly: Boolean(recordGrid?.completeSpans)
   })
-  recoverOrdinalGroupStatistics({ proposals, baseCells, items, rows, headerRows, rules, repairs })
+  const grid = indexBodyGroupCells(baseCells, items, rows.length)
+  recoverOrdinalGroupStatistics({ proposals, grid, items, rows, headerRows, rules, repairs })
   recoverLocalPercentageColumns({ proposals, baseCells, items, rows, rules })
   if (!recordGrid?.completeSpans) {
     recoverEnclosedSectionSpans({ proposals, baseCells, items, rows, rules, repairs })
@@ -641,18 +642,16 @@ export function resolveTableCellMerges({
       proposal.origin = 'source-ruled-stub'
       repairs.push('source-record-boundary-restored')
     }
-    recoverCategoricalGroupSpans({ proposals, baseCells, items, rows, headerRows, repairs })
-    recoverSubtotalStubSpans({ proposals, baseCells, items, rows, rules, repairs })
-    recoverSummaryStatisticStubs({ proposals, baseCells, items, rows, headerRows, repairs })
-    recoverPairedComparisonStubs({ proposals, baseCells, items, rows, rules, repairs })
+    recoverCategoricalGroupSpans({ proposals, grid, rows, headerRows, repairs })
+    recoverSubtotalStubSpans({ proposals, grid, rules, repairs })
+    recoverSummaryStatisticStubs({ proposals, grid, items, rows, headerRows, repairs })
+    recoverPairedComparisonStubs({ proposals, grid, items, rows, rules, repairs })
     recoverThresholdSectionSpans({ proposals, baseCells, items, rows, headerRows, repairs })
     recoverProbabilitySectionStubs({ proposals, baseCells, items, rows, headerRows, repairs })
-    recoverClinicalSectionSpans({ proposals, baseCells, items, rows, headerRows, repairs })
-    recoverRuledSectionHeadings({ proposals, baseCells, items, rows, headerRows, rules, repairs })
-    recoverRepeatedRecordSections({ proposals, baseCells, items, rows, headerRows, rules, repairs })
+    recoverTableSectionSpans({ proposals, baseCells, items, rows, headerRows, rules, repairs })
     recoverGroupedSummaries({ proposals, baseCells, items, rows, headerRows, rules, repairs })
     recoverRepeatedArmHeaders({ proposals, baseCells, items, rows, rules, repairs })
-    recoverFollowupStubSpans({ proposals, baseCells, items, rows, rules, repairs })
+    recoverFollowupStubSpans({ proposals, grid, rows, rules, repairs })
     recoverClosedStatisticSpans({ proposals, baseCells, items, rows, rules, repairs })
     recoverRuledSectionStub({ proposals, baseCells, items, headerRows, rules, repairs })
     recoverRepeatedRuledStubs({ proposals, baseCells, items, headerRows, rules, repairs })
@@ -1052,60 +1051,15 @@ export function resolveTableCellMerges({
         return false
       }
     }
-    // A probability for one complete regression estimate cannot extend into
-    // records where that entire estimate/probability pair is absent. Require
-    // another complete pair on every row and equally aligned independent stubs.
     if (
       p.origin === 'model-span' &&
       rowSpan > 1 &&
       colSpan === 1 &&
-      column >= 4 &&
-      spanText.length &&
-      /^[<>≤≥]?\d+(?:\.\d+)?$/.test(
-        spanText
-          .map((i) => i.text)
-          .join('')
-          .replace(/\s/g, '')
-      ) &&
-      sourceRows.size === 1
+      sourceRows.size === 1 &&
+      hasSingleRegressionProbability(grid, headerRows, rs, row, column, spanText)
     ) {
-      const own = (r, c) => {
-        const cell = baseCells.find((s) => s.row === r && s.column === c)
-        return cell ? items.filter((i) => i.horizontal && inside(cell.rect, i)) : []
-      }
-      const label = (c) =>
-        headerRows
-          .flatMap((r) => own(r, c))
-          .map((i) => i.text)
-          .join('')
-          .replace(/\s/g, '')
-      const stubs = rs.map((r) => own(r, 0))
-      const reference = stubs[0]
-      const paired = (r, c) =>
-        own(r, c).some((i) => /\d/.test(i.text)) && own(r, c + 1).some((i) => /\d/.test(i.text))
-      if (
-        /p-?value$/i.test(label(column)) &&
-        /CI\)/.test(label(column - 1)) &&
-        reference.length &&
-        stubs.every(
-          (s) =>
-            s.length &&
-            s.some((i) => /\p{L}/u.test(i.text)) &&
-            Math.abs(
-              Math.min(...s.map((i) => i.rect[0])) - Math.min(...reference.map((i) => i.rect[0]))
-            ) <
-              spanText[0].height * 0.2
-        ) &&
-        paired(row, column - 1) &&
-        rs.every((r) => paired(r, 1)) &&
-        rs
-          .filter((r) => r !== row)
-          .every((r) => !own(r, column - 1).length && !own(r, column).length) &&
-        spanText.every((i) => Math.abs(i.baseline - reference[0].baseline) < i.height * 0.35)
-      ) {
-        repairs.push('source-numeric-span-discarded')
-        return false
-      }
+      repairs.push('source-numeric-span-discarded')
+      return false
     }
     if (
       p.origin === 'model-span' &&
@@ -2264,30 +2218,148 @@ function recoverGroupedSummaries({
   }
 }
 
-// Repeated category blocks with arithmetically verified totals establish a
-// shared stub's extent, including a short wrapped continuation of its label.
-function recoverSubtotalStubSpans({ proposals, baseCells, items, rows, rules, repairs }) {
-  const width = baseCells.filter((c) => c.row === 0).length
-  if (width < 4) return
-  const owned = (row, column) => {
-    const slot = baseCells.find((c) => c.row === row && c.column === column)
-    return slot
-      ? items
-          .filter((i) => i.horizontal && inside(slot.rect, i))
-          .sort((a, b) => a.baseline - b.baseline || a.rect[0] - b.rect[0])
-      : []
+// Retain the first slot at each coordinate and the original slot order within
+// a column. A source token on a shared edge may belong to both rectangles.
+function indexBodyGroupCells(baseCells, items, rowCount) {
+  const byRow = new Map(),
+    byColumn = new Map(),
+    tokens = new Map(),
+    bands = new Map()
+  let firstRowWidth = 0,
+    width = 0
+  for (const slot of baseCells) {
+    if (!byRow.has(slot.row)) byRow.set(slot.row, new Map())
+    const row = byRow.get(slot.row)
+    if (!row.has(slot.column)) row.set(slot.column, slot)
+    if (!byColumn.has(slot.column)) byColumn.set(slot.column, [])
+    byColumn.get(slot.column).push(slot)
+    width = Math.max(width, slot.column + 1)
+    if (slot.row === 0) firstRowWidth++
   }
-  const text = (r, c) =>
+  const span = (column, start, end) =>
+    (byColumn.get(column) ?? []).filter((s) => s.row >= start && s.row < end)
+  function owned(r, c) {
+    const slot = byRow.get(r)?.get(c)
+    if (!slot) return []
+    if (!tokens.has(slot)) {
+      const [, top, , bottom] = slot.rect
+      const key = top + '/' + bottom
+      if (!bands.has(key)) {
+        const band = [-Infinity, top, Infinity, bottom]
+        bands.set(
+          key,
+          items.filter((i) => i.horizontal && inside(band, i))
+        )
+      }
+      tokens.set(
+        slot,
+        bands.get(key).filter((i) => inside(slot.rect, i))
+      )
+    }
+    return tokens.get(slot)
+  }
+  const compact = (r, c) => compactSectionText(owned(r, c))
+  const spaced = (r, c) =>
     owned(r, c)
       .map((i) => i.text)
       .join(' ')
       .trim()
+  const ordered = (r, c) =>
+    owned(r, c).toSorted((a, b) => a.baseline - b.baseline || a.rect[0] - b.rect[0])
+  const orderedText = (r, c) =>
+    ordered(r, c)
+      .map((i) => i.text)
+      .join(' ')
+      .trim()
+  function ordinal(r) {
+    const m = /^([\p{L} -]+?)\s+(I|II|III|IV|V|VI|[1-6])(?:\s*\([^)]*\))?$/u.exec(spaced(r, 0))
+    if (m)
+      return {
+        label: m[1],
+        index: /^\d$/.test(m[2])
+          ? Number(m[2])
+          : ['I', 'II', 'III', 'IV', 'V', 'VI'].indexOf(m[2]) + 1
+      }
+  }
+  let starts
+  function bodyStarts() {
+    if (starts) return starts
+    const labelled = [],
+      subtotals = [],
+      comparisons = [],
+      ordinals = [],
+      byLabel = new Map()
+    for (let r = 0; r < rowCount; r++) {
+      const label = compact(r, 0)
+      if (!label) continue
+      if (!byLabel.has(label)) byLabel.set(label, [])
+      byLabel.get(label).push(r)
+      if (ordinal(r)?.index === 1) ordinals.push(r)
+      if (!/\p{L}/u.test(label)) continue
+      labelled.push(r)
+      if (/^Pairedcomparisons?$/i.test(label)) comparisons.push(r)
+      if (r > 0 && r + 2 < rowCount && /^(?:All|Total)$/i.test(orderedText(r + 2, 1)))
+        subtotals.push(r)
+    }
+    starts = { labelled, subtotals, comparisons, ordinals, byLabel }
+    return starts
+  }
+  return {
+    width,
+    firstRowWidth,
+    firstSlot: baseCells[0],
+    span,
+    owned,
+    compact,
+    spaced,
+    ordered,
+    orderedText,
+    ordinal,
+    bodyStarts
+  }
+}
+
+// Independent regression records must not share the probability printed for
+// a single estimate. Both the header and the other records prove its scope.
+function hasSingleRegressionProbability(grid, headerRows, rows, row, column, source) {
+  if (column < 4 || !source.length || !/^[<>≤≥]?\d+(?:\.\d+)?$/.test(compactSectionText(source)))
+    return false
+  const heading = (c) => headerRows.map((r) => grid.compact(r, c)).join('')
+  if (!/p-?value$/i.test(heading(column)) || !/CI\)/.test(heading(column - 1))) return false
+  const stubs = rows.map((r) => grid.owned(r, 0)),
+    reference = stubs[0]
+  if (!reference.length) return false
+  const left = Math.min(...reference.map((i) => i.rect[0]))
+  if (
+    !stubs.every(
+      (stub) =>
+        stub.some((i) => /\p{L}/u.test(i.text)) &&
+        Math.abs(Math.min(...stub.map((i) => i.rect[0])) - left) < source[0].height * 0.2
+    )
+  )
+    return false
+  const paired = (r, c) => [c, c + 1].every((n) => grid.owned(r, n).some((i) => /\d/.test(i.text)))
+  return (
+    paired(row, column - 1) &&
+    rows.every((r) => paired(r, 1)) &&
+    rows.every(
+      (r) => r === row || (!grid.owned(r, column - 1).length && !grid.owned(r, column).length)
+    ) &&
+    source.every((i) => Math.abs(i.baseline - reference[0].baseline) < i.height * 0.35)
+  )
+}
+
+// Repeated category blocks with arithmetically verified totals establish a
+// shared stub's extent, including a short wrapped continuation of its label.
+function recoverSubtotalStubSpans({ proposals, grid, rules, repairs }) {
+  const { firstRowWidth: width, ordered: owned, orderedText: text } = grid
+  if (width < 4) return
   const blocks = []
-  for (let row = 0; row + 2 < rows.length; row++) {
+  let next = 0
+  for (const row of grid.bodyStarts().subtotals) {
+    if (row < next) continue
     const rs = [row, row + 1, row + 2]
     if (
-      row === 0 ||
-      !/^(?:All|Total)$/i.test(text(row + 2, 1)) ||
       !rs.every((r) => /^\d+$/.test(text(r, 2))) ||
       Number(text(row, 2)) + Number(text(row + 1, 2)) !== Number(text(row + 2, 2)) ||
       !rs.every((r) =>
@@ -2299,20 +2371,20 @@ function recoverSubtotalStubSpans({ proposals, baseCells, items, rows, rules, re
       continue
     const label = owned(row, 0),
       tail = owned(row + 1, 0)
-    if (
-      !label.length ||
-      !/\p{L}/u.test(text(row, 0)) ||
-      owned(row + 2, 0).length ||
-      (tail.length &&
-        (tail.length !== 1 ||
-          !/^[a-z][a-z -]{0,20}$/u.test(tail[0].text) ||
-          (Math.abs(tail[0].rect[0] - label[0].rect[0]) > label[0].height &&
-            Math.abs(tail[0].rect[0] + tail[0].rect[2] - label[0].rect[0] - label[0].rect[2]) >
-              label[0].height * 0.4) ||
-          tail[0].baseline - label.at(-1).baseline > label[0].height * 2))
-    )
-      continue
-    const slots = baseCells.filter((c) => c.column === 0 && rs.includes(c.row)),
+    if (owned(row + 2, 0).length) continue
+    if (tail.length) {
+      if (tail.length !== 1 || !/^[a-z][a-z -]{0,20}$/u.test(tail[0].text)) continue
+      const leftOffset = Math.abs(tail[0].rect[0] - label[0].rect[0])
+      const centerOffset = Math.abs(
+        tail[0].rect[0] + tail[0].rect[2] - label[0].rect[0] - label[0].rect[2]
+      )
+      if (
+        (leftOffset > label[0].height && centerOffset > label[0].height * 0.4) ||
+        tail[0].baseline - label.at(-1).baseline > label[0].height * 2
+      )
+        continue
+    }
+    const slots = grid.span(0, row, row + 3),
       bounds = union(slots)
     if (
       !proposals.some(
@@ -2332,7 +2404,7 @@ function recoverSubtotalStubSpans({ proposals, baseCells, items, rows, rules, re
     )
       continue
     blocks.push({ slots, key: rs.map((r) => text(r, 1)).join('|') })
-    row += 2
+    next = row + 3
   }
   for (const block of blocks) {
     if (blocks.filter((b) => b.key === block.key).length < 2) continue
@@ -2344,18 +2416,9 @@ function recoverSubtotalStubSpans({ proposals, baseCells, items, rows, rules, re
 
 // A model stub can straddle the end of one follow-up series and the start
 // of the next. Repeated native time pairs establish the source label's scope.
-function recoverFollowupStubSpans({ proposals, baseCells, items, rows, rules, repairs }) {
-  const columns = baseCells.filter((cell) => cell.row === 0).length
+function recoverFollowupStubSpans({ proposals, grid, rows, rules, repairs }) {
+  const { firstRowWidth: columns, owned, spaced: text } = grid
   if (columns < 4) return
-  const owned = (row, column) => {
-    const cell = baseCells.find((cell) => cell.row === row && cell.column === column)
-    return cell ? items.filter((item) => item.horizontal && inside(cell.rect, item)) : []
-  }
-  const text = (row, column) =>
-    owned(row, column)
-      .map((item) => item.text)
-      .join(' ')
-      .trim()
   const time = (row) => {
     const value = text(row, 1)
     if (/^(?:Pre|Post)$/i.test(value)) return [value, /^Pre$/i.test(value) ? '0' : '1', 'visit']
@@ -2370,6 +2433,7 @@ function recoverFollowupStubSpans({ proposals, baseCells, items, rows, rules, re
           /^P\s*value$/i.test(text(0, column)) &&
           /^(?:Group|Time)\s*[=<>≤≥]\s*\d/i.test(text(row, column)))
     )
+  let peerCounts
   for (const proposal of proposals) {
     if (
       proposal.origin !== 'model-span' ||
@@ -2383,35 +2447,43 @@ function recoverFollowupStubSpans({ proposals, baseCells, items, rows, rules, re
     const start = time(row),
       end = time(row + 1),
       preceding = time(previous.row)
+    if (row !== previous.row + 1 || !start || !end || !preceding) continue
+    if (start[2] !== end[2] || end[0] !== preceding[0] || Number(start[1]) >= Number(end[1]))
+      continue
     if (
-      row !== previous.row + 1 ||
-      !start ||
-      !end ||
-      !preceding ||
-      start[2] !== end[2] ||
-      end[0] !== preceding[0] ||
-      Number(start[1]) >= Number(end[1]) ||
       label.length !== 1 ||
       !/^\p{L}/u.test(label[0].text) ||
       owned(previous.row, 0).length ||
-      owned(row + 1, 0).length ||
-      ![previous.row, row, row + 1].every(complete) ||
-      owned(row, 1).length !== 1 ||
-      Math.abs(label[0].baseline - owned(row, 1)[0].baseline) > label[0].height * 0.35
+      owned(row + 1, 0).length
     )
       continue
-    const peers = rows.filter(
-      (_, index) =>
-        time(index)?.[0] === start[0] &&
-        time(index + 1)?.[0] === end[0] &&
-        owned(index, 0).some((item) => /^\p{L}/u.test(item.text)) &&
-        !owned(index + 1, 0).length &&
-        complete(index) &&
-        complete(index + 1)
-    )
-    const slots = baseCells.filter((cell) => cell.column === 0 && [row, row + 1].includes(cell.row))
+    const visit = owned(row, 1)
     if (
-      peers.length < 3 ||
+      visit.length !== 1 ||
+      Math.abs(label[0].baseline - visit[0].baseline) > label[0].height * 0.35 ||
+      ![previous.row, row, row + 1].every(complete)
+    )
+      continue
+    if (!peerCounts) {
+      peerCounts = new Map()
+      for (const index of grid.bodyStarts().labelled) {
+        const a = time(index),
+          b = time(index + 1)
+        if (
+          !a ||
+          !b ||
+          owned(index + 1, 0).length ||
+          !owned(index, 0).some((i) => /^\p{L}/u.test(i.text))
+        )
+          continue
+        if (!complete(index) || !complete(index + 1)) continue
+        const key = a[0] + '|' + b[0]
+        peerCounts.set(key, (peerCounts.get(key) ?? 0) + 1)
+      }
+    }
+    const slots = grid.span(0, row, row + 2)
+    if (
+      (peerCounts.get(start[0] + '|' + end[0]) ?? 0) < 3 ||
       slots.length !== 2 ||
       proposals.some(
         (other) => other !== proposal && other.slots.some((cell) => slots.includes(cell))
@@ -2660,28 +2732,21 @@ function recoverClosedStatisticSpans({ proposals, baseCells, items, rows, rules,
 }
 
 // Explicit comparison records share one heading across two measured cohorts.
-function recoverPairedComparisonStubs({ proposals, baseCells, items, rows, rules, repairs }) {
+function recoverPairedComparisonStubs({ proposals, grid, items, rows, rules, repairs }) {
   if (!items.some((i) => /^Paired\b/i.test(i.text))) return
-  const width = Math.max(...baseCells.map((c) => c.column)) + 1
+  const { width, compact } = grid
   if (width < 5) return
-  const owned = baseCells.map((cell) => items.filter((i) => i.horizontal && inside(cell.rect, i)))
-  const text = (r, c) =>
-    owned[baseCells.findIndex((s) => s.row === r && s.column === c)]
-      ?.map((i) => i.text)
-      .join('')
-      .replace(/\s/g, '') ?? ''
-  const values = rows.map((_, r) => Array.from({ length: width }, (_, c) => text(r, c)))
+  const { comparisons, byLabel } = grid.bodyStarts()
+  const values = (r) => Array.from({ length: width }, (_, c) => compact(r, c))
   const comparison = (s) => /^(?:[—–-]|\d+[<>]\d+(?:;\d+[<>]\d+)*)$/.test(s)
-  for (let r = 0; r + 1 < rows.length; r++) {
-    const a = values[r],
-      b = values[r + 1]
-    if (!/^Pairedcomparisons?$/i.test(a[0]) || b[0]) continue
+  for (const r of comparisons) {
+    if (r + 1 >= rows.length) continue
+    const a = values(r),
+      b = values(r + 1)
+    if (b[0]) continue
     const c = a.findIndex((s, n) => n > 0 && /^\p{L}+$/u.test(s))
+    if (c < 1 || c + 1 >= width || !/^\p{L}+$/u.test(b[c]) || a[c] === b[c]) continue
     if (
-      c < 1 ||
-      c + 1 >= width ||
-      !/^\p{L}+$/u.test(b[c]) ||
-      a[c] === b[c] ||
       !comparison(a[c + 1]) ||
       !comparison(b[c + 1]) ||
       a.some((s, n) => s && ![0, c, c + 1].includes(n)) ||
@@ -2690,9 +2755,8 @@ function recoverPairedComparisonStubs({ proposals, baseCells, items, rows, rules
       continue
     if (
       ![a[c], b[c]].every((label) =>
-        values.some(
-          (v) =>
-            v[0] === label && v.filter((s) => /^\d+(?:\.\d+)?±\d+(?:\.\d+)?$/.test(s)).length >= 3
+        (byLabel.get(label) ?? []).some(
+          (row) => values(row).filter((s) => /^\d+(?:\.\d+)?±\d+(?:\.\d+)?$/.test(s)).length >= 3
         )
       )
     )
@@ -2703,12 +2767,12 @@ function recoverPairedComparisonStubs({ proposals, baseCells, items, rows, rules
           line[1] === line[3] &&
           line[1] >= rows[r].rect[3] &&
           line[1] <= rows[r + 1].rect[1] &&
-          line[0] <= baseCells[0].rect[0] &&
-          line[2] >= baseCells[0].rect[2]
+          line[0] <= grid.firstSlot.rect[0] &&
+          line[2] >= grid.firstSlot.rect[2]
       )
     )
       continue
-    const slots = baseCells.filter((s) => s.column === 0 && (s.row === r || s.row === r + 1))
+    const slots = grid.span(0, r, r + 2)
     removeOverlappingMergeProposals(proposals, slots)
     proposals.push({ slots, origin: 'text-supported-study-span' })
     repairs.push('source-cell-span-reconciled')
@@ -2717,18 +2781,9 @@ function recoverPairedComparisonStubs({ proposals, baseCells, items, rows, rules
 
 // Repeated Mean/Median/IQR/Range blocks share one centered, possibly wrapped
 // variable label. Require every statistic and paired value before merging stubs.
-function recoverSummaryStatisticStubs({ proposals, baseCells, items, rows, headerRows, repairs }) {
-  const width = Math.max(...baseCells.map((c) => c.column)) + 1
+function recoverSummaryStatisticStubs({ proposals, grid, items, rows, headerRows, repairs }) {
+  const { width, compact: text } = grid
   if (width !== 5) return
-  const owned = (r, c) => {
-    const slot = baseCells.find((s) => s.row === r && s.column === c)
-    return slot ? items.filter((i) => i.horizontal && inside(slot.rect, i)) : []
-  }
-  const text = (r, c) =>
-    owned(r, c)
-      .map((i) => i.text)
-      .join('')
-      .replace(/\s/g, '')
   const header = headerRows.find((r) => /^Statisticalmeasures$/i.test(text(r, 1)))
   if (header === undefined || (rows.length - header - 1) % 4) return
   const blocks = []
@@ -2740,7 +2795,7 @@ function recoverSummaryStatisticStubs({ proposals, baseCells, items, rows, heade
       )
     )
       return
-    const slots = baseCells.filter((s) => s.column === 0 && s.row >= r && s.row < r + 4)
+    const slots = grid.span(0, r, r + 4)
     const rect = union(slots)
     const label = items
       .filter((i) => i.horizontal && inside(rect, i))
@@ -2774,47 +2829,24 @@ function recoverSummaryStatisticStubs({ proposals, baseCells, items, rows, heade
 // provided no native separator or competing value contradicts the span.
 function recoverOrdinalGroupStatistics({
   proposals,
-  baseCells,
+  grid,
   items,
   rows,
   headerRows,
   rules,
   repairs
 }) {
-  const width = baseCells.filter((c) => c.row === 0).length
+  const { firstRowWidth: width, owned, compact: text, ordinal } = grid
   if (width < 4 || width > 8) return
-  const owned = (r, c) => {
-    const slot = baseCells.find((s) => s.row === r && s.column === c)
-    return slot ? items.filter((i) => i.horizontal && inside(slot.rect, i)) : []
-  }
-  const text = (r, c) =>
-    owned(r, c)
-      .map((i) => i.text)
-      .join('')
-      .replace(/\s/g, '')
   const heading = (c) => headerRows.map((r) => text(r, c)).join('')
   if (!/^P(?:-?value)?[a-z]?$/i.test(heading(width - 1))) return
   const samples = Array.from({ length: width - 2 }, (_, n) =>
     Number(/n=(\d+)/i.exec(heading(n + 1))?.[1])
   )
   if (samples.some((n) => !Number.isInteger(n) || n <= 0)) return
-  const ordinal = (r) => {
-    const label = owned(r, 0)
-      .map((i) => i.text)
-      .join(' ')
-      .trim()
-    const m = /^([\p{L} -]+?)\s+(I|II|III|IV|V|VI|[1-6])(?:\s*\([^)]*\))?$/u.exec(label)
-    if (!m) return undefined
-    return {
-      label: m[1],
-      index: /^\d$/.test(m[2])
-        ? Number(m[2])
-        : ['I', 'II', 'III', 'IV', 'V', 'VI'].indexOf(m[2]) + 1
-    }
-  }
-  for (let first = 0; first < rows.length; first++) {
+  for (const first of grid.bodyStarts().ordinals) {
+    if (headerRows.includes(first)) continue
     const start = ordinal(first)
-    if (!start || start.index !== 1 || headerRows.includes(first)) continue
     let end = first + 1
     while (end < rows.length && !headerRows.includes(end)) {
       const next = ordinal(end)
@@ -2831,7 +2863,7 @@ function recoverOrdinalGroupStatistics({
       )
     })
     if (!complete) continue
-    const slots = baseCells.filter((s) => s.column === width - 1 && records.includes(s.row))
+    const slots = grid.span(width - 1, first, end)
     const rect = union(slots)
     const source = items.filter((i) => i.horizontal && inside(rect, i))
     const values = source.filter((i) => !source.some((a) => a !== i && isAdjacentTableScript(i, a)))
@@ -2856,51 +2888,56 @@ function recoverOrdinalGroupStatistics({
 
 // A categorical block repeats complete count/percentage records under one
 // top-aligned label. Blank value cells are not sufficient evidence for a span.
-function recoverCategoricalGroupSpans({ proposals, baseCells, items, rows, headerRows, repairs }) {
-  const width = Math.max(...baseCells.map((cell) => cell.column)) + 1
+function recoverCategoricalGroupSpans({ proposals, grid, rows, headerRows, repairs }) {
+  const { width, owned } = grid
   if (width < 5) return
-  const owned = (r, c) => {
-    const slot = baseCells.find((cell) => cell.row === r && cell.column === c)
-    return slot ? items.filter((item) => item.horizontal && inside(slot.rect, item)) : []
-  }
   const text = (r, c) =>
     owned(r, c)
       .map((item) => item.text)
       .join('')
       .trim()
-  const categoryHeader = rows.findIndex((_, r) => r < 3 && /^Category$/i.test(text(r, 1)))
-  const pairedHeader = rows.findIndex(
-    (_, r) =>
-      r < 3 &&
+  let categoryHeader = -1,
+    pairedHeader = -1,
+    cohortHeader = -1,
+    measureHeader = -1
+  for (let r = 0; r < Math.min(3, rows.length); r++) {
+    if (categoryHeader < 0 && /^Category$/i.test(text(r, 1))) categoryHeader = r
+    if (
+      pairedHeader < 0 &&
       width === 7 &&
       [2, 4].every((c) => /^Count$/i.test(text(r, c)) && text(r, c + 1) === '%')
-  )
-  const cohortHeader = rows.findIndex(
-    (_, r) =>
-      r < 3 &&
-      width === 5 &&
-      !text(r, 0) &&
-      !text(r, 1) &&
-      [2, 3].every((c) => /\(n\s*=\s*\d+\)/i.test(text(r, c))) &&
-      /^p-?value$/i.test(text(r, 4).replace(/\s/g, ''))
-  )
-  const measureHeader = rows.findIndex(
-    (_, r) =>
+    )
+      pairedHeader = r
+    if (cohortHeader < 0 && width === 5 && !text(r, 0) && !text(r, 1)) {
+      if (
+        [2, 3].every((c) => /\(n\s*=\s*\d+\)/i.test(text(r, c))) &&
+        /^p-?value$/i.test(grid.compact(r, 4))
+      )
+        cohortHeader = r
+    }
+    if (
+      measureHeader < 0 &&
       r < 2 &&
-      /^(?:Cutoffvalue|Measure|Parameter)$/i.test(text(r, 1).replace(/\s/g, '')) &&
-      rows
-        .slice(r + 1)
-        .filter((_, n) => /^(?:[A-Za-z]+)(?:max|mean|min)\s*\d/.test(text(r + n + 1, 1))).length >=
-        4
-  )
+      /^(?:Cutoffvalue|Measure|Parameter)$/i.test(grid.compact(r, 1))
+    ) {
+      if (
+        rows
+          .slice(r + 1)
+          .filter((_, n) => /^(?:[A-Za-z]+)(?:max|mean|min)\s*\d/.test(text(r + n + 1, 1)))
+          .length >= 4
+      )
+        measureHeader = r
+    }
+  }
   const header = Math.max(categoryHeader, pairedHeader, cohortHeader, measureHeader)
   if (header < 0) return
   const recordColumns = (r) =>
     Array.from({ length: width - 2 }, (_, n) => n + 2).filter((c) =>
       /^\d+(?:\.\d+)?(?:%|\s*\(\d+(?:\.\d+)?%?\))$/.test(text(r, c))
     )
-  for (let first = 0; first < rows.length; first++) {
-    if (headerRows.includes(first) || !/\p{L}/u.test(text(first, 0)) || !text(first, 1)) continue
+  let next = 0
+  for (const first of grid.bodyStarts().labelled) {
+    if (first < next || headerRows.includes(first) || !text(first, 1)) continue
     const columns = recordColumns(first)
     if (columns.length < 2) continue
     let end = first + 1
@@ -2946,14 +2983,12 @@ function recoverCategoricalGroupSpans({ proposals, baseCells, items, rows, heade
         targets.push(c)
     }
     for (const column of targets) {
-      const slots = baseCells.filter(
-        (cell) => cell.column === column && cell.row >= first && cell.row < end
-      )
+      const slots = grid.span(column, first, end)
       removeOverlappingMergeProposals(proposals, slots)
       proposals.push({ slots, origin: 'source-category-group' })
     }
     repairs.push('categorical-group-spans-recovered')
-    first = end - 1
+    next = end
   }
 }
 
@@ -3058,63 +3093,9 @@ function recoverProbabilitySectionStubs({
   repairs.push('source-cell-span-reconciled')
 }
 
-// Paired cohort summaries and effect intervals independently establish the
-// scope of indented clinical sections, including attached footnote markers.
-function recoverClinicalSectionSpans({ proposals, baseCells, items, rows, headerRows, repairs }) {
-  const slotsAt = (r) => baseCells.filter((cell) => cell.row === r)
-  const owned = (slot) => items.filter((i) => i.horizontal && inside(slot.rect, i))
-  const text = (slot) =>
-    owned(slot)
-      .map((i) => i.text)
-      .join('')
-      .replace(/\s/g, '')
-  const headings = slotsAt(headerRows[0]).map(text)
-  if (headings.length !== 5 || !headings[3].includes('CI') || !/^P-?Value$/i.test(headings[4]))
-    return
-  const candidates = []
-  for (let r = 0; r < rows.length - 2; r++) {
-    if (headerRows.includes(r)) continue
-    const slots = slotsAt(r),
-      label = owned(slots[0])
-    if (
-      !label.length ||
-      !/\p{L}/u.test(text(slots[0])) ||
-      slots.slice(1).some((s) => owned(s).length)
-    )
-      continue
-    const start = Math.min(...label.map((i) => i.rect[0])),
-      height = Math.max(...label.map((i) => i.height))
-    if (
-      ![r + 1, r + 2].every((next) => {
-        const cells = slotsAt(next),
-          stub = owned(cells[0]),
-          values = cells.map(text)
-        return (
-          !headerRows.includes(next) &&
-          stub.length &&
-          /\p{L}/u.test(values[0]) &&
-          Math.min(...stub.map((i) => i.rect[0])) >= start + height * 0.5 &&
-          values.slice(1, 3).every((s) => /^\d[\d.()%–−+\-/]*(?:\(N=\d+\))?$/i.test(s)) &&
-          /^(?:RR|HR|MedianD)=[−+–-]?\d[\d.()%–−+\-/]*$/.test(values[3]) &&
-          /^[<>≤≥]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(values[4])
-        )
-      })
-    )
-      continue
-    candidates.push(slots)
-  }
-  if (candidates.length < 3) return
-  for (const slots of candidates) {
-    removeOverlappingMergeProposals(proposals, slots)
-    proposals.push({ slots, origin: 'source-section' })
-  }
-  repairs.push('source-cell-span-reconciled')
-}
-
-// Native full-width borders and repeated outdented headings can establish a
-// missing section span. Existing peer spans alone are insufficient: every
-// candidate must precede a complete, indented numeric record with no divider.
-function recoverRuledSectionHeadings({
+// Discover section headings from native geometry once. Proposal evidence is
+// taken at the start of each repair phase, after the previous phase's writes.
+function recoverTableSectionSpans({
   proposals,
   baseCells,
   items,
@@ -3123,198 +3104,262 @@ function recoverRuledSectionHeadings({
   rules,
   repairs
 }) {
-  const slotsAt = (r) => baseCells.filter((cell) => cell.row === r)
-  const candidates = []
-  for (let r = 0; r < rows.length - 1; r++) {
-    if (headerRows.includes(r) || headerRows.includes(r + 1)) continue
-    const slots = slotsAt(r),
-      nextSlots = slotsAt(r + 1)
-    if (slots.length < 3 || nextSlots.length !== slots.length) continue
-    const label = items.filter((i) => inside(rows[r].rect, i)),
-      next = items.filter((i) => inside(rows[r + 1].rect, i)),
-      stub = next.filter((i) => inside(nextSlots[0].rect, i))
-    if (
-      !label.length ||
-      !stub.length ||
-      !label.every((i) => i.horizontal && inside(slots[0].rect, i)) ||
-      !/^\p{L}[\p{L}\s,()/–-]*$/u.test(label.map((i) => i.text).join(' ')) ||
-      !stub.some((i) => /\p{L}/u.test(i.text)) ||
-      next.some((i) => !i.horizontal || !nextSlots.some((s) => inside(s.rect, i))) ||
-      !nextSlots.slice(1).every((s) =>
-        /^\d[\d.,()%±–−+\s/-]*$/.test(
-          next
-            .filter((i) => inside(s.rect, i))
-            .map((i) => i.text)
-            .join('')
-        )
+  const slotsByRow = Map.groupBy(baseCells, (cell) => cell.row)
+  const tokensByRow = new Map(),
+    fieldsByRow = new Map(),
+    clinicalSlots = new Map()
+  const slotsAt = (r) => slotsByRow.get(r) ?? []
+  function tokensAt(r) {
+    if (!tokensByRow.has(r))
+      tokensByRow.set(
+        r,
+        items.filter((i) => inside(rows[r].rect, i))
       )
-    )
-      continue
-    const ink = union(label),
-      child = union(stub),
-      height = Math.max(...label.map((i) => i.height)),
-      indent = child[0] - ink[0],
-      left = slots[0].rect[0],
-      right = slots.at(-1).rect[2]
-    const ruled = rules.some(
-      (rule) =>
-        rule[1] === rule[3] &&
-        rule[1] >= ink[3] &&
-        rule[1] <= union(next)[1] &&
-        Math.abs(rule[0] - left) < height &&
-        Math.abs(rule[2] - right) < height
-    )
+    return tokensByRow.get(r)
+  }
+  function recordAt(r) {
+    if (fieldsByRow.has(r)) return fieldsByRow.get(r)
+    const slots = slotsAt(r),
+      tokens = tokensAt(r),
+      fields = slots.map(() => [])
+    let allPlaced = true,
+      unique = true
+    for (const token of tokens) {
+      let owners = 0
+      for (const [c, slot] of slots.entries()) {
+        if (!inside(slot.rect, token)) continue
+        fields[c].push(token)
+        owners++
+      }
+      if (!token.horizontal || !owners) allPlaced = false
+      if (owners !== 1) unique = false
+    }
+    const record = { slots, tokens, fields, allPlaced, unique }
+    fieldsByRow.set(r, record)
+    return record
+  }
+
+  // Clinical ownership uses the slot rectangle independently of the row band.
+  function clinicalSlot(slot) {
+    if (!clinicalSlots.has(slot)) {
+      const tokens = items.filter((i) => i.horizontal && inside(slot.rect, i))
+      clinicalSlots.set(slot, { tokens, text: compactSectionText(tokens) })
+    }
+    return clinicalSlots.get(slot)
+  }
+  const header = slotsAt(headerRows[0])
+  const clinical =
+    header.length === 5 &&
+    clinicalSlot(header[3]).text.includes('CI') &&
+    /^P-?Value$/i.test(clinicalSlot(header[4]).text)
+  const clinicalHeads = [],
+    ruledHeads = [],
+    repeatedHeads = []
+  for (let r = 0; r < rows.length - 1; r++) {
+    const slots = slotsAt(r)
     if (
-      indent < height * 0.5 ||
-      indent > height * 2 ||
-      ink[3] - union(next)[1] > height * 0.05 ||
-      union(next)[1] - ink[3] > height * 1.5 ||
+      clinical &&
+      r + 2 < rows.length &&
+      !headerRows.includes(r) &&
+      isClinicalSection(r, slots, slotsAt, clinicalSlot, headerRows)
+    )
+      clinicalHeads.push(slots)
+    const canBeRuled = !headerRows.includes(r) && !headerRows.includes(r + 1)
+    const canRepeat = r + 3 < rows.length
+    if (slots.length < 3 || (!canBeRuled && !canRepeat)) continue
+    const label = tokensAt(r)
+    if (!label.length || !label.every((i) => i.horizontal && inside(slots[0].rect, i))) continue
+    const ink = union(label),
+      height = Math.max(...label.map((i) => i.height)),
+      right = slots.at(-1).rect[2]
+    if (
       label.some((i) => Math.abs(i.baseline - label[0].baseline) > height * 0.2) ||
       rules.some(
-        (rule) =>
-          rule[0] === rule[2] &&
-          rule[0] > ink[2] &&
-          rule[0] < right &&
-          rule[1] < ink[3] &&
-          rule[3] > ink[1]
+        (line) =>
+          line[0] === line[2] &&
+          line[0] > ink[2] &&
+          line[0] < right &&
+          line[1] < ink[3] &&
+          line[3] > ink[1]
       )
     )
       continue
-    const existing = proposals.some(
+    const heading = { slots, ink, height }
+    if (canBeRuled && sectionLabel.test(label.map((i) => i.text).join(' '))) {
+      const ruled = ruledSectionRecord(heading, recordAt(r + 1), rules)
+      if (ruled) ruledHeads.push(ruled)
+    }
+    if (canRepeat && sectionLabel.test(compactSectionText(label))) {
+      const signature = sectionRecordSignature(heading, r, rows.length, recordAt)
+      if (signature) repeatedHeads.push({ ...heading, signature })
+    }
+  }
+
+  const merge = (slots) => {
+    removeOverlappingMergeProposals(proposals, slots)
+    proposals.push({ slots, origin: 'source-section' })
+  }
+  const existing = ({ slots }) =>
+    proposals.some(
       (p) => p.slots.length === slots.length && slots.every((s) => p.slots.includes(s))
     )
-    const partial = proposals.some(
-      (p) => p.slots.length >= slots.length - 1 && p.slots.every((s) => slots.includes(s))
-    )
-    candidates.push({ slots, ink, height, indent, existing, partial, ruled })
+  let frame
+  const frameRules = () => (frame ??= joinHorizontalTableRules(rules))
+  if (clinicalHeads.length >= 3) {
+    clinicalHeads.forEach(merge)
+    repairs.push('source-cell-span-reconciled')
   }
+  for (const candidate of ruledHeads) {
+    candidate.existing = existing(candidate)
+    candidate.partial = proposals.some(
+      (p) =>
+        p.slots.length >= candidate.slots.length - 1 &&
+        p.slots.every((s) => candidate.slots.includes(s))
+    )
+  }
+  applyRuledSections(ruledHeads, frameRules, merge, repairs)
+  for (const candidate of repeatedHeads) candidate.existing = existing(candidate)
+  applyRepeatedSections(repeatedHeads, headerRows, items, frameRules, merge, repairs)
+}
+
+const sectionLabel = /^\p{L}[\p{L}\s,()/–-]*$/u
+function compactSectionText(tokens) {
+  return tokens
+    .map((i) => i.text)
+    .join('')
+    .replace(/\s/g, '')
+}
+
+function isClinicalSection(r, slots, slotsAt, clinicalSlot, headerRows) {
+  const label = clinicalSlot(slots[0])
+  if (!/\p{L}/u.test(label.text) || slots.slice(1).some((s) => clinicalSlot(s).tokens.length))
+    return false
+  const start = Math.min(...label.tokens.map((i) => i.rect[0])),
+    height = Math.max(...label.tokens.map((i) => i.height))
+  return [r + 1, r + 2].every((n) => {
+    if (headerRows.includes(n)) return false
+    const cells = slotsAt(n).map(clinicalSlot),
+      values = cells.map((c) => c.text)
+    if (
+      !/\p{L}/u.test(values[0]) ||
+      !cells[0].tokens.length ||
+      !(Math.min(...cells[0].tokens.map((i) => i.rect[0])) >= start + height * 0.5)
+    )
+      return false
+    return (
+      values.slice(1, 3).every((s) => /^\d[\d.()%–−+\-/]*(?:\(N=\d+\))?$/i.test(s)) &&
+      /^(?:RR|HR|MedianD)=[−+–-]?\d[\d.()%–−+\-/]*$/.test(values[3]) &&
+      /^[<>≤≥]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(values[4])
+    )
+  })
+}
+
+function sectionRecordIndent(heading, stub) {
+  const indent = union(stub)[0] - heading.ink[0]
+  if (indent < heading.height * 0.5 || indent > heading.height * 2) return
+  return indent
+}
+
+function ruledSectionRecord(heading, next, rules) {
+  const { slots, ink, height } = heading
+  if (next.slots.length !== slots.length || !next.allPlaced) return
+  const [stub, ...values] = next.fields
+  if (
+    !stub.some((i) => /\p{L}/u.test(i.text)) ||
+    !values.every((field) => /^\d[\d.,()%±–−+\s/-]*$/.test(field.map((i) => i.text).join('')))
+  )
+    return
+  const indent = sectionRecordIndent(heading, stub),
+    top = union(next.tokens)[1]
+  if (indent === undefined || ink[3] - top > height * 0.05 || top - ink[3] > height * 1.5) return
+  const ruled = rules.some(
+    (line) =>
+      line[1] === line[3] && line[1] >= ink[3] && line[1] <= top && spansSectionWidth(line, heading)
+  )
+  return { ...heading, indent, ruled }
+}
+
+function sectionRecordSignature(heading, r, rowCount, recordAt) {
+  const records = []
+  for (let n = r + 1; n < rowCount; n++) {
+    const { slots, tokens, fields, allPlaced, unique } = recordAt(n)
+    if (slots.length !== heading.slots.length || !allPlaced || !unique || !tokens.length) break
+    const values = fields.map(compactSectionText)
+    if (
+      !/^\p{L}/u.test(values[0]) ||
+      !values
+        .slice(1)
+        .every((v) =>
+          /^(?:[<>≤≥−+-]?\d[\d.,·()%±–−+\s/=<>≤≥-]*(?:ref|p[=<>≤≥][\d.·]+)?\)?|[.·]{2,3})$/i.test(v)
+        )
+    )
+      break
+    if (
+      sectionRecordIndent(heading, fields[0]) === undefined ||
+      tokens.some((i) => Math.abs(i.baseline - fields[0][0].baseline) > heading.height * 0.2)
+    )
+      break
+    records.push(values[0])
+  }
+  if (records.length >= 3 && new Set(records).size === records.length) return records.join('|')
+}
+
+function spansSectionWidth(rule, { slots, height }) {
+  return (
+    Math.abs(rule[0] - slots[0].rect[0]) < height &&
+    Math.abs(rule[2] - slots.at(-1).rect[2]) < height
+  )
+}
+
+function alignedSectionPeer(candidate, peer) {
+  return (
+    Math.abs(peer.ink[0] - candidate.ink[0]) < candidate.height * 0.2 &&
+    Math.abs(peer.height - candidate.height) < candidate.height * 0.1
+  )
+}
+
+function applyRuledSections(candidates, frameRules, merge, repairs) {
   for (const candidate of candidates) {
     if (candidate.existing) continue
-    const peers = candidates.filter(
-      (c) =>
-        Math.abs(c.ink[0] - candidate.ink[0]) < candidate.height * 0.2 &&
-        Math.abs(c.height - candidate.height) < candidate.height * 0.1 &&
-        Math.abs(c.indent - candidate.indent) < candidate.height * 0.2
-    )
-    const left = candidate.slots[0].rect[0],
-      right = candidate.slots.at(-1).rect[2]
-    const frame = joinHorizontalTableRules(rules).filter(
-      (r) => Math.abs(r[0] - left) < candidate.height && Math.abs(r[2] - right) < candidate.height
-    )
+    const frame = frameRules().filter((rule) => spansSectionWidth(rule, candidate))
     const enclosed =
-      frame.some((r) => r[1] < candidate.ink[1]) && frame.some((r) => r[1] > candidate.ink[3])
-    if (
-      peers.length < 3 ||
-      peers.filter((c) => c.existing || (enclosed && c.partial)).length < 2 ||
-      (!candidate.ruled &&
-        (!enclosed || peers.length < 5 || peers.filter((c) => c.partial).length < 3))
-    )
-      continue
-    removeOverlappingMergeProposals(proposals, candidate.slots)
-    proposals.push({ slots: candidate.slots, origin: 'source-section' })
+      frame.some((rule) => rule[1] < candidate.ink[1]) &&
+      frame.some((rule) => rule[1] > candidate.ink[3])
+    let peers = 0,
+      supported = 0,
+      partial = 0
+    for (const peer of candidates) {
+      if (
+        !alignedSectionPeer(candidate, peer) ||
+        !(Math.abs(peer.indent - candidate.indent) < candidate.height * 0.2)
+      )
+        continue
+      peers++
+      if (peer.existing || (enclosed && peer.partial)) supported++
+      if (peer.partial) partial++
+    }
+    if (peers < 3 || supported < 2) continue
+    if (!candidate.ruled && (!enclosed || peers < 5 || partial < 3)) continue
+    merge(candidate.slots)
     repairs.push('source-cell-span-reconciled')
   }
 }
 
-// An oversized model header can swallow the first group of a repeated body.
-// Matching indented record labels and populated statistic columns identify its
-// scope independently; a native header border is required for header overrides.
-function recoverRepeatedRecordSections({
-  proposals,
-  baseCells,
-  items,
-  rows,
-  headerRows,
-  rules,
-  repairs
-}) {
-  const slotsAt = (r) => baseCells.filter((s) => s.row === r)
-  const tokensAt = (r) => items.filter((i) => inside(rows[r].rect, i))
-  const compact = (tokens) =>
-    tokens
-      .map((i) => i.text)
-      .join('')
-      .replace(/\s/g, '')
-  const candidates = []
-  for (let r = 0; r < rows.length - 3; r++) {
-    const slots = slotsAt(r),
-      label = tokensAt(r)
-    if (
-      slots.length < 3 ||
-      !label.length ||
-      !label.every((i) => i.horizontal && inside(slots[0].rect, i)) ||
-      !/^\p{L}[\p{L}\s,()/–-]*$/u.test(compact(label))
-    )
-      continue
-    const ink = union(label),
-      height = Math.max(...label.map((i) => i.height))
-    if (label.some((i) => Math.abs(i.baseline - label[0].baseline) > height * 0.2)) continue
-    if (
-      rules.some(
-        (rule) =>
-          rule[0] === rule[2] &&
-          rule[0] > ink[2] &&
-          rule[0] < slots.at(-1).rect[2] &&
-          rule[1] < ink[3] &&
-          rule[3] > ink[1]
-      )
-    )
-      continue
-    const records = []
-    for (let n = r + 1; n < rows.length; n++) {
-      const cells = slotsAt(n),
-        tokens = tokensAt(n)
-      if (
-        cells.length !== slots.length ||
-        !tokens.length ||
-        tokens.some((i) => !i.horizontal || cells.filter((c) => inside(c.rect, i)).length !== 1)
-      )
-        break
-      const fields = cells.map((c) => tokens.filter((i) => inside(c.rect, i))),
-        values = fields.map(compact)
-      if (
-        !/^\p{L}/u.test(values[0]) ||
-        !values
-          .slice(1)
-          .every((v) =>
-            /^(?:[<>≤≥−+-]?\d[\d.,·()%±–−+\s/=<>≤≥-]*(?:ref|p[=<>≤≥][\d.·]+)?\)?|[.·]{2,3})$/i.test(
-              v
-            )
-          )
-      )
-        break
-      const stub = union(fields[0]),
-        indent = stub[0] - ink[0]
-      if (
-        indent < height * 0.5 ||
-        indent > height * 2 ||
-        tokens.some((i) => Math.abs(i.baseline - fields[0][0].baseline) > height * 0.2)
-      )
-        break
-      records.push(values[0])
-    }
-    if (records.length < 3 || new Set(records).size !== records.length) continue
-    const existing = proposals.some(
-      (p) => p.slots.length === slots.length && slots.every((s) => p.slots.includes(s))
-    )
-    candidates.push({ slots, ink, height, signature: records.join('|'), existing })
-  }
+function applyRepeatedSections(candidates, headerRows, items, frameRules, merge, repairs) {
   for (const c of candidates) {
     if (c.existing) continue
-    const peers = candidates.filter(
-      (p) =>
-        p.signature === c.signature &&
-        Math.abs(p.ink[0] - c.ink[0]) < c.height * 0.2 &&
-        Math.abs(p.height - c.height) < c.height * 0.1
-    )
-    if (peers.length < 3 || peers.filter((p) => p.existing).length < 2) continue
+    let peers = 0,
+      existing = 0
+    for (const peer of candidates) {
+      if (peer.signature !== c.signature || !alignedSectionPeer(c, peer)) continue
+      peers++
+      if (peer.existing) existing++
+    }
+    if (peers < 3 || existing < 2) continue
     if (headerRows.includes(c.slots[0].row)) {
-      const border = joinHorizontalTableRules(rules).find(
+      const border = frameRules().find(
         (rule) =>
-          rule[1] < c.ink[1] &&
-          c.ink[1] - rule[1] < c.height * 3 &&
-          Math.abs(rule[0] - c.slots[0].rect[0]) < c.height &&
-          Math.abs(rule[2] - c.slots.at(-1).rect[2]) < c.height
+          rule[1] < c.ink[1] && c.ink[1] - rule[1] < c.height * 3 && spansSectionWidth(rule, c)
       )
       if (
         !border ||
@@ -3327,8 +3372,7 @@ function recoverRepeatedRecordSections({
       )
         continue
     }
-    removeOverlappingMergeProposals(proposals, c.slots)
-    proposals.push({ slots: c.slots, origin: 'source-section' })
+    merge(c.slots)
     repairs.push('source-cell-span-reconciled')
   }
 }

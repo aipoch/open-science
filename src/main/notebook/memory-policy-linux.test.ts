@@ -57,10 +57,14 @@ describe('Linux memory fact parsers', () => {
     ])
   })
 
-  it('decodes kernel path escapes and rejects namespace-relative traversal', () => {
-    expect(parseLinuxCgroupMembership('0::/tenant\\040one/notebook\n')[0].path).toBe(
-      '/tenant one/notebook'
-    )
+  it('preserves literal membership paths and decodes only mountinfo fields', () => {
+    const path = String.raw`/app.slice/open\x2dscience\040 test.scope`
+    expect(parseLinuxCgroupMembership(`0::${path}\n`)[0].path).toBe(path)
+    expect(
+      parseLinuxCgroupMounts(
+        String.raw`42 24 0:38 /app.slice/open\134x2dscience\134040\040test.scope /run/cgroup rw - cgroup2 cgroup rw`
+      )[0].root
+    ).toBe(path)
     expect(() => parseLinuxCgroupMembership('0::/../hidden/notebook\n')).toThrow()
   })
 })

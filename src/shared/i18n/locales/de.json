@@ -7587,6 +7587,7 @@
     "Cancel transfer": "Übertragung abbrechen",
     "Transfer cancelled": "Übertragung abgebrochen",
     "Session imported": "Sitzung importiert",
+    "Package saved. Review sensitive content before sharing.": "Paket gespeichert. Prüfen Sie sensible Inhalte vor der Weitergabe.",
     "Session package exported": "Sitzungspaket exportiert",
     "Checking Session package…": "Sitzungspaket wird geprüft…",
     "Choose save location…": "Speicherort auswählen…",
@@ -7705,7 +7706,6 @@
     "Reading package…": "Paket wird gelesen…",
     "Checking {{completed}} of {{total}} files…": "{{completed}} von {{total}} Dateien werden geprüft…",
     "Verifying package files…": "Paketdateien werden überprüft…",
-    "Preparing package preview…": "Paketvorschau wird vorbereitet…",
     "Checking package relationships…": "Beziehungen im Paket werden überprüft…",
     "Importing files…": "Dateien werden importiert…",
     "Verifying imported files…": "Importierte Dateien werden überprüft…",
@@ -9185,6 +9185,12 @@
     "Claude Agent": "Claude Agent",
     "OpenCode": "OpenCode",
     "Guide 2 of 2": "Anleitung 2 von 2",
-    "Could not skip setup. You can retry or use Advanced options.": "Setup konnte nicht übersprungen werden. Sie können es erneut versuchen oder die erweiterten Optionen verwenden."
+    "Could not skip setup. You can retry or use Advanced options.": "Setup konnte nicht übersprungen werden. Sie können es erneut versuchen oder die erweiterten Optionen verwenden.",
+    "Session view options": "Ansichtsoptionen für Sitzungen",
+    "Show groups": "Gruppen anzeigen",
+    "Title A–Z": "Titel A–Z",
+    "Search session titles": "Sitzungstitel durchsuchen",
+    "Scene video": "Szenenvideo",
+    "Walks through a 3D scene with synchronized narration and captions.": "Führt mit synchroner Erzählung und Untertiteln durch eine 3D-Szene."
   }
 }

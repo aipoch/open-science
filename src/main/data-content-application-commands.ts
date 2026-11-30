@@ -1063,7 +1063,8 @@ const registerDataContentApplicationCommands = (
 ): ApplicationCommandInstallation => {
   const videoExports = createResearchVideoExportControl(
     dependencies.managedPreview,
-    dependencies.videoExportTools
+    dependencies.videoExportTools,
+    dependencies.researchVideoPresentation?.isSceneVideoFile
   )
   const scope = registrar.createScope()
   const runtimeWriter = dependencies.runtimeWriter ?? new RuntimeWriterOwner()

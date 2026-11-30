@@ -15,6 +15,7 @@ export const mainlineGroups = {
   windows: /window|shortcut|keyboard|tray|native|app_lifecycle/
 }
 const specGroups = {
+  'e2e/composed-analysis.spec.ts': ['conversation'],
   'e2e/electron-foundation.spec.ts': ['projects', 'notebook'],
   'e2e/custom-provider-http.spec.ts': ['conversation'],
   'e2e/workspace-conversation.spec.ts': ['conversation'],

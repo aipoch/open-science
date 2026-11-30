@@ -9,7 +9,11 @@ export const RESEARCH_FILM_BUSY_MESSAGE = 'Another film is being generated. Wait
 export const RESEARCH_FILM_MODEL_TIMEOUT_MINUTES = 10
 export const RESEARCH_FILM_MODEL_TIMEOUT_MESSAGE = `Research film model request timed out after ${RESEARCH_FILM_MODEL_TIMEOUT_MINUTES} minutes. Try again.`
 
-export const researchFilmModeSchema = z.enum(['research-explanation', 'operation-replay'])
+export const researchFilmModeSchema = z.enum([
+  'research-explanation',
+  'operation-replay',
+  'scene-video'
+])
 export type ResearchFilmMode = z.infer<typeof researchFilmModeSchema>
 
 export const researchVideoPresentationRequestSchema = z

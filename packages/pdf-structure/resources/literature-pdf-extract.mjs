@@ -157,20 +157,9 @@ import {
   nativeTableFooterAssociationCurrent,
   associateGraphicalAbstract
 } from './literature-pdf-association.mjs'
-import {
-  associateTableNotes,
-  retainUncertifiedSymbolicNoteGrid,
-  tableNoteOwnershipRect,
-  associateContinuedTableNotes,
-  recoverRuledDoseNoteCrop,
-  recoverRuledDefinitionNoteCrop,
-  recoverRepeatedRecordFooterNotes
-} from './literature-pdf-table-notes.mjs'
-import {
-  inside,
-  rebaseTableCrop,
-  selectResultGeometryPages
-} from './literature-pdf-table-geometry.mjs'
+import { associateContinuedTableNotes } from './literature-pdf-table-notes.mjs'
+import { refineTablesWithPageNotes } from './literature-pdf-table-note-refinement.mjs'
+import { inside, selectResultGeometryPages } from './literature-pdf-table-geometry.mjs'
 import {
   hasTableEvidence,
   refineTable,
@@ -2143,22 +2132,26 @@ try {
                 nativePageContext
               )
             : undefined
-        const refined = pageInference.tables.map((raw) =>
+        const refinePageGrid = (raw, notes, tableId) =>
           refineTable(
             raw,
             tokens,
             pageCaptions,
-            [],
+            notes,
             rules,
             measuredRuns,
-            pairedTextContexts.get(raw.id),
+            pairedTextContexts.get(tableId),
             rulePaintBounds,
             nativeRecordContext,
             nativeFontRoleWitness
           )
-        )
+        const firstPassTables = pageInference.tables.map((raw) => ({
+          raw,
+          firstGrid: refinePageGrid(raw, [], raw.id)
+        }))
+        const firstGrids = firstPassTables.map((table) => table.firstGrid)
         // Use recovered row extents, not the padded inference crop, for caption distance.
-        const contentRects = refined.map((table) => {
+        const contentRects = firstGrids.map((table) => {
           const ownedCrop = recoverOwnedTableCrop(
             table,
             rules,
@@ -2194,22 +2187,22 @@ try {
             nativeFooterAssociations.push({ association, index })
             return association
           }
-          let owned = continuationCaptions.has(refined[index].id)
-            ? { caption: continuationCaptions.get(refined[index].id) }
+          let owned = continuationCaptions.has(firstGrids[index].id)
+            ? { caption: continuationCaptions.get(firstGrids[index].id) }
             : association
           const priorTitle = recoverPriorPageTableCaption(
-            refined[index],
+            firstGrids[index],
             tokens,
             rules,
             pageGeometry,
             geometry.pages,
             captions,
             owned.caption,
-            { tables: refined, nativeContext: nativeRecordContext }
+            { tables: firstGrids, nativeContext: nativeRecordContext }
           )
           if (priorTitle) owned = { ...owned, caption: priorTitle }
           const enclosed = recoverEnclosedTableDescriptionCaption(
-            refined[index],
+            firstGrids[index],
             tokens,
             rules,
             owned.caption
@@ -2218,12 +2211,12 @@ try {
           const centered =
             !owned.caption &&
             recoverNativeCenteredTableCaption(
-              refined[index],
+              firstGrids[index],
               tokens,
               rules,
               pageGeometry,
               captions,
-              refined
+              firstGrids
             )
           return centered ? { caption: centered } : owned
         })
@@ -2308,59 +2301,25 @@ try {
             pageNumber
           )
         }
-        const notes = associateTableNotes(
-          pageGeometry,
-          contentRects.map((rect, index) => ({
-            rect: tableNoteOwnershipRect(refined[index], rect, 1.5, tokens, measuredRuns)
+        const { refined, notes } = refineTablesWithPageNotes(
+          firstPassTables.map(({ raw, firstGrid }, index) => ({
+            raw,
+            firstGrid,
+            contentRect: contentRects[index],
+            preferredNotes: nativeDefinitionTails.has(firstGrid.id)
+              ? []
+              : getNativeTableFooterNotes(associations[index])
           })),
-          rules.map((rect) => rect.map((v) => v / 1.5))
-        ).map((assigned, index) =>
-          nativeDefinitionTails.has(refined[index].id)
-            ? []
-            : (getNativeTableFooterNotes(associations[index]) ?? assigned)
-        )
-        const repeatedFooter = recoverRepeatedRecordFooterNotes(
-          pageGeometry,
-          repeatedRecordBlocks,
-          rules.map((rect) => rect.map((v) => v / 1.5))
-        )
-        if (repeatedFooter) {
-          const owners = repeatedRecordBlocks.tables.map((table) =>
-            refined.findIndex((candidate) => candidate.id === table.id)
-          )
-          if (owners.every((index) => index >= 0) && owners.every((index) => !notes[index].length))
-            notes[owners[0]] = repeatedFooter
-        }
-        for (const [index, tableNotes] of notes.entries()) {
-          if (!tableNotes.length) continue
-          const previousNoteGrid = refined[index]
-          const scaledNotes = tableNotes.map((note) => ({
-            ...note,
-            rect: note.rect.map((v) => v * 1.5)
-          }))
-          const noteCrop =
-            recoverRuledDoseNoteCrop(refined[index], scaledNotes, rules) ??
-            recoverRuledDefinitionNoteCrop(refined[index], scaledNotes, rules)
-          refined[index] = refineTable(
-            noteCrop
-              ? rebaseTableCrop(pageInference.tables[index], noteCrop)
-              : pageInference.tables[index],
-            tokens,
-            pageCaptions,
-            scaledNotes,
+          {
+            pageGeometry,
             rules,
+            tokens,
             measuredRuns,
-            pairedTextContexts.get(refined[index].id),
-            rulePaintBounds,
-            nativeRecordContext,
-            nativeFontRoleWitness
-          )
-          refined[index] = retainUncertifiedSymbolicNoteGrid(
-            previousNoteGrid,
-            refined[index],
-            tableNotes
-          )
-        }
+            repeatedRecordBlocks,
+            scale: 1.5,
+            refinePageGrid
+          }
+        )
         // Cell row extents omit border rules; the full detected crop owns those rules too.
         const legendPage =
           pageNumber >= firstLegend &&

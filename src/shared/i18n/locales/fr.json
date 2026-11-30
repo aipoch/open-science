@@ -7756,6 +7756,7 @@
     "Cancel transfer": "Annuler le transfert",
     "Transfer cancelled": "Transfert annulé",
     "Session imported": "Session importée",
+    "Package saved. Review sensitive content before sharing.": "Paquet enregistré. Vérifiez le contenu sensible avant de le partager.",
     "Session package exported": "Paquet de session exporté",
     "Checking Session package…": "Vérification du paquet de session…",
     "Choose save location…": "Choisir l’emplacement…",
@@ -7874,7 +7875,6 @@
     "Reading package…": "Lecture du paquet…",
     "Checking {{completed}} of {{total}} files…": "Vérification de {{completed}} fichiers sur {{total}}…",
     "Verifying package files…": "Vérification des fichiers du paquet…",
-    "Preparing package preview…": "Préparation de l’aperçu du paquet…",
     "Checking package relationships…": "Vérification des relations dans le paquet…",
     "Importing files…": "Importation des fichiers…",
     "Verifying imported files…": "Vérification des fichiers importés…",
@@ -9369,6 +9369,12 @@
     "Claude Agent": "Claude Agent",
     "OpenCode": "OpenCode",
     "Guide 2 of 2": "Guide 2 sur 2",
-    "Could not skip setup. You can retry or use Advanced options.": "Impossible d’ignorer la configuration. Réessayez ou utilisez les options avancées."
+    "Could not skip setup. You can retry or use Advanced options.": "Impossible d’ignorer la configuration. Réessayez ou utilisez les options avancées.",
+    "Session view options": "Options d’affichage des sessions",
+    "Show groups": "Groupes à afficher",
+    "Title A–Z": "Titre A–Z",
+    "Search session titles": "Rechercher dans les titres des sessions",
+    "Scene video": "Vidéo de scène",
+    "Walks through a 3D scene with synchronized narration and captions.": "Présente une scène 3D avec une narration et des sous-titres synchronisés."
   }
 }

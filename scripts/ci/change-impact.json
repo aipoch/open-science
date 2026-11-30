@@ -518,6 +518,7 @@
         "e2e/message-tool-collapse-scroll.spec.ts",
         "e2e/workspace-project-switcher.spec.ts",
         "e2e/workspace-conversation.spec.ts",
+        "e2e/composed-analysis.spec.ts",
         "e2e/conversation-pdf-preview.spec.ts",
         "e2e/workspace-files.spec.ts",
         "e2e/markdown-publication-policy.spec.ts",
@@ -687,6 +688,7 @@
       "paths": [
         "e2e/certification/helpers.ts",
         "e2e/fixtures/brand-storage-data.ts",
+        "e2e/fixtures/capability-host.ts",
         "e2e/fixtures/conversation.ts",
         "e2e/fixtures/electron-app.ts",
         "e2e/fixtures/local-service-cleanup.ts",
@@ -699,6 +701,7 @@
         "e2e/fixtures/mock-node-credentials.cjs",
         "e2e/fixtures/mock-node-secret.sh",
         "e2e/fixtures/native-quit-dialog.ts",
+        "e2e/fixtures/notebook-protection.ts",
         "e2e/fixtures/node-runtime-child-preload.cjs",
         "e2e/fixtures/node-runtime-preload.cjs",
         "e2e/fixtures/use-case-download-preload.cjs",
@@ -759,6 +762,7 @@
       "role": "overlay",
       "paths": [
         "e2e/workspace-conversation.spec.ts",
+        "e2e/composed-analysis.spec.ts",
         "e2e/custom-provider-http.spec.ts",
         "e2e/workspace-files.spec.ts",
         "e2e/markdown-publication-policy.spec.ts",

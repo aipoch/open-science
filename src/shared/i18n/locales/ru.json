@@ -7898,6 +7898,7 @@
     "Cancel transfer": "Отменить передачу",
     "Transfer cancelled": "Передача отменена",
     "Session imported": "Сеанс импортирован",
+    "Package saved. Review sensitive content before sharing.": "Пакет сохранён. Проверьте конфиденциальные данные перед отправкой.",
     "Session package exported": "Пакет сеанса экспортирован",
     "Checking Session package…": "Проверка пакета сеанса…",
     "Choose save location…": "Выбрать место сохранения…",
@@ -8016,7 +8017,6 @@
     "Reading package…": "Чтение пакета…",
     "Checking {{completed}} of {{total}} files…": "Проверка файлов: {{completed}} из {{total}}…",
     "Verifying package files…": "Проверка файлов пакета…",
-    "Preparing package preview…": "Подготовка предпросмотра пакета…",
     "Checking package relationships…": "Проверка связей в пакете…",
     "Importing files…": "Импорт файлов…",
     "Verifying imported files…": "Проверка импортированных файлов…",
@@ -9526,6 +9526,12 @@
     "Claude Agent": "Claude Agent",
     "OpenCode": "OpenCode",
     "Guide 2 of 2": "Руководство 2 из 2",
-    "Could not skip setup. You can retry or use Advanced options.": "Не удалось пропустить настройку. Повторите попытку или используйте расширенные параметры."
+    "Could not skip setup. You can retry or use Advanced options.": "Не удалось пропустить настройку. Повторите попытку или используйте расширенные параметры.",
+    "Session view options": "Параметры списка сеансов",
+    "Show groups": "Показывать группы",
+    "Title A–Z": "По названию (А–Я)",
+    "Search session titles": "Поиск по названиям сеансов",
+    "Scene video": "Видео сцены",
+    "Walks through a 3D scene with synchronized narration and captions.": "Показывает 3D-сцену с синхронной озвучкой и субтитрами."
   }
 }

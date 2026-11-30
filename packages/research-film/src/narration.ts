@@ -13,7 +13,9 @@ export type SpeechSynthesizer = {
   identity: string
   proportionalTiming?: boolean
   measureDuration?(text: string): Promise<number>
-  synthesize(text: string): Promise<{ samples: Float32Array; sampleRate: number }>
+  synthesize(
+    text: string
+  ): Promise<{ samples: Float32Array; sampleRate: number; wordEdges?: number[] }>
 }
 
 const pcm16WavBytes = (sampleCount: number): number => 44 + sampleCount * 2

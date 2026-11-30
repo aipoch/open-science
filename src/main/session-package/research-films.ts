@@ -73,7 +73,8 @@ export async function captureResearchFilms(
   const branches = new Set(session.conversationGraph?.branches.map((branch) => branch.id) ?? [])
   for (const scope of [undefined, ...branches].flatMap((branchId) => [
     { branchId, mode: 'research-explanation' as const },
-    { branchId, mode: 'operation-replay' as const }
+    { branchId, mode: 'operation-replay' as const },
+    { branchId, mode: 'scene-video' as const }
   ])) {
     const { branchId, mode } = scope
     signal?.throwIfAborted()
@@ -93,7 +94,7 @@ export async function captureResearchFilms(
             projectId: z.string(),
             sessionId: z.string(),
             branchId: z.string().optional(),
-            mode: z.enum(['research-explanation', 'operation-replay']).optional()
+            mode: z.enum(['research-explanation', 'operation-replay', 'scene-video']).optional()
           })
         })
         .parse(
@@ -116,7 +117,7 @@ export async function captureResearchFilms(
       const playerStorageKey = `${prefix}/player.html`,
         sourceStorageKey = `${prefix}/sources.zip`
       films.set(identity(owner), {
-        ...(mode === 'operation-replay' ? { mode } : {}),
+        ...(mode !== 'research-explanation' ? { mode } : {}),
         id: film.id,
         title: film.title,
         duration: film.duration,
@@ -178,6 +179,11 @@ export function validateResearchFilms(
     Boolean(manifest.requiredFeatures?.includes('research-film'))
   )
     throw new Error('Research film package capability declaration is invalid.')
+  if (
+    Boolean(records.sceneVideoFilms?.films.length) !==
+    Boolean(manifest.requiredFeatures?.includes('scene-video-film'))
+  )
+    throw new Error('Scene video film package capability declaration is invalid.')
   const keys = new Set(researchFilmStorageKeys(films)),
     branches = new Set<string>(),
     ids = new Set<string>()
@@ -205,7 +211,7 @@ export function validateResearchFilms(
   }
   for (const entry of manifest.inventory) {
     if (
-      ['.research-films', '.operation-replay-films'].includes(
+      ['.research-films', '.operation-replay-films', '.scene-video-films'].includes(
         entry.storageKey?.split('/')[3] ?? ''
       ) &&
       !keys.has(entry.storageKey ?? '')
@@ -325,17 +331,23 @@ export async function appendResearchFilms(options: {
   }
   if (!included.length) return
   const explanation = included
-    .filter((film) => film.mode !== 'operation-replay')
+    .filter((film) => film.mode === undefined || film.mode === 'research-explanation')
     .map(packageFilmRecord)
   const replay = included.filter((film) => film.mode === 'operation-replay').map(packageFilmRecord)
+  const scene = included.filter((film) => film.mode === 'scene-video').map(packageFilmRecord)
   if (explanation.length) records.researchFilms = explanation
   else delete records.researchFilms
   if (replay.length) records.operationReplayFilms = { schemaVersion: 1, films: replay }
   else delete records.operationReplayFilms
+  if (scene.length) records.sceneVideoFilms = { schemaVersion: 1, films: scene }
+  else delete records.sceneVideoFilms
   manifest.requiredFeatures = [
     ...new Set([
-      ...(manifest.requiredFeatures ?? []).filter((feature) => feature !== 'research-film'),
-      ...(explanation.length ? ['research-film' as const] : [])
+      ...(manifest.requiredFeatures ?? []).filter(
+        (feature) => feature !== 'research-film' && feature !== 'scene-video-film'
+      ),
+      ...(explanation.length ? ['research-film' as const] : []),
+      ...(scene.length ? ['scene-video-film' as const] : [])
     ])
   ]
   await writeFile(join(directory, 'records.json'), JSON.stringify(records))
