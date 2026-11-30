@@ -16,7 +16,11 @@ import type { AcpBackendGenerationView } from './backend-generation-owner'
 import type { ContextWindowTurnHandle } from './context-usage-tracker'
 import { AcpPromptOutcomeFinalizer } from './prompt-outcome-finalizer'
 import type { ReadyPreparedPromptHandle } from './prompt-preparation-owner'
-import { AcpPromptTurnWorkflow, type AcpPromptTurnWorkflowOptions } from './prompt-turn-workflow'
+import {
+  AcpPromptTurnWorkflow,
+  attachScheduleTurnContext,
+  type AcpPromptTurnWorkflowOptions
+} from './prompt-turn-workflow'
 import { AcpProviderPromptExecutor } from './provider-prompt-executor'
 import { AcpProviderPromptSerializationOwner } from './provider-prompt-serialization-owner'
 import { AcpSessionAggregate } from './session-aggregate'
@@ -614,6 +618,49 @@ describe('Provider suspension for Session Plan review', () => {
         }
       })
     )
+  })
+})
+
+describe('attachScheduleTurnContext', () => {
+  const meta = { 'open-science/schedule-turn': 'schedule-turn-1' }
+
+  it('folds the turn metadata into the trailing block instead of appending an empty text block', () => {
+    const blocks = [
+      { type: 'text' as const, text: 'Hello' },
+      { type: 'text' as const, text: 'Provider content' }
+    ]
+    expect(attachScheduleTurnContext(blocks, '', meta)).toEqual([
+      { type: 'text', text: 'Hello' },
+      { type: 'text', text: 'Provider content', _meta: meta }
+    ])
+  })
+
+  it('appends a text block when the schedule text is non-empty', () => {
+    expect(
+      attachScheduleTurnContext([{ type: 'text' as const, text: 'Hello' }], 'wake note', undefined)
+    ).toEqual([
+      { type: 'text', text: 'Hello' },
+      { type: 'text', text: 'wake note' }
+    ])
+    expect(attachScheduleTurnContext('Hello', 'wake note', meta)).toEqual([
+      { type: 'text', text: 'Hello' },
+      { type: 'text', _meta: meta, text: 'wake note' }
+    ])
+  })
+
+  it.each([
+    { label: 'an empty string', content: '' },
+    { label: 'a whitespace-only string', content: ' \n' },
+    { label: 'an empty block array', content: [] }
+  ])('uses a schedule reminder or rejects $label', ({ content }) => {
+    expect(attachScheduleTurnContext(content, 'wake note', meta)).toEqual([
+      { type: 'text', text: 'wake note', _meta: meta }
+    ])
+    expect(() => attachScheduleTurnContext(content, '', meta)).toThrow(/empty prompt/i)
+  })
+
+  it('leaves the content unchanged when there is neither text nor metadata', () => {
+    expect(attachScheduleTurnContext('Hello', '', undefined)).toBe('Hello')
   })
 })
 

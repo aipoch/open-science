@@ -292,6 +292,29 @@ export const scheduleToolDescriptions = {
     'During a scheduled wake only: cancel future runs with close, or reschedule the next execution to a future Unix millisecond timestamp. Close records the task as cancelled, not completed, and does not stop this running turn. Do not close merely because the current run succeeded: one-time tasks complete automatically, and recurring tasks keep their schedule. The host selects the task. Supply the current private turnRef unless provided by the host. Instructions, script, limits and target cannot be changed here.'
 } satisfies Record<keyof typeof scheduleToolInputs, string>
 
+// Per-turn Schedule guidance injected into the provider prompt. The tool descriptions above carry
+// the general usage rules and, for open-science-agent, the host-supplied identity and idempotency
+// notice, so the prompt adds only what the model cannot recover elsewhere: the private turn ref for
+// other frameworks and the scheduled-wake reminder naming the current task and its rules.
+export function scheduleTurnPromptText(input: {
+  frameworkId: string
+  turnRef: string
+  scheduled?: { scheduleId: string }
+}): string {
+  const parts: string[] = []
+  if (input.frameworkId !== 'open-science-agent') {
+    parts.push(
+      `Supply this private turnRef in Schedule calls: ${input.turnRef}. For creation supply a stable requestId and reuse it for retries. Do not repeat the reference in replies.`
+    )
+  }
+  if (input.scheduled) {
+    parts.push(
+      `This wake belongs to schedule ${input.scheduled.scheduleId}. Report the result normally. One-time tasks complete automatically after a successful run; recurring tasks keep their schedule. Do not call close to mark this run complete. Use manage_current_schedule only to change the next run time or intentionally cancel future runs; close records the task as cancelled and does not stop this running turn.`
+    )
+  }
+  return parts.length ? `\n\n${parts.join(' ')}` : ''
+}
+
 export const scheduleHistoryRequestSchema = z.strictObject({
   projectId: id,
   sessionId: id.nullable(),
