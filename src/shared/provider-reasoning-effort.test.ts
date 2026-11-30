@@ -186,7 +186,11 @@ describe('resolveProviderReasoningEffortProfile', () => {
         }
       },
       'openai/gpt-5.4',
-      { supported: true, slots: ['minimal', 'low', 'medium', 'high', 'xhigh'] }
+      {
+        supported: true,
+        slots: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+        exactValues: ['minimal', 'low', 'medium', 'high', 'xhigh']
+      }
     ],
     [
       'local preset explicit off override over synced catalog reasoning levels',

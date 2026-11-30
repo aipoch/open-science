@@ -32,6 +32,7 @@ import type {
   ElicitationResponse
 } from '../../shared/acp'
 import { MAX_ACP_RUNTIME_EVENTS } from '../../shared/acp'
+import { REASONING_EFFORT_INTENTS } from '../../shared/model-preference-contract'
 import type { AgentUserChoiceRequest, AgentUserChoiceResult } from '../../shared/elicitation'
 import type { ResolvedReasoningEffort } from '@aipoch/providers'
 import type { MessageAttribution } from '../../shared/session-persistence'
@@ -868,6 +869,10 @@ class AcpRuntimeCoordinator {
     const target = request.agentTarget
     if (target && requiresTaskRunTracing(request)) requireTracingFramework(target.frameworkId)
     const ownerTarget = owner && this.runtimeTargets.get(owner)
+    const liveCodexEffort =
+      target?.reasoningEffort === 'default'
+        ? 'default'
+        : REASONING_EFFORT_INTENTS.find((intent) => intent === target?.reasoningEffort)
     const reuseCodexSession = Boolean(
       owner &&
       (!pinnedRuntime || pinnedRuntime === owner) &&
@@ -878,7 +883,7 @@ class AcpRuntimeCoordinator {
       target.model === ownerTarget.model &&
       owner.isSessionUsingFramework(request.sessionId, 'codex')
     )
-    if (reuseCodexSession && owner && target) {
+    if (reuseCodexSession && owner && liveCodexEffort !== undefined) {
       await this.waitForSessionDrain(owner, request.sessionId)
       if (
         this.findRuntimeForSession(request.sessionId) !== owner ||
@@ -888,8 +893,8 @@ class AcpRuntimeCoordinator {
       }
       if (
         (owner.getSessionReasoningEffort(request.sessionId) ?? ownerTarget?.reasoningEffort) !==
-          target.reasoningEffort &&
-        !(await owner.applySessionReasoningEffortChange(request.sessionId, target.reasoningEffort))
+          liveCodexEffort &&
+        !(await owner.applySessionReasoningEffortChange(request.sessionId, liveCodexEffort))
       ) {
         throw new Error(
           'The selected reasoning effort could not be applied to this Codex Session. Retry the change.'
@@ -898,7 +903,7 @@ class AcpRuntimeCoordinator {
     }
     const targetedRuntime =
       pinnedRuntime ??
-      (reuseCodexSession
+      (reuseCodexSession && liveCodexEffort !== undefined
         ? owner
         : target
           ? await this.runtimeForTarget(target, request.sessionId, request.cwd)

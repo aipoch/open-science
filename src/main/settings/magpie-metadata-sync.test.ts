@@ -4,6 +4,10 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { buildConfiguredModelCatalog } from '../../shared/configured-model-catalog'
+import {
+  resolveReasoningEffortControl,
+  resolveReasoningEffortValue
+} from '../../shared/reasoning-effort'
 import { configureTestElectronHost } from '../../../test/runtime-host'
 import { getAgentFramework } from '../agent-framework'
 
@@ -51,6 +55,7 @@ describe('Magpie local preset metadata sync and override layering', () => {
   })
 
   it('syncs full Magpie model metadata on draft refresh, persists via draftToken, and projects per-model capabilities', async () => {
+    const reasoningLevels = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
     const fetchMock = vi.fn<typeof fetch>(async (input) => {
       const url = String(input)
       if (url.endsWith('/models')) {
@@ -63,7 +68,7 @@ describe('Magpie local preset metadata sync and override layering', () => {
               context_window: 1_000_000,
               max_output_tokens: 128_000,
               reasoning: true,
-              reasoning_levels: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+              reasoning_levels: reasoningLevels,
               modalities: { input: ['text', 'image', 'video', 'audio'] }
             },
             {
@@ -103,7 +108,7 @@ describe('Magpie local preset metadata sync and override layering', () => {
       contextWindow: 1_000_000,
       maxOutputTokens: 128_000,
       supportsImageInput: true,
-      reasoningEffort: { supported: true, values: ['minimal', 'low', 'medium', 'high', 'xhigh'] }
+      reasoningEffort: { supported: true, values: reasoningLevels }
     })
 
     await module.upsertProvider({
@@ -135,10 +140,11 @@ describe('Magpie local preset metadata sync and override layering', () => {
       maxOutputTokens: 128_000,
       supportsImageInput: true
     })
-    expect(visionTarget.reasoningEffortProfile).toEqual({
-      supported: true,
-      slots: ['minimal', 'low', 'medium', 'high', 'xhigh']
-    })
+    const effortProfile = visionTarget.reasoningEffortProfile
+    const { options } = resolveReasoningEffortControl('default', effortProfile)
+    expect(options.map(({ value }) => value)).toEqual(reasoningLevels)
+    for (const option of options)
+      expect(resolveReasoningEffortValue(option.intent, effortProfile)).toBe(option.value)
 
     const textTarget = module.resolveRuntimeTarget(
       saved,

@@ -140,7 +140,7 @@ export const resolveProviderReasoningEffortProfile = (
           return resolveReasoningEffortProfile(effective.reasoningEffortPreset)
         }
         if (effective.reasoningEffort) {
-          return reasoningProfileFromCapability(effective.reasoningEffort)
+          return reasoningProfileFromCapability(effective.reasoningEffort, { exact: true })
         }
         return { supported: false }
       }
