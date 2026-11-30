@@ -93,6 +93,16 @@ export default function ManuscriptBlockControls({
     changed.current = onChange
   }, [onChange])
 
+  function syncColors(block: HTMLElement | null): void {
+    if (!block) return
+    const computed = getComputedStyle(block)
+    setColors({
+      ink: block.style.color || '',
+      fill: block.style.backgroundColor || '',
+      dark: computed.colorScheme === 'dark'
+    })
+  }
+
   function openMenu(open: boolean): void {
     const block = target.current
     if (open) {
@@ -447,16 +457,6 @@ export default function ManuscriptBlockControls({
     setMenu(null)
   }
 
-  function syncColors(block: HTMLElement | null): void {
-    if (!block) return
-    const computed = getComputedStyle(block)
-    setColors({
-      ink: block.style.color || '',
-      fill: block.style.backgroundColor || '',
-      dark: computed.colorScheme === 'dark'
-    })
-  }
-
   function addBlock(
     kind:
       | 'paragraph'
@@ -517,10 +517,6 @@ export default function ManuscriptBlockControls({
     changed.current()
     menuOwner.current = null
     setMenu(null)
-  }
-
-  function addBelow(): void {
-    addBlock('paragraph')
   }
 
   return (

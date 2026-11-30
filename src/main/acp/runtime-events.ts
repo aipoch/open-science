@@ -173,7 +173,9 @@ const normalizeMessageContent = (
     : { text: 'Agent image omitted because its type or size is unsupported.' }
 }
 
-const extractManuscriptProposal = (update: SessionNotification['update']) => {
+const extractManuscriptProposal = (
+  update: SessionNotification['update']
+): ReturnType<typeof sanitizeManuscriptProposal> => {
   const meta = (update as { _meta?: unknown })._meta
   if (!isRecord(meta)) return undefined
   return sanitizeManuscriptProposal(meta['open-science/manuscript-proposal'])

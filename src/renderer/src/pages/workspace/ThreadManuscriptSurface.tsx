@@ -128,7 +128,7 @@ export const ThreadManuscriptSurface = forwardRef<
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
-  const reportDirty = (next: boolean) => {
+  const reportDirty = (next: boolean): void => {
     dirtyRef.current = next
     setDirty(next)
     onDirtyChange(next)
@@ -138,18 +138,14 @@ export const ThreadManuscriptSurface = forwardRef<
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string>()
   const [conflictHead, setConflictHead] = useState<ManagedFileVersionDescriptor>()
-  const managedBaselineRef = useRef<
-    | {
-        source: 'artifact'
-        projectId: string
-        fileId: string
-        basedOnVersionId: string
-        expectedHeadVersionId: string
-      }
-    | undefined
-  >(undefined)
-  if (
-    !managedBaselineRef.current &&
+  type ManagedBaseline = {
+    source: 'artifact'
+    projectId: string
+    fileId: string
+    basedOnVersionId: string
+    expectedHeadVersionId: string
+  }
+  const deriveManagedBaseline = (): ManagedBaseline | undefined =>
     managedInspect &&
     projectId &&
     (item.source === undefined || item.source === 'artifact') &&
@@ -157,16 +153,18 @@ export const ThreadManuscriptSurface = forwardRef<
     /\.(md|markdown)$/iu.test(item.name) &&
     managedInspect.canEdit &&
     managedInspect.selectedVersionId === managedInspect.headVersionId
-  ) {
-    managedBaselineRef.current = {
-      source: 'artifact',
-      projectId,
-      fileId: item.managedFileId,
-      basedOnVersionId: managedInspect.selectedVersionId,
-      expectedHeadVersionId: managedInspect.headVersionId
-    }
-  }
-  const managedBaseline = managedBaselineRef.current
+      ? {
+          source: 'artifact',
+          projectId,
+          fileId: item.managedFileId,
+          basedOnVersionId: managedInspect.selectedVersionId,
+          expectedHeadVersionId: managedInspect.headVersionId
+        }
+      : undefined
+  const [managedBaselineState, setManagedBaseline] = useState<ManagedBaseline | undefined>(
+    deriveManagedBaseline
+  )
+  const managedBaseline = managedBaselineState ?? deriveManagedBaseline()
   const canPersist = managedBaseline !== undefined
   const save = async (): Promise<void> => {
     if (!canPersist || !managedBaseline || saving) return
@@ -199,13 +197,21 @@ export const ThreadManuscriptSurface = forwardRef<
         setSaveError(t('This file has a newer version.'))
         return
       }
+      const savedVersion = result.value.version
       pendingSaveRef.current = undefined
       setConflictHead(undefined)
       if (editorRef.current?.getMarkdown() !== content) return
       editorRef.current?.reset(content)
-      managedBaseline.basedOnVersionId = result.value.version.id
-      managedBaseline.expectedHeadVersionId = result.value.version.id
-      if (result.value.kind === 'created') onSaved?.(result.value.version)
+      setManagedBaseline((current) =>
+        current
+          ? {
+              ...current,
+              basedOnVersionId: savedVersion.id,
+              expectedHeadVersionId: savedVersion.id
+            }
+          : current
+      )
+      if (result.value.kind === 'created') onSaved?.(savedVersion)
     } catch {
       setSaveError(t('Changes could not be saved.'))
     } finally {
@@ -239,8 +245,15 @@ export const ThreadManuscriptSurface = forwardRef<
         if (!dirtyRef.current && outcome.result.version.id === outcome.result.headVersionId) {
           editorRef.current?.reset(matchingProposal.proposedContent)
           if (managedBaseline) {
-            managedBaseline.basedOnVersionId = outcome.result.version.id
-            managedBaseline.expectedHeadVersionId = outcome.result.version.id
+            setManagedBaseline((current) =>
+              current
+                ? {
+                    ...current,
+                    basedOnVersionId: outcome.result.version.id,
+                    expectedHeadVersionId: outcome.result.version.id
+                  }
+                : current
+            )
           }
           onSaved?.(outcome.result.version)
         }

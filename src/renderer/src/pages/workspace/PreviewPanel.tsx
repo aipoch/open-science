@@ -976,7 +976,8 @@ const PreviewPanelSurface = ({
     state.sessions.find((session) => session.id === selectedSessionId)
   )
   const [dismissedProposals, setDismissedProposals] = useState<ReadonlySet<string>>(() => new Set())
-  const proposalKey = (id: string) => JSON.stringify([selectedSession?.projectId, selectedSession?.id, id])
+  const proposalKey = (id: string): string =>
+    JSON.stringify([selectedSession?.projectId, selectedSession?.id, id])
   const resolvedProposalIds = new Set(selectedSession?.manuscriptProposalResolutions?.map(({ proposalId }) => proposalId))
   const activeItem = items.find((item) => item.id === activeItemId)
   const activeManuscriptProposal =

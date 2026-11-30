@@ -82,7 +82,11 @@ export const proposalSourceFromSession = (
 const operationIdForProposal = ({ id, target }: ManuscriptProposal): string =>
   `manuscript-proposal-${createHash('sha256').update(JSON.stringify([target.projectId, target.sessionId, target.source, target.fileId, id])).digest('hex')}`
 
-const writeRequest = (identity: ManagedFileIdentity, proposal: ManuscriptProposal, baseVersionId: string) => ({
+const writeRequest = (
+  identity: ManagedFileIdentity,
+  proposal: ManuscriptProposal,
+  baseVersionId: string
+): ManagedFileVersionSaveTextEditRequest => ({
   ...identity,
   basedOnVersionId: baseVersionId,
   expectedHeadVersionId: baseVersionId,

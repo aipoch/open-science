@@ -6,11 +6,15 @@ import type {
   ManuscriptProposalRejectOutcome,
   ManuscriptProposalReviewRequest
 } from '../../shared/manuscript-proposal'
-import type { PersistedChatSession } from '../../shared/session-persistence'
+import type { PersistedChatSession, ManuscriptProposalResolution } from '../../shared/session-persistence/session'
 import type { ManagedFileVersionService } from '../managed-file-versions/service'
 import type { ApplicationInvocation } from '../application-command-router'
 import { requireDesktopCaller } from '../caller-context'
-import { identityForProposal, ManuscriptProposalReview, proposalSourceFromSession } from './review'
+import {
+  identityForProposal,
+  ManuscriptProposalReview,
+  proposalSourceFromSession
+} from './review'
 
 const requestSchema = z
   .object({
@@ -57,7 +61,10 @@ const findProposal = (
     .map((message) => message.manuscriptProposal)
     .find((proposal): proposal is ManuscriptProposal => proposal?.id === proposalId)
 
-const resolutionFrom = (session: PersistedChatSession, proposalId: string) =>
+const resolutionFrom = (
+  session: PersistedChatSession,
+  proposalId: string
+): ManuscriptProposalResolution | undefined =>
   session.manuscriptProposalResolutions?.find((resolution) => resolution.proposalId === proposalId)
 
 const resolveSession = (
@@ -102,7 +109,10 @@ export const createManuscriptProposalCommands = (dependencies: {
     return loaded.session
   }
 
-  const makeReview = (session: PersistedChatSession, request: ManuscriptProposalReviewRequest) => {
+  const makeReview = (
+    session: PersistedChatSession,
+    request: ManuscriptProposalReviewRequest
+  ): ManuscriptProposalReview => {
     const source = proposalSourceFromSession(session, async (next) => {
       await dependencies.sessionAuthority.mutateRuntimeSession(
         { projectId: request.projectId, sessionId: request.sessionId },

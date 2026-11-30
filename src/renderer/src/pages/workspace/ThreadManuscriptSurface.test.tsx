@@ -72,7 +72,7 @@ const setup = (overrides?: {
   onConflict?: (version: ManagedFileVersionDescriptor) => void
   proposal?: ManuscriptProposal
   onDismissProposal?: (proposalId: string) => void
-}) => {
+}): ReturnType<typeof render> & { onDirtyChange: ReturnType<typeof vi.fn> } => {
   const onDirtyChange = vi.fn()
   window.api.managedFileVersions.saveTextEdit =
     overrides?.save ??

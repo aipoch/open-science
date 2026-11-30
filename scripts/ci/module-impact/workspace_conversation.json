@@ -163,7 +163,8 @@
       "src/renderer/src/pages/workspace/use-agent-authentication-recovery.test.tsx",
       "src/renderer/src/pages/workspace/use-transcript-window.test.tsx",
       "src/renderer/src/pages/workspace/SessionHistoryLoadButton.render.test.tsx",
-      "src/renderer/src/pages/workspace/WorkspaceActivityGroup.memo.render.test.tsx"
+      "src/renderer/src/pages/workspace/WorkspaceActivityGroup.memo.render.test.tsx",
+      "src/renderer/src/pages/workspace/ThreadManuscriptSurface.test.tsx"
     ],
     "contract": [
       "src/renderer/src/pages/workspace/DownloadSessionArtifactsDialog.interaction.test.tsx",
