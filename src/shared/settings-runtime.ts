@@ -5,7 +5,6 @@ export { DEFAULT_AGENT_FRAMEWORK_ID } from './agent-framework-id'
 export { LAB_PROVIDER_ID }
 import type { AgentFrameworkId, AgentModelRoute } from './agent-framework-id'
 import type { ModelProtocol, OfficialVendorId } from '@aipoch/providers'
-export { isReasoningEffort } from './model-preference-contract'
 import type {
   ProviderType,
   CodexSubscriptionAuthMode,

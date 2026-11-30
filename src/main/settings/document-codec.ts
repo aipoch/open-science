@@ -10,6 +10,7 @@ import { classificationSettingsSchema } from './classification-config'
 import type { GrantedLocalRoot } from '../../shared/local-fs'
 import { isAgentFrameworkId } from '../../shared/agent-framework-id'
 import { isLanguagePreference } from '../../shared/locale'
+import { isReasoningEffort } from '../../shared/model-preference-contract'
 import { normalizeNetworkProxySettings } from '../../shared/network-proxy'
 import type { NotebookLanguage } from '../../shared/notebook-language-contract'
 import { normalizeNotebookNetworkSettings } from '../../shared/notebook-network'
@@ -31,7 +32,6 @@ import {
   isClaudeSubscriptionProviderId,
   isCodexSubscriptionProvider,
   isCodexSubscriptionProviderId,
-  isReasoningEffort,
   SETTINGS_FILE_VERSION
 } from '../../shared/settings-runtime'
 import { isRecord } from '../value-guards'

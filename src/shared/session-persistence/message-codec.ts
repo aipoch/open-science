@@ -6,7 +6,8 @@ import {
 import type { AcpContextWindowSample, AcpModelCallUsage } from '../acp-usage-contract'
 import { sanitizeAnnotations } from '../annotations'
 import type { DelegatedCallerSource } from '../delegated-work-contract'
-import { type AgentFrameworkId, isReasoningEffort } from '../settings'
+import { isReasoningEffort } from '../model-preference-contract'
+import type { AgentFrameworkId } from '../settings'
 import type { PersistedUploadedAttachment } from '../uploads'
 import {
   sanitizeMessageImages,

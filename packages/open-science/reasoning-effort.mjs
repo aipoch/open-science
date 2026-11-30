@@ -1,7 +1,5 @@
-import { z } from 'zod'
-
-// Published independently from the desktop app; accepts the same relative and exact model effort values.
-export const reasoningEffortSchema = z.enum([
+// CLI 与 MCP 共用档位列表。CLI 启动时可以直接读取它，无需加载 Zod。
+export const REASONING_EFFORT_VALUES = Object.freeze([
   'default',
   'low',
   'medium',
