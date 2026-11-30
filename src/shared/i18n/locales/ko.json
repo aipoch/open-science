@@ -2139,6 +2139,7 @@
     "No browsers are waiting for approval.": "승인을 기다리는 브라우저가 없습니다.",
     "No checks recorded.": "기록된 검사가 없습니다.",
     "No compatible model": "호환되는 모델 없음",
+    "Lab has no models compatible with the current agent.": "Lab에 현재 에이전트와 호환되는 모델이 없습니다.",
     "No connectors added yet.": "아직 추가된 커넥터가 없습니다.",
     "No connectors match your search.": "검색과 일치하는 커넥터가 없습니다.",
     "No data yet.": "아직 데이터가 없습니다.",

@@ -2200,6 +2200,7 @@
     "No browsers are waiting for approval.": "Нет браузеров, ожидающих разрешения.",
     "No checks recorded.": "Проверок пока нет.",
     "No compatible model": "Нет совместимой модели",
+    "Lab has no models compatible with the current agent.": "В Lab нет моделей, совместимых с текущим агентом.",
     "No connectors added yet.": "Коннекторы пока не добавлены.",
     "No connectors match your search.": "Нет коннекторов, соответствующих вашему поиску.",
     "No data yet.": "Данных пока нет.",

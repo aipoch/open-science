@@ -43,7 +43,10 @@ import {
   resolveProviderReasoningEffortProfile
 } from '../../shared/provider-reasoning-effort'
 
-import { buildConfiguredModelUnavailableMessage } from '../../shared/failure/messages'
+import {
+  buildConfiguredModelUnavailableMessage,
+  LAB_NO_COMPATIBLE_MODEL_MESSAGE
+} from '../../shared/failure/messages'
 import type { ProviderView } from '../../shared/settings'
 import {
   isClaudeSubscriptionProvider,
@@ -203,11 +206,11 @@ class ProviderRuntimeProjectionOwner {
             framework
           )
       )
-      if (model)
-        return this.withFramework(
-          this.resolveProviderTarget(storedProvider, { kind: 'required', model }),
-          framework
-        )
+      if (!model) throw new Error(LAB_NO_COMPATIBLE_MODEL_MESSAGE)
+      return this.withFramework(
+        this.resolveProviderTarget(storedProvider, { kind: 'required', model }),
+        framework
+      )
     }
     // Native Codex owns an omitted default; the built-in Agent must pin its model before launch.
     const modelSelection =

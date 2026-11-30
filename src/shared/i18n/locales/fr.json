@@ -2197,6 +2197,7 @@
     "No browsers are waiting for approval.": "Aucun navigateur n'attend l'approbation.",
     "No checks recorded.": "Aucune vérification enregistrée.",
     "No compatible model": "Aucun modèle compatible",
+    "Lab has no models compatible with the current agent.": "Lab ne propose aucun modèle compatible avec l’agent actuel.",
     "No connectors added yet.": "Aucun connecteur ajouté pour l'instant.",
     "No connectors match your search.": "Aucun connecteur ne correspond à votre recherche.",
     "No data yet.": "Aucune donnée pour l'instant.",

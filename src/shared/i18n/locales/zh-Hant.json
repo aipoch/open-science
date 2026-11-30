@@ -2216,6 +2216,7 @@
     "No browsers are waiting for approval.": "沒有瀏覽器在等待核准。",
     "No checks recorded.": "未記錄任何檢查項目。",
     "No compatible model": "無相容模型",
+    "Lab has no models compatible with the current agent.": "Lab 沒有與目前智能體相容的模型。",
     "No connectors added yet.": "尚未新增連接器。",
     "No connectors match your search.": "沒有連接器符合你的搜尋。",
     "No data yet.": "暫無資料。",

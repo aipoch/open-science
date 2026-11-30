@@ -2124,6 +2124,7 @@
     "No browsers are waiting for approval.": "承認を待っているブラウザーはありません。",
     "No checks recorded.": "チェック記録はありません。",
     "No compatible model": "互換性のあるモデルがありません",
+    "Lab has no models compatible with the current agent.": "Lab に現在のエージェントと互換性のあるモデルがありません。",
     "No connectors added yet.": "まだコネクタは追加されていません。",
     "No connectors match your search.": "検索に一致するコネクタはありません。",
     "No data yet.": "まだデータがありません。",
