@@ -187,9 +187,11 @@ test('new Markdown publications replace the head while edits, restoration and dr
     await writeFile(executionPath, 'invalid execution record')
     await preview.getByRole('button', { name: `Open Provenance for ${name}` }).click()
     const invalid = page.getByTestId('artifact-provenance')
-    await expect(invalid.locator('[data-notice-level="error"]')).toContainText(
+    await expect(invalid.locator('[data-notice-level="error"]')).toHaveAttribute(
+      'aria-label',
       'Record validation failed for v1'
     )
+    await expect(invalid.locator('[role="alert"]')).toContainText('Record validation failed for v1')
     await expect(invalid.getByRole('button', { name: 'Generate script' })).toBeDisabled()
     await capture('version-v1-validation-error')
     await invalid.getByRole('button', { name: 'Close Provenance' }).click()
@@ -350,6 +352,15 @@ test('new Markdown publications replace the head while edits, restoration and dr
     true
   )
   await capture('version-v3-warning-narrow')
+  await page.setViewportSize({ width: 640, height: 320 })
+  await warning.focus()
+  await expect(tooltip).toBeVisible()
+  expect(
+    await tooltip.evaluate((element) => {
+      const style = window.getComputedStyle(element)
+      return style.overflowY === 'auto' && element.getBoundingClientRect().height <= 320
+    })
+  ).toBe(true)
 })
 
 test('legacy Markdown v3 opens from an old message card as current after restart', async ({

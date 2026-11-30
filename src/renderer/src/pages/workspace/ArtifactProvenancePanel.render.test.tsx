@@ -618,6 +618,9 @@ describe('ArtifactProvenancePanel', () => {
     expect(tip).not.toBeNull()
     expect(tip?.textContent).toBe('')
     expect(tip?.getAttribute('aria-label')).toBe('Execution evidence is incomplete for v1')
+    const liveStatus = container.querySelector('[role="status"]')
+    expect(liveStatus?.textContent).toContain('Execution evidence is incomplete for v1')
+    expect(liveStatus?.textContent).toContain('may have changed kernel state before stopping')
     const heading = [...container.querySelectorAll('h3')].find(
       (node) => node.textContent === 'Captured producer block'
     )
@@ -633,6 +636,9 @@ describe('ArtifactProvenancePanel', () => {
     expect(tooltip?.textContent).toContain('Execution evidence is incomplete for v1')
     expect(tooltip?.textContent).toContain('may have changed kernel state before stopping')
     expect(tooltip?.textContent).toContain('Run the producing task again')
+    expect(tooltip?.className).toContain('overflow-auto')
+    expect(tooltip?.className).toContain('max-h-[min(24rem,calc(100vh-2rem))]')
+    expect(tooltip?.className).not.toContain('overflow-hidden')
     const generate = [...container.querySelectorAll('button')].find(
       (button) => button.textContent === 'Generate script'
     )
@@ -643,12 +649,12 @@ describe('ArtifactProvenancePanel', () => {
   })
 
   it.each([
-    ['script-not-applicable', 'info', 'Script reconstruction is not applicable to v1'],
-    ['execution-unavailable', 'warning', 'Execution evidence is incomplete for v1'],
-    ['record-invalid', 'error', 'Record validation failed for v1']
+    ['script-not-applicable', 'info', 'status', 'Script reconstruction is not applicable to v1'],
+    ['execution-unavailable', 'warning', 'status', 'Execution evidence is incomplete for v1'],
+    ['record-invalid', 'error', 'alert', 'Record validation failed for v1']
   ] as const)(
-    'classifies %s as an icon-only tip and disables script generation',
-    async (reason, level, title) => {
+    'classifies %s as an icon-only tip with a %s live announcement and disables script generation',
+    async (reason, level, liveRole, title) => {
       act(() => root.unmount())
       getCodeReconstruction.mockResolvedValue({ state: 'unavailable', reason })
       root = createRoot(container)
@@ -659,6 +665,7 @@ describe('ArtifactProvenancePanel', () => {
       const tip = container.querySelector<HTMLButtonElement>(`button[data-notice-level="${level}"]`)
       expect(tip?.textContent).toBe('')
       expect(tip?.getAttribute('aria-label')).toBe(title)
+      expect(container.querySelector(`[role="${liveRole}"]`)?.textContent).toContain(title)
       await act(async () => {
         tip?.focus()
       })
@@ -700,34 +707,37 @@ describe('ArtifactProvenancePanel', () => {
       'supporting-code-incomplete',
       'A cell failed or was interrupted after changing Notebook state, or the retained code was truncated.'
     ]
-  ] as const)('shows evidence-specific scenarios in the hover tip for %s', async (reason, scenario) => {
-    act(() => root.unmount())
-    getCodeReconstruction.mockResolvedValue({ state: 'unavailable', reason })
-    root = createRoot(container)
-    await act(async () =>
-      root.render(<ArtifactProvenancePanel item={item} projectId="project-1" onClose={vi.fn()} />)
-    )
-    await flush()
-    const tip = container.querySelector<HTMLButtonElement>('button[data-notice-level="warning"]')!
-    expect(tip).not.toBeNull()
-    await act(async () => {
-      tip.focus()
-    })
-    await flush()
-    const tooltip = document.body.querySelector('[data-slot="tooltip-content"]')!
-    expect(tooltip).not.toBeNull()
-    expect(tooltip.textContent).toContain('Possible scenarios (not confirmed for this version)')
-    expect(tooltip.textContent).toContain(scenario)
-    expect(tooltip.textContent).toContain('What to do')
-    if (reason !== 'supporting-code-incomplete') {
-      expect(tooltip.textContent).not.toContain('A cell failed or was interrupted')
+  ] as const)(
+    'shows evidence-specific scenarios in the hover tip for %s',
+    async (reason, scenario) => {
+      act(() => root.unmount())
+      getCodeReconstruction.mockResolvedValue({ state: 'unavailable', reason })
+      root = createRoot(container)
+      await act(async () =>
+        root.render(<ArtifactProvenancePanel item={item} projectId="project-1" onClose={vi.fn()} />)
+      )
+      await flush()
+      const tip = container.querySelector<HTMLButtonElement>('button[data-notice-level="warning"]')!
+      expect(tip).not.toBeNull()
+      await act(async () => {
+        tip.focus()
+      })
+      await flush()
+      const tooltip = document.body.querySelector('[data-slot="tooltip-content"]')!
+      expect(tooltip).not.toBeNull()
+      expect(tooltip.textContent).toContain('Possible scenarios (not confirmed for this version)')
+      expect(tooltip.textContent).toContain(scenario)
+      expect(tooltip.textContent).toContain('What to do')
+      if (reason !== 'supporting-code-incomplete') {
+        expect(tooltip.textContent).not.toContain('A cell failed or was interrupted')
+      }
+      expect(
+        [...container.querySelectorAll('button')].find(
+          (button) => button.textContent === 'Generate script'
+        )?.disabled
+      ).toBe(true)
     }
-    expect(
-      [...container.querySelectorAll('button')].find(
-        (button) => button.textContent === 'Generate script'
-      )?.disabled
-    ).toBe(true)
-  })
+  )
 
   it('retains generation after an incomplete model response and offers download only after retry succeeds', async () => {
     generateCodeReconstruction.mockRejectedValueOnce(

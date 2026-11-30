@@ -445,11 +445,7 @@ const CodeReconstructionUnavailableTip = ({
   const [open, setOpen] = useState(false)
 
   const level: NoticeLevel =
-    reason === 'record-invalid'
-      ? 'error'
-      : reason === 'script-not-applicable'
-        ? 'info'
-        : 'warning'
+    reason === 'record-invalid' ? 'error' : reason === 'script-not-applicable' ? 'info' : 'warning'
 
   const title =
     reason === 'artifact-content-unavailable'
@@ -462,11 +458,14 @@ const CodeReconstructionUnavailableTip = ({
 
   const description = codeReconstructionUnavailableLabel(reason, t)
   const scenarios = executionEvidenceScenarios(reason, t)
-  const StatusIcon =
-    level === 'error' ? CircleAlert : level === 'info' ? Info : TriangleAlert
+  const StatusIcon = level === 'error' ? CircleAlert : level === 'info' ? Info : TriangleAlert
+  const liveRole = reason === 'record-invalid' ? 'alert' : 'status'
 
   return (
     <TooltipProvider delayDuration={150}>
+      <span className="sr-only" role={liveRole}>
+        {title} {description}
+      </span>
       <Tooltip open={open} onOpenChange={setOpen}>
         <TooltipTrigger asChild>
           <button
@@ -492,7 +491,7 @@ const CodeReconstructionUnavailableTip = ({
           side="bottom"
           align="start"
           sideOffset={6}
-          className="w-[340px] max-w-[calc(100vw-1rem)] rounded-[10px] border border-border bg-bg-000 p-3 text-left text-xs text-text-000 shadow-menu"
+          className="max-h-[min(24rem,calc(100vh-2rem))] w-[340px] max-w-[calc(100vw-1rem)] overflow-auto overflow-x-hidden rounded-[10px] border border-border bg-bg-000 p-3 text-left text-xs text-text-000 shadow-menu"
         >
           <div className="space-y-2.5 whitespace-normal [overflow-wrap:anywhere]">
             <div className="flex items-start gap-2">
