@@ -1,6 +1,17 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { routeSecondInstance } from './second-instance-router'
+import { planUpdateQuitRelaunch, routeSecondInstance } from './second-instance-router'
+
+it('defers a Windows ready-update launch until the quit owner forwards it', () => {
+  const relaunch = vi.fn()
+  const options = { platform: 'win32' as const, relaunch }
+  const offer = { current: '1.3.5', latest: '1.4.0', automaticDownloads: true }
+  expect(planUpdateQuitRelaunch({ ...offer, state: 'downloading' }, options)).toBeUndefined()
+  const forward = planUpdateQuitRelaunch({ ...offer, state: 'ready' }, options)
+  expect(relaunch).not.toHaveBeenCalled()
+  forward?.(['open-science://open'])
+  expect(relaunch).toHaveBeenCalledExactlyOnceWith(['open-science://open'])
+})
 
 const makeDeps = (): {
   ensureWebService: ReturnType<

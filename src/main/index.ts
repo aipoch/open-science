@@ -107,6 +107,7 @@ import { applyLinuxAppImageOnQuit, forwardLinuxAppImageLaunch } from './update/l
 import { loadLinuxBackgroundDownloads } from './update/linux-background-download'
 import { profileDownloadPreference } from './update/download-preference'
 import { currentApplicationShutdownTrigger } from './application-shutdown-trigger'
+import { planUpdateQuitRelaunch } from './second-instance-router'
 import { configureRuntimeMetadata } from './runtime-metadata'
 import { configureIpcHandlerRegistry, ipcMainHandle } from './ipc-handler-registry'
 import { configureCredentialStore, getCredentialStore } from './settings/credential-store-mode'
@@ -168,7 +169,8 @@ const bootstrapLog = createLogger('desktop-bootstrap')
 const webServiceLog = createLogger('web-service')
 // macOS can deliver a launch URL before ready or any asynchronous backend initialization.
 const browserImports = new BrowserImportLaunchRelay()
-let quittingImageLaunch: { requested: boolean; args: Set<string> } | undefined
+let quittingImageLaunch:
+  { requested: boolean; args: Set<string>; relaunch: (args: string[]) => void } | undefined
 app.on('open-url', (event, url) => {
   if (
     process.platform === 'darwin' &&
@@ -2114,15 +2116,26 @@ async function startDesktop(): Promise<void> {
     hasActiveReviewerWork: () => work?.reviewerActive ?? false,
     getActiveSettingsInstallId: () => work?.settingsInstallId,
     holdPendingLaunchOnQuit: () => {
-      if (
-        !(process.platform === 'linux' && process.env.APPIMAGE) &&
-        !macSparkle?.isReady(update.getStatus().latest)
-      )
-        return
-      if (quittingImageLaunch) return
-      const offer = update.getStatus()
-      if (offer.automaticDownloads && offer.state === 'ready' && !offer.recovery)
-        quittingImageLaunch = { requested: false, args: new Set() }
+      if (quittingImageLaunch || (process.platform === 'win32' && !desktopStable)) return
+      const appImage = process.env.APPIMAGE
+      const relaunch = planUpdateQuitRelaunch(update.getStatus(), {
+        platform: process.platform,
+        sparkle: macSparkle,
+        relaunch: (args) => app.relaunch({ args: [...credentialArgs, ...args] }),
+        forwardAppImage: appImage
+          ? (args) =>
+              forwardLinuxAppImageLaunch(
+                appImage,
+                [
+                  ...credentialArgs,
+                  ...(process.argv.includes('--no-sandbox') ? ['--no-sandbox'] : [])
+                ],
+                args,
+                installedLinuxImage
+              )
+          : undefined
+      })
+      if (relaunch) quittingImageLaunch = { requested: false, args: new Set(), relaunch }
     },
     resumePendingLaunchAfterCancelledQuit: () => {
       const deferred = quittingImageLaunch
@@ -2233,19 +2246,13 @@ async function startDesktop(): Promise<void> {
       relay?.uninstall()
     },
     forwardPendingLaunchOnExit: () => {
-      if (process.platform === 'darwin' && quittingImageLaunch?.requested) {
-        if (macSparkle?.canRelaunch())
-          app.relaunch({ args: [...credentialArgs, ...quittingImageLaunch.args] })
+      if (!quittingImageLaunch?.requested) return
+      if (
+        process.platform === 'win32' &&
+        (plannedRelaunch || updateCommitted || currentApplicationShutdownTrigger() !== 'quit')
+      )
         return
-      }
-      if (quittingImageLaunch?.requested && process.env.APPIMAGE) {
-        forwardLinuxAppImageLaunch(
-          process.env.APPIMAGE,
-          [...credentialArgs, ...(process.argv.includes('--no-sandbox') ? ['--no-sandbox'] : [])],
-          [...quittingImageLaunch.args],
-          installedLinuxImage
-        )
-      }
+      quittingImageLaunch.relaunch([...quittingImageLaunch.args])
     },
     beforeExit: async (cleanOrdinaryQuit) => {
       if (macSparkle && update.getStatus().state === 'downloading') await update.cancel()
