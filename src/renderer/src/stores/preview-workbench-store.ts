@@ -377,6 +377,20 @@ const createProjectFilesPreviewItem = (): PreviewToolItem => ({
   title: 'Files'
 })
 
+// Builds a stable Session-scoped Artifacts tab. The id is session-scoped so reopening from the
+// same Session's menus reuses one tab instead of stacking duplicates.
+export const createSessionArtifactsPreviewItem = (
+  sessionId: string,
+  projectId?: string
+): PreviewToolItem => ({
+  id: `tool:${sessionId}:artifacts`,
+  ...(projectId ? { projectId } : {}),
+  sessionId,
+  type: 'tool',
+  toolKind: 'session-artifacts',
+  title: 'Session artifacts'
+})
+
 const createProjectLibraryPreviewItem = (
   libraryScopeRequest?: PreviewToolItem['libraryScopeRequest']
 ): PreviewToolItem => ({

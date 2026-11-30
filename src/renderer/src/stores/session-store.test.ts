@@ -7720,6 +7720,7 @@ describe('session store public contract', () => {
       'src/renderer/src/pages/workspace/NotebookResourcePanel.tsx',
       'src/renderer/src/pages/workspace/PreviewFileSurface.tsx',
       'src/renderer/src/pages/workspace/ProjectComputeInbox.tsx',
+      'src/renderer/src/pages/workspace/SessionArtifactsPreview.tsx',
       'src/renderer/src/pages/workspace/SessionDiscussionSource.tsx',
       'src/renderer/src/pages/workspace/SessionHistoryLoadButton.tsx',
       'src/renderer/src/pages/workspace/SessionReplayPreview.tsx',

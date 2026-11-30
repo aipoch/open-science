@@ -75,6 +75,8 @@ export type PreviewToolItem = PreviewItemBase & {
     | 'subagents'
     | 'side-chat'
     | 'replay'
+    // A stable per-Session Artifacts tab: browses and previews one Session's generated files.
+    | 'session-artifacts'
   // A replay tab retains its source when the left-hand discussion selects another Session.
   replaySourceProjectId?: string
   replaySourceSessionId?: string

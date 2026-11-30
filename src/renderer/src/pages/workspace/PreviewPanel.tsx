@@ -322,9 +322,11 @@ const PreviewTab = ({
           ? t('Library')
           : tab.type === 'tool' && tab.toolKind === 'files'
             ? t('Files')
-            : tab.type === 'tool' && tab.toolKind === 'marketplace'
-              ? t('Resource center')
-              : tab.title
+            : tab.type === 'tool' && tab.toolKind === 'session-artifacts'
+              ? t('Session artifacts')
+              : tab.type === 'tool' && tab.toolKind === 'marketplace'
+                ? t('Resource center')
+                : tab.title
 
   return (
     <div
