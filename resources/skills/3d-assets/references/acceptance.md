@@ -1,6 +1,6 @@
 # Acceptance checks
 
-Open the delivered Artifact with networking disabled. Check the behaviors requested for this asset.
+Open the published HTML from a fresh directory containing only that file, with networking disabled. Check the behaviors requested for this asset.
 
 | Applies to           | Check                                                                                                                                               | Evidence of success                                                                                                                                            |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |

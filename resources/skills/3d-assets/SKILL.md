@@ -47,6 +47,8 @@ For exhibits that let the viewer inspect figures, tables, papers or Notebook res
 
 ## Publish the HTML scene
 
+Build the offline preview as one self-contained HTML file. Inline its scripts and styles, and embed any models, textures, fonts or reader content it loads. `write_artifact_file` publishes one file per call, including when given a local path.
+
 For a small, self-contained scene, pass the complete HTML to `write_artifact_file`:
 
 ```json
@@ -59,4 +61,4 @@ For a small, self-contained scene, pass the complete HTML to `write_artifact_fil
 
 For a scene assembled on disk, pass `source: { kind: 'localPath', path: scenePath }` and the producing run's ID as `producerRunId`.
 
-Deliver the editable source with the offline preview. Apply the [acceptance checks](references/acceptance.md) that cover the delivered asset and its requested interactions.
+If the editable source is separate from the preview, deliver it as an additional Artifact. Apply the [acceptance checks](references/acceptance.md) to the published preview and its requested interactions.
