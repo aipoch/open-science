@@ -8,9 +8,7 @@ const {
   nativeIsolatedOpaqueRasterPngSafe,
   nativeIsolatedRasterImagePng,
   nativeIsolatedRasterCropMetadata
-} = await import(
-  pathToFileURL(resolve('resources/figure/native-opaque-raster-crop.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native-opaque-raster-crop.mjs')).href)
 const { anonymousIsolatedForm } = await import(
   pathToFileURL(resolve('test/fixtures/isolated-form-figure.mjs')).href
 )

@@ -1,6 +1,9 @@
 import type { PDFDocumentProxy, PDFPageProxy, getDocument } from 'pdfjs-dist'
 import { createAuxiliaryNativeExclusionReader } from '../native/auxiliary-ink.js'
-import { isNativeFormBBoxExclusion, readNativeFormClippedText } from '../native/form-clipped-text.js'
+import {
+  isNativeFormBBoxExclusion,
+  readNativeFormClippedText
+} from '../native/form-clipped-text.js'
 import { getPdfTranslationLayoutSnapshot } from './snapshot.js'
 import type { PdfTranslationSource } from './source.js'
 

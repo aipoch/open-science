@@ -3,9 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 
 const { refineTable } = await import(
-  pathToFileURL(
-    resolve(process.env.PDF_SCALE_REFINE_MODULE ?? 'resources/table/refine.mjs')
-  ).href
+  pathToFileURL(resolve(process.env.PDF_SCALE_REFINE_MODULE ?? 'resources/table/refine.mjs')).href
 )
 const { recoverRuledScaleCohortGrid } = await import(
   pathToFileURL(resolve('resources/table/grids/scale-cohort-grid.mjs')).href

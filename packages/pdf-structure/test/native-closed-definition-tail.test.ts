@@ -5,9 +5,7 @@ import { resolve } from './paths'
 const { findClosedDefinitionTailFrame, recoverClosedDefinitionTail } = await import(
   pathToFileURL(resolve('resources/display/closed-definition-tail.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { recoverClosedCellGrid } = await import(
   pathToFileURL(resolve('resources/table/grids/ruled-column-grid.mjs')).href
 )

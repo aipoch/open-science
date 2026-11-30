@@ -3,9 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { recoverRuledComparisonRecords } = await import(
   pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
 )

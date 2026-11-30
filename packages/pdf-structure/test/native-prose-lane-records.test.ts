@@ -3,9 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { readPdfFixture } from './read-fixture'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 type Token = { text: string; rect: number[]; height: number; baseline: number; horizontal: boolean }
 const token = (text: string, x: number, y: number, w: number): Token => ({
   text,

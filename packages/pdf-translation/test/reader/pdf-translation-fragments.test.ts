@@ -1,5 +1,8 @@
 import { expect, it } from 'vitest'
-import { createPdfTranslationSource, type PdfTranslationFragment } from '../../src/reader/extraction/source.js'
+import {
+  createPdfTranslationSource,
+  type PdfTranslationFragment
+} from '../../src/reader/extraction/source.js'
 import { pdfTranslationLayoutFragments } from '../../src/reader/extraction/fragments.js'
 
 it.each(['free', 'neighbor', 'figure', 'other-column'] as const)(

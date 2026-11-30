@@ -653,9 +653,7 @@ it('leaves already covered column labels and all other rows unchanged', () => {
   expect(result.grid.filter((r: string[]) => r[1] === '(1)')).toHaveLength(1)
 })
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 
 const fixture = (): ReturnType<typeof JSON.parse> => {
   let index = 0

@@ -11,9 +11,7 @@ const { nativeCertifiedFigurePixelCrop, nativeCertifiedFigurePixelPngSafe } = aw
 const { createNativeFigurePaintCertificate } = await import(
   pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
-const { renderPdfCrop } = await import(
-  pathToFileURL(resolve('resources/shared/crop.mjs')).href
-)
+const { renderPdfCrop } = await import(pathToFileURL(resolve('resources/shared/crop.mjs')).href)
 
 it('retains both whole native subcaptions after an independent earlier table', async () => {
   const f = await anonymousSeparatedTableCaption()

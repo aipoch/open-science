@@ -567,9 +567,7 @@ it.each([
     { installPdfCanvasReset: installCanvasReset } = await import(
       new URL('../resources/runtime/canvas-reset.mjs', import.meta.url).href
     )
-  const source = (
-    await readFile(new URL('../resources/runtime/onnx.mjs', import.meta.url), 'utf8')
-  )
+  const source = (await readFile(new URL('../resources/runtime/onnx.mjs', import.meta.url), 'utf8'))
     .replace(/^import\b[\s\S]*?from ['"][^'"]+['"]\n/gm, '')
     .replace(
       'await import(pathToFileURL(runtimeEntry).href)',

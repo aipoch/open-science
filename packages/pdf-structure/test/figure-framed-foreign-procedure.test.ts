@@ -13,9 +13,7 @@ const { nativeCertifiedFigurePixelCrop, nativeCertifiedFigurePixelPngSafe } = aw
 const { createNativeFigurePaintCertificate, nativeFigurePaintCertificateData } = await import(
   pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
-const { renderPdfCrop } = await import(
-  pathToFileURL(resolve('resources/shared/crop.mjs')).href
-)
+const { renderPdfCrop } = await import(pathToFileURL(resolve('resources/shared/crop.mjs')).href)
 const { nativeFramedForeignProcedureTopCrop } = await import(
   pathToFileURL(resolve('resources/figure/native/foreign-procedure-scope.mjs')).href
 )

@@ -2,8 +2,7 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
-const url = (name: string): string =>
-  pathToFileURL(resolve(`resources/${name}.mjs`)).href
+const url = (name: string): string => pathToFileURL(resolve(`resources/${name}.mjs`)).href
 const { findCaptionCandidates } = await import(url('caption/group'))
 const { refineTable, hasTableEvidence } = await import(url('table/refine'))
 it.each([

@@ -11,9 +11,7 @@ const { recoverNativeHeaderGrid } = await import(
 )
 const { refineTable } = await import(
   pathToFileURL(
-    resolve(
-      process.env.PDF_HEADER_REFINE_REPLAY_MODULE ?? 'resources/table/refine.mjs'
-    )
+    resolve(process.env.PDF_HEADER_REFINE_REPLAY_MODULE ?? 'resources/table/refine.mjs')
   ).href
 )
 const fixture = (): ReturnType<typeof JSON.parse> => {

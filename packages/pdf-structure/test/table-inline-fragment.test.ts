@@ -27,9 +27,7 @@ it('attaches a lowered glyph to its record and never expands over a separate val
 })
 
 it('realigns a final numeric row when only its raised marker lies inside the predicted band', async () => {
-  const { refineTable } = await import(
-    pathToFileURL(resolve('resources/table/refine.mjs')).href
-  )
+  const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
   const token = (text: string, x: number, y: number, width = 30, height = 10): object => ({
     text,
     rect: [x, y, x + width, y + height],

@@ -19,9 +19,7 @@ const {
   nativeClosedProgramPixelCrop,
   nativeClosedPaintPixelCrop,
   nativeSavedPaintPixelCrop
-} = await import(
-  pathToFileURL(resolve('resources/figure/native/closed-program.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native/closed-program.mjs')).href)
 
 it('recovers complete outlined native labels through a separate image-only proof', () => {
   const a = anonymousFillStrokeTextFigure().args,

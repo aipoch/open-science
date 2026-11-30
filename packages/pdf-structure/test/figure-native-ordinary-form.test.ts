@@ -11,9 +11,7 @@ const { nativeRecoveryFigureCrop, nativeRecoveryFigurePngSafe } = await import(
 const { nativePageTextPacketInventory } = await import(
   pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
-const { renderPdfCrop } = await import(
-  pathToFileURL(resolve('resources/shared/crop.mjs')).href
-)
+const { renderPdfCrop } = await import(pathToFileURL(resolve('resources/shared/crop.mjs')).href)
 const { tableTextToken, nativeFigureLabelBounds } = await import(
   pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )

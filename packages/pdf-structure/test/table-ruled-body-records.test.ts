@@ -3,8 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 import { readPdfFixture } from './read-fixture'
 
-const runtime = (name: string): string =>
-  pathToFileURL(resolve(`resources/${name}.mjs`)).href
+const runtime = (name: string): string => pathToFileURL(resolve(`resources/${name}.mjs`)).href
 const { refineTable } = await import(runtime('table/refine'))
 const { recoverRuledBodyRecords } = await import(runtime('table/grids/ruled-body-records'))
 const load = (name: string): ReturnType<typeof JSON.parse> =>

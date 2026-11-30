@@ -11,9 +11,7 @@ const {
   nativeRasterPeerOwnership,
   nativeRasterCaptionPacket,
   nativeWhiteBackedTiledFigures
-} = await import(
-  pathToFileURL(resolve('resources/figure/native-raster-peer-ownership.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native-raster-peer-ownership.mjs')).href)
 function fixture(): ReturnType<typeof JSON.parse> {
   const captions = [
     { page: 1, lines: ['Fig. 1: First independent plate.'], rect: [30, 330, 280, 340] },

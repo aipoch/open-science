@@ -38,9 +38,7 @@ it.each(['single-acronym', 'prose-headings', 'inside-table', 'distant-paragraph'
 )
 
 it('keeps definition text out of data cells and clears the clipped-note warning', async () => {
-  const { refineTable } = await import(
-    pathToFileURL(resolve('resources/table/refine.mjs')).href
-  )
+  const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
   const x = load(),
     notes = associateTableNotes(x.page, x.tables, x.rules)
   for (const [index, name] of ['ruled-time-series', 'ruled-time-comparisons'].entries()) {

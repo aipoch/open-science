@@ -7,9 +7,7 @@ const {
   nativePairedRasterTailCrop,
   nativePairedRasterTailCropRect,
   nativePairedRasterTailPngSafe
-} = await import(
-  pathToFileURL(resolve('resources/figure/native/paired-raster-tail.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native/paired-raster-tail.mjs')).href)
 const { nativeCompleteFormCropPngSafe } = await import(
   pathToFileURL(resolve('resources/figure/native/complete-form.mjs')).href
 )

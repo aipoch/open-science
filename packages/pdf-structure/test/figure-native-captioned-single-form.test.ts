@@ -11,9 +11,7 @@ const { nativeCertifiedFigurePixelCrop, nativeCertifiedFigurePixelPngSafe } = aw
 const { createNativeFigurePaintCertificate, nativePageTextPacketInventory } = await import(
   pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
-const { renderPdfCrop } = await import(
-  pathToFileURL(resolve('resources/shared/crop.mjs')).href
-)
+const { renderPdfCrop } = await import(pathToFileURL(resolve('resources/shared/crop.mjs')).href)
 const crop = (f, tables = []): ReturnType<typeof nativeCertifiedFigurePixelCrop> =>
   nativeCertifiedFigurePixelCrop(
     f.page,

@@ -71,9 +71,7 @@ it('preserves single-page captions and unavailable page geometry without inventi
   restoreCaptionCoordinates(unknown, pages)
   expect(unknown).toEqual(before)
 })
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 it('orients a short count-mean-range continuation despite upright manuscript margins', () => {
   const f = readPdfFixture(
     resolve('test/fixtures/rotated-count-mean-range-beside-manuscript-margins.jsonl')

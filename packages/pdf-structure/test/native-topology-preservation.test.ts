@@ -16,9 +16,7 @@ const { recoverNativeTextRecordGrid } = await import(
 const { nativeTableSourceConflicts } = await import(
   pathToFileURL(resolve('resources/table/source-integrity.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 type Fixture = ReturnType<typeof JSON.parse>
 const columnFixture = (fused: boolean): Fixture => {
   const items: Fixture[] = [],

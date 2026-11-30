@@ -2,8 +2,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 import { readPdfFixture } from './read-fixture'
-const runtime = (name: string): string =>
-  pathToFileURL(resolve(`resources/${name}.mjs`)).href
+const runtime = (name: string): string => pathToFileURL(resolve(`resources/${name}.mjs`)).href
 const { refineTable } = await import(runtime('table/refine'))
 const { recoverDemographicRecords } = await import(runtime('table/grids/record-grid'))
 const { recoverNativeHeaderGrid, recoverClippedColumnHeader } = await import(

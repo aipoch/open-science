@@ -6,9 +6,7 @@ import { readPdfFixture } from './read-fixture'
 const { recoverRuledColumnGrid } = await import(
   pathToFileURL(resolve('resources/table/grids/ruled-column-grid.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const fixture = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/two-tier-header-font-box-grazing-native-opening.jsonl'))
 

@@ -2,9 +2,7 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 it('owns wrapped outcome labels and between-group estimates across alternating cohort rows', () => {
   const f = readPdfFixture(
     resolve('test/fixtures/alternating-cohort-pairs-with-shared-between-group-statistics.jsonl')

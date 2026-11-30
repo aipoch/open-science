@@ -2,9 +2,7 @@ import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 
 // Three biomarker groups and a total, each with count/percentage physical rows.
 // Model rows omit a count, a percentage, the top header and the final percentage.

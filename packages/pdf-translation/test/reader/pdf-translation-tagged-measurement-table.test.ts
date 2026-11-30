@@ -3,7 +3,10 @@ import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import type { TextItem } from 'pdfjs-dist/types/src/display/api.js'
 import { preservePdfFigureSources } from '../../src/reader/structure/figure-source.js'
-import { createPdfTranslationSource, type PdfTranslationSource } from '../../src/reader/extraction/source.js'
+import {
+  createPdfTranslationSource,
+  type PdfTranslationSource
+} from '../../src/reader/extraction/source.js'
 
 it.each(['complete', 'missing-carrier'] as const)(
   'keeps tagged measurement columns independent (%s)',

@@ -4,7 +4,12 @@ import { nativePageTextPacketInventory } from './plot-labels.mjs'
 import { nativeFigureLabelBounds } from '../crop-geometry.mjs'
 import { nativeFigurePathPaint } from './complete-form.mjs'
 import { unionRects as union } from '../../shared/geometry.mjs'
-import { containsRect, intersectionArea, rawRectArea, rectsIntersect } from '../../shared/geometry.mjs'
+import {
+  containsRect,
+  intersectionArea,
+  rawRectArea,
+  rectsIntersect
+} from '../../shared/geometry.mjs'
 const expand = (r, n) => r.map((v, i) => v + (i < 2 ? -n : n))
 const explicitMetrics = (s) =>
   Number.isFinite(s?.ascent) &&

@@ -7,9 +7,7 @@ const {
   nativeCaptionedIndexedVectorPanels,
   nativeCaptionedVectorBarChart,
   nativeCaptionedVectorBarPanels
-} = await import(
-  pathToFileURL(resolve('resources/figure/native/captioned-illustration.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native/captioned-illustration.mjs')).href)
 const { associateFigures } = await import(
   pathToFileURL(resolve('resources/figure/association.mjs')).href
 )

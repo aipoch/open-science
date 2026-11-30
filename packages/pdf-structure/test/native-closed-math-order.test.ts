@@ -5,9 +5,7 @@ import { readPdfFixture } from './read-fixture'
 const { proveNativeClosedMathOrder, recoverNativeClosedMathRuns } = await import(
   pathToFileURL(resolve('resources/display/native-closed-math-order.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 type Token = { text: string; rect: number[]; baseline: number; height: number; horizontal: boolean }
 const fixture = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(

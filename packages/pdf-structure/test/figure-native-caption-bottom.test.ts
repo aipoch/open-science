@@ -3,9 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { resolve } from './paths'
 
-const geometry = await import(
-  pathToFileURL(resolve('resources/figure/crop-geometry.mjs')).href
-)
+const geometry = await import(pathToFileURL(resolve('resources/figure/crop-geometry.mjs')).href)
 const { tableTextToken } = await import(
   pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )

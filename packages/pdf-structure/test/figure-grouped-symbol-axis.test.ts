@@ -17,9 +17,7 @@ const {
   nativePageTextPacketInventory,
   nativeTypedPlotPacketInventory,
   nativeGroupedAxisPacketInventory
-} = await import(
-  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href)
 const { nativeCompleteFormCropPngSafe } = await import(
   pathToFileURL(resolve('resources/figure/native/complete-form.mjs')).href
 )

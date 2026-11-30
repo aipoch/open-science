@@ -1,9 +1,7 @@
 import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { recoverWrappedSummaryGrid } = await import(
   pathToFileURL(resolve('resources/table/grids/wrapped-summary-grid.mjs')).href
 )

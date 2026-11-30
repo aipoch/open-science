@@ -5,9 +5,7 @@ import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 const { anonymousMeasuredHeadingOwners } = await import(
   pathToFileURL(resolve('test/fixtures/native-measured-heading-owners.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { repairNativeMeasuredHeadingOwners } = await import(
   pathToFileURL(resolve('resources/table/headers/native-measured-heading-owners.mjs')).href
 )

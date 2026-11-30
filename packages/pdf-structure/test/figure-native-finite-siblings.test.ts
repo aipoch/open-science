@@ -14,9 +14,7 @@ const {
   nativeOwnedFigureTopLabel,
   nativeOwnedRasterPaletteTitle,
   nativeOwnedPairedFacePanelKeys
-} = await import(
-  pathToFileURL(resolve('resources/figure/native-owned-figure-labels.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native-owned-figure-labels.mjs')).href)
 const {
   nativeCaptionedAlignedRasterPair,
   nativeCaptionedKeyedRasterTriple,
@@ -28,9 +26,7 @@ const {
   nativeCaptionedRasterCompositeGrid,
   nativeCaptionedPairedRasterGrid,
   nativeRepeatedRasterPaletteTail
-} = await import(
-  pathToFileURL(resolve('resources/figure/native/captioned-illustration.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native/captioned-illustration.mjs')).href)
 const { nativeFigureRunningHead } = await import(
   pathToFileURL(resolve('resources/figure/native/plot-bands.mjs')).href
 )

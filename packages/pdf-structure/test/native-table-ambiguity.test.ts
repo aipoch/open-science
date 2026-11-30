@@ -2,15 +2,15 @@ import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const {
   detectNativeTableAmbiguity,
   hasDisjointNativeTableSlots,
   hasNativeMergedFractionRecords,
   hasClippedNativeHeading
-} = await import(pathToFileURL(resolve('resources/table/conflicts/native-table-ambiguity.mjs')).href)
+} = await import(
+  pathToFileURL(resolve('resources/table/conflicts/native-table-ambiguity.mjs')).href
+)
 type Data = ReturnType<typeof JSON.parse>
 
 function closedSplitRecord(): Data {

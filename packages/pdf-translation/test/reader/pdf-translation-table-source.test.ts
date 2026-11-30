@@ -19,7 +19,10 @@ import {
 } from '../../src/reader/structure/figure-source.js'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { applyPdfContentFirstPolicy } from '../../src/reader/extraction/content-policy.js'
-import { bindPdfTranslation, createPdfTranslationSource } from '../../src/reader/extraction/source.js'
+import {
+  bindPdfTranslation,
+  createPdfTranslationSource
+} from '../../src/reader/extraction/source.js'
 import type { PdfTranslationExtraction } from '../../src/reader/extraction/extraction.js'
 import { parsePdfStructureResult, type PdfStructureResult } from '@aipoch/pdf-structure/result'
 

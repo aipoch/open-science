@@ -2,8 +2,13 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 
-const { unionRects: union, containsRect, rectsIntersect, hasPositiveOverlap, intersectionArea } =
-  await import(pathToFileURL(resolve('resources/shared/geometry.mjs')).href)
+const {
+  unionRects: union,
+  containsRect,
+  rectsIntersect,
+  hasPositiveOverlap,
+  intersectionArea
+} = await import(pathToFileURL(resolve('resources/shared/geometry.mjs')).href)
 const { upperMedian } = await import(pathToFileURL(resolve('resources/shared/stats.mjs')).href)
 
 it('unions dense vector plots without expanding rectangles into call arguments', () => {

@@ -3,9 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const {
   splitRuledComparisonSections,
   groupRuledComparisonSections,
@@ -19,9 +17,7 @@ const {
   recoverRuledDoseNoteCrop,
   recoverRuledDefinitionNoteCrop
 } = await import(pathToFileURL(resolve('resources/table/notes/associate.mjs')).href)
-const { groupTableParts } = await import(
-  pathToFileURL(resolve('resources/table/group.mjs')).href
-)
+const { groupTableParts } = await import(pathToFileURL(resolve('resources/table/group.mjs')).href)
 const fixture = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures', name + '.jsonl'))
 

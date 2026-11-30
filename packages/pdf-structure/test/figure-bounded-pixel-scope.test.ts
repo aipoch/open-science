@@ -7,15 +7,9 @@ const { anonymousBoundedPixelProgram } = await import(
   pathToFileURL(resolve('test/fixtures/native-bounded-pixel-program.mjs')).href
 )
 const { nativeBoundedProgramPixelCrop: crop, nativeBoundedProgramPixelPngSafe: safe } =
-  await import(
-    pathToFileURL(resolve('resources/figure/native/bounded-scope.mjs')).href
-  )
-const { renderPdfCrop } = await import(
-  pathToFileURL(resolve('resources/shared/crop.mjs')).href
-)
-const labels = await import(
-  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
-)
+  await import(pathToFileURL(resolve('resources/figure/native/bounded-scope.mjs')).href)
+const { renderPdfCrop } = await import(pathToFileURL(resolve('resources/shared/crop.mjs')).href)
+const labels = await import(pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href)
 const { OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs')
 const whole = await import(
   pathToFileURL(resolve('resources/figure/native/whole-paint-scope.mjs')).href

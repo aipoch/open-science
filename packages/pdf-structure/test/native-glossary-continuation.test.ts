@@ -21,9 +21,7 @@ it('keeps a centered digit-prefixed glossary and its unfinished definition acros
 const { recoverCenteredRuledGlossaries } = await import(
   pathToFileURL(resolve('resources/table/notes/note-blocks.mjs')).href
 )
-const { groupPageLines } = await import(
-  pathToFileURL(resolve('resources/caption/group.mjs')).href
-)
+const { groupPageLines } = await import(pathToFileURL(resolve('resources/caption/group.mjs')).href)
 it.each([
   'missing closing',
   'uncited keys',

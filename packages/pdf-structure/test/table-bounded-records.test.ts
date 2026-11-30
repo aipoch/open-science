@@ -2,9 +2,7 @@ import { readPdfFixture } from './read-fixture'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { recoverNumberedMatrix } = await import(
   pathToFileURL(resolve('resources/table/grids/numbered-matrix.mjs')).href
 )

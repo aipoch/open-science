@@ -1,5 +1,9 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
-import { rectArea as area, intersectionArea as intersection, unionRects as union } from '../shared/geometry.mjs'
+import {
+  rectArea as area,
+  intersectionArea as intersection,
+  unionRects as union
+} from '../shared/geometry.mjs'
 // Source coordinates are viewport units. This proves a complete table image;
 // overlapping native panel frames do not supply inferred cell boundaries.
 export function nativeRepeatedMatrixCandidate(items, rules, captions, width, height) {

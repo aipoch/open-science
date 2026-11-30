@@ -22,9 +22,7 @@ const {
   nativeClosedProgramPixelPngSafe,
   nativeCaptionedProgramPixelCrop,
   nativeCaptionedProgramPixelPngSafe
-} = await import(
-  pathToFileURL(resolve('resources/figure/native/closed-program.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native/closed-program.mjs')).href)
 const { nativeClosedSaveFigureCrop } = await import(
   pathToFileURL(resolve('resources/figure/native/closed-save.mjs')).href
 )

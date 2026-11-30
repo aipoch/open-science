@@ -8,9 +8,7 @@ const { anonymousForeignProcedureFigure } = await import(
 const { nativeCertifiedFigurePixelCrop, nativeCertifiedFigurePixelPngSafe } = await import(
   pathToFileURL(resolve('resources/figure/native/whole-paint-scope.mjs')).href
 )
-const { renderPdfCrop } = await import(
-  pathToFileURL(resolve('resources/shared/crop.mjs')).href
-)
+const { renderPdfCrop } = await import(pathToFileURL(resolve('resources/shared/crop.mjs')).href)
 const { createNativeFigurePaintCertificate } = await import(
   pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )

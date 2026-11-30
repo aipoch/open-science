@@ -21,12 +21,7 @@ async function fixture(program: string): Promise<string> {
   await mkdir(temporary, { recursive: true })
   const root = await mkdtemp(join(temporary, 'onnx-process-'))
   directories.push(root)
-  for (const name of [
-    'onnx-process.mjs',
-    'runtime/onnx-host.mjs',
-    'host.mjs',
-    'scratch.mjs'
-  ]) {
+  for (const name of ['onnx-process.mjs', 'runtime/onnx-host.mjs', 'host.mjs', 'scratch.mjs']) {
     await cp(new URL(`../resources/${name}`, import.meta.url), join(root, name))
   }
   await writeFile(

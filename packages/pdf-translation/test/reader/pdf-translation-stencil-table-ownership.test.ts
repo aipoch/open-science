@@ -2,7 +2,10 @@ import { expect, it } from 'vitest'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import type { PDFPageProxy } from 'pdfjs-dist'
 import { preservePdfFigureSources } from '../../src/reader/structure/figure-source.js'
-import { createPdfTranslationSource, type PdfTranslationFragment } from '../../src/reader/extraction/source.js'
+import {
+  createPdfTranslationSource,
+  type PdfTranslationFragment
+} from '../../src/reader/extraction/source.js'
 
 it.each(['complete', 'missing separator', 'text mismatch', 'header and data separated'] as const)(
   'retains a proved stencil table when an owner spans the header separator (%s)',

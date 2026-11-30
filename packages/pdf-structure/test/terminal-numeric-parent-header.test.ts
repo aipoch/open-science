@@ -8,9 +8,7 @@ const { anonymousTerminalNumericParentHeader } = await import(
 const header = await import(
   pathToFileURL(resolve('resources/table/headers/native-header-ownership.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 
 it('retains the complete common parent above three dose leaves without changing whole body Sources', async () => {
   const f = await anonymousTerminalNumericParentHeader()

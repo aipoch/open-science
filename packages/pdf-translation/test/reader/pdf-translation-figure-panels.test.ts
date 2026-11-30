@@ -13,7 +13,10 @@ import {
   applyCachedPdfFigureSources,
   preservePdfFigureSources
 } from '../../src/reader/structure/figure-source.js'
-import { nativeFigurePanels, retainNativeFigurePanels } from '../../src/reader/structure/figure-panels.js'
+import {
+  nativeFigurePanels,
+  retainNativeFigurePanels
+} from '../../src/reader/structure/figure-panels.js'
 import { createPdfTranslationSource } from '../../src/reader/extraction/source.js'
 
 async function fixture(

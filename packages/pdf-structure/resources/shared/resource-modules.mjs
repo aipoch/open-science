@@ -1,4 +1,5 @@
 // @ts-check
+/* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { readdir } from 'node:fs/promises'
 
 /**

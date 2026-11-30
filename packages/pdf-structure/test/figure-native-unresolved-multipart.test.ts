@@ -10,9 +10,7 @@ const { nativeCertifiedFigurePixelCrop, nativeCertifiedFigurePixelPngSafe } = aw
 const { createNativeFigurePaintCertificate } = await import(
   pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
-const { renderPdfCrop } = await import(
-  pathToFileURL(resolve('resources/shared/crop.mjs')).href
-)
+const { renderPdfCrop } = await import(pathToFileURL(resolve('resources/shared/crop.mjs')).href)
 const crop = (f): ReturnType<typeof nativeCertifiedFigurePixelCrop> =>
   nativeCertifiedFigurePixelCrop(f.page, f.figure, f.captions, [], f.tokens, f.context, [f.figure])
 it('proves a missing original two-image owner through the existing multipart pixel plan', async () => {

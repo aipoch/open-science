@@ -13,9 +13,7 @@ const {
   nativeOwnedFigureGlyphTails,
   nativePanelTopHeading,
   nativeTableDividerGraphic
-} = await import(
-  pathToFileURL(resolve('resources/figure/native-owned-figure-labels.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native-owned-figure-labels.mjs')).href)
 const { tableTextToken } = await import(
   pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
@@ -556,9 +554,7 @@ it.each([
 
 const { anonymousCertifiedPicture } = await import('./fixtures/figure-recovery-program.mjs')
 const { createNativeVectorFigureLabelCertificate, nativeVectorFigureLabelCertificateData } =
-  await import(
-    pathToFileURL(resolve('resources/figure/native-owned-figure-labels.mjs')).href
-  )
+  await import(pathToFileURL(resolve('resources/figure/native-owned-figure-labels.mjs')).href)
 const vectorLabelArguments = (f: ReturnType<typeof JSON.parse>): unknown[] => [
   f.page,
   f.figure,

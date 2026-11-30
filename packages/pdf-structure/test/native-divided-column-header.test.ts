@@ -5,9 +5,7 @@ import { resolve } from './paths'
 const { recoverClippedColumnHeader } = await import(
   pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 
 function fixture(divided: boolean, straddles = false): ReturnType<typeof JSON.parse> {
   const cropRect = [20, 48, 230, 160]

@@ -13,9 +13,7 @@ const { tableTextToken } = await import(
   pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const { nativeCaptionedFormPixelCrop, nativeCaptionedFormPixelPngSafe, nativeCaptionedFormScope } =
-  await import(
-    pathToFileURL(resolve('resources/figure/native/captioned-form.mjs')).href
-  )
+  await import(pathToFileURL(resolve('resources/figure/native/captioned-form.mjs')).href)
 
 // Reuse the native raster array, adding an independent rotated mark and one
 // explicitly captured PDF.js API spelling pair outside its picture.

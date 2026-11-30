@@ -10,9 +10,7 @@ const {
   proveNativeMeasuredTieredHeader,
   splitNativeMeasuredFields
 } = await import(pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href)
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { reconcileNativeTieredHeader } = await import(
   pathToFileURL(resolve('resources/table/cell-text.mjs')).href
 )

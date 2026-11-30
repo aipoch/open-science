@@ -13,9 +13,7 @@ const { recoverNativeFourRuleRecordGrid: recover } = await import(
 const { recoverNativeWrappedCycleRecordGrid: old } = await import(
   pathToFileURL(resolve('resources/table/grids/native-wrapped-cycle-records.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 
 it.each(['terminal-wrapped', 'count-footer'])(
   'recovers a complete original four-rule %s table',

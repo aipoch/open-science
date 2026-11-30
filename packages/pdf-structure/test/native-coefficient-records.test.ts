@@ -7,11 +7,8 @@ const { recoverNativeCoefficientRecordGrid } = await import(
   pathToFileURL(resolve('resources/table/grids/native-coefficient-record-grid.mjs')).href
 )
 const { refineTable } = await import(
-  pathToFileURL(
-    resolve(
-      process.env.PDF_COEFFICIENT_REFINE_MODULE ?? 'resources/table/refine.mjs'
-    )
-  ).href
+  pathToFileURL(resolve(process.env.PDF_COEFFICIENT_REFINE_MODULE ?? 'resources/table/refine.mjs'))
+    .href
 )
 const fixture = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(

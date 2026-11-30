@@ -10,9 +10,7 @@ const { recoverNativeFencedCohortGrid, reconcileNativeClosedFencedStubOwners } =
 )
 const prove = (f: ReturnType<typeof JSON.parse>): ReturnType<typeof JSON.parse> =>
   recoverNativeFencedCohortGrid(f.table, f.tokens, f.captions, f.rules, f.context)
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 
 describe('native fenced nonquantitative cohorts', () => {
   const splitStub = (): ReturnType<typeof JSON.parse> => {

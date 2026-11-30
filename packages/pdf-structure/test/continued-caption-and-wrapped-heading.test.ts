@@ -6,9 +6,7 @@ import { readPdfFixture } from './read-fixture'
 const { resolveFigureCaption, deduplicateFigureCaptions } = await import(
   pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const fixture = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve(`test/fixtures/source-grids/${name}.jsonl`))
 

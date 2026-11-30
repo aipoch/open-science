@@ -1,6 +1,10 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { OPS, Util } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { rectArea as area, intersectionArea as intersection, unionRects as union } from '../shared/geometry.mjs'
+import {
+  rectArea as area,
+  intersectionArea as intersection,
+  unionRects as union
+} from '../shared/geometry.mjs'
 
 // Some vector exporters paint every axis label as a one-bit image. The normal
 // graphic clustering deliberately excludes small masks (also used as page

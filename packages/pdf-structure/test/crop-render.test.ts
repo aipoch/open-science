@@ -342,9 +342,7 @@ it('keeps only disjoint source regions without moving their coordinates', async 
 })
 
 // Deferred requests must carry data only, after every immediate proof path declines.
-const deferredCropHelpers = await import(
-  pathToFileURL(resolve('resources/shared/crop.mjs')).href
-)
+const deferredCropHelpers = await import(pathToFileURL(resolve('resources/shared/crop.mjs')).href)
 const plainCropInput = (): {
   candidate: { caption: object; rect: number[]; graphicsCount: number }
   rect: number[]

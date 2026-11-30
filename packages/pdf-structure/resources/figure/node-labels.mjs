@@ -1,5 +1,9 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
-import { rectArea as area, intersectionArea as intersection, unionRects as union } from '../shared/geometry.mjs'
+import {
+  rectArea as area,
+  intersectionArea as intersection,
+  unionRects as union
+} from '../shared/geometry.mjs'
 import { proveNativeUniqueWholeFonts } from '../table/evidence.mjs'
 import { containsRect } from '../shared/geometry.mjs'
 

@@ -36,10 +36,7 @@ import {
   recoverAnchoredStubGrid,
   recoverSingleRowContinuation
 } from './aligned-numeric-grid.mjs'
-import {
-  recoverMixedCohortGrid,
-  recoverStratifiedIntervalGrid
-} from './wrapped-summary-grid.mjs'
+import { recoverMixedCohortGrid, recoverStratifiedIntervalGrid } from './wrapped-summary-grid.mjs'
 
 // Each family occupies one contiguous interval in the grid precedence order.
 export function selectPairedNativeRecordGrid(table, pageItems, captions, sourceRules) {

@@ -20,9 +20,7 @@ interface ProofInput {
   rules: number[][]
 }
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { resolveTableCellMerges } = await import(
   pathToFileURL(resolve('resources/table/cell-merges.mjs')).href
 )

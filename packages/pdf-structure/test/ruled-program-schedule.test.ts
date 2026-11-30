@@ -3,9 +3,8 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 
 const { refineTable } = await import(
-  pathToFileURL(
-    resolve(process.env.PDF_SCHEDULE_REFINE_MODULE ?? 'resources/table/refine.mjs')
-  ).href
+  pathToFileURL(resolve(process.env.PDF_SCHEDULE_REFINE_MODULE ?? 'resources/table/refine.mjs'))
+    .href
 )
 const { recoverRuledProgramGrid } = await import(
   pathToFileURL(resolve('resources/table/grids/program-grid.mjs')).href

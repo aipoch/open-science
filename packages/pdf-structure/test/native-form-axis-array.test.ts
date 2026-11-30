@@ -9,9 +9,7 @@ const { nativeFormPlotBounds, nativeFormPlotEvidence } = await import(
   pathToFileURL(resolve('resources/figure/form-plot.mjs')).href
 )
 const { nativeAxisTitlePacket, nativePlotPacketInventory, nativePageTextPacketInventory } =
-  await import(
-    pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
-  )
+  await import(pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href)
 const { tableTextToken } = await import(
   pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
@@ -732,9 +730,7 @@ const {
   createNativeFooterCaptionMetadata,
   nativeFooterCaptionMetadataData,
   nativeWholeCellInkPacket
-} = await import(
-  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href)
 
 // A mismatched foreign body literal is never used to claim a footer or a cell.
 type FooterSourceIdentity = { pageNumber: number; index: number; text: string }

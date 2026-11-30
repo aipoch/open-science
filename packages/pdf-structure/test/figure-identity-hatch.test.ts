@@ -9,9 +9,7 @@ const { anonymousIdentityHatchFigure } = await import(
 const hatch = await import(
   pathToFileURL(resolve('resources/figure/native/categorical-hatch.mjs')).href
 ).catch(() => ({}))
-const packets = await import(
-  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
-)
+const packets = await import(pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href)
 const { tableTextToken } = await import(
   pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )

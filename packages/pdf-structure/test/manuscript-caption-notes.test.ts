@@ -166,9 +166,7 @@ it('keeps original native pages and table references unchanged', () => {
 })
 
 it('preserves grouped populations and separates ratios from probability lines on a short continuation', async () => {
-  const { refineTable } = await import(
-    pathToFileURL(resolve('resources/table/refine.mjs')).href
-  )
+  const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
   const x = readPdfFixture(
     resolve(
       'test/fixtures/source-grids/continued-paired-outcomes-with-separate-probability-lines.jsonl'
@@ -195,9 +193,7 @@ it('preserves grouped populations and separates ratios from probability lines on
 })
 
 it('separates complete treatment records within ruled sections while retaining centered wrapped labels', async () => {
-  const { refineTable } = await import(
-    pathToFileURL(resolve('resources/table/refine.mjs')).href
-  )
+  const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
   const x = readPdfFixture(
     resolve(
       'test/fixtures/source-grids/ruled-treatment-sections-with-centered-values-and-wrapped-labels.jsonl'

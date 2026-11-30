@@ -2,9 +2,7 @@ import { readPdfFixture } from './read-fixture'
 import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { recoverNativeIndexedDirectoryGrid } = await import(
   pathToFileURL(resolve('resources/table/grids/native-bounded-text-record-grid.mjs')).href
 )

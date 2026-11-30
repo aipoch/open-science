@@ -5,9 +5,7 @@ import { resolve } from './paths'
 const { categoryFixture } = await import(
   pathToFileURL(resolve('test/fixtures/native-typographic-category-rows.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { recoverNativeTypographicCategoryRows } = await import(
   pathToFileURL(resolve('resources/table/grids/native-bounded-text-record-grid.mjs')).href
 )

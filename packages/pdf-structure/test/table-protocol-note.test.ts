@@ -5,9 +5,7 @@ import { expect, it } from 'vitest'
 const { associateTableNotes } = await import(
   pathToFileURL(resolve('resources/table/notes/associate.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const load = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids/double-spaced-protocol-note.jsonl'))
 it('recovers a cited symbol footnote touching the rule and its uniform double-spaced protocol block', () => {

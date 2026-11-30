@@ -7,9 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readWorkerResult } from '../src/worker-result.js'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { recoverNativeOverlayMathRecords, nativeMathOverlaySerialization } = await import(
   pathToFileURL(resolve('resources/table/grids/native-math-field-record-grid.mjs')).href
 )

@@ -1,6 +1,11 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { groupPageLines } from '../caption/group.mjs'
-import { rectArea as area, intersectionArea as intersection, lineRect, unionRects as union } from '../shared/geometry.mjs'
+import {
+  rectArea as area,
+  intersectionArea as intersection,
+  lineRect,
+  unionRects as union
+} from '../shared/geometry.mjs'
 
 // Open axes are native drawing evidence, not a closed table frame. Require a
 // complete rectangular array of independent populated faces and repeated ticks.

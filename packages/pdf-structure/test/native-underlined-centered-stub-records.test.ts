@@ -6,9 +6,7 @@ import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 const { recoverNativeSegmentedStubRecords } = await import(
   pathToFileURL(resolve('resources/table/grids/native-shared-stub-record-grid.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 
 const fixture = (leaves = 4, otherPeer = false, shift = 0): ReturnType<typeof JSON.parse> => {
   const items: ReturnType<typeof JSON.parse>[] = [],

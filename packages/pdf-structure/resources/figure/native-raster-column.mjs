@@ -1,5 +1,10 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
-import { unionRects as union, rectArea as area, intersectionArea as intersection, lineRect } from '../shared/geometry.mjs'
+import {
+  unionRects as union,
+  rectArea as area,
+  intersectionArea as intersection,
+  lineRect
+} from '../shared/geometry.mjs'
 export function nativeRasterCaptionColumn(page, caption, captions, tables) {
   if (
     !/^(?:Fig\.?|Figure)\s+\d+[.:]\s/i.test(caption.lines[0]) ||

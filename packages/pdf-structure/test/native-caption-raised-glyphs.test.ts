@@ -8,9 +8,7 @@ const { proveNativeCaptionRaisedGlyphOwnership } = await import(
 const { findCaptionCandidates } = await import(
   pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 type Token = { text: string; rect: number[]; baseline: number; height: number; horizontal: boolean }
 function fixture(): {
   table: { cropRect: number[] }

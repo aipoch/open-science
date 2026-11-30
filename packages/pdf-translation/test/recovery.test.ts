@@ -1,6 +1,9 @@
 import { readPdfTranslationCases } from './fixtures/read-cases.js'
 import { expect, it } from 'vitest'
-import { pdfTranslationCheckpointSchema, type PdfTranslationCheckpoint } from '../src/contracts/contracts.js'
+import {
+  pdfTranslationCheckpointSchema,
+  type PdfTranslationCheckpoint
+} from '../src/contracts/contracts.js'
 import { createHash } from 'node:crypto'
 import {
   reconcilePdfTranslationCheckpoint,

@@ -1,4 +1,7 @@
-import { pdfTranslationGlossarySchema, type PdfTranslationGlossary } from '../../contracts/contracts.js'
+import {
+  pdfTranslationGlossarySchema,
+  type PdfTranslationGlossary
+} from '../../contracts/contracts.js'
 
 export function glossaryError(
   entries: PdfTranslationGlossary,

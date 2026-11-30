@@ -5,9 +5,7 @@ import { resolve } from './paths'
 const { recoverRepeatedRecordBlocks, groupRepeatedRecordBlocks } = await import(
   pathToFileURL(resolve('resources/table/grids/repeated-record-blocks.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 
 it.each([
   'native',

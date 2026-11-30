@@ -5,9 +5,7 @@ import { readPdfFixture } from './read-fixture'
 const { proveNativeFullyRuledLiteralGrid, findCaptionedNativePartialRuleTable } = await import(
   pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 it('recovers a complete captioned numeric inventory with only a divider and continuous native stub fence', () => {
   const f = readPdfFixture(
       resolve('test/fixtures/source-grids/native-partial-rule-numeric-inventory.jsonl')

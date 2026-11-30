@@ -8,9 +8,7 @@ const { recoverNativeWrappedProseHeaderGrid, reconcileNativeWrappedProseTerminal
   await import(
     pathToFileURL(resolve('resources/table/headers/native-wrapped-prose-header.mjs')).href
   )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/table/refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 
 it('keeps all original fonts in complete prose records under four wrapped headings', async () => {
   const f = await anonymousWrappedProseHeader()

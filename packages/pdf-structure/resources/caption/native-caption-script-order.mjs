@@ -1,6 +1,10 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { rectArea as area, intersectionArea as intersection, lineRect } from '../shared/geometry.mjs'
+import {
+  rectArea as area,
+  intersectionArea as intersection,
+  lineRect
+} from '../shared/geometry.mjs'
 
 // The caller has already established caption paragraph ownership. Rejoin only
 // original same-baseline fragments and uniquely attached small scripts inside
