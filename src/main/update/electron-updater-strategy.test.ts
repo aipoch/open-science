@@ -4,7 +4,7 @@ import { MacSparkleUpdate } from './mac-sparkle'
 import type { WindowsUpdateHandoff } from './windows-update-handoff'
 import { UPDATE_INSTALLATION_REQUIRED, UpdateLifecycleError } from '../../shared/update'
 import { EventEmitter } from 'node:events'
-import { chmod, mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { windowsDownloadPreference } from './windows-background-download'
@@ -283,6 +283,57 @@ describe('ElectronUpdaterStrategy', () => {
     expect(strategy.getBackgroundDownloadOffer()).toBeUndefined()
     await strategy.download()
     expect(updater.downloadUpdate).toHaveBeenCalledTimes(2)
+  })
+
+  it('publishes Windows readiness only after the next-launch installer is prepared', async () => {
+    const updater = new FakeUpdater()
+    const directory = await mkdtemp(join(tmpdir(), 'windows-next-launch-'))
+    onTestFinished(() => rm(directory, { recursive: true, force: true }))
+    const installer = join(directory, 'setup.exe')
+    await writeFile(installer, 'downloaded installer')
+    const started = Promise.withResolvers<void>()
+    const receipt = Promise.withResolvers<void>()
+    const broadcast = vi.fn()
+    const stageForNextLaunch = vi.fn(async () => {
+      started.resolve()
+      await receipt.promise
+    })
+    const strategy = createStrategy({
+      updater,
+      platform: 'win32',
+      currentVersion: '0.2.0',
+      broadcast,
+      downloadPreference: Promise.resolve({
+        enabled: true,
+        setEnabled: vi.fn(),
+        stageForNextLaunch
+      }),
+      fetchImpl: offlineFetch()
+    })
+    updater.runDownload = async () => {
+      updater.emit('update-downloaded', {
+        version: '0.3.0',
+        downloadedFile: installer,
+        files: [{ url: 'setup.exe', sha512: 'checksum' }]
+      })
+    }
+    await strategy.check()
+    const download = strategy.downloadInBackground('0.3.0')
+    await started.promise
+    try {
+      expect(strategy.getStatus().state).toBe('downloading')
+      expect(await strategy.getInstaller()).toBeNull()
+      expect((await strategy.apply()).state).toBe('downloading')
+      expect(broadcast).not.toHaveBeenCalledWith(
+        'update:status',
+        expect.objectContaining({ state: 'ready' })
+      )
+    } finally {
+      receipt.resolve()
+    }
+    expect(await download).toMatchObject({ state: 'ready', latest: '0.3.0' })
+    expect(await strategy.getInstaller()).toMatchObject({ fileName: 'setup.exe', format: 'exe' })
+    expect(updater.downloadUpdate).toHaveBeenCalledOnce()
   })
 
   it('retries a failed background transfer after a fresh check offers the same version', async () => {

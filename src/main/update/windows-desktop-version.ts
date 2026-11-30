@@ -103,8 +103,9 @@ function installerEnv(pending: string, receipt: Prepared): NodeJS.ProcessEnv {
 
 async function publishWindowsDesktopVersion(
   status: UpdateStatus,
-  marker: 'ready.json' | 'installing.json'
-): Promise<void> {
+  marker: 'ready.json' | 'installing.json',
+  isCurrent = (): boolean => true
+): Promise<boolean> {
   const { latest, localPath, artifactSha512 } = status
   if (
     !latest ||
@@ -113,9 +114,9 @@ async function publishWindowsDesktopVersion(
     !localPath ||
     !artifactSha512
   )
-    return
+    return false
   const pending = await pendingDirectory()
-  if (!pending || dirname(localPath).toLowerCase() !== pending.toLowerCase()) return
+  if (!pending || dirname(localPath).toLowerCase() !== pending.toLowerCase()) return false
   const receipt = {
     version: latest,
     sha512: artifactSha512,
@@ -127,6 +128,7 @@ async function publishWindowsDesktopVersion(
   if (!existsSync(destination)) {
     await fs.mkdir(root, { recursive: true })
     const stage = await fs.mkdtemp(join(pending, 'prepare-'))
+    let published = false
     try {
       if (marker === 'ready.json')
         await exec(
@@ -141,14 +143,27 @@ async function publishWindowsDesktopVersion(
         flag: 'wx',
         flush: true
       })
-      // Concurrent preparation of identical signed bytes can share the first published result.
+      if (marker === 'ready.json') {
+        // Use the cold reader against the temporary receipt before making it visible.
+        const prepared = await readPreparedWindowsUpdate(
+          pending,
+          receipt.executable,
+          status.current,
+          stage
+        )
+        if (prepared?.sha512 !== artifactSha512) return false
+      }
+      if (!isCurrent()) return false
       try {
-        await fs.rename(stage, destination)
+        // Publish in the same turn as the cancellation check.
+        installationFs.renameSync(stage, destination)
+        published = true
+        return true
       } catch (error) {
         if (!existsSync(destination)) throw error
       }
     } finally {
-      await fs.rm(stage, { recursive: true, force: true })
+      if (!published) await fs.rm(stage, { recursive: true, force: true })
     }
   }
   // If extraction published first, consume its receipt. If the SDK handoff published first,
@@ -159,21 +174,31 @@ async function publishWindowsDesktopVersion(
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
+    return true
   }
+  // A concurrent writer or an earlier launch may already have claimed this package.
+  const prepared = await readPreparedWindowsUpdate(pending, receipt.executable, status.current)
+  return prepared?.sha512 === artifactSha512 && prepared.version === latest
 }
 
-export function stageWindowsDesktopVersion(status: UpdateStatus): Promise<void> {
-  return publishWindowsDesktopVersion(status, 'ready.json')
+export async function stageWindowsDesktopVersion(
+  status: UpdateStatus,
+  isCurrent = (): boolean => true
+): Promise<void> {
+  const ready = await publishWindowsDesktopVersion(status, 'ready.json', isCurrent)
+  if (!ready && isCurrent())
+    throw new Error('Could not prepare the desktop update for next launch.')
 }
 
-export function claimWindowsDesktopVersion(status: UpdateStatus): Promise<void> {
-  return publishWindowsDesktopVersion(status, 'installing.json')
+export async function claimWindowsDesktopVersion(status: UpdateStatus): Promise<void> {
+  await publishWindowsDesktopVersion(status, 'installing.json')
 }
 
 export async function readPreparedWindowsUpdate(
   pending: string,
   executable: string,
-  current: string
+  current: string,
+  stagedDirectory?: string
 ): Promise<Prepared | undefined> {
   const infoFile = join(pending, 'update-info.json')
   if (!existsSync(infoFile)) return
@@ -181,8 +206,7 @@ export async function readPreparedWindowsUpdate(
   if (typeof info.sha512 !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(info.sha512)) return
   const canonical = installationFs.realpathSync.native(executable)
   const marker = join(
-    preparedRoot(pending),
-    preparedWindowsUpdateId(canonical, info.sha512),
+    stagedDirectory ?? join(preparedRoot(pending), preparedWindowsUpdateId(canonical, info.sha512)),
     'ready.json'
   )
   if (!existsSync(marker)) return

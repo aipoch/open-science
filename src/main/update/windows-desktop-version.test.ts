@@ -114,8 +114,21 @@ it('hands a staged update to the supervisor only after a cached live holder is r
   })
   expect(await readFile(status.localPath, 'utf8')).toBe('downloaded fixture')
 
-  // Reverse the order: finish an in-flight extraction after the explicit handoff.
+  // Cancelling during extraction must leave no receipt for a subsequent cold launch.
   await rm(dirname(marker), { recursive: true })
+  const cancel = Promise.withResolvers<() => void>()
+  extract.mockImplementationOnce((_exe, _args, _options, done) =>
+    cancel.resolve(() => done(null, ''))
+  )
+  let currentTransfer = true
+  const cancelled = stageWindowsDesktopVersion(status, () => currentTransfer)
+  const finishCancelled = await cancel.promise
+  currentTransfer = false
+  finishCancelled()
+  await cancelled
+  expect(await readPreparedWindowsUpdate(pending, process.execPath, current)).toBeUndefined()
+
+  // Reverse the order: finish an in-flight extraction after the explicit handoff.
   const extracting = Promise.withResolvers<() => void>()
   extract.mockImplementationOnce((_exe, _args, _options, done) =>
     extracting.resolve(() => done(null, ''))
@@ -124,7 +137,7 @@ it('hands a staged update to the supervisor only after a cached live holder is r
   const finish = await extracting.promise
   await claimWindowsDesktopVersion(status)
   finish()
-  await staging
+  await expect(staging).rejects.toThrow('Could not prepare')
   expect(await apply()).toBe(false)
   expect(spawn).toHaveBeenCalledTimes(1)
 })
