@@ -100,22 +100,25 @@ describe('Lab end-to-end model routing', () => {
       tokenExpiresAt: Date.now() + 3_600_000
     })
     const api = {
-      bootstrap: vi.fn(async () => ({
+      bootstrap: vi.fn<LabApi['bootstrap']>(async () => ({
         user: { id: 'usr_1', display_name: 'Researcher', org_id: 'org_1' },
         device: { id: 'dev_1', name: 'Workstation' },
         models: [
           {
             id: 'research-default',
             name: 'Research Assistant',
-            protocol: 'openai',
-            protocols: ['openai'],
+            protocols: ['chat-completions'],
             streaming: true,
             enabled: true,
             available: true
           },
-          { id: 'lab:research-default', name: 'Prefixed Research', protocol: 'openai' },
-          { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', protocol: 'anthropic' },
-          { id: 'gemini', name: 'Gemini', protocol: 'gemini' }
+          {
+            id: 'lab:research-default',
+            name: 'Prefixed Research',
+            protocols: ['chat-completions']
+          },
+          { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', protocols: ['messages'] },
+          { id: 'gemini', name: 'Gemini', protocols: ['gemini'] }
         ],
         default_model_id: 'lab:research-default',
         model_base_url: '/v1'

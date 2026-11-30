@@ -113,14 +113,14 @@ describe('Lab settings panel', () => {
         {
           id: 'lab:model-a',
           name: 'Model A',
-          protocols: ['anthropic'],
+          protocols: ['messages'],
           streaming: true,
           pricing: { multiplier: 0.22, free: false }
         },
         {
           id: 'lab:model-b',
           name: 'Model B',
-          protocols: ['responses'],
+          protocols: ['responses', 'gemini', 'chat-completions'],
           streaming: false,
           pricing: { multiplier: 0, free: true }
         },
@@ -145,6 +145,7 @@ describe('Lab settings panel', () => {
     const rows = container.querySelectorAll('li')
     expect(rows[0]?.textContent).toContain('0.22x')
     expect(rows[1]?.textContent).toContain('Free')
+    expect(rows[1]?.textContent).toContain('Responses · Gemini · Chat Completions')
     expect(rows[2]?.textContent).toContain('0.0001x')
     expect(rows[3]?.textContent).toBe('Legacy ModelResponses')
   })

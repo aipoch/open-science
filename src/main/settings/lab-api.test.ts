@@ -173,6 +173,11 @@ describe('Lab API client', () => {
           { id: 'free', pricing: { display_multiplier: 0, free: true } },
           { id: 'invalid-pricing', pricing: { display_multiplier: -1 } },
           { id: 'legacy' },
+          {
+            id: 'canonical',
+            protocol: 'anthropic',
+            protocols: ['chat-completions', 'responses', 'messages', 'gemini', 'future']
+          },
           { id: 'invalid-protocol', protocol: 42 },
           { id: 'invalid-protocols', protocols: 'openai' }
         ],
@@ -185,7 +190,7 @@ describe('Lab API client', () => {
     expect(bootstrap.user).toMatchObject({ id: 'usr_1', display_name: 'Researcher' })
     expect(bootstrap.models[0]).toMatchObject({
       id: 'research-default',
-      protocols: ['openai', 'openai-response'],
+      protocols: ['chat-completions', 'responses'],
       capabilities: {
         reasoning_options: [{ type: 'effort', values: ['low', 'high', 'max'] }],
         modalities: { input: ['text', 'image'] },
@@ -195,10 +200,14 @@ describe('Lab API client', () => {
     expect(bootstrap.models[0]).not.toHaveProperty('upstream_model')
     expect(bootstrap.models[0]?.pricing).toEqual({ multiplier: 1.09, free: false })
     expect(bootstrap.models.slice(1)).toEqual([
-      { id: 'free', pricing: { multiplier: 0, free: true } },
-      { id: 'invalid-pricing' },
-      { id: 'legacy' },
-      { id: 'invalid-protocol', protocol: '' },
+      { id: 'free', protocols: ['chat-completions'], pricing: { multiplier: 0, free: true } },
+      { id: 'invalid-pricing', protocols: ['chat-completions'] },
+      { id: 'legacy', protocols: ['chat-completions'] },
+      {
+        id: 'canonical',
+        protocols: ['chat-completions', 'responses', 'messages', 'gemini', 'future']
+      },
+      { id: 'invalid-protocol', protocols: [] },
       { id: 'invalid-protocols', protocols: [] }
     ])
   })

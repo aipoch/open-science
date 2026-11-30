@@ -31,8 +31,7 @@ const BOOTSTRAP: LabBootstrap = {
     {
       id: 'research-default',
       name: 'Research Assistant',
-      protocol: 'openai',
-      protocols: ['openai'],
+      protocols: ['chat-completions'],
       streaming: true,
       enabled: true,
       available: true,
@@ -994,7 +993,7 @@ describe('Lab account owner', () => {
       default_model_id: 'research-fast',
       models: [
         ...BOOTSTRAP.models,
-        { id: 'research-fast', name: 'Research Fast', protocol: 'openai' }
+        { id: 'research-fast', name: 'Research Fast', protocols: ['chat-completions'] }
       ]
     })
 

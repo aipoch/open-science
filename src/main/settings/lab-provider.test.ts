@@ -10,19 +10,19 @@ const BOOTSTRAP: LabBootstrap = {
   models: [
     {
       id: 'research-default',
-      protocol: 'openai',
+      protocols: ['chat-completions'],
       capabilities: {
         reasoning_options: [{ type: 'effort', values: ['low', 'high', 'max'] }],
         modalities: { input: ['text', 'image'] },
         limit: { context: 1_000_000, output: 64_000 }
       }
     },
-    { id: 'plain-chat' },
-    { id: 'lab:research-default', protocol: 'openai-response', streaming: false },
-    { id: 'haiku', protocols: ['anthropic'] },
+    { id: 'plain-chat', protocols: ['chat-completions'] },
+    { id: 'lab:research-default', protocols: ['responses'], streaming: false },
+    { id: 'haiku', protocols: ['messages'] },
     { id: 'unsupported-model', protocols: ['gemini'] },
-    { id: 'disabled-model', protocol: 'openai', enabled: false },
-    { id: 'unavailable-model', protocol: 'openai', available: false }
+    { id: 'disabled-model', protocols: ['chat-completions'], enabled: false },
+    { id: 'unavailable-model', protocols: ['chat-completions'], available: false }
   ],
   model_base_url: '/v1'
 }
@@ -72,7 +72,7 @@ describe('buildLabProviderRecord', () => {
   it('retains models without a desktop-compatible protocol', () => {
     const record = buildLabProviderRecord('https://lab.example.com', {
       ...BOOTSTRAP,
-      models: [{ id: 'unsupported', protocol: 'gemini' }]
+      models: [{ id: 'unsupported', protocols: ['gemini'] }]
     })
     expect(record.fetchedModels).toEqual(['lab:unsupported'])
     expect(record.modelProtocols).toEqual({ 'lab:unsupported': [] })
@@ -83,8 +83,8 @@ describe('buildLabProviderRecord', () => {
     const record = buildLabProviderRecord('https://lab.example.com', {
       ...BOOTSTRAP,
       models: [
-        { id: 'gemini', protocol: 'gemini' },
-        { id: 'haiku', protocol: 'anthropic' }
+        { id: 'gemini', protocols: ['gemini'] },
+        { id: 'haiku', protocols: ['messages'] }
       ]
     })
     expect(
@@ -95,7 +95,7 @@ describe('buildLabProviderRecord', () => {
   it('omits the map when no model advertises capabilities', () => {
     const record = buildLabProviderRecord('https://lab.example.com', {
       ...BOOTSTRAP,
-      models: [{ id: 'plain-chat', protocol: 'openai' }]
+      models: [{ id: 'plain-chat', protocols: ['chat-completions'] }]
     })
     expect(record).not.toHaveProperty('modelCapabilities')
   })

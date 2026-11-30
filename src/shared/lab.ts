@@ -141,8 +141,7 @@ const positiveInteger = (value: unknown): number | undefined => {
 export type LabBootstrapModel = Readonly<{
   id: string
   name?: string
-  protocol?: string
-  protocols?: readonly string[]
+  protocols: readonly string[]
   streaming?: boolean
   enabled?: boolean
   available?: boolean
@@ -192,31 +191,11 @@ export const labModelWireId = (modelId: string): string =>
 
 export const labModelLabel = (modelId: string): string => labModelWireId(modelId)
 
-// A missing declaration from a legacy server defaults to Chat Completions.
-const labDeclaredProtocols = (model: LabBootstrapModel): string[] =>
-  model.protocol === undefined && model.protocols === undefined
-    ? ['chat-completions']
-    : [
-        ...new Set(
-          [...(model.protocols ?? []), model.protocol ?? '']
-            .map((protocol) => protocol.trim().toLowerCase())
-            .filter(Boolean)
-        )
-      ]
-
-export const labProtocolsToEndpoints = (model: LabBootstrapModel): ModelProtocol[] => {
-  const endpoints: ModelProtocol[] = []
-  for (const normalized of labDeclaredProtocols(model)) {
-    if (normalized === 'openai' || normalized === 'chat-completions') {
-      if (!endpoints.includes('chat-completions')) endpoints.push('chat-completions')
-    } else if (normalized === 'openai-response' || normalized === 'responses') {
-      if (!endpoints.includes('responses')) endpoints.push('responses')
-    } else if (normalized === 'anthropic' || normalized === 'messages') {
-      if (!endpoints.includes('messages')) endpoints.push('messages')
-    }
-  }
-  return endpoints
-}
+export const labProtocolsToEndpoints = (model: LabBootstrapModel): ModelProtocol[] =>
+  model.protocols.filter(
+    (protocol): protocol is ModelProtocol =>
+      protocol === 'chat-completions' || protocol === 'responses' || protocol === 'messages'
+  )
 
 export const labAvailableModels = (
   models: readonly LabBootstrapModel[]
@@ -347,7 +326,7 @@ export const labModelSummaries = (
       Object.freeze({
         id: labModelIdFromBootstrap(model.id),
         name: model.name?.trim() || model.id,
-        protocols: Object.freeze(labDeclaredProtocols(model)),
+        protocols: Object.freeze([...model.protocols]),
         streaming: model.streaming !== false,
         ...(model.pricing ? { pricing: model.pricing } : {})
       })

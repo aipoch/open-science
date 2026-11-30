@@ -42,16 +42,13 @@ describe('Lab shared contract', () => {
   })
 
   it('maps bootstrap protocols to desktop routes', () => {
-    expect(labProtocolsToEndpoints({ id: 'a', protocol: 'openai' })).toEqual(['chat-completions'])
-    expect(labProtocolsToEndpoints({ id: 'a', protocols: ['openai', 'openai-response'] })).toEqual([
-      'chat-completions',
-      'responses'
-    ])
-    expect(labProtocolsToEndpoints({ id: 'a', protocols: ['anthropic'] })).toEqual(['messages'])
-    expect(labProtocolsToEndpoints({ id: 'a', protocols: ['gemini'] })).toEqual([])
+    expect(
+      labProtocolsToEndpoints({
+        id: 'a',
+        protocols: ['chat-completions', 'responses', 'messages', 'gemini', 'future']
+      })
+    ).toEqual(['chat-completions', 'responses', 'messages'])
     expect(labProtocolsToEndpoints({ id: 'a', protocols: [] })).toEqual([])
-    expect(labProtocolsToEndpoints({ id: 'a', protocol: '' })).toEqual([])
-    expect(labProtocolsToEndpoints({ id: 'a' })).toEqual(['chat-completions'])
   })
 
   it('joins the server address and the bootstrap model base url', () => {
@@ -70,15 +67,15 @@ describe('Lab shared contract', () => {
       {
         id: 'a',
         name: 'A',
-        protocol: 'openai',
+        protocols: ['chat-completions'],
         available: true,
         pricing: { multiplier: 1.09, free: false }
       },
-      { id: 'lab:a' },
-      { id: 'b', name: 'B', protocol: 'openai', enabled: false },
-      { id: 'c', name: 'C', protocol: 'openai-response', available: false },
-      { id: 'haiku', protocol: 'anthropic' },
-      { id: 'gemini', protocol: 'gemini', protocols: ['gemini'] }
+      { id: 'lab:a', protocols: ['chat-completions'] },
+      { id: 'b', name: 'B', protocols: ['chat-completions'], enabled: false },
+      { id: 'c', name: 'C', protocols: ['responses'], available: false },
+      { id: 'haiku', protocols: ['messages'] },
+      { id: 'gemini', protocols: ['gemini', 'future'] }
     ])
     expect(models.map((model) => model.id)).toEqual([
       'lab:a',
@@ -86,9 +83,9 @@ describe('Lab shared contract', () => {
       'lab:haiku',
       'lab:gemini'
     ])
-    expect(models[0]?.protocols).toEqual(['openai'])
-    expect(models[2]?.protocols).toEqual(['anthropic'])
-    expect(models[3]?.protocols).toEqual(['gemini'])
+    expect(models[0]?.protocols).toEqual(['chat-completions'])
+    expect(models[2]?.protocols).toEqual(['messages'])
+    expect(models[3]?.protocols).toEqual(['gemini', 'future'])
     expect(models[0]?.pricing).toEqual({ multiplier: 1.09, free: false })
     expect(models[1]).not.toHaveProperty('pricing')
     expect(models[1]?.protocols).toEqual(['chat-completions'])

@@ -175,6 +175,34 @@ const withDeadline = async <T>(
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
+const readLabProtocols = (model: Record<string, unknown>): string[] => {
+  // Older servers may omit the declaration or send the legacy field and protocol names.
+  if (!Object.hasOwn(model, 'protocols') && !Object.hasOwn(model, 'protocol')) {
+    return ['chat-completions']
+  }
+  const protocols = Array.isArray(model.protocols) ? model.protocols : []
+  return [
+    ...new Set(
+      [...protocols, model.protocol]
+        .filter((value): value is string => typeof value === 'string')
+        .map((value) => {
+          const protocol = value.trim().toLowerCase()
+          switch (protocol) {
+            case 'openai':
+              return 'chat-completions'
+            case 'openai-response':
+              return 'responses'
+            case 'anthropic':
+              return 'messages'
+            default:
+              return protocol
+          }
+        })
+        .filter(Boolean)
+    )
+  ]
+}
+
 const errorCodeFrom = (status: number, body: unknown): { code: LabErrorCode; reason?: string } => {
   const record = isRecord(body) ? body : {}
   const errorValue = record.error
@@ -363,16 +391,7 @@ export class LabApi {
             {
               id: candidate.id,
               ...(typeof candidate.name === 'string' ? { name: candidate.name } : {}),
-              ...(Object.hasOwn(candidate, 'protocol')
-                ? { protocol: typeof candidate.protocol === 'string' ? candidate.protocol : '' }
-                : {}),
-              ...(Object.hasOwn(candidate, 'protocols')
-                ? {
-                    protocols: Array.isArray(candidate.protocols)
-                      ? candidate.protocols.filter((protocol) => typeof protocol === 'string')
-                      : []
-                  }
-                : {}),
+              protocols: readLabProtocols(candidate),
               ...(typeof candidate.streaming === 'boolean'
                 ? { streaming: candidate.streaming }
                 : {}),

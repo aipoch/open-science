@@ -113,9 +113,9 @@ describe('Lab provider model routing', () => {
       user: { id: 'usr_1' },
       device: { id: 'dev_1' },
       models: [
-        { id: 'gemini', protocol: 'gemini' },
-        { id: 'haiku', protocol: 'anthropic' },
-        { id: 'responses', protocol: 'openai-response' }
+        { id: 'gemini', protocols: ['gemini'] },
+        { id: 'haiku', protocols: ['messages'] },
+        { id: 'responses', protocols: ['responses'] }
       ]
     })
     const projection = new ProviderRuntimeProjectionOwner()
@@ -136,7 +136,7 @@ describe('Lab provider model routing', () => {
       buildLabProviderRecord('https://lab.example.com', {
         user: { id: 'usr_1' },
         device: { id: 'dev_1' },
-        models: [{ id: 'research-default', protocol: 'openai' }],
+        models: [{ id: 'research-default', protocols: ['chat-completions'] }],
         model_base_url: 'https://evil.example/v1'
       })
     ).toThrow('Lab model_base_url must stay on the configured deployment.')
