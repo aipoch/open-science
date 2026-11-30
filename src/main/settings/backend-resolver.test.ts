@@ -17,6 +17,7 @@ import type { AgentConfigFile, AgentFrameworkId } from '../agent-framework'
 import { opencodeTransportProviderId } from '../agent-framework/opencode'
 import { SKILL_IMPORT_SYSTEM_PROMPT_APPEND } from '../skills/mcp-server'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-server'
+import { buildLabProviderRecord } from './lab-provider'
 import type { ResolvedProvider } from './provider-env'
 import type { ProviderRuntimeTarget, RuntimeProviderModelSelection } from './provider-accounts'
 import type { StoredProvider, StoredSettings } from './types'
@@ -481,6 +482,35 @@ describe('AgentBackendResolver construction and selection', () => {
 })
 
 describe('AgentBackendResolver configured and explicit targets', () => {
+  it.each(['gemini', 'messages'] as const)(
+    'reports no compatible Lab model before starting Codex when Lab only advertises %s',
+    async (protocol) => {
+      const provider = buildLabProviderRecord('https://lab.example.com', {
+        user: { id: 'member' },
+        device: { id: 'desktop' },
+        models: [{ id: 'model-a', protocols: [protocol] }]
+      })
+      const projection = new ProviderRuntimeProjectionOwner()
+      const harness = makeHarness({
+        settings: makeSettings({
+          providers: [provider],
+          activeProviderId: provider.id,
+          activeModel: undefined,
+          agentFrameworkId: 'codex'
+        })
+      })
+      harness.resolveRuntimeTarget.mockImplementation((record, selection, framework) =>
+        projection.resolveRuntimeTarget(record, selection, framework)
+      )
+
+      await expect(harness.resolver.resolveActiveBackend()).rejects.toThrow(
+        'Lab has no models compatible with the current agent.'
+      )
+      await expect(harness.resolver.resolveActiveModelChangeTarget()).resolves.toBeUndefined()
+      expectRuntimeNotStarted(harness.runtime)
+    }
+  )
+
   it('fails closed instead of rerouting an admitted backend after endpoint compatibility changes', async () => {
     let apiEndpoints: ProviderRuntimeTarget['apiEndpoints'] = ['chat-completions']
     const harness = makeHarness({

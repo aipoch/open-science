@@ -110,6 +110,11 @@ export const reasonCatalog: Partial<Record<FailureReason, NoticePresentation>> =
     secondaryActions: ['retry'],
     feedback: 'link'
   },
+  'configuration/lab-no-compatible-model': {
+    ...noticeCatalog.configuration,
+    titleKey: 'No compatible model',
+    descriptionKey: 'Lab has no models compatible with the current agent.'
+  },
   'service/unavailable': noticeCatalog.service,
   'configuration/endpoint-invalid': {
     ...noticeCatalog.configuration,

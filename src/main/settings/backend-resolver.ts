@@ -11,6 +11,7 @@ import type { ResolvedReasoningEffort } from '@aipoch/providers'
 import {
   buildActiveModelIncompatibleMessage,
   CODEX_BRIDGE_UNSUPPORTED_MESSAGE,
+  LAB_NO_COMPATIBLE_MODEL_MESSAGE,
   NO_ACTIVE_PROVIDER_MESSAGE
 } from '../../shared/failure/messages'
 import type { CodexSubscriptionTransport } from '../../shared/settings'
@@ -249,13 +250,21 @@ export class AgentBackendResolver {
     const storedProvider = settings.providers.find((provider) => provider.id === providerId)
     if (!storedProvider) return undefined
 
-    const target = resolveRuntimeTargetForSettings(
-      this.providers,
-      settings,
-      storedProvider,
-      modelSelection,
-      framework
-    )
+    let target: ProviderRuntimeTarget
+    try {
+      target = resolveRuntimeTargetForSettings(
+        this.providers,
+        settings,
+        storedProvider,
+        modelSelection,
+        framework
+      )
+    } catch (error) {
+      if (error instanceof Error && error.message === LAB_NO_COMPATIBLE_MODEL_MESSAGE) {
+        return undefined
+      }
+      throw error
+    }
     if (!target.frameworkCompatible || (frameworkId === 'codex' && !target.modelBridgeSupported)) {
       return undefined
     }
