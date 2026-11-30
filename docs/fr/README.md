@@ -127,24 +127,11 @@ Sous Windows, une réinstallation conserve les données de recherche. Pour tout 
 
 ### 2. Terminer la configuration initiale
 
-Suivez l’assistant : **Environnement → Emplacement des données → Environnement d’exécution de l’agent → Fournisseur de modèle → Environnement d’exécution Notebook**.
-
-Terminez les vérifications obligatoires de l’environnement et du runtime de l’agent, puis testez la connexion au modèle. La configuration Python/R Notebook est facultative ; Notebook et l’emplacement des données restent modifiables dans les paramètres.
+Au premier lancement, suivez l’assistant pour connecter votre fournisseur de modèles. Les réglages avancés facultatifs permettent de choisir l’emplacement des données ou de configurer l’agent ou le Notebook. Confirmez la configuration pour commencer à utiliser l’application.
 
 Les réglages d’apparence et de notifications se trouvent dans les paramètres système. La rubrique **Général** donne accès au guide d’installation et de mise à jour manuelles.
 
 L’ancien onglet Modèle devient **Capacités locales** et regroupe l’extraction PDF, les packs de langue OCR et la narration de recherche. La narration locale nécessite un modèle vocal installé localement.
-
-<table>
-  <tr>
-    <td width="50%"><img src="../images/readme/onboarding-environment.jpg" alt="Vérifications automatiques de l'environnement au premier lancement dans AIPOCH Open-Science"></td>
-    <td width="50%"><img src="../images/readme/onboarding-model-provider.jpg" alt="Configuration du fournisseur de modèle au premier lancement dans AIPOCH Open-Science"></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>Vérifications de compatibilité hôte, de stockage et de réseau</sub></td>
-    <td align="center"><sub>Validation du fournisseur, de la clé API, du point de terminaison et du modèle</sub></td>
-  </tr>
-</table>
 
 ### 3. Démarrer un projet de recherche
 
