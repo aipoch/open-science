@@ -7218,6 +7218,7 @@
         "src/renderer/src/pages/workspace/MobilePreviewSheet.tsx",
         "src/renderer/src/pages/workspace/PreviewFileSurface.tsx",
         "src/renderer/src/pages/workspace/PreviewPanel.tsx",
+        "src/renderer/src/pages/workspace/SessionArtifactsPreview.tsx",
         "src/renderer/src/pages/workspace/previews/PreviewToolContent.tsx"
       ],
       "layer": "presentation-runtime",
@@ -7226,6 +7227,7 @@
         "src/renderer/src/pages/workspace/MobilePreviewSheet.tsx": "presentation-adapter",
         "src/renderer/src/pages/workspace/PreviewFileSurface.tsx": "presentation-adapter",
         "src/renderer/src/pages/workspace/PreviewPanel.tsx": "presentation-adapter",
+        "src/renderer/src/pages/workspace/SessionArtifactsPreview.tsx": "presentation-adapter",
         "src/renderer/src/pages/workspace/previews/PreviewToolContent.tsx": "presentation-adapter"
       },
       "consumerModules": [],
@@ -7248,6 +7250,7 @@
       "externalImports": [
         "@radix-ui/react-focus-scope",
         "lucide-react",
+        "radix-ui",
         "react",
         "react-i18next",
         "react-remove-scroll"
