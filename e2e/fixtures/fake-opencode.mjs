@@ -4162,7 +4162,7 @@ if (process.argv.includes('--version')) {
               response.writeHead(mode.endsWith('500') ? 500 : 404).end()
               return
             }
-            // Leave both attempts unanswered so the real client deadlines close them.
+            // Leave each attempt unanswered so the real client deadline closes it.
             if (mode === 'timeout') return
             if (mode === 'body-reset' || (mode === 'transient-body-reset' && attempt === 1)) {
               response.writeHead(200, { 'content-type': 'application/json' })
