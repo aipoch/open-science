@@ -170,7 +170,7 @@ export const buildProviderValidationPatch = (
     const hasLocalCatalog = provider.type === 'custom' && provider.localModels !== undefined
     const remaining = target
       ? previousMissingTargets.filter(
-          // 实际模型验证成功后，清除旧版空目录留下的无模型失败记录。
+          // Once a real model validates, drop legacy model-less failures recorded for an empty catalog.
           (failed) =>
             !(hasLocalCatalog && failed.model === undefined) &&
             !missingTargetMatchesProbe(failed, target)

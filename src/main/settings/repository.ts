@@ -535,7 +535,7 @@ class SettingsRepository {
         ...currentProvider,
         ...(fetchedModels ? { fetchedModels } : {}),
         ...catalogPatch,
-        // 本地目录会改写可选模型列表，打开中的草稿必须基于同一版本保存。
+        // Local catalog refreshes rewrite selectable models, so open drafts must save against the same revision.
         ...(localModelIds && { configRevision: revision + 1, model: nextModel })
       })
       applied = true

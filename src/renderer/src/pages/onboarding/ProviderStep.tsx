@@ -835,7 +835,7 @@ const ProviderStep = ({
         : undefined
       const request = {
         ...toUpsertRequest(providerValue, (isKilo ? existingKiloId : undefined) ?? savedProviderId),
-        // 目录预览绑定了刷新时的版本。直接保存时沿用引导草稿的基准版本。
+        // A catalog preview is bound to the revision it refreshed; direct saves reuse the onboarding draft baseline.
         expectedConfigRevision:
           providerValue.localPresetId && savedLocalProvider && !catalogDraftToken
             ? (savedLocalProvider.configRevision ?? 0)

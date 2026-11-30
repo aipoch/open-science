@@ -2035,7 +2035,7 @@ class AcpRuntimeCoordinator {
         if (!expected) return true
         const actual = this.runtimeTargets.get(runtime)
         const liveEffort = runtime.getSessionReasoningEffort(request.sessionId)
-        // 运行时记录的是已生效的档位，目标配置可以携带 model: 前缀。
+        // The runtime records the applied effort value, while the target may carry a `model:` prefix.
         const effortMatches =
           liveEffort === undefined
             ? actual?.reasoningEffort === expected.reasoningEffort

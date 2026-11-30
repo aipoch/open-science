@@ -274,7 +274,7 @@ export function reasoningProfileFromCapability(
 ): ReasoningEffortProfile {
   if (!capability.supported || capability.values.length === 0) return { supported: false }
   const values = EFFORT_STRENGTH.filter((value) => capability.values.includes(value))
-  // 目录选项保留模型原始顺序，已有偏好仍按五档意向解析。
+  // Keep the model's advertised option order while resolving existing preferences against the five intent slots.
   const exactValues = options?.exact ? [...new Set(capability.values)] : undefined
   if (values.length > INTENTS.length) {
     const closest = (intent: ModelReasoningEffort): ModelReasoningEffort =>

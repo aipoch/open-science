@@ -55,7 +55,7 @@ export type LocalModelOverride<TReasoningPreset extends string = string> = Reado
   supportsImageInput?: boolean
 }>
 
-/** 迁移旧版自动写入的 Off，并标记需要保留的显式覆盖。 */
+/** Migrate legacy implicit Off overrides and mark explicit user Off choices to preserve them. */
 export function normalizeLocalModelReasoningOverrides<TReasoningPreset extends string>(
   presetId: LocalProviderPresetId,
   models: readonly LocalModelOverride<TReasoningPreset>[],
@@ -119,7 +119,7 @@ export function resolveLocalModelCapabilities<TReasoningPreset extends string = 
   }
 }
 
-/** 从仍可选的同步模型中选择回退项，优先使用提供商默认模型。 */
+/** Choose a fallback from still-selectable synced models, preferring the provider default. */
 export function selectSyncedLocalModel(
   defaultModel: string | undefined,
   availableIds: readonly string[],

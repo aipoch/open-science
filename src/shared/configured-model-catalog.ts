@@ -190,7 +190,7 @@ export const buildConfiguredModelInventory = (
           .filter(isCatalogModelAvailable)
           .map((metadata) => entry(metadata.id, metadata))
       }
-      // Lab 和保存过的本地模型列表为空时，没有可用模型。
+      // Lab providers and saved local model lists with zero entries expose no selectable models.
       const models =
         provider.type === 'lab' || provider.localModels !== undefined || provider.models.length > 0
           ? provider.models

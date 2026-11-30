@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-// SDK 独立发布，接受与桌面端一致的相对档位和模型精确档位。
+// Published independently from the desktop app; accepts the same relative and exact model effort values.
 export const reasoningEffortSchema = z.enum([
   'default',
   'low',

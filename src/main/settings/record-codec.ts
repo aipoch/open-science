@@ -434,7 +434,7 @@ export const sanitizeProvider = (value: unknown): StoredProvider | undefined => 
   if (type === 'custom') {
     if (localPresetId) {
       provider.localPresetId = localPresetId
-      // 同步确认当前无模型时，保留显式空列表，防止回退到旧默认模型。
+      // Preserve an explicit empty list when sync confirms no models, avoiding fallback to a stale default.
       const models = decodeLocalProviderModels(value.localModels, modelCatalog?.models.length === 0)
       if (models) {
         provider.localModels = normalizeLocalModelReasoningOverrides(

@@ -144,6 +144,12 @@ export class ProviderModelCatalogOwner {
     const identity = `draft:${draftFingerprint}`
     const generation = ++this.sequence
     this.generations.set(identity, generation)
+    const start = Date.now()
+    log.info('Refreshing local model catalog', {
+      providerId: stored?.id,
+      preset: localPresetId,
+      draft: true
+    })
 
     const result = await createProvider({
       id: 'custom',
@@ -154,8 +160,13 @@ export class ProviderModelCatalogOwner {
         ...(catalogOptions ? { options: catalogOptions } : {})
       }
     }).listModels({ limits: PROVIDER_RESOURCE_LIMITS })
-    if (this.generations.get(identity) !== generation)
+    if (this.generations.get(identity) !== generation) {
+      log.debug('Discarded superseded local model discovery result', {
+        providerId: stored?.id,
+        preset: localPresetId
+      })
       return { ok: false, category: 'unknown', code: 'stale' }
+    }
     this.generations.delete(identity)
     if (stored) {
       const { providers } = await this.repository.getSettings()
@@ -164,6 +175,7 @@ export class ProviderModelCatalogOwner {
       const currentConfigRevision = current ? (current.configRevision ?? 0) : undefined
       if (currentConfigRevision !== configRevision) {
         log.debug('Discarded stale local model discovery result', {
+          providerId: stored.id,
           preset: draft.localPresetId,
           configRevision,
           currentConfigRevision
@@ -184,9 +196,13 @@ export class ProviderModelCatalogOwner {
       status: result.status
     }
     log.info('Local model discovery completed', {
+      providerId: stored?.id,
       preset: draft.localPresetId,
+      phase: 'catalog',
+      elapsedMs: Date.now() - start,
       ok: catalogStatus.ok,
       code,
+      status: result.status,
       count: catalog?.models.length ?? 0
     })
     if (!catalog) {
@@ -241,6 +257,12 @@ export class ProviderModelCatalogOwner {
     const identity = `saved:${stored.id}`
     const generation = ++this.sequence
     this.generations.set(identity, generation)
+    const start = Date.now()
+    log.info('Refreshing local model catalog', {
+      providerId: stored.id,
+      preset: stored.localPresetId,
+      draft: false
+    })
 
     const result = await createProvider({
       id: 'custom',
@@ -251,8 +273,13 @@ export class ProviderModelCatalogOwner {
         ...(catalogOptions ? { options: catalogOptions } : {})
       }
     }).listModels({ limits: PROVIDER_RESOURCE_LIMITS })
-    if (this.generations.get(identity) !== generation)
+    if (this.generations.get(identity) !== generation) {
+      log.debug('Discarded superseded saved local model catalog refresh', {
+        providerId: stored.id,
+        preset: stored.localPresetId
+      })
       return { ok: false, category: 'unknown', code: 'stale' }
+    }
     this.generations.delete(identity)
 
     const entries = result.catalog ?? result.models?.map((id) => ({ id }))
@@ -268,9 +295,13 @@ export class ProviderModelCatalogOwner {
       status: result.status
     }
     log.info('Saved local model catalog refresh completed', {
+      providerId: stored.id,
       preset: stored.localPresetId,
+      phase: 'catalog',
+      elapsedMs: Date.now() - start,
       ok: catalogStatus.ok,
       code,
+      status: result.status,
       count: catalog?.models.length ?? 0
     })
     if (!catalog) {
@@ -279,7 +310,14 @@ export class ProviderModelCatalogOwner {
         undefined,
         { modelCatalogStatus: catalogStatus }
       )
-      if (!applied) return { ok: false, category: 'unknown', code: 'stale' }
+      if (!applied) {
+        log.debug('Discarded stale saved local model catalog refresh', {
+          providerId: stored.id,
+          preset: stored.localPresetId,
+          ok: false
+        })
+        return { ok: false, category: 'unknown', code: 'stale' }
+      }
       return {
         ok: false,
         category: refreshErrorCategory(code),
@@ -304,9 +342,15 @@ export class ProviderModelCatalogOwner {
         localModels: mergedLocalModels
       }
     )
-    return applied
-      ? { ok: true, category: 'ok', models, catalog, catalogStatus }
-      : { ok: false, category: 'unknown', code: 'stale' }
+    if (!applied) {
+      log.debug('Discarded stale saved local model catalog refresh', {
+        providerId: stored.id,
+        preset: stored.localPresetId,
+        ok: true
+      })
+      return { ok: false, category: 'unknown', code: 'stale' }
+    }
+    return { ok: true, category: 'ok', models, catalog, catalogStatus }
   }
 
   async refresh(request: RefreshProviderModelsRequest): Promise<RefreshProviderModelsResult> {

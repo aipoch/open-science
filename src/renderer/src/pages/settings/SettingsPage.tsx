@@ -1353,7 +1353,7 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
       } else {
         const providerId = await persistProvider(prospectiveRequest())
         if (generation !== formOperationGeneration.current) return
-        // 目录已确认没有可用模型时，只保存配置，不发起模型探活。
+        // Persist directly when the catalog confirms no models are available instead of probing a model.
         if (providerId && !saveEmptyLocalModels) {
           const validationGeneration = ++postSaveValidationGeneration.current
           postSaveValidationProviderId.current = providerId

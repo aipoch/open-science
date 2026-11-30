@@ -856,13 +856,13 @@ class ProviderAccountsModule {
         if (baseUrl === existing.baseUrl?.trim() && !requestedKey) {
           Object.assign(provider, providerCatalogState(existing))
         } else {
-          // 换网关或凭据时只保留同步来源，能力数据必须从新连接重新获取。
+          // Keep synced provenance across endpoint or credential changes; capabilities must be re-fetched.
           provider.fetchedModels =
             existing.modelCatalog?.models.map(({ id }) => id) ?? existing.fetchedModels
         }
       }
       const hasKey = carryKey(requestedKey)
-      // 空模型列表只有在当前连接的目录已经确认无模型时才有效。
+      // An empty model list is valid only when the active connection's catalog confirms zero models.
       catalogBaseline = this.modelCatalog.applyDraft(request.catalogDraftToken, provider, existing)
       const allowEmptyLocalModels =
         resolveLocalModelCatalogOptions(provider.localPresetId)?.allowEmpty === true &&
@@ -960,6 +960,14 @@ class ProviderAccountsModule {
         request.expectedConfigRevision ??
         (savedLocalProvider ? (savedLocalProvider.configRevision ?? 0) : undefined)
     })
+    if (provider.localPresetId) {
+      log.info('Local provider configuration saved', {
+        providerId: provider.id,
+        localPresetId: provider.localPresetId,
+        localModelCount: provider.localModels?.length ?? 0,
+        updated: Boolean(editId || savedLocalProvider)
+      })
+    }
   }
 
   private async prepareProviderEdit(request: UpsertProviderRequest): Promise<
@@ -1422,12 +1430,18 @@ class ProviderAccountsModule {
     const storedValidationTarget = resolved.storedId
       ? settings.providers.find((provider) => provider.id === resolved.storedId)
       : undefined
-    // 没有可探测模型时只返回校验结果，避免把目录状态写成连接失败。
+    // Return the check result without recording connection failure when there is no model to probe.
     if (
       resolved.provider.type === 'custom' &&
       (!resolved.provider.model || storedValidationTarget?.localModels?.length === 0)
-    )
+    ) {
+      log.debug('Skipped provider connection probe without a selectable model', {
+        providerId: resolved.storedId,
+        localPresetId: resolved.localPresetId,
+        localModelCount: storedValidationTarget?.localModels?.length
+      })
       return { ok: false, category: 'model-not-found' }
+    }
 
     const startedAt = performance.now()
     const validationGeneration = resolved.storedId
@@ -1463,7 +1477,7 @@ class ProviderAccountsModule {
         }
       }
     }
-    // 缺少所选模型的路由时在本地失败，仍更新该模型的连接状态。
+    // Fail locally when the selected model has no route, while still updating its connection status.
     const localResult: ValidateProviderResult | undefined =
       resolved.provider.vendorId && resolved.provider.apiEndpoints?.length === 0
         ? { ok: false, category: 'model-not-found' }

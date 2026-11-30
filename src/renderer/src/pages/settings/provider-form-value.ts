@@ -100,7 +100,7 @@ export type ProviderFormValue = {
   manualConnection?: ManualProviderConnection
   localPresetId?: LocalProviderPresetId
   localModels?: ProviderModelFormRow[]
-  // 本地模型行对应的上次同步目录，换地址或凭据后仍用于识别同步行。
+  // Last synced catalog for local model rows so synced entries remain identifiable after endpoint or key edits.
   syncedLocalModels?: readonly CatalogModel[]
   manualModels?: ProviderModelFormRow[]
   // Plaintext only while the user is typing a new key; empty means "keep the stored key".
