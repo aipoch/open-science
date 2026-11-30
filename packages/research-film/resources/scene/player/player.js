@@ -60,10 +60,8 @@ const openingWorkspace = el('openingWorkspace')
 let openingChat = null
 let frame = el('world'),
   aperture = null
-if (tour.shots.some((shot) => shot.exhibit)) {
-  stage.classList.add('exhibit-tour')
-  if (tour.title.length > 40) stage.querySelector('h1').style.fontSize = '3.2cqw'
-}
+if (tour.title.length > 40 && tour.shots.some((shot) => shot.exhibit))
+  stage.querySelector('h1').style.fontSize = '3.2cqw'
 const stageStyle = getComputedStyle(stage)
 const backdrops = {
   opening: stageStyle.getPropertyValue('--opening-bg').trim(),
