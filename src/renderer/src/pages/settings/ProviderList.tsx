@@ -491,7 +491,9 @@ const ProviderList = ({
                       label={isCodexSubscription ? t('Check Codex login') : t('Test connection')}
                       icon={PlugZap}
                       onClick={() => onTest(provider)}
-                      disabled={isBusy}
+                      disabled={
+                        isBusy || (provider.type === 'custom' && provider.localModels?.length === 0)
+                      }
                       className="border border-border text-foreground"
                     />
                   )}

@@ -1298,7 +1298,7 @@ const ProviderForm = ({
                   />
                 }
               />
-              {catalogNeedsSave ? (
+              {catalogNeedsSave && !errors.model ? (
                 <p className="text-xs text-muted-foreground">
                   {t('Save to apply the refreshed model list.')}
                 </p>

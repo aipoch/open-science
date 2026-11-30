@@ -5401,7 +5401,8 @@ describe('Provider editor leave protection', () => {
     await act(async () => button.click())
   }
   const mountEditor = async (
-    create = false
+    create = false,
+    providerKind = 'official:anthropic'
   ): Promise<{
     onClose: ReturnType<typeof vi.fn<() => void>>
     handle: ReturnType<typeof createRef<SettingsPageHandle>>
@@ -5413,7 +5414,7 @@ describe('Provider editor leave protection', () => {
     await act(async () => root.render(<SettingsPage ref={handle} open onClose={onClose} />))
     if (create) {
       await clickLabel('Add provider')
-      pickProviderKind('official:anthropic')
+      pickProviderKind(providerKind)
     } else await act(async () => field('Edit').click())
     expect(field('Provider name')).not.toBeNull()
     return { onClose, handle }
@@ -5421,6 +5422,25 @@ describe('Provider editor leave protection', () => {
   const edit = (): void => {
     fireEvent.change(field('Provider name'), { target: { value: 'Research endpoint draft' } })
   }
+
+  it('requires a model without a save hint when a new Magpie catalog is empty', async () => {
+    await mountEditor(true, 'local:magpie')
+    const refreshProviderModels = vi.fn().mockResolvedValue({
+      ok: true,
+      category: 'ok',
+      models: [],
+      catalog: { fetchedAt: 1, models: [] },
+      draftToken: 'empty-catalog'
+    })
+    act(() => useSettingsStore.setState({ refreshProviderModels }))
+    expect(field('Base URL').value).toBe('http://127.0.0.1:3425/v1')
+    await clickLabel('Refresh model list')
+
+    expect(refreshProviderModels).toHaveBeenCalledOnce()
+    expect(footerButton('Save').disabled).toBe(true)
+    expect(document.body.textContent).toContain('Model is required.')
+    expect(document.body.textContent).not.toContain('Save to apply the refreshed model list.')
+  })
 
   it('refreshes a switched provider with only its own key and catalog parameters', async () => {
     await mountEditor(true)

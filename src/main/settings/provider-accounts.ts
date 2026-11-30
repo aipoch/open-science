@@ -1456,9 +1456,12 @@ class ProviderAccountsModule {
         }
       }
     }
-    // A model without a route fails locally, but its validation still has to reach the saved card.
+    const noCustomModel =
+      resolved.provider.type === 'custom' &&
+      (!resolved.provider.model || storedValidationTarget?.localModels?.length === 0)
+    // 没有可探测模型或路由时直接在本地失败，仍沿用保存卡片的状态更新流程。
     const localResult: ValidateProviderResult | undefined =
-      resolved.provider.vendorId && resolved.provider.apiEndpoints?.length === 0
+      noCustomModel || (resolved.provider.vendorId && resolved.provider.apiEndpoints?.length === 0)
         ? { ok: false, category: 'model-not-found' }
         : resolved.provider.type === 'codebuddy-subscription' && resolved.provider.codeBuddySite
           ? await this.codeBuddyAccount({ site: resolved.provider.codeBuddySite, action: 'status' })

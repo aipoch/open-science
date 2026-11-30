@@ -327,6 +327,34 @@ describe('ProviderAccountsModule', () => {
     }
   )
 
+  it.each([undefined, 'retired-model'])(
+    'does not probe an empty local catalog for model %s',
+    async (model) => {
+      await repository.setAgentFramework('open-science-agent')
+      const providerId = 'empty-magpie'
+      await repository.upsertProvider({
+        id: providerId,
+        type: 'custom',
+        name: 'Magpie',
+        baseUrl: 'http://127.0.0.1:3425/v1',
+        apiEndpoints: ['chat-completions'],
+        localPresetId: 'magpie',
+        localModels: [],
+        modelCatalog: { fetchedAt: 1, models: [] }
+      })
+      const http = vi.fn(async () => new Response(null, { status: 404 }))
+      vi.stubGlobal('fetch', http)
+      runAcpValidation = vi.fn(async () => ({ ok: false, category: 'network' as const }))
+
+      await expect(module.validateProvider({ providerId, model })).resolves.toMatchObject({
+        ok: false,
+        category: 'model-not-found'
+      })
+      expect(http).not.toHaveBeenCalled()
+      expect(runAcpValidation).not.toHaveBeenCalled()
+    }
+  )
+
   it.each(listAgentFrameworks())(
     'falls back once after arbitrary HTTP failure for $id',
     async (framework) => {
