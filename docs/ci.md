@@ -104,7 +104,10 @@ Direct process/framework, Notebook/sandbox and environment changes retain their 
 checks in PRs. The bounded check inventory is `scripts/ci/windows-core-checks.json`; its explicit input
 prefixes preserve security/runtime boundaries beyond static imports. Path and general Windows behavior
 checks also retain affected consumer evidence in PRs. Other affected consumer-only integration groups
-run in queue. Unknown/full plans or missing selection metadata retain all existing lane checks; a
+run in queue. The historical scheduled-failure replay runs in merge groups that select the Windows
+runtime lane and in manual Windows runtime validation. Classified PRs defer the replay even on
+full plans. Unknown/full plans retain all other selected-lane checks. Legacy plans without selection
+metadata retain all lane checks. A
 platform overlay without mapped check evidence also retains its complete inventory. The selected
 set and deferred groups appear in preflight reason chains. Checks retain complete test files within
 each selected group, so this is group selection rather than individual-test pruning. Native supervisor

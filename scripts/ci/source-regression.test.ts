@@ -71,7 +71,7 @@ it('uses the packaging heap budget for Web builds in every workflow', () => {
   ).toHaveLength(1)
 })
 
-it('checks the reported Windows failures in the blocking PR core job', () => {
+it('checks the reported Windows failures in the blocking Windows core replay', () => {
   const step = pr.jobs.windows_core.steps.find(
     ({ name }) => name === 'Test scheduled Windows validation regressions'
   )!
