@@ -2,6 +2,7 @@
 import { z } from 'zod'
 import { projectSubmissionReceipt } from './agent-setup-action.mjs'
 import { OpenScienceApiError } from './index.mjs'
+import { reasoningEffortSchema } from './reasoning-effort.mjs'
 
 const id = (description) => z.string().trim().min(1).describe(description)
 const sessionId = id('Session ID returned by list_sessions or start_run.')
@@ -31,7 +32,7 @@ const expectedRevision = z
 const agentConfiguration = z.strictObject({
   providerId: id('Configured provider ID.').optional(),
   model: id('Model identifier; null follows the provider default.').nullable().optional(),
-  reasoningEffort: z.enum(['default', 'low', 'medium', 'high', 'xhigh', 'max']).optional()
+  reasoningEffort: reasoningEffortSchema.optional()
 })
 const sessionPreferences = {
   permissionProfile: z
