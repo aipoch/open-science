@@ -159,6 +159,15 @@ const sameCatalogTarget = (left: StoredProvider, right: StoredProvider): boolean
   left.keyRef === right.keyRef &&
   isDeepStrictEqual(left.catalogParameters ?? {}, right.catalogParameters ?? {})
 
+const selectSyncedLocalModel = (
+  defaultModel: string | undefined,
+  availableIds: readonly string[],
+  syncedIds: readonly string[] | undefined
+): string | undefined =>
+  defaultModel && availableIds.includes(defaultModel) && syncedIds?.includes(defaultModel)
+    ? defaultModel
+    : syncedIds?.find((id) => availableIds.includes(id))
+
 // Stable mutation facade; the document store owns atomic IO, and secrets stay above this layer.
 class SettingsRepository {
   private readonly providerListeners = new Set<(changes: readonly ProviderChange[]) => void>()
@@ -464,8 +473,17 @@ class SettingsRepository {
         // Apply explicit single-model edits to the current selection. Sessions keep their own pins.
         const changedSingleModel =
           provider.type === 'official' && !provider.manualModels && source?.model !== provider.model
-        if (changedSingleModel || !activeModel || !availableIds.includes(activeModel))
-          activeModel = selectConfiguredModelId(provider.model, availableIds)
+        if (changedSingleModel || !activeModel || !availableIds.includes(activeModel)) {
+          const syncedModel =
+            provider.type === 'custom' && provider.localModels
+              ? selectSyncedLocalModel(
+                  provider.model,
+                  availableIds,
+                  provider.modelCatalog?.models.map(({ id }) => id) ?? provider.fetchedModels
+                )
+              : undefined
+          activeModel = syncedModel ?? selectConfiguredModelId(provider.model, availableIds)
+        }
       }
       return {
         ...settings,
@@ -505,9 +523,7 @@ class SettingsRepository {
       const defaultModel = currentProvider.model
       const keepsDefault = defaultModel !== undefined && localModelIds?.includes(defaultModel)
       const syncedFallback =
-        keepsDefault && fetchedModels?.includes(defaultModel)
-          ? defaultModel
-          : localModelIds && fetchedModels?.find((id) => localModelIds.includes(id))
+        localModelIds && selectSyncedLocalModel(defaultModel, localModelIds, fetchedModels)
       const nextModel = keepsDefault ? defaultModel : (syncedFallback ?? localModelIds?.[0])
       const revision = currentProvider.configRevision ?? 0
       if (localModelIds && revision >= Number.MAX_SAFE_INTEGER)
