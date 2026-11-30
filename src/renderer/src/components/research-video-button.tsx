@@ -9,6 +9,7 @@ import {
   RESEARCH_VIDEO_STATUS_TIMEOUT_MS,
   RESEARCH_VIDEO_STATUS_TIMEOUT_MESSAGE,
   RESEARCH_FILM_BUSY_MESSAGE,
+  RESEARCH_FILM_SCENE_REQUIRED,
   RESEARCH_FILM_MODEL_TIMEOUT_MESSAGE,
   researchVideoFilename
 } from '../../../shared/research-video-presentation'
@@ -388,6 +389,7 @@ function ResearchVideoModeButton({
     busy: t('Wait for the current response to finish before generating.')
   }
   const preflightMessages: Record<string, string> = {
+    [RESEARCH_FILM_SCENE_REQUIRED]: t('This branch needs a film-ready 3D scene.'),
     [RESEARCH_FILM_BUSY_MESSAGE]: t('Another film is being generated. Wait for it to finish.'),
     [missingModel]: t('Select a model in Settings before generating a research film.'),
     'The selected provider credentials are unavailable. Check them in Settings.': t(
@@ -458,7 +460,9 @@ function ResearchVideoModeButton({
   const diagnostic = blocked
     ? !busy && !status.generationBlock && !knownPreflight && preflight
     : failure || statusReadFailure
+  const needsScene = !status.generationBlock && preflight === RESEARCH_FILM_SCENE_REQUIRED
   const modelSettingsAvailable =
+    !needsScene &&
     !status.generationBlock &&
     status.preflightError &&
     status.preflightError !== missingRuntime &&
@@ -871,37 +875,51 @@ function ResearchVideoModeButton({
                   </div>
                 ) : (
                   <>
-                    {(status.result ||
-                      status.canResume ||
-                      (!blocked && (!model || narrationReady(model)))) && (
+                    {needsScene && (
                       <Button
-                        ref={regenerateRef}
-                        variant={status.canResume || status.result ? 'ghost' : 'default'}
-                        size="sm"
-                        disabled={pending || Boolean(blocked)}
-                        title={blocked}
                         className="ml-auto"
+                        size="sm"
                         onClick={() =>
-                          status.canResume || status.result
-                            ? setConfirmRegeneration(true)
-                            : void generate()
+                          useNavigationStore
+                            .getState()
+                            .openSession(projectId, sessionId, 'user', () => setOpen(false))
                         }
                       >
-                        {pending ? (
-                          <Loader2 className="animate-spin" aria-hidden="true" />
-                        ) : (
-                          <RotateCcw aria-hidden="true" />
-                        )}
-                        {status.canResume || status.result
-                          ? t('Generate again')
-                          : failure ||
-                              status.progress?.phase === 'failed' ||
-                              status.progress?.phase === 'cancelled'
-                            ? t('Retry', { context: 'step' })
-                            : t('Start generation')}
+                        {t('Go to conversation')}
                       </Button>
                     )}
-                    {status.canResume && (
+                    {!needsScene &&
+                      (status.result ||
+                        status.canResume ||
+                        (!blocked && (!model || narrationReady(model)))) && (
+                        <Button
+                          ref={regenerateRef}
+                          variant={status.canResume || status.result ? 'ghost' : 'default'}
+                          size="sm"
+                          disabled={pending || Boolean(blocked)}
+                          title={blocked}
+                          className="ml-auto"
+                          onClick={() =>
+                            status.canResume || status.result
+                              ? setConfirmRegeneration(true)
+                              : void generate()
+                          }
+                        >
+                          {pending ? (
+                            <Loader2 className="animate-spin" aria-hidden="true" />
+                          ) : (
+                            <RotateCcw aria-hidden="true" />
+                          )}
+                          {status.canResume || status.result
+                            ? t('Generate again')
+                            : failure ||
+                                status.progress?.phase === 'failed' ||
+                                status.progress?.phase === 'cancelled'
+                              ? t('Retry', { context: 'step' })
+                              : t('Start generation')}
+                        </Button>
+                      )}
+                    {!needsScene && status.canResume && (
                       <Button
                         size="sm"
                         disabled={pending || Boolean(status.generationBlock)}
@@ -957,7 +975,9 @@ function ResearchVideoModeButton({
                     ? t('Explains the research question, methods, and findings with visuals.')
                     : isReplay
                       ? t('Replays the conversation, actions, and results in order.')
-                      : t('Walks through a 3D scene with synchronized narration and captions.')
+                      : t(
+                          'First use the 3d-assets skill in this branch to create a film-ready 3D scene.'
+                        )
                   const Icon = isExplanation ? BookOpen : isReplay ? ListVideo : Box
                   const descriptionId = `${modeDescriptionId}-${value}`
                   return (
@@ -1010,8 +1030,20 @@ function ResearchVideoModeButton({
                       }
                     }
                   }
+                  title={needsScene ? blocked : undefined}
                   content={
-                    modelSettingsAvailable && status.preflightError === missingModel ? (
+                    needsScene ? (
+                      <div className="space-y-2">
+                        <p>
+                          {t('Send this in the conversation, then return once the scene is ready.')}
+                        </p>
+                        <p className="select-all rounded-md bg-muted px-3 py-2">
+                          {t(
+                            'Use the 3d-assets skill to create a film-ready scene from this conversation and publish it as an artifact.'
+                          )}
+                        </p>
+                      </div>
+                    ) : modelSettingsAvailable && status.preflightError === missingModel ? (
                       <Trans
                         i18nKey="<chooseModel>Select a model</chooseModel> in Settings before generating a research film."
                         components={{ chooseModel: renderSettingsButton() }}

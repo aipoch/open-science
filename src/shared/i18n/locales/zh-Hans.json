@@ -9006,6 +9006,9 @@
     "Title A–Z": "标题 A–Z",
     "Search session titles": "搜索会话标题",
     "Scene video": "场景视频",
-    "Walks through a 3D scene with synchronized narration and captions.": "通过同步旁白和字幕带您浏览 3D 场景。"
+    "First use the 3d-assets skill in this branch to create a film-ready 3D scene.": "先在当前对话分支使用 3d-assets 技能生成可拍摄的 3D 场景。",
+    "This branch needs a film-ready 3D scene.": "当前分支缺少可拍摄的 3D 场景",
+    "Send this in the conversation, then return once the scene is ready.": "回到对话，发送下面这句话。场景生成后，再回来制作影片。",
+    "Use the 3d-assets skill to create a film-ready scene from this conversation and publish it as an artifact.": "请使用 3d-assets 技能，根据当前对话的研究内容生成一个可用于 3D Film 的场景，并将它保存为产物。"
   }
 }

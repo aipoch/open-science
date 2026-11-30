@@ -9366,6 +9366,9 @@
     "Title A–Z": "Titre A–Z",
     "Search session titles": "Rechercher dans les titres des sessions",
     "Scene video": "Vidéo de scène",
-    "Walks through a 3D scene with synchronized narration and captions.": "Présente une scène 3D avec une narration et des sous-titres synchronisés."
+    "First use the 3d-assets skill in this branch to create a film-ready 3D scene.": "Utilisez d’abord la compétence 3d-assets dans cette branche pour créer une scène 3D prête à filmer.",
+    "This branch needs a film-ready 3D scene.": "Cette branche nécessite une scène 3D prête à filmer.",
+    "Send this in the conversation, then return once the scene is ready.": "Envoyez ce message dans la conversation, puis revenez lorsque la scène est prête.",
+    "Use the 3d-assets skill to create a film-ready scene from this conversation and publish it as an artifact.": "Utilisez la compétence 3d-assets pour créer une scène prête à filmer à partir de cette conversation et publiez-la comme artefact."
   }
 }
