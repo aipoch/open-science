@@ -210,6 +210,61 @@ describe('SessionArtifactsPreview', () => {
     expect(vi.mocked(window.api.projectFiles.repairIndex)).toHaveBeenCalled()
   })
 
+  it('shows the empty state only after the overview confirms the index', async () => {
+    let releaseOverview: (() => void) | undefined
+    vi.mocked(window.api.projectFiles.getOverview).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          releaseOverview = () =>
+            resolve({
+              totalCount: 0,
+              uploadCount: 0,
+              artifactCount: 0,
+              artifactGroupCount: 0,
+              isIndexComplete: true
+            })
+        })
+    )
+    await renderView({ session: createSession() })
+
+    // The file query finished, but the index status is still pending: keep loading.
+    expect(container.textContent).toContain('Loading…')
+    expect(container.textContent).not.toContain('No artifacts yet')
+
+    await act(async () => {
+      releaseOverview?.()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(container.textContent).toContain('No artifacts yet')
+  })
+
+  it('surfaces the overview failure with a retry instead of the empty state', async () => {
+    vi.mocked(window.api.projectFiles.getOverview)
+      .mockRejectedValueOnce(new Error('overview unavailable'))
+      .mockResolvedValue({
+        totalCount: 0,
+        uploadCount: 0,
+        artifactCount: 0,
+        artifactGroupCount: 0,
+        isIndexComplete: true
+      })
+    await renderView({ session: createSession() })
+    await waitFor(() => expect(container.textContent).toContain('Could not load project files'))
+    expect(container.textContent).not.toContain('No artifacts yet')
+
+    const retry = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Retry'
+    )
+    expect(retry).not.toBeNull()
+    await act(async () => {
+      retry!.click()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(container.textContent).toContain('No artifacts yet'))
+  })
+
   it('offers a retry that re-reads the collection after a load error', async () => {
     vi.mocked(window.api.projectFiles.listFiles).mockRejectedValueOnce(
       new Error('index unavailable')

@@ -25,7 +25,7 @@ import { DownloadSessionArtifactsDialog } from './DownloadSessionArtifactsDialog
 import { createPreviewFileItem } from './preview-file-item'
 import { useProjectFilePreviewReader, useProjectFilePreviews } from './project-files-preview-owner'
 import { ProjectFileItems } from './project-files-presentation-owner'
-import { indexWarning } from './project-files-query-model'
+import { fileLoadMessage, indexWarning } from './project-files-query-model'
 import { useProjectFilesIndex } from './use-project-files-index'
 
 type SessionArtifactsViewMode = 'grid' | 'list'
@@ -85,10 +85,14 @@ const SessionArtifactsPreview = ({
   const previewReader = useProjectFilePreviewReader()
   const previewById = useProjectFilePreviews(previewFiles, previewReader)
 
-  // An incomplete index can return zero or partial rows, so never present that as "no artifacts";
-  // the Files panel's warning banner owns the repair flow and the copy.
+  // An incomplete, pending, or failed overview cannot prove a session is empty, so the empty
+  // state waits for an authoritative index status; failure surfaces the Files panel's copy
+  // and the Files panel's warning banner owns the repair flow.
   const indexIncompleteWarning = indexWarning(index, t)
-  const canShowEmptyState = isLoaded && index.overview.isIndexComplete
+  const isOverviewFailed = index.isOverviewLoaded && Boolean(index.overviewError)
+  const isOverviewPending = !index.isOverviewLoaded
+  const canShowEmptyState =
+    isLoaded && !isOverviewPending && !isOverviewFailed && index.overview.isIndexComplete
 
   const toPreviewFile = (file: ProjectFileItem): ReturnType<typeof createPreviewFileItem> =>
     createPreviewFileItem({
@@ -249,14 +253,21 @@ const SessionArtifactsPreview = ({
             <Button type="button" variant="outline" size="xs" {...indexIncompleteWarning.button} />
           </div>
         ) : null}
-        {loadError ? (
+        {isOverviewFailed ? (
+          <div className="flex min-h-32 flex-col items-center justify-center gap-3 px-6 text-center text-[12px] text-text-300">
+            <p role="alert">{fileLoadMessage(t, { error: index.overviewError })}</p>
+            <Button variant="outline" onClick={() => void index.reloadOverview()}>
+              {t('Retry')}
+            </Button>
+          </div>
+        ) : loadError ? (
           <div className="flex min-h-32 flex-col items-center justify-center gap-3 px-6 text-center text-[12px] text-text-300">
             <p role="alert">{loadError.detail || t('Could not load session artifacts.')}</p>
             <Button variant="outline" onClick={() => void index.loadMoreArtifacts(sessionId)}>
               {t('Retry')}
             </Button>
           </div>
-        ) : !isLoaded && !loadError ? (
+        ) : !isLoaded || isOverviewPending ? (
           <div className="flex min-h-32 items-center justify-center gap-2 text-sm text-muted-foreground">
             <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
             {t('Loading…')}

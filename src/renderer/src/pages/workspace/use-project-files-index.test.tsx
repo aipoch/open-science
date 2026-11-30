@@ -499,6 +499,40 @@ describe('useProjectFilesIndex', () => {
     expect(current.overview.isIndexComplete).toBe(true)
   })
 
+  it('refreshes the session overview after a repair resets a scoped index', async () => {
+    const getOverview = vi.mocked(window.api.projectFiles.getOverview)
+    getOverview
+      .mockResolvedValueOnce({
+        totalCount: 0,
+        uploadCount: 0,
+        artifactCount: 0,
+        artifactGroupCount: 0,
+        isIndexComplete: false
+      })
+      .mockResolvedValue({
+        totalCount: 0,
+        uploadCount: 0,
+        artifactCount: 0,
+        artifactGroupCount: 0,
+        isIndexComplete: true
+      })
+    const repairIndex = vi.fn(async () => {
+      changedListener?.({
+        projectId: 'project-1',
+        sources: ['artifact', 'upload'],
+        kind: 'reset'
+      })
+    })
+    Object.assign(window.api.projectFiles, { repairIndex })
+    await renderHook(undefined, { kind: 'sessionArtifacts', sessionId: 'session-1' })
+    expect(current.overview.isIndexComplete).toBe(false)
+
+    await act(async () => current.repairIndex())
+
+    expect(getOverview).toHaveBeenCalledTimes(2)
+    expect(current.overview.isIndexComplete).toBe(true)
+  })
+
   it('keeps the repair error after the failed attempt refreshes the index', async () => {
     vi.mocked(window.api.projectFiles.getOverview).mockResolvedValue({
       totalCount: 0,
