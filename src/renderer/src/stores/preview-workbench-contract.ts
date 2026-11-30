@@ -40,6 +40,8 @@ export type PreviewFileItem = PreviewItemBase & {
   type: 'file'
   source?: PreviewFileSource
   fromNotebookDataLink?: boolean
+  // Available when the Film owner opened a saved presentation.
+  researchFilmDuration?: number
   path: string
   format: PreviewFileFormat
   name: string

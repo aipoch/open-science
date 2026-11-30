@@ -162,6 +162,28 @@ it('grants scene export only to the recorded player in its Session scope', async
   )
   await owner.close()
 })
+it('checks a local Web job in its own player when the host also serves desktop', async () => {
+  const f = await fixture()
+  const reviewPlayer = vi.fn(async () => [])
+  const webPlayer = { prepare: vi.fn(async () => {}), review: vi.fn(async () => []) }
+  const confirmSessionApp = vi.fn(async () => true)
+  const owner = createResearchVideoPresentationOwner({
+    ...f.options,
+    reviewPlayer,
+    webPlayer,
+    confirmSessionApp
+  })
+  try {
+    await owner.start(request, 'web')
+    await vi.waitFor(async () => expect((await owner.status(request)).result).toBeDefined())
+    expect(webPlayer.prepare).toHaveBeenCalledOnce()
+    expect(webPlayer.review).toHaveBeenCalledOnce()
+    expect(reviewPlayer).not.toHaveBeenCalled()
+    expect(confirmSessionApp).not.toHaveBeenCalled()
+  } finally {
+    await owner.close()
+  }
+})
 it('keeps the previous film available while reviewing a replacement, and withholds failed revisions', async () => {
   const f = await fixture()
   const first = Promise.withResolvers<[]>()

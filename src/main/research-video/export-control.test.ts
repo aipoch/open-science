@@ -8,6 +8,10 @@ import type { ApplicationCallerLease } from '../application-command-router'
 import { desktopNativeOperationSchema } from '../desktop-native-contract'
 const native = vi.hoisted(() => ({ chooseSavePath: vi.fn(), renderResearchVideo: vi.fn() }))
 vi.mock('../desktop-interaction', () => ({ desktopFileInteraction: () => native }))
+vi.mock('@aipoch/research-film/chromium', () => ({
+  prepareFilmBrowser: vi.fn(),
+  renderFilmInChromium: vi.fn()
+}))
 const lease = (id: string): ApplicationCallerLease =>
   new ApplicationCallerLeaseRegistry().acquire({ leaseId: id, surface: 'electron' }).lease
 const tools = {
@@ -203,3 +207,45 @@ it('offers installation only after authorizing the preview, without opening a sa
   expect(native.chooseSavePath).toHaveBeenCalledTimes(chooseCalls)
   await control.close()
 })
+
+it.each([true, false])(
+  'passes the scoped scene decision (%s) to the Web renderer',
+  async (approved) => {
+    const chromium = await import('@aipoch/research-film/chromium')
+    const prepared = vi.mocked(chromium.prepareFilmBrowser).mockResolvedValue()
+    const render = vi
+      .mocked(chromium.renderFilmInChromium)
+      .mockRejectedValue(new Error('capture reached'))
+    const file = { projectId: 'p', sessionId: 's', path: '/owned/player.html' }
+    const verify = vi.fn(async () => approved)
+    const control = createResearchVideoExportControl(
+      {
+        getLocalFile: () => file,
+        readRange: async (_lease, { begin, end }) => ({
+          begin,
+          end,
+          total: content.length,
+          data: content.subarray(begin, end)
+        }),
+        acquire: vi.fn(),
+        release: vi.fn()
+      },
+      tools,
+      verify
+    )
+    try {
+      const caller = new ApplicationCallerLeaseRegistry().acquire({
+        leaseId: 'web',
+        surface: 'web'
+      }).lease
+      await expect(control.export(caller, { resourceId: 'r' }, undefined, true)).rejects.toThrow(
+        'capture reached'
+      )
+      expect(verify).toHaveBeenCalledWith(file)
+      expect(render.mock.calls[0]?.[0].sceneVideo).toBe(approved || undefined)
+    } finally {
+      prepared.mockReset()
+      render.mockReset()
+    }
+  }
+)
