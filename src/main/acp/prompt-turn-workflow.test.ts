@@ -622,8 +622,9 @@ describe('Provider suspension for Session Plan review', () => {
 })
 
 describe('attachScheduleTurnContext', () => {
+  const meta = { 'open-science/schedule-turn': 'schedule-turn-1' }
+
   it('folds the turn metadata into the trailing block instead of appending an empty text block', () => {
-    const meta = { 'open-science/schedule-turn': 'schedule-turn-1' }
     const blocks = [
       { type: 'text' as const, text: 'Hello' },
       { type: 'text' as const, text: 'Provider content' }
@@ -641,11 +642,21 @@ describe('attachScheduleTurnContext', () => {
       { type: 'text', text: 'Hello' },
       { type: 'text', text: 'wake note' }
     ])
-    const meta = { 'open-science/schedule-turn': 'schedule-turn-1' }
     expect(attachScheduleTurnContext('Hello', 'wake note', meta)).toEqual([
       { type: 'text', text: 'Hello' },
       { type: 'text', _meta: meta, text: 'wake note' }
     ])
+  })
+
+  it.each([
+    { label: 'an empty string', content: '' },
+    { label: 'a whitespace-only string', content: ' \n' },
+    { label: 'an empty block array', content: [] }
+  ])('uses a schedule reminder or rejects $label', ({ content }) => {
+    expect(attachScheduleTurnContext(content, 'wake note', meta)).toEqual([
+      { type: 'text', text: 'wake note', _meta: meta }
+    ])
+    expect(() => attachScheduleTurnContext(content, '', meta)).toThrow(/empty prompt/i)
   })
 
   it('leaves the content unchanged when there is neither text nor metadata', () => {

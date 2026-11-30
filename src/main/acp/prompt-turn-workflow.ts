@@ -305,21 +305,23 @@ type AcpPromptTurnWorkflowOptions = Readonly<{
   emitState: () => void
 }>
 
-// Appends the Schedule turn text as a new block only when non-empty; otherwise folds the turn
-// metadata into the trailing existing block so the prompt never carries an empty text block.
+// Carry Schedule context on the reminder or an existing content block.
 function attachScheduleTurnContext(
   content: string | ContentBlock[],
   text: string,
   meta: { [key: string]: unknown } | undefined
 ): string | ContentBlock[] {
-  const blocks: ContentBlock[] =
-    typeof content === 'string' ? [{ type: 'text', text: content }] : content
+  if (!text && !meta) return content
+
+  const blocks: ContentBlock[] = typeof content === 'string' ? [] : content
+  if (typeof content === 'string' && content.trim()) {
+    blocks.push({ type: 'text', text: content })
+  }
   if (text) {
     return [...blocks, { type: 'text', ...(meta ? { _meta: meta } : {}), text }]
   }
-  if (!meta) return content
-  const last = blocks[blocks.length - 1]
-  if (!last) return [...blocks, { type: 'text', _meta: meta, text: '' }]
+  const last = blocks.at(-1)
+  if (!last) throw new Error('Cannot send an empty prompt.')
   return [...blocks.slice(0, -1), { ...last, _meta: { ...(last._meta ?? {}), ...meta } }]
 }
 
