@@ -2,9 +2,7 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const fixture = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures', name + '.jsonl'))
 
@@ -36,7 +34,7 @@ it('retains native location headers of an embedded questionnaire without consumi
   expect(result.unassigned).toEqual([])
 })
 const { recoverQuestionnaireGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-ruled-narrative-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/ruled-narrative-grid.mjs')).href
 )
 it('does not recover an unbounded or incomplete embedded response matrix', () => {
   for (const mutation of ['border', 'response', 'header']) {

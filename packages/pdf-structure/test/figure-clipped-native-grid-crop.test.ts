@@ -4,16 +4,16 @@ import { pathToFileURL } from 'node:url'
 import { createCanvas } from '@napi-rs/canvas'
 import { resolve } from './paths'
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const { nativeClippedGridCrop } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-clipped-grid.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/clipped-grid.mjs')).href
 )
 const { nativePlotPacketInventory } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
 const { nativeCompleteFormCropPngSafe } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-complete-form.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/complete-form.mjs')).href
 )
 
 // Anonymous complete PDF operators, original text/font records and exact clips.

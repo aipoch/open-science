@@ -6,17 +6,17 @@ import {
   createAuxiliaryNativeExclusionReader,
   createNativeInkReader,
   createAuxiliaryNativeNegativeReader
-} from '../../src/reader/auxiliary-native-ink.js'
+} from '../../src/reader/native/auxiliary-ink.js'
 import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
-import * as hardFormModule from '../../src/reader/native-form-clipped-text.js'
-import { nativeAlgorithmInkRegions } from '../../src/reader/native-source-geometry.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
+import * as hardFormModule from '../../src/reader/native/form-clipped-text.js'
+import { nativeAlgorithmInkRegions } from '../../src/reader/native/source-geometry.js'
 import {
   readNativeFormClippedText,
   isNativeFormBBoxExclusion
-} from '../../src/reader/native-form-clipped-text.js'
-import { getPdfTranslationTextContent } from '../../src/reader/text-content.js'
+} from '../../src/reader/native/form-clipped-text.js'
+import { getPdfTranslationTextContent } from '../../src/reader/extraction/text-content.js'
 
 it.each(['', 'off-page-repeat'])(
   'excludes only the complete clipped occurrence and accounts visible repeated text (%s)',

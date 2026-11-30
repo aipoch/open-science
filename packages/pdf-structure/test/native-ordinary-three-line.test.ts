@@ -4,7 +4,7 @@ import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { resolve } from './paths'
 
 const { recoverOrdinaryThreeLineTables: recover, ordinaryTableCompetitionRect } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-ordinary-three-line.mjs')).href
+  pathToFileURL(resolve('resources/table/native-ordinary-three-line.mjs')).href
 )
 
 it('retains the full competing region of an existing graphical table', () => {

@@ -14,29 +14,25 @@ const {
   nativeSharedFramePixelPngSafe,
   nativeBarChartPixelCrop,
   nativeBarChartPixelPngSafe
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-whole-paint-scope.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native/whole-paint-scope.mjs')).href)
 const { OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs')
 const { createCanvas } = await import('@napi-rs/canvas')
 const {
   nativeClosedProgramInkPacket,
   nativeForeignCompoundInkPacket,
   nativeClosedPrintedFaceInkPacket
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href)
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const { createNativeFigureRecoveryProfile } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-figure-recovery-profile.mjs')).href
+  pathToFileURL(resolve('resources/paint/native-figure-recovery-profile.mjs')).href
 )
 const { nativeIsolatedFormFigureCrop, nativeIsolatedFormPngSafe } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-isolated-form.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/isolated-form.mjs')).href
 )
 const { captureNativeFigureRenderContext, matchNativeFigureRenderContext } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-render-bounds.mjs')).href
+  pathToFileURL(resolve('resources/paint/render-bounds.mjs')).href
 )
 it('recovers the whole ordinary nested picture and its complete native labels without borrowing the running header', () => {
   const f = anonymousNestedRecovery(),
@@ -1382,9 +1378,7 @@ it.each(['backdrop', 'frame'])(
 const { anonymousCertifiedPicture: crossSentencePicture } = await import(
   pathToFileURL(resolve('test/fixtures/figure-recovery-program.mjs')).href
 )
-const crossSentenceApi = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
-)
+const crossSentenceApi = await import(pathToFileURL(resolve('resources/caption/group.mjs')).href)
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
 function crossPageSentenceFixture(mode = '') {
   // eslint-disable-next-line @typescript-eslint/explicit-function-return-type

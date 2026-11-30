@@ -3,7 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 const { matchFigureSequence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-sequence.mjs')).href
+  pathToFileURL(resolve('resources/figure/sequence.mjs')).href
 )
 const fixture = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/unheaded-legends-before-exported-plates.jsonl'))

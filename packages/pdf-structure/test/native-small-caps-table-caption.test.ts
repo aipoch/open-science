@@ -5,7 +5,7 @@ const { smallCapsTableCaption: fixture } = await import(
   pathToFileURL(resolve('test/fixtures/small-caps-table-caption.mjs')).href
 )
 const { recoverNativeMixedFontCaptionTail: recover } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
 
 it('closes a centered small-caps table title using its native font and segmented header frame', () => {

@@ -1,6 +1,9 @@
 import { readPdfTranslationCases } from './fixtures/read-cases.js'
 import { expect, it } from 'vitest'
-import { pdfTranslationCheckpointSchema, type PdfTranslationCheckpoint } from '../src/contracts.js'
+import {
+  pdfTranslationCheckpointSchema,
+  type PdfTranslationCheckpoint
+} from '../src/contracts/contracts.js'
 import { createHash } from 'node:crypto'
 import {
   reconcilePdfTranslationCheckpoint,
@@ -20,7 +23,7 @@ import {
   pdfTranslationDropsStandaloneProperName,
   pdfTranslationReordersInlineMath,
   pdfTranslationMissingMathIdentifiers
-} from '../src/recovery.js'
+} from '../src/translation/recovery.js'
 
 const saved: PdfTranslationCheckpoint = {
   version: 1,

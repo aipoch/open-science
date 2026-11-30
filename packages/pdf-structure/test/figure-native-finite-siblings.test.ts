@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 const { associateFigures, nativeOwnedTimelineStroke, excludeOwnedFigurePriorProse } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const {
   nativeRasterRowLabels,
@@ -14,9 +14,7 @@ const {
   nativeOwnedFigureTopLabel,
   nativeOwnedRasterPaletteTitle,
   nativeOwnedPairedFacePanelKeys
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-owned-figure-labels.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native-owned-figure-labels.mjs')).href)
 const {
   nativeCaptionedAlignedRasterPair,
   nativeCaptionedKeyedRasterTriple,
@@ -28,11 +26,9 @@ const {
   nativeCaptionedRasterCompositeGrid,
   nativeCaptionedPairedRasterGrid,
   nativeRepeatedRasterPaletteTail
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-captioned-illustration.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native/captioned-illustration.mjs')).href)
 const { nativeFigureRunningHead } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-bands.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-bands.mjs')).href
 )
 const input = (index: number): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids/native-finite-figure-siblings.jsonl'))[index]

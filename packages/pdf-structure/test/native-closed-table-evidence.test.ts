@@ -117,7 +117,7 @@ it.each([
   'excludes a closed numbered continuation from a neighboring figure only with whole native proof: %s',
   async (variant) => {
     const { recoverNativeNumberedContinuationRect } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-native-numbered-continuation.mjs')).href
+      pathToFileURL(resolve('resources/table/native-numbered-continuation.mjs')).href
     )
     const f = numberedContinuation()
     const changeText = (items: ReturnType<typeof JSON.parse>[], from: string, to: string): void => {
@@ -204,7 +204,7 @@ const {
   isRecognizedAlgorithmOwnedTable,
   proveNativeAssignedClosedTableFrame,
   isNativeClosedFrameOwnedByTable
-} = await import(pathToFileURL(resolve('resources/literature-pdf-table-evidence.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/table/evidence.mjs')).href)
 const token = (
   text: string,
   rect: number[],

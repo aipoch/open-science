@@ -3,7 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const {
   nativeFigureMarginPageNumber,
@@ -13,14 +13,12 @@ const {
   nativeOwnedFigureGlyphTails,
   nativePanelTopHeading,
   nativeTableDividerGraphic
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-owned-figure-labels.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native-owned-figure-labels.mjs')).href)
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const { nativeFigureLabelBounds } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-crop-geometry.mjs')).href
+  pathToFileURL(resolve('resources/figure/crop-geometry.mjs')).href
 )
 
 function repeatedNativeHeader(kind: string): ReturnType<typeof JSON.parse> {
@@ -556,9 +554,7 @@ it.each([
 
 const { anonymousCertifiedPicture } = await import('./fixtures/figure-recovery-program.mjs')
 const { createNativeVectorFigureLabelCertificate, nativeVectorFigureLabelCertificateData } =
-  await import(
-    pathToFileURL(resolve('resources/literature-pdf-native-owned-figure-labels.mjs')).href
-  )
+  await import(pathToFileURL(resolve('resources/figure/native-owned-figure-labels.mjs')).href)
 const vectorLabelArguments = (f: ReturnType<typeof JSON.parse>): unknown[] => [
   f.page,
   f.figure,

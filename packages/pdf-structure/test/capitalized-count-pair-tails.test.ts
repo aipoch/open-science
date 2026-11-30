@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 import { readPdfFixture } from './read-fixture'
 const { recoverWrappedCountPairsGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-wrapped-proportion-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/wrapped-proportion-grid.mjs')).href
 )
 it.each([
   'native',

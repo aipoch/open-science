@@ -4,11 +4,9 @@ import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 import { readPdfFixture } from './read-fixture'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { repairWrappedTableRows } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-row-repair.mjs')).href
+  pathToFileURL(resolve('resources/table/row-repair.mjs')).href
 )
 const {
   recoverNativePrintedLeafPlan,
@@ -27,11 +25,9 @@ const {
   proveNativeFencedPairedRecordOwners,
   proveNativeTjAnchorLiteralLeaves,
   proveNativeFencedCompositeStubOwners
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-leaf-record-repair.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/table/native-leaf-record-repair.mjs')).href)
 const newLiteralOwnerHelpers = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-leaf-record-repair.mjs')).href
+  pathToFileURL(resolve('resources/table/native-leaf-record-repair.mjs')).href
 )
 const completeOwnerFixture = (kind: string): ReturnType<typeof JSON.parse> => {
   const f = readFileSync(resolve('test/fixtures/native-complete-records.jsonl'), 'utf8')

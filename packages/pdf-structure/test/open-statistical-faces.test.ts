@@ -4,7 +4,7 @@ import { resolve } from './paths'
 import { readPdfFixture } from './read-fixture'
 
 const { recoverClosedCellGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-ruled-column-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/ruled-column-grid.mjs')).href
 )
 
 it.each([

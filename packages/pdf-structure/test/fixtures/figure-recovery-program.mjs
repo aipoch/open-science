@@ -1,9 +1,9 @@
 import { anonymousOrderedRasterLabels } from './ordered-raster-labels.mjs'
-import { nativeFigureLabelBounds } from '../../resources/literature-pdf-figure-crop-geometry.mjs'
+import { nativeFigureLabelBounds } from '../../resources/figure/crop-geometry.mjs'
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { anonymousIsolatedForm } from './isolated-form-figure.mjs'
-import { tableTextToken } from '../../resources/literature-pdf-orientation.mjs'
+import { tableTextToken } from '../../resources/shared/orientation.mjs'
 export function anonymousNestedRecovery() {
   const f = anonymousIsolatedForm(),
     [page, , , , , c] = f.args

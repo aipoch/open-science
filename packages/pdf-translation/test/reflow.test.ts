@@ -13,7 +13,10 @@ import { createCanvas } from '@napi-rs/canvas'
 import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { expect, it } from 'vitest'
 import { PdfTranslationWriter } from '../src/writer.js'
-import type { PdfTranslationPdfRequest, PdfTranslationPdfResult } from '../src/contracts.js'
+import type {
+  PdfTranslationPdfRequest,
+  PdfTranslationPdfResult
+} from '../src/contracts/contracts.js'
 import { TestCallerRegistry } from './support/callers.js'
 import { resolve } from './paths.js'
 import { generateReflow } from '../resources/reflow.mjs'

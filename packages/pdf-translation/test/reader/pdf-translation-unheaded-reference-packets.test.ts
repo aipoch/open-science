@@ -23,12 +23,13 @@ import {
   type PDFPage
 } from 'pdf-lib'
 import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { readNativeReferenceEvidence } from '../../src/reader/native-reference-evidence.js'
+import { readNativeReferenceEvidence } from '../../src/reader/references/native-evidence.js'
 import { expect, it } from 'vitest'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
-import { applyPdfContentFirstPolicy } from '../../src/reader/content-policy.js'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
-import { groupPdfTranslationPages, type PdfLayoutTextItem } from '../../src/reader/layout.js'
+import { applyPdfContentFirstPolicy } from '../../src/reader/extraction/content-policy.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
+import { groupPdfTranslationPages } from '../../src/reader/layout/layout.js'
+import { type PdfLayoutTextItem } from '../../src/reader/layout/types.js'
 
 it.each([false, true])(
   'retains compact references across the last two columns (numbering gap=%s)',
@@ -661,9 +662,9 @@ it.each(['complete', 'foreign-form', 'diagonal-rule', 'occluding-fill'] as const
   }
 )
 
-const ownedReferenceApi = await import('../../src/reader/unheaded-reference-packets.js')
-const referenceRoleApi = await import('../../src/reader/native-reference-evidence.js')
-const referenceLayoutApi = await import('../../src/reader/layout.js')
+const ownedReferenceApi = await import('../../src/reader/references/unheaded-packets.js')
+const referenceRoleApi = await import('../../src/reader/references/native-evidence.js')
+const referenceLayoutApi = await import('../../src/reader/layout/layout.js')
 
 async function generatedOwnedReferenceDocument(
   fault = '',
@@ -806,17 +807,17 @@ async function generatedOwnedReferenceProof(
   embedded = false
 ): Promise<{
   document: PDFDocumentProxy
-  pages: import('../../src/reader/layout.js').PdfLayoutPage[]
+  pages: import('../../src/reader/layout/layout.js').PdfLayoutPage[]
   native: Awaited<ReturnType<PDFDocumentProxy['getPage']>>[]
   contents: Awaited<
     ReturnType<Awaited<ReturnType<PDFDocumentProxy['getPage']>>['getTextContent']>
   >[]
-  units: import('../../src/reader/layout.js').PdfTranslationLayout['units']
+  units: import('../../src/reader/layout/layout.js').PdfTranslationLayout['units']
   proof: object | undefined
   unreliable: Set<string>
 }> {
   const document = await generatedOwnedReferenceDocument(fault, embedded),
-    pages: import('../../src/reader/layout.js').PdfLayoutPage[] = [],
+    pages: import('../../src/reader/layout/layout.js').PdfLayoutPage[] = [],
     native: Awaited<ReturnType<PDFDocumentProxy['getPage']>>[] = [],
     unreliable = new Set<string>(),
     contents: Awaited<

@@ -5,21 +5,19 @@ import { readPdfFixture } from './read-fixture'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const { collectTableRules } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { reconcileNativeTieredHeader } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-cell-text.mjs')).href
+  pathToFileURL(resolve('resources/table/cell-text.mjs')).href
 )
 
 const pairedHeaderHelpers = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-header-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
 )
 const pairedHeaderDonors = (mergedHeader: boolean, rich = false): ReturnType<typeof JSON.parse> => {
   const count = mergedHeader ? 2 : 3,
@@ -1077,9 +1075,7 @@ it.each(['missing leaf', 'overlapping leaf ink', 'missing footer', 'header cross
 const {
   recoverNativeHeaderOwnershipGrid: recover,
   recoverNativeTwoTierParentHeaderGrid: recoverTwoTier
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-header-ownership.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/table/headers/native-header-ownership.mjs')).href)
 const load = (): ReturnType<typeof readPdfFixture> =>
   readPdfFixture(resolve('test/fixtures/native-underlined-two-tier-numeric-header.jsonl'))
 
@@ -1769,7 +1765,7 @@ it.each([
       expect(recoverTwoTier(f.table, f.tokens, f.captions, f.rules, f.context)).toBeUndefined()
     if (variant === 'explicit') {
       const { proveNativeTieredHeader } = await import(
-        pathToFileURL(resolve('resources/literature-pdf-native-header-grid.mjs')).href
+        pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
       )
       recordGrid.nativeTieredHeader = proveNativeTieredHeader(
         f.table,

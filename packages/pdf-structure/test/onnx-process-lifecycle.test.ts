@@ -21,17 +21,12 @@ async function fixture(program: string): Promise<string> {
   await mkdir(temporary, { recursive: true })
   const root = await mkdtemp(join(temporary, 'onnx-process-'))
   directories.push(root)
-  for (const name of [
-    'onnx-process.mjs',
-    'literature-pdf-onnx-host.mjs',
-    'host.mjs',
-    'scratch.mjs'
-  ]) {
+  for (const name of ['onnx-process.mjs', 'runtime/onnx-host.mjs', 'host.mjs', 'scratch.mjs']) {
     await cp(new URL(`../resources/${name}`, import.meta.url), join(root, name))
   }
   await writeFile(
-    join(root, 'literature-pdf-onnx.mjs'),
-    `import{writeFileSync}from"node:fs";writeFileSync(new URL("pid",import.meta.url),String(process.pid));console.log(JSON.stringify({pid:process.pid,args:process.argv.slice(2)}));${program}`
+    join(root, 'runtime/onnx.mjs'),
+    `import{writeFileSync}from"node:fs";writeFileSync(new URL("../pid",import.meta.url),String(process.pid));console.log(JSON.stringify({pid:process.pid,args:process.argv.slice(2)}));${program}`
   )
   return root
 }
@@ -163,8 +158,8 @@ async function startHost(mode: string): Promise<{
   await mkdir(output, { recursive: true })
   await writeFile(join(job, 'snapshot.pdf'), 'snapshot')
   await writeFile(
-    join(root, 'literature-pdf-extract.mjs'),
-    `import{parentPort}from'node:worker_threads';import{requestOnnxProcess}from'./onnx-process.mjs';const pending=requestOnnxProcess(parentPort);${mode === 'worker-exit' ? "const {existsSync}=await import('node:fs');const exit=new URL('exit-worker',import.meta.url);setInterval(()=>{if(existsSync(exit))process.exit(9)},20);" : ''}await pending;${mode === 'connected-success' ? `const {readFileSync,writeFileSync}=await import('node:fs');const pid=Number(readFileSync(new URL('pid',import.meta.url)));let alive=false;try{process.kill(pid,0);alive=true}catch{};writeFileSync(new URL('geometry-proof.json',import.meta.url),JSON.stringify({priorProcessAlive:alive}));` : ''}console.log('geometry');`
+    join(root, 'runtime/extract.mjs'),
+    `import{parentPort}from'node:worker_threads';import{requestOnnxProcess}from'../onnx-process.mjs';const pending=requestOnnxProcess(parentPort);${mode === 'worker-exit' ? "const {existsSync}=await import('node:fs');const exit=new URL('../exit-worker',import.meta.url);setInterval(()=>{if(existsSync(exit))process.exit(9)},20);" : ''}await pending;${mode === 'connected-success' ? `const {readFileSync,writeFileSync}=await import('node:fs');const pid=Number(readFileSync(new URL('../pid',import.meta.url)));let alive=false;try{process.kill(pid,0);alive=true}catch{};writeFileSync(new URL('../geometry-proof.json',import.meta.url),JSON.stringify({priorProcessAlive:alive}));` : ''}console.log('geometry');`
   )
   const host =
     mode === 'adapter-stop'
@@ -251,7 +246,7 @@ it('forcibly reclaims a child whose inference ignores cancellation', async () =>
 it('rejects corrupt memory telemetry and kills a child that ignores its stop protocol', async () => {
   const root = await fixture('')
   await writeFile(
-    join(root, 'literature-pdf-onnx-host.mjs'),
+    join(root, 'runtime/onnx-host.mjs'),
     `process.on('message',()=>{});console.log(JSON.stringify({pid:process.pid}));process.send({type:'onnx:rss',rssBytes:'invalid'});setInterval(()=>{},1000)`
   )
   const { createOnnxProcess } = await import(pathToFileURL(join(root, 'onnx-process.mjs')).href)

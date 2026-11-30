@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
-import type { PdfLayoutTextItem } from '../../src/reader/layout.js'
-import { applyPdfContentFirstPolicy } from '../../src/reader/content-policy.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
+import type { PdfLayoutTextItem } from '../../src/reader/layout/types.js'
+import { applyPdfContentFirstPolicy } from '../../src/reader/extraction/content-policy.js'
 
 // A small native document, rather than a paper snapshot, exercises extraction,
 // optional outline/link evidence, the reference interval, and Source ownership.
@@ -1344,29 +1344,31 @@ describe('independent non-isometric native online appendix boundary', () => {
 })
 
 type OnlineProofContext = Parameters<
-  typeof import('../../src/reader/appendix-overview-boundary.js').readNativeOnlineAppendixRestart
+  typeof import('../../src/reader/references/appendix-overview-boundary.js').readNativeOnlineAppendixRestart
 >[0] & { unreliable: Set<number> }
 type OnlineUnit = ReturnType<
-  typeof import('../../src/reader/layout.js').groupPdfTranslationPages
+  typeof import('../../src/reader/layout/layout.js').groupPdfTranslationPages
 >['units'][number]
 async function onlineLiveContext(): Promise<{
   certificate: NonNullable<
     Awaited<
       ReturnType<
-        typeof import('../../src/reader/appendix-overview-boundary.js').readNativeOnlineAppendixRestart
+        typeof import('../../src/reader/references/appendix-overview-boundary.js').readNativeOnlineAppendixRestart
       >
     >
   >
   context: OnlineProofContext
   contexts: OnlineProofContext[]
-  rawPages: import('../../src/reader/layout.js').PdfLayoutPage[]
+  rawPages: import('../../src/reader/layout/layout.js').PdfLayoutPage[]
   title: () => OnlineUnit | undefined
 }> {
   const fixture = await onlineAppendixFixture(),
-    rawPages: import('../../src/reader/layout.js').PdfLayoutPage[] = [],
+    rawPages: import('../../src/reader/layout/layout.js').PdfLayoutPage[] = [],
     contexts = [],
-    { readNativeReferenceEvidence } = await import('../../src/reader/native-reference-evidence.js'),
-    { readNativeSectionFontEvidence } = await import('../../src/reader/wrapped-section-prose.js')
+    { readNativeReferenceEvidence } =
+      await import('../../src/reader/references/native-evidence.js'),
+    { readNativeSectionFontEvidence } =
+      await import('../../src/reader/layout/wrapped-section-prose.js')
   for (let number = 1; number <= fixture.document.numPages; number++) {
     const page = await fixture.document.getPage(number),
       content = await page.getTextContent(),
@@ -1404,8 +1406,8 @@ async function onlineLiveContext(): Promise<{
   }
   const context = contexts[2],
     { readNativeOnlineAppendixRestart } =
-      await import('../../src/reader/appendix-overview-boundary.js'),
-    { groupPdfTranslationPages } = await import('../../src/reader/layout.js'),
+      await import('../../src/reader/references/appendix-overview-boundary.js'),
+    { groupPdfTranslationPages } = await import('../../src/reader/layout/layout.js'),
     certificate = await readNativeOnlineAppendixRestart(context, contexts.slice(0, 2))
   expect(certificate).toBeDefined()
   rawPages[2].nativeOnlineAppendixRestart = certificate
@@ -1448,9 +1450,9 @@ describe('online appendix live certificate revocation', () => {
 
 it('rejects an Online token in the old outline consumer before reading owners', async () => {
   const { certificate, rawPages } = await onlineLiveContext(),
-    { groupPdfTranslationPages } = await import('../../src/reader/layout.js'),
+    { groupPdfTranslationPages } = await import('../../src/reader/layout/layout.js'),
     { nativeOutlineRestartBoundary } =
-      await import('../../src/reader/appendix-overview-boundary.js'),
+      await import('../../src/reader/references/appendix-overview-boundary.js'),
     units = groupPdfTranslationPages({ pages: rawPages }).units
   let visited = false
   const observed = new Proxy(units, {
@@ -1539,10 +1541,10 @@ async function taggedNativeOwners(
   fault = ''
 ): Promise<{
   reader: ReturnType<
-    typeof import('../../src/reader/tagged-reference-packets.js').createNativeTaggedReferenceReader
+    typeof import('../../src/reader/references/tagged-packets.js').createNativeTaggedReferenceReader
   >
-  pages: import('../../src/reader/layout.js').PdfLayoutPage[]
-  units: import('../../src/reader/source.js').PdfTranslationSource['units']
+  pages: import('../../src/reader/layout/layout.js').PdfLayoutPage[]
+  units: import('../../src/reader/extraction/source.js').PdfTranslationSource['units']
   unreliable: Set<number>[]
   contexts: {
     page: import('pdfjs-dist').PDFPageProxy
@@ -1550,9 +1552,9 @@ async function taggedNativeOwners(
   }[]
 }> {
   const { createNativeTaggedReferenceReader } =
-      await import('../../src/reader/tagged-reference-packets.js'),
+      await import('../../src/reader/references/tagged-packets.js'),
     reader = createNativeTaggedReferenceReader(document, new AbortController().signal),
-    pages: import('../../src/reader/layout.js').PdfLayoutPage[] = [],
+    pages: import('../../src/reader/layout/layout.js').PdfLayoutPage[] = [],
     unreliable: Set<number>[] = [],
     contexts: {
       page: import('pdfjs-dist').PDFPageProxy

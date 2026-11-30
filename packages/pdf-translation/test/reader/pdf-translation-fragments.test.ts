@@ -1,6 +1,9 @@
 import { expect, it } from 'vitest'
-import { createPdfTranslationSource, type PdfTranslationFragment } from '../../src/reader/source.js'
-import { pdfTranslationLayoutFragments } from '../../src/reader/fragments.js'
+import {
+  createPdfTranslationSource,
+  type PdfTranslationFragment
+} from '../../src/reader/extraction/source.js'
+import { pdfTranslationLayoutFragments } from '../../src/reader/extraction/fragments.js'
 
 it.each(['free', 'neighbor', 'figure', 'other-column'] as const)(
   'merges a final short citation line only in free same-column space (%s)',

@@ -2,10 +2,10 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const { nativeRasterCaptionColumn } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-raster-column.mjs')).href
+  pathToFileURL(resolve('resources/figure/native-raster-column.mjs')).href
 )
 const input = (): ReturnType<typeof JSON.parse> => {
   const captions = [

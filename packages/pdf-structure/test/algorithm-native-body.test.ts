@@ -3,19 +3,19 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 const { findNativeAlgorithmCandidates, acceptsNativeScopedAlgorithmPng } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-algorithm-native-body.mjs')).href
+  pathToFileURL(resolve('resources/display/algorithm-native-body.mjs')).href
 )
 const { findAlgorithmCandidates } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-numbered-native-procedure.mjs')).href
+  pathToFileURL(resolve('resources/display/numbered-native-procedure.mjs')).href
 )
 const { collectTableRules } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 const { nativePageTextPacketInventory } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 
 function wrappedNumberedCaption(): ReturnType<typeof JSON.parse> {

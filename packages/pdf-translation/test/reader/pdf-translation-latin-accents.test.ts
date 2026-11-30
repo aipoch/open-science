@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { PDFPageProxy } from 'pdfjs-dist'
-import { verifiedPdfLatinAccentText } from '../../src/reader/latin-accents.js'
+import { verifiedPdfLatinAccentText } from '../../src/reader/extraction/latin-accents.js'
 
 type Content = Awaited<ReturnType<PDFPageProxy['getTextContent']>>
 type Item = Extract<Content['items'][number], { str: string }>

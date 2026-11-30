@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 const { trimTableNoteCrop } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-geometry.mjs')).href
+  pathToFileURL(resolve('resources/table/geometry.mjs')).href
 )
 type Fixture = {
   cropRect: number[]

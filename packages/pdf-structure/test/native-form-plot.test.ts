@@ -4,13 +4,13 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { nativeFormPlotBounds, nativeFormPlotExcludedProse } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-form-plot.mjs')).href
+  pathToFileURL(resolve('resources/figure/form-plot.mjs')).href
 )
 const { nativeProseInkTopLimit } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-crop-geometry.mjs')).href
+  pathToFileURL(resolve('resources/figure/crop-geometry.mjs')).href
 )
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
 function fixture() {

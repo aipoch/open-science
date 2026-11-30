@@ -7,17 +7,15 @@ const {
   nativePairedRasterTailCrop,
   nativePairedRasterTailCropRect,
   nativePairedRasterTailPngSafe
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-paired-raster-tail.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native/paired-raster-tail.mjs')).href)
 const { nativeCompleteFormCropPngSafe } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-complete-form.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/complete-form.mjs')).href
 )
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const { nativeClosedProgramInkPacket } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
 function fixture(unequalColumn = false, shortParagraphs = false, stackedPanels = false) {

@@ -6,11 +6,9 @@ const { anonymousTerminalNumericParentHeader } = await import(
   pathToFileURL(resolve('test/fixtures/terminal-numeric-parent-header.mjs')).href
 )
 const header = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-header-ownership.mjs')).href
+  pathToFileURL(resolve('resources/table/headers/native-header-ownership.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 
 it('retains the complete common parent above three dose leaves without changing whole body Sources', async () => {
   const f = await anonymousTerminalNumericParentHeader()

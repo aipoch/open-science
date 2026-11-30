@@ -6,14 +6,12 @@ const { anonymousCaptionedSingleForm } = await import(
   pathToFileURL(resolve('test/fixtures/captioned-single-form.mjs')).href
 )
 const { nativeCertifiedFigurePixelCrop, nativeCertifiedFigurePixelPngSafe } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-whole-paint-scope.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/whole-paint-scope.mjs')).href
 )
 const { createNativeFigurePaintCertificate, nativePageTextPacketInventory } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
-const { renderPdfCrop } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-crop.mjs')).href
-)
+const { renderPdfCrop } = await import(pathToFileURL(resolve('resources/shared/crop.mjs')).href)
 const crop = (f, tables = []): ReturnType<typeof nativeCertifiedFigurePixelCrop> =>
   nativeCertifiedFigurePixelCrop(
     f.page,

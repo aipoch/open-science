@@ -24,20 +24,16 @@ import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { resolve } from './paths'
 const resource = (name: string) => pathToFileURL(resolve(`resources/${name}.mjs`)).href
 const { recoverNativeWrappedCycleRecordGrid: recover, recoverNativeWrappedCycleRecords: finish } =
-  await import(resource('literature-pdf-native-wrapped-cycle-records'))
-const { tableTextToken } = await import(resource('literature-pdf-orientation'))
-const { recoverOwnedTableCrop } = await import(resource('literature-pdf-table-geometry'))
-const { collectTableRules, collectGraphicsBounds } = await import(
-  resource('literature-pdf-graphics')
-)
-const { projectPdfTextLines, findCaptionCandidates } = await import(
-  resource('literature-pdf-caption-group')
-)
+  await import(resource('table/grids/native-wrapped-cycle-records'))
+const { tableTextToken } = await import(resource('shared/orientation'))
+const { recoverOwnedTableCrop } = await import(resource('table/geometry'))
+const { collectTableRules, collectGraphicsBounds } = await import(resource('paint/graphics'))
+const { projectPdfTextLines, findCaptionCandidates } = await import(resource('caption/group'))
 const {
   recordPaintedOperationBounds,
   captureNativeFigureRenderContext,
   matchNativeFigureRenderContext
-} = await import(resource('literature-pdf-render-bounds'))
+} = await import(resource('paint/render-bounds'))
 
 async function withFixture(
   fault: string,

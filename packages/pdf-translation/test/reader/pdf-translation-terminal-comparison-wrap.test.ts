@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
 
 it.each([false, true])(
   'includes a page-terminal comparison tail on the same native rail (%s)',

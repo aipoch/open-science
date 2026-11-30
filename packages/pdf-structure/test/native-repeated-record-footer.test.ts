@@ -2,10 +2,10 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it, vi } from 'vitest'
 const { recoverRepeatedRecordFooterNotes } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-notes.mjs')).href
+  pathToFileURL(resolve('resources/table/notes/associate.mjs')).href
 )
 const { refineTablesWithPageNotes } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-note-refinement.mjs')).href
+  pathToFileURL(resolve('resources/table/notes/note-refinement.mjs')).href
 )
 const line = (
   text: string,

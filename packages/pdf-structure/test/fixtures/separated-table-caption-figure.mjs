@@ -8,16 +8,10 @@ import {
   recordPaintedOperationBounds,
   captureNativeFigureRenderContext,
   matchNativeFigureRenderContext
-} from '../../resources/literature-pdf-render-bounds.mjs'
-import {
-  collectGraphicsBounds,
-  collectTableRules
-} from '../../resources/literature-pdf-graphics.mjs'
-import {
-  projectPdfTextLines,
-  findCaptionCandidates
-} from '../../resources/literature-pdf-caption-group.mjs'
-import { tableTextToken } from '../../resources/literature-pdf-orientation.mjs'
+} from '../../resources/paint/render-bounds.mjs'
+import { collectGraphicsBounds, collectTableRules } from '../../resources/paint/graphics.mjs'
+import { projectPdfTextLines, findCaptionCandidates } from '../../resources/caption/group.mjs'
+import { tableTextToken } from '../../resources/shared/orientation.mjs'
 
 export async function anonymousSeparatedTableCaption(fault = '') {
   const literal = (s) => s.replace(/[\\()]/gu, '\\$&'),

@@ -3,7 +3,7 @@ import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 const { refineNativeTableBoundaryInk: refine } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-table-boundary-ink.mjs')).href
+  pathToFileURL(resolve('resources/table/crop/native-table-boundary-ink.mjs')).href
 )
 
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
@@ -177,7 +177,7 @@ const { anonymousCaptionLane } = await import(
   pathToFileURL(resolve('test/fixtures/native-caption-lane.mjs')).href
 )
 const { recoverNativeSegmentedNumericVisualFrame } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-table-boundary-ink.mjs')).href
+  pathToFileURL(resolve('resources/table/crop/native-table-boundary-ink.mjs')).href
 )
 it('retains a source-complete rowless numeric body visually without inventing cells', () => {
   const scene = (): ReturnType<typeof JSON.parse> => {

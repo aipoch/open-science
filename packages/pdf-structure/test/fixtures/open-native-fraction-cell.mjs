@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { tableTextToken } from '../../resources/literature-pdf-orientation.mjs'
-import { collectTableRules } from '../../resources/literature-pdf-graphics.mjs'
+import { tableTextToken } from '../../resources/shared/orientation.mjs'
+import { collectTableRules } from '../../resources/paint/graphics.mjs'
 
 // One stacked fraction and one exterior whole source with a coarse advance.
 // Its used glyph outline remains exact and must stay in the foreign inventory.

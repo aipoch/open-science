@@ -3,11 +3,9 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { recoverAlignedNumericGrid, recoverAnchoredStubGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-aligned-numeric-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/aligned-numeric-grid.mjs')).href
 )
 const token = (text: string, x: number, y: number, width = 35, height = 10): object => ({
   text,

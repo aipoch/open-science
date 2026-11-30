@@ -2,14 +2,14 @@ import { createCanvas } from '@napi-rs/canvas'
 import { expect, it, vi } from 'vitest'
 import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { formPage } from '../support/form-page.js'
-import { createPdfTranslationTargetExclusions } from '../../src/reader/target-native-exclusions.js'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
-import { getPdfTranslationTextContent } from '../../src/reader/text-content.js'
+import { createPdfTranslationTargetExclusions } from '../../src/reader/extraction/target-native-exclusions.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
+import { getPdfTranslationTextContent } from '../../src/reader/extraction/text-content.js'
 import {
   getPdfTranslationLayoutSnapshot,
   rememberPdfTranslationExtraction,
   restorePdfTranslationExtraction
-} from '../../src/reader/snapshot.js'
+} from '../../src/reader/extraction/snapshot.js'
 
 it.each([
   'direct',
