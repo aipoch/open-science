@@ -32,7 +32,10 @@ import type {
   ElicitationResponse
 } from '../../shared/acp'
 import { MAX_ACP_RUNTIME_EVENTS } from '../../shared/acp'
-import { REASONING_EFFORT_INTENTS } from '../../shared/model-preference-contract'
+import {
+  exactReasoningEffortValue,
+  REASONING_EFFORT_INTENTS
+} from '../../shared/model-preference-contract'
 import type { AgentUserChoiceRequest, AgentUserChoiceResult } from '../../shared/elicitation'
 import type { ResolvedReasoningEffort } from '@aipoch/providers'
 import type { MessageAttribution } from '../../shared/session-persistence'
@@ -70,6 +73,14 @@ const isOwnershipScopedControlEvent = (event: AcpRuntimeEvent): boolean =>
 
 const hasArtifactProvenance = (event: AcpRuntimeEvent): boolean =>
   Boolean(event.runId && event.promptMessageId && event.artifactClaimId)
+
+const toLiveCodexEffort = (
+  effort: AcpSessionAgentTarget['reasoningEffort'] | undefined
+): ResolvedReasoningEffort | undefined =>
+  effort === 'default'
+    ? 'default'
+    : (REASONING_EFFORT_INTENTS.find((intent) => intent === effort) ??
+      exactReasoningEffortValue(effort))
 
 type RuntimeFactory = (
   callbacks: AcpRuntimeCallbacks,
@@ -869,10 +880,7 @@ class AcpRuntimeCoordinator {
     const target = request.agentTarget
     if (target && requiresTaskRunTracing(request)) requireTracingFramework(target.frameworkId)
     const ownerTarget = owner && this.runtimeTargets.get(owner)
-    const liveCodexEffort =
-      target?.reasoningEffort === 'default'
-        ? 'default'
-        : REASONING_EFFORT_INTENTS.find((intent) => intent === target?.reasoningEffort)
+    const liveCodexEffort = toLiveCodexEffort(target?.reasoningEffort)
     const reuseCodexSession = Boolean(
       owner &&
       (!pinnedRuntime || pinnedRuntime === owner) &&
@@ -892,8 +900,8 @@ class AcpRuntimeCoordinator {
         throw new Error('ACP session configuration was superseded.')
       }
       if (
-        (owner.getSessionReasoningEffort(request.sessionId) ?? ownerTarget?.reasoningEffort) !==
-          liveCodexEffort &&
+        (owner.getSessionReasoningEffort(request.sessionId) ??
+          toLiveCodexEffort(ownerTarget?.reasoningEffort)) !== liveCodexEffort &&
         !(await owner.applySessionReasoningEffortChange(request.sessionId, liveCodexEffort))
       ) {
         throw new Error(
@@ -2026,13 +2034,19 @@ class AcpRuntimeCoordinator {
         const expected = request.agentTarget
         if (!expected) return true
         const actual = this.runtimeTargets.get(runtime)
+        const liveEffort = runtime.getSessionReasoningEffort(request.sessionId)
+        // 运行时记录的是已生效的档位，目标配置可以携带 model: 前缀。
+        const effortMatches =
+          liveEffort === undefined
+            ? actual?.reasoningEffort === expected.reasoningEffort
+            : liveEffort ===
+              (toLiveCodexEffort(expected.reasoningEffort) ?? expected.reasoningEffort)
         return (
           actual !== undefined &&
           actual.frameworkId === expected.frameworkId &&
           actual.providerId === expected.providerId &&
           actual.model === expected.model &&
-          (runtime.getSessionReasoningEffort(request.sessionId) ?? actual.reasoningEffort) ===
-            expected.reasoningEffort
+          effortMatches
         )
       }
       if (!isCurrent()) return Promise.resolve({ injected: false, reason: 'prompt-required' })

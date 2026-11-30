@@ -1415,6 +1415,46 @@ describe('AcpRuntimeCoordinator', () => {
     }
   )
 
+  it('restores an exact Codex effort on the existing writer and accepts native follow-up', async () => {
+    const created: ReturnType<typeof createFakeRuntime>[] = []
+    const coordinator = new AcpRuntimeCoordinator((callbacks) => {
+      const fake = createFakeRuntime({ frameworkId: 'codex', sessionIds: ['thread-1'], callbacks })
+      created.push(fake)
+      return fake.runtime
+    })
+    const agentTarget = {
+      frameworkId: 'codex',
+      providerId: 'magpie',
+      model: 'magpie-model',
+      reasoningEffort: 'model:minimal'
+    } as const
+    const cwd = '/workspace'
+    const { sessionId } = await coordinator.createSession({ agentTarget, cwd })
+    const owner = created.at(-1)!
+    const runtimeCount = created.length
+
+    await coordinator.resumeSession({ sessionId, cwd, agentTarget })
+    expect(owner.runtime.applySessionReasoningEffortChange).not.toHaveBeenCalled()
+    await coordinator.resumeSession({
+      sessionId,
+      cwd,
+      agentTarget: { ...agentTarget, reasoningEffort: 'high' }
+    })
+    expect(owner.runtime.getSessionReasoningEffort(sessionId)).toBe('high')
+    await coordinator.resumeSession({ sessionId, cwd, agentTarget })
+
+    expect(created).toHaveLength(runtimeCount)
+    expect(owner.runtime.applySessionReasoningEffortChange).toHaveBeenLastCalledWith(
+      sessionId,
+      'minimal'
+    )
+    expect(owner.runtime.getSessionReasoningEffort(sessionId)).toBe('minimal')
+    await expect(
+      coordinator.steerFollowUp({ sessionId, agentTarget, text: 'Keep testing.' })
+    ).resolves.toMatchObject({ injected: true })
+    expect(owner.steerFollowUp).toHaveBeenCalledOnce()
+  })
+
   it.each([false, true])(
     'isolates same-directory OpenCode tool connections across sibling Sessions (concurrent=%s)',
     async (concurrent) => {
