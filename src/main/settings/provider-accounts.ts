@@ -700,9 +700,9 @@ class ProviderAccountsModule {
         (request.name?.trim() || existing?.name || 'Untitled provider')
     }
 
-    const carryKey = (): boolean => {
+    const carryKey = (requestedKey = request.key): boolean => {
       const key =
-        provider.cloudflare || provider.manualConnection ? request.key?.trim() : request.key
+        provider.cloudflare || provider.manualConnection ? requestedKey?.trim() : requestedKey
       if (key) {
         provider.keyRef = encryptKey(key)
         provider.keyMask = maskKey(key)
@@ -861,20 +861,21 @@ class ProviderAccountsModule {
           )
         }
       }
+      const requestedKey = provider.localPresetId ? request.key?.trim() : request.key
       if (
         existing &&
         existing.type === 'custom' &&
         provider.localPresetId &&
         provider.localPresetId === existing.localPresetId &&
         baseUrl === existing.baseUrl?.trim() &&
-        !request.key
+        !requestedKey
       ) {
         Object.assign(provider, providerCatalogState(existing))
       }
       if (!model) throw new Error('Model is required for a custom provider.')
       provider.baseUrl = baseUrl
       // Local services may allow anonymous access. Remote gateways require credentials.
-      if (!carryKey() && customProviderRequiresKey(baseUrl)) {
+      if (!carryKey(requestedKey) && customProviderRequiresKey(baseUrl)) {
         throw new Error('API key is required for a custom provider.')
       }
       provider.model = model
@@ -888,7 +889,7 @@ class ProviderAccountsModule {
         request.reasoningEffortTransport ?? existing?.reasoningEffortTransport ?? 'reasoning-effort'
       provider.apiEndpoints = request.apiEndpoints ?? existing?.apiEndpoints ?? ['messages']
       credentialsChanged =
-        Boolean(request.key) ||
+        Boolean(requestedKey) ||
         provider.baseUrl !== existing?.baseUrl ||
         provider.model !== existing?.model ||
         provider.apiEndpoints.join(',') !== (existing?.apiEndpoints ?? []).join(',')

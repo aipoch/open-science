@@ -384,12 +384,13 @@ class ProviderRuntimeProjectionOwner {
       const error = getCustomProviderBaseUrlError(provider.baseUrl)
       if (error) throw new Error(error)
     }
-    const key =
+    const storedKey =
       provider.type === 'xai-subscription'
         ? undefined
         : provider.keyRef
           ? tryDecryptKey(provider.keyRef)
           : undefined
+    const key = provider.localPresetId ? storedKey?.trim() || undefined : storedKey
     if (isXaiSubscriptionProvider(provider.type)) {
       const model = modelOverride ?? provider.model ?? defaultVendorModel('xai')
       return {
