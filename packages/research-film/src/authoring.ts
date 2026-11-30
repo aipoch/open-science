@@ -325,6 +325,16 @@ export async function authorResearchFilmSource(options: {
         const tour = parseSceneVideoTour(
           exhibits?.length ? buildExhibitTour(raw, exhibits, source.scene?.interaction) : raw
         )
+        const closingShot = tour.shots.at(-1)
+        const signoff = tour.narration.at(-1)
+        if (
+          closingShot?.treatment !== 'close' ||
+          signoff?.role !== 'signoff' ||
+          signoff.at < closingShot.at
+        )
+          throw new Error(
+            'End the tour with a close shot and place the final signoff cue inside it.'
+          )
         return tour
       },
       signal,

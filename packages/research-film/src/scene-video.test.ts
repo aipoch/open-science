@@ -259,9 +259,16 @@ it('authors scene geometry from Session messages without an input file', async (
       writeScreenplay: async () => {
         throw new Error('Unexpected screenplay')
       },
-      writeSceneTour: async () => JSON.stringify(tour),
+      writeSceneTour: async (_source, _signal, correction) => {
+        if (!correction) return JSON.stringify(tour)
+        expect(correction.error).toContain('final signoff cue')
+        return JSON.stringify({
+          ...tour,
+          narration: [...tour.narration, { at: 11, role: 'signoff' }]
+        })
+      },
       writeSceneWorld: async (input, storyboard, _signal, correction) => {
-        expect(storyboard.narration).toEqual(tour.narration)
+        expect(storyboard.narration.at(-1)?.role).toBe('signoff')
         expect(input.messages).toEqual(source.messages)
         if (!correction)
           return JSON.stringify({
@@ -298,7 +305,13 @@ it('anchors an illustrated reflection to a supported Session observation and its
     }
   }
   const replies = [
-    { ...tour, narration: [{ at: 3, text: evidence }] },
+    {
+      ...tour,
+      narration: [
+        { at: 3, text: evidence },
+        { at: 11, role: 'signoff' }
+      ]
+    },
     { kind: 'wave-reflection', evidence }
   ]
   const author = createResearchFilmAuthor(async () => {
