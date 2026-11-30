@@ -5,7 +5,7 @@ description: Create or revise editable 3D assets and interactive scenes from the
 
 ## Read evidence from the current Session
 
-Start with the visible request, corrections and attachments. When earlier evidence is needed, use the Host SDK in the JavaScript control tool `repl_execute`. Keep these calls out of the delivered HTML so the scene works offline. If the invoking Frame IDs are missing, inspect the Project's Frame metadata first:
+Start with the visible request, corrections and attachments. For earlier evidence, use the Host SDK in `repl_execute`. If the invoking Frame IDs are missing, inspect the Frame catalog:
 
 ```js
 if ((await host.capabilities()).frames) {
@@ -13,7 +13,7 @@ if ((await host.capabilities()).frames) {
 }
 ```
 
-Match the invoking Session and Frame against the visible conversation context. Follow `nextCursor` with the list option `cursor` if needed. If the identity is ambiguous, use the visible evidence and identify the missing input. In a new call, replace the two string placeholders below with the confirmed IDs. If the invocation supplies a Branch ID, include it as `branchId` in the first read. Otherwise the Host returns the Frame's active Branch. Pin subsequent reads to the Branch returned by the first read.
+Match the Session and Frame to the visible conversation. For more results, pass `nextCursor` as `cursor`. If the match is ambiguous, stay with the visible evidence. Substitute the confirmed IDs below. The first read defaults to the Frame's active Branch. Pass the invoking `branchId` when known.
 
 ```js
 const sessionId = '<confirmed Session ID>'
@@ -27,32 +27,36 @@ if (before) {
 }
 ```
 
-For a Version identified on this conversation path, use its immutable `versionId`. The managed-file catalog covers the whole Project; a filename match alone cannot identify the referenced Version. Use the following calls as needed in the control REPL:
+Use the Artifact `versionId` referenced on that branch. Filenames can recur across Versions. For a text input such as CSV:
 
 ```js
 if ((await host.capabilities()).artifacts) {
   const versionId = '<Version ID from the selected conversation path>'
   const sourcePath = await host.artifactPath(versionId)
-  console.log(sourcePath)
+  console.log(await require('node:fs').promises.readFile(sourcePath, 'utf8'))
 }
 ```
 
-For a text input such as CSV, read the returned path in the same control REPL with `await require('node:fs').promises.readFile(sourcePath, 'utf8')` inside the capability check. For a visual reference use a foreground `repl_execute` with `await host.viewImage({ versionId })` when the viewImage capability is available. If evidence is unavailable, identify the specific missing input, preserve source units and distinguish illustrative geometry from measured geometry. An exported Session archive is unnecessary.
+For images, use `await host.viewImage({ versionId })` in a foreground `repl_execute` when the capability is available.
 
 ## Build and verify the scene
 
-Resolve the intended visual result before modeling. For a request referring to an existing scene, inspect its available source, geometry, materials or screenshots on the selected conversation path. Use the existing editable scene when available. Preserve its subject silhouette, setting, lighting, camera framing and level of detail while applying the requested change. Use a gallery cover as a composition reference only when identified as such. If only text is available, identify which visual details are reconstructed.
+When revising a scene, start from its editable source when available. Use reference images to match the subject's silhouette, setting, lighting, framing and level of detail. Preserve source units and identify geometry reconstructed from text or estimated from images.
 
-For an immersive environment, make the scene fill the opening view. Build the foreground subject, articulated parts, surroundings, materials and light together. Place numerical inspection controls where they can be reached without interrupting the scene. For a stand-alone object or an explicitly requested schematic, frame that narrower deliverable accordingly. Keep source measurements and illustrative geometry distinguishable.
+For an immersive scene, fill the opening view with the subject and its surroundings. Keep inspection controls clear of the subject. For a stand-alone object, frame the object itself.
 
-Deliver editable sources and an offline preview. Compare a screenshot of the opening view and a second camera angle with the reference at a comparable scale. Check silhouette, scale against nearby objects, direction of light, surface detail at inspection distance, contact shadows and whether the environment remains recognizable. For a moving assembly, check contact from the opposite side and at multiple phases. For an exhibit, open its evidence from the scene and return to the same room. When adapting an existing room, reopen it through the delivery entry point: shell-only controls may be hidden in a standalone view. Exercise a research-relevant control and compare its result with the source. Report visual fidelity and numerical correctness separately. Return the asset through ordinary Session Artifact delivery when available.
+Deliver editable sources and a preview that opens offline. Open the delivered scene, compare its opening view and a second angle with the reference, and check a relevant measurement or control against the source. For moving parts, inspect contact from both sides at several points in the cycle. For an exhibit with linked evidence, open a reference and return to the same room.
 
 ## Publish the HTML scene
 
-Author the scene as HTML and JavaScript. The preview browser executes the scene code. For a small self-contained scene authored directly in the current turn, pass the complete HTML string as `source.content` in the `write_artifact_file` tool arguments:
+For a small, self-contained scene, pass the complete HTML to `write_artifact_file`:
 
-```js
-;({ filename: 'scene.html', mimeType: 'text/html', source: { kind: 'inline', content: sceneHtml } })
+```json
+{
+  "filename": "scene.html",
+  "mimeType": "text/html",
+  "source": { "kind": "inline", "content": "<complete scene HTML>" }
+}
 ```
 
-Here `sceneHtml` represents the actual HTML text to send. When the finished scene already exists on disk, publish the existing bytes with `source: { kind: 'localPath', path: scenePath }`. For large scenes, assemble the selected resources in the execution workspace and publish the file by path. Include the producing execution's returned `runId` as `producerRunId`. In Open Science 1.3.2 a completed REPL result may instead identify that run in `fileEvidence.activityId` when `fileEvidence.activityKind` is `notebook-run`; use the identity from the same successful write. Confirm publication succeeded and verify the offline preview.
+For a scene assembled on disk, pass `source: { kind: 'localPath', path: scenePath }` and the producing run's ID as `producerRunId`.
