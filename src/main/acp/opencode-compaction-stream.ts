@@ -146,10 +146,10 @@ export function createOpenCodeCompactionStream(
   ): void => {
     if (signal.aborted || error.detail.reason === 'cancelled') return
     try {
-      // 仅记录预定义原因和状态，不记录服务地址、消息 ID 或响应内容。
+      // Record only bounded reason and status fields; never log service URLs, message IDs, or response payloads.
       options.reportFailure?.({ ...error.detail, stage })
     } catch {
-      // 诊断写入失败不影响 ACP 请求的收尾。
+      // Diagnostic reporting failures must not disrupt ACP request settlement.
     }
   }
   const readMetadata = async <T>(
@@ -187,7 +187,7 @@ export function createOpenCodeCompactionStream(
     for (let attempt = 1; attempt <= METADATA_LOOKUP_ATTEMPTS; attempt++) {
       const lastAttempt = attempt === METADATA_LOOKUP_ATTEMPTS
       if (attempt > 1) {
-        // ACP 内容块可能先于元数据可见。停止可以打断查询和重试等待。
+        // ACP chunks can arrive before metadata becomes visible. Stop interrupts both lookups and retry backoff.
         try {
           await delay(METADATA_RETRY_DELAYS_MS[attempt - 2], undefined, { signal: requestSignal })
         } catch {
@@ -297,7 +297,7 @@ export function createOpenCodeCompactionStream(
               rememberPart(sessionId, part.id, candidate.messageId)
           }
         }
-        // 历史按时间顺序返回。先索引近期消息，最后写入命中消息，避免旧消息的当前 part 被淘汰。
+        // History is ordered chronologically. Index recent messages first, then insert the match last so an older hit is not evicted.
         for (const message of messages.slice(-RECENT_HISTORY_LIMIT)) {
           if (message !== match) rememberParts(historyAssistant(message, sessionId))
         }
@@ -308,7 +308,7 @@ export function createOpenCodeCompactionStream(
         const identity = { sessionId, messageId: matched.messageId }
         return { value: { identity, classification: readClassification(matched.info, identity) } }
       }
-      // 给新写入的 part 留出可见时间，只在最后一次查询扩大到全量历史。
+      // Give newly written parts time to appear; widen to full history only on the final attempt.
       return await readMetadata(url, sessionId, 'history', decode, live ? historyUrl : undefined)
     } catch (error) {
       if (error instanceof OpenCodeClassificationError) throw error
