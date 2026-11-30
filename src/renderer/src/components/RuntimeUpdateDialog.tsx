@@ -530,16 +530,9 @@ export const RuntimeUpdateDialog = ({
             ) : null}
             <div
               data-testid="manual-update-footer"
-              className={cn(
-                'shrink-0 border-t border-border-300/90 px-5 py-3.5',
-                showDirectInstall && 'flex flex-wrap items-center justify-between gap-3'
-              )}
+              className="shrink-0 border-t border-border-300/90 px-5 py-3.5"
             >
-              <ManualUpdateLinks
-                manual={manual}
-                align={showDirectInstall ? 'start' : 'end'}
-                directInstall={showDirectInstall}
-              />
+              <ManualUpdateLinks manual={manual} directInstall={showDirectInstall} />
               {confirming ? (
                 <div
                   data-testid="manual-update-controls"
@@ -568,8 +561,7 @@ export const RuntimeUpdateDialog = ({
                   data-testid="manual-update-controls"
                   className={cn(
                     dialogFooterClassName,
-                    'flex-wrap border-t-0 px-0 py-0 [&_button]:min-h-10',
-                    showDirectInstall ? 'ml-auto' : 'mt-3'
+                    'mt-3 border-t-0 px-0 py-0 flex-wrap [&_button]:min-h-10'
                   )}
                 >
                   {recovery && !busy ? (

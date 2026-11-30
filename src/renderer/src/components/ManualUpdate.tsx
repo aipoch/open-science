@@ -25,18 +25,17 @@ const useRevealLabel = (installer: UpdateInstaller | null): string => {
       : t('Show in file manager')
 }
 
-function ExportAppButton({ manual }: { manual: ManualUpdate }): React.JSX.Element {
+function ExportAppLink({ manual }: { manual: ManualUpdate }): React.JSX.Element {
   const { t } = useTranslation()
   return (
-    <Button
+    <button
       type="button"
-      variant="outline"
-      className="min-h-10"
+      className={cn(textLink, 'min-h-8')}
       disabled={manual.exportingApp}
       onClick={manual.exportApp}
     >
       {manual.exportingApp ? t('Preparing app…') : t('Install manually…')}
-    </Button>
+    </button>
   )
 }
 
@@ -64,35 +63,22 @@ export const ManualUpdateLinks = ({
         )}
       >
         {manual.exportApp && showDownload ? (
-          <ExportAppButton manual={manual} />
-        ) : directInstall ? (
-          manual.installer ? (
-            <Button variant="outline" className="min-h-10" onClick={() => void manual.reveal()}>
-              {t('Show installer')}
-            </Button>
-          ) : (
-            <Button asChild variant="outline" className="min-h-10">
-              <ExternalTextLink href={APP.update.downloadPage} className="no-underline">
-                {t('Download installer')}
-              </ExternalTextLink>
-            </Button>
-          )
-        ) : null}
-        {!directInstall && manual.installer ? (
+          <ExportAppLink manual={manual} />
+        ) : manual.installer ? (
           <button
             type="button"
             className={cn(textLink, 'min-h-8')}
             onClick={() => void manual.reveal()}
           >
-            {revealLabel}
+            {directInstall ? t('Show installer') : revealLabel}
           </button>
         ) : null}
-        {!directInstall && showDownload && !manual.exportApp ? (
+        {showDownload && !manual.exportApp && !(directInstall && manual.installer) ? (
           <ExternalTextLink
             href={APP.update.downloadPage}
             className="min-h-8 text-xs font-normal text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            {t('Download from website')}
+            {directInstall ? t('Download installer') : t('Download from website')}
           </ExternalTextLink>
         ) : null}
         {showGuide ? (
@@ -276,7 +262,7 @@ export const ManualUpdateGuide = ({
                   : t('Download the installer')}
             </h3>
             {manual.exportApp ? (
-              <ExportAppButton manual={manual} />
+              <ExportAppLink manual={manual} />
             ) : installer ? (
               <>
                 <p className="break-all text-xs">{installer.fileName}</p>
