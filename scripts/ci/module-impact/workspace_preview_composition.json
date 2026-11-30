@@ -1,4 +1,5 @@
 {
+  "fullTestReason": "SessionArtifactsPreview.tsx joins the preview-composition owners while its reviewed boundary addition travels with this pull request; trusted CI Integrity reads the pre-merge policy, so selection is reclassified to full tests until the policy is on main.",
   "ownerPaths": [
     "src/renderer/src/pages/workspace/FilePreviewDialog.escape.test.tsx",
     "src/renderer/src/pages/workspace/FilePreviewDialog.focus.test.tsx",
