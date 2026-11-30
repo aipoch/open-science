@@ -15,7 +15,8 @@ import {
 const requireNative = createRequire(__filename)
 
 // Request DELETE access without deleting anything. A successful handle shares all access
-// and closes immediately. Only sharing violations need PID attribution by Restart Manager.
+// and closes immediately. Ask Restart Manager about conflicts and files whose ACL prevents
+// this unelevated probe (for example, a machine-wide installation under Program Files).
 const probeDeleteSharing = String.raw`
 $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -26,7 +27,7 @@ $blocked = foreach ($file in (ConvertFrom-Json -InputObject ([Console]::In.ReadT
     $handle.Dispose()
   } catch {
     $code = $_.Exception.GetBaseException().HResult -band 65535
-    if ($code -eq 32 -or $code -eq 33) { $file }
+    if ($code -in 5,32,33) { $file }
     elseif ($code -notin 2,3) { throw }
   }
 }
