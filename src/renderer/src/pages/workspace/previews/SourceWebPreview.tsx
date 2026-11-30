@@ -139,18 +139,19 @@ const SourceWebPreviewContent = ({
     phase: 'loading'
   })
   const [progress, setProgress] = useState<number | null>(INITIAL_PROGRESS)
-  const { navigationId, phase } = loadState
+  const handleState = useCallback((state: SourcePreviewLoadState) => {
+    setLoadState(state)
+    setProgress(state.phase === 'loaded' ? 1 : INITIAL_PROGRESS)
+  }, [])
 
   useEffect(() => {
-    if (phase === 'failed') return
-    if (phase === 'loaded') {
-      setProgress(1)
+    if (loadState.phase === 'failed') return
+    if (loadState.phase === 'loaded') {
       const timer = window.setTimeout(() => setProgress(null), COMPLETION_DELAY_MS)
       return () => window.clearTimeout(timer)
     }
 
     let currentProgress = INITIAL_PROGRESS
-    setProgress(currentProgress)
     let timer: number
     const advanceProgress = (): void => {
       currentProgress = Math.min(
@@ -165,11 +166,11 @@ const SourceWebPreviewContent = ({
     timer = window.setTimeout(advanceProgress, PROGRESS_TICK_MS)
 
     return () => window.clearTimeout(timer)
-  }, [phase, navigationId])
+  }, [loadState])
 
   const handleFrameLoad = (): void => {
     // Cross-origin iframe load events do not expose the HTTP response.
-    setLoadState({
+    handleState({
       navigationId: 0,
       sourceUrl: sourceUrl.href,
       currentUrl: sourceUrl.href,
@@ -183,7 +184,7 @@ const SourceWebPreviewContent = ({
       : sourceUrl.href
 
   const retry = (): void => {
-    setLoadState((current) => ({ ...current, phase: 'loading' }))
+    handleState({ ...loadState, phase: 'loading' })
     if (nativeView && !(loadState.phase === 'failed' && loadState.failure === 'process-gone'))
       webviewRef.current?.reload()
     else {
@@ -311,7 +312,7 @@ const SourceWebPreviewContent = ({
                 sourceUrl={guestStartUrl}
                 title={t('Source preview: {{title}}', { title: item.title })}
                 webviewRef={webviewRef}
-                onState={setLoadState}
+                onState={handleState}
               />
             </PreviewActionMenuAdapterProvider>
           ) : (
