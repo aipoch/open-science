@@ -843,9 +843,21 @@ export class AcpSessionCapabilityOwner {
   private usesHttpTransport(request: ProvisionSessionCapabilitiesRequest): boolean {
     return (
       request.policy.role === 'side-chat' ||
-      !request.framework.acceptsStdioMcp ||
+      this.sessionToolTransport(request) === 'http' ||
       (this.hasSharedHttpCapabilities() && Boolean(this.options.mcpHttpHost))
     )
+  }
+
+  // Built-in tools prefer the backend's in-process HTTP host: one listener serves every Session
+  // through its own route token, so no per-Session, per-tool stdio helper process is launched.
+  // stdio remains the fallback only when this owner has no HTTP host.
+  private sessionToolTransport(request: {
+    policy: SessionCapabilityPolicy
+    framework: Pick<AgentFramework, 'acceptsStdioMcp'>
+  }): EffectiveSessionCapabilityDescriptor['transport'] {
+    if (this.options.mcpHttpHost) return 'http'
+    if (request.policy.role === 'side-chat') return 'none'
+    return request.framework.acceptsStdioMcp ? 'stdio' : 'none'
   }
 
   private createRoutingIds(stableAppSessionId?: string): SessionCapabilityRoutingIds {
@@ -890,16 +902,7 @@ export class AcpSessionCapabilityOwner {
   }
 
   private async build(request: BuildSessionCapabilitiesRequest): Promise<BuiltSessionCapabilities> {
-    const transport =
-      request.policy.role === 'side-chat'
-        ? this.options.mcpHttpHost
-          ? 'http'
-          : 'none'
-        : request.framework.acceptsStdioMcp
-          ? 'stdio'
-          : this.options.mcpHttpHost
-            ? 'http'
-            : 'none'
+    const transport = this.sessionToolTransport(request)
     const artifactsAllowed =
       policyAllowsSessionCapability(request.policy, 'artifacts') &&
       (request.nativeMcpEnabled || request.bridgeMcpAliasesEnabled)

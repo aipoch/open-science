@@ -487,7 +487,17 @@ describe('ACP session capability owner', () => {
           refreshed.commit()
           expect(owner.notebookCredentialFor('session-1')).toBe('notebook-2')
           expect(owner.notebookExecutionIntentFor('session-1')).toBe(intent)
-          expect(JSON.stringify(owner.mcpServersFor('session-1'))).toContain('notebook-2')
+          // The refreshed credential lives in the host route; the agent receives a new route URL.
+          const notebookUrl = (servers: readonly unknown[] | undefined): string | undefined =>
+            (
+              servers?.find(
+                (server) => (server as { name?: string }).name === 'open-science-notebook'
+              ) as { url?: string } | undefined
+            )?.url
+          expect(notebookUrl(owner.mcpServersFor('session-1'))).toBeDefined()
+          expect(notebookUrl(owner.mcpServersFor('session-1'))).not.toBe(
+            notebookUrl(committed.mcpServers)
+          )
           expect(await status(committed)).toBe(200)
         }
         const replacement = await provision()
@@ -1041,6 +1051,49 @@ describe('ACP session capability owner', () => {
       value: '/data/delegated/executions/attempt-1.json'
     })
   })
+
+  it.each([claudeCodeFramework, codexFramework, codeBuddyFramework, opencodeFramework])(
+    'serves every built-in tool for $id through the HTTP host instead of stdio helpers',
+    async (framework) => {
+      const host = new AgentMcpHttpHost()
+      const owner = createOwner({
+        artifacts: {
+          dataRoot: '/data',
+          projectId: 'project',
+          mcpEntryPath: '/app/main.js',
+          imageMcp: { getPresetId: async () => imageEditPreset }
+        },
+        skillImport: {
+          mcpEntryPath: '/app/main.js',
+          isEnabled: async () => true,
+          getRpcConnection: async () => ({ endpoint: 'http://127.0.0.1:2', token: 'skill' })
+        },
+        plan: {
+          mcpEntryPath: '/app/main.js',
+          getRpcConnection: async () => ({ endpoint: 'http://127.0.0.1:4', token: 'plan' })
+        },
+        mcpHttpHost: host
+      })
+      try {
+        const provision = await owner.provision({
+          stableAppSessionId: 'session-http-tools',
+          framework,
+          nativeMcpEnabled: true,
+          bridgeMcpAliasesEnabled: false,
+          policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
+          sessionCwd: '/workspace',
+          projectId: 'project'
+        })
+        expect(provision.descriptor.transport).toBe('http')
+        expect(provision.mcpServers.filter((server) => 'command' in server)).toEqual([])
+        expect(provision.descriptor.capabilities).toEqual(
+          expect.arrayContaining(['artifacts', 'images', 'notebook', 'skill-import', 'plan'])
+        )
+      } finally {
+        await host.close()
+      }
+    }
+  )
 
   it('mounts image tools only when an image model is configured', async () => {
     const request = {

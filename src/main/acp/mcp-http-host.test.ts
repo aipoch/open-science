@@ -22,6 +22,7 @@ import type { z } from 'zod'
 import { literatureItemInputSchema } from '@aipoch/literature-library/item'
 import { ArtifactRepository } from '../artifacts/repository'
 import { AgentMcpHttpHost } from './mcp-http-host'
+import type { NotebookMcpEnvironment } from '../notebook/mcp-server'
 import {
   HARNESS_INVOCATION,
   HARNESS_RECEIPT_METHOD,
@@ -584,6 +585,89 @@ describe('AgentMcpHttpHost', () => {
       )
     } finally {
       await client.close()
+    }
+  })
+
+  it('delivers HTTP cancellation to the running Notebook call of its own route URL only', async () => {
+    const calls: Array<{ sessionId: string; aborted: boolean; settle: () => void }> = []
+    rpcServer = createServer((request, response) => {
+      const chunks: Buffer[] = []
+      request.on('data', (chunk: Buffer) => chunks.push(chunk))
+      request.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString())
+        const call = {
+          sessionId: String(body.params?.sessionId),
+          aborted: false,
+          settle: () => {
+            if (response.destroyed) return
+            response
+              .writeHead(200, { 'content-type': 'application/json' })
+              .end(JSON.stringify({ ok: true, result: { status: 'completed', stdout: 'done' } }))
+          }
+        }
+        response.on('close', () => {
+          if (!response.writableEnded) call.aborted = true
+        })
+        calls.push(call)
+      })
+    })
+    await new Promise<void>((resolve) => rpcServer!.listen(0, '127.0.0.1', resolve))
+    const endpoint = `http://127.0.0.1:${(rpcServer.address() as { port: number }).port}`
+    host = new AgentMcpHttpHost()
+    const { token } = await host.ensureStarted()
+    const environment = (sessionId: string, rpcToken = sessionId): NotebookMcpEnvironment => ({
+      endpoint,
+      token: rpcToken,
+      projectId: 'project',
+      sessionId,
+      workspaceCwd: '/workspace'
+    })
+    host.registerNotebook('first', environment('first'))
+    host.registerNotebook('second', environment('second'))
+    const clients: Client[] = []
+    const connect = async (route: string): Promise<Client> => {
+      const client = new Client({ name: 'notebook-cancel', version: '1' })
+      clients.push(client)
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL(host!.urlFor('notebook', route)), {
+          requestInit: { headers: { authorization: `Bearer ${token}` } }
+        })
+      )
+      return client
+    }
+    const execute = { name: 'repl_execute', arguments: { code: '1' } }
+    try {
+      const first = await connect('first')
+      const second = await connect('second')
+      const firstResult = first.callTool(execute).catch((error: unknown) => error)
+      const secondResult = second.callTool(execute)
+      await vi.waitFor(() => expect(calls).toHaveLength(2))
+      await first.notification({ method: 'notifications/cancelled', params: { requestId: 1 } })
+      await vi.waitFor(() =>
+        expect(calls.find((call) => call.sessionId === 'first')?.aborted).toBe(true)
+      )
+      const secondCall = calls.find((call) => call.sessionId === 'second')!
+      expect(secondCall.aborted).toBe(false)
+      secondCall.settle()
+      expect((await secondResult).isError).not.toBe(true)
+      await first.close()
+      await firstResult
+
+      // A credential refresh publishes a new URL for the same route. The refreshed client starts its
+      // request IDs again while the previous URL's call is still running; both must be accepted.
+      const previous = await connect('second')
+      const stillRunning = previous.callTool(execute)
+      await vi.waitFor(() => expect(calls).toHaveLength(3))
+      host.registerNotebook('second', environment('second', 'second-refreshed'))
+      const refreshed = await connect('second')
+      const refreshedResult = refreshed.callTool(execute)
+      await vi.waitFor(() => expect(calls).toHaveLength(4))
+      for (const call of calls.slice(2)) call.settle()
+      expect((await refreshedResult).isError).not.toBe(true)
+      expect((await stillRunning).isError).not.toBe(true)
+    } finally {
+      for (const call of calls) call.settle()
+      await Promise.all(clients.map((client) => client.close()))
     }
   })
 

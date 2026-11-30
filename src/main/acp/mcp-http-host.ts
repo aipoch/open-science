@@ -65,6 +65,21 @@ type ServerKind = (typeof SERVER_KINDS)[number]
 const isServerKind = (value: string): value is ServerKind =>
   (SERVER_KINDS as readonly string[]).includes(value)
 
+// Kinds whose `notifications/cancelled` must reach the still-running tool POST. Each POST builds a
+// fresh server, so without this routing a cancellation would land on an unrelated server instance.
+// It covers every kind that used to run as a stdio helper, where the SDK delivered it directly.
+const CANCELLABLE_TOOL_KINDS: ReadonlySet<ServerKind> = new Set([
+  'artifact',
+  'image',
+  'notebook',
+  'skill-import',
+  'skills',
+  'plan',
+  'library',
+  'literature',
+  'web'
+])
+
 // The per-session environment registered for each kind, used to build a fresh MCP server per request.
 type SessionEntry = {
   receiptScopes?: Partial<Record<ServerKind, string>>
@@ -120,7 +135,7 @@ class AgentMcpHttpHost {
   private startPromise: Promise<HostConnection> | undefined
   private endpoint: string | undefined
   private readonly sessions = new Map<string, SessionEntry>()
-  // HTTP POSTs are stateless, but cancellation must reach the still-running Library or linked-PDF POST.
+  // HTTP POSTs are stateless, but cancellation must reach the still-running tool POST.
   // Entries live only until that response closes; request IDs are scoped to the bound route.
   private readonly toolRequests = new Map<
     string,
@@ -137,6 +152,7 @@ class AgentMcpHttpHost {
     ServerResponse,
     {
       routingId: string
+      caller: string
       kind: ServerKind
       cancelledIds: Set<string>
       cancellationBytes: number
@@ -610,11 +626,11 @@ class AgentMcpHttpHost {
     const routingId = decodeURIComponent(match[2])
     const registered = this.sessions.get(routingId)
     const authority = receiptAuthority(registered, kind)
-    const server = await this.buildServer(
-      kind,
-      routingId,
-      url.searchParams.get('token') ?? undefined
-    )
+    const routeToken = url.searchParams.get('token') ?? undefined
+    const server = await this.buildServer(kind, routingId, routeToken)
+    // A route token names one published URL. After a credential refresh the agent's new client may
+    // reuse request IDs while the old URL's call is still settling; keep their cancellations apart.
+    const caller = JSON.stringify([routingId, routeToken ?? null])
 
     if (this.sessions.get(routingId) !== registered) {
       await server?.close()
@@ -647,11 +663,14 @@ class AgentMcpHttpHost {
       void server.close()
     })
 
-    const reading = { routingId, kind, cancelledIds: new Set<string>(), cancellationBytes: 0 }
-    if (
-      (kind === 'library' || kind === 'literature' || kind === 'image' || kind === 'web') &&
-      request.method === 'POST'
-    ) {
+    const reading = {
+      routingId,
+      caller,
+      kind,
+      cancelledIds: new Set<string>(),
+      cancellationBytes: 0
+    }
+    if (CANCELLABLE_TOOL_KINDS.has(kind) && request.method === 'POST') {
       this.readingToolRequests.set(response, reading)
       response.once('close', () => this.readingToolRequests.delete(response))
     }
@@ -659,7 +678,7 @@ class AgentMcpHttpHost {
     let cancelUndispatchedWebCall: ((respond: boolean) => Promise<void>) | undefined
     try {
       await server.connect(transport)
-      if (kind === 'library' || kind === 'literature' || kind === 'image' || kind === 'web') {
+      if (CANCELLABLE_TOOL_KINDS.has(kind)) {
         const receive = transport.onmessage!
         transport.onmessage = (message, extra) => {
           this.readingToolRequests.delete(response)
@@ -676,7 +695,7 @@ class AgentMcpHttpHost {
               } else response.end()
               return
             }
-            const key = JSON.stringify([kind, routingId, message.id])
+            const key = JSON.stringify([kind, caller, message.id])
             if (this.toolRequests.has(key)) {
               writeJson(response, 409, { error: 'Duplicate active MCP tool request id.' })
               return
@@ -693,7 +712,7 @@ class AgentMcpHttpHost {
               for (const [pendingResponse, pending] of this.readingToolRequests) {
                 if (
                   pending.kind !== kind ||
-                  pending.routingId !== routingId ||
+                  pending.caller !== caller ||
                   pending.cancelledIds.has(id)
                 )
                   continue
@@ -704,7 +723,7 @@ class AgentMcpHttpHost {
                   pendingResponse.destroy()
                 } else pending.cancelledIds.add(id)
               }
-              const key = JSON.stringify([kind, routingId, cancellation.data.params.requestId])
+              const key = JSON.stringify([kind, caller, cancellation.data.params.requestId])
               const active = this.toolRequests.get(key)
               if (active) {
                 active.receive(message, extra)
