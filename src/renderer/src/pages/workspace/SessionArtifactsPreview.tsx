@@ -25,6 +25,7 @@ import { DownloadSessionArtifactsDialog } from './DownloadSessionArtifactsDialog
 import { createPreviewFileItem } from './preview-file-item'
 import { useProjectFilePreviewReader, useProjectFilePreviews } from './project-files-preview-owner'
 import { ProjectFileItems } from './project-files-presentation-owner'
+import { indexWarning } from './project-files-query-model'
 import { useProjectFilesIndex } from './use-project-files-index'
 
 type SessionArtifactsViewMode = 'grid' | 'list'
@@ -83,6 +84,11 @@ const SessionArtifactsPreview = ({
   )
   const previewReader = useProjectFilePreviewReader()
   const previewById = useProjectFilePreviews(previewFiles, previewReader)
+
+  // An incomplete index can return zero or partial rows, so never present that as "no artifacts";
+  // the Files panel's warning banner owns the repair flow and the copy.
+  const indexIncompleteWarning = indexWarning(index, t)
+  const canShowEmptyState = isLoaded && index.overview.isIndexComplete
 
   const toPreviewFile = (file: ProjectFileItem): ReturnType<typeof createPreviewFileItem> =>
     createPreviewFileItem({
@@ -237,6 +243,12 @@ const SessionArtifactsPreview = ({
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto" data-testid="session-artifacts-body">
+        {indexIncompleteWarning ? (
+          <div className="mx-4 mb-2 flex items-center justify-between gap-3 border-l-2 border-status-warning-foreground/30 dark:border-status-warning-dark-foreground/30 px-3 py-2 text-[11px] text-text-200">
+            <span className="min-w-0 flex-1">{indexIncompleteWarning.message}</span>
+            <Button type="button" variant="outline" size="xs" {...indexIncompleteWarning.button} />
+          </div>
+        ) : null}
         {loadError ? (
           <div className="flex min-h-32 flex-col items-center justify-center gap-3 px-6 text-center text-[12px] text-text-300">
             <p role="alert">{loadError.detail || t('Could not load session artifacts.')}</p>
@@ -249,7 +261,7 @@ const SessionArtifactsPreview = ({
             <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
             {t('Loading…')}
           </div>
-        ) : files.length === 0 ? (
+        ) : files.length === 0 && canShowEmptyState ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-[12px] text-text-300">
             <p>
               {isSearchActive

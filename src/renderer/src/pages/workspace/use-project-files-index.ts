@@ -327,6 +327,32 @@ const useProjectFilesIndex = (
 
     if (!projectId) return
 
+    if (scopeKind === 'sessionArtifacts') {
+      // Session-scoped reads still need the overview's index-completeness verdict: an
+      // incomplete index can return zero or partial rows, which must never read as an
+      // empty Session. The Files surface owns the same check for its own scope.
+      void window.api.projectFiles
+        .getOverview({ projectId, ...withProjectFilesSearch(filenameContains, excludedSessionIds) })
+        .then((nextOverview) => {
+          if (
+            generation !== generationRef.current ||
+            overviewRequest !== overviewRequestRef.current
+          )
+            return
+          setOverview(nextOverview)
+          setIsOverviewLoaded(true)
+        })
+        .catch((error: unknown) => {
+          if (
+            generation !== generationRef.current ||
+            overviewRequest !== overviewRequestRef.current
+          )
+            return
+          setOverviewError(projectFilesError(error))
+          setIsOverviewLoaded(true)
+        })
+    }
+
     if (scopeKind === 'all') {
       startInitialProjectFilesLoad({
         projectId,

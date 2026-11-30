@@ -185,6 +185,31 @@ describe('SessionArtifactsPreview', () => {
     expect(container.textContent).toContain('Generated files from this Session will appear here.')
   })
 
+  it('warns about an incomplete index instead of showing the empty state', async () => {
+    vi.mocked(window.api.projectFiles.getOverview).mockResolvedValue({
+      totalCount: 0,
+      uploadCount: 0,
+      artifactCount: 0,
+      artifactGroupCount: 0,
+      isIndexComplete: false
+    })
+    await renderView({ session: createSession() })
+    await waitFor(() =>
+      expect(container.textContent).toContain('Some files could not be indexed yet.')
+    )
+    expect(container.textContent).not.toContain('No artifacts yet')
+
+    const retry = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Retry'
+    )
+    expect(retry).not.toBeNull()
+    await act(async () => {
+      retry!.click()
+      await Promise.resolve()
+    })
+    expect(vi.mocked(window.api.projectFiles.repairIndex)).toHaveBeenCalled()
+  })
+
   it('offers a retry that re-reads the collection after a load error', async () => {
     vi.mocked(window.api.projectFiles.listFiles).mockRejectedValueOnce(
       new Error('index unavailable')

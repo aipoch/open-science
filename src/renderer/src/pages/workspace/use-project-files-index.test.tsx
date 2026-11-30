@@ -406,7 +406,11 @@ describe('useProjectFilesIndex', () => {
     const search = { filenameContains: 'timeline' }
     await renderHook(search, { kind: 'sessionArtifacts', sessionId: 'session-1' })
 
-    expect(window.api.projectFiles.getOverview).not.toHaveBeenCalled()
+    // The session scope also reads the overview: the empty state must not render before the
+    // index-completeness verdict is known.
+    expect(window.api.projectFiles.getOverview).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: 'project-1', search })
+    )
     expect(window.api.projectFiles.listArtifactGroups).not.toHaveBeenCalled()
     expect(listFiles).toHaveBeenCalledOnce()
     expect(listFiles).toHaveBeenCalledWith(
@@ -416,8 +420,8 @@ describe('useProjectFilesIndex', () => {
       })
     )
     expect(current.artifactsBySession['session-1']?.totalCount).toBe(2)
-    expect(current.overview.totalCount).toBe(0)
-    expect(current.isOverviewLoaded).toBe(false)
+    expect(current.overview.totalCount).toBe(4)
+    expect(current.isOverviewLoaded).toBe(true)
   })
 
   it('advances upload and per-session artifact cursors independently', async () => {
