@@ -37,7 +37,7 @@ if ((await host.capabilities()).artifacts) {
 }
 ```
 
-For images, use `await host.viewImage({ versionId })` in a foreground `repl_execute` when the capability is available.
+Use images visible in the conversation directly. For an image with a confirmed Artifact Version or workspace path, use `host.viewImage({ versionId })` or `host.viewImage({ path })` with `await` in a foreground `repl_execute` when available. An earlier embedded image may expose only an `attachmentId`. If its pixels are unavailable, identify the missing reference and limit visual comparisons to images you can inspect.
 
 ## Build the scene
 
