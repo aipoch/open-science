@@ -9526,6 +9526,8 @@
     "Session view options": "Параметры списка сеансов",
     "Show groups": "Показывать группы",
     "Title A–Z": "По названию (А–Я)",
-    "Search session titles": "Поиск по названиям сеансов"
+    "Search session titles": "Поиск по названиям сеансов",
+    "Scene video": "Видео сцены",
+    "Walks through a 3D scene with synchronized narration and captions.": "Показывает 3D-сцену с синхронной озвучкой и субтитрами."
   }
 }

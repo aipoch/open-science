@@ -9007,6 +9007,8 @@
     "Session view options": "세션 보기 옵션",
     "Show groups": "표시할 그룹",
     "Title A–Z": "제목순(A–Z)",
-    "Search session titles": "세션 제목 검색"
+    "Search session titles": "세션 제목 검색",
+    "Scene video": "장면 동영상",
+    "Walks through a 3D scene with synchronized narration and captions.": "내레이션과 자막을 동기화해 3D 장면을 안내합니다."
   }
 }

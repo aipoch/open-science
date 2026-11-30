@@ -317,8 +317,7 @@ it('opens Film after a status RPC never returns without stacking requests', asyn
   )
   await act(async () => root.render(<ResearchVideoButton {...request} sessionId="stalled" />))
   const stalledModeCalls = (): number =>
-    api.researchVideo.status.mock.calls.filter(([scope]) => scope?.mode !== 'operation-replay')
-      .length
+    api.researchVideo.status.mock.calls.filter(([scope]) => scope?.mode === undefined).length
   const calls = stalledModeCalls()
   await act(async () => vi.advanceTimersByTimeAsync(120_000))
   expect(container.querySelector('button')?.disabled).toBe(false)
@@ -777,7 +776,7 @@ it('backs off failed status reads, preserves the player, and clears read errors 
   await act(async () => vi.advanceTimersByTimeAsync(4_999))
   expect(api.researchVideo.status).not.toHaveBeenCalled()
   await act(async () => vi.advanceTimersByTimeAsync(1))
-  expect(api.researchVideo.status).toHaveBeenCalledTimes(2)
+  expect(api.researchVideo.status).toHaveBeenCalledTimes(3)
   api.researchVideo.status.mockClear()
   await act(async () => vi.advanceTimersByTimeAsync(9_999))
   expect(api.researchVideo.status).not.toHaveBeenCalled()

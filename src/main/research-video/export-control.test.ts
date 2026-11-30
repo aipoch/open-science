@@ -26,18 +26,20 @@ it.each([
   [
     'generated document over two chunks',
     Buffer.concat([content, Buffer.alloc(1024 * 1024)]),
-    undefined
+    undefined,
+    false
   ],
   [
     'explicit head element',
     Buffer.from(
       '<!doctype html><html><head><meta name="open-science-research-video" content="1"><title>Heat &amp; Light: Where?</title></head><body>player</body></html>'
     ),
-    '4k' as const
+    '4k' as const,
+    true
   ]
 ])(
   'exports %s with its decoded title and atomically replaces the chosen output',
-  async (_shape, content, resolution) => {
+  async (_shape, content, resolution, sceneVideo) => {
     const root = await mkdtemp(join(tmpdir(), 'video-export-control-'))
     let htmlPath = ''
     try {
@@ -56,12 +58,18 @@ it.each([
       native.renderResearchVideo.mockImplementation(async (request) => {
         htmlPath = request.htmlPath
         expect(request.resolution).toBe(resolution ?? '720p')
+        expect(request.sceneVideo).toBe(sceneVideo || undefined)
         expect(await readFile(destination, 'utf8')).toBe('old')
         expect(await readFile(htmlPath, 'utf8')).toBe(content.toString())
         await writeFile(`${htmlPath}.mp4`, 'new')
         return `${htmlPath}.mp4`
       })
-      const control = createResearchVideoExportControl({ readRange }, tools)
+      const file = { projectId: 'p', sessionId: 's', path: '/owned/player.html' }
+      const control = createResearchVideoExportControl(
+        { readRange, getLocalFile: () => file },
+        tools,
+        async (source) => source === file && sceneVideo
+      )
       await expect(control.export(lease('other'), { resourceId: 'r' })).rejects.toThrow('not owned')
       await expect(
         control.export(lease('owner'), { resourceId: 'r', resolution })

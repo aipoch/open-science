@@ -25,11 +25,15 @@ export type DesktopInteraction = Readonly<{
   hasFocusedWindow: () => boolean
   hasWindow: () => boolean
   checkResearchVideoHtml?: (
-    request: { htmlPath: string; includeFrames: boolean },
+    request: { htmlPath: string; includeFrames: boolean; sceneVideo?: true },
     signal: AbortSignal
   ) => Promise<FilmVisualResult>
   renderResearchVideo?: (
-    request: { htmlPath: string; resolution?: ResearchVideoResolution } & VideoEncoderPaths,
+    request: {
+      htmlPath: string
+      resolution?: ResearchVideoResolution
+      sceneVideo?: true
+    } & VideoEncoderPaths,
     signal: AbortSignal
   ) => Promise<string>
   researchVideoProgress?: (request: { htmlPath: string }) => Promise<ResearchVideoProgress | null>

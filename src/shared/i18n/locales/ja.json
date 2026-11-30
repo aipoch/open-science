@@ -9009,6 +9009,8 @@
     "Session view options": "セッションの表示設定",
     "Show groups": "表示するグループ",
     "Title A–Z": "タイトル順（A–Z）",
-    "Search session titles": "セッションのタイトルを検索"
+    "Search session titles": "セッションのタイトルを検索",
+    "Scene video": "シーン動画",
+    "Walks through a 3D scene with synchronized narration and captions.": "ナレーションと字幕を同期させて3Dシーンを案内します。"
   }
 }

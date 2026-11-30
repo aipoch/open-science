@@ -28,7 +28,8 @@ import {
   ListVideo,
   MessageSquare,
   Terminal,
-  FileCheck2
+  FileCheck2,
+  Box
 } from 'lucide-react'
 import { Trans, useTranslation } from 'react-i18next'
 import { Button } from './ui/button'
@@ -152,7 +153,7 @@ type FilmButtonProps = ResearchVideoPresentationRequest & {
   ) => React.ReactNode
 }
 
-const filmModes = ['research-explanation', 'operation-replay'] as const
+const filmModes = ['research-explanation', 'operation-replay', 'scene-video'] as const
 
 function FilmModeIllustration({ mode }: { mode: ResearchFilmMode }): React.JSX.Element {
   return (
@@ -173,7 +174,7 @@ function FilmModeIllustration({ mode }: { mode: ResearchFilmMode }): React.JSX.E
             <span className="h-1 w-2/3 rounded-full bg-muted-foreground/25" />
           </span>
         </span>
-      ) : (
+      ) : mode === 'operation-replay' ? (
         <span className="relative grid w-full max-w-36 gap-1.5">
           <span className="absolute inset-y-2 left-[9px] w-px bg-primary/30" />
           {[MessageSquare, Terminal, FileCheck2].map((Icon, index) => (
@@ -184,6 +185,12 @@ function FilmModeIllustration({ mode }: { mode: ResearchFilmMode }): React.JSX.E
               </span>
             </span>
           ))}
+        </span>
+      ) : (
+        <span className="grid w-full max-w-36 place-items-center gap-2">
+          <Box className="size-12 stroke-[1.4]" aria-hidden="true" />
+          <span className="h-1.5 w-3/4 rounded-full bg-primary/45" />
+          <span className="h-1 w-1/2 rounded-full bg-muted-foreground/25" />
         </span>
       )}
     </span>
@@ -196,7 +203,12 @@ function filmRequest(
   branchId: string | undefined,
   mode: ResearchFilmMode
 ): ResearchVideoPresentationRequest {
-  return { projectId, sessionId, branchId, ...(mode === 'operation-replay' ? { mode } : {}) }
+  return {
+    projectId,
+    sessionId,
+    branchId,
+    ...(mode !== 'research-explanation' ? { mode } : {})
+  }
 }
 
 export function ResearchVideoButton(props: FilmButtonProps): React.JSX.Element | null {
@@ -280,7 +292,8 @@ function ResearchVideoModeButton({
   const settingsAfterClose = useRef(false)
   const statusVersion = useRef<Record<ResearchFilmMode, number>>({
     'research-explanation': 0,
-    'operation-replay': 0
+    'operation-replay': 0,
+    'scene-video': 0
   })
   const live = useRef(true)
   const resetFilmScope = (): void => {
@@ -681,7 +694,7 @@ function ResearchVideoModeButton({
             }
           }}
           // Let the panel reveal the full layout without shrinking the scroll area mid-transition.
-          className="w-[min(480px,calc(100vw-2rem))] *:h-auto *:flex-none"
+          className="w-[min(720px,calc(100vw-2rem))] *:h-auto *:flex-none"
           footer={
             !statusLoaded ? (
               !diagnostic && (
@@ -848,18 +861,21 @@ function ResearchVideoModeButton({
         >
           <div className={`${dialogBodyClassName} min-h-0 overflow-y-auto`} data-workflow-body>
             <div className="space-y-4" data-workflow-content>
-              <div
-                className="grid gap-3 min-[420px]:grid-cols-2"
-                role="group"
-                aria-label={t('Film mode')}
-              >
+              <div className="grid gap-3 sm:grid-cols-3" role="group" aria-label={t('Film mode')}>
                 {filmModes.map((value) => {
                   const isExplanation = value === 'research-explanation'
-                  const label = isExplanation ? t('Research explanation') : t('Operation replay')
+                  const isReplay = value === 'operation-replay'
+                  const label = isExplanation
+                    ? t('Research explanation')
+                    : isReplay
+                      ? t('Operation replay')
+                      : t('Scene video')
                   const description = isExplanation
                     ? t('Explains the research question, methods, and findings with visuals.')
-                    : t('Replays the conversation, actions, and results in order.')
-                  const Icon = isExplanation ? BookOpen : ListVideo
+                    : isReplay
+                      ? t('Replays the conversation, actions, and results in order.')
+                      : t('Walks through a 3D scene with synchronized narration and captions.')
+                  const Icon = isExplanation ? BookOpen : isReplay ? ListVideo : Box
                   const descriptionId = `${modeDescriptionId}-${value}`
                   return (
                     <button

@@ -140,7 +140,10 @@ type AcquireManagedPreviewOptions = {
   maxBytes: number
 }
 
+export type LocalPreviewFile = { projectId: string; sessionId: string; path: string }
+
 type ResourceEntry = ManagedPreviewResource & {
+  localFile?: LocalPreviewFile
   ownerId: number
   filePath: string
   trustedLease?: ManagedPreviewTrustedLease
@@ -443,6 +446,15 @@ class ManagedPreviewResources {
       this.resources.set(id, {
         ...resource,
         ownerId,
+        ...(request.source === 'local' &&
+          request.projectId &&
+          request.sessionId && {
+            localFile: {
+              projectId: request.projectId,
+              sessionId: request.sessionId,
+              path: filePath
+            }
+          }),
         filePath,
         releasePath,
         ...(trustedLease ? { trustedLease } : {}),
@@ -517,6 +529,10 @@ class ManagedPreviewResources {
       releasePath()
       throw error
     }
+  }
+
+  getLocalFile(ownerId: number, resourceId: string): LocalPreviewFile | undefined {
+    return this.getOwnedResource(ownerId, resourceId).localFile
   }
 
   async readRange(

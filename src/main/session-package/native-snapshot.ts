@@ -3,6 +3,7 @@ import {
   packageResearchFilmsSchema,
   researchFilmStorageKeys,
   packageOperationReplayFilmsSchema,
+  packageSceneVideoFilmsSchema,
   packageFilms
 } from './research-films-contract'
 import { imageTaskSchema } from '../../shared/image-task'
@@ -310,6 +311,8 @@ export const parseNativeRecords = (value: unknown): PackageRecords => {
     packageResearchFilmsSchema.parse(value.researchFilms)
   if ('operationReplayFilms' in value && value.operationReplayFilms !== undefined)
     packageOperationReplayFilmsSchema.parse(value.operationReplayFilms)
+  if ('sceneVideoFilms' in value && value.sceneVideoFilms !== undefined)
+    packageSceneVideoFilmsSchema.parse(value.sceneVideoFilms)
   if ('literature' in value && value.literature !== undefined)
     packageLiteratureSchema.parse(value.literature)
   const tables = value.tables as Record<string, unknown>
