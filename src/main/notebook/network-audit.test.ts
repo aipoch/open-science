@@ -58,6 +58,44 @@ describe('Notebook network audit', () => {
       (await store.query({ mode: 'relaxed' })).records.map((r) => r.data.notebookRunId)
     ).toEqual(['run-b'])
   })
+  it('filters connector calls alongside legacy gateway records and projects only source-specific fields', async () => {
+    const { root, store } = await setup()
+    const path = join(root, 'logs/network/notebook-2026-11-12.log')
+    await writeFile(
+      path,
+      JSON.stringify({ t: '2026-11-12T00:00:00Z', scope: 'notebook:network', data: entry }) + '\n'
+    )
+    const call = {
+      ...entry,
+      source: 'connector',
+      runtime: 'repl',
+      connector: 'pubmed',
+      tool: 'search_articles',
+      outcome: 'completed',
+      args: 'secret'
+    } as const
+    store.record(call)
+    const selected = await store.query({
+      source: 'connector',
+      mode: 'strict',
+      sessionId: 'session-a',
+      outcome: 'completed'
+    })
+    expect(selected.records).toHaveLength(1)
+    expect(selected.records[0].data).toMatchObject({
+      source: 'connector',
+      connector: 'pubmed',
+      tool: 'search_articles'
+    })
+    for (const key of ['args', 'host', 'protocol', 'port', 'decision'])
+      expect(selected.records[0].data).not.toHaveProperty(key)
+    expect(await readFile(path, 'utf8')).not.toContain('secret')
+    expect((await store.query({ source: 'gateway' })).records.map((r) => r.data.source)).toEqual([
+      'gateway'
+    ])
+    expect((await store.query({ source: 'connector', address: 'example' })).records).toEqual([])
+    await expect(store.query({ source: 'bogus' as never })).rejects.toThrow()
+  })
   it('paginates newest first without duplicates and combines exact identity filters', async () => {
     const { store } = await setup()
     for (let i = 0; i < 5; i++) store.record({ ...entry, notebookRunId: `run-${i}` })

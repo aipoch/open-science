@@ -1,4 +1,5 @@
-import { createServer } from 'node:http'
+import { lookup } from 'node:dns/promises'
+import { createServer, type RequestListener } from 'node:http'
 import { realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { expect } from '@playwright/test'
@@ -131,14 +132,24 @@ test('saves strict whitelist edits immediately and enforces them in a real Noteb
   test.skip(!python, 'Requires an isolated Python with ipykernel via OPEN_SCIENCE_TEST_PYTHON')
   if (!python) return
   let requests = 0
-  const server = createServer((_request, response) => {
+  const respond: RequestListener = (_request, response) => {
     requests++
     response.end('strict-e2e-ok')
-  })
+  }
+  const server = createServer(respond)
+  const listeners = [server]
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('Missing fixture port')
   try {
+    // Both modes request localhost. Serve the same fixture whichever loopback family is selected.
+    if ((await lookup('localhost', { all: true })).some(({ address }) => address === '::1')) {
+      const ipv6 = createServer(respond)
+      await new Promise<void>((resolve, reject) => {
+        ipv6.once('error', reject).listen(address.port, '::1', resolve)
+      })
+      listeners.push(ipv6)
+    }
     await app.completeOnboarding()
     const page = await app.configureFakeAgent()
     await page.evaluate(async (path) => {
@@ -231,18 +242,17 @@ test('saves strict whitelist edits immediately and enforces them in a real Noteb
     const audit = await page.evaluate(() =>
       window.api.network.queryNotebookLogs({ mode: 'strict' })
     )
-    const accesses = audit.records.filter((record) => record.data.host === 'localhost')
-    expect(accesses.some((record) => record.data.decision === 'blocked')).toBe(true)
+    const accesses = audit.records
+      .map((record) => record.data)
+      .filter((data) => data.source !== 'connector')
+      .filter((data) => data.host === 'localhost')
+    expect(accesses.some((data) => data.decision === 'blocked')).toBe(true)
     expect(
-      accesses.some(
-        (record) => record.data.outcome === 'completed' && record.data.decision === 'allowed'
-      )
+      accesses.some((data) => data.outcome === 'completed' && data.decision === 'allowed')
     ).toBe(true)
-    expect(
-      accesses.every(
-        (record) => record.data.projectId && record.data.sessionId && record.data.notebookRunId
-      )
-    ).toBe(true)
+    expect(accesses.every((data) => data.projectId && data.sessionId && data.notebookRunId)).toBe(
+      true
+    )
     await testInfo.attach('network-audit', {
       body: JSON.stringify(accesses),
       contentType: 'application/json'
@@ -295,6 +305,7 @@ test('saves strict whitelist edits immediately and enforces them in a real Noteb
           )
           return logs.records.some(
             (record) =>
+              record.data.source === 'gateway' &&
               record.data.host === 'localhost' &&
               record.data.notebookRunId &&
               record.data.projectId &&
@@ -308,11 +319,13 @@ test('saves strict whitelist edits immediately and enforces them in a real Noteb
     expect(
       (
         await page.evaluate(() => window.api.network.queryNotebookLogs({ mode: 'strict' }))
-      ).records.some((record) => record.data.notebookRunId === accesses[0].data.notebookRunId)
+      ).records.some((record) => record.data.notebookRunId === accesses[0].notebookRunId)
     ).toBe(true)
   } finally {
-    server.closeAllConnections()
-    await new Promise<void>((resolve) => server.close(() => resolve()))
+    for (const listener of listeners) {
+      listener.closeAllConnections()
+      await new Promise<void>((resolve) => listener.close(() => resolve()))
+    }
   }
 })
 

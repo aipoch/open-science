@@ -53,7 +53,7 @@ function queryRange({ from, to }: { from: string; to: string }): NotebookNetwork
   }
 }
 
-type FilterKey = 'mode' | 'decision' | 'outcome'
+type FilterKey = 'source' | 'mode' | 'decision' | 'outcome'
 type FilterMenuProps = {
   label: string
   choices: Record<string, string>
@@ -197,6 +197,7 @@ function NetworkLogContent(): React.JSX.Element {
       if (mounted.current) setSaving(false)
     }
   }
+  const sources = { gateway: t('Sandbox gateway'), connector: t('Connector') }
   const outcomes = {
     connected: t('Connected'),
     completed: t('Completed'),
@@ -214,7 +215,10 @@ function NetworkLogContent(): React.JSX.Element {
       setFilters((current) => ({ ...current, [key]: value === 'all' ? undefined : value }))
   })
   const resultText = (record: NotebookNetworkAuditRecord): string => {
-    const value = record.data.outcome ?? record.data.decision
+    const value =
+      record.data.source === 'connector'
+        ? record.data.outcome
+        : (record.data.outcome ?? record.data.decision)
     return value ? labels[value] : t('Unknown')
   }
   const field = (
@@ -240,7 +244,12 @@ function NetworkLogContent(): React.JSX.Element {
             void load({ ...filters, ...queryRange(range) })
           }}
         >
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            <FilterMenu
+              {...filterProps('source')}
+              label={t('Log source')}
+              choices={{ all: t('All sources'), ...sources }}
+            />
             <FilterMenu
               {...filterProps('mode')}
               label={t('Network mode')}
@@ -347,8 +356,9 @@ function NetworkLogContent(): React.JSX.Element {
               <tr>
                 {[
                   t('Time'),
+                  t('Log source'),
                   t('Network mode'),
-                  t('Address'),
+                  t('Target'),
                   t('Project'),
                   t('Session'),
                   t('Notebook run ID'),
@@ -369,20 +379,29 @@ function NetworkLogContent(): React.JSX.Element {
                   <td className="whitespace-nowrap p-2">
                     {new Date(record.t).toLocaleString(i18n.language)}
                   </td>
+                  <td className="p-2">{sources[record.data.source ?? 'gateway']}</td>
                   <td className="p-2">
-                    {record.data.mode === 'strict' ? t('Strict') : t('Relaxed')}
+                    {record.data.mode === 'strict'
+                      ? t('Strict')
+                      : record.data.mode === 'relaxed'
+                        ? t('Relaxed')
+                        : '—'}
                   </td>
                   <td className="max-w-64 break-all p-2">
                     <details>
-                      <summary className="cursor-pointer">{`${record.data.protocol}://${record.data.host}:${record.data.port}`}</summary>
+                      <summary className="cursor-pointer">
+                        {record.data.source === 'connector'
+                          ? `${record.data.connector} / ${record.data.tool}`
+                          : `${record.data.protocol}://${record.data.host}:${record.data.port}`}
+                      </summary>
                       <dl className="mt-2 space-y-1 text-muted-foreground">
-                        {record.data.address ? (
+                        {record.data.source !== 'connector' && record.data.address ? (
                           <>
                             <dt>{t('IP address')}</dt>
                             <dd>{record.data.address}</dd>
                           </>
                         ) : null}
-                        {record.data.reason ? (
+                        {record.data.source !== 'connector' && record.data.reason ? (
                           <>
                             <dt>{t('Reason')}</dt>
                             <dd>{record.data.reason}</dd>
@@ -396,7 +415,7 @@ function NetworkLogContent(): React.JSX.Element {
                             <dd>{record.data.executionId}</dd>
                           </>
                         ) : null}
-                        {record.data.statusCode ? (
+                        {record.data.source !== 'connector' && record.data.statusCode ? (
                           <>
                             <dt>{t('HTTP status')}</dt>
                             <dd>{record.data.statusCode}</dd>
@@ -478,10 +497,10 @@ export function NotebookNetworkLogs(): React.JSX.Element {
       <div>
         <h1 className="text-lg font-medium">{t('Notebook network logs')}</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          {t('Allowed and blocked Notebook connections, grouped by their original network mode.')}
+          {t('Notebook gateway connections and connector calls, with their source and result.')}
         </p>
-        <p className="mt-1 text-xs text-muted-foreground">
-          {t('Retention changes apply immediately. Cleanup runs every 3 days and does not reset.')}
+        <p className="mt-1 text-sm text-muted-foreground">
+          {t('Every 3 days, logs older than the configured retention period are deleted.')}
         </p>
       </div>
       <NetworkLogContent />

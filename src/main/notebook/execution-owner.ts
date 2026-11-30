@@ -1447,6 +1447,7 @@ class NotebookExecutionOwner {
                 {
                   rootExecutionId: request.rootExecutionId,
                   turnId: runId,
+                  networkMode: queuedRun.networkMode,
                   controlInvocationGeneration,
                   toolInvocationId: runId,
                   executionMode: request.background ? 'background' : 'foreground',

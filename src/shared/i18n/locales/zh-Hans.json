@@ -9008,7 +9008,10 @@
     "All modes": "所有模式",
     "All results": "所有结果",
     "Allowed": "允许",
-    "Allowed and blocked Notebook connections, grouped by their original network mode.": "记录允许和拦截的 Notebook 连接，按发生时的网络模式区分。",
+    "Log source": "日志来源",
+    "All sources": "所有来源",
+    "Sandbox gateway": "沙箱网关",
+    "Notebook gateway connections and connector calls, with their source and result.": "记录 Notebook 网关连接和连接器调用的来源与结果。",
     "Blocked": "拦截",
     "Could not load network logs.": "无法加载网络日志。",
     "Could not save network log retention.": "无法保存网络日志保留期限。",
@@ -9026,11 +9029,11 @@
     "Project ID": "项目编号",
     "Reason": "原因",
     "Request ID": "请求编号",
-    "Retention changes apply immediately. Cleanup runs every 3 days and does not reset.": "保留天数变更会立即生效。清理每 3 天执行一次，不会重置。",
+    "Every 3 days, logs older than the configured retention period are deleted.": "每 3 天按照设置的保留天数进行一次清理。",
     "Retention days": "保留天数",
     "Session ID": "会话编号",
     "Some records could not be written or read, or expired files could not be cleaned up.": "部分记录无法写入或读取，或过期文件无法清理。",
     "To": "结束时间",
-    "Includes destination addresses and execution identifiers. Only records within this diagnostic scope are included.": "包含目标地址和执行标识符。仅包含此诊断范围内的记录。"
+    "Includes gateway addresses, connector and tool names, and execution identifiers within the selected scope.": "包含所选范围内的网关地址、连接器名称、工具名称和执行编号。"
   }
 }

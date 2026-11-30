@@ -74,7 +74,7 @@ export const NotebookNetworkAccessSummary = ({
             icon: FileText,
             title: t('Notebook network logs'),
             description: t(
-              'Allowed and blocked Notebook connections, grouped by their original network mode.'
+              'Notebook gateway connections and connector calls, with their source and result.'
             ),
             manage: true,
             actionLabel: t('Open'),

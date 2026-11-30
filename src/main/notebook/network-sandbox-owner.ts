@@ -831,7 +831,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
             runtime: invocation.runtime,
             ...target
           }
-          return (event) => this.options.audit?.record({ ...context, ...event })
+          return (event) => this.options.audit?.record({ ...context, ...event, source: 'gateway' })
         },
         onNetworkAccessRequest: async (request) => {
           if (activeSignal?.aborted) return false

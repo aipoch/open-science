@@ -29,17 +29,37 @@ const text = (value: unknown, limit = 512): string | undefined =>
 
 // Explicit projections keep credentials, URLs, code and untrusted extra fields out of the journal.
 export function projectNetworkAuditData(value: NotebookNetworkAuditData): NotebookNetworkAuditData {
-  return {
+  const common = {
     eventId: text(value.eventId) ?? randomUUID(),
     requestId: text(value.requestId) ?? '',
-    mode: value.mode === 'strict' ? 'strict' : 'relaxed',
     projectId: text(value.projectId) ?? '',
     projectName: text(value.projectName),
     sessionId: text(value.sessionId) ?? '',
     sessionNumber: Number.isSafeInteger(value.sessionNumber) ? value.sessionNumber : undefined,
     notebookRunId: text(value.notebookRunId),
     executionId: text(value.executionId),
+    durationMs:
+      Number.isFinite(value.durationMs) && value.durationMs! >= 0 ? value.durationMs : undefined
+  }
+  if (value.source === 'connector') {
+    // Names can come from an invalid call. Do not persist URLs or free-form payloads as names.
+    const name = (label: string): string =>
+      /^[\p{L}\p{N}_. -]{1,128}$/u.test(label) ? text(label)! : '[redacted]'
+    return {
+      ...common,
+      source: 'connector',
+      runtime: value.runtime === 'repl' ? 'repl' : undefined,
+      mode: value.mode,
+      connector: name(value.connector),
+      tool: name(value.tool),
+      outcome: value.outcome
+    }
+  }
+  return {
+    ...common,
+    source: 'gateway',
     runtime: text(value.runtime) ?? '',
+    mode: value.mode,
     host: text(value.host) ?? '',
     port: value.port,
     protocol: value.protocol,
@@ -54,9 +74,7 @@ export function projectNetworkAuditData(value: NotebookNetworkAuditData): Notebo
     statusCode:
       Number.isInteger(value.statusCode) && value.statusCode! >= 100 && value.statusCode! <= 599
         ? value.statusCode
-        : undefined,
-    durationMs:
-      Number.isFinite(value.durationMs) && value.durationMs! >= 0 ? value.durationMs : undefined
+        : undefined
   }
 }
 
@@ -83,11 +101,23 @@ function parse(line: string): NotebookNetworkAuditRecord | undefined {
       r.scope !== 'notebook:network' ||
       !Number.isFinite(Date.parse(r.t)) ||
       !d ||
-      !['strict', 'relaxed'].includes(d.mode) ||
-      typeof d.host !== 'string' ||
       typeof d.sessionId !== 'string' ||
       typeof d.projectId !== 'string' ||
-      typeof d.requestId !== 'string' ||
+      typeof d.requestId !== 'string'
+    )
+      return undefined
+    if (d.source === 'connector') {
+      if (
+        typeof d.connector !== 'string' ||
+        typeof d.tool !== 'string' ||
+        (d.mode !== undefined && !['strict', 'relaxed'].includes(d.mode)) ||
+        !['completed', 'failed', 'cancelled', 'timeout'].includes(d.outcome)
+      )
+        return undefined
+    } else if (
+      (d.source !== undefined && d.source !== 'gateway') ||
+      !['strict', 'relaxed'].includes(d.mode) ||
+      typeof d.host !== 'string' ||
       !['http', 'https'].includes(d.protocol) ||
       !Number.isInteger(d.port) ||
       d.port < 1 ||
@@ -148,6 +178,8 @@ async function* lines(
 function validate(query: NotebookNetworkAuditQuery): void {
   if (!query || typeof query !== 'object' || Array.isArray(query))
     throw new Error('Invalid network log query')
+  if (query.source !== undefined && !['gateway', 'connector'].includes(query.source))
+    throw new Error('Invalid source')
   if (query.mode !== undefined && !['relaxed', 'strict'].includes(query.mode))
     throw new Error('Invalid mode')
   if (query.decision !== undefined && !['allowed', 'blocked'].includes(query.decision))
@@ -226,16 +258,18 @@ export async function readNetworkAudit(
             const d = record.data,
               time = Date.parse(record.t)
             if (
+              (!query.source || d.source === query.source) &&
               (!query.mode || d.mode === query.mode) &&
               (!query.projectId || d.projectId === query.projectId) &&
               (!query.sessionId || d.sessionId === query.sessionId) &&
               (!query.notebookRunId || d.notebookRunId === query.notebookRunId) &&
-              (!query.decision || d.decision === query.decision) &&
+              (!query.decision || (d.source !== 'connector' && d.decision === query.decision)) &&
               (!query.outcome || d.outcome === query.outcome) &&
               (!query.address ||
-                `${d.host} ${d.address ?? ''} ${d.port}`
-                  .toLowerCase()
-                  .includes(query.address.toLowerCase())) &&
+                (d.source !== 'connector' &&
+                  `${d.host} ${d.address ?? ''} ${d.port}`
+                    .toLowerCase()
+                    .includes(query.address.toLowerCase()))) &&
               (query.from === undefined || time >= query.from) &&
               (query.to === undefined || time <= query.to)
             )
@@ -352,7 +386,10 @@ export class NotebookNetworkAudit {
     const timestamp = this.now()
     const record: NotebookNetworkAuditRecord = {
       t: new Date(timestamp).toISOString(),
-      level: data.decision === 'blocked' || data.outcome === 'failed' ? 'warn' : 'info',
+      level:
+        (data.source !== 'connector' && data.decision === 'blocked') || data.outcome === 'failed'
+          ? 'warn'
+          : 'info',
       scope: 'notebook:network',
       msg: 'network access',
       data: projectNetworkAuditData(data)

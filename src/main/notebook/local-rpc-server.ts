@@ -1,3 +1,5 @@
+import type { NotebookConnectorAuditData } from '../../shared/notebook-network-audit'
+import type { NotebookNetworkAudit } from './network-audit'
 import { imageArtifactContent } from '../image-model/contract'
 import { isPixelLimitedRasterMimeType, readRasterImageDimensions } from '../raster-image-safety'
 import type { ArtifactProducerInputScope } from '../managed-file-versions/read-port'
@@ -154,6 +156,7 @@ const MAX_COMPLETED_COMPUTE_SUBMISSIONS_PER_SESSION = 100
 const MAX_CONTROL_INVOCATION_HISTORY = 256
 
 type NotebookLocalRpcServerOptions = {
+  networkAudit?: Pick<NotebookNetworkAudit, 'record'>
   token?: string
   host?: string
   requestBytes?: number
@@ -755,6 +758,7 @@ class NotebookLocalRpcServer {
   private readonly onSessionReleased: NotebookLocalRpcServerOptions['onSessionReleased']
   private readonly isHostSkillsAvailable: NotebookLocalRpcServerOptions['isHostSkillsAvailable']
   private readonly transport: NotebookLocalRpcServerOptions['transport']
+  private readonly networkAudit: NotebookLocalRpcServerOptions['networkAudit']
   private readonly connectorService: NotebookLocalRpcServerOptions['connectorService']
   private readonly memoryService: NotebookLocalRpcServerOptions['memoryService']
   private readonly isMemoryEnabledForSession: NotebookLocalRpcServerOptions['isMemoryEnabledForSession']
@@ -865,6 +869,7 @@ class NotebookLocalRpcServer {
     this.isHostSkillsAvailable = options.isHostSkillsAvailable
     this.resolveSpecialistSkillIds = options.resolveSpecialistSkillIds
     this.transport = options.transport
+    this.networkAudit = options.networkAudit
     this.connectorService = options.connectorService
     this.memoryService = options.memoryService
     this.isMemoryEnabledForSession = options.isMemoryEnabledForSession
@@ -3051,6 +3056,14 @@ class NotebookLocalRpcServer {
                   role: sessionBinding.delegatedWorkRole ?? 'main'
                 }
               : {}),
+            ...(method === 'mcpCall'
+              ? {
+                  projectId: sessionBinding.projectId,
+                  auditRuntime: sessionBinding.isControl ? 'repl' : undefined,
+                  notebookRunId: initialControlInvocation?.toolInvocationId,
+                  networkMode: initialControlInvocation?.networkMode
+                }
+              : {}),
             ...(method === 'computeCall'
               ? {
                   // Bound by beginControlInvocation; an agent-controlled body value is overwritten.
@@ -3853,20 +3866,55 @@ class NotebookLocalRpcServer {
       const args = isRecord(params.args) ? params.args : {}
       const sessionId = typeof params.sessionId === 'string' ? params.sessionId : undefined
       const projectId = typeof params.projectId === 'string' ? params.projectId : undefined
-      return this.connectorService.call(
-        server,
-        toolMethod,
-        args,
-        {
-          sessionId,
-          ...(projectId ? { projectId } : {}),
-          origin: 'agent',
-          ...(sessionId && this.sessionSpecialists.get(sessionId)
-            ? { specialistId: this.sessionSpecialists.get(sessionId) }
-            : {})
-        },
-        signal
-      )
+      const startedAt = this.now()
+      let outcome: NotebookConnectorAuditData['outcome'] = 'failed'
+      try {
+        const result = await this.connectorService.call(
+          server,
+          toolMethod,
+          args,
+          {
+            sessionId,
+            ...(projectId ? { projectId } : {}),
+            origin: 'agent',
+            ...(sessionId && this.sessionSpecialists.get(sessionId)
+              ? { specialistId: this.sessionSpecialists.get(sessionId) }
+              : {})
+          },
+          signal
+        )
+        // ConnectorService unwraps MCP errors before returning application data.
+        outcome = 'completed'
+        return result
+      } catch (error) {
+        if (signal.aborted) outcome = 'cancelled'
+        else if (error instanceof Error && error.name === 'TimeoutError') outcome = 'timeout'
+        throw error
+      } finally {
+        if (this.networkAudit && projectId && sessionId) {
+          try {
+            this.networkAudit.record({
+              source: 'connector',
+              connector: server,
+              tool: toolMethod,
+              projectId,
+              sessionId,
+              runtime: params.auditRuntime === 'repl' ? 'repl' : undefined,
+              requestId: randomUUID(),
+              notebookRunId:
+                typeof params.notebookRunId === 'string' ? params.notebookRunId : undefined,
+              mode:
+                params.networkMode === 'strict' || params.networkMode === 'relaxed'
+                  ? params.networkMode
+                  : undefined,
+              outcome,
+              durationMs: this.now() - startedAt
+            })
+          } catch {
+            log.warn('Could not record Notebook connector call')
+          }
+        }
+      }
     }
 
     // computeCall routes compute API operations to ComputeService. Ownership comes only from the

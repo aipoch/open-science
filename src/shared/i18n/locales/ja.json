@@ -9008,7 +9008,10 @@
     "All modes": "すべてのモード",
     "All results": "すべての結果",
     "Allowed": "許可",
-    "Allowed and blocked Notebook connections, grouped by their original network mode.": "許可およびブロックされた Notebook 接続を、発生時のネットワークモード別に表示します。",
+    "Log source": "ログの記録元",
+    "All sources": "すべての記録元",
+    "Sandbox gateway": "サンドボックスゲートウェイ",
+    "Notebook gateway connections and connector calls, with their source and result.": "Notebook のゲートウェイ接続とコネクタ呼び出しの記録元と結果を表示します。",
     "Blocked": "ブロック",
     "Could not load network logs.": "ネットワークログを読み込めませんでした。",
     "Could not save network log retention.": "ネットワークログの保持期間を保存できませんでした。",
@@ -9026,11 +9029,11 @@
     "Project ID": "プロジェクト ID",
     "Reason": "理由",
     "Request ID": "リクエスト ID",
-    "Retention changes apply immediately. Cleanup runs every 3 days and does not reset.": "保持日数の変更はすぐに反映されます。クリーンアップは3日ごとに実行され、リセットされません。",
+    "Every 3 days, logs older than the configured retention period are deleted.": "3日ごとに、設定した保持日数を過ぎたログを削除します。",
     "Retention days": "保持日数",
     "Session ID": "セッション ID",
     "Some records could not be written or read, or expired files could not be cleaned up.": "一部の記録を書き込みまたは読み込めなかったか、期限切れファイルを削除できませんでした。",
     "To": "終了日時",
-    "Includes destination addresses and execution identifiers. Only records within this diagnostic scope are included.": "宛先アドレスと実行識別子を含みます。この診断範囲内の記録のみが含まれます。"
+    "Includes gateway addresses, connector and tool names, and execution identifiers within the selected scope.": "選択範囲内のゲートウェイアドレス、コネクタ名、ツール名、実行 ID が含まれます。"
   }
 }

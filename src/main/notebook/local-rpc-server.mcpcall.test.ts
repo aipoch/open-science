@@ -107,6 +107,72 @@ describe('mcpCall RPC', () => {
     expect(revoked.status).toBe(401)
   })
 
+  it('audits each connector result once with the original control run and no payload', async () => {
+    const record = vi.fn()
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce({ content: 'private' })
+      .mockResolvedValueOnce({ isError: true })
+      .mockRejectedValueOnce(new Error('private'))
+      .mockRejectedValueOnce(Object.assign(new Error('private'), { name: 'TimeoutError' }))
+    server = new NotebookLocalRpcServer({} as never, {
+      transport: 'tcp',
+      connectorService: { call },
+      networkAudit: { record }
+    })
+    const conn = await server.issueControlConnection('session', 'project', 'frame')
+    const run = conn.beginControlInvocation({
+      turnId: 'turn',
+      controlInvocationGeneration: 1,
+      toolInvocationId: 'run',
+      networkMode: 'strict'
+    })
+    run()
+    const next = conn.beginControlInvocation({
+      turnId: 'next',
+      controlInvocationGeneration: 2,
+      toolInvocationId: 'next-run',
+      networkMode: 'relaxed'
+    })
+    const nonces = [run.nonce, next.nonce, undefined, next.nonce]
+    for (const [i, nonce] of nonces.entries()) {
+      const res = await fetch(conn.endpoint, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer ' + conn.token,
+          ...(nonce ? { 'x-open-science-control-invocation': nonce } : {})
+        },
+        body: JSON.stringify({
+          method: 'mcpCall',
+          params: {
+            projectId: 'forged',
+            sessionId: 'forged',
+            notebookRunId: 'forged',
+            networkMode: 'relaxed',
+            server: 'pubmed',
+            method: 'search_articles',
+            args: { q: 'private' }
+          }
+        })
+      })
+      expect(res.ok).toBe(i < 2)
+    }
+    const entries = record.mock.calls.map(([entry]) => entry)
+    expect(entries.map((r) => r.outcome)).toEqual(['completed', 'completed', 'failed', 'timeout'])
+    expect(entries[1]).toMatchObject({ notebookRunId: 'next-run', mode: 'relaxed' })
+    expect(entries[0]).toMatchObject({
+      source: 'connector',
+      connector: 'pubmed',
+      tool: 'search_articles',
+      sessionId: 'session',
+      projectId: 'project',
+      notebookRunId: 'run',
+      mode: 'strict'
+    })
+    expect(entries[2].notebookRunId).toBeUndefined()
+    expect(entries[2].mode).toBeUndefined()
+    expect(JSON.stringify(entries)).not.toMatch(/private|forged/)
+  })
   it('routes mcpCall to the connector service', async () => {
     server = new NotebookLocalRpcServer({ execute: async () => ({}) } as never, {
       transport: 'tcp',

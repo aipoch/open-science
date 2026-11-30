@@ -98,7 +98,23 @@ test('queries daily network logs on demand and confirms retention changes', asyn
   const recentRows = [
     ...Array.from({ length: 24 }, (_, i) => row('relaxed', `run-${i + 1}`)),
     row('relaxed', 'run-relaxed'),
-    row('strict', 'run-strict')
+    row('strict', 'run-strict'),
+    {
+      ...row('strict', 'connector-run'),
+      data: {
+        source: 'connector' as const,
+        requestId: 'call',
+        eventId: 'call',
+        projectId: 'audit-project',
+        sessionId: 'audit-session',
+        notebookRunId: 'connector-run',
+        runtime: 'repl' as const,
+        mode: 'strict' as const,
+        connector: 'pubmed',
+        tool: 'search_articles',
+        outcome: 'completed' as const
+      }
+    }
   ]
   await writeFile(
     join(dir, `notebook-${now.slice(0, 10)}.log`),
@@ -127,6 +143,17 @@ test('queries daily network logs on demand and confirms retention changes', asyn
   ).toHaveCount(0)
   await expect(settings.getByRole('cell', { name: 'run-strict', exact: true })).toBeVisible()
   await expect(settings.getByRole('cell', { name: 'run-relaxed', exact: true })).toBeVisible()
+  const source = settings.getByRole('button', { name: 'Log source', exact: true })
+  await source.click()
+  await page.getByRole('menuitemradio', { name: 'Connector', exact: true }).click()
+  await settings.getByRole('button', { name: 'Search', exact: true }).click()
+  await expect(settings.locator('tbody tr')).toHaveCount(1)
+  await expect(settings.getByText('pubmed / search_articles', { exact: true })).toBeVisible()
+  await settings.screenshot({ path: testInfo.outputPath('connector-source.png') })
+  await source.click()
+  await page.getByRole('menuitemradio', { name: 'All sources', exact: true }).click()
+  await settings.getByRole('button', { name: 'Search', exact: true }).click()
+  await expect(settings.getByRole('cell', { name: 'run-strict', exact: true })).toBeVisible()
   const advanced = settings.getByRole('button', { name: 'Advanced options' })
   const olderCell = settings.getByRole('cell', { name: 'run-older', exact: true })
   const advancedLabels = ['Address', 'Project ID', 'Session ID', 'Notebook run ID', 'From', 'To']
@@ -186,10 +213,14 @@ test('queries daily network logs on demand and confirms retention changes', asyn
   })
   await expectComboActions()
   await expect(advanced).toHaveAttribute('data-variant', 'default')
-  const searchColor = await submit.evaluate((element) => getComputedStyle(element).backgroundColor)
-  expect(await advanced.evaluate((element) => getComputedStyle(element).backgroundColor)).toBe(
-    searchColor
+  // The source query leaves the pointer on Search. Compare resting colors after hover ends.
+  await logsPage.hover()
+  const searchColor = await advanced.evaluate(
+    (element) => getComputedStyle(element).backgroundColor
   )
+  await expect
+    .poll(() => submit.evaluate((element) => getComputedStyle(element).backgroundColor))
+    .toBe(searchColor)
   await settings.screenshot({ path: testInfo.outputPath('network-logs.png') })
   await advanced.click()
   for (const label of advancedLabels)
@@ -283,5 +314,14 @@ test('queries daily network logs on demand and confirms retention changes', asyn
   expect(
     journal.records.map((record: NotebookNetworkAuditRecord) => record.data.mode).sort()
   ).toEqual([...recentRows.map((record) => record.data.mode), 'strict'].sort())
+  expect(journal.records).toContainEqual(
+    expect.objectContaining({
+      data: expect.objectContaining({
+        source: 'connector',
+        connector: 'pubmed',
+        tool: 'search_articles'
+      })
+    })
+  )
   expect(journal.truncated).toBe(false)
 })

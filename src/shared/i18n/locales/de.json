@@ -9184,7 +9184,10 @@
     "All modes": "Alle Modi",
     "All results": "Alle Ergebnisse",
     "Allowed": "Erlaubt",
-    "Allowed and blocked Notebook connections, grouped by their original network mode.": "Erlaubte und blockierte Notebook-Verbindungen, nach ihrem damaligen Netzwerkmodus gruppiert.",
+    "Log source": "Protokollquelle",
+    "All sources": "Alle Quellen",
+    "Sandbox gateway": "Sandbox-Gateway",
+    "Notebook gateway connections and connector calls, with their source and result.": "Gateway-Verbindungen und Konnektoraufrufe des Notebooks mit Quelle und Ergebnis.",
     "Blocked": "Blockiert",
     "Could not load network logs.": "Netzwerkprotokolle konnten nicht geladen werden.",
     "Could not save network log retention.": "Die Aufbewahrungsdauer der Netzwerkprotokolle konnte nicht gespeichert werden.",
@@ -9202,11 +9205,11 @@
     "Project ID": "Projekt-ID",
     "Reason": "Grund",
     "Request ID": "Anfrage-ID",
-    "Retention changes apply immediately. Cleanup runs every 3 days and does not reset.": "Änderungen der Aufbewahrungsdauer gelten sofort. Die Bereinigung läuft alle 3 Tage und wird nicht zurückgesetzt.",
+    "Every 3 days, logs older than the configured retention period are deleted.": "Alle 3 Tage werden Protokolle gelöscht, die älter als die festgelegte Aufbewahrungsfrist sind.",
     "Retention days": "Aufbewahrungstage",
     "Session ID": "Sitzungs-ID",
     "Some records could not be written or read, or expired files could not be cleaned up.": "Einige Einträge konnten nicht geschrieben oder gelesen oder abgelaufene Dateien nicht bereinigt werden.",
     "To": "Bis",
-    "Includes destination addresses and execution identifiers. Only records within this diagnostic scope are included.": "Enthält Zieladressen und Ausführungskennungen. Es werden nur Datensätze innerhalb dieses Diagnosespektrums einbezogen."
+    "Includes gateway addresses, connector and tool names, and execution identifiers within the selected scope.": "Enthält Gateway-Adressen, Konnektornamen, Toolnamen sowie Ausführungskennungen im ausgewählten Bereich."
   }
 }

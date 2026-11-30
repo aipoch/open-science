@@ -46,7 +46,9 @@ it('displays a previously saved custom retention without changing it on entry', 
     [...document.querySelectorAll('button')].some((button) => button.textContent === 'Save')
   ).toBe(false)
   expect(retention).not.toHaveBeenCalled()
-  expect(document.body.textContent).toContain('Retention changes apply immediately.')
+  expect(document.body.textContent).toContain(
+    'Every 3 days, logs older than the configured retention period are deleted.'
+  )
 })
 
 it('keeps the last successful query when a new filter fails before loading more', async () => {
