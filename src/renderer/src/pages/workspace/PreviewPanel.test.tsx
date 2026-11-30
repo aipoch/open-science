@@ -755,6 +755,8 @@ describe('PreviewPanel', () => {
     expect(vi.getTimerCount()).toBe(0)
 
     await act(async () => {
+      // A fast navigation can finish before React commits the loading update.
+      sourcePreviewListener?.({ phase: 'loading', currentUrl: 'https://example.com/paper' })
       sourcePreviewListener?.({
         navigationId: 1,
         sourceUrl: 'https://example.com/paper',

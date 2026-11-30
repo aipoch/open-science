@@ -52,7 +52,6 @@ test('forks local and imported research and immediately continues through the re
       await page.getByRole('button', { name: 'Fork lifecycle', exact: true }).click()
       await page.getByRole('menuitem', { name: 'Import Session package…', exact: true }).click()
       const importing = page.getByRole('dialog', { name: 'Import Session package', exact: true })
-      await importing.getByRole('button', { name: 'Import', exact: true }).click()
       await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
       await page.getByRole('button', { name: 'Fork to continue', exact: true }).click()
       await expect(

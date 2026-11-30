@@ -132,47 +132,26 @@ const SourceWebPreviewContent = ({
   const webviewRef = useRef<WebviewTag | null>(null)
   const [guestStartUrl, setGuestStartUrl] = useState(sourceUrl.href)
   const [frameAttempt, setFrameAttempt] = useState(0)
-  const [progressRun, setProgressRun] = useState(0)
   const [loadState, setLoadState] = useState<SourcePreviewLoadState>({
     navigationId: 0,
     sourceUrl: sourceUrl.href,
     currentUrl: sourceUrl.href,
     phase: 'loading'
   })
-  const [progress, setProgress] = useState(INITIAL_PROGRESS)
-  const [isProgressVisible, setIsProgressVisible] = useState(true)
-  const progressTimerRef = useRef<number | undefined>(undefined)
-  const completionTimerRef = useRef<number | undefined>(undefined)
-  const finishProgress = useCallback((): void => {
-    window.clearTimeout(progressTimerRef.current)
-    window.clearTimeout(completionTimerRef.current)
-    setProgress(1)
-    completionTimerRef.current = window.setTimeout(() => {
-      setIsProgressVisible(false)
-    }, COMPLETION_DELAY_MS)
-  }, [])
-
-  const stopProgress = useCallback((): void => {
-    window.clearTimeout(progressTimerRef.current)
-    window.clearTimeout(completionTimerRef.current)
-    setIsProgressVisible(false)
-  }, [])
-
-  const handleState = useCallback(
-    (state: SourcePreviewLoadState): void => {
-      setLoadState(state)
-      if (state.phase === 'loading') {
-        setProgress(INITIAL_PROGRESS)
-        setIsProgressVisible(true)
-        setProgressRun((current) => current + 1)
-      } else if (state.phase === 'loaded') finishProgress()
-      else stopProgress()
-    },
-    [finishProgress, stopProgress]
-  )
+  const [progress, setProgress] = useState<number | null>(INITIAL_PROGRESS)
+  const { navigationId, phase } = loadState
 
   useEffect(() => {
+    if (phase === 'failed') return
+    if (phase === 'loaded') {
+      setProgress(1)
+      const timer = window.setTimeout(() => setProgress(null), COMPLETION_DELAY_MS)
+      return () => window.clearTimeout(timer)
+    }
+
     let currentProgress = INITIAL_PROGRESS
+    setProgress(currentProgress)
+    let timer: number
     const advanceProgress = (): void => {
       currentProgress = Math.min(
         MAX_LOADING_PROGRESS,
@@ -180,16 +159,13 @@ const SourceWebPreviewContent = ({
       )
       setProgress(currentProgress)
       if (currentProgress < MAX_LOADING_PROGRESS) {
-        progressTimerRef.current = window.setTimeout(advanceProgress, PROGRESS_TICK_MS)
+        timer = window.setTimeout(advanceProgress, PROGRESS_TICK_MS)
       }
     }
-    progressTimerRef.current = window.setTimeout(advanceProgress, PROGRESS_TICK_MS)
+    timer = window.setTimeout(advanceProgress, PROGRESS_TICK_MS)
 
-    return () => {
-      window.clearTimeout(progressTimerRef.current)
-      window.clearTimeout(completionTimerRef.current)
-    }
-  }, [progressRun])
+    return () => window.clearTimeout(timer)
+  }, [phase, navigationId])
 
   const handleFrameLoad = (): void => {
     // Cross-origin iframe load events do not expose the HTTP response.
@@ -199,7 +175,6 @@ const SourceWebPreviewContent = ({
       currentUrl: sourceUrl.href,
       phase: 'loaded'
     })
-    finishProgress()
   }
 
   const displayedUrl =
@@ -209,9 +184,6 @@ const SourceWebPreviewContent = ({
 
   const retry = (): void => {
     setLoadState((current) => ({ ...current, phase: 'loading' }))
-    setProgress(INITIAL_PROGRESS)
-    setIsProgressVisible(true)
-    setProgressRun((current) => current + 1)
     if (nativeView && !(loadState.phase === 'failed' && loadState.failure === 'process-gone'))
       webviewRef.current?.reload()
     else {
@@ -316,7 +288,7 @@ const SourceWebPreviewContent = ({
               </Tooltip>
             ) : null}
           </TooltipProvider>
-          {isActive && isProgressVisible && loadState.phase !== 'failed' ? (
+          {isActive && progress !== null && loadState.phase !== 'failed' ? (
             <div
               data-source-preview-progress=""
               role="progressbar"
@@ -339,7 +311,7 @@ const SourceWebPreviewContent = ({
                 sourceUrl={guestStartUrl}
                 title={t('Source preview: {{title}}', { title: item.title })}
                 webviewRef={webviewRef}
-                onState={handleState}
+                onState={setLoadState}
               />
             </PreviewActionMenuAdapterProvider>
           ) : (
