@@ -291,7 +291,7 @@ export class ProviderModelCatalogOwner {
     const models = catalog.models.map(({ id }) => id)
     const existingLocalModels = stored.localModels ?? (stored.model ? [{ id: stored.model }] : [])
     const mergedLocalModels = mergeLocalCatalogModels(existingLocalModels, catalog.models, {
-      previousCatalog: stored.modelCatalog?.models,
+      previousCatalog: stored.modelCatalog?.models ?? stored.fetchedModels?.map((id) => ({ id })),
       createModel: ({ id }) => ({ id }),
       limit: PROVIDER_RESOURCE_LIMITS.fetchedModels
     })

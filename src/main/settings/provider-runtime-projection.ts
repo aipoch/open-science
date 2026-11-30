@@ -152,6 +152,9 @@ class ProviderRuntimeProjectionOwner {
       ...(provider.manualConnection && { manualConnection: provider.manualConnection }),
       ...(provider.localPresetId && { localPresetId: provider.localPresetId }),
       ...(provider.localModels && { localModels: provider.localModels }),
+      ...(provider.localPresetId &&
+        !provider.modelCatalog &&
+        provider.fetchedModels && { syncedLocalModelIds: provider.fetchedModels }),
       ...(provider.manualModels && { manualModels: provider.manualModels }),
       models: this.availableModels(
         needsKey && provider.vendorId === 'kilo' ? { ...provider, keyRef: undefined } : provider

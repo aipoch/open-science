@@ -269,7 +269,9 @@ const toFormValue = (provider: ProviderView): ProviderFormValue =>
     cloudflare: provider.cloudflare,
     manualConnection: provider.manualConnection,
     localPresetId: provider.localPresetId,
-    syncedLocalModels: provider.localPresetId ? provider.modelCatalog?.models : undefined,
+    syncedLocalModels: provider.localPresetId
+      ? (provider.modelCatalog?.models ?? provider.syncedLocalModelIds?.map((id) => ({ id })))
+      : undefined,
     manualModels:
       provider.type === 'official' && supportsConfiguredProviderModelList(provider.vendorId)
         ? (provider.manualModels?.map(providerModelFormRow) ?? cloudModelFormRows(provider))

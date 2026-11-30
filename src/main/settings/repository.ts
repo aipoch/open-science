@@ -502,7 +502,9 @@ class SettingsRepository {
       }
 
       const localModelIds = catalogPatch.localModels?.map(({ id }) => id)
-      const nextModel = selectConfiguredModelId(currentProvider.model, localModelIds)
+      const nextModel = localModelIds?.includes(currentProvider.model ?? '')
+        ? currentProvider.model
+        : (fetchedModels?.find((id) => localModelIds?.includes(id)) ?? localModelIds?.[0])
       const revision = currentProvider.configRevision ?? 0
       if (localModelIds && revision >= Number.MAX_SAFE_INTEGER)
         throw new Error('Provider revision limit reached.')

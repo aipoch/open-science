@@ -508,7 +508,9 @@ const ProviderStep = ({
         localModels: mergeLocalModels(
           current.localModels ?? [],
           result.catalog?.models ?? result.models ?? [],
-          current.syncedLocalModels ?? savedLocalProvider?.modelCatalog?.models
+          current.syncedLocalModels ??
+            savedLocalProvider?.modelCatalog?.models ??
+            savedLocalProvider?.syncedLocalModelIds?.map((id) => ({ id }))
         ),
         syncedLocalModels: result.catalog?.models
       }))

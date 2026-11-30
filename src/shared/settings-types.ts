@@ -176,6 +176,8 @@ export type ProviderView = {
   manualConnection?: ManualProviderConnection
   localPresetId?: LocalProviderPresetId
   localModels?: readonly LocalProviderModel[]
+  /** 上一次同步的模型 ID，用于目录快照失效后的编辑和刷新。 */
+  syncedLocalModelIds?: readonly string[]
   manualModels?: readonly ProviderModel[]
   // Models selectable in the composer, projected by main from the provider configuration.
   models: string[]

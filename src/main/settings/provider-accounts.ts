@@ -866,11 +866,15 @@ class ProviderAccountsModule {
         existing &&
         existing.type === 'custom' &&
         provider.localPresetId &&
-        provider.localPresetId === existing.localPresetId &&
-        baseUrl === existing.baseUrl?.trim() &&
-        !requestedKey
+        provider.localPresetId === existing.localPresetId
       ) {
-        Object.assign(provider, providerCatalogState(existing))
+        if (baseUrl === existing.baseUrl?.trim() && !requestedKey) {
+          Object.assign(provider, providerCatalogState(existing))
+        } else {
+          // 换网关或凭据时只保留同步来源，能力数据必须从新连接重新获取。
+          provider.fetchedModels =
+            existing.modelCatalog?.models.map(({ id }) => id) ?? existing.fetchedModels
+        }
       }
       if (!model) throw new Error('Model is required for a custom provider.')
       provider.baseUrl = baseUrl

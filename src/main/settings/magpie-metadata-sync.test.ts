@@ -183,6 +183,71 @@ describe('Magpie local preset metadata sync and override layering', () => {
     )
   })
 
+  it('retires old synced models on a saved refresh after changing the address without a preview', async () => {
+    const originalUrl = 'http://127.0.0.1:3425/v1'
+    const nextUrl = 'http://127.0.0.1:3426/v1'
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>(async (input) => {
+        const url = String(input)
+        if (url.endsWith('/models')) {
+          const data = url.startsWith(originalUrl)
+            ? [{ id: 'retired', context_window: 1_000_000 }, { id: 'overridden' }]
+            : [{ id: 'new-model' }]
+          return Response.json({ data })
+        }
+        return Response.json({ choices: [{ message: { role: 'assistant', content: 'OK' } }] })
+      })
+    )
+    const draft: ProviderDraft = {
+      type: 'custom',
+      localPresetId: 'magpie',
+      name: 'Magpie',
+      baseUrl: originalUrl,
+      apiEndpoints: ['chat-completions'],
+      model: 'retired',
+      localModels: [
+        { id: 'retired' },
+        { id: 'overridden', contextWindow: 80_000 },
+        { id: 'manual-model' }
+      ]
+    }
+    const preview = await module.refreshProviderModels({ draft })
+    expect(preview.draftToken).toBeTruthy()
+    await module.upsertProvider({ ...draft, catalogDraftToken: preview.draftToken })
+    const { id } = (await repository.getSettings()).providers[0]
+    await repository.setActiveProvider(id, 'retired')
+
+    const save = await module.saveValidatedProvider({
+      ...draft,
+      id,
+      baseUrl: nextUrl,
+      requireExisting: true
+    })
+    expect(save.providerId).toBe(id)
+    const reloaded = await new SettingsRepository(dir).getSettings()
+    expect(reloaded.providers[0]).toMatchObject({
+      baseUrl: nextUrl,
+      fetchedModels: ['retired', 'overridden']
+    })
+    expect(reloaded.providers[0].modelCatalog).toBeUndefined()
+
+    expect(await module.refreshProviderModels({ providerId: id })).toMatchObject({
+      ok: true,
+      models: ['new-model']
+    })
+    const refreshed = await repository.getSettings()
+    expect(refreshed.activeModel).toBe('new-model')
+    expect(refreshed.providers[0]).toMatchObject({
+      model: 'new-model',
+      localModels: [
+        { id: 'overridden', contextWindow: 80_000 },
+        { id: 'manual-model' },
+        { id: 'new-model' }
+      ]
+    })
+  })
+
   it('reloads an empty Magpie catalog without restoring its retired default model', async () => {
     let models = ['retired-model']
     vi.stubGlobal(
