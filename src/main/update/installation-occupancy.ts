@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import { dirname, join, sep, win32 } from 'node:path'
 import { UpdateLifecycleError } from '../../shared/update'
 import { createLogger, runtimeChildProcessErrorFields } from '@aipoch/diagnostics/node'
+import { resolveWindowsPowerShellExecutable } from '../windows-powershell'
 import {
   listWindowsProcesses,
   splitWindowsCommandLine,
@@ -12,6 +13,26 @@ import {
 } from '../windows-process-query'
 
 const requireNative = createRequire(__filename)
+
+// Request DELETE access without deleting anything. A successful handle shares all access
+// and closes immediately. Ask Restart Manager about conflicts and files whose ACL prevents
+// this unelevated probe (for example, a machine-wide installation under Program Files).
+const probeDeleteSharing = String.raw`
+$ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$blocked = foreach ($file in (ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd()))) {
+  try {
+    $handle = [IO.FileStream]::new($file, 'Open', [Security.AccessControl.FileSystemRights]::Delete,
+      ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete), 4096, [IO.FileOptions]::None)
+    $handle.Dispose()
+  } catch {
+    $code = $_.Exception.GetBaseException().HResult -band 65535
+    if ($code -in 5,32,33) { $file }
+    elseif ($code -notin 2,3) { throw }
+  }
+}
+[Console]::Write((ConvertTo-Json -InputObject @($blocked | Where-Object { $_ }) -Compress))
+`
 
 function windowsInstallationOccupants(resourcePids: readonly number[], root: string): number[] {
   const pids = new Set<number>()
@@ -254,7 +275,7 @@ export async function inspectInstallationProcessesAsync(
           '-e',
           String.raw`
           const fs = require('node:fs')
-          const { join } = require('node:path')
+          const { join, toNamespacedPath } = require('node:path')
           const native = require(process.argv[1])
           const started = Date.now()
           let root = process.argv[2]
@@ -284,14 +305,21 @@ export async function inspectInstallationProcessesAsync(
               }
             }
           }
-          // Like Inno Setup's default CloseApplicationsFilter, query only loaded or mapped payload:
-          // executables, libraries, native addons, WebAssembly modules, ASAR archives and Chromium's
-          // mapped .pak/.dat/.bin.
-          // Every registered file scales the cold Restart Manager query. Ordinary data files held
-          // without delete sharing make the installer's staged removal fail and roll back instead.
-          const resources = files.filter(file =>
-            /\.(?:exe|dll|node|wasm|asar|pyd|pak|dat|bin)$/i.test(file)
-          )
+          const resources = []
+          const ordinary = []
+          for (const file of files) {
+            if (/\.(?:exe|dll|node|wasm|asar|pyd|pak|dat|bin)$/i.test(file)) resources.push(file)
+            else ordinary.push(file)
+          }
+          if (ordinary.length) {
+            // This child inherits the scanner's bounded Windows job. Paths travel on stdin.
+            const output = require('node:child_process').execFileSync(process.argv[3],
+              ['-NoProfile', '-NonInteractive', '-Command', process.argv[4]], {
+                input: JSON.stringify(ordinary.map(toNamespacedPath)),
+                windowsHide: true, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024
+              })
+            resources.push(...JSON.parse(output))
+          }
           const stats = { fileCount: files.length, resourceCount: resources.length, enumMs: Date.now() - started }
           // A timed-out scanner has no stdout; stderr progress identifies the stage that was reached.
           process.stderr.write(JSON.stringify({ stage: 'resource-query', ...stats }) + '\n')
@@ -301,7 +329,9 @@ export async function inspectInstallationProcessesAsync(
           process.stdout.write(JSON.stringify({ root, pids, ...stats, rmMs: Date.now() - queried }))
         `,
           nativePath,
-          installationRoot
+          installationRoot,
+          resolveWindowsPowerShellExecutable(),
+          probeDeleteSharing
         ],
         { signal, timeoutMs: 120_000, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } }
       )

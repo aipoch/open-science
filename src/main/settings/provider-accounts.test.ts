@@ -1677,7 +1677,7 @@ describe('ProviderAccountsModule', () => {
     const lab = buildLabProviderRecord('https://lab.example.com', {
       user: { id: 'user' },
       device: { id: 'device' },
-      models: [{ id: 'research', protocol: 'openai' }]
+      models: [{ id: 'research', protocols: ['chat-completions'] }]
     })
     await repository.upsertProvider(lab)
     const before = await repository.getSettings()
@@ -1714,7 +1714,7 @@ describe('ProviderAccountsModule', () => {
     const lab = buildLabProviderRecord('https://lab.example.com', {
       user: { id: 'user' },
       device: { id: 'device' },
-      models: [{ id: 'lab:research', protocol: 'openai' }],
+      models: [{ id: 'lab:research', protocols: ['chat-completions'] }],
       default_model_id: 'lab:research'
     })
     await repository.upsertProvider(lab)

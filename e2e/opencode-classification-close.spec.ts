@@ -103,15 +103,16 @@ for (const mode of [
     expect(requests.every((request) => request.mode === mode && request.infoPresent)).toBe(true)
     const outcome = session.messages.find((message) => message.role === 'user')?.turnOutcome
     if (succeeds) expect(outcome?.kind).toBe('completed')
-    expect(requests).toHaveLength(mode === 'healthy' || mode === 'not-yet-visible' ? 1 : 2)
+    expect(requests).toHaveLength(succeeds ? (mode === 'healthy' ? 1 : 2) : 4)
     const timeoutMs: number[] = []
     if (mode === 'timeout') {
-      for (const attempt of [1, 2]) {
-        const receipt = join(faultRoot, `timeout-${attempt}.json`)
+      const deadlinesMs = [2_000, 2_500, 3_000, 3_000]
+      for (const [index, deadlineMs] of deadlinesMs.entries()) {
+        const receipt = join(faultRoot, `timeout-${index + 1}.json`)
         const readElapsed = async (): Promise<number> =>
           Number(await readFile(receipt, 'utf8').catch(() => '0'))
-        // The server observes the interval after the client starts its 2-second timer.
-        await expect.poll(readElapsed).toBeGreaterThanOrEqual(1_900)
+        // The client's timer starts before the server receives the request.
+        await expect.poll(readElapsed).toBeGreaterThanOrEqual(deadlineMs - 100)
         timeoutMs.push(await readElapsed())
       }
     }

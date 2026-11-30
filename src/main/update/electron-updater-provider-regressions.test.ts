@@ -9,6 +9,7 @@ import type { DownloadedUpdateHelper as SdkDownloadHelper } from 'electron-updat
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
   ElectronUpdaterStrategy,
+  type ElectronUpdaterDeps,
   type MinimalAutoUpdater,
   type MinimalCancellationToken
 } from './electron-updater-strategy'
@@ -107,7 +108,7 @@ const realCacheFixture = async (
   RealCacheSession & {
     bytes: Buffer
     packageRequests: () => number
-    freshSession: () => RealCacheSession
+    freshSession: (preference?: ElectronUpdaterDeps['downloadPreference']) => RealCacheSession
     corrupt: () => Promise<void>
     close: () => Promise<void>
   }
@@ -132,7 +133,9 @@ const realCacheFixture = async (
   if (!address || typeof address === 'string') throw new Error('Expected loopback server address')
   const config = join(directory, 'app-update.yml')
   await writeFile(config, 'updaterCacheDirName: sdk-regression\n')
-  const freshSession = (): RealCacheSession => {
+  const freshSession = (
+    downloadPreference?: ElectronUpdaterDeps['downloadPreference']
+  ): RealCacheSession => {
     const updater = new DebUpdater(undefined, {
       name: 'SdkCacheRegression',
       version: '0.26.0',
@@ -155,6 +158,7 @@ const realCacheFixture = async (
     const strategy = new ElectronUpdaterStrategy({
       updater,
       currentVersion: '0.26.0',
+      downloadPreference,
       platform: 'linux',
       broadcast: () => {},
       installationGuard: () => false,
@@ -198,6 +202,31 @@ const realCacheFixture = async (
     }
   }
 }
+
+it('retries failed next-launch preparation using the verified SDK cache', async () => {
+  const fixture = await realCacheFixture()
+  try {
+    const stageForNextLaunch = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error('Could not prepare the desktop update for next launch.'))
+      .mockResolvedValue(undefined)
+    const { strategy } = fixture.freshSession(
+      Promise.resolve({ enabled: true, setEnabled: vi.fn(), stageForNextLaunch })
+    )
+    await strategy.check()
+    expect(await strategy.downloadInBackground('0.27.0')).toMatchObject({
+      state: 'error',
+      latest: '0.27.0',
+      error: 'Could not prepare the desktop update for next launch.'
+    })
+    expect(await strategy.getInstaller()).toBeNull()
+    expect((await strategy.download()).state).toBe('ready')
+    expect(stageForNextLaunch).toHaveBeenCalledTimes(2)
+    expect(fixture.packageRequests()).toBe(1)
+  } finally {
+    await fixture.close()
+  }
+})
 
 it.each(['inspect', 'reveal'] as const)(
   'rechecks a modified same-process SDK cache after %s invalidates its installer',

@@ -101,7 +101,11 @@ function installerEnv(pending: string, receipt: Prepared): NodeJS.ProcessEnv {
   }
 }
 
-export async function stageWindowsDesktopVersion(status: UpdateStatus): Promise<void> {
+async function publishWindowsDesktopVersion(
+  status: UpdateStatus,
+  marker: 'ready.json' | 'installing.json',
+  isCurrent = (): boolean => true
+): Promise<boolean> {
   const { latest, localPath, artifactSha512 } = status
   if (
     !latest ||
@@ -110,9 +114,9 @@ export async function stageWindowsDesktopVersion(status: UpdateStatus): Promise<
     !localPath ||
     !artifactSha512
   )
-    return
+    return false
   const pending = await pendingDirectory()
-  if (!pending || dirname(localPath).toLowerCase() !== pending.toLowerCase()) return
+  if (!pending || dirname(localPath).toLowerCase() !== pending.toLowerCase()) return false
   const receipt = {
     version: latest,
     sha512: artifactSha512,
@@ -121,33 +125,80 @@ export async function stageWindowsDesktopVersion(status: UpdateStatus): Promise<
   }
   const root = preparedRoot(pending)
   const destination = join(root, preparedWindowsUpdateId(receipt.executable, artifactSha512))
-  if (existsSync(destination)) return
-  await fs.mkdir(root, { recursive: true })
-  const stage = await fs.mkdtemp(join(pending, 'prepare-'))
-  try {
-    await exec(resolveWindowsPowerShellExecutable(), powershellArguments(verifiedScript(extract)), {
-      windowsHide: true,
-      env: { ...installerEnv(pending, receipt), OPEN_SCIENCE_UPDATE_STAGING: stage }
-    })
-    await fs.writeFile(join(stage, 'ready.json'), JSON.stringify(receipt), {
-      flag: 'wx',
-      flush: true
-    })
-    // Concurrent preparation of identical signed bytes can share the first published result.
+  if (!existsSync(destination)) {
+    await fs.mkdir(root, { recursive: true })
+    const stage = await fs.mkdtemp(join(pending, 'prepare-'))
+    let published = false
     try {
-      await fs.rename(stage, destination)
-    } catch (error) {
-      if (!existsSync(destination)) throw error
+      if (marker === 'ready.json')
+        await exec(
+          resolveWindowsPowerShellExecutable(),
+          powershellArguments(verifiedScript(extract)),
+          {
+            windowsHide: true,
+            env: { ...installerEnv(pending, receipt), OPEN_SCIENCE_UPDATE_STAGING: stage }
+          }
+        )
+      await fs.writeFile(join(stage, marker), JSON.stringify(receipt), {
+        flag: 'wx',
+        flush: true
+      })
+      if (marker === 'ready.json') {
+        // Use the cold reader against the temporary receipt before making it visible.
+        const prepared = await readPreparedWindowsUpdate(
+          pending,
+          receipt.executable,
+          status.current,
+          stage
+        )
+        if (prepared?.sha512 !== artifactSha512) return false
+      }
+      if (!isCurrent()) return false
+      try {
+        // Publish in the same turn as the cancellation check.
+        installationFs.renameSync(stage, destination)
+        published = true
+        return true
+      } catch (error) {
+        if (!existsSync(destination)) throw error
+      }
+    } finally {
+      if (!published) await fs.rm(stage, { recursive: true, force: true })
     }
-  } finally {
-    await fs.rm(stage, { recursive: true, force: true })
   }
+  // If extraction published first, consume its receipt. If the SDK handoff published first,
+  // the nonempty directory already excludes a late extraction. Neither path removes the .exe.
+  if (marker === 'installing.json') {
+    try {
+      await fs.rename(join(destination, 'ready.json'), join(destination, marker))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    return true
+  }
+  // A concurrent writer or an earlier launch may already have claimed this package.
+  const prepared = await readPreparedWindowsUpdate(pending, receipt.executable, status.current)
+  return prepared?.sha512 === artifactSha512 && prepared.version === latest
+}
+
+export async function stageWindowsDesktopVersion(
+  status: UpdateStatus,
+  isCurrent = (): boolean => true
+): Promise<void> {
+  const ready = await publishWindowsDesktopVersion(status, 'ready.json', isCurrent)
+  if (!ready && isCurrent())
+    throw new Error('Could not prepare the desktop update for next launch.')
+}
+
+export async function claimWindowsDesktopVersion(status: UpdateStatus): Promise<void> {
+  await publishWindowsDesktopVersion(status, 'installing.json')
 }
 
 export async function readPreparedWindowsUpdate(
   pending: string,
   executable: string,
-  current: string
+  current: string,
+  stagedDirectory?: string
 ): Promise<Prepared | undefined> {
   const infoFile = join(pending, 'update-info.json')
   if (!existsSync(infoFile)) return
@@ -155,8 +206,7 @@ export async function readPreparedWindowsUpdate(
   if (typeof info.sha512 !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(info.sha512)) return
   const canonical = installationFs.realpathSync.native(executable)
   const marker = join(
-    preparedRoot(pending),
-    preparedWindowsUpdateId(canonical, info.sha512),
+    stagedDirectory ?? join(preparedRoot(pending), preparedWindowsUpdateId(canonical, info.sha512)),
     'ready.json'
   )
   if (!existsSync(marker)) return
@@ -206,8 +256,8 @@ export function startWindowsUpdateSupervisor(
 ): Promise<boolean> {
   const root = env.SystemRoot || env.WINDIR
   if (!root) throw new Error('Windows system directory unavailable')
-  // PowerShell 5.1 can exit 0 without evaluating a command when started directly with
-  // DETACHED_PROCESS. Detach the command processor and let it host the hidden PowerShell.
+  // Let PowerShell inherit cmd's hidden console. Detaching cmd makes Windows open a
+  // terminal for its child. PowerShell survives the desktop as a grandchild.
   // Only the fixed switches and base64-encoded script enter cmd. All launch data stays in env.
   const command =
     '""%OPEN_SCIENCE_UPDATE_POWERSHELL%" ' + powershellArguments(script).join(' ') + '"'
@@ -218,7 +268,7 @@ export function startWindowsUpdateSupervisor(
     {
       // Avoid pinning the payload directory while the successor reclaims it.
       cwd: dirname(stage),
-      detached: true,
+      detached: false,
       windowsHide: true,
       windowsVerbatimArguments: true,
       stdio: 'ignore',
@@ -230,8 +280,8 @@ export function startWindowsUpdateSupervisor(
     }
   )
   return new Promise((resolve, reject) => {
-    // A detached console does not reliably forward stdout. Only the claimant for this
-    // launch writes this marker, after it has opened the parent and claimed the receipt.
+    // Only the claimant for this launch writes the marker, after it has opened the
+    // parent and claimed the receipt.
     const timer = setInterval(() => {
       if (existsSync(ack)) {
         clearInterval(timer)
