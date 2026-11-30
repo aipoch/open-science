@@ -62,6 +62,9 @@ test('animates only the hovered Silk card and keeps keyboard focus visually stab
   app
 }, info) => {
   const { page } = app
+  // Windows can re-hit-test the physical desktop cursor while capturing the card.
+  // This test's window still receives Playwright mouse and keyboard input through Chromium.
+  if (process.platform === 'win32') await app.ignoreNativeMouseEvents()
   await page.emulateMedia({ reducedMotion: 'no-preference', colorScheme: 'dark' })
   await expect(page.locator('html')).toHaveClass(/dark/)
   await page.locator('[data-onboarding-action="next"]').click()
@@ -72,19 +75,16 @@ test('animates only the hovered Silk card and keeps keyboard focus visually stab
   const otherCanvas = control.locator('canvas')
   const tray = card.locator('.onboarding-provider-card-actions')
   // The dialog widens on entry. Resizing a paused canvas repaints its bitmap.
-  await connect.waitFor({ state: 'visible' })
-  await connect.evaluate(() => document.fonts.ready.then(() => undefined))
   await waitForCardTransitions(page.getByRole('dialog'))
   // A locator screenshot scrolls its target into view. Keep the pointer outside the
   // carousel so that scrolling cannot move a card under it during an idle sample.
   await card.scrollIntoViewIfNeeded()
   await page.mouse.move(0, 0)
   await expect(tray).toHaveCSS('opacity', '0')
-  // Capture the baseline after the first screenshot has synchronized layout and paint.
-  await card.screenshot({ path: info.outputPath('anthropic-idle.png') })
   const idle = await pixels(canvas)
   const otherIdle = await pixels(otherCanvas)
   await expectStableCard(card, idle)
+  await card.screenshot({ path: info.outputPath('anthropic-idle.png') })
 
   await card.hover()
   await expect.poll(() => pixels(canvas)).not.toBe(idle)
