@@ -2,6 +2,12 @@
   "version": 1,
   "skills": [
     {
+      "id": "3d-assets",
+      "name": "3D Assets",
+      "source": "featured",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
       "id": "alphafold2",
       "name": "AlphaFold2",
       "source": "featured",
