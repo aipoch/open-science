@@ -248,7 +248,7 @@ test('new Markdown publications replace the head while edits, restoration and dr
   await expect(tooltip).toContainText('Execution evidence is incomplete for v3')
   await expect(tooltip).toContainText('Possible scenarios (not confirmed for this version)')
   await expect(tooltip).toContainText('An existing file was republished without linking the run')
-  await expect(tooltip.getByText('What to do', { exact: true })).toBeVisible()
+  await expect(tooltip.getByText('What to do', { exact: true }).first()).toBeVisible()
   await expect(tooltip).toContainText('Run the producing task again')
   await expect(provenance.getByRole('button', { name: 'Generate script' })).toBeDisabled()
   await capture('version-v3-warning-expanded')
@@ -347,11 +347,12 @@ test('new Markdown publications replace the head while edits, restoration and dr
   await preview.getByRole('button', { name: `Open Provenance for ${name}` }).click()
   await expect(warning).toHaveAttribute('aria-label', 'Execution evidence is incomplete for v3')
   await warning.focus()
-  await expect(tooltip.getByText('What to do', { exact: true })).toBeVisible()
+  await expect(tooltip.getByText('What to do', { exact: true }).first()).toBeVisible()
   expect(await tooltip.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(
     true
   )
   await capture('version-v3-warning-narrow')
+  await warning.blur()
   await page.setViewportSize({ width: 640, height: 320 })
   await warning.focus()
   await expect(tooltip).toBeVisible()
