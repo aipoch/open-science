@@ -468,27 +468,17 @@ export async function buildSceneVideoPlayer(options: {
   const started = performance.now()
   const tour = parseSceneVideoTour(JSON.parse(await readFile(options.tourPath, 'utf8')))
   const resources = researchFilmResources().sceneDirectory
-  const [
-    template,
-    player,
-    rawScene,
-    font,
-    logo,
-    publisher,
-    sessionCss,
-    workspaceCss,
-    workspaceTemplate
-  ] = await Promise.all([
-    readFile(join(resources, 'player/walk.html'), 'utf8'),
-    readFile(join(resources, 'player/player.js'), 'utf8'),
-    readFile(options.scenePath, 'utf8'),
-    readFile(join(resources, 'brand/Inter.woff2')),
-    readFile(join(resources, 'brand/Open-Science.svg')),
-    readFile(join(resources, 'brand/AIPOCH.svg')),
-    readFile(join(resources, 'player/session.css'), 'utf8'),
-    readFile(join(resources, 'player/native/workspace.css'), 'utf8'),
-    readFile(join(resources, 'player/session.html'), 'utf8')
-  ])
+  const [template, player, rawScene, font, logo, sessionCss, workspaceCss, workspaceTemplate] =
+    await Promise.all([
+      readFile(join(resources, 'player/walk.html'), 'utf8'),
+      readFile(join(resources, 'player/player.js'), 'utf8'),
+      readFile(options.scenePath, 'utf8'),
+      readFile(join(resources, 'brand/Inter.woff2')),
+      readFile(join(resources, 'brand/Open-Science.svg')),
+      readFile(join(resources, 'player/session.css'), 'utf8'),
+      readFile(join(resources, 'player/native/workspace.css'), 'utf8'),
+      readFile(join(resources, 'player/session.html'), 'utf8')
+    ])
   const scene = (await adaptNativeScene(rawScene)) ?? (await injectSceneBridge(rawScene))
   options.signal?.throwIfAborted()
   const mode = tour.theme?.mode === 'dark' ? 'dark' : 'light'
@@ -508,7 +498,7 @@ export async function buildSceneVideoPlayer(options: {
   const workspace = workspaceTemplate
     .replace('v@@VERSION@@', '@@VERSION@@')
     .replace(/@@(\w+)@@/gu, (_, key: string) => escapeHtml(tokens[key] ?? ''))
-    .replace('__SCENE_BACKDROP__', () => escapeHtml(tour.theme?.sceneColor ?? '#e3e8e9'))
+    .replace('__SCENE_BACKDROP__', () => escapeHtml(tour.theme?.sceneColor ?? '#f4f4f4'))
     .replace('/* RELEASE CSS */', () => workspaceCss)
     .replace('<!-- NATIVE REPLY -->', () =>
       escapeHtml(
@@ -551,8 +541,6 @@ export async function buildSceneVideoPlayer(options: {
     signoff: 'Science, Open to All',
     scene,
     audio: dataUrl('mix.wav', options.mix),
-    logo: dataUrl('Open-Science.svg', logo),
-    publisherLogo: dataUrl('AIPOCH.svg', publisher),
     workspace,
     ending
   }
