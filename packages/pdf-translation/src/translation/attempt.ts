@@ -212,7 +212,8 @@ export async function runTranslationAttempt<
   const restoredProse = protectedPhrases ? protectedPhrases.restore(answer) : answer
   const normalizedText = normalizePdfTranslationText(request.source, restoredProse)
     .replace(
-      /(\d+(?:\.\d+)?\s*[×·]\s*10)([⁰¹²³⁴⁵⁶⁷⁸⁹]{1,2})(?!\p{N})/gu,
+      // Only the last coefficient digit is needed to anchor the exponent rewrite.
+      /(\d\s*[×·]\s*10)([⁰¹²³⁴⁵⁶⁷⁸⁹]{1,2})(?!\p{N})/gu,
       (_, base: string, raised: string) =>
         base + '^' + [...raised].map((digit) => '⁰¹²³⁴⁵⁶⁷⁸⁹'.indexOf(digit)).join('')
     )
