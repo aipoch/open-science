@@ -269,6 +269,7 @@ const toFormValue = (provider: ProviderView): ProviderFormValue =>
     cloudflare: provider.cloudflare,
     manualConnection: provider.manualConnection,
     localPresetId: provider.localPresetId,
+    syncedLocalModels: provider.localPresetId ? provider.modelCatalog?.models : undefined,
     manualModels:
       provider.type === 'official' && supportsConfiguredProviderModelList(provider.vendorId)
         ? (provider.manualModels?.map(providerModelFormRow) ?? cloudModelFormRows(provider))
@@ -1131,7 +1132,11 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
     credentialSource?.region === formValue.region ? credentialSource : undefined
   const parameters = catalogParameterKey(formValue.catalogParameters)
   const catalogSource =
-    !formValue.key && parameters === catalogParameterKey(regionalCredential?.catalogParameters)
+    !formValue.key &&
+    parameters === catalogParameterKey(regionalCredential?.catalogParameters) &&
+    (!formValue.localPresetId ||
+      (regionalCredential?.localPresetId === formValue.localPresetId &&
+        regionalCredential.baseUrl?.trim() === formValue.baseUrl.trim()))
       ? regionalCredential
       : undefined
   const providerConflict =
@@ -1412,7 +1417,6 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
       )
       if (generation !== catalogOperationGeneration.current) return
       if (localPresetId && result.ok) {
-        const previousSynced = visibleCatalogPreview?.catalog?.models ?? catalogSource?.modelCatalog?.models
         setFormValue((current) => {
           if (
             current.localPresetId !== localPresetId ||
@@ -1423,14 +1427,12 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
           const localModels = mergeLocalModels(
             current.localModels ?? [],
             result.catalog?.models ?? result.models ?? [],
-            previousSynced
+            current.syncedLocalModels
           )
-          return localModels === current.localModels ? current : { ...current, localModels }
+          return { ...current, localModels, syncedLocalModels: result.catalog?.models }
         })
         setCatalogPreview(
-          result.catalog || result.draftToken
-            ? { signature: catalogSignature, result }
-            : undefined
+          result.catalog || result.draftToken ? { signature: catalogSignature, result } : undefined
         )
       } else if (refreshSavedProvider && result.ok && !result.refreshFailed) {
         setCatalogPreview(undefined)

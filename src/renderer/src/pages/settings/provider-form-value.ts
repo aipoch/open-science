@@ -28,6 +28,7 @@ import {
   type LocalModelPreset,
   type LocalProviderPresetId,
   type ManualProviderConnection,
+  type CatalogModel,
   type CatalogSnapshot,
   type ModelProtocol,
   OFFICIAL_VENDORS,
@@ -98,6 +99,8 @@ export type ProviderFormValue = {
   manualConnection?: ManualProviderConnection
   localPresetId?: LocalProviderPresetId
   localModels?: ProviderModelFormRow[]
+  // 本地模型行对应的上次同步目录，换地址或凭据后仍用于识别同步行。
+  syncedLocalModels?: readonly CatalogModel[]
   manualModels?: ProviderModelFormRow[]
   // Plaintext only while the user is typing a new key; empty means "keep the stored key".
   key: string
@@ -637,6 +640,7 @@ export const providerKindPatch = (
     manualConnection: undefined,
     localPresetId: undefined,
     localModels: undefined,
+    syncedLocalModels: undefined,
     manualModels: undefined,
     vendorId: undefined,
     region: undefined,

@@ -2,7 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { LoaderCircle, Settings2, X, Zap } from 'lucide-react'
-import { OFFICIAL_VENDORS, type OfficialVendorId } from '@aipoch/providers'
+import {
+  OFFICIAL_VENDORS,
+  sameProviderCredentialScope,
+  type OfficialVendorId
+} from '@aipoch/providers'
 
 import { isSupportedClaudeCliVersion } from '../../../../shared/claude-runtime'
 import { describeInstallProgress } from '../settings/claude-install-progress'
@@ -456,11 +460,15 @@ const ProviderStep = ({
     })
   }, [agentFrameworkId, customApiEndpoint, setFormValue])
 
+  const credentialSource =
+    savedLocalProvider && sameProviderCredentialScope(savedLocalProvider, formValue)
+      ? savedLocalProvider
+      : undefined
   const catalogSource =
     !formValue.key &&
-    savedLocalProvider?.localPresetId === formValue.localPresetId &&
-    savedLocalProvider?.baseUrl?.trim() === formValue.baseUrl.trim()
-      ? savedLocalProvider
+    credentialSource?.localPresetId === formValue.localPresetId &&
+    credentialSource?.baseUrl?.trim() === formValue.baseUrl.trim()
+      ? credentialSource
       : undefined
   const localCatalogSignature = JSON.stringify([
     savedProviderId,
@@ -472,7 +480,7 @@ const ProviderStep = ({
     catalogPreview?.signature === localCatalogSignature ? catalogPreview.result : undefined
   const visibleCatalog = visibleCatalogPreview?.catalog ?? catalogSource?.modelCatalog
   const formErrors = getProviderFormErrors(formValue, {
-    hasStoredKey: catalogSource?.hasKey,
+    hasStoredKey: credentialSource?.hasKey,
     modelCatalog: visibleCatalog
   })
 
@@ -481,7 +489,6 @@ const ProviderStep = ({
     setIsRefreshingModels(true)
     setCatalogError(undefined)
     const signature = localCatalogSignature
-    const previousSynced = visibleCatalog?.models
     try {
       const result = await refreshProviderModels({
         providerId: savedProviderId,
@@ -501,8 +508,9 @@ const ProviderStep = ({
         localModels: mergeLocalModels(
           current.localModels ?? [],
           result.catalog?.models ?? result.models ?? [],
-          previousSynced
-        )
+          current.syncedLocalModels ?? savedLocalProvider?.modelCatalog?.models
+        ),
+        syncedLocalModels: result.catalog?.models
       }))
     } catch {
       if (mounted.current) setCatalogError(modelCatalogErrorMessage(undefined, t))
@@ -1640,7 +1648,7 @@ const ProviderStep = ({
                 errors={showProviderErrors ? formErrors : undefined}
                 disabled={isSaving || isContinuing || isRefreshingModels}
                 onRefreshModels={formValue.localPresetId ? handleRefreshModels : undefined}
-                hasStoredKey={catalogSource?.hasKey}
+                hasStoredKey={credentialSource?.hasKey}
                 modelCatalog={visibleCatalog}
                 modelCatalogStatus={
                   visibleCatalogPreview?.catalogStatus ?? catalogSource?.modelCatalogStatus
