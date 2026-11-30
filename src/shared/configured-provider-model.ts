@@ -9,6 +9,7 @@ export type ProviderModel = Readonly<{
   contextWindow?: number
   maxOutputTokens?: number
   reasoningEffortPreset?: ReasoningEffortPresetSetting
+  reasoningEffortExplicitOff?: true
   supportsImageInput?: boolean
 }>
 
@@ -29,6 +30,7 @@ export function decodeProviderModels(value: unknown): ProviderModel[] | undefine
       contextWindow,
       maxOutputTokens,
       reasoningEffortPreset,
+      reasoningEffortExplicitOff,
       supportsImageInput
     } = item as Record<string, unknown>
     const modelId = typeof id === 'string' ? id.trim() : ''
@@ -50,6 +52,8 @@ export function decodeProviderModels(value: unknown): ProviderModel[] | undefine
       ...(contextWindow !== undefined && { contextWindow }),
       ...(maxOutputTokens !== undefined && { maxOutputTokens }),
       ...(reasoningEffortPreset !== undefined && { reasoningEffortPreset }),
+      ...(reasoningEffortPreset === 'unsupported' &&
+        reasoningEffortExplicitOff === true && { reasoningEffortExplicitOff }),
       ...(supportsImageInput !== undefined && { supportsImageInput })
     })
   }

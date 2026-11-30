@@ -32,6 +32,7 @@ import {
   configuredProviderConnectionKind,
   isLocalProviderPresetId,
   isOfficialVendorId,
+  normalizeLocalModelReasoningOverrides,
   sameConfiguredProviderConnection,
   sameProviderCredentialScope,
   selectConfiguredModelId,
@@ -850,7 +851,10 @@ class ProviderAccountsModule {
         if (request.localModels !== undefined && !models)
           throw new Error('Enter a valid local model list.')
         if (models) {
-          provider.localModels = models
+          provider.localModels =
+            request.localModels === undefined
+              ? models
+              : normalizeLocalModelReasoningOverrides(localPresetId, models, true)
           model = selectConfiguredModelId(
             model,
             models.map(({ id }) => id)

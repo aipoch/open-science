@@ -62,6 +62,7 @@ export {
   hasLocalModelOverrides,
   isLocalProviderPresetId,
   mergeLocalCatalogModels,
+  normalizeLocalModelReasoningOverrides,
   resolveLocalModelCapabilities,
   resolveLocalModelCatalogOptions,
   resolveLocalModelDiscoveryUrl,

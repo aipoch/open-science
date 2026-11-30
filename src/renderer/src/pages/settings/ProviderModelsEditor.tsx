@@ -114,7 +114,7 @@ export function ProviderModelsEditor({
         const hasOverrides = hasProviderModelFormRowOverrides(row)
         const hasSyncedReasoning = showCapabilities && synced?.reasoningEffort !== undefined
         const reasoningSelectValue =
-          row.reasoningEffortPreset ?? (hasSyncedReasoning ? SYNCED_REASONING_VALUE : 'unsupported')
+          row.reasoningEffortPreset ?? (showCapabilities ? SYNCED_REASONING_VALUE : 'unsupported')
         const syncedReasoningLabel = synced?.reasoningEffort?.supported
           ? t('Synced ({{levels}})', {
               levels: synced.reasoningEffort.values.map(formatEffortLabel).join(' / ')
@@ -179,8 +179,10 @@ export function ProviderModelsEditor({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {hasSyncedReasoning ? (
-                    <SelectItem value={SYNCED_REASONING_VALUE}>{syncedReasoningLabel}</SelectItem>
+                  {showCapabilities ? (
+                    <SelectItem value={SYNCED_REASONING_VALUE}>
+                      {hasSyncedReasoning ? syncedReasoningLabel : t('Use provider default')}
+                    </SelectItem>
                   ) : null}
                   <SelectItem value="unsupported">{t('Off')}</SelectItem>
                   {CUSTOM_REASONING_EFFORT_PRESETS.map(({ id, label }) => (

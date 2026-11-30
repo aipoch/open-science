@@ -51,8 +51,26 @@ export type LocalModelOverride<TReasoningPreset extends string = string> = Reado
   contextWindow?: number
   maxOutputTokens?: number
   reasoningEffortPreset?: TReasoningPreset
+  reasoningEffortExplicitOff?: true
   supportsImageInput?: boolean
 }>
+
+/** 迁移旧版自动写入的 Off，并标记需要保留的显式覆盖。 */
+export function normalizeLocalModelReasoningOverrides<TReasoningPreset extends string>(
+  presetId: LocalProviderPresetId,
+  models: readonly LocalModelOverride<TReasoningPreset>[],
+  preserveOff: boolean
+): readonly LocalModelOverride<TReasoningPreset>[] {
+  if (!resolveLocalModelCatalogOptions(presetId)) return models
+  return models.map((model) => {
+    if (model.reasoningEffortPreset !== 'unsupported' || model.reasoningEffortExplicitOff)
+      return model
+    if (preserveOff) return { ...model, reasoningEffortExplicitOff: true }
+    const normalized = { ...model }
+    delete normalized.reasoningEffortPreset
+    return normalized
+  })
+}
 
 export type ResolvedLocalModelCapabilities<TReasoningPreset extends string = string> = Readonly<{
   displayName?: string
