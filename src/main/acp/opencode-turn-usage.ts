@@ -71,7 +71,8 @@ export const fetchOpenCodeUsageSnapshot = async (
     if (api.version !== 2) url.searchParams.set('directory', cwd)
     const response = await fetchImpl(url, {
       headers: { authorization: api.authorization },
-      signal: AbortSignal.timeout(2_000)
+      // OpenCode 1.x returns full history; allow extra time to transfer and read long-session responses.
+      signal: AbortSignal.timeout(api.version === 2 ? 2_000 : 5_000)
     })
     if (!response.ok) return undefined
 
