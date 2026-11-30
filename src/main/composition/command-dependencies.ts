@@ -381,7 +381,6 @@ export function composeCommandDependencies({
             invocation.callerContext.lifecycleClientId,
             invocation.args[0],
             stagedPath ?? source,
-            false,
             {
               ...invocation.args[2],
               ...(stagedPath

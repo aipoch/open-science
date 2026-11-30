@@ -16,7 +16,7 @@ test('switches between network log filters with one click and dismisses on leavi
   const page = app.page
   const settings = await openSettingsPage(page, 'Network')
   await settings
-    .getByRole('region', { name: 'Notebook network access' })
+    .getByRole('region', { name: 'Agent & Notebook network' })
     .getByRole('button', { name: 'Open', exact: true })
     .click()
   const mode = settings.getByLabel('Network mode', { exact: true })
@@ -130,7 +130,7 @@ test('queries daily network logs on demand and confirms retention changes', asyn
   await expect(
     page.getByRole('dialog', { name: 'Notebook network logs', exact: true })
   ).toHaveCount(0)
-  const access = settings.getByRole('region', { name: 'Notebook network access', exact: true })
+  const access = settings.getByRole('region', { name: 'Agent & Notebook network', exact: true })
   await access.getByRole('button', { name: 'Open', exact: true }).click()
   const logsPage = settings.getByRole('heading', {
     name: 'Notebook network logs',

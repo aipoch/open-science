@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <style>
+    html,
+    body,
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+    }
+  </style>
+  <body>
+    <canvas></canvas>
+    <script>
+      const world = /*WORLD*/ []
+      const canvas = document.querySelector('canvas')
+      const ctx = canvas.getContext('2d')
+      const dot = (a, b) => a.reduce((n, x, i) => n + x * b[i], 0)
+      const cross = (a, b) => [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0]
+      ]
+      const unit = (a) => a.map((x) => x / (Math.hypot(...a) || 1))
+      const perpendicular = (a) => unit(cross(a, Math.abs(a[1]) < 0.98 ? [0, 1, 0] : [1, 0, 0]))
+      const wave = world.find((item) => item.kind === 'wave-reflection')
+      const meshes = world
+        .filter((item) => item.kind !== 'wave-reflection')
+        .map((item) => {
+          const normal = unit(item.axis),
+            u = perpendicular(normal),
+            v = cross(normal, u)
+          const points =
+            item.kind === 'line'
+              ? [item.center, item.center.map((x, i) => x + item.axis[i])]
+              : Array.from({ length: 96 }, (_, i) => {
+                  const a = (i * 2 * Math.PI) / 96
+                  return item.center.map(
+                    (x, j) => x + item.radius * (Math.cos(a) * u[j] + Math.sin(a) * v[j])
+                  )
+                })
+          return { ...item, points }
+        })
+      // Coordinates and time here describe a qualitative illustration in normalized units.
+      function drawWaveTank(time, project, height) {
+        const lift = (elapsed) => Math.max(0, Math.min(1, elapsed / 0.7))
+        const elapsed = time - wave.at
+        function stroke(points, color, weight) {
+          ctx.beginPath()
+          let connected = false
+          for (const point of points) {
+            const p = project(point)
+            if (!p) {
+              connected = false
+              continue
+            }
+            if (connected) ctx.lineTo(p.x, p.y)
+            else ctx.moveTo(p.x, p.y)
+            connected = true
+          }
+          ctx.strokeStyle = color
+          ctx.lineWidth = Math.max(1, height * weight)
+          ctx.stroke()
+        }
+        stroke(
+          [
+            [-2, 0, -1],
+            [2, 0, -1],
+            [2, 0, 1],
+            [-2, 0, 1],
+            [-2, 0, -1]
+          ],
+          '#235c61',
+          0.003
+        )
+        // Combine the incident and reflected waves. A change at the gate reaches
+        // each point after a propagation delay; downstream crests leave the tank.
+        const profile = Array.from({ length: 101 }, (_, i) => {
+          const x = i / 25 - 2
+          const gate = lift(elapsed - Math.abs(x) / 0.9)
+          const incident = Math.cos(6 * (x - 0.9 * time))
+          const reflected = Math.cos(6 * (-x - 0.9 * time))
+          return [x, 0.1 * (x <= 0 ? incident + gate * reflected : (1 - gate) * incident)]
+        })
+        for (let row = 0; row <= 16; row++)
+          stroke(
+            profile.map(([x, y]) => [x, y, row / 8 - 1]),
+            '#25858a',
+            0.0018
+          )
+        const top = lift(elapsed) * 0.8
+        if (top > 0)
+          stroke(
+            [
+              [0, 0, -1],
+              [0, top, -1],
+              [0, top, 1],
+              [0, 0, 1]
+            ],
+            '#c5583e',
+            0.005
+          )
+      }
+      function draw(time, pose) {
+        const { width, height } = canvas.getBoundingClientRect()
+        if (!width || !height || !pose) return
+        const scale = window.devicePixelRatio || 1
+        if (
+          canvas.width !== Math.round(width * scale) ||
+          canvas.height !== Math.round(height * scale)
+        ) {
+          canvas.width = Math.round(width * scale)
+          canvas.height = Math.round(height * scale)
+        }
+        ctx.setTransform(scale, 0, 0, scale, 0, 0)
+        const bg = ctx.createLinearGradient(0, 0, width, height)
+        bg.addColorStop(0, '#f4f8f8')
+        bg.addColorStop(1, '#d5e0e3')
+        ctx.fillStyle = bg
+        ctx.fillRect(0, 0, width, height)
+        const forward = unit(pose.aim.map((n, i) => n - pose.eye[i]))
+        const right = perpendicular(forward),
+          up = cross(right, forward)
+        const focal = height / (2 * Math.tan((pose.fov * Math.PI) / 360))
+        function project(point) {
+          const delta = point.map((v, i) => v - pose.eye[i]),
+            depth = dot(delta, forward)
+          if (depth < 0.01) return null
+          return {
+            x: width * (0.5 + (pose.shift || 0)) + (focal * dot(delta, right)) / depth,
+            y: height / 2 - (focal * dot(delta, up)) / depth,
+            depth
+          }
+        }
+        if (wave) drawWaveTank(time, project, height)
+        const visible = meshes
+          .map((item) => {
+            const motion = item.motion
+            const progress = motion
+              ? Math.max(0, Math.min(1, (time - motion.from) / (motion.to - motion.from)))
+              : 0
+            const position = (point) =>
+              project(motion ? point.map((x, i) => x + progress * motion.offset[i]) : point)
+            return { item, origin: position(item.center), position }
+          })
+          .filter((entry) => entry.origin)
+          .sort((a, b) => b.origin.depth - a.origin.depth)
+        const labels = []
+        for (const { item, origin, position } of visible) {
+          const radius = (focal * item.radius) / origin.depth
+          ctx.strokeStyle = item.color
+          ctx.lineWidth = Math.max(2, height * 0.004)
+          ctx.lineJoin = 'round'
+          ctx.beginPath()
+          let anchor = origin
+          if (item.kind === 'sphere') {
+            const fill = ctx.createRadialGradient(
+              origin.x - radius * 0.3,
+              origin.y - radius * 0.35,
+              0,
+              origin.x,
+              origin.y,
+              radius
+            )
+            fill.addColorStop(0, '#ffffff')
+            fill.addColorStop(0.45, item.color)
+            fill.addColorStop(1, item.color)
+            ctx.fillStyle = fill
+            ctx.arc(origin.x, origin.y, radius, 0, Math.PI * 2)
+            ctx.fill()
+            anchor = { ...origin, x: origin.x + radius }
+          } else {
+            const points = item.points.map(position)
+            if (points.some((p) => !p)) continue
+            for (const [i, p] of points.entries()) {
+              if (p.x > anchor.x) anchor = p
+              if (i === 0) ctx.moveTo(p.x, p.y)
+              else ctx.lineTo(p.x, p.y)
+            }
+            if (item.kind !== 'line') ctx.closePath()
+            if (item.kind === 'disc') {
+              ctx.fillStyle = item.color + '38'
+              ctx.fill()
+            }
+            ctx.stroke()
+          }
+          if (item.label) labels.push({ anchor, text: item.label })
+        }
+        ctx.font = '500 ' + Math.max(13, height * 0.022) + 'px system-ui'
+        ctx.lineWidth = 4
+        for (const { anchor, text } of labels) {
+          const x = Math.max(6, Math.min(width - ctx.measureText(text).width - 6, anchor.x + 8))
+          ctx.strokeStyle = '#ebf0f1'
+          ctx.strokeText(text, x, anchor.y - 5)
+          ctx.fillStyle = '#203b43'
+          ctx.fillText(text, x, anchor.y - 5)
+        }
+      }
+    </script>
+  </body>
+</html>

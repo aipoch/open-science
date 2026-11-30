@@ -23,19 +23,28 @@ export const packageOperationReplayFilmsSchema = z
   .object({ schemaVersion: z.literal(1), films: packageResearchFilmsSchema })
   .strict()
 export type PackageOperationReplayFilms = z.infer<typeof packageOperationReplayFilmsSchema>
+export const packageSceneVideoFilmsSchema = z
+  .object({ schemaVersion: z.literal(1), films: packageResearchFilmsSchema })
+  .strict()
+export type PackageSceneVideoFilms = z.infer<typeof packageSceneVideoFilmsSchema>
 export type PackageModeFilms = Array<
   PackageResearchFilms[number] & {
-    mode?: 'research-explanation' | 'operation-replay'
+    mode?: 'research-explanation' | 'operation-replay' | 'scene-video'
   }
 >
 export const packageFilms = (records: {
   researchFilms?: PackageResearchFilms
   operationReplayFilms?: PackageOperationReplayFilms
+  sceneVideoFilms?: PackageSceneVideoFilms
 }): PackageModeFilms => [
   ...(records.researchFilms ?? []),
   ...(records.operationReplayFilms?.films ?? []).map((film) => ({
     ...film,
     mode: 'operation-replay' as const
+  })),
+  ...(records.sceneVideoFilms?.films ?? []).map((film) => ({
+    ...film,
+    mode: 'scene-video' as const
   }))
 ]
 export const packageFilmRecord = ({
@@ -46,4 +55,8 @@ export const packageFilmRecord = ({
   return film
 }
 export const packageFilmNamespace = (film: Pick<PackageModeFilms[number], 'mode'>): string =>
-  film.mode === 'operation-replay' ? '.operation-replay-films' : '.research-films'
+  film.mode === 'operation-replay'
+    ? '.operation-replay-films'
+    : film.mode === 'scene-video'
+      ? '.scene-video-films'
+      : '.research-films'

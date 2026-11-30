@@ -976,7 +976,7 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
           networkView.kind === 'proxy'
             ? t('Proxy')
             : networkView.kind === 'domains'
-              ? t('Notebook network access')
+              ? t('Agent & Notebook network')
               : networkView.kind === 'logs'
                 ? t('Notebook network logs')
                 : t('Package mirror')

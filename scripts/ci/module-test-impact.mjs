@@ -15,7 +15,11 @@ import {
 } from './classify-pr-changes.mjs'
 import { loadModuleImpactManifest } from './load-module-impact.mjs'
 import { validateModuleImpactManifest } from './validate-module-impact.mjs'
-import { packageTestSelectedRoots, createPackageTestPlan } from './package-test-impact.mjs'
+import {
+  affectedPackageTestRoots,
+  packageTestSelectedRoots,
+  createPackageTestPlan
+} from './package-test-impact.mjs'
 import { resolveModuleImpactInputs } from './module-impact-inputs.mjs'
 import { isModuleRoutableOwnerPath } from './module-ownership-paths.mjs'
 import {
@@ -506,7 +510,7 @@ export function executeModuleTestPlan(
     (argument) => argument === '--shard' || argument.startsWith('--shard=')
   )
   const deferredPackageRoots = plan.mode === 'selective' ? (plan.deferredPackageRoots ?? []) : []
-  const testFilters = sorted([...plan.testFiles, ...packageTestSelectedRoots(environment)]).filter(
+  const testFilters = sorted([...plan.testFiles, ...affectedPackageTestRoots(environment)]).filter(
     (path) => !deferredPackageRoots.some((root) => path === root || path.startsWith(root + '/'))
   )
   if (!mergeReports && !shard && plan.mode === 'selective' && testFilters.length === 0) return 0

@@ -1086,6 +1086,7 @@ export function repairWrappedTableRows({
   captioned = false,
   headers = []
 }) {
+  const itemsInRect = indexSourceItems(items)
   if (recoverResourceRows({ rows, items, columnRects, rules, repairs })) return
   const columnOf = (item) => columnRects.findIndex((column) => inside(column, item))
   // Complete source records can fall between predicted bands, including a
@@ -1407,12 +1408,12 @@ export function repairWrappedTableRows({
   const continuations = []
   const balance = (text) => (text.match(/[([]/g) ?? []).length - (text.match(/[)\]]/g) ?? []).length
   for (let r = 1; columnRects.length >= 3 && r < rows.length; r++) {
-    const prior = items.filter((i) => inside(rows[r - 1].rect, i))
+    const prior = itemsInRect(rows[r - 1].rect)
     const values = readSourceRow(prior, sourceCuts, { multiline: true })
     if (!values || values.slice(1).filter((v) => /^\d/.test(v)).length < 2) continue
     const members = [...prior]
     for (let n = r; n < rows.length; n++) {
-      const tail = items.filter((i) => inside(rows[n].rect, i))
+      const tail = itemsInRect(rows[n].rect)
       const head = members.filter((i) => columnOf(i) === 0)
       const label = tail.filter((i) => columnOf(i) === 0)
       const a = readSourceRow(members, sourceCuts, { multiline: true })
@@ -1450,8 +1451,7 @@ export function repairWrappedTableRows({
         )
       )
         break
-      const next =
-        rows[n + 1] && items.filter((i) => inside(rows[n + 1].rect, i) && columnOf(i) === 0)
+      const next = rows[n + 1] && itemsInRect(rows[n + 1].rect).filter((i) => columnOf(i) === 0)
       const nextGap = next?.length
         ? Math.min(...next.map((i) => i.baseline)) - Math.max(...label.map((i) => i.baseline))
         : Infinity
@@ -1479,7 +1479,7 @@ export function repairWrappedTableRows({
     for (let n = 1; n < rows.length; n++) {
       const before = rows[n - 1],
         after = rows[n]
-      const nextItems = rows[n + 1] ? items.filter((i) => inside(rows[n + 1].rect, i)) : []
+      const nextItems = rows[n + 1] ? itemsInRect(rows[n + 1].rect) : []
       const nextScripts = items.filter((i) =>
         nextItems.some((anchor) => anchor !== i && isAdjacentTableScript(i, anchor))
       )
@@ -1488,11 +1488,9 @@ export function repairWrappedTableRows({
         rows[n + 1]?.rect[1] ?? after.rect[3],
         ...nextScripts.map((i) => i.rect[1])
       )
-      const head = items.filter((i) => inside(before.rect, i)),
-        tail = items.filter(
-          (i) =>
-            inside([after.rect[0], after.rect[1], after.rect[2], mergedBottom], i) &&
-            !head.includes(i)
+      const head = itemsInRect(before.rect),
+        tail = itemsInRect([after.rect[0], after.rect[1], after.rect[2], mergedBottom]).filter(
+          (i) => !head.includes(i)
         )
       const a = readSourceRow(head, sourceCuts, { multiline: true }),
         b = readSourceRow(tail, sourceCuts, { multiline: true })
@@ -1512,12 +1510,7 @@ export function repairWrappedTableRows({
         (r) =>
           r !== before &&
           r !== after &&
-          readSourceRow(
-            items.filter((i) => inside(r.rect, i)),
-            sourceCuts,
-            { multiline: true }
-          )?.[0] ===
-            a[0] + b[0]
+          readSourceRow(itemsInRect(r.rect), sourceCuts, { multiline: true })?.[0] === a[0] + b[0]
       )
       const wrapped =
         continuations.length >= 3 &&
@@ -1619,7 +1612,7 @@ export function repairWrappedTableRows({
   // and a complete numeric record below, rather than borrowing caption prose.
   if (captioned && rows.length >= 3) {
     const first = rows[0]
-    const owned = items.filter((i) => inside(first.rect, i))
+    const owned = itemsInRect(first.rect)
     const values = readSourceRow(owned, sourceCuts)
     const leading = sourceRows.filter(
       (g) =>
@@ -1680,7 +1673,7 @@ export function repairWrappedTableRows({
       const rect = union(tail),
         centers = tail.map((i) => (i.rect[1] + i.rect[3]) / 2),
         values = readSourceRow(tail, sourceCuts),
-        owned = items.filter((i) => inside(last.rect, i)),
+        owned = itemsInRect(last.rect),
         tailColumns = new Set(tail.map(columnOf)),
         edges = joinHorizontalTableRules(rules, font * 0.1)
       const footer = edges.find(
@@ -1833,7 +1826,7 @@ export function repairWrappedTableRows({
     const b = union(g)
     const overlapping = rows.filter((r) => r.rect[1] < b[3] && r.rect[3] > b[1])
     const adjustments = overlapping.map((row) => {
-      const other = items.filter((i) => inside(row.rect, i) && !g.includes(i))
+      const other = itemsInRect(row.rect).filter((i) => !g.includes(i))
       if (!other.length) return { row, remove: true }
       const r = union(other)
       if (r[3] < b[1]) return { row, bottom: (r[3] + b[1]) / 2 }
@@ -2012,7 +2005,7 @@ export function repairWrappedTableRows({
     if (tail.length === 1 && tail[0].every((i) => /^[a-z][\p{L}\s.]*$/u.test(i.text))) {
       const g = tail[0],
         columns = new Set(g.map(columnOf))
-      const previous = items.filter((i) => inside(last.rect, i) && columns.has(columnOf(i)))
+      const previous = itemsInRect(last.rect).filter((i) => columns.has(columnOf(i)))
       if (
         columns.size === 1 &&
         !columns.has(-1) &&
@@ -2138,338 +2131,16 @@ export function repairWrappedTableRows({
       repairs.push('ruled-time-header-recovered')
     }
   }
-  // A complete labeled P-value record can fall in a gap between model bands.
-  // Require two explicit P values, matching labeled peers, and native table
-  // borders; a numeric continuation without its own label is not a record.
   const cuts = [columnRects[0]?.[0], ...columnRects.map((r) => r[2])]
-  // Duplicate/overlapping bands can give a complete counted record two owners.
-  // Rebuild only the intersecting bands when every contained source baseline
-  // is itself a complete record or a sample-size heading.
-  for (const group of groups) {
-    const values = readSourceRow(group, cuts)
-    const counted = (v) =>
-      v && v.filter((s) => /^\d+(?:\/\d+)?\(\d+(?:\.\d+)?%\)$/.test(s)).length >= 2
-    if (!counted(values)) continue
-    const owners = rows.filter((r) => group.some((i) => inside(r.rect, i)))
-    if (owners.length < 2) continue
-    const members = items.filter((i) => owners.some((r) => inside(r.rect, i)))
-    const bands = groups.filter((g) => g.some((i) => members.includes(i)))
-    if (bands.length < 2 || bands.some((g) => g.some((i) => !members.includes(i)))) continue
-    if (
-      bands.some((g) => {
-        const v = readSourceRow(g, cuts)
-        return (
-          !counted(v) &&
-          !(v && /\p{L}/u.test(v[0]) && v.filter((x) => /^n=\d+$/.test(x)).length >= 2)
-        )
-      })
-    )
-      continue
-    const boxes = bands.map(union)
-    if (
-      boxes.some((r, n) => n && r[1] <= boxes[n - 1][3]) ||
-      rows.some((r) => !owners.includes(r) && members.some((i) => inside(r.rect, i)))
-    )
-      continue
-    const start = rows.indexOf(owners[0])
-    if (owners.some((r, n) => rows.indexOf(r) !== start + n)) continue
-    rows.splice(
-      start,
-      owners.length,
-      ...boxes.map((r) => ({ rect: [cuts[0], r[1], right, r[3]], origin: 'source-text' }))
-    )
-    repairs.push('counted-record-bands-restored')
-  }
-
-  // A final R-squared expression is a sparse in-table record, not a
-  // coefficient continuation. Require coefficient headings, repeated paired
-  // numeric rows, native enclosure and one uniquely anchored exponent.
-  if (columnRects.length === 3 && rows.length >= 5) {
-    const last = rows.at(-1)
-    const tail = items.filter((i) => i.rect[1] >= last.rect[3])
-    const label = tail.find((i) => i.text === 'R')
-    const power = tail.find((i) => i.text === '2' && label && isAdjacentTableScript(i, label))
-    const value = tail.find((i) => /^=\s*0?\.\d+\*{0,3}$/.test(i.text.trim()))
-    const header = readSourceRow(groups[0] ?? [], cuts)
-    if (
-      tail.length === 3 &&
-      label &&
-      power &&
-      value &&
-      header?.[1] === 'B' &&
-      header[2] === 'SEB' &&
-      tail.every((i) => columnOf(i) === 1) &&
-      Math.abs(label.baseline - value.baseline) < label.height * 0.2 &&
-      value.rect[0] >= power.rect[2] &&
-      value.rect[0] - power.rect[2] < label.height &&
-      label.rect[1] - last.rect[3] < label.height &&
-      groups.filter((g) => {
-        const v = readSourceRow(g, cuts)
-        return (
-          v &&
-          /\p{L}/u.test(v[0]) &&
-          v.slice(1).every((s) => /^[<>−+-]?\d+(?:\.\d+)?\*{0,3}$/.test(s))
-        )
-      }).length >= 4 &&
-      rules.some(
-        (r) =>
-          r[1] === r[3] &&
-          r[0] <= cuts[0] + 4 &&
-          r[2] >= right - 4 &&
-          r[1] > Math.max(...tail.map((i) => i.rect[3])) &&
-          r[1] - label.baseline < label.height * 2
-      ) &&
-      !hasHorizontalTableRuleBetween(rules, last.rect[3], label.rect[1])
-    ) {
-      const rect = union(tail)
-      rows.push({ rect: [cuts[0], rect[1], right, rect[3]], origin: 'source-text' })
-      repairs.push('trailing-regression-summary-recovered')
-    }
-  }
-  // A labeled record can fall just above the model row holding its closing
-  // brackets. Recover only repeated labels and paired, source-aligned values;
-  // this joins physical lines without inferring displaced scientific pairings.
-  for (let n = 1; n + 1 < groups.length; n++) {
-    const head = groups[n],
-      tail = groups[n + 1]
-    const values = readSourceRow(head, cuts),
-      endings = readSourceRow(tail, cuts)
-    if (!values || !endings || !/^[A-Za-z][A-Za-z -]+$/.test(values[0])) continue
-    const columns = values.slice(1).flatMap((v, c) => (v ? [c + 1] : []))
-    const a = union(head),
-      b = union(tail)
-    if (
-      columns.length < 2 ||
-      endings[0] ||
-      !columns.every((c) => /^\[\d+\(\d+(?:\.\d+)?\)$/.test(values[c]) && endings[c] === ']') ||
-      endings.some((v, c) => v && !columns.includes(c)) ||
-      head.some((i) => Math.abs(i.baseline - head[0].baseline) > i.height * 0.2) ||
-      tail.some((i) => Math.abs(i.baseline - tail[0].baseline) > i.height * 0.2) ||
-      b[1] < a[3] ||
-      b[1] - a[3] > head[0].height * 0.5 ||
-      rows.some((r) => head.some((i) => inside(r.rect, i))) ||
-      hasHorizontalTableRuleBetween(rules, a[1], b[3]) ||
-      groups.filter((g) => readSourceRow(g, cuts)?.[0] === values[0]).length < 3
-    )
-      continue
-    const owners = rows.filter((r) => tail.every((i) => inside(r.rect, i)))
-    if (owners.length !== 1) continue
-    const owner = owners[0]
-    const expanded = [cuts[0], a[1], right, owner.rect[3]]
-    if (
-      owner.rect[1] < a[3] - head[0].height * 0.5 ||
-      items.some((i) => inside(expanded, i) && !head.includes(i) && !tail.includes(i)) ||
-      rows.some((r) => r !== owner && r.rect[1] < a[3] && r.rect[3] > a[1])
-    )
-      continue
-    owner.rect = expanded
-    repairs.push('text-supported-wrapped-records-recovered')
-  }
-  // Repeated n (%) labels can occupy a gap between model rows. Require an
-  // empty stub, every value column and two complete counted records below;
-  // a sample size or a lone numeric continuation is not a header.
-  for (let n = 1; n + 2 < groups.length; n++) {
-    const header = groups[n],
-      values = readSourceRow(header, cuts),
-      rect = union(header)
-    if (
-      columnRects.length < 3 ||
-      !values ||
-      values[0] ||
-      !values.slice(1).every((v) => /^n\(%\)$/i.test(v)) ||
-      header.some((i) => Math.abs(i.baseline - header[0].baseline) > i.height * 0.2) ||
-      rows.some((r) => r.rect[1] < rect[3] && r.rect[3] > rect[1]) ||
-      !groups.slice(n + 1, n + 3).every((g) => {
-        const v = readSourceRow(g, cuts)
-        return v && /\p{L}/u.test(v[0]) && v.slice(1).every((s) => /^\d+\(\d+(?:\.\d+)?\)$/.test(s))
-      }) ||
-      union(groups[n - 1])[3] >= rect[1] ||
-      rect[3] >= union(groups[n + 1])[1] ||
-      groups[n + 1][0].baseline - header[0].baseline > header[0].height * 1.8 ||
-      hasHorizontalTableRuleBetween(rules, rect[3], union(groups[n + 1])[1])
-    )
-      continue
-    rows.push({ rect: [cuts[0], rect[1], right, rect[3]], origin: 'source-statistic-header' })
-    rows.sort((a, b) => a.rect[1] - b.rect[1])
-  }
-  // A flush wrapped category can fall across the gap before the next model
-  // row. Its lowercase tail has no values; matching counted records on both
-  // sides establish the owning label column independently of the model span.
-  for (let n = 2; n + 1 < groups.length; n++) {
-    const head = groups[n - 1],
-      tail = groups[n],
-      next = groups[n + 1]
-    const c = columnOf(tail[0]),
-      label = head.filter((i) => columnOf(i) === c)
-    if (c < 0 || !label.length || !tail.every((i) => columnOf(i) === c)) continue
-    const a = union(label),
-      b = union(tail),
-      following = next.filter((i) => columnOf(i) === c)
-    const counted = (g) => {
-      const v = readSourceRow(g, cuts)
-      return (
-        v &&
-        v.slice(c + 1).filter(Boolean).length >= 3 &&
-        v.slice(c + 1).every((s) => !s || /^\d+\(\d+(?:\.\d+)?\)$/.test(s))
-      )
-    }
-    if (
-      !/^\p{Lu}/u.test(label[0].text) ||
-      !/^\p{Ll}/u.test(tail[0].text) ||
-      !following.length ||
-      !/^\p{Lu}/u.test(following[0].text) ||
-      ![groups[n - 2], head, next].every(counted) ||
-      head.some((i) => columnOf(i) < c) ||
-      a[2] - a[0] < (columnRects[c][2] - columnRects[c][0]) * 0.5 ||
-      Math.abs(a[0] - b[0]) > label[0].height * 0.1 ||
-      Math.abs(a[0] - following[0].rect[0]) > label[0].height * 0.1 ||
-      tail.some((i) => Math.abs(i.height - label[0].height) > label[0].height * 0.1) ||
-      b[1] <= a[3] ||
-      b[3] >= union(next)[1] ||
-      tail[0].baseline - label[0].baseline > label[0].height * 1.6 ||
-      rules.some((r) => r[1] === r[3] && r[1] > a[3] && r[1] < b[3] && r[0] < b[2] && r[2] > b[0])
-    )
-      continue
-    const owners = rows.filter((r) => head.every((i) => inside(r.rect, i)))
-    const followingOwners = rows.filter((r) => following.every((i) => inside(r.rect, i)))
-    if (owners.length !== 1 || followingOwners.length !== 1) continue
-    const previous = owners[0],
-      followingRow = followingOwners[0]
-    if (
-      rows.indexOf(followingRow) !== rows.indexOf(previous) + 1 ||
-      items.some(
-        (i) => !head.includes(i) && !tail.includes(i) && i.rect[1] < b[3] && i.rect[3] > a[1]
-      )
-    )
-      continue
-    const boundary = (b[3] + union(next)[1]) / 2
-    previous.rect[3] = boundary
-    followingRow.rect[1] = boundary
-  }
-  for (let n = 1; n < groups.length; n++) {
-    const g = groups[n],
-      rect = union(g),
-      values = readSourceRow(g, cuts)
-    const coefficient =
-      values &&
-      values.length >= 6 &&
-      !values[0] &&
-      /[A-Za-z].*×/.test(values[1]) &&
-      values.slice(2).filter(Boolean).length >= 4 &&
-      values
-        .slice(2)
-        .every(
-          (v) =>
-            !v || /^[−+-]?(?:\d*\.)?\d+(?:\([−+-]?(?:\d*\.)?\d+,[−+-]?(?:\d*\.)?\d+\))?$/.test(v)
-        ) &&
-      values.some((v) => /\(.*,/.test(v))
-    const counted =
-      values &&
-      !values[0] &&
-      /^\p{L}.*[<>≤≥]/u.test(values[1]) &&
-      values.slice(2).filter(Boolean).length === 2 &&
-      values.slice(2).every((v) => !v || /^\d+\/\d+\(\d+(?:\.\d+)?%\)$/.test(v)) &&
-      groups.filter((other) => readSourceRow(other, cuts)?.[1] === values[1]).length >= 3
-    const stub = coefficient || counted ? 1 : 0
-    if (
-      !values ||
-      (!coefficient &&
-        !counted &&
-        (!/^[A-Za-z][A-Za-z -]*$/.test(values[0]) ||
-          values.slice(1).filter(Boolean).length < 2 ||
-          values.slice(1).some((v) => v && !/^p[=<>≤≥](?:0?\.\d+|1(?:\.0+)?)$/i.test(v)))) ||
-      rows.some((r) => g.some((i) => inside(r.rect, i)))
-    )
-      continue
-    const peers = groups.filter(
-      (other) =>
-        other !== g &&
-        other.some(
-          (i) =>
-            columnOf(i) === stub && /\p{L}/u.test(i.text) && Math.abs(i.rect[0] - g[0].rect[0]) < 1
-        ) &&
-        rows.some((r) => other.every((i) => inside(r.rect, i)))
-    )
-    if (
-      !peers.some((p) => union(p)[3] < rect[1]) ||
-      (!peers.some((p) => union(p)[1] > rect[3]) &&
-        !(counted && n === groups.length - 1 && peers.length >= 3)) ||
-      !rules.some(
-        (r) => r[1] === r[3] && r[0] <= cuts[0] + 12 && r[2] >= right - 12 && r[1] < rect[1]
-      ) ||
-      (!counted &&
-        !rules.some(
-          (r) => r[1] === r[3] && r[0] <= cuts[0] + 12 && r[2] >= right - 12 && r[1] > rect[3]
-        ))
-    )
-      continue
-    const overlap = rows.filter((r) => r.rect[1] < rect[3] && r.rect[3] > rect[1])
-    if (
-      overlap.some((r) =>
-        items.some(
-          (i) =>
-            !g.includes(i) &&
-            inside(r.rect, i) &&
-            (i.rect[1] + i.rect[3]) / 2 >= rect[1] &&
-            (i.rect[1] + i.rect[3]) / 2 <= rect[3]
-        )
-      )
-    )
-      continue
-    for (const r of overlap) {
-      if (r.rect[1] < rect[1]) r.rect[3] = rect[1]
-      else r.rect[1] = rect[3]
-    }
-    rows.push({ rect: [cuts[0], rect[1], right, rect[3]], origin: 'source-p-record' })
-    rows.sort((a, b) => a.rect[1] - b.rect[1])
-    repairs.push(
-      coefficient
-        ? 'coefficient-record-recovered'
-        : counted
-          ? 'counted-record-recovered'
-          : 'labeled-p-record-recovered'
-    )
-  }
-  // A complete summary and its lowercase statistic-label continuation can
-  // straddle overlapping model rows. Rebuild only bands owning these exact
-  // tokens, with every numeric column present and no intervening native rule.
-  for (let n = 0; n + 1 < groups.length; n++) {
-    const head = groups[n],
-      tail = groups[n + 1],
-      values = readSourceRow(head, cuts)
-    if (
-      !values ||
-      values.length < 3 ||
-      !/^(?:Mean|Median)\p{L}/u.test(values[0]) ||
-      !values
-        .slice(1)
-        .every((v) => /^[<>≤≥−+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:\([−+-]?\d+(?:\.\d+)?\))?$/.test(v)) ||
-      tail.some((i) => columnOf(i) !== 0) ||
-      !/^[a-z].*\((?:IQR|SD|range)\)$/.test(tail.map((i) => i.text).join(' ')) ||
-      Math.abs(tail[0].rect[0] - head[0].rect[0]) > 1 ||
-      tail[0].baseline - head[0].baseline > head[0].height * 1.6
-    )
-      continue
-    const members = [...head, ...tail],
-      rect = union(members)
-    const owners = rows.filter((row) => members.some((i) => inside(row.rect, i)))
-    if (
-      owners.length < 2 ||
-      owners.length > 3 ||
-      items.some((i) => !members.includes(i) && owners.some((row) => inside(row.rect, i))) ||
-      members.some((i) => !owners.some((row) => inside(row.rect, i))) ||
-      hasHorizontalTableRuleBetween(rules, union(head)[3], union(tail)[1])
-    )
-      continue
-    const rest = rows.filter((row) => !owners.includes(row))
-    if (rest.some((row) => row.rect[1] < rect[3] && row.rect[3] > rect[1])) continue
-    rows.splice(0, rows.length, ...rest, {
-      rect: [cuts[0], rect[1], right, rect[3]],
-      origin: 'source-summary'
-    })
-    rows.sort((a, b) => a.rect[1] - b.rect[1])
-    repairs.push('overlapping-wrapped-summary-recovered')
-  }
+  const source = collectWrappedSourceLines(groups, cuts, columnRects, columnOf)
+  const wrapped = { rows, items, groups, source, cuts, columnRects, right, rules, repairs }
+  restoreCountedSourceBands(wrapped)
+  restoreTrailingRegressionSummary(wrapped, columnOf)
+  repairBracketedSourceRows(wrapped)
+  restoreCountHeaders(wrapped)
+  repairCategoryTailBoundaries(wrapped)
+  restoreSourceGapRecords(wrapped)
+  repairWrappedSummaryRows(wrapped)
   recoverLeadingSampleSection({ rows, groups, items, columnRects, rules, repairs })
   // Short unit tails inside an unfinished stub belong to a complete dense
   // numeric record, including its final line on a continuation page.
@@ -2525,134 +2196,17 @@ export function repairWrappedTableRows({
       if (
         trailing &&
         trailing !== previous &&
-        items.filter((i) => inside(trailing.rect, i)).every((i) => tail.includes(i))
+        itemsInRect(trailing.rect).every((i) => tail.includes(i))
       )
         rows.splice(rows.indexOf(trailing), 1)
       repairs.push('recovered-row-continuation-included')
     }
-  // An interval or an unfinished parenthetical stub can wrap into the next
-  // predicted row. Matching delimiters and an otherwise empty native line
-  // establish ownership before the next complete source record.
-  for (let n = 1; n < groups.length - 1; n++) {
-    const head = groups[n - 1],
-      tail = groups[n],
-      next = groups[n + 1]
-    const c = columnOf(tail[0])
-    if (c < 0 || !tail.every((i) => columnOf(i) === c)) continue
-    const text = (g) =>
-      g
-        .filter((i) => columnOf(i) === c)
-        .sort((a, b) => a.rect[0] - b.rect[0])
-        .map((i) => i.text)
-        .join('')
-        .replace(/\s/g, '')
-    const numericTail =
-      c > 0 &&
-      /^\([−+-]?\d+(?:\.\d+)?,?$/.test(text(head)) &&
-      /^[−+-]?\d+(?:\.\d+)?\)$/.test(text(tail))
-    const stubTail =
-      c === 0 &&
-      /^[\p{Ll}][\p{L}\s-]*\)$/u.test(text(tail)) &&
-      (text(head).match(/\(/g)?.length ?? 0) === (text(head).match(/\)/g)?.length ?? 0) + 1 &&
-      Math.abs(tail[0].rect[0] - head.find((i) => columnOf(i) === 0).rect[0]) <= 1 &&
-      new Set(next.map(columnOf).filter((column) => column > 0)).size >= 3
-    if (
-      !(numericTail || stubTail) ||
-      !head.some((i) => columnOf(i) === 0 && /\p{L}/u.test(i.text)) ||
-      !next.some((i) => columnOf(i) === 0 && /\p{L}/u.test(i.text)) ||
-      new Set(head.map(columnOf).filter((c) => c > 0)).size < 3 ||
-      union(tail)[1] < union(head)[3] ||
-      union(tail)[3] >= union(next)[1] ||
-      tail[0].baseline - head[0].baseline > tail[0].height * 1.8
-    )
-      continue
-    const previous = rows.find((r) => head.some((i) => columnOf(i) === 0 && inside(r.rect, i)))
-    const following = rows.find((r) => next.some((i) => columnOf(i) === 0 && inside(r.rect, i)))
-    if (
-      !previous ||
-      !following ||
-      previous === following ||
-      rules.some(
-        (r) =>
-          r[1] === r[3] &&
-          r[1] > union(head)[3] &&
-          r[1] < union(tail)[1] &&
-          r[0] <= columnRects[c][0] &&
-          r[2] >= columnRects[c][2]
-      )
-    )
-      continue
-    const boundary = (union(tail)[3] + union(next)[1]) / 2
-    previous.rect[3] = boundary
-    following.rect[1] = boundary
-    repairs.push(
-      stubTail ? 'recovered-row-continuation-included' : 'wrapped-numeric-interval-owned'
-    )
-  }
-  // Some interval columns print their two endpoints on separate baselines.
-  // Require repeated complete records followed only by CI endpoints; a blank
-  // stub alone is not evidence that two rows describe the same observation.
-  const intervalColumns = columnRects.flatMap((column, c) =>
-    groups.some((group) =>
-      /^95%\s*CI$/i.test(
-        group
-          .filter((item) => inside(column, item))
-          .map((item) => item.text)
-          .join(' ')
-      )
-    )
-      ? [c]
-      : []
-  )
-  if (intervalColumns.length >= 2 && !intervalColumns.includes(0)) {
-    const numeric = (item) => /^[-−]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(item.text)
-    const pairs = groups.flatMap((head, index) => {
-      const tail = groups[index + 1]
-      if (
-        !tail ||
-        !head.some((i) => columnOf(i) === 0 && /\p{L}/u.test(i.text)) ||
-        !columnRects
-          .slice(1)
-          .every((_, c) => head.some((i) => columnOf(i) === c + 1 && numeric(i))) ||
-        tail.length !== intervalColumns.length ||
-        !intervalColumns.every((c) => tail.some((i) => columnOf(i) === c && numeric(i))) ||
-        union(tail)[1] < union(head)[3] ||
-        tail[0].baseline - head[0].baseline > tail[0].height * 1.8 ||
-        rules.some(
-          (r) =>
-            r[1] === r[3] &&
-            r[1] > union(head)[3] &&
-            r[1] < union(tail)[1] &&
-            r[0] <= columnRects[0][2] &&
-            r[2] >= right - 4
-        )
-      )
-        return []
-      return [[...head, ...tail]]
-    })
-    if (pairs.length >= 2) {
-      for (const pair of pairs) {
-        const rect = union(pair)
-        const replaced = rows.filter((row) => row.rect[1] < rect[3] && row.rect[3] > rect[1])
-        if (
-          !replaced.length ||
-          items.some((i) => !pair.includes(i) && replaced.some((row) => inside(row.rect, i)))
-        )
-          continue
-        rows.splice(0, rows.length, ...rows.filter((row) => !replaced.includes(row)), {
-          rect: [columnRects[0][0], rect[1], right, rect[3]],
-          origin: 'source-interval-record'
-        })
-        repairs.push('wrapped-interval-record-recovered')
-      }
-      rows.sort((a, b) => a.rect[1] - b.rect[1])
-    }
-  }
+  repairIntervalContinuations(wrapped)
   // An explicit trailing plus sign establishes an unfinished treatment label.
   // Join its next stub-only line only when no source rule separates the pair.
   for (let r = 1; r < rows.length; r++) {
-    const prior = items.filter((i) => inside(rows[r - 1].rect, i)),
-      tail = items.filter((i) => inside(rows[r].rect, i))
+    const prior = itemsInRect(rows[r - 1].rect),
+      tail = itemsInRect(rows[r].rect)
     const stub = prior.filter((i) => columnOf(i) === 0).sort((a, b) => a.baseline - b.baseline)
     const narrativeTail =
       columnRects.length === 2 &&
@@ -2751,8 +2305,8 @@ export function repairWrappedTableRows({
   for (let r = 1; r < rows.length; r++) {
     const previous = rows[r - 1],
       current = rows[r]
-    const tail = items.filter((i) => inside(current.rect, i))
-    const prior = items.filter((i) => inside(previous.rect, i))
+    const tail = itemsInRect(current.rect)
+    const prior = itemsInRect(previous.rect)
     const stub = prior.filter((i) => columnOf(i) === 0).sort((a, b) => a.baseline - b.baseline)
     if (
       !tail.length ||
@@ -2785,10 +2339,10 @@ export function repairWrappedTableRows({
   // an isolated lowercase line is not enough evidence to remove a boundary.
   const denseContinuations = []
   for (let r = 1; columnRects.length >= 4 && r < rows.length - 1; r++) {
-    const prior = items.filter((i) => inside(rows[r - 1].rect, i))
-    const tail = items.filter((i) => inside(rows[r].rect, i))
+    const prior = itemsInRect(rows[r - 1].rect)
+    const tail = itemsInRect(rows[r].rect)
     const stub = prior.filter((i) => columnOf(i) === 0)
-    const following = items.filter((i) => inside(rows[r + 1].rect, i))
+    const following = itemsInRect(rows[r + 1].rect)
     const head = stub[0],
       first = tail[0]
     const populated = (line) =>
@@ -2846,8 +2400,8 @@ export function repairWrappedTableRows({
   for (let r = 1; columnRects.length >= 3 && r < rows.length - 1; r++) {
     const previous = rows[r - 1],
       current = rows[r]
-    const prior = items.filter((i) => inside(previous.rect, i))
-    const tail = items.filter((i) => inside(current.rect, i)).sort((a, b) => a.rect[0] - b.rect[0])
+    const prior = itemsInRect(previous.rect)
+    const tail = itemsInRect(current.rect).sort((a, b) => a.rect[0] - b.rect[0])
     const stub = prior.filter((i) => columnOf(i) === 0).sort((a, b) => a.rect[0] - b.rect[0])
     const head = stub[0],
       first = tail[0]
@@ -2869,7 +2423,7 @@ export function repairWrappedTableRows({
         (item) =>
           inside(rows[r + 1].rect, item) && columnOf(item) === 0 && /^[<>≤≥]?\d+$/.test(item.text)
       )
-    const following = items.filter((item) => inside(rows[r + 1].rect, item))
+    const following = itemsInRect(rows[r + 1].rect)
     const repeatedBeforeSection =
       head &&
       first &&
@@ -2892,7 +2446,7 @@ export function repairWrappedTableRows({
       new Set(statistics.filter((item) => /^\d/.test(item.text)).map(columnOf)).size >= 2 &&
       rows.filter((row) => {
         if (row === previous || row === current) return false
-        const members = items.filter((i) => inside(row.rect, i))
+        const members = itemsInRect(row.rect)
         const label = members
           .filter((i) => columnOf(i) === 0)
           .sort((a, b) => a.baseline - b.baseline)
@@ -2952,8 +2506,8 @@ export function repairWrappedTableRows({
   // Repeated wrapped stubs can occupy an otherwise empty model row. Require
   // an indented lowercase continuation with values in every data column.
   for (let r = rows.length - 2; r >= 0; r--) {
-    const head = items.filter((i) => inside(rows[r].rect, i))
-    const tail = items.filter((i) => inside(rows[r + 1].rect, i))
+    const head = itemsInRect(rows[r].rect)
+    const tail = itemsInRect(rows[r + 1].rect)
     const label = tail.filter((i) => columnOf(i) === 0).sort((a, b) => a.rect[0] - b.rect[0])
     if (
       head.length !== 1 ||
@@ -3122,6 +2676,599 @@ export function repairWrappedTableRows({
   )
   rows.sort((a, b) => a.rect[1] - b.rect[1])
   repairs.push('paired-arm-outcomes-recovered')
+}
+
+// Duplicate/overlapping bands can give a complete counted record two owners.
+// Rebuild only the intersecting bands when every contained source baseline
+// is itself a complete record or a sample-size heading.
+function restoreCountedSourceBands({ rows, items, groups, source, cuts, right, repairs }) {
+  for (const group of source.countedBands) {
+    const owners = rows.filter((r) => ownsAnySourceToken(r, group))
+    if (owners.length < 2) continue
+    const members = items.filter((i) => owners.some((r) => inside(r.rect, i)))
+    const bands = groups.filter((g) => g.some((i) => members.includes(i)))
+    if (bands.length < 2 || bands.some((g) => g.some((i) => !members.includes(i)))) continue
+    if (
+      bands.some((g) => {
+        const v = source.fields.get(g)
+        return (
+          !isCountedSourceLine(v) &&
+          !(v && /\p{L}/u.test(v[0]) && v.filter((x) => /^n=\d+$/.test(x)).length >= 2)
+        )
+      })
+    )
+      continue
+    const boxes = bands.map((g) => source.bounds.get(g))
+    if (
+      boxes.some((r, n) => n && r[1] <= boxes[n - 1][3]) ||
+      rows.some((r) => !owners.includes(r) && ownsAnySourceToken(r, members))
+    )
+      continue
+    const start = rows.indexOf(owners[0])
+    if (owners.some((r, n) => rows.indexOf(r) !== start + n)) continue
+    rows.splice(
+      start,
+      owners.length,
+      ...boxes.map((r) => ({ rect: [cuts[0], r[1], right, r[3]], origin: 'source-text' }))
+    )
+    repairs.push('counted-record-bands-restored')
+  }
+}
+
+// An R-squared summary needs a repeated coefficient table and a uniquely
+// anchored exponent inside its final ruled band.
+function restoreTrailingRegressionSummary(
+  { rows, items, groups, source, cuts, columnRects, right, rules, repairs },
+  columnOf
+) {
+  if (columnRects.length !== 3 || rows.length < 5 || source.regressionRecords < 4) return
+  const header = source.fields.get(groups[0])
+  if (header?.[1] !== 'B' || header[2] !== 'SEB') return
+  const last = rows.at(-1),
+    tail = items.filter((i) => i.rect[1] >= last.rect[3])
+  if (tail.length !== 3 || !tail.every((i) => columnOf(i) === 1)) return
+  const label = tail.find((i) => i.text === 'R')
+  if (!label) return
+  const power = tail.find((i) => i.text === '2' && isAdjacentTableScript(i, label))
+  const value = tail.find((i) => /^=\s*0?\.\d+\*{0,3}$/.test(i.text.trim()))
+  if (!power || !value) return
+  const aligned =
+    Math.abs(label.baseline - value.baseline) < label.height * 0.2 &&
+    value.rect[0] >= power.rect[2] &&
+    value.rect[0] - power.rect[2] < label.height &&
+    label.rect[1] - last.rect[3] < label.height
+  if (!aligned || hasHorizontalTableRuleBetween(rules, last.rect[3], label.rect[1])) return
+  const rect = union(tail)
+  if (
+    !rules.some(
+      (r) =>
+        r[1] === r[3] &&
+        r[0] <= cuts[0] + 4 &&
+        r[2] >= right - 4 &&
+        r[1] > rect[3] &&
+        r[1] - label.baseline < label.height * 2
+    )
+  )
+    return
+  rows.push({ rect: [cuts[0], rect[1], right, rect[3]], origin: 'source-text' })
+  repairs.push('trailing-regression-summary-recovered')
+}
+
+// A labeled record can fall just above the model row holding its closing
+// brackets. Recover only repeated labels and paired, source-aligned values;
+// this joins physical lines without inferring displaced scientific pairings.
+function repairBracketedSourceRows({ rows, items, groups, source, cuts, right, rules, repairs }) {
+  for (const n of source.brackets) {
+    const head = groups[n],
+      tail = groups[n + 1]
+    const values = source.fields.get(head),
+      endings = source.fields.get(tail)
+    if (!endings) continue
+    const columns = values.slice(1).flatMap((v, c) => (v ? [c + 1] : []))
+    const a = source.bounds.get(head),
+      b = source.bounds.get(tail)
+    if (
+      columns.length < 2 ||
+      endings[0] ||
+      !columns.every((c) => /^\[\d+\(\d+(?:\.\d+)?\)$/.test(values[c]) && endings[c] === ']') ||
+      endings.some((v, c) => v && !columns.includes(c))
+    )
+      continue
+    if (
+      !singleSourceBaseline(head) ||
+      !singleSourceBaseline(tail) ||
+      b[1] < a[3] ||
+      b[1] - a[3] > head[0].height * 0.5 ||
+      hasHorizontalTableRuleBetween(rules, a[1], b[3])
+    )
+      continue
+    if (rows.some((r) => ownsAnySourceToken(r, head)) || source.labels[0].get(values[0]) < 3)
+      continue
+    const owners = rows.filter((r) => ownsWholeSourceLine(r, tail))
+    if (owners.length !== 1) continue
+    const owner = owners[0]
+    const expanded = [cuts[0], a[1], right, owner.rect[3]]
+    if (
+      owner.rect[1] < a[3] - head[0].height * 0.5 ||
+      items.some((i) => inside(expanded, i) && !head.includes(i) && !tail.includes(i)) ||
+      rows.some((r) => r !== owner && r.rect[1] < a[3] && r.rect[3] > a[1])
+    )
+      continue
+    owner.rect = expanded
+    repairs.push('text-supported-wrapped-records-recovered')
+  }
+}
+
+// Repeated n (%) labels can occupy a gap between model rows. Require an
+// empty stub, every value column and two complete counted records below;
+// a sample size or a lone numeric continuation is not a header.
+function restoreCountHeaders({ rows, groups, source, cuts, right, rules }) {
+  for (const n of source.countHeaders) {
+    const header = groups[n],
+      rect = source.bounds.get(header)
+    if (
+      !singleSourceBaseline(header) ||
+      !groups.slice(n + 1, n + 3).every((g) => {
+        const v = source.fields.get(g)
+        return v && /\p{L}/u.test(v[0]) && v.slice(1).every((s) => /^\d+\(\d+(?:\.\d+)?\)$/.test(s))
+      })
+    )
+      continue
+    if (
+      rows.some((r) => overlapsSourceLine(r, rect)) ||
+      source.bounds.get(groups[n - 1])[3] >= rect[1] ||
+      rect[3] >= source.bounds.get(groups[n + 1])[1] ||
+      groups[n + 1][0].baseline - header[0].baseline > header[0].height * 1.8 ||
+      hasHorizontalTableRuleBetween(rules, rect[3], source.bounds.get(groups[n + 1])[1])
+    )
+      continue
+    rows.push({ rect: [cuts[0], rect[1], right, rect[3]], origin: 'source-statistic-header' })
+    rows.sort((a, b) => a.rect[1] - b.rect[1])
+  }
+}
+
+// A flush wrapped category can fall across the gap before the next model
+// row. Its lowercase tail has no values; matching counted records on both
+// sides establish the owning label column independently of the model span.
+function repairCategoryTailBoundaries({ rows, items, groups, source, columnRects, rules }) {
+  for (const { n, c } of source.categories) {
+    const head = groups[n - 1],
+      tail = groups[n],
+      next = groups[n + 1]
+    const label = source.tokens(head, c)
+    if (!label.length) continue
+    const a = union(label),
+      b = source.bounds.get(tail),
+      following = source.tokens(next, c)
+    const counted = (g) => {
+      const v = source.fields.get(g)
+      return (
+        v &&
+        v.slice(c + 1).filter(Boolean).length >= 3 &&
+        v.slice(c + 1).every((s) => !s || /^\d+\(\d+(?:\.\d+)?\)$/.test(s))
+      )
+    }
+    if (
+      !/^\p{Lu}/u.test(label[0].text) ||
+      !following.length ||
+      !/^\p{Lu}/u.test(following[0].text) ||
+      ![groups[n - 2], head, next].every(counted) ||
+      [...source.lanes.get(head).keys()].some((col) => col < c)
+    )
+      continue
+    if (
+      a[2] - a[0] < (columnRects[c][2] - columnRects[c][0]) * 0.5 ||
+      Math.abs(a[0] - b[0]) > label[0].height * 0.1 ||
+      Math.abs(a[0] - following[0].rect[0]) > label[0].height * 0.1 ||
+      tail.some((i) => Math.abs(i.height - label[0].height) > label[0].height * 0.1)
+    )
+      continue
+    if (
+      b[1] <= a[3] ||
+      b[3] >= source.bounds.get(next)[1] ||
+      tail[0].baseline - label[0].baseline > label[0].height * 1.6 ||
+      rules.some((r) => r[1] === r[3] && r[1] > a[3] && r[1] < b[3] && r[0] < b[2] && r[2] > b[0])
+    )
+      continue
+    const owners = rows.filter((r) => ownsWholeSourceLine(r, head))
+    const followingOwners = rows.filter((r) => ownsWholeSourceLine(r, following))
+    if (owners.length !== 1 || followingOwners.length !== 1) continue
+    const previous = owners[0],
+      followingRow = followingOwners[0]
+    if (
+      rows.indexOf(followingRow) !== rows.indexOf(previous) + 1 ||
+      items.some(
+        (i) => !head.includes(i) && !tail.includes(i) && i.rect[1] < b[3] && i.rect[3] > a[1]
+      )
+    )
+      continue
+    const boundary = (b[3] + source.bounds.get(next)[1]) / 2
+    previous.rect[3] = boundary
+    followingRow.rect[1] = boundary
+  }
+}
+
+function restoreSourceGapRecords({ rows, items, groups, source, cuts, right, rules, repairs }) {
+  if (!source.gapRecords.length) return
+  const borders = rules.filter((r) => r[1] === r[3] && r[0] <= cuts[0] + 12 && r[2] >= right - 12)
+  for (const { n, repair } of source.gapRecords) {
+    const g = groups[n],
+      rect = source.bounds.get(g)
+    const counted = repair === 'counted-record-recovered',
+      stub = repair === 'labeled-p-record-recovered' ? 0 : 1
+    if (counted && source.labels[1].get(source.fields.get(g)[1]) < 3) continue
+    if (rows.some((r) => ownsAnySourceToken(r, g))) continue
+    if (!borders.some((r) => r[1] < rect[1]) || (!counted && !borders.some((r) => r[1] > rect[3])))
+      continue
+    const peers = groups.filter(
+      (other) =>
+        other !== g &&
+        source
+          .tokens(other, stub)
+          .some((i) => /\p{L}/u.test(i.text) && Math.abs(i.rect[0] - g[0].rect[0]) < 1) &&
+        rows.some((r) => ownsWholeSourceLine(r, other))
+    )
+    if (!peers.some((p) => source.bounds.get(p)[3] < rect[1])) continue
+    const terminalCount = counted && n === groups.length - 1 && peers.length >= 3
+    if (!terminalCount && !peers.some((p) => source.bounds.get(p)[1] > rect[3])) continue
+    const overlap = rows.filter((r) => overlapsSourceLine(r, rect))
+    if (
+      overlap.some((r) =>
+        items.some(
+          (i) =>
+            !g.includes(i) &&
+            inside(r.rect, i) &&
+            (i.rect[1] + i.rect[3]) / 2 >= rect[1] &&
+            (i.rect[1] + i.rect[3]) / 2 <= rect[3]
+        )
+      )
+    )
+      continue
+    for (const r of overlap) {
+      if (r.rect[1] < rect[1]) r.rect[3] = rect[1]
+      else r.rect[1] = rect[3]
+    }
+    rows.push({ rect: [cuts[0], rect[1], right, rect[3]], origin: 'source-p-record' })
+    rows.sort((a, b) => a.rect[1] - b.rect[1])
+    repairs.push(repair)
+  }
+}
+
+// A complete summary and its lowercase statistic-label continuation can
+// straddle overlapping model rows. Rebuild only bands owning these exact
+// tokens, with every numeric column present and no intervening native rule.
+function repairWrappedSummaryRows({ rows, items, groups, source, cuts, right, rules, repairs }) {
+  for (const n of source.summaries) {
+    const head = groups[n],
+      tail = groups[n + 1],
+      values = source.fields.get(head)
+    if (
+      !values
+        .slice(1)
+        .every((v) => /^[<>≤≥−+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:\([−+-]?\d+(?:\.\d+)?\))?$/.test(v)) ||
+      source.tokens(tail, 0).length !== tail.length ||
+      !/^[a-z].*\((?:IQR|SD|range)\)$/.test(tail.map((i) => i.text).join(' ')) ||
+      Math.abs(tail[0].rect[0] - head[0].rect[0]) > 1 ||
+      tail[0].baseline - head[0].baseline > head[0].height * 1.6
+    )
+      continue
+    const members = [...head, ...tail],
+      rect = union(members)
+    const owners = rows.filter((row) => ownsAnySourceToken(row, members))
+    if (
+      owners.length < 2 ||
+      owners.length > 3 ||
+      items.some((i) => !members.includes(i) && owners.some((row) => inside(row.rect, i))) ||
+      members.some((i) => !owners.some((row) => inside(row.rect, i))) ||
+      hasHorizontalTableRuleBetween(rules, source.bounds.get(head)[3], source.bounds.get(tail)[1])
+    )
+      continue
+    const rest = rows.filter((row) => !owners.includes(row))
+    if (rest.some((row) => overlapsSourceLine(row, rect))) continue
+    rows.splice(0, rows.length, ...rest, {
+      rect: [cuts[0], rect[1], right, rect[3]],
+      origin: 'source-summary'
+    })
+    rows.sort((a, b) => a.rect[1] - b.rect[1])
+    repairs.push('overlapping-wrapped-summary-recovered')
+  }
+}
+
+// An interval or an unfinished parenthetical stub can wrap into the next
+// predicted row. Matching delimiters and an otherwise empty native line
+// establish ownership before the next complete source record.
+function repairIntervalContinuations({
+  rows,
+  items,
+  groups,
+  source,
+  columnRects,
+  right,
+  rules,
+  repairs
+}) {
+  const dividerBetween = (head, tail, left, right) =>
+    rules.some(
+      (r) =>
+        r[1] === r[3] &&
+        r[1] > source.bounds.get(head)[3] &&
+        r[1] < source.bounds.get(tail)[1] &&
+        r[0] <= left &&
+        r[2] >= right
+    )
+  const hasStubLabel = (g) => source.tokens(g, 0).some((i) => /\p{L}/u.test(i.text))
+  const dataColumns = (g) => [...source.lanes.get(g).keys()].filter((c) => c > 0).length
+  for (const { n, c } of source.delimiters) {
+    const head = groups[n - 1],
+      tail = groups[n],
+      next = groups[n + 1]
+    const text = (g) =>
+      source
+        .tokens(g, c)
+        .toSorted((a, b) => a.rect[0] - b.rect[0])
+        .map((i) => i.text)
+        .join('')
+        .replace(/\s/g, '')
+    const headText = text(head),
+      tailText = text(tail)
+    const numericTail =
+      c > 0 &&
+      /^\([−+-]?\d+(?:\.\d+)?,?$/.test(headText) &&
+      /^[−+-]?\d+(?:\.\d+)?\)$/.test(tailText)
+    const stubTail =
+      c === 0 &&
+      /^[\p{Ll}][\p{L}\s-]*\)$/u.test(tailText) &&
+      (headText.match(/\(/g)?.length ?? 0) === (headText.match(/\)/g)?.length ?? 0) + 1 &&
+      Math.abs(tail[0].rect[0] - source.tokens(head, 0)[0].rect[0]) <= 1 &&
+      dataColumns(next) >= 3
+    if (
+      !(numericTail || stubTail) ||
+      !hasStubLabel(head) ||
+      !hasStubLabel(next) ||
+      dataColumns(head) < 3
+    )
+      continue
+    if (
+      source.bounds.get(tail)[1] < source.bounds.get(head)[3] ||
+      source.bounds.get(tail)[3] >= source.bounds.get(next)[1] ||
+      tail[0].baseline - head[0].baseline > tail[0].height * 1.8
+    )
+      continue
+    const previous = rows.find((r) => ownsAnySourceToken(r, source.tokens(head, 0)))
+    const following = rows.find((r) => ownsAnySourceToken(r, source.tokens(next, 0)))
+    if (
+      !previous ||
+      !following ||
+      previous === following ||
+      dividerBetween(head, tail, columnRects[c][0], columnRects[c][2])
+    )
+      continue
+    const boundary = (source.bounds.get(tail)[3] + source.bounds.get(next)[1]) / 2
+    previous.rect[3] = boundary
+    following.rect[1] = boundary
+    repairs.push(
+      stubTail ? 'recovered-row-continuation-included' : 'wrapped-numeric-interval-owned'
+    )
+  }
+  // Some interval columns print their two endpoints on separate baselines.
+  // Require repeated complete records followed only by CI endpoints; a blank
+  // stub alone is not evidence that two rows describe the same observation.
+  const intervalColumns = source.ciColumns
+  if (intervalColumns.size >= 2 && !intervalColumns.has(0)) {
+    const pairs = []
+    for (const n of source.intervalTails) {
+      const head = groups[n - 1],
+        tail = groups[n]
+      if (
+        !hasStubLabel(head) ||
+        !columnRects.slice(1).every((_, c) => source.tokens(head, c + 1).some(isIntervalNumber)) ||
+        tail.length !== intervalColumns.size ||
+        ![...intervalColumns].every((c) => source.tokens(tail, c).length)
+      )
+        continue
+      if (
+        source.bounds.get(tail)[1] < source.bounds.get(head)[3] ||
+        tail[0].baseline - head[0].baseline > tail[0].height * 1.8 ||
+        dividerBetween(head, tail, columnRects[0][2], right - 4)
+      )
+        continue
+      pairs.push([...head, ...tail])
+    }
+    if (pairs.length >= 2) {
+      for (const pair of pairs) {
+        const rect = union(pair)
+        const replaced = rows.filter((row) => overlapsSourceLine(row, rect))
+        if (
+          !replaced.length ||
+          items.some((i) => !pair.includes(i) && replaced.some((row) => inside(row.rect, i)))
+        )
+          continue
+        rows.splice(0, rows.length, ...rows.filter((row) => !replaced.includes(row)), {
+          rect: [columnRects[0][0], rect[1], right, rect[3]],
+          origin: 'source-interval-record'
+        })
+        repairs.push('wrapped-interval-record-recovered')
+      }
+      rows.sort((a, b) => a.rect[1] - b.rect[1])
+    }
+  }
+}
+
+// Source groups and column cuts stay fixed while the detector bands are repaired.
+// Index only printed evidence here. Row owners must be resolved at each write.
+function collectWrappedSourceLines(groups, cuts, columnRects, columnOf) {
+  const countedBands = [],
+    brackets = [],
+    countHeaders = [],
+    categories = [],
+    gapRecords = [],
+    summaries = [],
+    delimiters = [],
+    intervalTails = []
+  const fields = new Map(),
+    bounds = new Map(),
+    lanes = new Map(),
+    labels = [new Map(), new Map()],
+    ciColumns = new Set()
+  let regressionRecords = 0
+  for (const [n, group] of groups.entries()) {
+    const v = readSourceRow(group, cuts),
+      columns = Map.groupBy(group, columnOf)
+    fields.set(group, v)
+    lanes.set(group, columns)
+    bounds.set(group, union(group))
+    if (v) {
+      for (const [c, counts] of labels.entries()) counts.set(v[c], (counts.get(v[c]) ?? 0) + 1)
+      if (isCountedSourceLine(v)) countedBands.push(group)
+      if (
+        n > 0 &&
+        n + 1 < groups.length &&
+        /^[A-Za-z][A-Za-z -]+$/.test(v[0]) &&
+        v.slice(1).some((s) => s.startsWith('['))
+      )
+        brackets.push(n)
+      if (
+        n > 0 &&
+        n + 2 < groups.length &&
+        columnRects.length >= 3 &&
+        !v[0] &&
+        v.slice(1).every((s) => /^n\(%\)$/i.test(s))
+      )
+        countHeaders.push(n)
+      if (n + 1 < groups.length && v.length >= 3 && /^(?:Mean|Median)\p{L}/u.test(v[0]))
+        summaries.push(n)
+      if (n > 0) {
+        const repair = gapRecordRepair(v)
+        if (repair) gapRecords.push({ n, repair })
+      }
+      if (
+        columnRects.length === 3 &&
+        /\p{L}/u.test(v[0]) &&
+        v.slice(1).every((s) => /^[<>−+-]?\d+(?:\.\d+)?\*{0,3}$/.test(s))
+      )
+        regressionRecords++
+    }
+    if (n > 0 && n + 1 < groups.length && columns.size === 1 && !columns.has(-1)) {
+      const c = columns.keys().next().value
+      if (n >= 2 && /^\p{Ll}/u.test(group[0].text)) categories.push({ n, c })
+      if (group.some((i) => i.text.includes(')'))) delimiters.push({ n, c })
+    }
+    if (n > 0 && group.length >= 2 && group.every(isIntervalNumber)) intervalTails.push(n)
+    // Column rectangles can share edges. Keep every matching CI header column.
+    if (group.some((i) => i.text.includes('95%'))) {
+      for (const [c, column] of columnRects.entries()) {
+        if (
+          !ciColumns.has(c) &&
+          /^95%\s*CI$/i.test(
+            group
+              .filter((i) => inside(column, i))
+              .map((i) => i.text)
+              .join(' ')
+          )
+        )
+          ciColumns.add(c)
+      }
+    }
+  }
+  const tokens = (group, c) => lanes.get(group).get(c) ?? []
+  return {
+    countedBands,
+    brackets,
+    countHeaders,
+    categories,
+    gapRecords,
+    summaries,
+    delimiters,
+    intervalTails,
+    ciColumns,
+    regressionRecords,
+    fields,
+    bounds,
+    labels,
+    tokens,
+    lanes
+  }
+}
+
+function isCountedSourceLine(values) {
+  return values && values.filter((s) => /^\d+(?:\/\d+)?\(\d+(?:\.\d+)?%\)$/.test(s)).length >= 2
+}
+
+function isIntervalNumber(item) {
+  return /^[-−]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(item.text)
+}
+
+function gapRecordRepair(values) {
+  const coefficient =
+    values.length >= 6 &&
+    !values[0] &&
+    /[A-Za-z].*×/.test(values[1]) &&
+    values.slice(2).filter(Boolean).length >= 4 &&
+    values
+      .slice(2)
+      .every(
+        (v) => !v || /^[−+-]?(?:\d*\.)?\d+(?:\([−+-]?(?:\d*\.)?\d+,[−+-]?(?:\d*\.)?\d+\))?$/.test(v)
+      ) &&
+    values.some((v) => /\(.*,/.test(v))
+  const counted =
+    !values[0] &&
+    /^\p{L}.*[<>≤≥]/u.test(values[1]) &&
+    values.slice(2).filter(Boolean).length === 2 &&
+    values.slice(2).every((v) => !v || /^\d+\/\d+\(\d+(?:\.\d+)?%\)$/.test(v))
+  if (coefficient) return 'coefficient-record-recovered'
+  if (counted) return 'counted-record-recovered'
+  const measured = values.slice(1).filter(Boolean)
+  if (
+    /^[A-Za-z][A-Za-z -]*$/.test(values[0]) &&
+    measured.length >= 2 &&
+    measured.every((s) => /^p[=<>≤≥](?:0?\.\d+|1(?:\.0+)?)$/i.test(s))
+  )
+    return 'labeled-p-record-recovered'
+}
+
+// Source tokens stay fixed during a repair; model row rectangles may move after
+// every write. Query current bounds and return tokens in original inventory order.
+function indexSourceItems(items) {
+  let byCenterY
+  return (rect) => {
+    if (!byCenterY) {
+      byCenterY = items
+        .map((item, index) => ({
+          item,
+          index,
+          y: (item.rect[1] + item.rect[3]) / 2
+        }))
+        .filter((entry) => !Number.isNaN(entry.y))
+        .sort((a, b) => a.y - b.y)
+    }
+    let lo = 0,
+      hi = byCenterY.length
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2)
+      if (byCenterY[mid].y < rect[1]) lo = mid + 1
+      else hi = mid
+    }
+    const matches = []
+    for (let i = lo; i < byCenterY.length && byCenterY[i].y <= rect[3]; i++) {
+      const entry = byCenterY[i]
+      if (inside(rect, entry.item)) matches.push(entry)
+    }
+    return matches.sort((a, b) => a.index - b.index).map((entry) => entry.item)
+  }
+}
+
+// Model rectangles are mutable. These predicates intentionally read row.rect on every call.
+function ownsAnySourceToken(row, group) {
+  return group.some((i) => inside(row.rect, i))
+}
+function ownsWholeSourceLine(row, group) {
+  return group.every((i) => inside(row.rect, i))
+}
+function overlapsSourceLine(row, rect) {
+  return row.rect[1] < rect[3] && row.rect[3] > rect[1]
+}
+function singleSourceBaseline(group) {
+  return !group.some((i) => Math.abs(i.baseline - group[0].baseline) > i.height * 0.2)
 }
 
 // Additive total/child counts in both cohorts witness bracketed interval
@@ -3364,13 +3511,14 @@ export function repairInlineFragmentRows({ rows, groups, items, left, right, rep
 // headings only when a native frame encloses both lines without a divider.
 // Source ownership and complete body records independently confirm each column.
 export function coalesceSampleSizeHeader({ rows, items, columnRects, headers, rules, repairs }) {
+  const itemsInRect = indexSourceItems(items)
   if (rows.length < 5 || columnRects.length < 3 || columnRects.length > 12) return
   const left = columnRects[0][0],
     right = columnRects.at(-1)[2]
   // A sample-only detector header can omit the preceding names entirely.
   // Multiple same-column sample/name pairs and complete numeric records
   // establish ownership even when the publisher's frame is not a PDF stroke.
-  const firstItems = items.filter((i) => i.horizontal && inside(rows[0].rect, i))
+  const firstItems = itemsInRect(rows[0].rect).filter((i) => i.horizontal)
   const cuts = [left, ...columnRects.map((c) => c[2])]
   const sampleValues = readSourceRow(firstItems, cuts)
   if (
@@ -3394,7 +3542,7 @@ export function coalesceSampleSizeHeader({ rows, items, columnRects, headers, ru
     const bounds = leading.length ? union(leading) : undefined
     const body = rows.slice(1, 4).map((r) =>
       readSourceRow(
-        items.filter((i) => i.horizontal && inside([left, r.rect[1], right, r.rect[3]], i)),
+        itemsInRect([left, r.rect[1], right, r.rect[3]]).filter((i) => i.horizontal),
         cuts
       )
     )
@@ -3430,9 +3578,7 @@ export function coalesceSampleSizeHeader({ rows, items, columnRects, headers, ru
   const bandAbove = edges.filter((r) => r[1] <= first[1]).at(-1)
   const bandBelow = edges.find((r) => r[1] >= first[3] && r[1] <= rows[1].rect[1] + 4)
   if (bandAbove && bandBelow) {
-    const band = items.filter(
-      (i) => i.horizontal && inside([left, bandAbove[1], right, bandBelow[1]], i)
-    )
+    const band = itemsInRect([left, bandAbove[1], right, bandBelow[1]]).filter((i) => i.horizontal)
     const height = Math.max(...band.map((i) => i.height))
     const paired = columnRects.slice(1).map((c) => {
       const tokens = band.filter((i) => i.rect[0] >= c[0] && i.rect[2] <= c[2])
@@ -3470,9 +3616,7 @@ export function coalesceSampleSizeHeader({ rows, items, columnRects, headers, ru
       return
     }
   }
-  const parts = rows
-    .slice(0, 2)
-    .map((r) => items.filter((i) => inside([left, r.rect[1], right, r.rect[3]], i)))
+  const parts = rows.slice(0, 2).map((r) => itemsInRect([left, r.rect[1], right, r.rect[3]]))
   if (parts.some((p) => !p.length)) return
   const [names, samples] = parts,
     top = union(names),
@@ -3591,7 +3735,7 @@ export function coalesceSampleSizeHeader({ rows, items, columnRects, headers, ru
   )
     return
   const complete = rows.slice(2).filter((r) => {
-    const source = items.filter((i) => inside([left, r.rect[1], right, r.rect[3]], i))
+    const source = itemsInRect([left, r.rect[1], right, r.rect[3]])
     return (
       source.length &&
       union(source)[1] > below[1] &&
@@ -3609,6 +3753,242 @@ export function coalesceSampleSizeHeader({ rows, items, columnRects, headers, ru
   repairs.push('inline-fragment-row-recovered')
 }
 
+function projectedArmPair(label, firstArm, secondArm, readFields, tokens) {
+  const arms = [firstArm, secondArm]
+  const values = arms.map(readFields)
+  if (values.some((v) => !v || !/^\p{L}+$/u.test(v[0])) || values[0][0] === values[1][0]) return
+  const columns = values.map((v) =>
+    v.flatMap((s, c) => (/^\d+(?:\.\d+)?±\d+(?:\.\d+)?$/.test(s) ? [c] : []))
+  )
+  if (
+    columns[0].length < 3 ||
+    columns[0].join() !== columns[1].join() ||
+    arms.some((g, k) => {
+      const stub = tokens(g, 0)[0]
+      const prior = k ? arms[0][0] : label
+      return (
+        !stub ||
+        stub.rect[0] - label.rect[0] < label.height * 0.5 ||
+        stub.baseline - prior.baseline > label.height * 2
+      )
+    })
+  )
+    return
+  return {
+    label,
+    firstArm,
+    secondArm,
+    signature: `${values[0][0]}|${values[1][0]}|${columns[0].join()}`
+  }
+}
+
+// Index printed evidence once. Each repair phase checks its own live row owners.
+function collectProjectedSectionCandidates(groups, columnRects, isProjected, columnOf) {
+  const counts = [],
+    medians = [],
+    demographics = [],
+    projectedCounts = [],
+    shifted = [],
+    binary = [],
+    witnesses = [],
+    grading = [],
+    arms = [],
+    centered = []
+  const width = columnRects.length,
+    cuts = [columnRects[0][0], ...columnRects.map((c) => c[2])]
+  const fields = new Map(),
+    lanes = new Map()
+  function readFields(group) {
+    if (!group) return
+    if (!fields.has(group)) fields.set(group, readSourceRow(group, cuts))
+    return fields.get(group)
+  }
+  function tokens(group, column) {
+    if (!lanes.has(group)) lanes.set(group, Map.groupBy(group, columnOf))
+    return lanes.get(group).get(column) ?? []
+  }
+  const strictCountKey = (group) => {
+    const v = readFields(group)
+    if (!v || !/\p{L}/u.test(v[0])) return
+    const columns = v.slice(1).flatMap((s, c) => (s ? [c + 1] : []))
+    if (columns.length >= 2 && columns.every((c) => /^\d+(?:\(\d+(?:\.\d+)?%\))?$/.test(v[c])))
+      return columns.join(',')
+  }
+  const isSummaryRecord = (v) =>
+    v &&
+    /\p{L}/u.test(v[0]) &&
+    v.slice(1).filter((s) => /^[-−]?\d+(?:\.\d+)?\([\d.]+\)$/.test(s)).length >= 2
+  const countRecord = (g) =>
+    tokens(g, 0).some((i) => /\p{L}/u.test(i.text)) &&
+    columnRects.slice(1, width === 5 ? -1 : undefined).every((_, c) =>
+      /^\d+\s*\(\d+(?:\.\d+)?%?\)$/.test(
+        tokens(g, c + 1)
+          .map((i) => i.text)
+          .join('')
+      )
+    )
+  const numericRecord = (g) =>
+    columnRects.slice(1).every((_, c) =>
+      /^[<>≤≥−+-]?\s*\d[\d\s.,()%±*–−+\-/]*$/.test(
+        tokens(g, c + 1)
+          .map((i) => i.text)
+          .join(' ')
+      )
+    )
+  const binaryRecord = (g) => {
+    const stub = tokens(g, 0)
+    return (
+      stub.length === 1 &&
+      /^[+−-]$/.test(stub[0].text) &&
+      [1, 2].every((c) => tokens(g, c).some((i) => /^\d+$/.test(i.text)))
+    )
+  }
+  const left = cuts[0],
+    right = cuts.at(-1)
+  for (const [n, heading] of groups.entries()) {
+    if (!heading.length) continue
+    const label = heading[0],
+      singleStub = heading.length === 1 && inside(columnRects[0], label)
+    if (width === 2 && heading.length === 1 && /:$/u.test(label.text)) grading.push(heading)
+    if (width >= 4 && heading.length === 1 && /\p{L}/u.test(label.text)) {
+      const wide = label.rect[2] - label.rect[0] > (right - left) * 0.3
+      const centeredOnTable =
+        Math.abs((label.rect[0] + label.rect[2]) / 2 - (left + right) / 2) < (right - left) * 0.08
+      if (wide && centeredOnTable && isProjected(label.rect, 0.8)) {
+        centered.push({ heading, label, n, key: label.text.replace(/\d+(?:[.,]\d+)?/g, '#') })
+      }
+    }
+    const projected = width >= 3 && singleStub && isProjected(label.rect, 0.4)
+    if (projected) witnesses.push(label)
+    const before = groups[n - 1],
+      after = groups[n + 1],
+      next = groups[n + 2]
+    if (!after || !/^\p{Lu}/u.test(label.text)) continue
+    const candidate = { heading, label, before, after }
+    const stub = tokens(after, 0)
+    const indent = Math.min(...stub.map((i) => i.rect[0])) - label.rect[0]
+    const indented = indent >= label.height * 0.5
+    const afterGap = after[0]?.baseline - label.baseline
+    const beforeGap = label.baseline - before?.[0]?.baseline
+    // Count sections may span several tokens, all strictly within the stub cut.
+    if (
+      width >= 3 &&
+      indented &&
+      heading.every(
+        (i) => i.horizontal && i.rect[0] >= cuts[0] && i.rect[2] <= cuts[1] && /\p{L}/u.test(i.text)
+      )
+    ) {
+      const key = strictCountKey(after)
+      if (key && union(heading)[3] <= union(after)[1] && afterGap <= label.height * 1.5)
+        counts.push({
+          ...candidate,
+          key,
+          matchesBefore: strictCountKey(before) === key && beforeGap <= label.height * 1.5
+        })
+    }
+    // Demographic titles use token centers and accept counts with an optional percent sign.
+    if (
+      width <= 4 &&
+      stub.length &&
+      indented &&
+      heading.every((i) => inside(columnRects[0], i)) &&
+      heading.map((i) => i.text).join(' ').length <= 70
+    ) {
+      const v = readFields(after),
+        gap = union(after)[1] - label.rect[3]
+      if (
+        v &&
+        /\p{L}/u.test(v[0]) &&
+        v.slice(1).every((s) => /^\d+(?:\(\d+(?:\.\d+)?%?\))?$/.test(s)) &&
+        gap >= -label.height * 0.1 &&
+        gap <= label.height
+      )
+        demographics.push(candidate)
+    }
+    if (width < 3 || !singleStub) continue
+    // A median/range tail belongs to the summary immediately above the section.
+    if (
+      n >= 2 &&
+      stub.length &&
+      indented &&
+      beforeGap <= label.height * 1.5 &&
+      afterGap <= label.height * 1.5
+    ) {
+      const tail = readFields(before)
+      if (
+        tail &&
+        !tail[0] &&
+        tail.slice(1).every((s) => /^[<>≤≥−+-]?\d[\d.,()–−+\-/]*$/.test(s)) &&
+        isSummaryRecord(readFields(groups[n - 2])) &&
+        isSummaryRecord(readFields(after))
+      )
+        medians.push(candidate)
+    }
+    // A projected heading between complete count records can be its own witness.
+    if (
+      before &&
+      beforeGap <= label.height * 1.8 &&
+      afterGap <= label.height * 1.8 &&
+      countRecord(before) &&
+      countRecord(after)
+    ) {
+      const outdented = [before, after].every((g) =>
+        tokens(g, 0).every((i) => i.rect[0] - label.rect[0] >= label.height * 0.5)
+      )
+      if (projected || outdented || /\([^)]*(?:outcome|score|scale|status)\)/i.test(label.text))
+        projectedCounts.push({ ...candidate, projected })
+    }
+    if (width < 4) continue
+    if (next) {
+      const arm = projectedArmPair(label, after, next, readFields, tokens)
+      if (arm) arms.push(arm)
+    }
+    // A shifted section shares its band with the first of two aligned numeric records.
+    if (next && projected && stub.length === 1 && indented && /^\p{Lu}/u.test(stub[0].text)) {
+      const ordered =
+        union(heading)[3] < union(after)[1] &&
+        union(after)[3] < union(next)[1] &&
+        afterGap <= label.height * 1.8
+      if (
+        ordered &&
+        numericRecord(after) &&
+        numericRecord(next) &&
+        tokens(next, 0).some((i) => Math.abs(i.rect[0] - stub[0].rect[0]) < label.height * 0.1)
+      )
+        shifted.push(candidate)
+    }
+    // The following binary record may have a detached superscript line.
+    if (!before || !/^[A-Z][A-Z\d-]{1,12}$/.test(label.text) || !binaryRecord(before)) continue
+    if (before.some((i) => columnOf(i) > 0 && !/^\d+$/.test(i.text))) continue
+    const scripted =
+      next &&
+      after.every((i) =>
+        next.some((anchor) => isAdjacentTableScript(i, anchor) && columnOf(i) === columnOf(anchor))
+      )
+    const following = scripted ? [...after, ...next] : after
+    if (
+      binaryRecord(following) &&
+      union(before)[3] < label.rect[1] &&
+      label.rect[3] < union(following)[1] &&
+      beforeGap <= label.height * 1.8 &&
+      following[0].baseline - label.baseline <= label.height * 1.8
+    )
+      binary.push(candidate)
+  }
+  return {
+    counts,
+    medians,
+    demographics,
+    projectedCounts,
+    shifted,
+    binary,
+    witnesses,
+    grading,
+    arms,
+    centered
+  }
+}
+
 // A projected section span can drift into the next numeric row. Source text
 // ownership and a continuous label establish the actual section row.
 export function recoverProjectedSectionRows({
@@ -3620,193 +4000,91 @@ export function recoverProjectedSectionRows({
   rules = [],
   repairs
 }) {
-  // A stub heading swallowed by the preceding count row has the same
-  // outdent as independently owned sections with matching measurement lanes.
-  // Blank comparison columns are retained; they need not repeat on every row.
-  if (columnRects.length >= 3) {
-    const cuts = [columnRects[0][0], ...columnRects.map((c) => c[2])]
-    const countKey = (g) => {
-      const values = g && readSourceRow(g, cuts)
-      if (!values || !/\p{L}/u.test(values[0])) return
-      const populated = values.slice(1).flatMap((s, n) => (s ? [n + 1] : []))
-      if (
-        populated.length < 2 ||
-        populated.some((c) => !/^\d+(?:\(\d+(?:\.\d+)?%\))?$/.test(values[c]))
-      )
-        return
-      return populated.join(',')
-    }
-    const headings = groups.flatMap((g, n) => {
-      const label = g[0],
-        key = countKey(groups[n + 1])
-      if (
-        !key ||
-        !g.length ||
-        !g.every(
-          (i) =>
-            i.horizontal && i.rect[0] >= cuts[0] && i.rect[2] <= cuts[1] && /\p{L}/u.test(i.text)
-        ) ||
-        !/^\p{Lu}/u.test(label.text) ||
-        Math.min(...groups[n + 1].filter((i) => inside(columnRects[0], i)).map((i) => i.rect[0])) -
-          label.rect[0] <
-          label.height * 0.5 ||
-        union(g)[3] > union(groups[n + 1])[1] ||
-        groups[n + 1][0].baseline - label.baseline > label.height * 1.5
-      )
-        return []
-      return [{ group: g, label, key, index: n }]
-    })
-    for (const h of headings) {
-      const before = groups[h.index - 1]
-      if (
-        countKey(before) !== h.key ||
-        h.label.baseline - before[0].baseline > h.label.height * 1.5 ||
-        hasHorizontalTableRuleBetween(rules, before[0].baseline, h.label.baseline) ||
-        headings.filter(
-          (p) =>
-            p !== h &&
-            p.key === h.key &&
-            Math.abs(p.label.rect[0] - h.label.rect[0]) < h.label.height * 0.1 &&
-            Math.abs(p.label.height - h.label.height) < h.label.height * 0.1 &&
-            rows.some(
-              (r) =>
-                p.group.every((i) => inside(r.rect, i)) &&
-                items.filter((i) => inside(r.rect, i)).every((i) => p.group.includes(i))
-            )
-        ).length < 2
-      )
-        continue
-      const split = splitOwnedSourceRow(rows, items, before, h.group, [cuts[0], cuts.at(-1)])
-      if (!split) continue
-      split.rows[0].numericRecord = true
-      split.rows[1].section = true
-      rows.splice(split.index, 1, ...split.rows)
-      repairs.push('projected-section-record-separated')
-    }
+  if (columnRects.length < 2 || !rows.length) return
+  const left = columnRects[0][0],
+    right = columnRects.at(-1)[2]
+  const columnOf = (item) => columnRects.findIndex((column) => inside(column, item))
+  const isProjected = (rect, minimum) =>
+    headers.some((header) => intersection(header.rect, rect) / area(rect) > minimum)
+  const ownedLabel = (label) => rows.some((row) => inside(row.rect, label))
+  const candidates = collectProjectedSectionCandidates(groups, columnRects, isProjected, columnOf)
+  const extent = [left, right]
+  function splitSection(upper, lower, sectionIndex, repair = 'projected-section-record-separated') {
+    const split = splitOwnedSourceRow(rows, items, upper, lower, extent)
+    if (!split) return
+    split.rows[sectionIndex].section = true
+    split.rows[1 - sectionIndex].numericRecord = true
+    rows.splice(split.index, 1, ...split.rows)
+    repairs.push(repair)
   }
-  // In paired summary tables a section can be swallowed by the preceding
-  // median/range line. Repeated outdented headings and complete numeric tails
-  // establish both owners; a lone stub line is not sufficient evidence.
-  if (columnRects.length >= 3) {
-    const cuts = [columnRects[0][0], ...columnRects.map((c) => c[2])]
-    const candidates = groups.flatMap((heading, n) => {
-      if (n < 2 || !groups[n + 1] || heading.length !== 1) return []
-      const label = heading[0],
-        before = groups[n - 1],
-        after = groups[n + 1]
-      const tail = readSourceRow(before, cuts),
-        next = readSourceRow(after, cuts)
-      const head = readSourceRow(groups[n - 2], cuts)
-      const stub = after.filter((i) => inside(columnRects[0], i))
-      if (
-        !inside(columnRects[0], label) ||
-        !/^\p{Lu}/u.test(label.text) ||
-        !tail ||
-        tail[0] ||
-        !head ||
-        !/\p{L}/u.test(head[0]) ||
-        !next ||
-        !/\p{L}/u.test(next[0]) ||
-        !stub.length ||
-        Math.min(...stub.map((i) => i.rect[0])) - label.rect[0] < label.height * 0.5 ||
-        !tail.slice(1).every((s) => /^[<>≤≥−+-]?\d[\d.,()–−+\-/]*$/.test(s)) ||
-        head.slice(1).filter((s) => /^[-−]?\d+(?:\.\d+)?\([\d.]+\)$/.test(s)).length < 2 ||
-        next.slice(1).filter((s) => /^[-−]?\d+(?:\.\d+)?\([\d.]+\)$/.test(s)).length < 2 ||
-        label.baseline - before[0].baseline > label.height * 1.5 ||
-        after[0].baseline - label.baseline > label.height * 1.5
-      )
-        return []
-      return [{ heading, before, label }]
-    })
+  function hasWitnesses(candidates, minimum, matches) {
+    let found = 0
     for (const candidate of candidates) {
-      if (
-        !candidates.some(
-          (peer) =>
-            peer !== candidate &&
-            Math.abs(peer.label.rect[0] - candidate.label.rect[0]) < 1 &&
-            Math.abs(peer.label.height - candidate.label.height) < 0.1
-        )
-      )
-        continue
-      const split = splitOwnedSourceRow(rows, items, candidate.before, candidate.heading, [
-        cuts[0],
-        cuts.at(-1)
-      ])
-      if (!split) continue
-      split.rows[0].numericRecord = true
-      split.rows[1].section = true
-      rows.splice(split.index, 1, ...split.rows)
-      repairs.push('projected-section-record-separated')
+      if (matches(candidate) && ++found === minimum) return true
     }
+    return false
   }
-  // A demographic heading can share a model band with its first indented
-  // count record. Independently owned peer headings establish the indentation;
-  // split only when every token in the affected band has exactly one owner.
-  if (columnRects.length >= 2 && columnRects.length <= 4) {
-    const cuts = [columnRects[0][0], ...columnRects.map((c) => c[2])]
-    const candidates = groups.flatMap((heading, n) => {
-      const next = groups[n + 1]
-      if (!next || !heading.length) return []
-      const label = heading[0],
-        values = readSourceRow(next, cuts)
-      const stub = next.filter((i) => inside(columnRects[0], i))
-      if (
-        !heading.every((i) => inside(columnRects[0], i)) ||
-        !/^\p{Lu}/u.test(label.text) ||
-        heading.map((i) => i.text).join(' ').length > 70 ||
-        !values ||
-        !/\p{L}/u.test(values[0]) ||
-        !values.slice(1).every((v) => /^\d+(?:\(\d+(?:\.\d+)?%?\))?$/.test(v)) ||
-        !stub.length ||
-        Math.min(...stub.map((i) => i.rect[0])) - label.rect[0] < label.height * 0.5 ||
-        label.rect[3] - union(next)[1] > label.height * 0.1 ||
-        union(next)[1] - label.rect[3] > label.height
+  // Peer ownership is live: an earlier split can supply the next independent heading.
+  const ownsOnly = (row, heading, required) =>
+    ownsWholeSourceLine(row, required) &&
+    items.every((i) => !inside(row.rect, i) || heading.includes(i))
+  const independent = (heading, required) => rows.some((row) => ownsOnly(row, heading, required))
+  for (const h of candidates.counts) {
+    if (
+      !h.matchesBefore ||
+      hasHorizontalTableRuleBetween(rules, h.before[0].baseline, h.label.baseline)
+    )
+      continue
+    const supported = hasWitnesses(
+      candidates.counts,
+      2,
+      (p) =>
+        p !== h &&
+        p.key === h.key &&
+        Math.abs(p.label.rect[0] - h.label.rect[0]) < h.label.height * 0.1 &&
+        Math.abs(p.label.height - h.label.height) < h.label.height * 0.1 &&
+        independent(p.heading, p.heading)
+    )
+    if (supported) splitSection(h.before, h.heading, 1)
+  }
+  for (const h of candidates.medians) {
+    if (
+      candidates.medians.some(
+        (p) =>
+          p !== h &&
+          Math.abs(p.label.rect[0] - h.label.rect[0]) < 1 &&
+          Math.abs(p.label.height - h.label.height) < 0.1
       )
-        return []
-      return [{ heading, next, label }]
-    })
-    for (const candidate of candidates) {
-      const peers = candidates.filter(
-        (peer) =>
-          peer !== candidate &&
-          Math.abs(peer.label.rect[0] - candidate.label.rect[0]) < 1 &&
-          rows.some(
-            (row) =>
-              inside(row.rect, peer.label) &&
-              items.filter((i) => inside(row.rect, i)).every((i) => peer.heading.includes(i))
-          )
-      )
-      if (peers.length < 2) continue
-      const split = splitOwnedSourceRow(rows, items, candidate.heading, candidate.next, [
-        cuts[0],
-        cuts.at(-1)
-      ])
-      if (!split) continue
-      split.rows[0].section = true
-      split.rows[1].numericRecord = true
-      rows.splice(split.index, 1, ...split.rows)
-      repairs.push('projected-section-record-separated')
-    }
+    )
+      splitSection(h.before, h.heading, 1)
+  }
+  for (const h of candidates.demographics) {
+    const supported = hasWitnesses(
+      candidates.demographics,
+      2,
+      (p) =>
+        p !== h &&
+        Math.abs(p.label.rect[0] - h.label.rect[0]) < 1 &&
+        independent(p.heading, [p.label])
+    )
+    if (supported) splitSection(h.heading, h.after, 0)
   }
   // Two-column grading/definition lists can begin with an omitted section.
   // Require a later matching section style and repeated numbered labels.
   if (columnRects.length === 2 && rows.length >= 5 && groups.length) {
     const lead = groups[0]
+    const label = lead[0]
+    const startsAbove =
+      candidates.grading[0] === lead &&
+      /\p{L}/u.test(label.text) &&
+      label.rect[3] < rows[0].rect[1] &&
+      rows[0].rect[1] - label.rect[3] < label.height * 2
     if (
-      lead.length === 1 &&
-      /:$/u.test(lead[0].text) &&
-      /\p{L}/u.test(lead[0].text) &&
-      lead[0].rect[3] < rows[0].rect[1] &&
-      rows[0].rect[1] - lead[0].rect[3] < lead[0].height * 2 &&
-      groups.some(
-        (g) =>
-          g !== lead &&
-          g.length === 1 &&
-          /:$/u.test(g[0].text) &&
-          Math.abs(g[0].rect[0] - lead[0].rect[0]) < 2 &&
-          rows.some((row) => inside(row.rect, g[0]))
+      startsAbove &&
+      candidates.grading.some(
+        (g) => g !== lead && Math.abs(g[0].rect[0] - label.rect[0]) < 2 && ownedLabel(g[0])
       ) &&
-      items.filter((i) => inside(columnRects[0], i) && /^[\p{L} ]+ \d+$/u.test(i.text)).length >= 4
+      hasWitnesses(items, 4, (i) => inside(columnRects[0], i) && /^[\p{L} ]+ \d+$/u.test(i.text))
     ) {
       rows.unshift({
         rect: [columnRects[0][0], lead[0].rect[1], columnRects[1][2], lead[0].rect[3]],
@@ -3816,119 +4094,36 @@ export function recoverProjectedSectionRows({
       repairs.push('projected-section-row-recovered')
     }
   }
-  // A complete count record followed by a projected section and another
-  // complete record supplies both sides of a lost row boundary.
-  if (columnRects.length >= 3 && rows.length) {
-    const left = columnRects[0][0],
-      right = columnRects.at(-1)[2]
-    const col = (i) => columnRects.findIndex((c) => inside(c, i))
-    const counts = (g) =>
-      g.some((i) => col(i) === 0 && /\p{L}/u.test(i.text)) &&
-      columnRects.slice(1, columnRects.length === 5 ? -1 : undefined).every((_, n) =>
-        /^\d+\s*\(\d+(?:\.\d+)?%?\)$/.test(
-          g
-            .filter((i) => col(i) === n + 1)
-            .map((i) => i.text)
-            .join('')
-        )
-      )
-    for (let n = 1; n < groups.length - 1; n++) {
-      const heading = groups[n],
-        before = groups[n - 1],
-        after = groups[n + 1]
-      if (
-        heading.length !== 1 ||
-        col(heading[0]) !== 0 ||
-        !/^\p{Lu}/u.test(heading[0].text) ||
-        !counts(before) ||
-        !counts(after) ||
-        !(
-          headers.some(
-            (h) => intersection(h.rect, heading[0].rect) / area(heading[0].rect) > 0.4
-          ) ||
-          (groups.filter(
-            (g) =>
-              g.length === 1 &&
-              col(g[0]) === 0 &&
-              Math.abs(g[0].rect[0] - heading[0].rect[0]) < 1 &&
-              headers.some((h) => intersection(h.rect, g[0].rect) / area(g[0].rect) > 0.4)
-          ).length >= 3 &&
-            ([before, after].every((g) =>
-              g
-                .filter((i) => col(i) === 0)
-                .every((i) => i.rect[0] - heading[0].rect[0] >= heading[0].height * 0.5)
-            ) ||
-              /\([^)]*(?:outcome|score|scale|status)\)/i.test(heading[0].text)))
-        ) ||
-        heading[0].baseline - before[0].baseline > heading[0].height * 1.8 ||
-        after[0].baseline - heading[0].baseline > heading[0].height * 1.8
-      )
-        continue
-      const split = splitOwnedSourceRow(rows, items, before, heading, [left, right])
-      if (!split) continue
-      split.rows[0].numericRecord = true
-      split.rows[1].section = true
-      rows.splice(split.index, 1, ...split.rows)
-      repairs.push('projected-section-record-separated')
-    }
+  for (const h of candidates.projectedCounts) {
+    if (
+      h.projected ||
+      hasWitnesses(candidates.witnesses, 3, (p) => Math.abs(p.rect[0] - h.label.rect[0]) < 1)
+    )
+      splitSection(h.before, h.heading, 1)
   }
   if (columnRects.length < 4 || !rows.length) return
-  const left = columnRects[0][0],
-    right = columnRects.at(-1)[2]
-  const columnOf = (item) => columnRects.findIndex((column) => inside(column, item))
   // An unowned section can sit in a clean gap before the same pair of arms
   // used by other projected sections. Require their repeated measurement
   // columns, indentation and two independently owned section witnesses.
-  const cuts = [left, ...columnRects.map((r) => r[2])]
-  const armSection = (n) => {
-    const heading = groups[n]
-    if (heading.length !== 1 || !/^\p{Lu}/u.test(heading[0].text) || columnOf(heading[0]) !== 0)
-      return
-    const arms = groups.slice(n + 1, n + 3)
-    if (arms.length !== 2) return
-    const values = arms.map((g) => readSourceRow(g, cuts))
-    if (values.some((v) => !v || !/^\p{L}+$/u.test(v[0])) || values[0][0] === values[1][0]) return
-    const columns = values.map((v) =>
-      v.flatMap((s, c) => (/^\d+(?:\.\d+)?±\d+(?:\.\d+)?$/.test(s) ? [c] : []))
-    )
-    if (
-      columns[0].length < 3 ||
-      columns[0].join() !== columns[1].join() ||
-      arms.some((g, k) => {
-        const stub = g.find((i) => columnOf(i) === 0)
-        const prior = k ? arms[0][0] : heading[0]
-        return (
-          !stub ||
-          stub.rect[0] - heading[0].rect[0] < heading[0].height * 0.5 ||
-          stub.baseline - prior.baseline > heading[0].height * 2 ||
-          !rows.some((row) => g.every((i) => inside(row.rect, i)))
-        )
-      })
-    )
-      return
-    return {
-      label: heading[0],
-      firstArm: arms[0],
-      signature: `${values[0][0]}|${values[1][0]}|${columns[0].join()}`
-    }
-  }
-  const sections = groups.flatMap((_, n) => {
-    const section = armSection(n)
-    return section ? [section] : []
-  })
+  // Freeze which pairs have two owned arms before inserting any missing section.
+  const sections = candidates.arms.filter(({ firstArm, secondArm }) =>
+    [firstArm, secondArm].every((group) => rows.some((row) => ownsWholeSourceLine(row, group)))
+  )
   for (const { label, firstArm, signature } of sections) {
-    if (rows.some((row) => inside(row.rect, label))) continue
-    const peers = sections.filter(
+    if (ownedLabel(label)) continue
+    const supported = hasWitnesses(
+      sections,
+      2,
       (s) =>
         s.label !== label &&
         s.signature === signature &&
         Math.abs(s.label.rect[0] - label.rect[0]) < 1 &&
-        rows.some((row) => inside(row.rect, s.label)) &&
-        headers.some((h) => intersection(h.rect, s.label.rect) / area(s.label.rect) > 0.8)
+        ownedLabel(s.label) &&
+        isProjected(s.label.rect, 0.8)
     )
-    const next = rows.findIndex((row) => firstArm.every((i) => inside(row.rect, i)))
+    const next = rows.findIndex((row) => ownsWholeSourceLine(row, firstArm))
     if (
-      peers.length < 2 ||
+      !supported ||
       next <= 0 ||
       rows[next - 1].rect[3] >= label.rect[1] ||
       items.some((i) => inside(rows[next].rect, i) && i.rect[1] <= label.rect[3])
@@ -3938,11 +4133,7 @@ export function recoverProjectedSectionRows({
     // those identical source owners; otherwise inserting the section can leave
     // a short empty band crossing the first record's glyphs.
     const duplicates = rows.flatMap((row, n) =>
-      n >= next &&
-      firstArm.every((i) => inside(row.rect, i)) &&
-      items.filter((i) => inside(row.rect, i)).every((i) => firstArm.includes(i))
-        ? [n]
-        : []
+      n >= next && ownsOnly(row, firstArm, firstArm) ? [n] : []
     )
     if (duplicates[0] === next && duplicates.length > 1) {
       for (const n of duplicates.slice(1).reverse()) rows.splice(n, 1)
@@ -3966,15 +4157,17 @@ export function recoverProjectedSectionRows({
   const tail = items.filter((i) => i.horizontal && i.rect[1] > rows.at(-1).rect[3])
   if (tail.length === 1 && countHeading(tail[0])) {
     const label = tail[0]
-    const peers = items.filter(
+    const supported = hasWitnesses(
+      items,
+      3,
       (i) =>
         countHeading(i) &&
         Math.abs(i.rect[0] - label.rect[0]) < label.height * 0.2 &&
-        rows.some((row) => inside(row.rect, i)) &&
-        headers.some((h) => intersection(h.rect, i.rect) / area(i.rect) > 0.4)
+        ownedLabel(i) &&
+        isProjected(i.rect, 0.4)
     )
     if (
-      peers.length >= 3 &&
+      supported &&
       label.rect[1] - rows.at(-1).rect[3] < label.height &&
       label.rect[0] >= left - label.height &&
       label.rect[2] < columnRects[0][2]
@@ -3990,30 +4183,21 @@ export function recoverProjectedSectionRows({
   // Repeated centered section labels can have a projected span but no row.
   // Matching literal wording, two existing section peers and consecutive
   // records on both sides establish the omitted band without guessing its text.
-  const sectionKey = (text) => text.replace(/\d+(?:[.,]\d+)?/g, '#')
-  const centeredSection = (group) =>
-    group.length === 1 &&
-    /\p{L}/u.test(group[0].text) &&
-    group[0].rect[2] - group[0].rect[0] > (right - left) * 0.3 &&
-    Math.abs((group[0].rect[0] + group[0].rect[2]) / 2 - (left + right) / 2) <
-      (right - left) * 0.08 &&
-    headers.some((header) => intersection(header.rect, group[0].rect) / area(group[0].rect) > 0.8)
-  for (let n = 1; n < groups.length - 1; n++) {
-    const group = groups[n],
-      label = group[0]
-    if (!centeredSection(group) || rows.some((row) => inside(row.rect, label))) continue
-    const peers = groups.filter(
-      (g) =>
-        g !== group &&
-        centeredSection(g) &&
-        sectionKey(g[0].text) === sectionKey(label.text) &&
-        rows.some((row) => inside(row.rect, g[0]))
+  const centeredByTitle = Map.groupBy(candidates.centered, (candidate) => candidate.key)
+  for (const { heading, label, n, key } of candidates.centered) {
+    if (!n || n + 1 >= groups.length || ownedLabel(label)) continue
+    if (
+      !hasWitnesses(
+        centeredByTitle.get(key),
+        2,
+        (other) => other.heading !== heading && ownedLabel(other.label)
+      )
     )
-    if (peers.length < 2) continue
+      continue
     const neighbors = [groups[n - 1], groups[n + 1]]
     const ids = neighbors.map((g) => g.filter((i) => columnOf(i) === 0))
+    if (!neighbors.every((g) => new Set(g.map(columnOf)).size === columnRects.length)) continue
     if (
-      !neighbors.every((g) => new Set(g.map(columnOf)).size === columnRects.length) ||
       !ids.every((stub) => stub.length === 1 && /^[1-9]\d*$/.test(stub[0].text)) ||
       Number(ids[1][0].text) !== Number(ids[0][0].text) + 1 ||
       union(neighbors[0])[3] >= label.rect[1] ||
@@ -4029,117 +4213,42 @@ export function recoverProjectedSectionRows({
     rows.sort((a, b) => a.rect[1] - b.rect[1])
     repairs.push('repeated-centered-section-recovered')
   }
-  // A shifted section band can contain both a short heading and the complete
-  // first record. Repeated indented records and the projected-header evidence
-  // distinguish this from a wrapped data label.
-  for (let n = 0; n < groups.length - 2; n++) {
-    const heading = groups[n],
-      record = groups[n + 1],
-      next = groups[n + 2]
-    const label = heading[0]
-    const stub = record.filter((item) => columnOf(item) === 0)
-    const numeric = (group) =>
-      columnRects.slice(1).every((_, c) =>
-        /^[<>≤≥−+-]?\s*\d[\d\s.,()%±*–−+\-/]*$/.test(
-          group
-            .filter((item) => columnOf(item) === c + 1)
-            .map((item) => item.text)
-            .join(' ')
-        )
-      )
-    if (
-      heading.length !== 1 ||
-      columnOf(label) !== 0 ||
-      !/^\p{Lu}/u.test(label.text) ||
-      stub.length !== 1 ||
-      !/^\p{Lu}/u.test(stub[0].text) ||
-      stub[0].rect[0] - label.rect[0] < label.height * 0.5 ||
-      union(heading)[3] >= union(record)[1] ||
-      union(record)[3] >= union(next)[1] ||
-      record[0].baseline - label.baseline > label.height * 1.8 ||
-      !numeric(record) ||
-      !numeric(next) ||
-      !next.some(
-        (item) =>
-          columnOf(item) === 0 && Math.abs(item.rect[0] - stub[0].rect[0]) < label.height * 0.1
-      ) ||
-      !headers.some((header) => intersection(header.rect, label.rect) / area(label.rect) > 0.4)
-    )
-      continue
-    const split = splitOwnedSourceRow(rows, items, heading, record, [left, right])
-    if (!split) continue
-    split.rows[0].section = true
-    split.rows[1].numericRecord = true
-    rows.splice(split.index, 1, ...split.rows)
-    repairs.push('projected-section-record-separated')
-  }
-  // A complete binary (+/-) record cannot wrap into an uppercase section
-  // abbreviation on the next baseline. Require another binary count record
-  // below it and unique model-row ownership before separating that heading.
-  for (let n = 0; n < groups.length - 2; n++) {
-    const record = groups[n],
-      heading = groups[n + 1]
-    let next = groups[n + 2]
-    const following = groups[n + 3]
-    if (
-      following &&
-      next.every((item) =>
-        following.some(
-          (anchor) => isAdjacentTableScript(item, anchor) && columnOf(item) === columnOf(anchor)
-        )
-      )
-    )
-      next = [...next, ...following]
-    const label = heading[0]
-    const binaryCounts = (group) => {
-      const stub = group.filter((item) => columnOf(item) === 0)
-      return (
-        stub.length === 1 &&
-        /^[+−-]$/.test(stub[0].text) &&
-        [1, 2].every((c) => group.some((item) => columnOf(item) === c && /^\d+$/.test(item.text)))
-      )
-    }
-    if (
-      heading.length !== 1 ||
-      columnOf(label) !== 0 ||
-      !/^[A-Z][A-Z\d-]{1,12}$/.test(label.text) ||
-      !binaryCounts(record) ||
-      !binaryCounts(next) ||
-      record.some((item) => columnOf(item) > 0 && !/^\d+$/.test(item.text)) ||
-      union(record)[3] >= label.rect[1] ||
-      label.rect[3] >= union(next)[1] ||
-      label.baseline - record[0].baseline > label.height * 1.8 ||
-      next[0].baseline - label.baseline > label.height * 1.8
-    )
-      continue
-    const split = splitOwnedSourceRow(rows, items, record, heading, [left, right])
-    if (!split) continue
-    split.rows[1].section = true
-    split.rows[0].numericRecord = true
-    rows.splice(split.index, 1, ...split.rows)
-    repairs.push('binary-record-section-separated')
-  }
-  // Short unit-bearing headings share the same section role when at least
-  // three projected headings precede complete, equally indented summaries.
-  // A standalone stub or a blank value row is insufficient on its own.
+  for (const h of candidates.shifted) splitSection(h.heading, h.after, 0)
+  for (const h of candidates.binary)
+    splitSection(h.before, h.heading, 1, 'binary-record-section-separated')
+  markProjectedSectionBands(rows, items, columnRects, columnOf, isProjected, repairs)
+}
+
+// Geometry is final here. Summary and sample-size sections only set flags, and
+// use different horizontal bounds on the same vertical inventory.
+function markProjectedSectionBands(rows, items, columnRects, columnOf, isProjected, repairs) {
+  const itemsInRect = indexSourceItems(items)
+  const left = columnRects[0][0],
+    right = columnRects.at(-1)[2]
+  const bands = rows.map((row) => {
+    const rect = [left, row.rect[1], right, row.rect[3]]
+    const strip = [-Infinity, rect[1], Infinity, rect[3]]
+    const vertical = itemsInRect(strip)
+    return { rect, vertical, owned: vertical.filter((item) => inside(row.rect, item)) }
+  })
   const summaries = rows.flatMap((row, r) => {
-    const owned = items.filter((i) => inside(row.rect, i))
+    const owned = bands[r].owned
     const label = owned[0]
     if (
       owned.length !== 1 ||
       !/^\p{Lu}[\p{L} -]+ \([a-z]{1,3}\)$/u.test(label.text) ||
       columnOf(label) !== 0 ||
       !rows[r + 1] ||
-      !headers.some((h) => intersection(h.rect, label.rect) / area(label.rect) > 0.4)
+      !isProjected(label.rect, 0.4)
     )
       return []
-    const next = items.filter((i) => inside(rows[r + 1].rect, i))
+    const next = bands[r + 1].owned
     const stub = next.filter((i) => columnOf(i) === 0)
+    if (stub.length !== 1) return []
+    const indent = stub[0].rect[0] - label.rect[0]
+    if (indent < label.height * 0.5 || indent > label.height * 1.5) return []
     if (
-      stub.length !== 1 ||
       !/^(?:Median \(range\)|Mean \(SD\))$/.test(stub[0].text) ||
-      stub[0].rect[0] - label.rect[0] < label.height * 0.5 ||
-      stub[0].rect[0] - label.rect[0] > label.height * 1.5 ||
       label.rect[3] >= union(next)[1] ||
       columnRects.slice(1).some(
         (_, c) =>
@@ -4166,44 +4275,50 @@ export function recoverProjectedSectionRows({
   }
   for (let r = 1; r < rows.length - 1; r++) {
     if (rows[r].section) continue
-    const owned = items
-      .filter((i) => i.horizontal && inside([left, rows[r].rect[1], right, rows[r].rect[3]], i))
+    const band = bands[r]
+    const owned = band.vertical
+      .filter((i) => i.horizontal && inside(band.rect, i))
       .sort((a, b) => a.rect[0] - b.rect[0])
     const label = owned[0]
     // A complete treatment/section name ending in a sample size may be short
     // enough to cross only the first data column. It still spans the section
     // when the projected header and contiguous source fragments agree.
+    if (!label) continue
     const text = owned.map((item) => item.text).join(' ')
-    const ink = owned.length ? union(owned) : undefined
+    const ink = union(owned)
     const centeredSampleSection =
       owned.length >= 2 &&
       /^(?:\p{L}|[↑↓])[\p{L}\d\s.,()%<>=≤≥+/-]+\(\s*n\s*=\s*[1-9]\d*\s*\)$/u.test(text) &&
       Math.abs((ink[0] + ink[2] - left - right) / 2) < label.height * 0.5 &&
-      headers.some((h) => intersection(h.rect, ink) / area(ink) > 0.8)
+      isProjected(ink, 0.8)
     const sampleSection =
       centeredSampleSection || /^[A-Z][\p{L}\s+/-]{5,}\(\s*n\s*=\s*\d+\s*\)$/u.test(text)
     if (
-      !label ||
-      (!centeredSampleSection && !/^\p{L}/u.test(label.text)) ||
-      rows.filter((row) => inside([left, row.rect[1], right, row.rect[3]], label)).length !== 1 ||
-      (!sampleSection &&
-        intersection([left, rows[r].rect[1], right, rows[r].rect[3]], label.rect) /
-          area(label.rect) >=
-          0.8) ||
-      (!centeredSampleSection && label.rect[0] - left > label.height * 1.5) ||
-      (!sampleSection && label.rect[2] - label.rect[0] < (columnRects[0][2] - left) * 2) ||
-      !headers.some((h) => intersection(h.rect, label.rect) / area(label.rect) > 0.4) ||
-      !owned.every(
-        (item, index) =>
-          Math.abs(item.baseline - label.baseline) < label.height * 0.5 &&
-          (!index || item.rect[0] - owned[index - 1].rect[2] < label.height * 0.5)
-      )
+      !centeredSampleSection &&
+      (!/^\p{L}/u.test(label.text) || label.rect[0] - left > label.height * 1.5)
     )
       continue
+    if (
+      !sampleSection &&
+      (intersection(band.rect, label.rect) / area(label.rect) >= 0.8 ||
+        label.rect[2] - label.rect[0] < (columnRects[0][2] - left) * 2)
+    )
+      continue
+    if (
+      !isProjected(label.rect, 0.4) ||
+      bands.some((other, i) => i !== r && inside(other.rect, label))
+    )
+      continue
+    const contiguous = owned.every(
+      (item, index) =>
+        Math.abs(item.baseline - label.baseline) < label.height * 0.5 &&
+        (!index || item.rect[0] - owned[index - 1].rect[2] < label.height * 0.5)
+    )
+    if (!contiguous) continue
     const populated = columnRects
       .slice(1)
       .filter((c) =>
-        items.some(
+        bands[r + 1].vertical.some(
           (i) =>
             inside([c[0], rows[r + 1].rect[1], c[2], rows[r + 1].rect[3]], i) && /^\d/.test(i.text)
         )
@@ -4218,189 +4333,269 @@ export function recoverProjectedSectionRows({
   }
 }
 
-// Repeated full-width centered labels between complete numeric records are
-// section bands, even when a short label fits entirely inside a data column.
-function recoverCenteredCountSections({ rows, groups, items, columnRects, repairs }) {
-  if (columnRects.length < 3) return
-  const cuts = [columnRects[0][0], ...columnRects.map((column) => column[2])]
+// All source candidates use the same printed groups; only row ownership
+// depends on the results of earlier repair phases.
+function collectMeasurementSections(groups, columnRects, cuts) {
+  const fields = groups.map((group) => readSourceRow(group, cuts))
   const center = (cuts[0] + cuts.at(-1)) / 2
-  const complete = (group) => {
-    const values = readSourceRow(group, cuts)
-    return values?.[0] && values.slice(1).every((v) => /^[<>≤≥−+-]?\d[\d.,()%±–−+\-/]*$/.test(v))
+  const centered = [],
+    named = [],
+    percentages = [],
+    blocks = [],
+    statistics = [],
+    starts = []
+  const width = columnRects.length
+  const lanes = new Map()
+  const columnOf = (item) => columnRects.findIndex((column) => inside(column, item))
+  function columns(group) {
+    if (!lanes.has(group)) lanes.set(group, Map.groupBy(group, columnOf))
+    return lanes.get(group)
   }
-  const candidates = groups.flatMap((group, n) => {
-    const label = group[0],
-      next = groups[n + 1],
+  const numericCount = (values) =>
+    values?.[0] && values.slice(1).every((v) => /^[<>≤≥−+-]?\d[\d.,()%±–−+\-/]*$/.test(v))
+  // Numeric measurements allow tokens touching a column edge. Keep their
+  // center-based lane assignment separate from strict source-row decoding.
+  const namesByGroup = new Map()
+  function nameOf(group) {
+    if (namesByGroup.has(group)) return namesByGroup.get(group)
+    const data = [],
+      stub = []
+    for (const item of group) {
+      const column = columnOf(item)
+      if (column === 0) stub.push(item.text)
+      else data.push({ item, column })
+    }
+    data.sort((a, b) => a.item.rect[0] - b.item.rect[0])
+    const measured =
+      data.length >= 3 &&
+      data.every(({ item, column }, i) => column === i + 1 && /^\d[\d .]*$/.test(item.text))
+    const name = measured ? stub.join('').replace(/\s/g, '') : undefined
+    namesByGroup.set(group, name)
+    return name
+  }
+  for (const [n, values] of fields.entries()) {
+    const heading = groups[n],
+      label = heading[0],
+      record = groups[n + 1],
       previous = groups[n - 1]
-    if (
-      group.length !== 1 ||
-      !/^\p{Lu}/u.test(label.text) ||
-      !previous ||
-      !next ||
-      !complete(previous) ||
-      !complete(next) ||
-      Math.abs((label.rect[0] + label.rect[2]) / 2 - center) > label.height * 0.25 ||
-      union(previous)[3] >= label.rect[1] ||
-      label.rect[3] >= union(next)[1] ||
-      label.baseline - previous[0].baseline > label.height * 1.8 ||
-      next[0].baseline - label.baseline > label.height * 1.8
-    )
-      return []
-    const owners = rows.filter((row) => inside(row.rect, label))
-    if (owners.length !== 1 || items.some((i) => i !== label && inside(owners[0].rect, i)))
-      return []
-    return [{ row: owners[0], label }]
-  })
-  if (new Set(candidates.map(({ label }) => label.text)).size < 3) return
-  for (const { row } of candidates) {
-    row.section = true
-    row.centeredSection = true
+    if (heading.length === 1 && record) {
+      if (
+        previous &&
+        /^\p{Lu}/u.test(label.text) &&
+        numericCount(fields[n - 1]) &&
+        numericCount(fields[n + 1])
+      ) {
+        const nearCenter =
+          Math.abs((label.rect[0] + label.rect[2]) / 2 - center) <= label.height * 0.25
+        if (
+          nearCenter &&
+          separatedMeasurementLines(previous, heading, label.height) &&
+          separatedMeasurementLines(heading, record, label.height)
+        )
+          centered.push(label)
+      }
+      if (width >= 4 && columnOf(label) === 0) {
+        if (/^[A-Z][a-z]+$/.test(label.text)) {
+          const name = nameOf(record)
+          if (name?.startsWith(label.text)) {
+            const suffix = name.slice(label.text.length)
+            if (/^[a-z]+\([^()]+\)$/.test(suffix))
+              named.push({ n, label, heading, record, name, suffix })
+          }
+        } else if (
+          previous &&
+          groups[n + 3] &&
+          /^(?:\p{Lu}\p{L}+\s+){1,3}\p{Lu}\p{L}+$/u.test(label.text)
+        ) {
+          if (startsUnitMeasurements(groups, n, columns, width))
+            percentages.push({ previous, heading })
+        }
+      }
+    }
+    if (!values) continue
+    if (!values[0]) {
+      const pair = statisticPairAt(n, groups, fields, columnRects)
+      if (pair) statistics.push(pair)
+    } else if (
+      columnRects.length >= 4 &&
+      /^\p{Lu}[\p{L}\d]*\([a-zA-Z]+\/[a-zA-Z]+\)$/u.test(values[0]) &&
+      !values.slice(1).some(Boolean)
+    ) {
+      const block = unitBlockAt(n, groups, fields)
+      if (block) blocks.push(block)
+    } else if (
+      columnRects.length >= 5 &&
+      columnRects.length <= 10 &&
+      /\p{L}/u.test(values[0]) &&
+      /^P[=<>≤≥](?:0?\.\d+|1(?:\.0+)?)[*†‡]*$/.test(values.at(-1)) &&
+      values.slice(1, -1).every((v) => !v)
+    ) {
+      starts.push(n)
+    }
   }
-  repairs.push('centered-count-sections-recovered')
+  const frequencies = new Map()
+  if (named.length) {
+    const names = new Set(named.map((candidate) => candidate.name))
+    for (const group of groups) {
+      const name = nameOf(group)
+      if (names.has(name)) frequencies.set(name, (frequencies.get(name) ?? 0) + 1)
+    }
+  }
+  return { fields, centered, named, percentages, blocks, statistics, starts, frequencies }
 }
 
-// Repeated measurement blocks establish a section boundary even when the
-// detector combines the section name with its first measurement. Require a
-// matching earlier section and three repetitions of the measured quantity.
-export function recoverRepeatedMeasurementSections({ rows, groups, items, columnRects, repairs }) {
-  recoverCenteredCountSections({ rows, groups, items, columnRects, repairs })
-  recoverIndentedSummarySections({ rows, groups, items, columnRects, repairs })
-  recoverRepeatedUnitSections({ rows, groups, items, columnRects, repairs })
-  recoverRepeatedStatisticRows({ rows, groups, items, columnRects, repairs })
-  recoverSectionedMeanCycles({ rows, groups, items, columnRects, repairs })
-  recoverRepeatedRecordCycles({ rows, items, columnRects, repairs })
-  if (columnRects.length < 4) return
-  const left = columnRects[0][0],
-    right = columnRects.at(-1)[2]
-  const columnOf = (item) => columnRects.findIndex((column) => inside(column, item))
-  const stub = (group) =>
-    group
-      .filter((item) => columnOf(item) === 0)
-      .map((item) => item.text)
-      .join('')
-      .replace(/\s/g, '')
-  const measured = (group) => {
-    const values = group
-      .filter((item) => columnOf(item) !== 0)
-      .sort((a, b) => a.rect[0] - b.rect[0])
-    return (
-      values.length >= 3 &&
-      values.every((item, index) => columnOf(item) === index + 1 && /^\d[\d .]*$/.test(item.text))
+function separatedMeasurementLines(above, below, height) {
+  return !(
+    union(above)[3] >= union(below)[1] || below[0].baseline - above[0].baseline > height * 1.8
+  )
+}
+
+function startsUnitMeasurements(groups, n, columns, width) {
+  const heading = groups[n],
+    label = heading[0],
+    record = groups[n - 1]
+  const previous = columns(record),
+    stub = previous.get(0) ?? []
+  if (
+    stub.length !== 1 ||
+    !/\(%\)$/.test(stub[0].text) ||
+    !separatedMeasurementLines(record, heading, label.height)
+  )
+    return false
+  const dataValues = (group) =>
+    Array.from({ length: width - 1 }, (_, i) =>
+      (columns(group).get(i + 1) ?? []).map((t) => t.text).join(' ')
     )
-  }
-  for (let n = 1; n < groups.length - 1; n++) {
-    const heading = groups[n],
-      record = groups[n + 1],
-      label = heading[0]
-    if (
-      heading.length !== 1 ||
-      columnOf(label) !== 0 ||
-      !/^[A-Z][a-z]+$/.test(label.text) ||
-      !measured(record) ||
-      !stub(record).startsWith(label.text)
-    )
+  const filled = (values) => values.every((v) => /^[<>≤≥]?\s*\d[\d\s.,()%–−+-]*$/.test(v))
+  const values = dataValues(record)
+  if (!filled(values) || values.filter((v) => /^\d+(?:\.\d+)?%$/.test(v)).length < 2) return false
+  let unit,
+    count = 0
+  for (let i = n + 1; i < groups.length; i++) {
+    const group = groups[i],
+      stubs = columns(group).get(0) ?? []
+    if (!stubs.length) {
+      if (!count || group.some((item) => !/^[\d\s.,()–−-]+$/.test(item.text))) return false
       continue
-    const suffix = stub(record).slice(label.text.length)
-    if (
-      !/^[a-z]+\([^()]+\)$/.test(suffix) ||
-      groups.filter((group) => stub(group) === stub(record) && measured(group)).length < 3 ||
-      !groups
-        .slice(0, n - 1)
-        .some(
-          (group, index) =>
-            group.length === 1 &&
-            columnOf(group[0]) === 0 &&
-            /^[A-Z][a-z]+$/.test(group[0].text) &&
-            group[0].text !== label.text &&
-            stub(groups[index + 1]) === group[0].text + suffix &&
-            measured(groups[index + 1]) &&
-            rows.some(
-              (row) =>
-                items.filter((item) => inside([left, row.rect[1], right, row.rect[3]], item))
-                  .length === 1 && inside(row.rect, group[0])
-            )
-        ) ||
-      label.rect[3] >= union(record)[1] ||
-      record[0].baseline - label.baseline > label.height * 1.8
-    )
-      continue
-    const split = splitOwnedSourceRow(rows, items, heading, record, [left, right])
-    if (!split) continue
-    split.rows[0].section = true
-    split.rows[1].numericRecord = true
-    rows.splice(split.index, 1, ...split.rows)
-    repairs.push('repeated-measurement-section-separated')
-  }
-  // A complete percentage record followed by a standalone title and three
-  // measurements with the same explicit unit establishes a new section.
-  for (let n = 1; n < groups.length - 3; n++) {
-    const record = groups[n - 1],
-      heading = groups[n],
-      label = heading[0]
-    const previousStub = record.filter((item) => columnOf(item) === 0)
-    const values = (group, c) =>
-      group
-        .filter((i) => columnOf(i) === c)
-        .map((i) => i.text)
-        .join(' ')
-    const filled = (group) =>
-      columnRects
-        .slice(1)
-        .every((_, c) => /^[<>≤≥]?\s*\d[\d\s.,()%–−+-]*$/.test(values(group, c + 1)))
-    if (
-      heading.length !== 1 ||
-      columnOf(label) !== 0 ||
-      !/^(?:\p{Lu}\p{L}+\s+){1,3}\p{Lu}\p{L}+$/u.test(label.text) ||
-      previousStub.length !== 1 ||
-      !/\(%\)$/.test(previousStub[0].text) ||
-      !filled(record) ||
-      columnRects.filter((_, c) => c > 0 && /^\d+(?:\.\d+)?%$/.test(values(record, c))).length <
-        2 ||
-      union(record)[3] >= label.rect[1] ||
-      label.baseline - record[0].baseline > label.height * 1.8
-    )
-      continue
-    const measurements = []
-    for (const group of groups.slice(n + 1)) {
-      const stubs = group.filter((i) => columnOf(i) === 0)
-      if (!stubs.length) {
-        if (!measurements.length || group.some((i) => !/^[\d\s.,()–−-]+$/.test(i.text))) break
-        continue
-      }
-      if (stubs.length !== 1 || !filled(group)) break
-      const unit = /\(([a-zA-Z]+\/[a-zA-Z]+)\)$/.exec(stubs[0].text)?.[1]
-      if (!unit || Math.abs(stubs[0].rect[0] - label.rect[0]) > label.height * 0.1) break
-      measurements.push({ unit, group })
-      if (measurements.length === 3) break
     }
+    if (stubs.length !== 1 || !filled(dataValues(group))) return false
+    const current = /\(([a-zA-Z]+\/[a-zA-Z]+)\)$/.exec(stubs[0].text)?.[1]
+    if (!current || Math.abs(stubs[0].rect[0] - label.rect[0]) > label.height * 0.1) return false
+    if (!count && !separatedMeasurementLines(heading, group, label.height)) return false
+    if (count && current !== unit) return false
+    unit = current
+    if (++count === 3) return true
+  }
+  return false
+}
+
+export function recoverRepeatedMeasurementSections({ rows, groups, items, columnRects, repairs }) {
+  if (columnRects.length < 3) {
+    if (columnRects.length === 2)
+      recoverIndentedSummarySections({ rows, groups, items, columnRects, repairs })
+    return
+  }
+  const left = columnRects[0][0],
+    right = columnRects.at(-1)[2],
+    extent = [left, right]
+  const cuts = [left, ...columnRects.map((c) => c[2])]
+  const source = collectMeasurementSections(groups, columnRects, cuts)
+  const itemsInRect = indexSourceItems(items)
+  const centered = source.centered.flatMap((label) => {
+    const owners = rows.filter((row) => inside(row.rect, label))
+    if (owners.length !== 1 || itemsInRect(owners[0].rect).some((item) => item !== label)) return []
+    return [{ row: owners[0], label }]
+  })
+  if (new Set(centered.map((candidate) => candidate.label.text)).size >= 3) {
+    for (const { row } of centered) {
+      row.section = true
+      row.centeredSection = true
+    }
+    repairs.push('centered-count-sections-recovered')
+  }
+
+  function separate(first, second, section, reason) {
+    const split = splitOwnedSourceRow(rows, items, first, second, extent)
+    if (!split) return
+    for (const [i, row] of split.rows.entries()) {
+      if (i === section) row.section = true
+      else row.numericRecord = true
+    }
+    rows.splice(split.index, 1, ...split.rows)
+    repairs.push(reason)
+  }
+  const { blocks, statistics, starts, fields } = source
+  for (const block of blocks) {
+    const peers = blocks.filter(
+      (b) =>
+        b.arms.every((arm, n) => arm === block.arms[n]) &&
+        Math.abs(b.heading[0].rect[0] - block.heading[0].rect[0]) < block.heading[0].height * 0.1
+    )
+    if (new Set(peers.map((b) => b.label)).size < 3 || !block.n) continue
+    const previous = groups[block.n - 1]
+    if (fields[block.n - 1]?.[0] !== block.arms[1]) continue
+    separate(previous, block.heading, 1, 'repeated-unit-section-separated')
+  }
+  if (statistics.length >= 3) {
+    for (const { record, tail } of statistics)
+      separate(record, tail, undefined, 'repeated-statistic-row-separated')
+  }
+  if (starts.length >= 3) repairMeanCycles({ starts, fields, groups, cuts, items, rows, repairs })
+  recoverRepeatedRecordCycles({ rows, items, columnRects, repairs })
+  const peersBySuffix = Map.groupBy(source.named, (candidate) => candidate.suffix)
+  for (const { n, label, heading, record, name, suffix } of source.named) {
     if (
-      measurements.length !== 3 ||
-      new Set(measurements.map((m) => m.unit)).size !== 1 ||
-      label.rect[3] >= union(measurements[0].group)[1] ||
-      measurements[0].group[0].baseline - label.baseline > label.height * 1.8
+      !n ||
+      source.frequencies.get(name) < 3 ||
+      !separatedMeasurementLines(heading, record, label.height)
     )
       continue
-    const split = splitOwnedSourceRow(rows, items, record, heading, [left, right])
-    if (!split) continue
-    split.rows[1].section = true
-    split.rows[0].numericRecord = true
-    rows.splice(split.index, 1, ...split.rows)
-    repairs.push('unit-measurement-section-separated')
+    const witnessed = peersBySuffix
+      .get(suffix)
+      .some(
+        (peer) =>
+          peer.n < n - 1 &&
+          peer.label.text !== label.text &&
+          rows.some(
+            (row) =>
+              inside(row.rect, peer.label) &&
+              itemsInRect([left, row.rect[1], right, row.rect[3]]).length === 1
+          )
+      )
+    if (witnessed) separate(heading, record, 0, 'repeated-measurement-section-separated')
   }
+  for (const { previous, heading } of source.percentages)
+    separate(previous, heading, 1, 'unit-measurement-section-separated')
 }
 
 // Two overlapping model bands can claim exactly the same source record. Merge
 // only identical token ownership across a labelled, multi-value native baseline.
 export function mergeDuplicateSourceRows({ rows, groups, items, columnRects, repairs }) {
+  const itemsInRect = indexSourceItems(items)
   if (columnRects.length < 3) return
   const left = columnRects[0][0],
     right = columnRects.at(-1)[2]
+  const scriptOf = (item, anchor) =>
+    isAdjacentTableScript(item, anchor) &&
+    columnRects.some((column) => inside(column, item) && inside(column, anchor))
+  const cellText = (tokens, columns) =>
+    columns.map((column) =>
+      tokens
+        .filter((item) => inside(column, item))
+        .map((item) => item.text)
+        .join('')
+        .replace(/\s/g, '')
+    )
+  const numeric = (value) => /^(?:[−+-]?(?:\d|\.\d)[\d.,·⋅()%±–−+*/-]*|[–—−-])$/.test(value)
+  const isLabelledRecord = (values) =>
+    /\p{L}/u.test(values[0] ?? '') && values.slice(1).filter(numeric).length >= 2
+  const verticalLanes = columnRects.map((c) => [c[0], -Infinity, c[2], Infinity])
   for (let n = 1; n < rows.length; n++) {
     const previous = rows[n - 1],
       current = rows[n]
     if (previous.rect[3] <= current.rect[1]) continue
-    const before = items.filter((i) => inside([left, previous.rect[1], right, previous.rect[3]], i))
-    const after = items.filter((i) => inside([left, current.rect[1], right, current.rect[3]], i))
+    const before = itemsInRect([left, previous.rect[1], right, previous.rect[3]])
+    const after = itemsInRect([left, current.rect[1], right, current.rect[3]])
     let shared = before.filter((i) => after.includes(i))
     if (shared.length < 3) continue
     if (
@@ -4414,12 +4609,7 @@ export function mergeDuplicateSourceRows({ rows, groups, items, columnRects, rep
       })
     )
       continue
-    const attachedScript = (item) =>
-      shared.filter(
-        (anchor) =>
-          isAdjacentTableScript(item, anchor) &&
-          columnRects.some((column) => inside(column, item) && inside(column, anchor))
-      ).length === 1
+    const attachedScript = (item) => shared.filter((anchor) => scriptOf(item, anchor)).length === 1
     if (
       !groups.some(
         (g) =>
@@ -4435,53 +4625,35 @@ export function mergeDuplicateSourceRows({ rows, groups, items, columnRects, rep
     const extras = [...new Set([...before, ...after])].filter((i) => !shared.includes(i))
     const hasExternalOwner = (item) => {
       if (rows.some((r) => r !== previous && r !== current && inside(r.rect, item))) return true
-      const anchors = items.filter(
-        (anchor) =>
-          isAdjacentTableScript(item, anchor) &&
-          columnRects.some((c) => inside(c, item) && inside(c, anchor))
-      )
+      const anchors = items.filter((anchor) => scriptOf(item, anchor))
       if (anchors.length !== 1) return false
       const owners = rows.filter((r) => inside(r.rect, anchors[0]))
       return owners.length === 1 && owners[0] !== previous && owners[0] !== current
     }
-    const values = columnRects.map((c) =>
-      shared
-        .filter((i) => inside([c[0], -Infinity, c[2], Infinity], i) && !attachedScript(i))
-        .map((i) => i.text)
-        .join('')
-        .replace(/\s/g, '')
+    const values = cellText(
+      shared.filter((item) => !attachedScript(item)),
+      verticalLanes
     )
-    const populated = values.filter(Boolean)
-    const numeric = (value) => /^(?:[−+-]?(?:\d|\.\d)[\d.,·⋅()%±–−+*/-]*|[–—−-])$/.test(value)
-    const labelledValues =
-      /\p{L}/u.test(populated[0] ?? '') && populated.slice(1).filter(numeric).length >= 2
-    if (!labelledValues) continue
+    if (!isLabelledRecord(values.filter(Boolean))) continue
     if (extras.some((i) => inside(rect, i))) continue
     const unowned = extras.filter((i) => !hasExternalOwner(i))
     if (unowned.length) {
       // A broad band may own two consecutive records while the next band owns
       // only the latter. Split at their proven native baselines, preserving the
       // earlier record rather than merging away its values.
-      const preceding = groups.find(
-        (g) => unowned.every((i) => g.includes(i)) && g.every((i) => unowned.includes(i))
+      const index = groups.findIndex(
+        (group) =>
+          unowned.every((i) => group.includes(i)) && group.every((i) => unowned.includes(i))
       )
-      const precedingValues =
-        preceding &&
-        columnRects.map((column) =>
-          preceding
-            .filter((item) => inside(column, item))
-            .map((item) => item.text)
-            .join('')
-            .replace(/\s/g, '')
-        )
+      if (index < 0) continue
+      const group = groups[index],
+        bounds = union(group)
       if (
-        preceding &&
-        union(preceding)[3] < rect[1] &&
-        /\p{L}/u.test(precedingValues[0]) &&
-        precedingValues.slice(1).filter(numeric).length >= 2 &&
-        unowned.every((item) => before.includes(item) && !after.includes(item))
+        bounds[3] < rect[1] &&
+        isLabelledRecord(cellText(group, columnRects)) &&
+        unowned.every((i) => before.includes(i) && !after.includes(i))
       ) {
-        previous.rect = [left, union(preceding)[1], right, union(preceding)[3]]
+        previous.rect = [left, bounds[1], right, bounds[3]]
         current.rect = [left, rect[1], right, rect[3]]
         repairs.push('overlapping-source-records-separated')
         continue
@@ -4489,33 +4661,18 @@ export function mergeDuplicateSourceRows({ rows, groups, items, columnRects, rep
       // Preserve a following count-section heading swallowed by the duplicate
       // band. Its n (%) label and the complete record below establish a split;
       // arbitrary extra prose or another numeric fragment cannot do so.
-      const section = groups.find(
-        (g) => unowned.every((i) => g.includes(i)) && g.every((i) => unowned.includes(i))
-      )
-      const next = section && groups[groups.indexOf(section) + 1]
-      const nextValues =
-        next &&
-        columnRects.slice(1).map((column) =>
-          next
-            .filter((item) => inside(column, item))
-            .map((item) => item.text)
-            .join('')
-            .replace(/\s/g, '')
-        )
+      const next = groups[index + 1]
+      if (!next || bounds[1] <= rect[3] || bounds[3] >= union(next)[1]) continue
       if (
-        !section ||
-        !next ||
-        !section.every((i) => inside(columnRects[0], i)) ||
-        !/\bn\s*\(%\)$/.test(section.map((i) => i.text).join(' ')) ||
-        union(section)[1] <= rect[3] ||
-        union(section)[3] >= union(next)[1] ||
-        nextValues.filter(numeric).length < 2 ||
-        before.some((i) => unowned.includes(i)) ||
-        !unowned.every((i) => after.includes(i))
+        !group.every((i) => inside(columnRects[0], i)) ||
+        !/\bn\s*\(%\)$/.test(group.map((i) => i.text).join(' '))
       )
         continue
+      if (before.some((i) => unowned.includes(i)) || !unowned.every((i) => after.includes(i)))
+        continue
+      if (cellText(next, columnRects.slice(1)).filter(numeric).length < 2) continue
       previous.rect = [left, rect[1], right, rect[3]]
-      current.rect = [left, union(section)[1], right, union(section)[3]]
+      current.rect = [left, bounds[1], right, bounds[3]]
       current.section = true
       repairs.push('duplicate-source-row-section-separated')
       continue
@@ -4824,21 +4981,20 @@ export function removeEmptyOverlappingRows({ rows, cells, items, rules, repairs 
 // Separate parent/child text packed into one predicted header row. Native
 // underlines must partition every value column, with repeated child labels.
 export function splitRuledParentRow({ rows, items, columnRects, rules, repairs }) {
+  const itemsInRect = indexSourceItems(items)
   if (rows.length < 2 || columnRects.length < 5) return
   // A comparison p-value sits outside two repeated four-column arms.
   // The arm underlines may cover only the centered title, while all eight
   // child labels and the separate between-groups label establish the spans.
   if (columnRects.length === 10 && rows.length >= 4) {
-    const at = (r, c) => items.filter((i) => inside(rows[r].rect, i) && inside(columnRects[c], i))
+    const at = (r, c) => itemsInRect(rows[r].rect).filter((i) => inside(columnRects[c], i))
     const text = (r, c) =>
       at(r, c)
         .map((i) => i.text)
         .join('')
         .replace(/\s/g, '')
     const labels = columnRects.slice(1).map((_, c) => text(1, c + 1))
-    const parentTokens = items
-      .filter((i) => inside(rows[0].rect, i))
-      .sort((a, b) => a.rect[0] - b.rect[0])
+    const parentTokens = itemsInRect(rows[0].rect).sort((a, b) => a.rect[0] - b.rect[0])
     if (
       parentTokens.length === 2 &&
       parentTokens[0].text === 'Intervention' &&
@@ -4866,8 +5022,8 @@ export function splitRuledParentRow({ rows, items, columnRects, rules, repairs }
   }
   if (columnRects.length === 5 && rows.length >= 5) {
     const text = (r, c) =>
-      items
-        .filter((i) => inside(rows[r].rect, i) && inside(columnRects[c], i))
+      itemsInRect(rows[r].rect)
+        .filter((i) => inside(columnRects[c], i))
         .map((i) => i.text)
         .join('')
         .replace(/\s/g, '')
@@ -4892,7 +5048,7 @@ export function splitRuledParentRow({ rows, items, columnRects, rules, repairs }
   const existingChildren =
     columnRects.length === 5 &&
     [1, 2, 3, 4].every((c) => {
-      const cell = items.filter((i) => inside(rows[1].rect, i) && inside(columnRects[c], i))
+      const cell = itemsInRect(rows[1].rect).filter((i) => inside(columnRects[c], i))
       return /^(?:Intervention|Control)\(n=\d+\)$/.test(
         cell
           .map((i) => i.text)
@@ -4904,8 +5060,8 @@ export function splitRuledParentRow({ rows, items, columnRects, rules, repairs }
   // Some ruled tables omit the parent underlines. Two repeated statistic/arm
   // pairs, with parents aligned at each pair's left edge, establish the tiers.
   if ([5, 7, 9].includes(columnRects.length)) {
-    const source = items
-      .filter((i) => i.horizontal && inside(first, i))
+    const source = itemsInRect(first)
+      .filter((i) => i.horizontal)
       .sort((a, b) => a.baseline - b.baseline || a.rect[0] - b.rect[0])
     const height = Math.max(...source.map((i) => i.height))
     const groups = groupSourceRowsWithScripts(source, height, 0.4)
@@ -5018,9 +5174,8 @@ export function splitRuledParentRow({ rows, items, columnRects, rules, repairs }
           i.rect[0] > rule[2]
       )
       const children = columns.map((c) =>
-        items.filter(
-          (i) =>
-            i.horizontal && i.rect[1] >= y && i.rect[3] <= first[3] && inside(columnRects[c], i)
+        itemsInRect(columnRects[c]).filter(
+          (i) => i.horizontal && i.rect[1] >= y && i.rect[3] <= first[3]
         )
       )
       if (
@@ -5073,10 +5228,8 @@ export function splitRuledParentRow({ rows, items, columnRects, rules, repairs }
     )
       continue
     const child = columnRects.slice(1).map((c) =>
-      items
-        .filter(
-          (i) => i.horizontal && i.rect[3] <= first[3] && inside([c[0], y, c[2], first[3]], i)
-        )
+      itemsInRect([c[0], y, c[2], first[3]])
+        .filter((i) => i.horizontal && i.rect[3] <= first[3])
         .sort((a, b) => a.baseline - b.baseline || a.rect[0] - b.rect[0])
         .map((i) => i.text)
         .join('')
@@ -5186,21 +5339,26 @@ function recoverIndentedSummarySections({ rows, groups, items, columnRects, repa
   const left = columnRects[0][0],
     right = columnRects[1][2]
   const cuts = [left, columnRects[0][2], right]
+  const fields = groups.map((group) => readSourceRow(group, cuts))
   for (let n = 0; n < groups.length - 2; n++) {
     const heading = groups[n],
-      label = readSourceRow(heading, cuts)
+      label = fields[n]
     if (!label || label[1] || !/^\p{Lu}.*\([a-zA-Z/]+\)$/u.test(label[0])) continue
     const anchor = heading[0],
       indent = groups[n + 1][0].rect[0] - anchor.rect[0]
     if (indent < anchor.height * 0.5 || indent > anchor.height * 2) continue
     const records = []
-    for (const group of groups.slice(n + 1)) {
-      const text = readSourceRow(group, cuts),
+    for (let i = n + 1; i < groups.length; i++) {
+      const group = groups[i],
+        text = fields[i],
         previous = records.at(-1) ?? heading
       if (
         !text ||
         !/^\p{Lu}/u.test(text[0]) ||
-        !/^[−+-]?\d+(?:\.\d+)?(?:[±–−-]\d+(?:\.\d+)?)?$/.test(text[1]) ||
+        !/^[−+-]?\d+(?:\.\d+)?(?:[±–−-]\d+(?:\.\d+)?)?$/.test(text[1])
+      )
+        break
+      if (
         Math.abs(group[0].rect[0] - anchor.rect[0] - indent) > anchor.height * 0.1 ||
         group.some((i) => Math.abs(i.height - anchor.height) > anchor.height * 0.1) ||
         union(previous)[3] >= union(group)[1] ||
@@ -5227,140 +5385,100 @@ function recoverIndentedSummarySections({ rows, groups, items, columnRects, repa
   }
 }
 
-// Repeated arm pairs beneath unit-bearing headings establish a section role.
-// A fragmented heading may be swallowed by the preceding complete record.
-function recoverRepeatedUnitSections({ rows, groups, items, columnRects, repairs }) {
-  if (columnRects.length < 4) return
-  const cuts = [columnRects[0][0], ...columnRects.map((c) => c[2])]
-  const blocks = groups.flatMap((heading, n) => {
-    const label = readSourceRow(heading, cuts)
-    const arms = groups.slice(n + 1, n + 3)
-    const values = arms.map((g) => readSourceRow(g, cuts))
-    if (
-      !label ||
-      !/^\p{Lu}[\p{L}\d]*\([a-zA-Z]+\/[a-zA-Z]+\)$/u.test(label[0]) ||
-      label.slice(1).some(Boolean) ||
-      arms.length !== 2 ||
-      values.some((v) => !v || !/^\p{Lu}\p{Ll}+$/u.test(v[0])) ||
-      values[0][0] === values[1][0] ||
-      arms.some(
-        (g) =>
-          g[0].rect[0] - heading[0].rect[0] < heading[0].height * 0.5 ||
-          g[0].rect[0] - heading[0].rect[0] > heading[0].height * 1.5
-      ) ||
-      values.some((v) =>
-        v.slice(1, 4).some((s) => !/^\d+(?:\.\d+)?\(\d+(?:\.\d+)?[–−-]\d+(?:\.\d+)?\)$/.test(s))
-      ) ||
-      union(heading)[3] >= union(arms[0])[1] ||
-      union(arms[0])[3] >= union(arms[1])[1] ||
-      arms[1][0].baseline - heading[0].baseline > heading[0].height * 3
-    )
-      return []
-    return [{ heading, n, label: label[0], arms: values.map((v) => v[0]) }]
-  })
-  for (const block of blocks) {
-    const peers = blocks.filter(
-      (b) =>
-        b.arms.every((arm, n) => arm === block.arms[n]) &&
-        Math.abs(b.heading[0].rect[0] - block.heading[0].rect[0]) < block.heading[0].height * 0.1
-    )
-    if (new Set(peers.map((b) => b.label)).size < 3 || !block.n) continue
-    const previous = groups[block.n - 1]
-    if (readSourceRow(previous, cuts)?.[0] !== block.arms[1]) continue
-    const split = splitOwnedSourceRow(rows, items, previous, block.heading, [cuts[0], cuts.at(-1)])
-    if (!split) continue
-    split.rows[0].numericRecord = true
-    split.rows[1].section = true
-    rows.splice(split.index, 1, ...split.rows)
-    repairs.push('repeated-unit-section-separated')
-  }
-}
-
-// Repeated explicit P expressions are separate records below count/interval
-// pairs. Attach only geometrically adjacent scripts and preserve their tokens.
-function recoverRepeatedStatisticRows({ rows, groups, items, columnRects, repairs }) {
-  if (columnRects.length < 3) return
-  const cuts = [columnRects[0][0], ...columnRects.map((c) => c[2])]
-  const candidates = groups.flatMap((group, n) => {
-    const values = readSourceRow(group, cuts)
-    if (!values || values[0]) return []
-    const columns = values.flatMap((v, c) => (v ? [c] : []))
-    if (!columns.length || columns.some((c) => !/^P[=<>≤≥](?:0?\.\d+|1(?:\.0+)?)$/.test(values[c])))
-      return []
-    const scripts = groups[n - 1] ?? []
-    const attached =
-      scripts.length &&
-      scripts.every(
-        (i) =>
-          /^[a-z]$/.test(i.text) &&
-          group.filter((a) => a.text === 'P' && isAdjacentTableScript(i, a)).length === 1
-      )
-    const record = groups[n - (attached ? 2 : 1)]
-    const previous = groups[n - (attached ? 3 : 2)]
-    const paired = (g) => {
-      const v = g && readSourceRow(g, cuts)
-      return (
-        v?.[0] &&
-        columns.every(
-          (c) =>
-            c >= 2 &&
-            /^\d+\/\d+$/.test(v[c - 1]) &&
-            /^\d+(?:\.\d+)?\(\d+(?:\.\d+)?,\d+(?:\.\d+)?\)$/.test(v[c])
-        )
-      )
-    }
-    const tail = attached ? [...scripts, ...group] : group
-    if (
-      !paired(record) ||
-      !paired(previous) ||
-      union(record)[3] >= union(tail)[1] ||
-      group[0].baseline - record[0].baseline > group[0].height * 1.6 ||
-      columns.some((c) => {
-        const anchor = group.find((i) => i.text === 'P' && inside(columnRects[c], i))
-        const value = record.find((i) => inside(columnRects[c], i))
-        return !anchor || !value || Math.abs(anchor.rect[0] - value.rect[0]) > anchor.height * 0.1
-      })
-    )
-      return []
-    return [{ record, tail }]
-  })
-  if (candidates.length < 3) return
-  for (const { record, tail } of candidates) {
-    const split = splitOwnedSourceRow(rows, items, record, tail, [cuts[0], cuts.at(-1)])
-    if (!split) continue
-    for (const row of split.rows) row.numericRecord = true
-    rows.splice(split.index, 1, ...split.rows)
-    repairs.push('repeated-statistic-row-separated')
-  }
-}
-
-// Repeated outcome sections with two measured arms and a separate test line.
-// A matching P/F pair belongs to the section's final column, not another arm.
-function recoverSectionedMeanCycles({ rows, groups, items, columnRects, repairs }) {
-  if (columnRects.length < 5 || columnRects.length > 10) return
-  const cuts = [columnRects[0][0], ...columnRects.map((c) => c[2])]
-  const values = groups.map((g) => readSourceRow(g, cuts))
-  const probability = (s) => /^[<>≤≥]?(?:0?\.\d+|1(?:\.0+)?)[*†‡]*$/.test(s)
-  const section = (v) =>
-    v &&
-    /\p{L}/u.test(v[0]) &&
-    v.slice(1, -1).every((s) => !s) &&
-    /^P[=<>≤≥](?:0?\.\d+|1(?:\.0+)?)[*†‡]*$/.test(v.at(-1))
-  const starts = values.flatMap((v, n) => (section(v) ? [n] : []))
+// All three patterns use immutable source groups. Splits must still be applied
+// in order against the current row bands.
+// A unit heading is followed by two distinct, indented arms with ranges.
+function unitBlockAt(n, groups, fields) {
+  const heading = groups[n],
+    arms = groups.slice(n + 1, n + 3)
+  if (arms.length !== 2) return
+  const values = fields.slice(n + 1, n + 3)
   if (
-    starts.length < 3 ||
-    starts.some((n, k) => k && n !== starts[k - 1] + 4) ||
-    starts.at(-1) + 4 !== groups.length
+    !values.every(
+      (v) =>
+        v &&
+        /^\p{Lu}\p{Ll}+$/u.test(v[0]) &&
+        v.slice(1, 4).every((s) => /^\d+(?:\.\d+)?\(\d+(?:\.\d+)?[–−-]\d+(?:\.\d+)?\)$/.test(s))
+    ) ||
+    values[0][0] === values[1][0]
   )
+    return
+  const height = heading[0].height
+  if (
+    arms.some((g) => {
+      const indent = g[0].rect[0] - heading[0].rect[0]
+      return indent < height * 0.5 || indent > height * 1.5
+    })
+  )
+    return
+  if (
+    union(heading)[3] >= union(arms[0])[1] ||
+    union(arms[0])[3] >= union(arms[1])[1] ||
+    arms[1][0].baseline - heading[0].baseline > height * 3
+  )
+    return
+  return { heading, n, label: fields[n][0], arms: values.map((v) => v[0]) }
+}
+
+// Explicit P expressions follow two count/interval records, optionally with scripts.
+function statisticPairAt(n, groups, fields, columnRects) {
+  const values = fields[n],
+    group = groups[n]
+  const columns = values.flatMap((v, c) => (v ? [c] : []))
+  if (!columns.length || columns.some((c) => !/^P[=<>≤≥](?:0?\.\d+|1(?:\.0+)?)$/.test(values[c])))
+    return
+  const scripts = groups[n - 1] ?? []
+  const attached =
+    scripts.length &&
+    scripts.every(
+      (i) =>
+        /^[a-z]$/.test(i.text) &&
+        group.filter((a) => a.text === 'P' && isAdjacentTableScript(i, a)).length === 1
+    )
+  const recordIndex = n - (attached ? 2 : 1)
+  const record = groups[recordIndex]
+  const paired = (v) => {
+    return (
+      v?.[0] &&
+      columns.every(
+        (c) =>
+          c >= 2 &&
+          /^\d+\/\d+$/.test(v[c - 1]) &&
+          /^\d+(?:\.\d+)?\(\d+(?:\.\d+)?,\d+(?:\.\d+)?\)$/.test(v[c])
+      )
+    )
+  }
+  const tail = attached ? [...scripts, ...group] : group
+  if (
+    !paired(fields[recordIndex]) ||
+    !paired(fields[recordIndex - 1]) ||
+    union(record)[3] >= union(tail)[1] ||
+    group[0].baseline - record[0].baseline > group[0].height * 1.6 ||
+    columns.some((c) => {
+      const anchor = group.find((i) => i.text === 'P' && inside(columnRects[c], i))
+      const value = record.find((i) => inside(columnRects[c], i))
+      return !anchor || !value || Math.abs(anchor.rect[0] - value.rect[0]) > anchor.height * 0.1
+    })
+  )
+    return
+  return { record, tail }
+}
+
+function repairMeanCycles({ starts, fields, groups, cuts, items, rows, repairs }) {
+  const probability = (s) => /^[<>≤≥]?(?:0?\.\d+|1(?:\.0+)?)[*†‡]*$/.test(s)
+  if (starts.some((n, k) => k && n !== starts[k - 1] + 4) || starts.at(-1) + 4 !== groups.length)
     return
   const labels = []
   for (const n of starts) {
-    const [first, second, test] = values.slice(n + 1, n + 4)
+    const [first, second, test] = fields.slice(n + 1, n + 4)
     if (
       ![first, second, test].every((v) => v && /\p{L}/u.test(v[0])) ||
       ![first, second].every((v) =>
         v.slice(1, -1).every((s) => /^[−-]?\d+(?:\.\d+)?±\d+(?:\.\d+)?$/.test(s))
-      ) ||
+      )
+    )
+      return
+    if (
       !/^F=\d+(?:\.\d+)?$/.test(first.at(-1)) ||
       second.at(-1) ||
       test.at(-1) ||
@@ -5375,12 +5493,9 @@ function recoverSectionedMeanCycles({ rows, groups, items, columnRects, repairs 
   if (bounds.some((b, n) => n && b[1] <= bounds[n - 1][3])) return
   const first = bounds[0][1],
     last = bounds.at(-1)[3]
-  if (
-    items.some(
-      (i) => inside([cuts[0], first, cuts.at(-1), last], i) && !body.some((g) => g.includes(i))
-    )
-  )
-    return
+  const bodyTokens = new Set(body.flat())
+  const area = [cuts[0], first, cuts.at(-1), last]
+  if (items.some((i) => inside(area, i) && !bodyTokens.has(i))) return
   const preceding = rows.filter((r) => r.rect[3] <= first)
   if (!preceding.length) return
   rows.splice(
@@ -5414,10 +5529,14 @@ export function recoverUnownedSourceRows({
   inventory = items
 }) {
   if (columnRects.length < 2 || groups.length < 4) return
-  if (rules.length && proveNativeUniqueWholeFonts(items, inventory)) {
+  const ruledNative = rules.length && proveNativeUniqueWholeFonts(items, inventory)
+  if (ruledNative) {
     recoverMeasuredDescriptorGutters({ items, groups, columnRects, rules, observedRuns, repairs })
-    recoverSharedScientificRows({ rows, items, columnRects, rules, repairs })
   }
+  // Descriptor recovery can replace source tokens. Build all membership indexes afterward.
+  const itemsInRect = indexSourceItems(items)
+  if (ruledNative)
+    recoverSharedScientificRows({ itemsInRect, rows, items, columnRects, rules, repairs })
   const sizes = items.map((i) => i.height).sort((a, b) => a - b)
   const native = groupSourceRowsWithScripts(
     items.slice().sort((a, b) => a.baseline - b.baseline || a.rect[0] - b.rect[0]),
@@ -5426,13 +5545,38 @@ export function recoverUnownedSourceRows({
   )
   if (!native) return
   groups = native
-  recoverSparseMeasuredSourceRows({ rows, groups, items, columnRects, repairs })
+  recoverSparseMeasuredSourceRows({ itemsInRect, rows, groups, items, columnRects, repairs })
   const left = columnRects[0][0],
     right = columnRects.at(-1)[2]
+  const ownersByItem = new Map()
   const columnOf = (item) => {
-    const owners = columnRects.map((c, n) => (inside(c, item) ? n : -1)).filter((n) => n >= 0)
-    return owners.length === 1 ? owners[0] : -1
+    if (!ownersByItem.has(item)) {
+      let owner = -1
+      for (const [n, rect] of columnRects.entries()) {
+        if (!inside(rect, item)) continue
+        if (owner !== -1) {
+          owner = -1
+          break
+        }
+        owner = n
+      }
+      ownersByItem.set(item, owner)
+    }
+    return ownersByItem.get(item)
   }
+  const lanes = new Map()
+  function tokens(group, c) {
+    if (!lanes.has(group)) lanes.set(group, Map.groupBy(group, columnOf))
+    return lanes.get(group).get(c) ?? []
+  }
+  const valuesOf = (group, separator) =>
+    columnRects.map((_, c) =>
+      tokens(group, c)
+        .map((i) => i.text)
+        .join(separator)
+    )
+  const exclusivelyOwns = (row, group) =>
+    ownsWholeSourceLine(row, group) && itemsInRect(row.rect).every((i) => group.includes(i))
   const numeric = (text) =>
     /^(?:[<>≤≥−+-]?\s*(?:\d|\.\d)[\d\s.,()%±*–−+\-/]*|[–—−-])$/u.test(text.trim())
   // A missed stub-only section can sit wholly between model rows. An already
@@ -5458,41 +5602,26 @@ export function recoverUnownedSourceRows({
       )
     )
   }
-  const peers = groups.filter(
-    (g, n) =>
-      section(g) &&
-      groups[n + 1] &&
-      indentedRecord(groups[n + 1], g) &&
-      rows.some(
-        (row) =>
-          g.every((i) => inside(row.rect, i)) &&
-          items.filter((i) => inside(row.rect, i)).every((i) => g.includes(i))
-      )
+  const sections = groups.flatMap((group, n) =>
+    groups[n + 1] && section(group) && indentedRecord(groups[n + 1], group) ? [{ group, n }] : []
   )
+  const peers = sections.filter(({ group }) => rows.some((row) => exclusivelyOwns(row, group)))
   const duplicateSections = []
-  for (let n = 1; n < groups.length - 1; n++) {
-    const group = groups[n],
-      height = Math.max(...group.map((i) => i.height))
-    const owners = rows.filter((row) => group.some((i) => inside(row.rect, i)))
-    const duplicateSection =
-      owners.length > 1 &&
-      owners.every(
-        (row) =>
-          group.every((i) => inside(row.rect, i)) &&
-          items.filter((i) => inside(row.rect, i)).every((i) => group.includes(i))
-      )
+  for (const { group, n } of sections) {
+    if (!n) continue
+    const height = Math.max(...group.map((i) => i.height))
     if (
-      !section(group) ||
-      !indentedRecord(groups[n + 1], group) ||
       !peers.some(
-        (peer) =>
+        ({ group: peer }) =>
           peer !== group &&
           Math.abs(union(peer)[0] - union(group)[0]) < height * 0.1 &&
           peer.every((i) => Math.abs(i.height - height) < height * 0.05)
-      ) ||
-      (owners.length && !duplicateSection)
+      )
     )
       continue
+    const owners = rows.filter((row) => ownsAnySourceToken(row, group))
+    const duplicateSection = owners.length > 1 && owners.every((row) => exclusivelyOwns(row, group))
+    if (owners.length && !duplicateSection) continue
     const rect = union(group),
       previous = union(groups[n - 1]),
       next = union(groups[n + 1])
@@ -5507,7 +5636,7 @@ export function recoverUnownedSourceRows({
     )
       continue
     const band = [left, rect[1], right, rect[3]]
-    if (items.some((i) => inside(band, i) && !group.includes(i))) continue
+    if (itemsInRect(band).some((i) => !group.includes(i))) continue
     // Recover neighboring records before replacing duplicate heading bands;
     // their padding can be the only model evidence crossing a missed record.
     if (duplicateSection) {
@@ -5517,7 +5646,7 @@ export function recoverUnownedSourceRows({
     const affected = rows.filter((row) => row.rect[1] < band[3] && row.rect[3] > band[1])
     if (
       affected.some((row) => {
-        const owned = items.filter((i) => inside(row.rect, i))
+        const owned = itemsInRect(row.rect)
         return (
           !owned.length ||
           !(
@@ -5540,12 +5669,7 @@ export function recoverUnownedSourceRows({
     const group = groups[index],
       before = groups[index - 1],
       after = groups[index + 1]
-    const values = columnRects.map((_, c) =>
-      group
-        .filter((i) => columnOf(i) === c)
-        .map((i) => i.text)
-        .join(' ')
-    )
+    const values = valuesOf(group, ' ')
     // A categorical heading may own only a shared probability; its indented
     // percentage records populate the intervening measurement columns.
     const sparseCategory =
@@ -5558,14 +5682,9 @@ export function recoverUnownedSourceRows({
       ) &&
       groups.slice(index + 1, index + 4).length === 3 &&
       groups.slice(index + 1, index + 4).every((g) => {
-        const v = columnRects.map((_, c) =>
-          g
-            .filter((i) => columnOf(i) === c)
-            .map((i) => i.text)
-            .join('')
-        )
-        const stub = g.find((i) => columnOf(i) === 0),
-          label = group.find((i) => columnOf(i) === 0)
+        const v = valuesOf(g, '')
+        const stub = tokens(g, 0)[0],
+          label = tokens(group, 0)[0]
         return (
           stub &&
           label &&
@@ -5575,31 +5694,31 @@ export function recoverUnownedSourceRows({
           v.slice(1, -1).every((s) => /^\d+(?:\.\d+)?%$/.test(s))
         )
       })
+    // A numeric stub establishes record order only when both neighboring labels
+    // are also numbers and bracket this one.
+    const decimal = /^\d+(?:\.\d+)?$/
+    if (!/\p{L}/u.test(values[0])) {
+      if (!decimal.test(values[0])) continue
+      const neighbors = [before, after].map((g) =>
+        tokens(g, 0)
+          .map((i) => i.text)
+          .join(' ')
+      )
+      if (!neighbors.every((v) => decimal.test(v))) continue
+      if (!(Number(neighbors[0]) < Number(values[0]) && Number(values[0]) < Number(neighbors[1])))
+        continue
+    }
     if (
-      !(
-        /\p{L}/u.test(values[0]) ||
-        (/^\d+(?:\.\d+)?$/.test(values[0]) &&
-          [before, after].every((g) => {
-            const v = g
-              .filter((i) => columnOf(i) === 0)
-              .map((i) => i.text)
-              .join(' ')
-            return (
-              /^\d+(?:\.\d+)?$/.test(v) &&
-              (g === before ? Number(v) < Number(values[0]) : Number(v) > Number(values[0]))
-            )
-          }))
-      ) ||
       (!sparseCategory && values.slice(1).some((v) => !v || !numeric(v))) ||
       group.some((i) => !i.horizontal || columnOf(i) < 0) ||
-      rows.filter((r) => group.every((i) => inside(r.rect, i))).length === 1
+      rows.filter((r) => ownsWholeSourceLine(r, group)).length === 1
     )
       continue
     const rect = union(group),
       previous = union(before),
       next = union(after)
     if (rows.some((r) => rect[1] >= r.rect[1] && rect[3] <= r.rect[3])) continue
-    const labelLeft = Math.min(...group.filter((i) => columnOf(i) === 0).map((i) => i.rect[0]))
+    const labelLeft = Math.min(...tokens(group, 0).map((i) => i.rect[0]))
     if (
       ![before, after].every((g) => g.some((i) => columnOf(i) === 0 && /\p{L}|\d/u.test(i.text))) ||
       ![before, after].some(
@@ -5613,13 +5732,13 @@ export function recoverUnownedSourceRows({
       continue
     const height = Math.max(...group.map((i) => i.height))
     const body = group.filter((i) => i.height >= height * 0.8)
-    if (rows.filter((r) => body.every((i) => inside(r.rect, i))).length === 1) continue
+    if (rows.filter((r) => ownsWholeSourceLine(r, body)).length === 1) continue
     if (previous[3] > rect[1] || next[1] < rect[3] || next[1] - previous[3] > height * 5) continue
     const start = (previous[3] + rect[1]) / 2,
       end = (rect[3] + next[1]) / 2
     const band = [left, start, right, end],
       members = new Set(group)
-    if (items.some((i) => inside(band, i) && !members.has(i))) continue
+    if (itemsInRect(band).some((i) => !members.has(i))) continue
     const affected = rows.filter((r) => r.rect[1] < end && r.rect[3] > start)
     if (!affected.length) continue
     // A crossing source glyph must stay wholly on one side of each new cut.
@@ -5634,7 +5753,7 @@ export function recoverUnownedSourceRows({
     )
       continue
     for (const row of affected) {
-      const owned = items.filter((i) => inside(row.rect, i) && !members.has(i))
+      const owned = itemsInRect(row.rect).filter((i) => !members.has(i))
       const upper = owned.some((i) => i.rect[3] <= start),
         lower = owned.some((i) => i.rect[1] >= end)
       if (upper && lower) {
@@ -5655,15 +5774,7 @@ export function recoverUnownedSourceRows({
     repairs.push('text-supported-row-recovered')
   }
   for (const { group, band, owners } of duplicateSections) {
-    if (
-      owners.some(
-        (row) =>
-          !rows.includes(row) ||
-          !group.every((i) => inside(row.rect, i)) ||
-          items.some((i) => inside(row.rect, i) && !group.includes(i))
-      )
-    )
-      continue
+    if (owners.some((row) => !rows.includes(row) || !exclusivelyOwns(row, group))) continue
     for (const row of owners) rows.splice(rows.indexOf(row), 1)
     rows.push({ rect: band, origin: 'source-text' })
     rows.sort((a, b) => a.rect[1] - b.rect[1])
@@ -5782,7 +5893,7 @@ function recoverMeasuredDescriptorGutters({
 // terminal record belongs to that ancestor only when its native closing rule
 // separates it from a fully populated new ancestor, and both neighboring
 // records attest the same leaf lanes. Unknown or partial fields cannot pass.
-function recoverSharedScientificRows({ rows, items, columnRects, rules, repairs }) {
+function recoverSharedScientificRows({ itemsInRect, rows, items, columnRects, rules, repairs }) {
   if (columnRects.length < 4) return
   const h = items.map((i) => i.height).sort((a, b) => a - b)[Math.floor(items.length / 2)],
     cuts = [...columnRects.map((c) => c[0]), columnRects.at(-1)[2]]
@@ -5858,13 +5969,13 @@ function recoverSharedScientificRows({ rows, items, columnRects, rules, repairs 
     const affected = rows.filter((r) => r.rect[1] < bottom && r.rect[3] > top)
     if (
       affected.some((r) => {
-        const own = items.filter((i) => inside(r.rect, i) && !members.has(i))
+        const own = itemsInRect(r.rect).filter((i) => !members.has(i))
         return own.some((i) => i.rect[3] > top && i.rect[1] < bottom)
       })
     )
       continue
     for (const r of affected) {
-      const own = items.filter((i) => inside(r.rect, i) && !members.has(i)),
+      const own = itemsInRect(r.rect).filter((i) => !members.has(i)),
         upper = own.some((i) => i.rect[3] <= top),
         lower = own.some((i) => i.rect[1] >= bottom)
       if (upper && lower) {
@@ -5884,7 +5995,14 @@ function recoverSharedScientificRows({ rows, items, columnRects, rules, repairs 
 // stub. Require the same measurement columns on both neighboring baselines;
 // only explicitly labelled probability columns may be empty. This does not
 // turn a prose line or a partially populated scientific record into a row.
-function recoverSparseMeasuredSourceRows({ rows, groups, items, columnRects, repairs }) {
+function recoverSparseMeasuredSourceRows({
+  itemsInRect,
+  rows,
+  groups,
+  items,
+  columnRects,
+  repairs
+}) {
   if (columnRects.length < 4 || columnRects.length > 12) return
   const col = (i) => {
     const owners = columnRects.flatMap((r, c) =>
@@ -5978,13 +6096,13 @@ function recoverSparseMeasuredSourceRows({ rows, groups, items, columnRects, rep
     const affected = rows.filter((r) => r.rect[1] < end && r.rect[3] > start)
     if (
       affected.some((r) => {
-        const own = items.filter((i) => inside(r.rect, i) && !members.has(i))
+        const own = itemsInRect(r.rect).filter((i) => !members.has(i))
         return own.some((i) => i.rect[3] > start && i.rect[1] < end)
       })
     )
       continue
     for (const r of affected) {
-      const own = items.filter((i) => inside(r.rect, i) && !members.has(i))
+      const own = itemsInRect(r.rect).filter((i) => !members.has(i))
       const upper = own.some((i) => i.rect[3] <= start),
         lower = own.some((i) => i.rect[1] >= end)
       if (upper && lower) {
@@ -6065,6 +6183,7 @@ function proseRepeatsPhrase(phrase, items) {
 // A final source band may continue both the stub and a narrative value. Learn
 // that wrapping from two intact cells, and require the native closing border.
 function mergeTerminalNarrativeRecord({
+  itemsInRect,
   rows,
   items,
   columnRects: predictedColumns,
@@ -6073,7 +6192,7 @@ function mergeTerminalNarrativeRecord({
 }) {
   let columnRects = predictedColumns
   if (rows.length < 5 || columnRects.length < 3 || rows.at(-1).origin !== 'source-text') return
-  const owned = (row) => items.filter((i) => inside(row.rect, i))
+  const owned = (row) => itemsInRect(row.rect)
   const upper = owned(rows.at(-2)),
     lower = owned(rows.at(-1)),
     all = [...upper, ...lower]
@@ -6180,7 +6299,7 @@ function mergeTerminalNarrativeRecord({
 
 // A two-column text table can draw each vertical rule separately per
 // logical row. Require all three matching segments and the closed footer.
-function mergeClosedTwoColumnNarrativeTail({ rows, items, columnRects, rules, repairs }) {
+function mergeClosedTwoColumnNarrativeTail({ itemsInRect, rows, columnRects, rules, repairs }) {
   if (
     columnRects.length !== 2 ||
     rows.length < 5 ||
@@ -6189,8 +6308,7 @@ function mergeClosedTwoColumnNarrativeTail({ rows, items, columnRects, rules, re
     return
   const [left, right] = columnRects
   const lanes = [left[0], right[0], right[2]]
-  const rowItems = (row) =>
-    items.filter((i) => inside([lanes[0], row.rect[1], lanes[2], row.rect[3]], i))
+  const rowItems = (row) => itemsInRect([lanes[0], row.rect[1], lanes[2], row.rect[3]])
   const [previous, upper, lower] = rows.slice(-3)
   const head = rowItems(upper),
     tail = rowItems(lower)
@@ -6281,10 +6399,7 @@ function mergeClosedTwoColumnNarrativeTail({ rows, items, columnRects, rules, re
         Math.abs(r[0] - lanes[0]) < h * 0.05 &&
         Math.abs(r[2] - lanes[2]) < h * 0.05
     ) ||
-    !hasUniqueRecordTokens(
-      items.filter((i) => inside([lanes[0], top, lanes[2], bottom], i)),
-      [head, tail]
-    )
+    !hasUniqueRecordTokens(itemsInRect([lanes[0], top, lanes[2], bottom]), [head, tail])
   )
     return
   const matchingPeers = rows.slice(1, -2).filter((row) => {
@@ -6311,9 +6426,10 @@ export function mergeWrappedStubTails({
   repairs,
   externalItems = []
 }) {
+  const itemsInRect = indexSourceItems(items)
   recoverRepeatedMeasuredHangingTails({ rows, items, columnRects, rules, repairs })
-  mergeTerminalNarrativeRecord({ rows, items, columnRects, rules, repairs })
-  mergeClosedTwoColumnNarrativeTail({ rows, items, columnRects, rules, repairs })
+  mergeTerminalNarrativeRecord({ itemsInRect, rows, items, columnRects, rules, repairs })
+  mergeClosedTwoColumnNarrativeTail({ itemsInRect, rows, columnRects, rules, repairs })
   repairRaisedMarkerRows({
     rows,
     items,
@@ -6322,7 +6438,7 @@ export function mergeWrappedStubTails({
     repairs
   })
   if (columnRects.length < 3) return
-  const owned = (row) => items.filter((i) => inside(row.rect, i))
+  const owned = (row) => itemsInRect(row.rect)
   const stub = (list) => list.filter((i) => inside(columnRects[0], i))
   const text = (list) =>
     list
@@ -6437,9 +6553,7 @@ export function mergeWrappedStubTails({
   // indented categories own the intervening data columns. Learn that layout
   // from several intact groups before accepting a stub-only heading tail.
   const groupOwned = (row) =>
-    items.filter((i) =>
-      inside([columnRects[0][0], row.rect[1], columnRects.at(-1)[2], row.rect[3]], i)
-    )
+    itemsInRect([columnRects[0][0], row.rect[1], columnRects.at(-1)[2], row.rect[3]])
   const groupedHeading = (upper, children) => {
     const head = stub(upper),
       values = upper.filter((i) => !head.includes(i)),

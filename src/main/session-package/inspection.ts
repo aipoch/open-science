@@ -10,8 +10,8 @@ import type {
   SessionPackagePreview
 } from '../../shared/session-package'
 import type { PackageWebOmission } from '../../shared/session-package-web'
-import { readPackageArchive, readPackageJson } from './archive'
-import { parseNativeRecords } from './native-snapshot'
+import { readPackageArchive, readPackageJson, type VerifiedArchive } from './archive'
+import { immutableUploadKeys, parseNativeRecords } from './native-snapshot'
 import { validatePackageRecords } from './validation'
 
 const unsettledHistory = (session: PersistedChatSession): SessionExportBlocker | undefined => {
@@ -84,9 +84,10 @@ export const inspectSessionPackage = async (
   directory: string,
   signal: AbortSignal,
   temporaryRoot?: string,
-  onProgress?: (progress: PackageProgress) => void
+  onProgress?: (progress: PackageProgress) => void,
+  onVerified?: (result: VerifiedArchive) => void
 ): Promise<SessionPackagePreview> => {
-  const manifest = await readPackageArchive(path, directory, signal, onProgress)
+  const manifest = await readPackageArchive(path, directory, signal, onProgress, onVerified)
   onProgress?.({ phase: 'validating', importStage: 'prepare-preview' })
   const session = await readSession(directory)
   if (manifest.source.projectId !== session.projectId || manifest.source.sessionId !== session.id)
@@ -101,7 +102,9 @@ export const inspectSessionPackage = async (
     signal,
     manifest.source,
     temporaryRoot,
-    onProgress
+    onProgress,
+    false,
+    immutableUploadKeys(records)
   )
   onProgress?.({ phase: 'validating', importStage: 'validate-preview', stageProgress: 1 })
   return preview(manifest, session, records.webEvidence?.omissions)

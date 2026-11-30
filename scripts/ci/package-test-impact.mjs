@@ -2,6 +2,7 @@
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { isDeepStrictEqual } from 'node:util'
 
 export const packageTestRegistryPath = 'scripts/ci/package-test-boundaries.json'
 const rootPattern = /^packages\/[a-z0-9][a-z0-9-]*$/
@@ -238,13 +239,61 @@ function packageRootsFromEnvironment(key, env, allowAll = false) {
 }
 
 export function packageTestExcludePatterns(env = process.env) {
-  return packageRootsFromEnvironment('OPEN_SCIENCE_CI_EXCLUDED_PACKAGE_ROOTS', env).map(
-    (root) => `${root}/**`
-  )
+  // Make declared fixture readers discoverable without adding the whole package
+  // to the affected plan's test filters.
+  const readers = new Set(packageRootsFromEnvironment('OPEN_SCIENCE_CI_FIXTURE_PACKAGES', env))
+  return packageRootsFromEnvironment('OPEN_SCIENCE_CI_EXCLUDED_PACKAGE_ROOTS', env)
+    .filter((root) => !readers.has(root))
+    .map((root) => `${root}/**`)
 }
 
 export function packageTestSelectedRoots(env = process.env) {
   return packageRootsFromEnvironment('OPEN_SCIENCE_CI_SELECTED_PACKAGE_ROOTS', env, true)
+}
+
+// Only the affected runner's positional filters use this narrower list. Explicit module
+// and fixture files must remain discoverable even when no whole package needs expansion.
+export function affectedPackageTestRoots(env = process.env) {
+  if (
+    env.OPEN_SCIENCE_CI_PORTABLE_SCOPE === 'packages' &&
+    env.OPEN_SCIENCE_CI_AFFECTED_PACKAGE_ROOTS
+  )
+    return packageRootsFromEnvironment('OPEN_SCIENCE_CI_AFFECTED_PACKAGE_ROOTS', env)
+  return packageTestSelectedRoots(env)
+}
+
+const e2eLists = new Set(['test:e2e:workspace', 'test:e2e:journey', 'test:e2e:regressions'])
+const specList = /^playwright test(?: e2e\/(?:[a-z0-9][a-z0-9-]*\/)*[a-z0-9][a-z0-9-]*\.spec\.ts)+$/
+
+function addsE2eSpecs(before, after) {
+  if (
+    typeof before !== 'string' ||
+    typeof after !== 'string' ||
+    !specList.test(before) ||
+    !specList.test(after)
+  )
+    return false
+  const previous = before.split(' ').slice(2)
+  const next = after.split(' ').slice(2)
+  if (next.length <= previous.length || new Set(next).size !== next.length) return false
+  let matched = 0
+  for (const path of next) if (path === previous[matched]) matched++
+  return matched === previous.length
+}
+
+function onlyAddsE2eSpecs(git, from, to) {
+  const diff = git('diff', '--raw', '--no-abbrev', '--no-renames', from, to, '--', 'package.json')
+  const blobs = /^:(100644|100755) \1 ([0-9a-f]+) ([0-9a-f]+) M\tpackage\.json\n$/.exec(diff)
+  if (!blobs) return false
+  const { scripts: before, ...oldManifest } = JSON.parse(git('cat-file', 'blob', blobs[2]))
+  const { scripts: after, ...newManifest } = JSON.parse(git('cat-file', 'blob', blobs[3]))
+  if (!before || !after || !isDeepStrictEqual(oldManifest, newManifest)) return false
+  const names = [...new Set([...Object.keys(before), ...Object.keys(after)])]
+  const changed = names.filter((name) => !isDeepStrictEqual(before[name], after[name]))
+  return (
+    changed.length > 0 &&
+    changed.every((name) => e2eLists.has(name) && addsE2eSpecs(before[name], after[name]))
+  )
 }
 
 // GitHub recreates refs/pull/N/merge on a newer target tip without updating base.sha, so the
@@ -260,7 +309,12 @@ export function packageTestPlanFromRevisions(
   base,
   head,
   trustedBase = base,
-  { cwd = process.cwd(), execute = execFileSync, verification = false } = {}
+  {
+    cwd = process.cwd(),
+    execute = execFileSync,
+    verification = false,
+    affectedFilters = false
+  } = {}
 ) {
   const git = (...args) =>
     execute('git', args, { cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }).toString()
@@ -294,18 +348,35 @@ export function packageTestPlanFromRevisions(
     }
     // Compare merge-base through head, including both names of a rename/deletion.
     const mergeBase = git('merge-base', base, head).trim()
-    const paths = git('diff', '--name-only', '--no-renames', '-z', mergeBase, head)
-      .split('\0')
-      .filter(Boolean)
     // PR preflight's base is the fork point; trustedBase retains the target branch tip.
     // Exclude main's intervening changes while retaining merge-resolution edits.
     const checkoutBase = checkoutBaseline(git, head, trustedBase)
-    paths.push(
-      ...git('diff', '--name-only', '--no-renames', '-z', checkoutBase, 'HEAD')
-        .split('\0')
-        .filter(Boolean)
-    )
-    return createPackageTestPlan([...new Set(paths)], registry, { verification })
+    const ranges = [
+      [mergeBase, head],
+      [checkoutBase, 'HEAD']
+    ].map(([from, to]) => ({
+      from,
+      to,
+      paths: git('diff', '--name-only', '--no-renames', '-z', from, to).split('\0').filter(Boolean)
+    }))
+    const paths = [...new Set(ranges.flatMap((range) => range.paths))]
+    const plan = createPackageTestPlan(paths, registry, { verification })
+    if (affectedFilters && !verification && paths.includes('package.json')) {
+      const otherInputs = createPackageTestPlan(
+        paths.filter((path) => path !== 'package.json'),
+        registry
+      )
+      if (
+        otherInputs.excluded.length &&
+        ranges.every(
+          ({ from, to, paths }) =>
+            !paths.includes('package.json') || onlyAddsE2eSpecs(git, from, to)
+        )
+      ) {
+        plan.affectedRoots = otherInputs.selected
+      }
+    }
+    return plan
   } catch (error) {
     // Missing/invalid trusted policy or Git evidence may never skip tests.
     return {
@@ -326,7 +397,11 @@ export function runPackageTestCli(args = process.argv.slice(2), env = process.en
     value('--base'),
     value('--head'),
     args.includes('--trusted-base') ? value('--trusted-base') : value('--base'),
-    { verification: args.includes('--verification') }
+    {
+      verification: args.includes('--verification'),
+      affectedFilters:
+        env.VITEST_PORTABLE_CI === '1' && env.OPEN_SCIENCE_CI_PORTABLE_SCOPE === 'packages'
+    }
   )
   process.stdout.write(JSON.stringify(plan, null, 2) + '\n')
   if (args.includes('--verification') && env.GITHUB_STEP_SUMMARY)
@@ -339,7 +414,10 @@ export function runPackageTestCli(args = process.argv.slice(2), env = process.en
     appendFileSync(
       env.GITHUB_ENV,
       `OPEN_SCIENCE_CI_EXCLUDED_PACKAGE_ROOTS=${JSON.stringify(plan.excluded)}\n` +
-        `OPEN_SCIENCE_CI_SELECTED_PACKAGE_ROOTS=${JSON.stringify(plan.selected)}\n`
+        `OPEN_SCIENCE_CI_SELECTED_PACKAGE_ROOTS=${JSON.stringify(plan.selected)}\n` +
+        (plan.affectedRoots
+          ? `OPEN_SCIENCE_CI_AFFECTED_PACKAGE_ROOTS=${JSON.stringify(plan.affectedRoots)}\n`
+          : '')
     )
   }
   return plan

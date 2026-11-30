@@ -83,11 +83,13 @@ export function researchVideoSessionSource(
       artifactIds: message.artifactIds ?? []
     }))
   if (!messages.length) throw new Error('This session has no research content to explain.')
-  const source = {
+  return {
+    ...(request.mode === 'scene-video' && { sessionNumber: session.number }),
     sessionTitle: session.title,
     project: session.projectId,
     messages,
     provenance: {
+      ...(request.mode === 'scene-video' && { mode: request.mode }),
       projectId: session.projectId,
       sessionId: session.id,
       branchId,
@@ -95,5 +97,4 @@ export function researchVideoSessionSource(
       sourceClaimsIndependentlyVerified: false
     }
   }
-  return source
 }

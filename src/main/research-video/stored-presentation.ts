@@ -20,7 +20,7 @@ export const researchFilmScopeKey = (request: ResearchVideoPresentationRequest):
         request.projectId,
         request.sessionId,
         request.branchId ?? null,
-        ...(request.mode === 'operation-replay' ? [request.mode] : [])
+        ...(request.mode && request.mode !== 'research-explanation' ? [request.mode] : [])
       ])
     )
     .digest('hex')
@@ -223,7 +223,11 @@ export async function deleteStoredResearchFilms(
       'artifacts',
       request.projectId,
       request.sessionId,
-      request.mode === 'operation-replay' ? '.operation-replay-films' : '.research-films',
+      request.mode === 'operation-replay'
+        ? '.operation-replay-films'
+        : request.mode === 'scene-video'
+          ? '.scene-video-films'
+          : '.research-films',
       importedId
     ]) {
       current = join(current, segment)

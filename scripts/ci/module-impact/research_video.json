@@ -17,6 +17,7 @@
     "src/main/research-video/runtime.test.ts",
     "src/main/research-video/session-app.test.ts",
     "src/main/research-video/session-app.ts",
+    "src/main/research-video/scene-source.ts",
     "src/main/research-video/session-images.test.ts",
     "src/main/research-video/session-images.ts",
     "src/main/research-video/session-source.ts",

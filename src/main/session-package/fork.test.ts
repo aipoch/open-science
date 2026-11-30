@@ -1038,7 +1038,7 @@ it('persists distinct bounded titles for queued forks of a long Unicode title', 
   expect((await repository.loadSession(source.projectId, source.id))?.title).toBe(title)
 })
 
-// Exercise desktop selection/confirmation with the real SQLite, JSON and live publication owners.
+// Exercise automatic desktop import with the real SQLite, JSON and live publication owners.
 const setupImportPublication = async (
   roots: 'shared' | 'separate'
 ): Promise<{
@@ -1057,8 +1057,7 @@ const setupImportPublication = async (
   desktop: SessionPackageDesktop
   afterImport: (identity: { projectId: string; sessionId: string }) => Promise<void>
   archive: string
-  select: (destination: 'new' | 'existing') => Promise<void>
-  confirm: () => Promise<void>
+  importPackage: (destination: 'new' | 'existing') => ReturnType<SessionPackageDesktop['import']>
 }> => {
   const fixture = await createProvenanceTestFixture()
   fixtures.push(fixture)
@@ -1134,28 +1133,15 @@ const setupImportPublication = async (
   })
   const archive = join(fixture.storageRoot, 'research.science')
   await service.exportTo({ projectId: 'source', sessionId: 'source-session' }, archive)
-  const select = async (destination: 'new' | 'existing'): Promise<void> => {
-    desktop.enqueueFile(archive)
-    await vi.waitFor(() => expect(desktop.operations.snapshot?.state).toBe('awaiting-selection'), {
-      timeout: 10_000
-    })
-    desktop.respond({
-      action: 'select-project',
-      operationId: desktop.operations.snapshot!.id,
-      target: destination === 'new' ? { projectName: 'Imported project' } : { projectId: 'source' }
-    })
-    await vi.waitFor(() => expect(desktop.operations.snapshot?.importPreview).toBeDefined(), {
-      timeout: 10_000
-    })
-    expect(await fixture.client.project.count()).toBe(1)
-    expect(await fixture.client.session.count()).toBe(1)
-    expect(publications).toEqual([])
-  }
-  const confirm = async (): Promise<void> => {
-    desktop.respond({ action: 'confirm-import', operationId: desktop.operations.snapshot!.id })
-    // Real import validation and cleanup can exceed the default 1s wait on Windows.
-    await vi.waitFor(() => expect(desktop.operations.active).toBe(false), { timeout: 10_000 })
-  }
+  const importPackage = (
+    destination: 'new' | 'existing'
+  ): ReturnType<SessionPackageDesktop['import']> =>
+    desktop.import(
+      undefined,
+      undefined,
+      destination === 'new' ? { projectName: 'Imported project' } : { projectId: 'source' },
+      archive
+    )
   return {
     fixture,
     repository,
@@ -1168,8 +1154,7 @@ const setupImportPublication = async (
     desktop,
     afterImport,
     archive,
-    select,
-    confirm
+    importPackage
   }
 }
 
@@ -1183,8 +1168,7 @@ it.each([
   async (destination, roots) => {
     const owner = await setupImportPublication(roots)
     try {
-      await owner.select(destination)
-      await owner.confirm()
+      await owner.importPackage(destination)
       expect(owner.desktop.operations.snapshot?.state).toBe('succeeded')
       expect(owner.publications).toHaveLength(1)
       const [publication] = owner.publications
@@ -1246,7 +1230,6 @@ it.each([
     const owner = await setupImportPublication(roots)
     let recovery: SessionPackageService | undefined
     try {
-      await owner.select('new')
       const injected =
         failure === 'save'
           ? vi
@@ -1255,7 +1238,7 @@ it.each([
           : vi
               .spyOn(owner.persistence, 'adoptPublishedSession')
               .mockRejectedValueOnce(new Error('Catalog adoption unavailable'))
-      await owner.confirm()
+      await expect(owner.importPackage('new')).rejects.toThrow()
       expect(owner.desktop.operations.snapshot?.state).toBe('failed')
       expect(owner.afterImport).not.toHaveBeenCalled()
       if (failure === 'save') expect(owner.publications).toEqual([])
@@ -1389,7 +1372,6 @@ it.each(['session', 'project', 'origin'] as const)(
   async (mismatch) => {
     const owner = await setupImportPublication('shared')
     try {
-      await owner.select('new')
       const save = SessionRepository.prototype.saveSession
       let importedSaves = 0
       const injected = vi
@@ -1405,7 +1387,7 @@ it.each(['session', 'project', 'origin'] as const)(
             packageOrigin: { ...saved.packageOrigin, importId: 'other-operation' }
           }
         })
-      await owner.confirm()
+      await expect(owner.importPackage('new')).rejects.toThrow()
       expect(owner.desktop.operations.snapshot?.state).toBe('failed')
       expect(owner.publications).toEqual([])
       expect(owner.afterImport).not.toHaveBeenCalled()

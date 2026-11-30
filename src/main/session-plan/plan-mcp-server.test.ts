@@ -365,6 +365,29 @@ describe('Session Plan MCP server', () => {
     )
   })
 
+  it.each(['approved', 'rejected'] as const)(
+    'records the explicit %s decision when legacy approval is also present',
+    async (decision) => {
+      const approve = vi.fn()
+      const reject = vi.fn()
+      const selected = decision === 'approved' ? approve : reject
+      selected.mockResolvedValue({
+        changed: true,
+        projection: { revision: 1, lifecycle: decision, approval: decision }
+      })
+      const result = await withPlanMcpClient(
+        'plan-decision-precedence',
+        { generate: vi.fn(), approve, reject, updateStepStatus: vi.fn() },
+        (client) =>
+          client.callTool({ name: 'generate_plan', arguments: { decision, approve: true } })
+      )
+      const receipt = JSON.parse((result as { content: Array<{ text: string }> }).content[0].text)
+      expect(receipt).toMatchObject({ kind: 'decision', decision })
+      expect(approve).toHaveBeenCalledTimes(decision === 'approved' ? 1 : 0)
+      expect(reject).toHaveBeenCalledTimes(decision === 'rejected' ? 1 : 0)
+    }
+  )
+
   it('returns compact approval and rejection receipts without exposing their projections', async () => {
     const approvedPlanContext =
       '<open_science_protected_plan_context>\napproval=approved lifecycle=approved\nPlan details: $OPEN_SCIENCE_INPUT_DIR/plan.md\n</open_science_protected_plan_context>'

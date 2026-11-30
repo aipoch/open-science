@@ -499,6 +499,7 @@ inside `SplitButton`. Labels arrive translated from the caller.
 - `Cmd+B` on macOS and `Ctrl+B` on Windows/Linux toggle the Workspace sidebar. At mobile widths, the same shortcut toggles the navigation drawer.
 - Sessions nav uses `aria-label="Sessions"` and a scroll body `min-h-0 flex-1 overflow-y-auto py-1`.
 - Holding `Cmd` on macOS or `Ctrl` on Windows/Linux reveals numbered shortcut pills beside the first nine Sessions in their current visual order. `Cmd+1`–`Cmd+9` or `Ctrl+1`–`Ctrl+9` opens the matching Session; modal dialogs and modified Alt/Shift chords retain priority.
+- The Session toolbar offers Collapse all / Expand all on the leading edge, with view options and title search on the trailing edge. View options filter the four existing groups and sort within them by last update or locale-aware numeric title. Imported sources and their continuations stay together. The client remembers the sort mode across projects. Filters and disclosures apply to the current project view. A title query opens matching groups temporarily; clearing it restores browsing disclosures. Numbered shortcuts follow the filtered, expanded rows.
 - Session row wrapper owns hover/active visuals only: `group mx-1.5 rounded-md px-2.5 py-1.5 text-sm text-text-000 hover:bg-bg-300 select-none`; active adds `bg-bg-300`.
 - Session title button is the row click target: `flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left`.
 - Session titles stay still on one line with an ellipsis; the preview wraps the complete title. A right-edge gradient from transparent to the current row surface covers overflowing text and leaves the Session action trigger legible; it ends in `rail-card-bg` at rest and `bg-bg-300` on hovered or selected rows.
@@ -958,7 +959,7 @@ The upper-right pin toggles the current Session through the shared Session contr
 
 ### Settings
 
-- **Network / Notebook network access** retains shared Settings history and breadcrumbs. Explain
+- **Network / Agent & Notebook network** retains shared Settings history and breadcrumbs. Explain
   restricted public HTTPS reads and broad domain grants before the custom-public-domain editor.
   Built-in services use collapsed groups with explicit expand affordances; switches mean automatic
   access, while disabled groups require approval and required package services remain locked.

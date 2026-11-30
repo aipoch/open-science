@@ -1485,23 +1485,14 @@ it('does not navigate when restoring a completed import snapshot', async () => {
 })
 
 it.each([false, true])(
-  'navigates once after confirmation even with another receipt (%s)',
+  'navigates once after automatic import even with another receipt (%s)',
   async (receiving) => {
     const operation: PackageOperationSnapshot = {
       id: 'confirmed-import',
       kind: 'import',
-      state: 'awaiting-selection',
-      progress: { phase: 'confirming' },
-      importTarget: { projectId: 'target' },
-      importPreview: {
-        title: 'Source',
-        projectName: 'Source',
-        branchCount: 1,
-        messageCount: 1,
-        fileCount: 0,
-        totalBytes: 1,
-        omissions: []
-      }
+      state: 'running',
+      progress: { phase: 'importing' },
+      importTarget: { projectId: 'target' }
     }
     const navigate = vi.spyOn(useNavigationStore.getState(), 'openSession').mockReturnValue(true)
     navigate.mockClear()
@@ -1516,7 +1507,6 @@ it.each([false, true])(
     })
     usePackageOperationStore.setState({ operation, open: true })
     await act(async () => root.render(<SessionPackageOperation />))
-    await act(async () => button('Import').click())
     const completed: PackageOperationSnapshot = {
       ...operation,
       state: 'succeeded',
@@ -1546,23 +1536,14 @@ it.each([false, true])(
 )
 
 it.each(['before-completion', 'during-project-refresh'])(
-  'does not reclaim navigation %s after import confirmation',
+  'does not reclaim navigation %s during automatic import',
   async (when) => {
     const operation: PackageOperationSnapshot = {
       id: 'background-confirmed-import',
       kind: 'import',
-      state: 'awaiting-selection',
-      progress: { phase: 'confirming' },
-      importTarget: { projectId: 'target' },
-      importPreview: {
-        title: 'Source',
-        projectName: 'Source',
-        branchCount: 1,
-        messageCount: 1,
-        fileCount: 0,
-        totalBytes: 1,
-        omissions: []
-      }
+      state: 'running',
+      progress: { phase: 'importing' },
+      importTarget: { projectId: 'target' }
     }
     const navigate = vi.spyOn(useNavigationStore.getState(), 'openSession').mockReturnValue(true)
     navigate.mockClear()
@@ -1579,7 +1560,6 @@ it.each(['before-completion', 'during-project-refresh'])(
     })
     usePackageOperationStore.setState({ operation, open: true })
     await act(async () => root.render(<SessionPackageOperation />))
-    await act(async () => button('Import').click())
     const leave = (): void =>
       useNavigationStore.setState((state) => ({
         explicitNavigationRevision: state.explicitNavigationRevision + 1
@@ -1918,6 +1898,31 @@ const sensitiveReview: PackageOperationSnapshot = {
     }
   ]
 }
+
+it.each([
+  { label: 'detected', evidence: sensitiveReview.sensitiveContent, warned: true },
+  { label: 'empty', evidence: [], warned: false },
+  { label: 'absent', evidence: undefined, warned: false }
+])('shows a saved package warning only for findings ($label)', async ({ evidence, warned }) => {
+  const operation: PackageOperationSnapshot = {
+    ...sensitiveReview,
+    state: 'succeeded',
+    progress: { phase: 'compressing' },
+    result: { filePath: '/tmp/saved.science' },
+    sensitiveExportReview: undefined,
+    sensitiveContent: evidence
+  }
+  vi.stubGlobal('api', {
+    sessions: { packageOperation: async () => operation, onPackageOperation: () => () => undefined }
+  })
+  usePackageOperationStore.setState({ operation, open: true })
+  await act(async () => root.render(<SessionPackageOperation />))
+  const text = document.body.textContent ?? ''
+  expect(text.includes('Package saved. Review sensitive content before sharing.')).toBe(warned)
+  expect(text.includes('Sensitive-content evidence')).toBe(warned)
+  if (!warned) expect(text).toContain('Session package exported')
+  expect(text).not.toContain('Export anyway')
+})
 
 it('requires fresh acknowledgement, sends the bound action once, and resets after failure', async () => {
   let reject!: (error: Error) => void
@@ -2669,7 +2674,7 @@ it('shows weighted overall import progress through checking, publication and suc
   await act(async () => root.render(<SessionPackageOperation />))
   const bar = (): Element | null => document.querySelector('[role="progressbar"]')
   expect(bar()?.getAttribute('aria-valuenow')).toBe('21')
-  expect(document.body.textContent).toContain('Preparing package preview…')
+  expect(document.body.textContent).toContain('Validating package…')
   expect(document.body.textContent).not.toContain('Stage 3 of 9')
   expect(bar()?.getAttribute('aria-label')).toBe('Overall import progress (estimated)')
   act(() =>
