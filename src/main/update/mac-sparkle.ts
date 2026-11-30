@@ -334,7 +334,8 @@ export class MacSparkleUpdate {
               !current.isDirectory() ||
               current.dev !== installed.dev ||
               current.ino !== installed.ino ||
-              current.ctimeNs !== installed.ctimeNs ||
+              // First launch can change bundle metadata (ctime) without replacing its contents.
+              current.mtimeNs !== installed.mtimeNs ||
               candidate.dev !== before.dev ||
               candidate.ino !== before.ino ||
               candidate.ctimeNs !== before.ctimeNs

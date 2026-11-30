@@ -1,9 +1,10 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto'
+import * as protection from './installation-protection'
 import { MacSparkleUpdate } from './mac-sparkle'
 import type { WindowsUpdateHandoff } from './windows-update-handoff'
 import { UPDATE_INSTALLATION_REQUIRED, UpdateLifecycleError } from '../../shared/update'
 import { EventEmitter } from 'node:events'
-import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { windowsDownloadPreference } from './windows-background-download'
@@ -168,19 +169,23 @@ describe('ElectronUpdaterStrategy', () => {
       const verifyBundle = vi.fn(async (path: string) => {
         expect((await stat(path)).isDirectory()).toBe(true)
       })
+      const exchange = vi.fn(() => {
+        if (scenario === 'handoff-failure') throw new Error('Replacement failed')
+      })
+      const admission = vi
+        .spyOn(protection, 'inspectInstallationAvailability')
+        .mockImplementation(async ({ replaceIfIdle }) => replaceIfIdle?.())
+      onTestFinished(() => admission.mockRestore())
       const sparkle = new MacSparkleUpdate(
         Buffer.from(publicKey.export({ format: 'jwk' }).x!, 'base64url').toString('base64'),
         directory,
         'arm64',
         source,
-        { exchange: vi.fn(), allowedProcessIds: () => [] },
+        { exchange, allowedProcessIds: () => [] },
         request,
         applyDelta,
         verifyBundle
       )
-      const install = vi.spyOn(sparkle, 'install').mockImplementation(async () => {
-        if (scenario === 'handoff-failure') throw new Error('Replacement failed')
-      })
       const recoverInstall = vi.fn(async () => ({}))
       const beforeInstallHandoff = vi.fn(async () => {})
       const strategy = createStrategy({
@@ -217,12 +222,14 @@ describe('ElectronUpdaterStrategy', () => {
       })
       expect(applyDelta).toHaveBeenCalledOnce()
       expect(verifyBundle).toHaveLastResolvedWith(undefined)
-      expect(install).not.toHaveBeenCalled()
+      expect(admission).not.toHaveBeenCalled()
       expect(await sparkle.prepare('0.3.0', new AbortController().signal)).toBe(ready.localPath)
+      // A metadata-only change on first macOS launch must not invalidate the installed directory.
+      if (process.platform !== 'win32') await chmod(source, 0o700)
       await strategy.apply({ relaunch: false })
       expect(applyDelta).toHaveBeenCalledOnce()
       expect(beforeInstallHandoff.mock.invocationCallOrder[0]).toBeLessThan(
-        install.mock.invocationCallOrder[0]
+        exchange.mock.invocationCallOrder[0]
       )
       expect(request).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
@@ -231,7 +238,7 @@ describe('ElectronUpdaterStrategy', () => {
         expect.anything()
       )
       if (scenario === 'success') {
-        expect(install).toHaveBeenCalledOnce()
+        expect(exchange).toHaveBeenCalledExactlyOnceWith(ready.localPath, source)
         expect(updater.quitAndInstall).not.toHaveBeenCalled()
       } else {
         expect(recoverInstall).toHaveBeenCalledOnce()
