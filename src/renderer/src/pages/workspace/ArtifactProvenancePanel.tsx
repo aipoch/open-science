@@ -436,10 +436,12 @@ const ExecutionEvidenceDetails = ({
 
 const CodeReconstructionUnavailableTip = ({
   reason,
-  versionNumber
+  versionNumber,
+  tooltipClassName
 }: {
   reason: CodeReconstructionUnavailableReason
   versionNumber?: number
+  tooltipClassName?: string
 }): React.JSX.Element => {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
@@ -491,7 +493,10 @@ const CodeReconstructionUnavailableTip = ({
           side="bottom"
           align="start"
           sideOffset={6}
-          className="max-h-[min(24rem,calc(100vh-2rem))] w-[340px] max-w-[calc(100vw-1rem)] overflow-auto overflow-x-hidden rounded-[10px] border border-border bg-bg-000 p-3 text-left text-xs text-text-000 shadow-menu"
+          className={cn(
+            'max-h-[min(24rem,calc(100vh-2rem))] w-[340px] max-w-[calc(100vw-1rem)] overflow-auto overflow-x-hidden rounded-[10px] border border-border bg-bg-000 p-3 text-left text-xs text-text-000 shadow-menu',
+            tooltipClassName
+          )}
         >
           <div className="space-y-2.5 whitespace-normal [overflow-wrap:anywhere]">
             <div className="flex items-start gap-2">
@@ -2225,6 +2230,7 @@ const ArtifactProvenancePanel = ({
                         key={provenanceKey + ':' + codeReconstructionState.reason}
                         reason={codeReconstructionState.reason}
                         versionNumber={selectedVersionDescriptor?.versionNumber}
+                        tooltipClassName={tooltipClassName}
                       />
                     ) : null}
                   </div>
