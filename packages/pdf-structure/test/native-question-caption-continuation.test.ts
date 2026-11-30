@@ -6,7 +6,7 @@ const module = await import(
   pathToFileURL(
     resolve(
       process.env.PDF_QUESTION_CONTINUATION_MODULE ??
-        'resources/literature-pdf-native-question-continuation.mjs'
+        'resources/caption/native-question-continuation.mjs'
     )
   ).href
 )

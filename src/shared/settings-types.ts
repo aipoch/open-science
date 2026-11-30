@@ -1,3 +1,5 @@
+import type { LocalProviderModel } from './local-provider-preset'
+import type { ProviderModel } from './configured-provider-model'
 import type { CatalogSnapshot, CatalogStatus, CatalogErrorCode } from '@aipoch/providers'
 import type { CodeBuddyAuthMode } from './codebuddy-subscription'
 import type {
@@ -15,7 +17,10 @@ import {
   type ModelProtocol,
   type ModelReasoningEffort,
   type OfficialVendorId,
-  type CustomReasoningEffortTransport
+  type CustomReasoningEffortTransport,
+  type CloudflareGateway,
+  type LocalProviderPresetId,
+  type ManualProviderConnection
 } from '@aipoch/providers'
 import { type ReasoningEffort } from './model-preference-contract'
 import type { LabModelCapabilities, LabView } from './lab'
@@ -167,8 +172,12 @@ export type ProviderView = {
   // Set for official-vendor providers: which vendor and (where applicable) which regional endpoint.
   vendorId?: OfficialVendorId
   region?: string
-  // Models selectable for this provider in the composer: the vendor catalog for official providers,
-  // or the single configured model for custom. Derived from the registry in main.
+  cloudflare?: CloudflareGateway
+  manualConnection?: ManualProviderConnection
+  localPresetId?: LocalProviderPresetId
+  localModels?: readonly LocalProviderModel[]
+  manualModels?: readonly ProviderModel[]
+  // Models selectable in the composer, projected by main from the provider configuration.
   models: string[]
   // Per-model protocol sets for app-managed providers whose catalog is heterogeneous (Lab). Absent
   // means the provider-level apiEndpoints apply to every model.
@@ -492,9 +501,10 @@ export type ProviderDraft = {
   name?: string
   baseUrl?: string
   model?: string
-  // Custom model token limits. `null` explicitly clears a saved override; omitted leaves it unchanged
-  // on partial edits. A provider with no context override resolves to 200k at runtime.
+  // Optional window for a custom gateway or manually configured official model. Null clears it.
+  // A partial edit retains the saved window only while the manual model and route still match.
   contextWindow?: number | null
+  // Custom model limits. Null clears an override; omission preserves it on partial edits.
   maxInputTokens?: number | null
   maxOutputTokens?: number | null
   supportsImageInput?: boolean
@@ -509,6 +519,11 @@ export type ProviderDraft = {
   // catalog then come from the registry rather than the draft's baseUrl.
   vendorId?: OfficialVendorId
   region?: string
+  cloudflare?: CloudflareGateway
+  manualConnection?: ManualProviderConnection
+  localPresetId?: LocalProviderPresetId | null
+  localModels?: readonly LocalProviderModel[]
+  manualModels?: readonly ProviderModel[]
   key?: string
 }
 
@@ -519,6 +534,8 @@ export type UpsertProviderRequest = ProviderDraft & {
   // renderer loaded it. It affects command semantics only and is never persisted.
   requireExisting?: boolean
   expectedConfigRevision?: number
+  /** Main-owned capability; IPC writers set this only for a local explicit test/save. */
+  allowInsecureHttp?: boolean
   // Explicitly refreshes an existing imported Codex subscription from the user's CLI profile.
   // Ordinary edits remain app-owned and never cross that external profile boundary.
   reimportCodexAuthentication?: boolean
@@ -550,6 +567,8 @@ export type ValidateProviderRequest = {
   draft?: ProviderDraft
   // Optional model override for validating a saved provider before that model becomes active.
   model?: string
+  /** Main-owned capability; never accepted from remote callers. */
+  allowInsecureHttp?: boolean
 }
 
 // Structured validation outcome so the renderer can render an actionable message per category.
@@ -567,6 +586,8 @@ export type ValidationCategory =
   | 'unknown'
 
 export type ValidateProviderResult = {
+  // The login process could not be launched locally, before account authorization.
+  cliLaunchFailed?: boolean
   // Exact prospective model and route tested by the edit/save operation.
   testedTarget?: ProviderValidationTarget
   ok: boolean
@@ -668,6 +689,8 @@ export type NodeInstallHint = {
 }
 
 export type InstallClaudeRequest = {
+  // Correlates a cancellable onboarding install without affecting installs started in Settings.
+  signInAttemptId?: string
   source: ClaudeInstallSource
   // Optional trusted-source preference for an explicit install request. Automatic setup omits this
   // field and lets the installer try the official registry and China-friendly mirror in order.
@@ -693,6 +716,8 @@ export type CodexInstallSource = Exclude<ClaudeInstallSource, 'official-script'>
 // Codex supports only an app-managed bundle or the upstream npm-global adapter. Authentication is
 // always provider API-key based; ChatGPT/local Codex login is intentionally absent.
 export type InstallCodexRequest = {
+  // Onboarding probes the pair before installing and can cancel its own attempt.
+  signInAttemptId?: string
   source: CodexInstallSource
 }
 

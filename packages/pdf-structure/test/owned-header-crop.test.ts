@@ -4,7 +4,7 @@ import { resolve } from './paths'
 import { readPdfFixture } from './read-fixture'
 
 const { recoverOwnedTableCrop, tableCaptionCropTop, completeRepeatedHorizontalRuleCarrierCrop } =
-  await import(pathToFileURL(resolve('resources/literature-pdf-table-geometry.mjs')).href)
+  await import(pathToFileURL(resolve('resources/table/geometry.mjs')).href)
 
 const repeatedRuleTail = (footerOverlap = 0): ReturnType<typeof JSON.parse> => {
   const lanes = [

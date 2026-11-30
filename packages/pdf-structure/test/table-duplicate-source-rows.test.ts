@@ -2,17 +2,15 @@ import { readPdfFixture } from './read-fixture'
 import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { mergeDuplicateSourceRows } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-row-repair.mjs')).href
+  pathToFileURL(resolve('resources/table/row-repair.mjs')).href
 )
 const { removeEmptyOverlappingRows } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-row-repair.mjs')).href
+  pathToFileURL(resolve('resources/table/row-repair.mjs')).href
 )
 const { recoverCaptionedRuledTables } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-regions.mjs')).href
+  pathToFileURL(resolve('resources/table/regions.mjs')).href
 )
 const { wholeHyphenatedHeaderFixture } = await import(
   pathToFileURL(resolve('test/fixtures/native-whole-hyphenated-header.mjs')).href
@@ -755,4 +753,25 @@ it('recovers a missing centered section only with matching peers and consecutive
   expect(result.unassigned).not.toContain(section)
   const changed = x.tokens.filter((i: { text: string }) => !i.text.startsWith('250 μg;'))
   expect(refineTable(x.table, changed, x.captions, [], x.rules).unassigned).toContain(section)
+})
+
+it('keeps printed count fragments in source order across consecutive duplicate bands', () => {
+  // The percentage suffix sits slightly higher than the count it follows.
+  const items = [
+    { text: 'Cohort', rect: [10, 3, 60, 13] },
+    { text: '10', rect: [110, 5, 126, 15] },
+    { text: '(50%)', rect: [130, 4, 170, 14] },
+    { text: '4', rect: [210, 3, 224, 13] }
+  ].map((item) => ({ ...item, height: 10, baseline: item.rect[3], horizontal: true }))
+  const rows = Array.from({ length: 3 }, () => ({ rect: [0, 0, 300, 20] }))
+  const repairs: string[] = []
+  mergeDuplicateSourceRows({
+    rows,
+    groups: [items],
+    items,
+    columnRects: [0, 100, 200].map((x) => [x, 0, x + 100, 20]),
+    repairs
+  })
+  expect(rows).toEqual([{ rect: [0, 3, 300, 15] }])
+  expect(repairs).toEqual(['duplicate-source-row-merged', 'duplicate-source-row-merged'])
 })

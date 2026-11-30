@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 import { readPdfFixture } from './read-fixture'
 const { mergeWrappedStubTails } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-row-repair.mjs')).href
+  pathToFileURL(resolve('resources/table/row-repair.mjs')).href
 )
 type Item = { text: string; horizontal: boolean; height: number; baseline: number; rect: number[] }
 type Input = {

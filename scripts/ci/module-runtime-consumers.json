@@ -1,4 +1,5 @@
 {
+  "build/mac-sparkle/driver.m": ["src/main/update/mac-sparkle.ts"],
   "packages/open-science/installation-startup.cjs": ["packages/open-science/launch-log.mjs"],
   "scripts/check-skill-package-boundary.mjs": [
     "src/main/skills/package-boundary.architecture.test.ts"
@@ -144,14 +145,14 @@
   ],
   "packages/pdf-structure/resources/host.mjs": ["packages/pdf-structure/src/engine.ts"],
   "packages/pdf-structure/resources/scratch.mjs": ["packages/pdf-structure/src/engine.ts"],
-  "packages/pdf-structure/resources/literature-pdf-extract.mjs": [
+  "packages/pdf-structure/resources/runtime/extract.mjs": [
     "packages/pdf-structure/resources/host.mjs"
   ],
-  "packages/pdf-structure/resources/literature-pdf-structure.mjs": [
-    "packages/pdf-structure/resources/literature-pdf-extract.mjs"
+  "packages/pdf-structure/resources/runtime/structure.mjs": [
+    "packages/pdf-structure/resources/runtime/extract.mjs"
   ],
-  "packages/pdf-structure/resources/literature-pdf-onnx.mjs": [
-    "packages/pdf-structure/resources/literature-pdf-extract.mjs"
+  "packages/pdf-structure/resources/runtime/onnx.mjs": [
+    "packages/pdf-structure/resources/runtime/extract.mjs"
   ],
   "packages/pdf-translation/resources/worker.mjs": [
     "packages/pdf-translation/src/writer.ts",

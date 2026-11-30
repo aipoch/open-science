@@ -2,11 +2,9 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 import { readPdfFixture } from './read-fixture'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { associateTableNotes } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-notes.mjs')).href
+  pathToFileURL(resolve('resources/table/notes/associate.mjs')).href
 )
 const fixture = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve(`test/fixtures/${name}.jsonl`))
@@ -387,13 +385,13 @@ it('recovers trailing intervals without borrowing text from the following page',
 
 it('requires complete source evidence before replacing paired numeric and narrative grids', async () => {
   const { recoverFollowupGrid } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-record-grid.mjs')).href
+    pathToFileURL(resolve('resources/table/grids/record-grid.mjs')).href
   )
   const { recoverBinaryComparisonGrid } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-binary-comparison-grid.mjs')).href
+    pathToFileURL(resolve('resources/table/grids/binary-comparison-grid.mjs')).href
   )
   const { recoverRuledNarrativeGrid } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-ruled-narrative-grid.mjs')).href
+    pathToFileURL(resolve('resources/table/grids/ruled-narrative-grid.mjs')).href
   )
   const a = fixture('perioperative-biomarkers-with-wrapped-significance')
   const missing = a.items.findIndex((i: { text: string }) => i.text === 'Preoperative')
@@ -514,7 +512,7 @@ it.each([
   'missing-caption'
 ])('rejects unsupported centered bullet groups: %s', async (kind) => {
   const { recoverRuledNarrativeGrid } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-ruled-narrative-grid.mjs')).href
+    pathToFileURL(resolve('resources/table/grids/ruled-narrative-grid.mjs')).href
   )
   const f = fixture('bulleted-survey-with-centered-factor-labels')
   const before = structuredClone(f)
@@ -553,7 +551,7 @@ it.each([
   ['grouped-correlations-with-wrapped-cohort-labels', '-0.156']
 ])('does not recover incomplete paired evidence in %s', async (name, missing) => {
   const { recoverFollowupGrid } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-record-grid.mjs')).href
+    pathToFileURL(resolve('resources/table/grids/record-grid.mjs')).href
   )
   const f = fixture(name)
   const items = f.items.filter((i: { text: string }) => i.text !== missing)
@@ -561,7 +559,7 @@ it.each([
 })
 it('requires the native review parent underline', async () => {
   const { recoverNativeHeaderGrid } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-native-header-grid.mjs')).href
+    pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
   )
   const f = fixture('tall-review-header-with-lettered-outcome-rows')
   expect(recoverNativeHeaderGrid(f.table, f.items, f.captions, [])).toBeUndefined()

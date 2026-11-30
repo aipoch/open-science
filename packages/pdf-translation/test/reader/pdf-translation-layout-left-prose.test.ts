@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
-import type { PdfLayoutTextItem } from '../../src/reader/layout.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
+import type { PdfLayoutTextItem } from '../../src/reader/layout/types.js'
 
 function fixture(fault = 'valid'): { items: PdfLayoutTextItem[]; body: number; label: number } {
   const run = (

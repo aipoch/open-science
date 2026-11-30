@@ -25,6 +25,7 @@ import {
 import { executionEvidenceSchema, readExecutionEvidence } from './execution-evidence'
 import * as storageUsage from '../storage/usage'
 import { sha256 } from '../artifacts/provenance-canonical'
+import { packageDiskReserveBytes } from './capacity'
 
 const directories: string[] = []
 
@@ -200,7 +201,9 @@ it('rejects cumulative expansion before creating an entry that exceeds free spac
   }
   const archive = join(directory, 'expansion.science')
   await writeFile(archive, Buffer.concat([...chunks, Buffer.alloc(1024)]))
-  const capacity = vi.spyOn(storageUsage, 'availableBytes').mockResolvedValue(2 * 1024 ** 3 + 800)
+  const capacity = vi
+    .spyOn(storageUsage, 'availableBytes')
+    .mockResolvedValue(packageDiskReserveBytes(1024) + 1024 - 1)
   const service = new SessionPackageService({
     storageRoot: directory,
     getClient: async () => {
@@ -298,7 +301,18 @@ it('deduplicates identical content objects in a self-contained package', async (
   )
   const archive = join(directory, 'deduplicated.science')
 
-  await writePackageArchive(directory, archive)
+  const progress = vi.fn()
+  await writePackageArchive(directory, archive, undefined, progress)
+  const totalBytes =
+    (await stat(join(directory, 'manifest.json'))).size +
+    Buffer.byteLength(session + records + readme) +
+    content.byteLength
+  const updates = progress.mock.calls.map(([update]) => update)
+  expect(updates[0]).toEqual({ phase: 'compressing', completedBytes: 0, totalBytes })
+  expect(updates.at(-1)).toEqual({ phase: 'compressing', completedBytes: totalBytes, totalBytes })
+  expect(
+    updates.some(({ completedBytes }) => completedBytes > 0 && completedBytes < totalBytes)
+  ).toBe(true)
   const extracted = join(directory, 'extracted')
   const manifest = await readPackageArchive(archive, extracted)
 

@@ -2759,65 +2759,83 @@ const loopTargetNames = (node: PyNode | null | undefined): string[] => {
   return node.type === 'Name' && node.id ? [node.id] : []
 }
 
+// Isolated and deterministic loops share the structural exclusions below.
+// Function definitions and loop exits have specialized visitors in isolated loops.
+const isolatedRejectedNodes = new Set([
+  'Delete',
+  'Import',
+  'ImportFrom',
+  'FunctionDef',
+  'AsyncFunctionDef',
+  'ClassDef',
+  'AsyncFor',
+  'While',
+  'Try',
+  'Match',
+  'With',
+  'AsyncWith',
+  'Break',
+  'Continue',
+  'Raise',
+  'Yield',
+  'YieldFrom'
+])
+const deterministicRejectedNodes = new Set([
+  ...isolatedRejectedNodes,
+  'NamedExpr',
+  'IfExp',
+  'BoolOp'
+])
+const effectOnlyRejectedNodes = new Set([
+  ...deterministicRejectedNodes,
+  'Assign',
+  'AnnAssign',
+  'AugAssign',
+  'If',
+  'For',
+  'ListComp',
+  'SetComp',
+  'DictComp',
+  'GeneratorExp',
+  'Lambda'
+])
+
 class EffectOnlyLoopBody extends NodeVisitor {
   safe = true
+
+  constructor(
+    private readonly rejectedNodes = effectOnlyRejectedNodes,
+    private readonly calculatedReturnName?: string
+  ) {
+    super()
+  }
+
   reject(): void {
     this.safe = false
   }
-  visit_Assign = this.reject
-  visit_AnnAssign = this.reject
-  visit_AugAssign = this.reject
-  visit_NamedExpr = this.reject
-  visit_Delete = this.reject
-  visit_Import = this.reject
-  visit_ImportFrom = this.reject
-  visit_FunctionDef = this.reject
-  visit_AsyncFunctionDef = this.reject
-  visit_ClassDef = this.reject
-  visit_Lambda = this.reject
-  visit_If = this.reject
-  visit_IfExp = this.reject
-  visit_BoolOp = this.reject
-  visit_For = this.reject
-  visit_AsyncFor = this.reject
-  visit_While = this.reject
-  visit_Try = this.reject
-  visit_Match = this.reject
-  visit_With = this.reject
-  visit_AsyncWith = this.reject
-  visit_ListComp = this.reject
-  visit_SetComp = this.reject
-  visit_DictComp = this.reject
-  visit_GeneratorExp = this.reject
-  visit_Break = this.reject
-  visit_Continue = this.reject
-  visit_Return = this.reject
-  visit_Raise = this.reject
-  visit_Yield = this.reject
-  visit_YieldFrom = this.reject
-}
 
-class DeterministicLoopBody extends EffectOnlyLoopBody {
-  visit_Assign = (node?: PyNode): void => {
-    if (node) this.genericVisit(node)
+  visit_Return(node: PyNode): void {
+    if (
+      !this.calculatedReturnName ||
+      !isPyNode(node.value) ||
+      node.value.type !== 'Name' ||
+      node.value.id !== this.calculatedReturnName
+    )
+      this.reject()
   }
-  visit_AnnAssign = this.visit_Assign
-  visit_AugAssign = this.visit_Assign
-  visit_If = this.visit_Assign
-  visit_For = this.visit_Assign
-  // Eager comprehensions are deterministic expressions; their temporary
-  // iteration scope is handled by Analyzer separately.
-  visit_ListComp = this.visit_Assign
-  visit_SetComp = this.visit_Assign
-  visit_DictComp = this.visit_Assign
-  visit_GeneratorExp = this.visit_Assign
-  // Lambda invocation and captures are checked separately by Analyzer.
-  visit_Lambda = this.visit_Assign
+
+  override genericVisit(node: PyNode): void {
+    if (this.rejectedNodes.has(node.type)) this.reject()
+    else super.genericVisit(node)
+  }
 }
 
 // Early exits do not make loop-local values escape. Scope and definite-assignment
 // checks below still reject values consumed after the loop or before initialization.
-class IsolatedLoopBody extends DeterministicLoopBody {
+class IsolatedLoopBody extends EffectOnlyLoopBody {
+  constructor() {
+    super(isolatedRejectedNodes)
+  }
   visit_FunctionDef = (node?: PyNode): void => {
     if (!node) return
     if (node.decorator_list?.length) {
@@ -2850,17 +2868,8 @@ class IsolatedLoopBody extends DeterministicLoopBody {
     }
     this.genericVisit(node)
   }
-  visit_NamedExpr = this.visit_Assign
   visit_Continue = (): void => {}
   visit_Break = (): void => {}
-  // Invocation effects are checked by the main analyzer. A lambda inside an
-  // eager, verified callback does not itself make loop temporaries escape.
-  visit_Lambda = this.visit_Assign
-  visit_IfExp = this.visit_Assign
-  visit_BoolOp = this.visit_Assign
-  visit_ListComp = this.visit_Assign
-  visit_SetComp = this.visit_Assign
-  visit_DictComp = this.visit_Assign
 }
 
 class LocalAggregationLoopBody extends EffectOnlyLoopBody {
@@ -2927,16 +2936,7 @@ const loopBodyWithTemporaryValues = (statements: PyNode[]): boolean =>
   })
 
 const deterministicLoopBody = (statements: PyNode[], calculatedReturnName?: string): boolean => {
-  const visitor = new DeterministicLoopBody()
-  if (calculatedReturnName)
-    visitor.visit_Return = (node?: PyNode): void => {
-      if (
-        !isPyNode(node?.value) ||
-        node.value.type !== 'Name' ||
-        node.value.id !== calculatedReturnName
-      )
-        visitor.reject()
-    }
+  const visitor = new EffectOnlyLoopBody(deterministicRejectedNodes, calculatedReturnName)
   for (const statement of statements) {
     visitor.visit(statement)
     if (!visitor.safe) return false
@@ -5395,10 +5395,6 @@ class Analyzer extends NodeVisitor {
       : this.isReadOnlyArithmeticCall(receiver)
   }
 
-  assignedNames(node: PyNode | null | undefined): string[] {
-    return loopTargetNames(node)
-  }
-
   recordPythonBinding(names: readonly string[]): void {
     for (const name of names) {
       if (this.localScopes.some((scope) => name in scope)) continue
@@ -5954,7 +5950,7 @@ class Analyzer extends NodeVisitor {
         taintedNamespaces: this.taintedNamespaces
       }
     )
-    const targetNames = (node.targets ?? []).flatMap((target) => this.assignedNames(target))
+    const targetNames = (node.targets ?? []).flatMap(loopTargetNames)
     const target = (node.targets ?? []).length === 1 ? node.targets![0] : undefined
     this.bindAssignmentValue(
       node,
@@ -5978,7 +5974,7 @@ class Analyzer extends NodeVisitor {
       node,
       node.target,
       isPyNode(node.value) ? node.value : undefined,
-      this.assignedNames(node.target)
+      loopTargetNames(node.target)
     )
     if (node.target) this.visit(node.target)
   }
@@ -5989,7 +5985,7 @@ class Analyzer extends NodeVisitor {
       node,
       node.target,
       isPyNode(node.value) ? node.value : undefined,
-      this.assignedNames(node.target)
+      loopTargetNames(node.target)
     )
     if (node.target) this.visit(node.target)
   }
@@ -6173,7 +6169,7 @@ class Analyzer extends NodeVisitor {
     )
     const structurallyNonempty = knownNonemptyIterableShape(node.iter)
     const scoped = this.scopedLoops.has(node)
-    const targetNames = this.assignedNames(node.target)
+    const targetNames = loopTargetNames(node.target)
     const stableIterator = this.knownStableIterator(node.iter)
     const isolatedConditionalNames = this.isolatedConditionalLoops.get(node)
     const body = Array.isArray(node.body) ? node.body : []
@@ -6197,7 +6193,7 @@ class Analyzer extends NodeVisitor {
           [...this.defined]
             .filter((name) => !this.conditionallyDefined.has(name))
             .concat(
-              this.assignedNames(node.target),
+              loopTargetNames(node.target),
               this.isolatedLoopEffects.flatMap((loop) => [...loop.initializedNames]),
               this.checkingFunction ? [] : [...this.contextualKernelNames]
             )
@@ -6256,7 +6252,7 @@ class Analyzer extends NodeVisitor {
       for (const loop of this.isolatedLoopEffects)
         for (const name of loop.initializedNames) localNames.add(name)
       if (node.iter) this.visit(node.iter)
-      const targetNames = this.assignedNames(node.target)
+      const targetNames = loopTargetNames(node.target)
       this.controlDepth += 1
       this.prepareAssignment(targetNames)
       this.recordPythonBinding(targetNames)
@@ -6496,7 +6492,7 @@ class Analyzer extends NodeVisitor {
         this.unresolvedFunctionCall = true
       this.visit(generator.iter)
       const sources = this.loopSourceNames(generator.iter)
-      const targetNames = this.assignedNames(generator.target)
+      const targetNames = loopTargetNames(generator.target)
       const targetTypes = this.loopLibraryTypes(generator.iter, targetNames)
       for (const [index, name] of targetNames.entries()) {
         scope[name] = sources[index] ?? sources[0]

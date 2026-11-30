@@ -47,13 +47,12 @@ const INSTALLED_BUT_NOT_DELIVERED_EVENTS = {} as const satisfies Record<
   true
 >
 
-// These functions exist on the real Electron preload API but the current AST generator does not
-// recognize their implementation shape or channel constants. T1b must make each omission explicit.
+// These Electron preload functions are intentionally desktop-only or use shapes the AST generator
+// does not recognize. T1b must make each omission explicit.
 const GENERATED_SOURCE_OMISSIONS = [
+  'acp.continueNotebookExecution',
   'update.openProcessManager',
-  'previewResources.cancelResearchVideoExport',
-  'previewResources.exportResearchVideo',
-  'previewResources.researchVideoExportProgress',
+  'researchVideo.onActivityChanged',
   'backgroundResultDelivery.getProjectActivity',
   'backgroundResultDelivery.getSessionActivity',
   'backgroundResultDelivery.onChanged',
@@ -236,8 +235,6 @@ const WEB_UNAVAILABLE_CHANNELS = [
 ] as const
 
 const REMOTE_LOCAL_ONLY_CHANNELS: GroupedInventory = {
-  'pdf-structure': ['read-cached', 'parse', 'cancel', 'read-thumbnail', 'clear-cache'],
-  'local-models': ['get-snapshot', 'install', 'cancel', 'remove', 'set-ocr-languages'],
   artifacts: ['open-file'],
   cli: ['install', 'uninstall'],
   compute: [
@@ -281,7 +278,13 @@ const REMOTE_LOCAL_ONLY_CHANNELS: GroupedInventory = {
   logs: ['get-status', 'open-file', 'reveal-in-folder'],
   'notebook-env': ['cancel', 'provision', 'repair'],
   notebook: ['export-ipynb', 'export-ipynb-all', 'process-monitor', 'terminate-monitored-process'],
+  'preview-resources': [
+    'cancel-research-video-export',
+    'export-research-video',
+    'research-video-progress'
+  ],
   'remote-access': ['probe'],
+  'research-video': ['active-sessions', 'remove'],
   sessions: [
     'fork',
     'export-package',

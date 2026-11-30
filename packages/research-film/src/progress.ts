@@ -46,4 +46,5 @@ export type ResearchVideoExportResult = {
   needsInstallation?: { downloadBytes: number }
   /** Present only after the MP4 has been verified and saved to the chosen destination. */
   filePath?: string
+  download?: { url: string; filename: string }
 }

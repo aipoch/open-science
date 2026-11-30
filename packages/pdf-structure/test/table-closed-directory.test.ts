@@ -2,9 +2,7 @@ import { readPdfFixture } from './read-fixture'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const load = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve(`test/fixtures/source-grids/${name}.jsonl`))
 it.each([
@@ -49,7 +47,7 @@ it.each(['no-rules', 'open-bottom', 'partial-divider', 'numeric-fields', 'wrappe
   'retains the fallback when closed-directory evidence is incomplete: %s',
   async (condition) => {
     const { recoverRuledHeaderGrid } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-ruled-stub-grid.mjs')).href
+      pathToFileURL(resolve('resources/table/grids/ruled-stub-grid.mjs')).href
     )
     const x = load('closed-directory-headerless-continuation')
     const grid = recoverRuledHeaderGrid(x.table, x.tokens, x.captions, x.rules)

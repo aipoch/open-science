@@ -3,6 +3,7 @@ import {
   type ProviderCatalogState
 } from '../../shared/provider-model-catalog-codec'
 import {
+  availableOfficialModelIds,
   isCatalogModelAvailable,
   KILO_FREE_MODEL_ID,
   resolveOfficialModelCatalog
@@ -13,7 +14,12 @@ import { isAbsolute } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { createLogger } from '@aipoch/diagnostics/node'
 import { BootstrapError } from '../../shared/bootstrap'
-import { getOfficialVendor } from '@aipoch/providers'
+import {
+  configuredProviderConnectionKind,
+  getOfficialVendor,
+  sameConfiguredProviderConnection,
+  selectConfiguredModelId
+} from '@aipoch/providers'
 import type { LanguagePreference } from '../../shared/locale'
 import type { PackageMirror } from '../../shared/mirror'
 import type { ReasoningEffort } from '../../shared/model-preference-contract'
@@ -24,7 +30,11 @@ import {
 } from '../../shared/network-proxy'
 import type { NotebookLanguage } from '../../shared/notebook-language-contract'
 import { normalizeNotebookNetworkSettings } from '../../shared/notebook-network'
-import { type NotebookNetworkSettings } from '../../shared/notebook-network-settings'
+import {
+  trustedDestinationId,
+  type NotebookNetworkSettings,
+  type TrustedPrivateDestination
+} from '../../shared/notebook-network-settings'
 import type { RuntimeEnablement } from '../../shared/notebook-runtime'
 import type { PermissionProfileId } from '../../shared/permission-profiles'
 import type {
@@ -75,6 +85,7 @@ import {
 } from './subagent-model-settings'
 import type { StoredClassificationSettings } from './types'
 import {
+  type ApplySharedDestination,
   type StoredCodexInfo,
   type StoredComputeGrant,
   type StoredConnectors,
@@ -95,6 +106,93 @@ type LocalShellRuntimeWrite = Readonly<{
   settings: StoredSettings
   mutation: LocalShellRuntimeMutation
 }>
+
+const validationState = (
+  provider?: StoredProvider
+): Pick<StoredProvider, 'lastValidatedAt' | 'lastValidatedTarget' | 'lastValidationFailure'> => ({
+  lastValidatedAt: provider?.lastValidatedAt,
+  lastValidatedTarget: provider?.lastValidatedTarget,
+  lastValidationFailure: provider?.lastValidationFailure
+})
+
+// Only undo values that still belong to this save. Other settings can change while the
+// live policy is being applied, including independent provider and destination edits.
+const undoSharedProviderSave = (
+  current: StoredSettings,
+  before: StoredSettings,
+  saved: StoredSettings,
+  providerId: string,
+  destination: TrustedPrivateDestination
+): StoredSettings => {
+  const next = { ...current }
+  const savedProvider = saved.providers.find((row) => row.id === providerId)
+  const live = current.providers.find((row) => row.id === providerId)
+  const catalog = providerCatalogState(live)
+  const health = validationState(live)
+  // A refresh or health observation is independent of a configuration edit. Preserve a
+  // later configuration, and carry newer observations only onto a compatible restored target.
+  if (
+    savedProvider &&
+    live &&
+    isDeepStrictEqual(
+      { ...live, ...catalog, ...health },
+      { ...savedProvider, ...catalog, ...health }
+    )
+  ) {
+    const original = before.providers.find((row) => row.id === providerId)
+    if (original) {
+      const sameConnection =
+        original.baseUrl === savedProvider.baseUrl &&
+        sameCatalogTarget(original, savedProvider) &&
+        isDeepStrictEqual(original.apiEndpoints, savedProvider.apiEndpoints)
+      const restored = { ...original }
+      if (sameConnection && !isDeepStrictEqual(catalog, providerCatalogState(savedProvider)))
+        Object.assign(restored, catalog)
+      if (
+        sameConnection &&
+        original.model === savedProvider.model &&
+        isDeepStrictEqual(original.localModels, savedProvider.localModels) &&
+        !isDeepStrictEqual(health, validationState(savedProvider))
+      )
+        Object.assign(restored, health)
+      next.providers = current.providers.map((row) => (row === live ? restored : row))
+    } else {
+      next.providers = current.providers.filter((row) => row !== live)
+    }
+    if (
+      before.activeModel !== saved.activeModel &&
+      current.activeProviderId === providerId &&
+      current.activeModel === saved.activeModel
+    )
+      next.activeModel = before.activeModel
+  }
+  const matches = (row: TrustedPrivateDestination): boolean =>
+    !row.managedGrantId &&
+    row.hostname === destination.hostname &&
+    row.port === destination.port &&
+    row.protocol === destination.protocol
+  const original = before.notebookNetwork?.trustedPrivateDestinations?.find(matches)
+  const savedRule = saved.notebookNetwork?.trustedPrivateDestinations?.find(matches)
+  const rules = current.notebookNetwork?.trustedPrivateDestinations ?? []
+  const liveRule = rules.find(matches)
+  if (
+    savedRule &&
+    liveRule &&
+    !isDeepStrictEqual(original, savedRule) &&
+    isDeepStrictEqual(
+      { ...liveRule, id: trustedDestinationId(liveRule) },
+      { ...savedRule, id: trustedDestinationId(savedRule) }
+    )
+  ) {
+    next.notebookNetwork = normalizeNotebookNetworkSettings({
+      ...current.notebookNetwork,
+      trustedPrivateDestinations: original
+        ? rules.map((row) => (matches(row) ? original : row))
+        : rules.filter((row) => !matches(row))
+    })
+  }
+  return next
+}
 
 type ProviderValidationHistory = {
   firstCompatibleRevision: number
@@ -146,6 +244,8 @@ const sameCatalogTarget = (left: StoredProvider, right: StoredProvider): boolean
   left.type === right.type &&
   left.vendorId === right.vendorId &&
   left.region === right.region &&
+  sameConfiguredProviderConnection(left, right) &&
+  ((!left.cloudflare && !left.manualConnection) || left.model === right.model) &&
   left.keyRef === right.keyRef &&
   isDeepStrictEqual(left.catalogParameters ?? {}, right.catalogParameters ?? {})
 
@@ -230,19 +330,33 @@ class SettingsRepository {
   }
 
   /** Provision Kilo and select its free route when users skip onboarding. */
-  async addOnboardingKiloProvider(): Promise<void> {
+  async addOnboardingKiloProvider(framework?: AgentFrameworkId): Promise<void> {
     await this.mutate((settings) => {
-      if (settings.onboardingCompletedAt !== undefined) return settings
-      const existing = settings.providers.find(isKiloProvider)
-      if (!existing && settings.providers.length >= PROVIDER_RESOURCE_LIMITS.providers)
+      if (framework === undefined && settings.onboardingCompletedAt !== undefined) return settings
+      const existing = settings.providers.find(
+        (provider) => isKiloProvider(provider) && (framework === undefined || !provider.keyRef)
+      )
+      if (
+        framework !== undefined &&
+        (settings.agentFrameworkId !== framework ||
+          (settings.activeProviderId &&
+            (settings.activeProviderId !== existing?.id ||
+              settings.activeModel !== KILO_FREE_MODEL_ID)))
+      )
+        throw new BootstrapError('configuration_conflict')
+      if (!existing && settings.providers.length >= PROVIDER_RESOURCE_LIMITS.providers) {
+        if (framework !== undefined) throw new BootstrapError('configuration_conflict')
         return settings
+      }
       const provider = existing ?? createDefaultKiloProvider(settings)
       if (
         !resolveOfficialModelCatalog({ ...provider, hasKey: false }).some(
           (model) => model.id === KILO_FREE_MODEL_ID && isCatalogModelAvailable(model)
         )
-      )
+      ) {
+        if (framework !== undefined) throw new BootstrapError('runtime_unavailable')
         return settings
+      }
       return {
         ...settings,
         kiloDefaultInitialized: true,
@@ -324,7 +438,12 @@ class SettingsRepository {
     provider: StoredProvider,
     existingId?: string,
     configEdit?: {
+      expectedFramework?: AgentFrameworkId
+      createOnly?: boolean
       expectedConfigRevision?: number
+      applySharedDestination?: ApplySharedDestination
+      networkDestination?: TrustedPrivateDestination
+      previouslyShared?: boolean
       catalogBaseline?: ProviderCatalogState
       validationMatches?: (merged: StoredProvider) => boolean
       expectedValidationState?: Pick<
@@ -334,11 +453,19 @@ class SettingsRepository {
     },
     guard?: { expectedLabCatalogToken?: string; isCurrent?: () => boolean }
   ): Promise<StoredSettings> {
-    return this.mutate((settings) => {
+    let previous!: StoredSettings
+    const saved = await this.mutate((settings) => {
+      previous = settings
+      if (
+        configEdit?.expectedFramework !== undefined &&
+        settings.agentFrameworkId !== configEdit.expectedFramework
+      )
+        throw new BootstrapError('configuration_conflict')
       if (guard?.isCurrent && !guard.isCurrent()) {
         throw new Error('Lab catalog changed. The stale catalog was not written.')
       }
       const index = settings.providers.findIndex((existing) => existing.id === provider.id)
+      if (configEdit?.createOnly && index >= 0) throw new BootstrapError('configuration_conflict')
       if (existingId && !settings.providers.some(({ id }) => id === existingId))
         throw new Error('Provider no longer exists.')
       const source = settings.providers.find(({ id }) => id === (existingId ?? provider.id))
@@ -356,14 +483,7 @@ class SettingsRepository {
         throw new Error('Provider configuration changed. Your draft has not been saved.')
       if (
         configEdit?.expectedValidationState &&
-        !isDeepStrictEqual(
-          {
-            lastValidatedAt: source?.lastValidatedAt,
-            lastValidatedTarget: source?.lastValidatedTarget,
-            lastValidationFailure: source?.lastValidationFailure
-          },
-          configEdit.expectedValidationState
-        )
+        !isDeepStrictEqual(validationState(source), configEdit.expectedValidationState)
       ) {
         throw new Error(
           'Provider connection status changed. Your changes have not been saved. Test the connection again.'
@@ -414,20 +534,67 @@ class SettingsRepository {
             ? { ...provider, codexAutoUseHttps: true }
             : provider
       } else providers.push(provider)
+      const networkDestination = configEdit?.networkDestination
+      const rules = settings.notebookNetwork?.trustedPrivateDestinations ?? []
+      const existingRule =
+        networkDestination &&
+        rules.find(
+          (rule) =>
+            !rule.managedGrantId &&
+            rule.protocol === networkDestination.protocol &&
+            rule.hostname === networkDestination.hostname &&
+            rule.port === networkDestination.port
+        )
+      if (networkDestination && configEdit?.previouslyShared && !existingRule?.sharedWithAgent)
+        throw new Error('Network access changed. Test the connection again.')
+      const notebookNetwork = networkDestination
+        ? normalizeNotebookNetworkSettings({
+            ...settings.notebookNetwork,
+            trustedPrivateDestinations: existingRule
+              ? rules.map((rule) =>
+                  rule === existingRule ? { ...rule, sharedWithAgent: true } : rule
+                )
+              : [...rules, networkDestination]
+          })
+        : settings.notebookNetwork
+      let activeModel = settings.activeModel
+      if (
+        configEdit &&
+        settings.activeProviderId === provider.id &&
+        (provider.type === 'custom' || configuredProviderConnectionKind(provider.vendorId))
+      ) {
+        const availableIds =
+          provider.type === 'custom'
+            ? (provider.localModels?.map(({ id }) => id) ??
+              (provider.model ? [provider.model] : []))
+            : availableOfficialModelIds(provider)
+        // Apply explicit single-model edits to the current selection. Sessions keep their own pins.
+        const changedSingleModel =
+          provider.type === 'official' && !provider.manualModels && source?.model !== provider.model
+        if (changedSingleModel || !activeModel || !availableIds.includes(activeModel))
+          activeModel = selectConfiguredModelId(provider.model, availableIds)
+      }
       return {
         ...settings,
+        ...(networkDestination ? { notebookNetwork } : {}),
         providers,
-        // A custom provider has one model. Keep its active selection in the same save so
-        // validation and runtime resolution cannot keep using the model from before the edit.
-        ...(configEdit && provider.type === 'custom' && settings.activeProviderId === provider.id
-          ? { activeModel: provider.model }
-          : {}),
+        ...(activeModel !== settings.activeModel ? { activeModel } : {}),
         ...(isClaudeSubscriptionProvider(provider.type) &&
         isClaudeSubscriptionProviderId(provider.id)
           ? { claudeSubscriptionProviderId: provider.id }
           : {})
       }
     })
+    const destination = configEdit?.networkDestination
+    if (destination && configEdit.applySharedDestination) {
+      await configEdit.applySharedDestination(async () => {
+        const persisted = sanitizeSettings(saved)
+        await this.mutate((current) =>
+          undoSharedProviderSave(current, previous, persisted, provider.id, destination)
+        )
+      })
+    }
+    return saved
   }
 
   // Records a fetched catalog only while the provider still points at the target that produced it.
@@ -849,8 +1016,13 @@ class SettingsRepository {
 
   // Sets (or clears) the active provider pointer and its model, ignoring ids that do not exist. The
   // caller (service) resolves the concrete model, so an undefined model here clears it.
-  async setActiveProvider(id: string | undefined, model?: string): Promise<StoredSettings> {
+  async setActiveProvider(
+    id: string | undefined,
+    model?: string,
+    assertCurrent?: (settings: StoredSettings) => void
+  ): Promise<StoredSettings> {
     return this.mutate((settings) => {
+      assertCurrent?.(settings)
       if (id !== undefined && !settings.providers.some((provider) => provider.id === id)) {
         return settings
       }

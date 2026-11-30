@@ -82,18 +82,20 @@ tests of each changed path that has its own bounded selection. A rename joins on
 are bounded and selects both owners; deleted, type-changed, unmerged, unowned and global paths add
 no floor.
 See [Package workflows](package-workflows.md) for selection details.
-Desktop changes run the Windows
-mainline E2E journeys on one test runner, selected from the changed modules and their declared
-consumers: projects/sessions, conversation/approval, files/previews, Notebook analysis, and native
-Windows behavior. The Notebook journey uploads CSV data, runs real Python through the Agent/MCP
-path, previews the generated report, and resumes the saved research after relaunch. Only the Agent
-responses are deterministic; computation and persistence use the production application.
-Keep one reviewed `@pr-mainline-<group>` representative per group: project creation/relaunch,
-Agent Allow/Deny, uploaded Markdown editing/preview, real Python analysis/resumption, and
-Windows tray/second-launch lifecycle. New cases and additional variants stay untagged in
-complete scheduled/manual regression; adding a mainline tag requires CI policy review.
-The discovery guard asserts these five exact test identities to prevent silent growth.
-PR Windows E2E installs, builds and runs on one runner; the six-runner scheduled regression
+Desktop changes select Windows mainline E2E groups from the changed modules and their declared
+consumers. Each selected group runs its tagged cases on a Windows runner.
+
+| Mainline group   | Reviewed desktop cases                                                                                                                                                                                                   |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Projects (1)     | Create a project and find it in the home catalog after relaunch.                                                                                                                                                         |
+| Conversation (5) | Grant HTTP access, recover blocked drafts and sessions, allow and deny permissions, and resume a Plan-approved CSV analysis to publish its chosen cohort chart.                                                          |
+| Files (2)        | Edit an uploaded Markdown file and navigate its version diffs. Replace a published Markdown head and retain edits, restoration and drafts.                                                                               |
+| Notebook (1)     | Attach a CSV in a new project, plot its measurements in real Python, publish the chart as an Artifact Version and open it from the conversation. Reopen the chart after relaunch. Only the Agent's choices are scripted. |
+| Windows (1)      | Persist minimize-to-tray behavior across titlebar close, relaunch and Ctrl+W.                                                                                                                                            |
+
+The [discovery guard](../scripts/ci/windows-e2e-regression.test.ts) checks the exact test identities.
+New cases and additional variants stay untagged in complete scheduled/manual regression;
+adding a mainline tag requires CI policy review. The six-runner scheduled regression
 retains its shared setup snapshot. Selection uses the trusted base module owners and consumer graph and explains every chosen group
 in the preflight summary. Unknown/shared/build changes select all mainline groups, never complete
 E2E suites. Windows core checks remain blocking when selected. The trusted selector uses the existing module
@@ -224,6 +226,24 @@ Clients first acquire the capable updater via the existing blockmap. Subsequent 
 reuse the cached old installer, reconstruct the new installer in the pending cache and verify its
 SHA-512 and publisher. Cancel stops reconstruction. Missing patches, unsupported pairs or
 insufficient space use the existing download path.
+
+Stable macOS releases always publish the final stapled ZIP and its blockmap for arm64 and x64.
+The mirror reads the current and preceding stable blockmaps from the CDN before promoting the feed.
+PR Gate runs the ZIP differential smoke with a real MacUpdater on macOS.
+
+After installed-package qualification, release owners can enable standard Sparkle updates by setting
+the repository Actions variable `MAC_SPARKLE_PUBLIC_KEY` to the base64 Ed25519 public key and the
+Actions secret `MAC_SPARKLE_PRIVATE_KEY` to its Sparkle private key. The signed bridge release embeds
+the public key and framework. Subsequent releases generate a patch per eligible architecture from
+the previous stable release with the same key. Release checks the reconstructed app's signature,
+notarization ticket and code directory hash. Clearing the public variable returns future releases
+to ZIP/blockmap delivery. A key rotation uses another bridge release.
+
+The desktop caches one verified patch per installation under
+`~/Library/Caches/com.aipoch.open-science.sparkle/`. At handoff it records the attempted digest
+and removes the consumed patch. An interrupted or rejected handoff uses the ZIP path on the next
+download. Explicit restart restores the stopped service and rechecks installation admission before
+retrying with a ZIP. Ordinary quit leaves that download for the next launch.
 
 Process Lifecycle runs its fixed source process collection daily on
 macOS, Linux and Windows at **19:23 UTC** (02:23 the next day in Asia/Saigon), even when the

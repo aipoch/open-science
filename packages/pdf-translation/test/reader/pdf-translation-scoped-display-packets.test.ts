@@ -7,21 +7,21 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import * as fontkit from 'fontkit'
 import { PDFDocument, PDFDict, PDFName } from 'pdf-lib'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
 import {
   nativeAlgorithmInkRegions,
   nativeTextFreeClipInkRegions
-} from '../../src/reader/native-source-geometry.js'
-import { nativeInkPageIdentity } from '../../src/reader/auxiliary-native-ink.js'
+} from '../../src/reader/native/source-geometry.js'
+import { nativeInkPageIdentity } from '../../src/reader/native/auxiliary-ink.js'
 import {
   nativeScopedDisplayOwners,
   nativeClosedMathGrammar
-} from '../../src/reader/native-display-packets.js'
-import { getPdfTranslationTextContent } from '../../src/reader/text-content.js'
+} from '../../src/reader/displays/display-packets.js'
+import { getPdfTranslationTextContent } from '../../src/reader/extraction/text-content.js'
 import {
   nativeLiteralMathCandidates,
   nativeLiteralMathOwners
-} from '../../src/reader/native-literal-math.js'
+} from '../../src/reader/displays/literal-math.js'
 
 type Request = Parameters<typeof nativeAlgorithmInkRegions>
 

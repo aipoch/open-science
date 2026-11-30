@@ -3,10 +3,10 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { recoverRuledHeaderBands } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-source-records.mjs')).href
+  pathToFileURL(resolve('resources/table/source-records.mjs')).href
 )
 const { populateTableCellText } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-cell-text.mjs')).href
+  pathToFileURL(resolve('resources/table/cell-text.mjs')).href
 )
 
 function fixture(): {

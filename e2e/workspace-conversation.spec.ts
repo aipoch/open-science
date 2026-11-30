@@ -5,6 +5,8 @@ import { dirname, join, resolve } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { JSHandle, Page } from 'playwright'
+import type { PersistedChatSession } from '../src/shared/session-persistence'
+import type { NotebookRunRecord } from '../src/shared/notebook'
 import { test } from './fixtures/electron-app'
 import { createProjectViaUi, homeNewProjectButton } from './fixtures/project'
 import { activatePermissionDecisionViaDom, submitPromptViaUi } from './fixtures/conversation'
@@ -168,10 +170,9 @@ test('keeps source icons inside table cells after expanding a message table', as
   await expect(fullscreen).toHaveCount(0)
 })
 
-test('expands the selected table across repeated portal lifecycles @pr-mainline-conversation', async ({
-  app
-}) => {
+test('expands the selected table across repeated portal lifecycles', async ({ app }) => {
   await app.completeOnboarding()
+  await expect.poll(() => app.page.evaluate(() => window.api.storage.detectActive())).toEqual([])
   const page = await app.configureFakeAgent()
   await createProject(page)
   await submitPromptViaUi(page, 'Expand distinct tables.')
@@ -450,6 +451,13 @@ test('persists Memory toggles after idle provider release and restart', async ({
 
   await submitPromptViaUi(page, USER_MESSAGE)
   await expect(page.getByText(AGENT_REPLY, { exact: true })).toBeVisible()
+  const sessionId = await page.evaluate(async () => (await window.api.acp.getState()).sessionId)
+  expect(sessionId).toBeTruthy()
+  const mainScopeMarkers = async (text: string): Promise<boolean[]> =>
+    (await app.readFakeAgentPrompts())
+      .filter((entry) => entry.sessionId === sessionId && entry.prompt.includes(text))
+      .map(({ prompt }) => prompt.includes('<open_science_main_agent_scope>'))
+  await expect.poll(() => mainScopeMarkers(USER_MESSAGE)).toEqual([false])
   await expect
     .poll(() => page.evaluate(async () => (await window.api.acp.getState()).sessionIds), {
       // The provider remains warm for 60 seconds after its last activity.
@@ -471,12 +479,18 @@ test('persists Memory toggles after idle provider release and restart', async ({
     })
 
   await page.keyboard.press('Escape')
+  const followUp = 'Summarize the fixture after the provider reconnects.'
+  await submitPromptViaUi(page, followUp)
+  await expect(page.getByText(AGENT_REPLY, { exact: true })).toHaveCount(2)
+  await expect.poll(() => mainScopeMarkers(followUp)).toEqual([false])
+  await expect.poll(() => page.evaluate(() => window.api.storage.detectActive())).toEqual([])
+
   page = await app.restart()
   await page
     .getByRole('region', { name: 'Recent sessions' })
     .getByRole('button', { name: USER_MESSAGE })
     .click()
-  await expect(page.getByText(AGENT_REPLY, { exact: true })).toBeVisible()
+  await expect(page.getByText(AGENT_REPLY, { exact: true })).toHaveCount(2)
 
   await page.getByRole('button', { name: /Agent controls:/ }).click()
   const restoredMemory = page.getByRole('menuitem', { name: 'Memory', exact: true })
@@ -1453,4 +1467,88 @@ test.describe('New conversation transition', () => {
     await sidebarRows.evaluate(({ observer }) => observer.disconnect())
     await capture('06-sidebar-after-new-session.png')
   })
+})
+
+test.describe('Notebook memory recovery from a new message', () => {
+  test.skip(
+    process.platform !== 'win32' || Boolean(process.env.OPEN_SCIENCE_E2E_EXECUTABLE),
+    'Uses the isolated Windows source-build memory sampler'
+  )
+
+  for (const outcome of ['execute', 'reply', 'pressured'] as const) {
+    test(`keeps the Notebook outcome for a new message with ${outcome}`, async ({ app }) => {
+      test.setTimeout(180_000)
+      await app.completeOnboarding()
+      const page = await app.configureFakeAgent()
+      await createProjectViaUi(page, 'Notebook memory recovery')
+      const readSession = (): Promise<PersistedChatSession> =>
+        page.evaluate(async () => (await window.api.sessions.loadAll()).sessions[0])
+      if (outcome === 'reply') {
+        await app.setNotebookMemorySample('healthy')
+        await submitPromptViaUi(page, 'Verify Notebook history before a memory continuation.')
+        await expect(page.getByText('The historical Notebook cell ran.')).toBeVisible()
+        await expect.poll(async () => (await readSession()).activeRun).toBeUndefined()
+      }
+
+      const directory = await app.createTestDirectory('notebook-continuation')
+      const gate = {
+        outcome,
+        proceed: join(directory, 'proceed'),
+        finish: join(directory, 'finish')
+      }
+      const original = 'Verify a Notebook memory refusal.'
+      await app.setNotebookMemorySample('pressured')
+      await submitPromptViaUi(page, `${original} Continuation fixture: ${JSON.stringify(gate)}`)
+      const notice = page.getByTestId('notebook-memory-notice')
+      await expect(notice).toBeVisible()
+      await expect(page.getByText('The original Notebook request was refused.')).toBeVisible()
+      await expect.poll(async () => (await readSession()).activeRun).toBeUndefined()
+      const before = await readSession()
+      const readRuns = (): Promise<NotebookRunRecord[]> =>
+        app.readNotebookFixtureRuns(before.projectId, before.id)
+      const priorRuns = await readRuns()
+      expect(priorRuns).toHaveLength(outcome === 'reply' ? 1 : 0)
+
+      if (outcome === 'reply') {
+        await notice.getByRole('button', { name: 'Manage Notebook resources' }).click()
+        await expect(page.getByRole('heading', { name: 'Notebook resources' })).toBeVisible()
+      } else {
+        await notice.getByRole('button', { name: 'Cancel' }).click()
+      }
+      await expect(notice).toBeHidden()
+
+      await app.setNotebookMemorySample('healthy')
+      const followUp = 'Try the Notebook again with a smaller dataset.'
+      await submitPromptViaUi(page, followUp)
+      await expect.poll(async () => (await readSession()).activeRun?.promptMessageId).toBeDefined()
+      const promptId = (await readSession()).activeRun!.promptMessageId
+      expect(await readRuns()).toEqual(priorRuns)
+
+      if (outcome === 'pressured') await app.setNotebookMemorySample('pressured')
+      await writeFile(gate.proceed, '')
+      if (outcome === 'execute') {
+        await expect.poll(readRuns).toEqual([
+          expect.objectContaining({
+            promptMessageId: promptId,
+            source: 'agent',
+            status: 'completed',
+            executionStarted: true,
+            script: 'return { marker: "memory-continuation-new-cell" }'
+          })
+        ])
+        await writeFile(gate.finish, '')
+        await expect(page.getByText('The new Notebook continuation cell ran.')).toBeVisible()
+      } else {
+        const reply =
+          outcome === 'reply'
+            ? 'Notebook status checked. Which dataset should I use?'
+            : 'Memory pressure prevented the continuation cell from running.'
+        await expect(page.getByText(reply)).toBeVisible()
+        expect(await readRuns()).toEqual(priorRuns)
+        if (outcome === 'pressured') await expect(notice).toBeVisible()
+      }
+      await expect.poll(async () => (await readSession()).activeRun).toBeUndefined()
+      expect((await readSession()).id).toBe(before.id)
+    })
+  }
 })

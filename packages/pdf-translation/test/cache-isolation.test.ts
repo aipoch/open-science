@@ -4,15 +4,15 @@ import { mkdtemp, readdir, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
-import { PdfTranslationPdfCache } from '../src/pdf-cache.js'
+import { PdfTranslationPdfCache } from '../src/storage/pdf-cache.js'
 import { PdfTranslationWriter } from '../src/writer.js'
-import type { TranslationCallerLease, TranslationWriteAdmission } from '../src/ports.js'
+import type { TranslationCallerLease, TranslationWriteAdmission } from '../src/contracts/ports.js'
 import type {
   PdfTranslationCheckpoint,
   PdfTranslationPdfRequest,
   PdfTranslationPdfResult,
   PdfTranslationRecordLayoutRequest
-} from '../src/contracts.js'
+} from '../src/contracts/contracts.js'
 
 const roots: string[] = []
 afterEach(async () => {

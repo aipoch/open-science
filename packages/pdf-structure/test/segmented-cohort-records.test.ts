@@ -3,14 +3,12 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { recoverSegmentedCohortHeaderBands, groupSourceRowsWithScripts } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-source-records.mjs')).href
+  pathToFileURL(resolve('resources/table/source-records.mjs')).href
 )
 const { repairWrappedTableRows, recoverProjectedSectionRows } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-row-repair.mjs')).href
+  pathToFileURL(resolve('resources/table/row-repair.mjs')).href
 )
 const load = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(
@@ -198,4 +196,52 @@ it.each([
   const before = structuredClone(f.rows)
   recoverProjectedSectionRows(f)
   expect(f.rows).toEqual(before)
+})
+
+it('uses a newly separated heading as a witness for the following section', () => {
+  const token = (
+    text: string,
+    x: number,
+    y: number
+  ): { text: string; rect: number[]; baseline: number; height: number; horizontal: boolean } => ({
+    text,
+    rect: [x, y, x + 10, y + 10],
+    baseline: y + 10,
+    height: 10,
+    horizontal: true
+  })
+  const groups = [5, 5.7, 5.5, 6.3].flatMap((x, n) => [
+    [token('Section', x, n * 24)],
+    [token('Low', 15, n * 24 + 12), token('3', 105, n * 24 + 12), token('4', 205, n * 24 + 12)]
+  ])
+  // The last heading aligns with the second and third. The third starts inside a count row.
+  const rows = [
+    [0, 0],
+    [1, 1],
+    [2, 2],
+    [3, 4],
+    [5, 6],
+    [7, 7]
+  ].map(([first, last]) => ({
+    rect: [0, first * 12, 300, last * 12 + 10]
+  }))
+  const repairs: string[] = []
+  recoverProjectedSectionRows({
+    rows,
+    groups,
+    items: groups.flat(),
+    columnRects: [0, 100, 200].map((x) => [x, 0, x + 100, 100]),
+    headers: [],
+    repairs
+  })
+  expect(rows.slice(3, 7)).toMatchObject([
+    { numericRecord: true, rect: [0, 36, 300, 47] },
+    { section: true, rect: [0, 47, 300, 58] },
+    { numericRecord: true, rect: [0, 60, 300, 71] },
+    { section: true, rect: [0, 71, 300, 82] }
+  ])
+  expect(repairs).toEqual([
+    'projected-section-record-separated',
+    'projected-section-record-separated'
+  ])
 })

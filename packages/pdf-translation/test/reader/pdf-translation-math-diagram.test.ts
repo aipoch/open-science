@@ -6,7 +6,7 @@ import * as fontkit from 'fontkit'
 import { PDFDict, PDFDocument, PDFName } from 'pdf-lib'
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
 import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
 
 // Anonymous four-node geometry reduced from a typeset commutative diagram.
 type TextItem = Extract<

@@ -5,7 +5,7 @@ const { anonymousSingleParentMathHeader } = await import(
   pathToFileURL(resolve('test/fixtures/single-parent-math-header.mjs')).href
 )
 const header = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-header-ownership.mjs')).href
+  pathToFileURL(resolve('resources/table/headers/native-header-ownership.mjs')).href
 )
 it('preserves a complete single parent and split-font mathematical stubs without relaxing ordinary tiers', async () => {
   const f = await anonymousSingleParentMathHeader()

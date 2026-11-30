@@ -1,3 +1,4 @@
+import type { NotebookExecutionRefusal } from '../execution-recovery'
 import type {
   NotebookMemoryRejectedEvent,
   NotebookMemoryPolicyChangedEvent,
@@ -27,6 +28,7 @@ import type {
   NotebookAvailableEvent,
   NotebookBackgroundRunLookupRequest,
   NotebookBackgroundTaskSnapshot,
+  NotebookRunFigureRequest,
   NotebookRunEvidenceRequest,
   NotebookRunEvidenceSnapshot,
   NotebookBackgroundRunResult,
@@ -112,6 +114,9 @@ export const contracts = {
   'notebook.onMemoryRejected': callable<
     (listener: AcpListener<NotebookMemoryRejectedEvent>) => RemoveListener
   >()('notebook', ['notebook:memory-rejected', EVENT]),
+  'notebook.onExecutionRefused': callable<
+    (listener: AcpListener<NotebookExecutionRefusal>) => RemoveListener
+  >()('notebook', ['notebook:execution-refused', EVENT]),
   'notebook.onMemoryPolicyChanged': callable<
     (listener: AcpListener<NotebookMemoryPolicyChangedEvent>) => RemoveListener
   >()('notebook', ['notebook:memory-policy-changed', EVENT]),
@@ -169,6 +174,10 @@ export const contracts = {
   'notebook.shutdown': callable<
     (request: NotebookSessionRequest) => Promise<{ sessionId: string; status: 'shutdown' }>
   >()('notebook', ['notebook:shutdown']),
+  'notebook.runFigure': callable<(request: NotebookRunFigureRequest) => Promise<string | null>>()(
+    'notebook',
+    ['notebook:run-figure']
+  ),
   'notebook.runEvidence': callable<
     (request: NotebookRunEvidenceRequest) => Promise<NotebookRunEvidenceSnapshot | null>
   >()('notebook', ['notebook:run-evidence']),

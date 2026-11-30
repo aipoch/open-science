@@ -1,7 +1,9 @@
+import { resolveProviderHttpAccess } from './provider-http-access'
 import { Readable } from 'node:stream'
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
 import { pipeline } from 'node:stream/promises'
 import { randomBytes } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import type { ServerResponse } from 'node:http'
 import { providerErrorExcerpt } from '@aipoch/providers/errors'
 import {
@@ -38,7 +40,8 @@ import {
 import {
   DEFAULT_MAX_PROVIDER_RESPONSE_BYTES,
   ResponseBodyLimitError,
-  fetchProviderRequest
+  fetchProviderRequest,
+  withProviderRequestPolicy
 } from '@aipoch/providers/transport'
 
 import { selectChatSkills } from './chat-skill-selector'
@@ -161,6 +164,7 @@ export class ResponsesToChatCompletionsBridge {
         catalog,
         target: {
           url: chatUrl(this.target.baseUrl),
+          isInsecureHttpAllowed: this.target.isInsecureHttpAllowed,
           ...(this.target.key ? { key: this.target.key } : {}),
           ...(this.target.model ? { model: this.target.model } : {}),
           ...(this.target.vendorId ? { vendorId: this.target.vendorId } : {}),
@@ -171,7 +175,11 @@ export class ResponsesToChatCompletionsBridge {
             ? { reasoningSupported: this.target.reasoningSupported }
             : {})
         },
-        fetchImpl: this.fetchImpl,
+        fetchImpl: withProviderRequestPolicy(
+          this.fetchImpl,
+          this.target.requestPolicy,
+          this.target.key
+        ),
         timeoutMs: this.options.skillSelectorTimeoutMs ?? 15_000,
         maxResponseBytes: this.options.maxResponseBytes ?? DEFAULT_MAX_PROVIDER_RESPONSE_BYTES,
         signal: signal
@@ -196,6 +204,7 @@ export class ResponsesToChatCompletionsBridge {
       this.target.vendorId !== target.vendorId ||
       this.target.reasoningEffortTransport !== target.reasoningEffortTransport ||
       this.target.reasoningSupported !== target.reasoningSupported ||
+      !isDeepStrictEqual(this.target.requestPolicy, target.requestPolicy) ||
       this.target.key !== target.key
     this.target = target
     if (changed) {
@@ -477,6 +486,8 @@ export class ResponsesToChatCompletionsBridge {
         ? { 'x-opencode-session': goSession, 'user-agent': 'open-science/codex-bridge' }
         : {})
     }
+    const upstreamUrl = chatUrl(target.baseUrl)
+    const allowInsecureHttp = await resolveProviderHttpAccess(target, upstreamUrl)
     const replay = this.deterministicErrors.get(replayKey)
     if (replay) {
       json(response, providerErrorClientStatus(replay.upstreamStatus), {
@@ -489,7 +500,13 @@ export class ResponsesToChatCompletionsBridge {
       return
     }
     const startedAt = Date.now()
-    const upstream = await fetchProviderRequest(this.fetchImpl, chatUrl(target.baseUrl), {
+    const fetchUpstream = withProviderRequestPolicy(
+      this.fetchImpl,
+      target.requestPolicy,
+      target.key
+    )
+    const upstream = await fetchProviderRequest(fetchUpstream, upstreamUrl, {
+      allowInsecureHttp,
       method: 'POST',
       headers,
       body: chatRequestBody,

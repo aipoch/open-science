@@ -8,7 +8,7 @@ import {
   createPdfTranslationSource,
   type PdfTranslation,
   type PdfTranslationResults
-} from '../../src/reader/source.js'
+} from '../../src/reader/extraction/source.js'
 
 const input = (): PdfTranslation => ({
   resourceRequestKey: 'version:0',

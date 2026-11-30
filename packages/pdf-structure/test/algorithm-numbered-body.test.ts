@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 const { findNativeAlgorithmCandidates } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-algorithm-native-body.mjs')).href
+  pathToFileURL(resolve('resources/display/algorithm-native-body.mjs')).href
 )
 
 function sample(scale = 0.98): ReturnType<typeof JSON.parse> {

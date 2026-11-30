@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import {
   shortMathContinuationPlans,
   applyShortMathContinuationPlans
-} from '../../src/reader/native-short-math-continuation.js'
+} from '../../src/reader/displays/short-math-continuation.js'
 type Content = Parameters<typeof shortMathContinuationPlans>[1]
 type Item = Extract<Content['items'][number], { str: string }>
 type Unit = {

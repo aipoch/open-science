@@ -1,0 +1,1752 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <!-- Static presentation of the Open-Science v1.3.4 desktop workspace. Markup and icons from its renderer. -->
+    <style>
+      /* RELEASE CSS */
+      #labAperture {
+        position: relative;
+        overflow: hidden;
+        background: __SCENE_BACKDROP__;
+      }
+      #world {
+        position: absolute;
+        left: 0;
+        top: 0;
+        display: block;
+        border: 0;
+        transform-origin: 0 0;
+        opacity: 0;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <main
+        tabindex="-1"
+        class="grid h-[100dvh] grid-rows-[auto_minmax(0,1fr)] overflow-hidden bg-bg-10 text-[13px] leading-normal text-text-000 md:h-screen md:p-[10px]"
+      >
+        <div></div>
+        <div class="relative flex h-full min-w-0">
+          <div
+            data-slot="resizable-panel-group"
+            class="flex h-full w-full has-[&gt;[data-separator=active]]:cursor-grabbing! [&amp;:has(&gt;[data-separator=active])_[data-resize-cursor]]:cursor-grabbing! -mr-[10px] min-w-0 flex-1"
+            data-group="true"
+            data-testid="_r_f_"
+            id="_r_f_"
+            style="
+              height: 100%;
+              width: 100%;
+              overflow: hidden;
+              display: flex;
+              flex-flow: row;
+              touch-action: pan-y;
+            "
+          >
+            <div
+              data-slot="resizable-panel"
+              data-panel="true"
+              data-testid="left-panel"
+              id="left-panel"
+              style="
+                min-height: 0px;
+                max-height: 100%;
+                height: auto;
+                min-width: 0px;
+                max-width: 100%;
+                width: auto;
+                border: 0px;
+                padding: 0px;
+                margin: 0px;
+                display: flex;
+                flex: 16 1 0px;
+                overflow: visible;
+              "
+            >
+              <div
+                class="min-w-0"
+                style="
+                  max-height: 100%;
+                  max-width: 100%;
+                  flex-grow: 1;
+                  overflow: auto;
+                  touch-action: pan-y;
+                "
+              >
+                <aside
+                  aria-label="Workspace navigation"
+                  data-mobile-open="false"
+                  class="z-10 flex h-full w-full min-w-0 flex-col overflow-hidden"
+                >
+                  <div
+                    class="m-[0.7px] flex min-h-0 flex-1 flex-col rounded-lg bg-rail-card-bg shadow-card"
+                  >
+                    <div class="px-3 pt-3">
+                      <div class="flex items-center">
+                        <button
+                          type="button"
+                          aria-label="All projects"
+                          title="All projects"
+                          class="grid h-7 w-5 shrink-0 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-bg-300 hover:text-text-000 transition-none"
+                        >
+                          <svg
+                            xmlns="http://www.w3.org/2000/svg"
+                            width="24"
+                            height="24"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            class="lucide lucide-chevron-left size-4"
+                            aria-hidden="true"
+                          >
+                            <path d="m15 18-6-6 6-6"></path>
+                          </svg></button
+                        ><button
+                          type="button"
+                          title="@@PROJECT@@"
+                          class="flex min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-lg py-1 pl-1 pr-2 text-left hover:bg-bg-300 data-[state=open]:bg-bg-300 font-serif text-[15px] font-bold tracking-[-0.02em] text-text-000 transition-none"
+                          id="radix-_r_h_"
+                          aria-haspopup="menu"
+                          aria-expanded="false"
+                          data-state="closed"
+                        >
+                          <span class="min-w-0 flex-1 truncate">@@PROJECT@@</span
+                          ><svg
+                            xmlns="http://www.w3.org/2000/svg"
+                            width="24"
+                            height="24"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            class="lucide lucide-chevron-down size-3.5 shrink-0 text-text-100"
+                            aria-hidden="true"
+                          >
+                            <path d="m6 9 6 6 6-6"></path>
+                          </svg></button
+                        ><button
+                          type="button"
+                          data-testid="workspace-sidebar-toggle"
+                          class="grid size-7 shrink-0 cursor-pointer place-items-center rounded-lg text-action-panel-toggle hover:bg-bg-300 transition-none"
+                          aria-label="Collapse sidebar panel"
+                          aria-expanded="true"
+                          aria-controls="left-panel"
+                          aria-keyshortcuts="Meta+B"
+                          title="Collapse sidebar panel"
+                        >
+                          <svg
+                            xmlns="http://www.w3.org/2000/svg"
+                            width="24"
+                            height="24"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            class="lucide lucide-panel-left size-4"
+                            aria-hidden="true"
+                          >
+                            <rect width="18" height="18" x="3" y="3" rx="2"></rect>
+                            <path d="M9 3v18"></path>
+                          </svg>
+                        </button>
+                      </div>
+                    </div>
+                    <nav aria-label="Sessions" class="flex min-h-0 flex-1 flex-col">
+                      <div class="flex h-9 items-center gap-1 px-1.5">
+                        <button
+                          type="button"
+                          class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left text-sm text-text-000 hover:bg-bg-300 disabled:cursor-not-allowed disabled:opacity-50 transition-none"
+                        >
+                          <span
+                            class="flex size-3.5 shrink-0 items-center justify-center"
+                            aria-hidden="true"
+                            ><svg
+                              xmlns="http://www.w3.org/2000/svg"
+                              width="24"
+                              height="24"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="2"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                              class="lucide lucide-plus size-3.5"
+                              aria-hidden="true"
+                            >
+                              <path d="M5 12h14"></path>
+                              <path d="M12 5v14"></path></svg></span
+                          ><span>New</span>
+                        </button>
+                      </div>
+                      <div class="flex h-9 items-center gap-1 px-1.5">
+                        <button
+                          type="button"
+                          class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left text-sm text-text-000 hover:bg-bg-300 transition-none"
+                        >
+                          <span
+                            class="flex size-3.5 shrink-0 items-center justify-center"
+                            aria-hidden="true"
+                            ><svg
+                              xmlns="http://www.w3.org/2000/svg"
+                              width="24"
+                              height="24"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="2"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                              class="lucide lucide-toolbox size-3.5"
+                              aria-hidden="true"
+                            >
+                              <path d="M16 12v4"></path>
+                              <path
+                                d="M16 6a2 2 0 0 1 1.414.586l4 4A2 2 0 0 1 22 12v7a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 .586-1.414l4-4A2 2 0 0 1 8 6z"
+                              ></path>
+                              <path d="M16 6V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"></path>
+                              <path d="M2 14h20"></path>
+                              <path d="M8 12v4"></path></svg></span
+                          ><span>Customize</span>
+                        </button>
+                      </div>
+                      <div class="flex h-9 items-center gap-1 px-1.5">
+                        <button
+                          type="button"
+                          class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left text-sm text-text-000 hover:bg-bg-300 disabled:cursor-not-allowed disabled:opacity-50 transition-none"
+                          aria-controls="right-panel"
+                          aria-pressed="false"
+                        >
+                          <span
+                            class="flex size-3.5 shrink-0 items-center justify-center"
+                            aria-hidden="true"
+                            ><svg
+                              xmlns="http://www.w3.org/2000/svg"
+                              width="24"
+                              height="24"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="2"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                              class="lucide lucide-files size-3.5"
+                              aria-hidden="true"
+                            >
+                              <path
+                                d="M15 2h-4a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V8"
+                              ></path>
+                              <path
+                                d="M16.706 2.706A2.4 2.4 0 0 0 15 2v5a1 1 0 0 0 1 1h5a2.4 2.4 0 0 0-.706-1.706z"
+                              ></path>
+                              <path
+                                d="M5 7a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 1.732-1"
+                              ></path></svg></span
+                          ><span>Files</span>
+                        </button>
+                      </div>
+                      <div class="flex h-9 items-center gap-1 px-1.5">
+                        <button
+                          type="button"
+                          class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left text-sm text-text-000 hover:bg-bg-300 disabled:cursor-not-allowed disabled:opacity-50 transition-none"
+                          aria-controls="right-panel"
+                          aria-pressed="false"
+                        >
+                          <span
+                            class="flex size-3.5 shrink-0 items-center justify-center"
+                            aria-hidden="true"
+                            ><svg
+                              xmlns="http://www.w3.org/2000/svg"
+                              width="24"
+                              height="24"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="2"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                              class="lucide lucide-cpu size-3.5"
+                              aria-hidden="true"
+                            >
+                              <path d="M12 20v2"></path>
+                              <path d="M12 2v2"></path>
+                              <path d="M17 20v2"></path>
+                              <path d="M17 2v2"></path>
+                              <path d="M2 12h2"></path>
+                              <path d="M2 17h2"></path>
+                              <path d="M2 7h2"></path>
+                              <path d="M20 12h2"></path>
+                              <path d="M20 17h2"></path>
+                              <path d="M20 7h2"></path>
+                              <path d="M7 20v2"></path>
+                              <path d="M7 2v2"></path>
+                              <rect x="4" y="4" width="16" height="16" rx="2"></rect>
+                              <rect x="8" y="8" width="8" height="8" rx="1"></rect></svg></span
+                          ><span>Compute</span>
+                        </button>
+                      </div>
+                      <div class="flex h-9 items-center gap-1 px-1.5">
+                        <button
+                          type="button"
+                          class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left text-sm text-text-000 hover:bg-bg-300 disabled:cursor-not-allowed disabled:opacity-50 transition-none"
+                          aria-expanded="false"
+                        >
+                          <span
+                            class="flex size-3.5 shrink-0 items-center justify-center"
+                            aria-hidden="true"
+                            ><svg
+                              xmlns="http://www.w3.org/2000/svg"
+                              width="24"
+                              height="24"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="2"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                              class="lucide lucide-clock size-3.5"
+                              aria-hidden="true"
+                            >
+                              <circle cx="12" cy="12" r="10"></circle>
+                              <path d="M12 6v6l4 2"></path></svg></span
+                          ><span>Schedule</span>
+                        </button>
+                      </div>
+                      <div class="flex h-9 items-center gap-1 px-1.5">
+                        <button
+                          type="button"
+                          class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left text-sm text-text-000 hover:bg-bg-300 disabled:cursor-not-allowed disabled:opacity-50 transition-none"
+                          aria-controls="right-panel"
+                          aria-pressed="false"
+                        >
+                          <span
+                            class="flex size-3.5 shrink-0 items-center justify-center"
+                            aria-hidden="true"
+                            ><svg
+                              xmlns="http://www.w3.org/2000/svg"
+                              width="24"
+                              height="24"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="2"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                              class="lucide lucide-book-open size-3.5"
+                              aria-hidden="true"
+                            >
+                              <path d="M12 7v14"></path>
+                              <path
+                                d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"
+                              ></path></svg></span
+                          ><span>Library</span>
+                        </button>
+                      </div>
+                      <div class="flex h-9 items-center gap-1 px-1.5">
+                        <button
+                          type="button"
+                          title="Resource center"
+                          class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left text-sm text-text-000 hover:bg-bg-300 disabled:cursor-not-allowed disabled:opacity-50 transition-none"
+                          aria-controls="right-panel"
+                          aria-pressed="false"
+                        >
+                          <svg
+                            xmlns="http://www.w3.org/2000/svg"
+                            width="24"
+                            height="24"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            class="lucide lucide-store size-3.5 shrink-0"
+                            aria-hidden="true"
+                          >
+                            <path d="M15 21v-5a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v5"></path>
+                            <path
+                              d="M17.774 10.31a1.12 1.12 0 0 0-1.549 0 2.5 2.5 0 0 1-3.451 0 1.12 1.12 0 0 0-1.548 0 2.5 2.5 0 0 1-3.452 0 1.12 1.12 0 0 0-1.549 0 2.5 2.5 0 0 1-3.77-3.248l2.889-4.184A2 2 0 0 1 7 2h10a2 2 0 0 1 1.653.873l2.895 4.192a2.5 2.5 0 0 1-3.774 3.244"
+                            ></path>
+                            <path d="M4 10.95V19a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8.05"></path></svg
+                          ><span class="min-w-0 truncate">Resource center</span>
+                        </button>
+                      </div>
+                      <div class="mx-2 my-1 h-px bg-border-300/15"></div>
+                      <div class="scrollbar-auto-hide min-h-0 flex-1 overflow-y-auto py-1">
+                        <details open="" data-section="Imported research" class="group/section">
+                          <summary
+                            class="flex cursor-pointer list-none items-center gap-1 px-2 pb-[5px] pt-3.5 text-[11px] font-medium text-muted-foreground outline-none [&amp;::-webkit-details-marker]:hidden focus-visible:text-text-000"
+                          >
+                            <svg
+                              xmlns="http://www.w3.org/2000/svg"
+                              width="24"
+                              height="24"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="2"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                              class="lucide lucide-chevron-right size-3 shrink-0 transition-transform group-open/section:rotate-90 motion-reduce:transition-none"
+                              aria-hidden="true"
+                            >
+                              <path d="m9 18 6-6-6-6"></path></svg
+                            ><span>Imported research</span>
+                          </summary>
+                          <div
+                            class="group relative mx-1.5 select-none rounded-md px-2.5 py-1.5 text-sm hover:bg-bg-300 transition-none bg-bg-300 text-text-000"
+                            data-session-preview="closed"
+                          >
+                            <div class="flex w-full min-w-0 items-center">
+                              <button
+                                type="button"
+                                id="sidebar-session-desktop-case-session"
+                                data-slot="session-open-button"
+                                title="Read-only"
+                                class="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left after:absolute after:inset-0 after:rounded-[inherit]"
+                                aria-current="page"
+                                aria-keyshortcuts="Meta+1 ArrowRight"
+                              >
+                                <span
+                                  class="inline-flex size-3 shrink-0 items-center justify-center"
+                                  aria-hidden="true"
+                                  ><span
+                                    class="size-[7px] shrink-0 rounded-full border border-text-100 bg-transparent"
+                                  ></span></span
+                                ><span class="sr-only">Session status: Idle</span
+                                ><span class="min-w-0 flex-1 truncate">@@SESSION@@</span
+                                ><span
+                                  role="img"
+                                  aria-label="Read-only"
+                                  class="relative z-[2] inline-flex size-4 shrink-0 items-center justify-center text-text-200 transition-opacity motion-reduce:transition-none group-hover:opacity-0 group-has-[:focus-visible]:opacity-0"
+                                  ><svg
+                                    xmlns="http://www.w3.org/2000/svg"
+                                    width="24"
+                                    height="24"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    stroke-width="1.75"
+                                    stroke-linecap="round"
+                                    stroke-linejoin="round"
+                                    class="lucide lucide-lock size-3.5"
+                                    aria-hidden="true"
+                                  >
+                                    <rect width="18" height="11" x="3" y="11" rx="2" ry="2"></rect>
+                                    <path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg
+                                ></span></button
+                              ><span
+                                aria-hidden="true"
+                                class="pointer-events-none absolute inset-y-0 right-0 z-[1] w-12 rounded-r-md bg-gradient-to-r from-transparent group-hover:via-bg-300 group-hover:to-bg-300 via-bg-300 to-bg-300"
+                              ></span
+                              ><button
+                                type="button"
+                                class="absolute right-1.5 top-1/2 z-10 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded text-text-100 opacity-0 transition-opacity duration-200 ease-out hover:!opacity-100 hover:bg-bg-400 hover:text-text-000 focus-visible:opacity-100 group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 data-[state=open]:opacity-100"
+                                aria-label="Open actions for @@SESSION@@"
+                                id="radix-_r_k_"
+                                aria-haspopup="menu"
+                                aria-expanded="false"
+                                data-state="closed"
+                              >
+                                <span
+                                  class="flex size-3.5 items-center justify-center"
+                                  aria-hidden="true"
+                                  ><svg
+                                    xmlns="http://www.w3.org/2000/svg"
+                                    width="24"
+                                    height="24"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    stroke-width="2"
+                                    stroke-linecap="round"
+                                    stroke-linejoin="round"
+                                    class="lucide lucide-ellipsis-vertical size-3.5"
+                                    aria-hidden="true"
+                                  >
+                                    <circle cx="12" cy="12" r="1"></circle>
+                                    <circle cx="12" cy="5" r="1"></circle>
+                                    <circle cx="12" cy="19" r="1"></circle></svg
+                                ></span>
+                              </button>
+                            </div>
+                          </div>
+                        </details>
+                      </div>
+                      <div class="relative shrink-0 px-2 pt-2">
+                        <div
+                          aria-hidden="true"
+                          class="pointer-events-none absolute inset-x-0 -top-12 h-12 bg-gradient-to-t from-rail-card-bg to-rail-card-bg/0"
+                        ></div>
+                        <div class="flex items-center gap-1 pb-2">
+                          <button
+                            type="button"
+                            class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-text-300 hover:bg-bg-300 hover:text-text-000 transition-none"
+                            aria-label="Settings"
+                          >
+                            <svg
+                              xmlns="http://www.w3.org/2000/svg"
+                              width="24"
+                              height="24"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="2"
+                              stroke-linecap="round"
+                              stroke-linejoin="round"
+                              class="lucide lucide-settings size-4"
+                              aria-hidden="true"
+                            >
+                              <path
+                                d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"
+                              ></path>
+                              <circle cx="12" cy="12" r="3"></circle>
+                            </svg>
+                          </button>
+                          <div class="relative inline-flex shrink-0">
+                            <button
+                              data-notification-bell-trigger="true"
+                              data-notification-bell-id="_r_m_"
+                              type="button"
+                              aria-label="Messages, no unread messages"
+                              aria-expanded="false"
+                              aria-controls="_r_m_"
+                              class="relative inline-flex shrink-0 items-center justify-center text-text-300 transition-colors duration-150 ease-out before:absolute before:-inset-1.5 before:content-[''] hover:bg-bg-300 hover:text-text-000 active:bg-bg-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg-000 md:before:hidden size-8 rounded-md"
+                              data-state="closed"
+                            >
+                              <svg
+                                xmlns="http://www.w3.org/2000/svg"
+                                width="24"
+                                height="24"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                class="lucide lucide-bell size-4"
+                                aria-hidden="true"
+                              >
+                                <path d="M10.268 21a2 2 0 0 0 3.464 0"></path>
+                                <path
+                                  d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"
+                                ></path>
+                              </svg>
+                            </button>
+                          </div>
+                          <a
+                            target="_blank"
+                            rel="noreferrer"
+                            aria-label="Star Open-Science on GitHub"
+                            data-variant="workspace"
+                            data-state="error"
+                            aria-busy="false"
+                            class="group/button inline-flex shrink-0 touch-manipulation items-center justify-center border bg-clip-padding text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,transform] duration-150 outline-none select-none motion-reduce:transition-none focus-visible:keyboard-focus active:not-aria-[haspopup]:translate-y-px motion-reduce:active:translate-y-0 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 [&amp;_svg:not([class*='size-'])]:size-4 aria-expanded:bg-muted aria-expanded:text-foreground h-8 gap-1.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 rounded-md border-border-200 bg-bg-000 px-2 text-text-100 hover:bg-bg-300 hover:text-text-000 [@media(pointer:coarse)]:h-11 github-star-cta"
+                            data-slot="button"
+                            data-size="default"
+                            ><svg
+                              viewBox="0 0 24 24"
+                              fill="currentColor"
+                              aria-hidden="true"
+                              class="size-4"
+                            >
+                              <path
+                                d="M12 .5C5.37.5 0 5.87 0 12.5c0 5.3 3.438 9.8 8.205 11.387.6.113.82-.26.82-.577 0-.285-.01-1.04-.015-2.04-3.338.725-4.042-1.61-4.042-1.61-.546-1.387-1.333-1.756-1.333-1.756-1.09-.745.083-.73.083-.73 1.205.085 1.84 1.237 1.84 1.237 1.07 1.835 2.807 1.305 3.492.998.108-.776.42-1.305.762-1.605-2.665-.303-5.467-1.332-5.467-5.93 0-1.31.468-2.38 1.236-3.22-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.3 1.23.957-.266 1.983-.4 3.003-.404 1.02.004 2.047.138 3.006.404 2.29-1.552 3.297-1.23 3.297-1.23.653 1.652.242 2.873.118 3.176.77.84 1.235 1.91 1.235 3.22 0 4.61-2.807 5.624-5.48 5.92.43.372.815 1.103.815 2.222 0 1.606-.014 2.9-.014 3.293 0 .32.216.694.825.576C20.565 22.296 24 17.797 24 12.5 24 5.87 18.63.5 12 .5z"
+                              ></path></svg
+                            ><span
+                              class="inline-flex items-center gap-1 text-xs font-medium tabular-nums text-muted-foreground"
+                              ><svg
+                                xmlns="http://www.w3.org/2000/svg"
+                                width="24"
+                                height="24"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                class="lucide lucide-star size-3 fill-transparent"
+                                aria-hidden="true"
+                              >
+                                <path
+                                  d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"
+                                ></path></svg></span
+                          ></a>
+                        </div>
+                      </div>
+                    </nav>
+                  </div>
+                </aside>
+              </div>
+            </div>
+            <div
+              data-slot="resizable-handle"
+              aria-label="Resize left panel"
+              aria-hidden="false"
+              aria-orientation="vertical"
+              class="relative flex w-px items-center justify-center bg-transparent outline-none aria-[orientation=horizontal]:h-px aria-[orientation=horizontal]:w-full after:absolute after:inset-y-0 after:left-1/2 after:-translate-x-1/2 after:content-[''] aria-[orientation=horizontal]:after:inset-x-0 aria-[orientation=horizontal]:after:inset-y-auto aria-[orientation=horizontal]:after:top-1/2 aria-[orientation=horizontal]:after:h-3 aria-[orientation=horizontal]:after:w-auto aria-[orientation=horizontal]:after:-translate-y-1/2 aria-[orientation=horizontal]:after:translate-x-0 before:pointer-events-none before:absolute before:top-1/2 before:left-1/2 before:z-10 before:-translate-x-1/2 before:-translate-y-1/2 before:rounded-full before:opacity-0 aria-[orientation=horizontal]:before:h-0.5 aria-[orientation=horizontal]:before:w-8 group/workspace-resize z-20 cursor-grab! hover:cursor-grab! data-[separator=active]:cursor-grabbing! after:w-5 before:[transform:translateY(var(--resize-handle-offset,0px))] before:h-12 before:max-h-full before:w-1.5 before:bg-primary hover:before:opacity-100 focus-visible:before:opacity-100 data-[separator=active]:before:opacity-100 transition-opacity duration-200 ease-out opacity-100"
+              data-separator="inactive"
+              data-testid="_r_p_"
+              id="_r_p_"
+              role="separator"
+              tabindex="0"
+              aria-controls="left-panel"
+              aria-valuemax="70"
+              aria-valuemin="0"
+              aria-valuenow="16"
+              style="flex: 0 0 auto; touch-action: none"
+            >
+              <span
+                aria-hidden="true"
+                class="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-text-200 opacity-0 group-hover/workspace-resize:opacity-100 group-focus-visible/workspace-resize:opacity-100 group-data-[separator=active]/workspace-resize:opacity-100"
+              ></span>
+            </div>
+            <div
+              data-slot="resizable-panel"
+              data-panel="true"
+              data-testid="main-content"
+              id="main-content"
+              style="
+                min-height: 0px;
+                max-height: 100%;
+                height: auto;
+                min-width: 0px;
+                max-width: 100%;
+                width: auto;
+                border: 0px;
+                padding: 0px;
+                margin: 0px;
+                display: flex;
+                flex: 31.196 1 0px;
+                overflow: visible;
+              "
+            >
+              <div
+                class="min-w-0"
+                style="
+                  max-height: 100%;
+                  max-width: 100%;
+                  flex-grow: 1;
+                  overflow: auto;
+                  touch-action: pan-y;
+                "
+              >
+                <section
+                  data-testid="workspace-file-drop-zone"
+                  class="relative flex h-full min-w-0 flex-col overflow-hidden bg-bg-10 p-[6px] pl-4 max-md:p-0"
+                  data-agent-running="false"
+                >
+                  <header
+                    data-testid="conversation-header"
+                    class="flex shrink-0 items-center gap-2 px-4 pb-3 pt-2 max-md:px-2 max-md:pb-2 max-md:pt-[max(env(safe-area-inset-top),0.5rem)]"
+                  >
+                    <button
+                      type="button"
+                      class="grid size-9 shrink-0 place-items-center rounded-lg text-text-300 hover:bg-surface-control-hover hover:text-text-000 md:hidden"
+                      aria-label="Open navigation"
+                    >
+                      <svg
+                        xmlns="http://www.w3.org/2000/svg"
+                        width="24"
+                        height="24"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        class="lucide lucide-menu size-5"
+                        aria-hidden="true"
+                      >
+                        <path d="M4 5h16"></path>
+                        <path d="M4 12h16"></path>
+                        <path d="M4 19h16"></path>
+                      </svg>
+                    </button>
+                    <h1 class="min-w-0 flex-1 text-[13px] font-semibold text-text-000">
+                      <button
+                        data-slot="button"
+                        data-variant="ghost"
+                        data-size="default"
+                        class="group/button inline-flex touch-manipulation items-center rounded-lg border border-transparent bg-clip-padding whitespace-nowrap duration-150 outline-none select-none motion-reduce:transition-none focus-visible:keyboard-focus active:not-aria-[haspopup]:translate-y-px motion-reduce:active:translate-y-0 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 [&amp;_svg:not([class*='size-'])]:size-4 hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:hover:bg-muted/50 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 h-auto min-h-8 min-w-0 max-w-[min(100%,20rem)] shrink justify-start gap-2 px-2 py-1 text-[13px] font-semibold text-text-000 transition-none max-md:min-h-11"
+                        aria-label="Session information: @@SESSION@@"
+                        type="button"
+                        aria-haspopup="dialog"
+                        aria-expanded="false"
+                        data-state="closed"
+                      >
+                        <span class="shrink-0 font-normal text-muted-foreground">@@NUMBER@@</span
+                        ><span class="truncate" title="@@SESSION@@">@@SESSION@@</span
+                        ><svg
+                          xmlns="http://www.w3.org/2000/svg"
+                          width="24"
+                          height="24"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          class="lucide lucide-chevron-down size-3.5 text-muted-foreground"
+                          aria-hidden="true"
+                        >
+                          <path d="m6 9 6 6 6-6"></path>
+                        </svg>
+                      </button>
+                    </h1>
+                    <button
+                      type="button"
+                      class="grid size-8 shrink-0 place-items-center rounded-lg text-text-300 transition-colors hover:bg-surface-control-hover hover:text-text-000 focus-visible:keyboard-focus"
+                      aria-label="Export diagnostics…"
+                      data-state="closed"
+                    >
+                      <svg
+                        xmlns="http://www.w3.org/2000/svg"
+                        width="24"
+                        height="24"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.75"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        class="lucide lucide-stethoscope size-4"
+                        aria-hidden="true"
+                      >
+                        <path d="M11 2v2"></path>
+                        <path d="M5 2v2"></path>
+                        <path d="M5 3H4a2 2 0 0 0-2 2v4a6 6 0 0 0 12 0V5a2 2 0 0 0-2-2h-1"></path>
+                        <path d="M8 15a6 6 0 0 0 12 0v-3"></path>
+                        <circle cx="20" cy="10" r="2"></circle>
+                      </svg></button
+                    ><span class="contents"
+                      ><button
+                        type="button"
+                        data-testid="session-header-menu-trigger"
+                        aria-label="Session actions"
+                        class="grid size-8 shrink-0 place-items-center rounded-lg text-text-300 transition-colors hover:bg-surface-control-hover hover:text-text-000 focus-visible:keyboard-focus aria-expanded:bg-surface-control-hover aria-expanded:text-text-000"
+                        id="radix-_r_v_"
+                        aria-haspopup="menu"
+                        aria-expanded="false"
+                        data-state="closed"
+                      >
+                        <svg
+                          xmlns="http://www.w3.org/2000/svg"
+                          width="24"
+                          height="24"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="1.75"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          class="lucide lucide-ellipsis size-4"
+                          aria-hidden="true"
+                        >
+                          <circle cx="12" cy="12" r="1"></circle>
+                          <circle cx="19" cy="12" r="1"></circle>
+                          <circle cx="5" cy="12" r="1"></circle>
+                        </svg></button
+                    ></span>
+                    <div class="relative inline-flex shrink-0">
+                      <button
+                        data-notification-bell-trigger="true"
+                        data-notification-bell-id="_r_12_"
+                        type="button"
+                        aria-label="Messages, no unread messages"
+                        aria-expanded="false"
+                        aria-controls="_r_12_"
+                        class="relative inline-flex size-9 shrink-0 items-center justify-center rounded-lg text-text-300 transition-colors duration-150 ease-out before:absolute before:-inset-1.5 before:content-[''] hover:bg-bg-300 hover:text-text-000 active:bg-bg-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg-000 md:before:hidden md:hidden"
+                        data-state="closed"
+                      >
+                        <svg
+                          xmlns="http://www.w3.org/2000/svg"
+                          width="24"
+                          height="24"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                          class="lucide lucide-bell size-4"
+                          aria-hidden="true"
+                        >
+                          <path d="M10.268 21a2 2 0 0 0 3.464 0"></path>
+                          <path
+                            d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"
+                          ></path>
+                        </svg>
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      class="flex size-7 shrink-0 items-center justify-center rounded-lg hover:bg-surface-control-hover md:hidden text-primary"
+                      aria-label="Collapse preview panel"
+                      aria-expanded="true"
+                      aria-controls="right-panel"
+                    >
+                      <svg
+                        xmlns="http://www.w3.org/2000/svg"
+                        width="24"
+                        height="24"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                        class="lucide lucide-panel-right size-4"
+                        aria-hidden="true"
+                      >
+                        <rect width="18" height="18" x="3" y="3" rx="2"></rect>
+                        <path d="M15 3v18"></path>
+                      </svg>
+                    </button>
+                  </header>
+                  <div
+                    data-slot="message-scroller"
+                    class="group/message-scroller flex size-full flex-col overflow-hidden relative min-h-0 flex-1 bg-bg-10"
+                    data-scrollable="start"
+                  >
+                    <div
+                      role="region"
+                      aria-label="Conversation"
+                      tabindex="0"
+                      data-slot="message-scroller-viewport"
+                      class="scrollbar-auto-hide scrollbar-message size-full min-h-0 min-w-0 scroll-fade-b scrollbar-gutter-stable overflow-y-auto overscroll-contain data-autoscrolling:scrollbar-thumb-transparent data-autoscrolling:scrollbar-track-transparent"
+                      data-scrollable="start"
+                    >
+                      <div
+                        role="log"
+                        aria-relevant="additions"
+                        data-slot="message-scroller-content"
+                        class="flex h-max min-h-full flex-col mx-auto w-full max-w-4xl gap-0 px-4 pb-[56px]"
+                      >
+                        <div
+                          data-scroll-anchor="false"
+                          data-slot="message-scroller-item"
+                          class="shrink-0 [contain-intrinsic-size:auto_10rem] [content-visibility:auto] min-w-0"
+                        >
+                          <div class="px-4 pb-1 md:px-6 pt-2">
+                            <div
+                              class="relative w-full max-w-[56rem] text-sm leading-relaxed text-text-000 md:text-[15px] select-text overflow-visible"
+                            >
+                              <div data-annotation-surface="true" class="relative rounded-md">
+                                <div class="contents">
+                                  <div class="agent-markdown-root max-w-full min-w-0">
+                                    <div
+                                      class="space-y-4 whitespace-normal [&amp;&gt;*:first-child]:mt-0 [&amp;&gt;*:last-child]:mb-0 agent-markdown prose prose-sm prose-p:my-1 prose-ul:my-1 prose-ol:my-1 prose-li:my-0.5 prose-headings:my-2"
+                                    >
+                                      <!-- NATIVE REPLY -->
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div
+                    data-testid="conversation-composer-dock"
+                    data-placement="bottom"
+                    class="relative shrink-0"
+                  >
+                    <div
+                      aria-hidden="true"
+                      data-testid="composer-surface-fade"
+                      class="pointer-events-none absolute inset-x-0 bg-gradient-to-t from-bg-10 to-bg-10/0 -top-12 h-12"
+                    ></div>
+                    <div
+                      class="px-2 pb-[max(env(safe-area-inset-bottom),0.5rem)] md:px-4 md:pb-[6px]"
+                    >
+                      <div class="mx-auto w-full max-w-4xl">
+                        <div class="px-1 md:px-3">
+                          <div class="relative">
+                            <div
+                              aria-hidden="true"
+                              data-testid="composer-card-backdrop"
+                              class="relative -mb-8 rounded-2xl bg-bg-200 pb-8"
+                            ></div>
+                            <section
+                              class="relative z-10 rounded-2xl border border-border-200/70 bg-bg-200 p-2.5"
+                              aria-label="Imported research history"
+                            >
+                              <div class="flex flex-wrap items-center gap-1.5">
+                                <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                                  <button
+                                    data-slot="button"
+                                    data-variant="outline"
+                                    data-size="sm"
+                                    class="group/button inline-flex shrink-0 touch-manipulation items-center justify-center border bg-clip-padding font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,transform] duration-150 outline-none select-none motion-reduce:transition-none focus-visible:keyboard-focus active:not-aria-[haspopup]:translate-y-px motion-reduce:active:translate-y-0 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 border-border bg-card text-foreground hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground h-7 gap-1 rounded-[min(var(--radius-md),12px)] in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&amp;_svg:not([class*='size-'])]:size-3.5 px-2 text-xs"
+                                  >
+                                    <svg
+                                      xmlns="http://www.w3.org/2000/svg"
+                                      width="24"
+                                      height="24"
+                                      viewBox="0 0 24 24"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      stroke-width="2"
+                                      stroke-linecap="round"
+                                      stroke-linejoin="round"
+                                      class="lucide lucide-message-square size-4"
+                                      aria-hidden="true"
+                                    >
+                                      <path
+                                        d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"
+                                      ></path></svg
+                                    >Discuss</button
+                                  ><button
+                                    data-slot="button"
+                                    data-variant="outline"
+                                    data-size="sm"
+                                    class="group/button inline-flex shrink-0 touch-manipulation items-center justify-center border bg-clip-padding font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,transform] duration-150 outline-none select-none motion-reduce:transition-none focus-visible:keyboard-focus active:not-aria-[haspopup]:translate-y-px motion-reduce:active:translate-y-0 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 border-border bg-card text-foreground hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground h-7 gap-1 rounded-[min(var(--radius-md),12px)] in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&amp;_svg:not([class*='size-'])]:size-3.5 px-2 text-xs"
+                                    aria-controls="right-panel"
+                                  >
+                                    <svg
+                                      xmlns="http://www.w3.org/2000/svg"
+                                      width="24"
+                                      height="24"
+                                      viewBox="0 0 24 24"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      stroke-width="2"
+                                      stroke-linecap="round"
+                                      stroke-linejoin="round"
+                                      class="lucide lucide-play size-4"
+                                      aria-hidden="true"
+                                    >
+                                      <path
+                                        d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"
+                                      ></path></svg
+                                    >View replay</button
+                                  ><span class="contents"
+                                    ><button
+                                      data-slot="button"
+                                      data-variant="outline"
+                                      data-size="sm"
+                                      class="group/button inline-flex shrink-0 touch-manipulation items-center justify-center border bg-clip-padding font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,transform] duration-150 outline-none select-none motion-reduce:transition-none focus-visible:keyboard-focus active:not-aria-[haspopup]:translate-y-px motion-reduce:active:translate-y-0 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 border-border bg-card text-foreground hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground h-7 gap-1 rounded-[min(var(--radius-md),12px)] px-2.5 text-[0.8rem] in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&amp;_svg:not([class*='size-'])]:size-3.5"
+                                      type="button"
+                                    >
+                                      <svg
+                                        xmlns="http://www.w3.org/2000/svg"
+                                        width="24"
+                                        height="24"
+                                        viewBox="0 0 24 24"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        stroke-width="2"
+                                        stroke-linecap="round"
+                                        stroke-linejoin="round"
+                                        class="lucide lucide-video size-4"
+                                        aria-hidden="true"
+                                      >
+                                        <path
+                                          d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"
+                                        ></path>
+                                        <rect x="2" y="6" width="14" height="12" rx="2"></rect></svg
+                                      >Generate research film
+                                    </button></span
+                                  >
+                                </div>
+                                <button
+                                  data-slot="button"
+                                  data-variant="default"
+                                  data-size="sm"
+                                  class="group/button inline-flex shrink-0 touch-manipulation items-center justify-center border border-transparent bg-clip-padding whitespace-nowrap transition-[color,background-color,border-color,box-shadow,transform] duration-150 outline-none select-none motion-reduce:transition-none focus-visible:keyboard-focus active:not-aria-[haspopup]:translate-y-px motion-reduce:active:translate-y-0 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 bg-primary text-primary-foreground hover:bg-primary/90 h-7 gap-1 rounded-[min(var(--radius-md),12px)] in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&amp;_svg:not([class*='size-'])]:size-3.5 w-full px-3 text-xs font-semibold sm:w-auto"
+                                >
+                                  <svg
+                                    xmlns="http://www.w3.org/2000/svg"
+                                    width="24"
+                                    height="24"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    stroke-width="2"
+                                    stroke-linecap="round"
+                                    stroke-linejoin="round"
+                                    class="lucide lucide-git-branch size-4"
+                                    aria-hidden="true"
+                                  >
+                                    <path d="M15 6a9 9 0 0 0-9 9V3"></path>
+                                    <circle cx="18" cy="6" r="3"></circle>
+                                    <circle cx="6" cy="18" r="3"></circle></svg
+                                  >Fork to continue
+                                </button>
+                              </div>
+                            </section>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              </div>
+            </div>
+            <div
+              data-slot="resizable-handle"
+              aria-label="Resize right panel"
+              aria-hidden="false"
+              aria-orientation="vertical"
+              class="relative flex w-px items-center justify-center outline-none aria-[orientation=horizontal]:h-px aria-[orientation=horizontal]:w-full after:absolute after:inset-y-0 after:left-1/2 after:-translate-x-1/2 after:content-[''] aria-[orientation=horizontal]:after:inset-x-0 aria-[orientation=horizontal]:after:inset-y-auto aria-[orientation=horizontal]:after:top-1/2 aria-[orientation=horizontal]:after:h-3 aria-[orientation=horizontal]:after:w-auto aria-[orientation=horizontal]:after:-translate-y-1/2 aria-[orientation=horizontal]:after:translate-x-0 before:pointer-events-none before:absolute before:top-1/2 before:left-1/2 before:z-10 before:-translate-x-1/2 before:-translate-y-1/2 before:rounded-full before:opacity-0 aria-[orientation=horizontal]:before:h-0.5 aria-[orientation=horizontal]:before:w-8 group/workspace-resize z-20 cursor-grab! hover:cursor-grab! data-[separator=active]:cursor-grabbing! after:w-5 before:[transform:translateY(var(--resize-handle-offset,0px))] before:h-12 before:max-h-full before:w-1.5 before:bg-primary hover:before:opacity-100 focus-visible:before:opacity-100 data-[separator=active]:before:opacity-100 transition-opacity duration-200 ease-out bg-border shadow-[1px_0_3px_rgba(30,28,24,0.08)] opacity-100"
+              data-separator="focus"
+              data-testid="_r_22_"
+              id="_r_22_"
+              role="separator"
+              tabindex="0"
+              aria-controls="main-content"
+              aria-valuemax="30"
+              aria-valuemin="31.196"
+              aria-valuenow="31.196"
+              style="flex: 0 0 auto; touch-action: none; --resize-handle-offset: -53px"
+            >
+              <span
+                aria-hidden="true"
+                class="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-text-200 opacity-0 group-hover/workspace-resize:opacity-100 group-focus-visible/workspace-resize:opacity-100 group-data-[separator=active]/workspace-resize:opacity-100"
+              ></span>
+            </div>
+            <div
+              data-slot="resizable-panel"
+              data-panel="true"
+              data-testid="right-panel-resizable"
+              id="right-panel-resizable"
+              style="
+                min-height: 0px;
+                max-height: 100%;
+                height: auto;
+                min-width: 0px;
+                max-width: 100%;
+                width: auto;
+                border: 0px;
+                padding: 0px;
+                margin: 0px;
+                display: flex;
+                flex: 52.804 1 0px;
+                overflow: visible;
+              "
+            >
+              <div
+                class="min-w-0"
+                style="
+                  max-height: 100%;
+                  max-width: 100%;
+                  flex-grow: 1;
+                  overflow: auto;
+                  touch-action: pan-y;
+                "
+              >
+                <div tabindex="-1" class="h-full min-h-0 outline-none">
+                  <div class="flex h-full min-h-0 flex-col">
+                    <aside
+                      id="right-panel"
+                      class="relative flex h-full min-w-0 w-full flex-col overflow-hidden bg-bg-10 py-[0.7px] min-h-0 flex-1"
+                    >
+                      <div
+                        data-testid="preview-panel-top-bar"
+                        class="flex min-w-0 w-full shrink-0 items-start pl-2 pr-14"
+                      >
+                        <div
+                          data-testid="preview-tab-strip"
+                          class="scrollbar-auto-hide scroll-fade-x flex min-w-0 flex-1 basis-0 shrink-0 items-center gap-1 overflow-x-auto pb-2"
+                          data-scroll-fade="none"
+                        >
+                          <div
+                            role="tablist"
+                            aria-label="Open previews"
+                            aria-orientation="horizontal"
+                            aria-owns="preview-tab-tool%3Aproject%3Afiles preview-tab-case-file"
+                            class="sr-only"
+                          ></div>
+                          <div
+                            role="presentation"
+                            class="group flex h-8 max-w-[160px] shrink-0 items-center gap-1.5 rounded-md pl-2 pr-1 text-[12px] transition-colors text-text-300 hover:bg-bg-200 hover:text-text-100"
+                          >
+                            <button
+                              type="button"
+                              role="tab"
+                              id="preview-tab-tool%3Aproject%3Afiles"
+                              aria-controls="preview-panel-tool%3Aproject%3Afiles"
+                              aria-selected="false"
+                              aria-keyshortcuts="Delete Backspace"
+                              tabindex="-1"
+                              class="flex min-w-0 items-center gap-1 self-stretch rounded-md px-1 text-left focus-visible:keyboard-focus focus-visible:-outline-offset-2"
+                              title="Files"
+                            >
+                              <svg
+                                xmlns="http://www.w3.org/2000/svg"
+                                width="24"
+                                height="24"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                class="lucide lucide-folder-open size-3.5 shrink-0"
+                                aria-hidden="true"
+                              >
+                                <path
+                                  d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"
+                                ></path></svg
+                              ><span class="min-w-0 truncate">Files</span></button
+                            ><button
+                              type="button"
+                              data-preview-close="Files"
+                              aria-label="Close preview of Files"
+                              title="Close preview of Files"
+                              tabindex="-1"
+                              class="flex size-5 shrink-0 items-center justify-center rounded-sm hover:bg-bg-000/60 focus-visible:keyboard-focus focus-visible:-outline-offset-2 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                            >
+                              <svg
+                                xmlns="http://www.w3.org/2000/svg"
+                                width="24"
+                                height="24"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                class="lucide lucide-x size-3.5"
+                                aria-hidden="true"
+                              >
+                                <path d="M18 6 6 18"></path>
+                                <path d="m6 6 12 12"></path>
+                              </svg>
+                            </button>
+                          </div>
+                          <div
+                            role="presentation"
+                            class="group flex h-8 max-w-[160px] shrink-0 items-center gap-1.5 rounded-md pl-2 pr-1 text-[12px] transition-colors bg-bg-300 text-text-000"
+                          >
+                            <button
+                              type="button"
+                              role="tab"
+                              id="preview-tab-case-file"
+                              aria-controls="preview-panel-case-file"
+                              aria-selected="true"
+                              aria-keyshortcuts="Delete Backspace"
+                              tabindex="0"
+                              class="flex min-w-0 items-center gap-1 self-stretch rounded-md px-1 text-left focus-visible:keyboard-focus focus-visible:-outline-offset-2"
+                              title="@@FILE@@"
+                            >
+                              <span
+                                class="inline-flex size-5 shrink-0 items-center justify-center rounded-md border border-border-200/60 bg-bg-200 p-0.5 text-text-300"
+                                aria-hidden="true"
+                                ><svg
+                                  xmlns="http://www.w3.org/2000/svg"
+                                  width="24"
+                                  height="24"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  stroke-width="2.4"
+                                  stroke-linecap="round"
+                                  stroke-linejoin="round"
+                                  class="lucide lucide-file-code-corner size-full"
+                                  aria-hidden="true"
+                                >
+                                  <path
+                                    d="M4 12.15V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2h-3.35"
+                                  ></path>
+                                  <path d="M14 2v5a1 1 0 0 0 1 1h5"></path>
+                                  <path d="m5 16-3 3 3 3"></path>
+                                  <path d="m9 22 3-3-3-3"></path></svg></span
+                              ><span
+                                data-testid="file-name-root"
+                                aria-label="@@FILE@@"
+                                dir="ltr"
+                                class="relative flex min-w-0 max-w-full items-center overflow-hidden whitespace-nowrap"
+                                style="unicode-bidi: isolate"
+                                ><span
+                                  aria-hidden="true"
+                                  class="pointer-events-none invisible absolute w-max whitespace-nowrap"
+                                ></span
+                                ><bdi data-testid="file-name-head" class="min-w-0 shrink truncate"
+                                  >@@STEM@@</bdi
+                                ><span data-testid="file-name-ellipsis" class="shrink-0"></span
+                                ><bdi data-testid="file-name-tail" class="shrink-0"></bdi
+                                ><span
+                                  data-testid="file-name-extension"
+                                  class="shrink-0 overflow-hidden text-ellipsis max-w-[50%]"
+                                  >@@EXT@@</span
+                                ></span
+                              ></button
+                            ><button
+                              type="button"
+                              data-preview-close="@@FILE@@"
+                              aria-label="Close preview of @@FILE@@"
+                              title="Close preview of @@FILE@@"
+                              tabindex="0"
+                              class="flex size-5 shrink-0 items-center justify-center rounded-sm hover:bg-bg-000/60 focus-visible:keyboard-focus focus-visible:-outline-offset-2 opacity-100"
+                            >
+                              <svg
+                                xmlns="http://www.w3.org/2000/svg"
+                                width="24"
+                                height="24"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                class="lucide lucide-x size-3.5"
+                                aria-hidden="true"
+                              >
+                                <path d="M18 6 6 18"></path>
+                                <path d="m6 6 12 12"></path>
+                              </svg>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                      <div class="min-h-0 min-w-0 flex-1 pl-2 pr-1">
+                        <section
+                          data-testid="preview-card"
+                          role="tabpanel"
+                          id="preview-panel-case-file"
+                          aria-labelledby="preview-tab-case-file"
+                          tabindex="-1"
+                          class="flex h-full min-h-0 w-full flex-col overflow-hidden rounded-md bg-bg-000 shadow-card"
+                        >
+                          <div
+                            data-testid="preview-file-root"
+                            class="relative flex size-full min-h-0 flex-col overflow-hidden"
+                          >
+                            <header
+                              data-testid="preview-card-header"
+                              class="flex shrink-0 items-center gap-1 border-b border-border-300/50 px-2 h-8"
+                            >
+                              <span
+                                class="flex min-w-0 flex-1 items-center gap-1.5 text-[12px] font-medium text-text-000"
+                                data-state="closed"
+                                ><span
+                                  class="inline-flex size-5 shrink-0 items-center justify-center rounded-md border border-border-200/60 bg-bg-200 p-0.5 text-text-300"
+                                  aria-hidden="true"
+                                  ><svg
+                                    xmlns="http://www.w3.org/2000/svg"
+                                    width="24"
+                                    height="24"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    stroke-width="2.4"
+                                    stroke-linecap="round"
+                                    stroke-linejoin="round"
+                                    class="lucide lucide-file-code-corner size-full"
+                                    aria-hidden="true"
+                                  >
+                                    <path
+                                      d="M4 12.15V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2h-3.35"
+                                    ></path>
+                                    <path d="M14 2v5a1 1 0 0 0 1 1h5"></path>
+                                    <path d="m5 16-3 3 3 3"></path>
+                                    <path d="m9 22 3-3-3-3"></path></svg></span
+                                ><span class="min-w-0 flex-1"
+                                  ><span
+                                    data-testid="file-name-root"
+                                    aria-label="@@FILE@@"
+                                    dir="ltr"
+                                    class="relative flex min-w-0 max-w-full items-center overflow-hidden whitespace-nowrap flex-1"
+                                    style="unicode-bidi: isolate"
+                                    ><span
+                                      aria-hidden="true"
+                                      class="pointer-events-none invisible absolute w-max whitespace-nowrap"
+                                    ></span
+                                    ><bdi
+                                      data-testid="file-name-head"
+                                      class="min-w-0 shrink truncate"
+                                      >@@STEM@@</bdi
+                                    ><span
+                                      data-testid="file-name-extension"
+                                      class="shrink-0 overflow-hidden text-ellipsis"
+                                      >@@EXT@@</span
+                                    ></span
+                                  ></span
+                                ></span
+                              ><button
+                                data-slot="button"
+                                data-variant="ghost"
+                                data-size="icon-xs"
+                                class="group/button inline-flex shrink-0 touch-manipulation items-center justify-center border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,transform] duration-150 outline-none select-none motion-reduce:transition-none focus-visible:keyboard-focus active:not-aria-[haspopup]:translate-y-px motion-reduce:active:translate-y-0 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 hover:bg-muted aria-expanded:bg-muted aria-expanded:text-foreground dark:hover:bg-muted/50 size-6 rounded-[min(var(--radius-md),10px)] in-data-[slot=button-group]:rounded-lg [&amp;_svg:not([class*='size-'])]:size-3 text-text-000 hover:text-text-000"
+                                type="button"
+                                aria-label="Compare @@FILE@@ with its source version"
+                                disabled=""
+                                data-state="closed"
+                              >
+                                <svg
+                                  xmlns="http://www.w3.org/2000/svg"
+                                  width="24"
+                                  height="24"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  stroke-width="2"
+                                  stroke-linecap="round"
+                                  stroke-linejoin="round"
+                                  class="lucide lucide-file-diff"
+                                  aria-hidden="true"
+                                >
+                                  <path
+                                    d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"
+                                  ></path>
+                                  <path d="M9 10h6"></path>
+                                  <path d="M12 13V7"></path>
+                                  <path d="M9 17h6"></path>
+                                </svg></button
+                              ><span
+                                data-testid="download-tooltip-trigger"
+                                class="group/download inline-flex"
+                                data-state="closed"
+                                ><button
+                                  data-slot="button"
+                                  data-variant="ghost"
+                                  data-size="icon-xs"
+                                  class="group/button inline-flex shrink-0 touch-manipulation items-center justify-center border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,transform] duration-150 outline-none select-none motion-reduce:transition-none focus-visible:keyboard-focus active:not-aria-[haspopup]:translate-y-px motion-reduce:active:translate-y-0 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 aria-expanded:bg-muted aria-expanded:text-foreground dark:hover:bg-muted/50 size-6 rounded-[min(var(--radius-md),10px)] in-data-[slot=button-group]:rounded-lg [&amp;_svg:not([class*='size-'])]:size-3 text-text-000 hover:bg-muted hover:text-text-000 bg-transparent shadow-none"
+                                  type="button"
+                                  aria-label="Download @@FILE@@"
+                                  aria-busy="false"
+                                >
+                                  <span class="button-feedback"
+                                    ><svg
+                                      xmlns="http://www.w3.org/2000/svg"
+                                      width="24"
+                                      height="24"
+                                      viewBox="0 0 24 24"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      stroke-width="2"
+                                      stroke-linecap="round"
+                                      stroke-linejoin="round"
+                                      class="lucide lucide-download"
+                                      aria-hidden="true"
+                                    >
+                                      <path d="M12 15V3"></path>
+                                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                                      <path d="m7 10 5 5 5-5"></path></svg
+                                  ></span></button></span
+                              ><button
+                                data-slot="button"
+                                data-variant="ghost"
+                                data-size="icon-xs"
+                                class="group/button inline-flex shrink-0 touch-manipulation items-center justify-center border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,transform] duration-150 outline-none select-none motion-reduce:transition-none focus-visible:keyboard-focus active:not-aria-[haspopup]:translate-y-px motion-reduce:active:translate-y-0 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 hover:bg-muted aria-expanded:bg-muted aria-expanded:text-foreground dark:hover:bg-muted/50 size-6 rounded-[min(var(--radius-md),10px)] in-data-[slot=button-group]:rounded-lg [&amp;_svg:not([class*='size-'])]:size-3 text-text-000 hover:text-text-000"
+                                type="button"
+                                aria-label="Mention @@FILE@@"
+                                disabled=""
+                                aria-busy="false"
+                                data-state="closed"
+                              >
+                                <svg
+                                  xmlns="http://www.w3.org/2000/svg"
+                                  width="24"
+                                  height="24"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  stroke-width="2"
+                                  stroke-linecap="round"
+                                  stroke-linejoin="round"
+                                  class="lucide lucide-at-sign"
+                                  aria-hidden="true"
+                                >
+                                  <circle cx="12" cy="12" r="4"></circle>
+                                  <path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"></path>
+                                </svg></button
+                              ><button
+                                data-slot="button"
+                                data-variant="ghost"
+                                data-size="icon-xs"
+                                class="group/button inline-flex shrink-0 touch-manipulation items-center justify-center border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,transform] duration-150 outline-none select-none motion-reduce:transition-none focus-visible:keyboard-focus active:not-aria-[haspopup]:translate-y-px motion-reduce:active:translate-y-0 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 hover:bg-muted aria-expanded:bg-muted aria-expanded:text-foreground dark:hover:bg-muted/50 size-6 rounded-[min(var(--radius-md),10px)] in-data-[slot=button-group]:rounded-lg [&amp;_svg:not([class*='size-'])]:size-3 text-text-000 hover:text-text-000"
+                                type="button"
+                                aria-label="Open full screen preview of @@FILE@@"
+                                data-state="closed"
+                              >
+                                <svg
+                                  xmlns="http://www.w3.org/2000/svg"
+                                  width="24"
+                                  height="24"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  stroke-width="2"
+                                  stroke-linecap="round"
+                                  stroke-linejoin="round"
+                                  class="lucide lucide-maximize2 lucide-maximize-2"
+                                  aria-hidden="true"
+                                >
+                                  <path d="M15 3h6v6"></path>
+                                  <path d="m21 3-7 7"></path>
+                                  <path d="m3 21 7-7"></path>
+                                  <path d="M9 21H3v-6"></path>
+                                </svg></button
+                              ><button
+                                data-slot="button"
+                                data-variant="ghost"
+                                data-size="icon-xs"
+                                class="group/button inline-flex shrink-0 touch-manipulation items-center justify-center border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,transform] duration-150 outline-none select-none motion-reduce:transition-none focus-visible:keyboard-focus active:not-aria-[haspopup]:translate-y-px motion-reduce:active:translate-y-0 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 hover:bg-muted aria-expanded:bg-muted aria-expanded:text-foreground dark:hover:bg-muted/50 size-6 rounded-[min(var(--radius-md),10px)] in-data-[slot=button-group]:rounded-lg [&amp;_svg:not([class*='size-'])]:size-3 text-text-000 hover:text-text-000"
+                                type="button"
+                                aria-label="Close preview of @@FILE@@"
+                                data-state="closed"
+                              >
+                                <svg
+                                  xmlns="http://www.w3.org/2000/svg"
+                                  width="24"
+                                  height="24"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  stroke-width="2"
+                                  stroke-linecap="round"
+                                  stroke-linejoin="round"
+                                  class="lucide lucide-x"
+                                  aria-hidden="true"
+                                >
+                                  <path d="M18 6 6 18"></path>
+                                  <path d="m6 6 12 12"></path>
+                                </svg>
+                              </button>
+                            </header>
+                            <div
+                              data-testid="managed-preview-version-navigation"
+                              class="flex h-9 shrink-0 items-center gap-2 border-b border-border-300/60 px-2"
+                            >
+                              <button
+                                data-slot="button"
+                                data-variant="ghost"
+                                data-size="icon-xs"
+                                class="group/button inline-flex shrink-0 touch-manipulation items-center justify-center border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,transform] duration-150 outline-none select-none motion-reduce:transition-none focus-visible:keyboard-focus active:not-aria-[haspopup]:translate-y-px motion-reduce:active:translate-y-0 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:hover:bg-muted/50 size-6 rounded-[min(var(--radius-md),10px)] in-data-[slot=button-group]:rounded-lg [&amp;_svg:not([class*='size-'])]:size-3"
+                                type="button"
+                                aria-label="Previous file version"
+                              >
+                                <svg
+                                  xmlns="http://www.w3.org/2000/svg"
+                                  width="24"
+                                  height="24"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  stroke-width="2"
+                                  stroke-linecap="round"
+                                  stroke-linejoin="round"
+                                  class="lucide lucide-chevron-left"
+                                  aria-hidden="true"
+                                >
+                                  <path d="m15 18-6-6 6-6"></path>
+                                </svg></button
+                              ><span class="min-w-8 text-center text-xs font-medium text-text-000"
+                                >v@@VERSION@@</span
+                              ><button
+                                data-slot="button"
+                                data-variant="ghost"
+                                data-size="icon-xs"
+                                class="group/button inline-flex shrink-0 touch-manipulation items-center justify-center border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-[color,background-color,border-color,box-shadow,transform] duration-150 outline-none select-none motion-reduce:transition-none focus-visible:keyboard-focus active:not-aria-[haspopup]:translate-y-px motion-reduce:active:translate-y-0 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:hover:bg-muted/50 size-6 rounded-[min(var(--radius-md),10px)] in-data-[slot=button-group]:rounded-lg [&amp;_svg:not([class*='size-'])]:size-3"
+                                type="button"
+                                aria-label="Next file version"
+                                disabled=""
+                              >
+                                <svg
+                                  xmlns="http://www.w3.org/2000/svg"
+                                  width="24"
+                                  height="24"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  stroke-width="2"
+                                  stroke-linecap="round"
+                                  stroke-linejoin="round"
+                                  class="lucide lucide-chevron-right"
+                                  aria-hidden="true"
+                                >
+                                  <path d="m9 18 6-6-6-6"></path>
+                                </svg>
+                              </button>
+                            </div>
+                            <div
+                              data-testid="preview-file-content-region"
+                              class="flex min-h-0 min-w-0 flex-1"
+                            >
+                              <div
+                                data-slot="resizable-panel-group"
+                                class="flex h-full w-full min-h-0 flex-1"
+                                data-group="true"
+                                data-testid="_r_2q_"
+                                id="_r_2q_"
+                                style="
+                                  height: 100%;
+                                  width: 100%;
+                                  overflow: hidden;
+                                  display: flex;
+                                  flex-flow: row;
+                                  touch-action: pan-y;
+                                "
+                              >
+                                <div
+                                  data-slot="resizable-panel"
+                                  data-panel="true"
+                                  data-testid="_r_2p_-content"
+                                  id="_r_2p_-content"
+                                  style="
+                                    min-height: 0px;
+                                    max-height: 100%;
+                                    height: auto;
+                                    min-width: 0px;
+                                    max-width: 100%;
+                                    width: auto;
+                                    border: 0px;
+                                    padding: 0px;
+                                    margin: 0px;
+                                    display: flex;
+                                    flex: 100 1 0px;
+                                    overflow: visible;
+                                  "
+                                >
+                                  <div
+                                    class="min-w-0"
+                                    style="
+                                      max-height: 100%;
+                                      max-width: 100%;
+                                      flex-grow: 1;
+                                      overflow: auto;
+                                      touch-action: pan-y;
+                                    "
+                                  >
+                                    <div
+                                      data-testid="preview-file-content-surface"
+                                      data-preview-action-menu-content="true"
+                                      class="block h-full min-h-0 min-w-0 flex-1 overflow-y-auto bg-bg-000"
+                                    >
+                                      <div class="flex size-full flex-col overflow-hidden bg-bg-10">
+                                        <div
+                                          data-research-video-export-toolbar="true"
+                                          class="flex min-w-0 shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border-300 bg-bg-000 px-3 py-2"
+                                        >
+                                          <div
+                                            class="flex items-center gap-1 rounded-md bg-bg-200 p-0.5"
+                                          >
+                                            <button
+                                              type="button"
+                                              aria-label="Show rendered HTML"
+                                              aria-pressed="true"
+                                              class="h-6 rounded px-2 text-[12px] transition-colors hover:bg-bg-000 hover:text-text-000 bg-bg-000 text-text-000 shadow-sm"
+                                            >
+                                              Render</button
+                                            ><button
+                                              type="button"
+                                              aria-label="Show HTML source"
+                                              aria-pressed="false"
+                                              class="h-6 rounded px-2 text-[12px] text-text-300 transition-colors hover:bg-bg-000 hover:text-text-000"
+                                            >
+                                              Source
+                                            </button>
+                                          </div>
+                                        </div>
+                                        <div
+                                          class="min-h-0 flex-1 border-0 bg-bg-000"
+                                          id="labAperture"
+                                        >
+                                          <!-- LIVE FRAME -->
+                                        </div>
+                                      </div>
+                                    </div>
+                                  </div>
+                                </div>
+                                <div
+                                  data-slot="resizable-handle"
+                                  aria-label="Resize provenance panel"
+                                  aria-hidden="true"
+                                  aria-disabled="true"
+                                  aria-orientation="vertical"
+                                  class="relative w-px items-center justify-center bg-transparent outline-none aria-[orientation=horizontal]:h-px aria-[orientation=horizontal]:w-full after:absolute after:inset-y-0 after:left-1/2 after:w-3 after:-translate-x-1/2 after:content-[''] aria-[orientation=horizontal]:after:inset-x-0 aria-[orientation=horizontal]:after:inset-y-auto aria-[orientation=horizontal]:after:top-1/2 aria-[orientation=horizontal]:after:h-3 aria-[orientation=horizontal]:after:w-auto aria-[orientation=horizontal]:after:-translate-y-1/2 aria-[orientation=horizontal]:after:translate-x-0 before:pointer-events-none before:absolute before:top-1/2 before:left-1/2 before:z-10 before:h-8 before:w-0.5 before:-translate-x-1/2 before:-translate-y-1/2 before:rounded-full before:bg-text-300 before:opacity-0 aria-[orientation=horizontal]:before:h-0.5 aria-[orientation=horizontal]:before:w-8 hover:before:opacity-60 focus-visible:before:opacity-60 data-[separator=active]:before:opacity-60 hidden"
+                                  data-separator="disabled"
+                                  data-testid="_r_2t_"
+                                  id="_r_2t_"
+                                  role="separator"
+                                  style="flex: 0 0 auto; cursor: not-allowed; touch-action: none"
+                                ></div>
+                                <div
+                                  data-slot="resizable-panel"
+                                  aria-hidden="true"
+                                  inert=""
+                                  data-panel="true"
+                                  data-testid="_r_2p_-provenance"
+                                  id="_r_2p_-provenance"
+                                  style="
+                                    min-height: 0px;
+                                    max-height: 100%;
+                                    height: auto;
+                                    min-width: 0px;
+                                    max-width: 100%;
+                                    width: auto;
+                                    border: 0px;
+                                    padding: 0px;
+                                    margin: 0px;
+                                    display: flex;
+                                    flex: 0 1 0px;
+                                    overflow: visible;
+                                  "
+                                >
+                                  <div
+                                    class="min-w-0"
+                                    style="
+                                      max-height: 100%;
+                                      max-width: 100%;
+                                      flex-grow: 1;
+                                      overflow: auto;
+                                      touch-action: pan-y;
+                                    "
+                                  ></div>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        </section>
+                      </div>
+                    </aside>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            data-testid="workspace-preview-toggle"
+            class="absolute right-2 top-0 z-40 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-primary/20 shadow-card backdrop-blur text-action-panel-toggle"
+            aria-label="Collapse preview panel"
+            aria-expanded="true"
+            aria-controls="right-panel"
+            title="Collapse preview panel"
+          >
+            <svg
+              xmlns="http://www.w3.org/2000/svg"
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              class="lucide lucide-panel-right size-4"
+              aria-hidden="true"
+            >
+              <rect width="18" height="18" x="3" y="3" rx="2"></rect>
+              <path d="M15 3v18"></path>
+            </svg>
+          </button>
+        </div>
+      </main>
+    </div>
+    <script>
+      const scene = document.getElementById('world')
+      window.addEventListener('message', (event) => {
+        const message = event.data
+        if (!message || !scene) return
+        if (event.source === parent && message.kind === 'tour-frame')
+          scene.contentWindow.postMessage(message, '*')
+        if (
+          event.source === scene.contentWindow &&
+          ['tour-ready', 'tour-painted', 'tour-error'].includes(message.kind)
+        )
+          parent.postMessage(message, '*')
+      })
+
+      // The desktop file tab keeps the extension and as many complete words as fit.
+      // Measure in the workspace's own font and layout, independent of the film zoom.
+      function fitFileName(root) {
+        const name = root.getAttribute('aria-label')
+        const measureNode = root.querySelector('[aria-hidden="true"]')
+        function measure(text) {
+          measureNode.textContent = text
+          const width = measureNode.getBoundingClientRect().width
+          measureNode.textContent = ''
+          return width
+        }
+        const dot = name.lastIndexOf('.')
+        const stem = dot > 0 ? name.slice(0, dot) : name,
+          extension = dot > 0 ? name.slice(dot) : ''
+        const natural = measure(name)
+        root.style.width = natural + 'px'
+        const available = root.getBoundingClientRect().width
+        const abbreviated = natural > available
+        let head = stem,
+          tail = ''
+        if (abbreviated) {
+          const budget = available - Math.min(measure(extension), available / 2) - measure('…')
+          const words = [
+            ...new Intl.Segmenter(undefined, { granularity: 'word' }).segment(
+              stem.replace(/[_\-.]/g, ' ')
+            )
+          ].filter(({ segment }) => !/^[_\s.\-]+$/u.test(segment))
+          const heads = words.map(({ index, segment }) => stem.slice(0, index + segment.length))
+          const tails = words
+            .slice()
+            .reverse()
+            .map(({ index }) => stem.slice(index))
+          const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+          const first = heads.find((part) => [...graphemes.segment(part)].length >= 3) ?? stem
+          const last = tails[0] ?? stem
+          const firstWidth = measure(first),
+            lastWidth = measure(last)
+          if (first.length + last.length < stem.length && firstWidth + lastWidth <= budget) {
+            const tailBudget = Math.min(Math.max(budget / 2, lastWidth), budget - firstWidth)
+            tail =
+              tails
+                .filter(
+                  (part) => part.length < stem.length - first.length && measure(part) <= tailBudget
+                )
+                .at(-1) ?? ''
+          }
+          head =
+            heads
+              .filter(
+                (part) =>
+                  part.length <= stem.length - tail.length &&
+                  measure(part) <= budget - measure(tail)
+              )
+              .at(-1) ?? ''
+          if (!head) {
+            for (const { segment } of graphemes.segment(stem)) {
+              if (measure(head + segment) > budget) break
+              head += segment
+            }
+          }
+        }
+        const headNode = root.querySelector('[data-testid="file-name-head"]')
+        const extensionNode = root.querySelector('[data-testid="file-name-extension"]')
+        headNode.textContent = head
+        const parts = [
+          ['file-name-ellipsis', abbreviated ? '…' : '', 'span'],
+          ['file-name-tail', tail, 'bdi']
+        ]
+        for (const [id, text, tag] of parts) {
+          let node = root.querySelector('[data-testid="' + id + '"]')
+          if (!node && text) {
+            node = document.createElement(tag)
+            node.dataset.testid = id
+            node.className = 'shrink-0'
+            root.insertBefore(node, extensionNode)
+          }
+          if (node) node.textContent = text
+        }
+        extensionNode.classList.toggle('max-w-[50%]', abbreviated)
+      }
+      function fitFileNames() {
+        document.querySelectorAll('[data-testid="file-name-root"]').forEach(fitFileName)
+      }
+      fitFileNames()
+      document.fonts.ready.then(fitFileNames)
+    </script>
+  </body>
+</html>

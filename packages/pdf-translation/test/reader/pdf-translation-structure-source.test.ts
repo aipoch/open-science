@@ -10,25 +10,25 @@ import { PDFDocument, PDFDict, PDFName, StandardFonts } from 'pdf-lib'
 import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import type { TextItem } from 'pdfjs-dist/types/src/display/api.js'
 import { parsePdfStructureResult, type PdfStructureResult } from '@aipoch/pdf-structure/result'
-import { applyCachedPdfStructureSources } from '../../src/reader/structure-source.js'
-import { applyCachedPdfTableSources } from '../../src/reader/table-source.js'
+import { applyCachedPdfStructureSources } from '../../src/reader/structure/source.js'
+import { applyCachedPdfTableSources } from '../../src/reader/structure/table-source.js'
 import {
   applyCachedPdfFigureSources,
   preservePdfFigureSources
-} from '../../src/reader/figure-source.js'
-import { createPdfTranslationSource } from '../../src/reader/source.js'
-import { applyPdfContentFirstPolicy } from '../../src/reader/content-policy.js'
-import { pdfReflowContentKinds } from '../../src/reader/reflow-content.js'
+} from '../../src/reader/structure/figure-source.js'
+import { createPdfTranslationSource } from '../../src/reader/extraction/source.js'
+import { applyPdfContentFirstPolicy } from '../../src/reader/extraction/content-policy.js'
+import { pdfReflowContentKinds } from '../../src/reader/extraction/reflow-content.js'
 import {
   nativeLabelRegion,
   nativeAlgorithmInkRegions,
   nativePartialNavigation
-} from '../../src/reader/native-source-geometry.js'
+} from '../../src/reader/native/source-geometry.js'
 import {
   verifiedPdfStructureRegions,
   verifiedPdfTableRegions
-} from '../../src/reader/structure-regions.js'
-import type { PdfTranslationExtraction } from '../../src/reader/extraction.js'
+} from '../../src/reader/structure/regions.js'
+import type { PdfTranslationExtraction } from '../../src/reader/extraction/extraction.js'
 
 async function foreignTableInkFixture() {
   const pdf = await PDFDocument.create()
@@ -1797,11 +1797,11 @@ it.each([false, true])(
     }
   }
 )
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
 import {
   createNativeRuledAlgorithmCaptionReader,
   nativeRuledAlgorithmCaptionBlock
-} from '../../src/reader/ruled-algorithm-packets.js'
+} from '../../src/reader/displays/ruled-algorithm-packets.js'
 
 async function anonymousRuledCaption(fault = '') {
   const pdf = await PDFDocument.create()

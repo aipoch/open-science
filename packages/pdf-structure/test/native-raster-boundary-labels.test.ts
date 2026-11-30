@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 const { nativeOwnedFigureBottomLabels } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-owned-figure-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native-owned-figure-labels.mjs')).href
 )
 function catalog(): ReturnType<typeof JSON.parse> {
   const tokens = [],

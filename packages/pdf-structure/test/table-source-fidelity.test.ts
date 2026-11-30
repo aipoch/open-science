@@ -3,9 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 
 function reconstruct(name: string): string[][] {
   const source = readPdfFixture(resolve(`test/fixtures/source-grids/${name}.jsonl`))
@@ -13,10 +11,10 @@ function reconstruct(name: string): string[][] {
 }
 
 const { populateTableCellText } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-cell-text.mjs')).href
+  pathToFileURL(resolve('resources/table/cell-text.mjs')).href
 )
 const { refineMeasuredAssignedNumericSegments } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-source-segments.mjs')).href
+  pathToFileURL(resolve('resources/table/source-segments.mjs')).href
 )
 
 it.each([

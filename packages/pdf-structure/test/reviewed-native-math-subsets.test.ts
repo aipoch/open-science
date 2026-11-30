@@ -6,7 +6,7 @@ import type { TextItem } from 'pdfjs-dist/types/src/display/api.js'
 import { readPdfFixture } from './read-fixture'
 
 const { repairPdfSymbolText } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-symbol-text.mjs')).href
+  pathToFileURL(resolve('resources/shared/symbol-text.mjs')).href
 )
 const fixture = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/reviewed-legacy-math-subset-slots.jsonl'))

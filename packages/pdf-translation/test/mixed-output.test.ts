@@ -3,7 +3,7 @@ import { PDFDocument, PDFHexString, PDFName, StandardFonts, rgb, type PDFRef } f
 import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { expect, it, onTestFinished } from 'vitest'
 import { PdfTranslationWriter } from '../src/writer.js'
-import type { PdfTranslationPdfRequest } from '../src/contracts.js'
+import type { PdfTranslationPdfRequest } from '../src/contracts/contracts.js'
 import { TestCallerRegistry } from './support/callers.js'
 import { resolve } from './paths.js'
 import { createCanvas } from '@napi-rs/canvas'

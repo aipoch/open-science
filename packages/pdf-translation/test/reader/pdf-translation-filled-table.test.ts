@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest'
 import { PDFDocument, fill, rectangle, rgb, setFillingColor } from 'pdf-lib'
 import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
-import { preservePdfFigureSources } from '../../src/reader/figure-source.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
+import { preservePdfFigureSources } from '../../src/reader/structure/figure-source.js'
 
 it.each([false, true])('preserves a fully ruled table with wrapped labels (%s)', async (open) => {
   const pdf = await PDFDocument.create()

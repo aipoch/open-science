@@ -95,15 +95,15 @@ beforeEach(async (): Promise<void> => {
       { retainedFiles: [], metadataBytes: 7 },
       preview.title
     )
-    await writeFile(path, 'package')
+    await writeFile(options.archiveDestination?.() ?? path, 'package')
     return preview
   })
   service.importFrom.mockImplementation(async (...args): Promise<typeof identity> => {
     const [path, signal, , confirm] = args
     order.push('service:import')
     expect(await readFile(path, 'utf8')).toBe('package')
-    if (!confirm || !signal) throw new Error('Missing desktop import confirmation')
-    await confirm(preview, signal)
+    expect(signal).toBeInstanceOf(AbortSignal)
+    expect(confirm).toBeUndefined()
     return identity
   })
   getProject.mockResolvedValue(project)
@@ -140,7 +140,7 @@ describe('Session package desktop composition baseline', () => {
         desktop.import(undefined, 'client', { projectId: identity.projectId })
       ).rejects.toThrow('application handoff')
       await expect(
-        desktop.import(undefined, 'client', {}, join(tmpdir(), 'input.science'), false, {
+        desktop.import(undefined, 'client', {}, join(tmpdir(), 'input.science'), {
           nonInteractive: true
         })
       ).rejects.toThrow('application handoff')
@@ -185,7 +185,7 @@ describe('Session package desktop composition baseline', () => {
       return identity
     })
     await expect(
-      desktop.import('cli', 'cli', {}, destination, false, { nonInteractive: true })
+      desktop.import('cli', 'cli', {}, destination, { nonInteractive: true })
     ).resolves.toEqual(identity)
     expect(native.save).not.toHaveBeenCalled()
     expect(native.open).not.toHaveBeenCalled()
@@ -220,11 +220,6 @@ describe('Session package desktop composition baseline', () => {
         : { projectId: identity.projectId }
       const origin: string | undefined = projectCreated ? undefined : 'renderer-client'
       const pending = desktop.import(undefined, origin, target)
-      const operationId = await selection()
-      expect(desktop.operations.snapshot?.importPreview).toEqual(preview)
-      expect(publish.mock.calls.some(([channel]) => channel === 'session:created')).toBe(false)
-      expect(releaseImport).not.toHaveBeenCalled()
-      await desktop.respond({ action: 'confirm-import', operationId })
       await expect(pending).resolves.toEqual(identity)
       if (projectCreated) expect(archive.reserveProjectImport).not.toHaveBeenCalled()
       else {
@@ -259,7 +254,6 @@ describe('Session package desktop composition baseline', () => {
     getProject.mockResolvedValue(null)
     loadSession.mockResolvedValue(undefined)
     const pending = desktop.import(undefined, undefined, { projectName: 'New project' })
-    await desktop.respond({ action: 'confirm-import', operationId: await selection() })
     await expect(pending).resolves.toEqual(identity)
     expect(getProject).toHaveBeenCalledExactlyOnceWith(identity.projectId)
     expect(loadSession).toHaveBeenCalledExactlyOnceWith(identity.projectId, identity.sessionId)
@@ -274,7 +268,6 @@ describe('Session package desktop composition baseline', () => {
       if (channel === 'session:created') throw new Error('Notification unavailable')
     })
     const pending = desktop.import(undefined, 'client', { projectId: identity.projectId })
-    await desktop.respond({ action: 'confirm-import', operationId: await selection() })
     await expect(pending).resolves.toEqual(identity)
     expect(publish).toHaveBeenCalledWith('session:created', { session, originClientId: 'client' })
     expect(releaseImport).toHaveBeenCalledOnce()

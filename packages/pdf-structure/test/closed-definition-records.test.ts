@@ -1,11 +1,9 @@
 import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { recoverClosedCellGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-ruled-column-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/ruled-column-grid.mjs')).href
 )
 type Token = { text: string; rect: number[]; baseline: number; height: number; horizontal: boolean }
 type Cell = { column: number; row: number; text: string; sourceRects: number[][] }

@@ -1,3 +1,4 @@
+import { buildExhibitTour, SCENE_EXHIBIT_PROMPT } from './scene-adapter.js'
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 import {
@@ -23,11 +24,30 @@ import {
 } from './script-review.js'
 import { parseReplayCase, REPLAY_AUTHORING_PROMPT, REPLAY_RUNTIME_VERSION } from './replay-case.js'
 import {
+  parseSceneVideoTour,
+  SCENE_VIDEO_AUTHORING_PROMPT,
+  SCENE_WORLD_PROMPT,
+  sceneWorldSchema,
+  type SceneVideoTour
+} from './scene-video.js'
+import {
   ResearchFilmDraftError,
   writeWithResearchFilmCorrection,
   type FilmAuthoringCheckpoint,
   type ResearchFilmCorrection as Correction
 } from './authoring-correction.js'
+
+// Offer the schematic for explicit, affirmative English descriptions of this mechanism.
+function describesRaisedGateReflection(text: string): boolean {
+  return (
+    /\b(?:waves?|crests?)\b/iu.test(text) &&
+    /\b(?:gate|barrier)\b/iu.test(text) &&
+    /\b(?:rais(?:e|ed|es|ing)|lift(?:ed|ing|s)?)\b/iu.test(text) &&
+    /\breflect(?:s|ed|ion|ing)?\b/iu.test(text) &&
+    /\bupstream\b/iu.test(text) &&
+    !/\?|\b(?:no|not|never|without|may|might|could|hypothes\w*|if)\b/iu.test(text)
+  )
+}
 
 export type ResearchFilmAuthor = {
   reviewScript?(
@@ -38,6 +58,17 @@ export type ResearchFilmAuthor = {
     correction?: Correction
   ): Promise<string>
   writeReplay?(
+    source: ResearchVideoSessionSource,
+    signal: AbortSignal,
+    correction?: Correction
+  ): Promise<string>
+  writeSceneWorld?(
+    source: ResearchVideoSessionSource,
+    tour: SceneVideoTour,
+    signal: AbortSignal,
+    correction?: Correction
+  ): Promise<string>
+  writeSceneTour?(
     source: ResearchVideoSessionSource,
     signal: AbortSignal,
     correction?: Correction
@@ -94,6 +125,102 @@ export function createResearchFilmAuthor(
         },
         signal
       ),
+    writeSceneWorld: async (source, tour, signal, correction) => {
+      const cue = tour.narration.findIndex(
+        (line) => line.role !== 'signoff' && describesRaisedGateReflection(line.text ?? '')
+      )
+      const observations = source.messages
+        .filter((m) => m.role === 'agent' || m.role === 'assistant')
+        .flatMap((m) => m.md.split(/(?<=[.!?])\s+|\n/u))
+        .filter(describesRaisedGateReflection)
+      if (cue >= 0 && observations.length) {
+        const choice = await infer(
+          source,
+          'Does a qualitative scene of a raised gate reflecting incoming water waves upstream accurately illustrate the narrated finding? Check the context for corrections, negations and discarded hypotheses. Return JSON with kind "wave-reflection" and evidence copied exactly from one supporting observation, or kind "geometry" for other subjects.',
+          { source, tour, cue, observations, correction },
+          signal
+        )
+        try {
+          const selection = JSON.parse(choice.trim().replace(/^```json\s*([\s\S]*?)\s*```$/u, '$1'))
+          if (selection?.kind === 'wave-reflection' && observations.includes(selection.evidence))
+            return JSON.stringify({ kind: 'wave-reflection', evidence: selection.evidence, cue })
+        } catch {
+          // Use ordinary geometry if the optional representation selection is malformed.
+        }
+      }
+      return infer(source, SCENE_WORLD_PROMPT, { source, tour, correction }, signal)
+    },
+    writeSceneTour: (source, signal, correction) =>
+      source.scene?.exhibits?.length
+        ? infer(source, SCENE_EXHIBIT_PROMPT, { source, correction }, signal)
+        : infer(
+            source,
+            SCENE_VIDEO_AUTHORING_PROMPT,
+            {
+              source,
+              correction,
+              formatExample: {
+                title: source.sessionTitle,
+                titleLines: [source.sessionTitle],
+                series: 'Scene studies',
+                duration: 16,
+                layerDefaults: Object.fromEntries(
+                  (source.scene?.layers ?? []).map((name) => [name, 0])
+                ),
+                shots: [0, 2.5, 8].map((at, i) => ({
+                  at,
+                  title: [
+                    source.sessionTitle,
+                    source.scene?.layers?.join(' / ') || 'Observed result',
+                    'Return to the session'
+                  ][i],
+                  treatment: ['open', 'middle', 'close'][i],
+                  start: {
+                    eye: [
+                      [5, 4, 6],
+                      [3, 2, 4],
+                      [3, 2, 4]
+                    ][i],
+                    aim: [0, 0, 0],
+                    fov: 38,
+                    shift: i === 0 ? 0.19 : 0
+                  },
+                  finish: {
+                    eye: [
+                      [5, 4, 6],
+                      [2, 1.8, 3.5],
+                      [5, 4, 6]
+                    ][i],
+                    aim: [0, 0, 0],
+                    fov: 38,
+                    shift: i === 0 ? 0.19 : 0
+                  },
+                  layers: Object.fromEntries(
+                    (source.scene?.layers ?? []).map((name) => [
+                      name,
+                      i === 1 ? [3, 3.8, 0, 1] : i === 2 ? 1 : 0
+                    ])
+                  )
+                })),
+                narration: [
+                  { at: 0.4, role: 'body', text: source.sessionTitle },
+                  {
+                    at: 3,
+                    role: 'body',
+                    text:
+                      source.messages
+                        .filter((m) => m.role !== 'user')
+                        .at(-1)
+                        ?.md.split(/\n/u)
+                        .find((s) => s.trim() && !s.trimStart().startsWith('#'))
+                        ?.slice(0, 100) || source.sessionTitle
+                  },
+                  { at: 8.3, role: 'signoff', text: 'Science, Open to All' }
+                ]
+              }
+            },
+            signal
+          ),
     writeScreenplay: async (source, signal, correction) =>
       infer(
         source,
@@ -187,6 +314,71 @@ export async function authorResearchFilmSource(options: {
     const specPath = join(directory, 'video.json')
     await writeFile(specPath, JSON.stringify(spec), { flag: 'wx', mode: 0o600, signal })
     return { specPath, title: spec.title }
+  }
+  if (source.provenance.mode === 'scene-video') {
+    if (!author.writeSceneTour) throw new Error('Scene video authoring is unavailable.')
+    const tour = await writeWithResearchFilmCorrection(
+      (correction) => author.writeSceneTour!(source, signal, correction),
+      (output) => {
+        const raw = JSON.parse(output.trim().replace(/^```json\s*([\s\S]*?)\s*```$/u, '$1'))
+        const exhibits = source.scene?.exhibits
+        const tour = parseSceneVideoTour(
+          exhibits?.length ? buildExhibitTour(raw, exhibits, source.scene?.interaction) : raw
+        )
+        return tour
+      },
+      signal,
+      options.checkpoint,
+      'scene-video-tour-v1'
+    )
+    if (!source.scene) {
+      const writeWorld = author.writeSceneWorld
+      if (!writeWorld) throw new Error('Scene geometry authoring is unavailable.')
+      const { world } = await writeWithResearchFilmCorrection(
+        (correction) => writeWorld(source, tour, signal, correction),
+        (output) => {
+          const raw = JSON.parse(output.trim().replace(/^```json\s*([\s\S]*?)\s*```$/u, '$1'))
+          if (raw?.kind === 'wave-reflection') {
+            const line = tour.narration[raw.cue]
+            if (
+              !Number.isInteger(raw.cue) ||
+              line?.role === 'signoff' ||
+              !describesRaisedGateReflection(line?.text ?? '') ||
+              typeof raw.evidence !== 'string' ||
+              !describesRaisedGateReflection(raw.evidence) ||
+              !source.messages.some(
+                (m) => (m.role === 'assistant' || m.role === 'agent') && m.md.includes(raw.evidence)
+              )
+            )
+              throw new Error(
+                'The reflection scene needs a supported Session observation and matching narration cue.'
+              )
+            return { world: [{ kind: 'wave-reflection', at: line!.at }] }
+          }
+          const draft = sceneWorldSchema.parse(raw)
+          if (draft.world.some((item) => item.motion && item.motion.to > tour.duration))
+            throw new Error('Finish scene movements within the tour duration.')
+          return draft
+        },
+        signal,
+        options.checkpoint,
+        'scene-video-world-v1'
+      )
+      const template = await readFile(
+        join(researchFilmResources().sceneDirectory, 'world.html'),
+        'utf8'
+      )
+      await writeFile(
+        join(directory, 'scene.html'),
+        template.replace(/\/\*WORLD\*\/\s*\[\]/u, () =>
+          JSON.stringify(world).replaceAll('<', '\\u003c')
+        ),
+        { flag: 'wx', mode: 0o600, signal }
+      )
+    }
+    const specPath = join(directory, 'tour.json')
+    await writeFile(specPath, JSON.stringify(tour), { flag: 'wx', mode: 0o600, signal })
+    return { specPath, title: tour.title }
   }
   const filesDirectory = join(directory, 'files')
   // Inspect host storage outside model correction. Only staged, portable asset names reach prompts.
@@ -366,6 +558,7 @@ export async function generateResearchFilm(
     modelRevision: string
     drawnSessionApp?: boolean
     engineDirectory: string
+    speech?: import('./remote-speech.js').RemoteSpeechConfig
     onProgress?: (progress: import('./progress.js').ResearchVideoStep) => void
     reviewPlayer?: (
       source: ResearchVideoSessionSource,
@@ -434,6 +627,7 @@ export async function generateResearchFilm(
           modelDirectory: options.modelDirectory,
           engineDirectory: options.engineDirectory,
           outputDirectory: join(options.directory, 'output'),
+          ...(options.speech ? { speech: options.speech } : {}),
           provenance: {
             ...options.source.provenance,
             kind: 'session-source-snapshot',

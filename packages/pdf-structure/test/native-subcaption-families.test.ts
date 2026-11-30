@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { nativeSubcaptionFormFamilies } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-subcaption-families.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/subcaption-families.mjs')).href
 )
 
 const fixture = (): ReturnType<typeof JSON.parse> => {

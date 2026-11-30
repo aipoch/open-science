@@ -48,7 +48,6 @@ import {
   stat,
   writeFile
 } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { basename, dirname, join, sep } from 'node:path'
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
@@ -116,10 +115,11 @@ import {
   packageEntry,
   readPackageJson,
   validatePackageDirectory,
+  type ArchiveInput,
+  type VerifiedArchive,
   writePackageArchive
 } from './archive'
 import { assertPackageCapacity } from './capacity'
-import { createPackageContentVerifier } from './materialize'
 import { PackageCleanupPendingError, withPackageCleanup } from './cleanup'
 import { SessionPackageDeletion } from './deletion'
 import {
@@ -128,7 +128,12 @@ import {
   hasComputeLogEvidence,
   inheritedComputeChecksums
 } from './execution-evidence'
-import { ForkRecoveryRequiredError, createForkSession, nextForkTitle } from './fork-session'
+import {
+  ForkPendingApprovalError,
+  ForkRecoveryRequiredError,
+  createForkSession,
+  nextForkTitle
+} from './fork-session'
 import { preserveLocalForkWebEvidence } from '../web/fork-evidence'
 import { capturePackageHistory, type PackageHistory } from './history'
 import { assertSettledHistory, inspectSessionPackage, preview, readSession } from './inspection'
@@ -140,6 +145,7 @@ import {
 import {
   captureNativeRecords,
   mapPackageReferences,
+  immutableUploadKeys,
   nativeStorageKeys,
   notebookDocumentIdentity,
   notebookStorageKeys,
@@ -256,10 +262,12 @@ type PackageOptions = {
   literatureSource?: PackageLiteratureSource
   storageRoot: string
   configRoot?: string
+  packageTemporaryRoot?: string
   getDefaultPermissionProfile?: () => Promise<PermissionProfileId>
   getClient: () => Promise<PrismaClient>
   isSessionActive?: (projectId: string, sessionId: string) => boolean
   reserveExport?: (request: SessionPackageRequest, signal: AbortSignal) => Promise<() => void>
+  assertForkExecutionAllowed?: (request: SessionPackageRequest) => void
   readImageTasks?: (scope: ImageTaskScope) => Promise<ImageTask[]>
   inspectPackage?: typeof inspectSessionPackage
   runSessionPublication?: (
@@ -273,8 +281,12 @@ type PackageOptions = {
 }
 
 type PackageExportOptions = {
-  // Per-attempt policy; the desktop owner requires explicit acknowledgement of a failed export.
+  archiveDestination?: () => string
+  onArchiveDigest?: (digest: { sizeBytes: number; checksum: string }) => void
+  // Internal fixture/consumer policy; no application command accepts it.
   allowSensitiveContent?: boolean
+  // The desktop owns delivery and presents findings according to the selected destination.
+  onSensitiveContent?: (finding: PackageSensitiveContentError) => void
   selectFiles?: (
     files: PackageSelectableFile[],
     signal: AbortSignal,
@@ -448,6 +460,7 @@ const projectWebRecords = (
     records.literature,
     records.researchFilms,
     records.operationReplayFilms,
+    records.sceneVideoFilms,
     records.imageTasks
   ]) {
     if (!value) continue
@@ -517,20 +530,49 @@ const portableMessage = <T extends PersistedChatSession['messages'][number]>(mes
 // in the main conversation graph and remain exportable; the auxiliary transcripts and queue do not.
 // A similarly named key inside research evidence must still be inspected and rejected when
 // sensitive, never silently removed from the evidence.
+const portableActivity = <T extends NonNullable<PersistedChatSession['activities']>[number]>(
+  activity: T
+): T =>
+  activity.elicitation &&
+  (activity.elicitation.taskResponse ||
+    activity.elicitation.taskRequestId ||
+    activity.elicitation.taskRunId ||
+    activity.elicitation.durable?.provenanceContext?.taskRunId)
+    ? {
+        ...activity,
+        elicitation: {
+          ...activity.elicitation,
+          taskRequestId: undefined,
+          taskRunId: undefined,
+          taskResponse: undefined,
+          durable: undefined,
+          continuationPending: undefined,
+          continuationRecovery: undefined
+        }
+      }
+    : activity
+
 const withoutPrivateAuthority = (session: PersistedChatSession): PersistedChatSession => ({
   ...session,
   parentSessionId: undefined,
   deletedDiscussionSourceId: undefined,
   messages: session.messages.map(portableMessage),
+  activities: session.activities?.map(portableActivity),
   conversationGraph: session.conversationGraph
     ? {
         ...session.conversationGraph,
-        messages: session.conversationGraph.messages.map(portableMessage)
+        messages: session.conversationGraph.messages.map(portableMessage),
+        activities: session.conversationGraph.activities.map(portableActivity)
       }
     : undefined,
   promptPreparation: undefined,
   providerSessionId: undefined,
   providerContinuityToken: undefined,
+  planHistoryProjections: session.planHistoryProjections?.map((plan) => ({
+    ...plan,
+    externalResponse: undefined,
+    originatingTaskRunId: undefined
+  })),
   runtimeContext: session.runtimeContext
     ? {
         ...session.runtimeContext,
@@ -539,6 +581,34 @@ const withoutPrivateAuthority = (session: PersistedChatSession): PersistedChatSe
         sideChat: undefined,
         sideChats: undefined,
         sideChatRelays: undefined,
+        ...(session.runtimeContext.delegatedWork
+          ? {
+              delegatedWork: {
+                ...session.runtimeContext.delegatedWork,
+                questionRequests: session.runtimeContext.delegatedWork.questionRequests?.map(
+                  (question) => ({ ...question, taskResponse: undefined })
+                ),
+                // Quarantine may still contain local receipts that the codec could not verify.
+                questionRequestsQuarantine: undefined
+              }
+            }
+          : {}),
+        ...(session.runtimeContext.plan &&
+        (session.runtimeContext.plan.externalResponse ||
+          session.runtimeContext.plan.originatingTaskRunId)
+          ? {
+              plan: {
+                ...session.runtimeContext.plan,
+                ...(session.runtimeContext.plan.externalResponse &&
+                session.runtimeContext.plan.delivery?.commandId ===
+                  session.runtimeContext.plan.externalResponse.commandId
+                  ? { delivery: undefined }
+                  : {}),
+                externalResponse: undefined,
+                originatingTaskRunId: undefined
+              }
+            }
+          : {}),
         // Local reading links are not part of a portable Session package.
         sessionContext: undefined
       }
@@ -562,7 +632,51 @@ const requiresPrivateAuthorityRemoval = (envelope: unknown): boolean => {
   )
     return true
   if (JSON.stringify(session).includes('session-replay:')) return true
+  if (
+    [
+      session.activities,
+      isRecord(session.conversationGraph) ? session.conversationGraph.activities : undefined
+    ].some(
+      (activities) =>
+        Array.isArray(activities) &&
+        activities.some(
+          (activity) =>
+            isRecord(activity) &&
+            isRecord(activity.elicitation) &&
+            (Object.hasOwn(activity.elicitation, 'taskRequestId') ||
+              Object.hasOwn(activity.elicitation, 'taskRunId') ||
+              (isRecord(activity.elicitation.durable) &&
+                isRecord(activity.elicitation.durable.provenanceContext) &&
+                Object.hasOwn(activity.elicitation.durable.provenanceContext, 'taskRunId')) ||
+              Object.hasOwn(activity.elicitation, 'taskResponse'))
+        )
+    )
+  )
+    return true
   const runtimeContext = session.runtimeContext
+  if (
+    isRecord(runtimeContext) &&
+    isRecord(runtimeContext.delegatedWork) &&
+    (Object.hasOwn(runtimeContext.delegatedWork, 'questionRequestsQuarantine') ||
+      (Array.isArray(runtimeContext.delegatedWork.questionRequests) &&
+        runtimeContext.delegatedWork.questionRequests.some(
+          (question) => isRecord(question) && Object.hasOwn(question, 'taskResponse')
+        )))
+  )
+    return true
+  if (
+    (isRecord(runtimeContext) &&
+      isRecord(runtimeContext.plan) &&
+      (Object.hasOwn(runtimeContext.plan, 'externalResponse') ||
+        Object.hasOwn(runtimeContext.plan, 'originatingTaskRunId'))) ||
+    (Array.isArray(session.planHistoryProjections) &&
+      session.planHistoryProjections.some(
+        (plan) =>
+          isRecord(plan) &&
+          (Object.hasOwn(plan, 'externalResponse') || Object.hasOwn(plan, 'originatingTaskRunId'))
+      ))
+  )
+    return true
   return (
     isRecord(runtimeContext) &&
     [
@@ -663,6 +777,70 @@ const assertShareable = async (
   }
 }
 
+const fileScanner = (
+  location: string,
+  sourceStorageKey?: string,
+  source?: PackageSensitiveContentSource
+): { write: (chunk: Buffer) => void; readonly binary: boolean; finish: () => void } => {
+  let binary = false
+  let decoder: TextDecoder | undefined
+  const scanner = new PackageTextScanner()
+  return {
+    write(chunk: Buffer) {
+      if (binary) return
+      if (!decoder) {
+        if (chunk.subarray(0, 5).toString('ascii') === '%PDF-') {
+          binary = true
+          return
+        }
+        const encoding =
+          chunk[0] === 0xff && chunk[1] === 0xfe
+            ? 'utf-16le'
+            : chunk[0] === 0xfe && chunk[1] === 0xff
+              ? 'utf-16be'
+              : 'utf-8'
+        decoder = new TextDecoder(encoding, { fatal: true })
+      }
+      let decoded: string
+      try {
+        decoded = decoder.decode(chunk, { stream: true })
+      } catch {
+        binary = true
+        return
+      }
+      if (decoded.includes('\0')) {
+        binary = true
+        return
+      }
+      scanner.write(decoded)
+    },
+    get binary() {
+      return binary
+    },
+    finish() {
+      if (binary) return
+      let final: string
+      try {
+        final = decoder?.decode() ?? ''
+      } catch {
+        return
+      }
+      scanner.write(final)
+      const finding = scanner.finish()
+      if (finding) {
+        const { text, match, offset } = finding
+        const at = `${location} @${offset + match.offset}`
+        throw new PackageSensitiveContentError(
+          at,
+          match.rule,
+          buildSensitiveContentEvidence(text, match, at, sourceStorageKey, offset),
+          source
+        )
+      }
+    }
+  }
+}
+
 const assertShareableFile = async (
   path: string,
   signal?: AbortSignal,
@@ -670,53 +848,14 @@ const assertShareableFile = async (
   sourceStorageKey?: string,
   source?: PackageSensitiveContentSource
 ): Promise<void> => {
-  // Classify actual bytes, including extensionless evidence. UTF-16 is text when identified
-  // by its BOM. PDF is a container even when all its bytes happen to be valid UTF-8.
-  // Binary/archived content is not certified free of private information.
-  let decoder: TextDecoder | undefined
-  const scanner = new PackageTextScanner()
+  const scanner = fileScanner(location, sourceStorageKey, source)
   for await (const chunk of createReadStream(path, { highWaterMark: 64 * 1024, signal })) {
     await paceFileIo(chunk.length, signal)
-    signal?.throwIfAborted()
-    if (!decoder) {
-      if (chunk.subarray(0, 5).toString('ascii') === '%PDF-') return
-      const encoding =
-        chunk[0] === 0xff && chunk[1] === 0xfe
-          ? 'utf-16le'
-          : chunk[0] === 0xfe && chunk[1] === 0xff
-            ? 'utf-16be'
-            : 'utf-8'
-      decoder = new TextDecoder(encoding, { fatal: true })
-    }
-    let decoded: string
-    try {
-      decoded = decoder.decode(chunk, { stream: true })
-    } catch {
-      return
-    }
-    if (decoded.includes('\0')) return
-    // Do not reject a text-like prefix before the remainder has been classified.
-    scanner.write(decoded)
+    scanner.write(chunk)
+    if (scanner.binary) break
   }
   signal?.throwIfAborted()
-  let final = ''
-  try {
-    final = decoder?.decode() ?? ''
-  } catch {
-    return
-  }
-  scanner.write(final)
-  const finding = scanner.finish()
-  if (finding) {
-    const { text, match, offset } = finding
-    const at = `${location} @${offset + match.offset}`
-    throw new PackageSensitiveContentError(
-      at,
-      match.rule,
-      buildSensitiveContentEvidence(text, match, at, sourceStorageKey, offset),
-      source
-    )
-  }
+  scanner.finish()
 }
 
 export class SessionPackageService {
@@ -732,6 +871,42 @@ export class SessionPackageService {
       ...options,
       configRoot: options.configRoot ?? options.storageRoot
     })
+  }
+
+  get packageTemporaryRoot(): string {
+    return (
+      this.options.packageTemporaryRoot ?? join(this.options.storageRoot, 'session-package-temp')
+    )
+  }
+
+  async ensurePackageTemporaryRoot(): Promise<void> {
+    await mkdir(this.packageTemporaryRoot, { recursive: true, mode: 0o700 })
+  }
+
+  async preparePackageTemporaryRoot(): Promise<void> {
+    await this.ensurePackageTemporaryRoot()
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000
+    const prefixes = [
+      'open-science-package-dialog-',
+      'open-science-package-export-',
+      'open-science-package-forward-',
+      'open-science-notebook-export-',
+      'open-science-package-inspect-',
+      'open-science-package-inspection-',
+      'open-science-package-validation-',
+      'open-science-use-case-'
+    ]
+    for (const entry of await readdir(this.packageTemporaryRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !prefixes.some((prefix) => entry.name.startsWith(prefix)))
+        continue
+      const path = join(this.packageTemporaryRoot, entry.name)
+      try {
+        if ((await stat(path)).mtimeMs < cutoff)
+          await rm(path, { recursive: true, force: true, maxRetries: 2, retryDelay: 50 })
+      } catch {
+        // A racing operation or unreadable entry must not block the package operation.
+      }
+    }
   }
 
   async prepareSessionDeletion(session: PersistedChatSession): Promise<void> {
@@ -934,6 +1109,16 @@ export class SessionPackageService {
     if (!loaded.session.packageOrigin) assertSettledHistory(loaded.session)
     // Remove local selectors before collecting annotation file dependencies as well.
     const session = withoutPrivateAuthority(loaded.session)
+    const checkSensitive = async (scan: () => Promise<void>): Promise<void> => {
+      if (options.consumeSnapshot || options.allowSensitiveContent) return
+      try {
+        await scan()
+      } catch (error) {
+        if (!(error instanceof PackageSensitiveContentError) || !options.onSensitiveContent)
+          throw error
+        options.onSensitiveContent(error)
+      }
+    }
     const filmOrigin =
       session.packageOrigin || session.forkOrigin ? await this.readOrigin(request) : undefined
     const capturedFilms = await captureResearchFilms(
@@ -972,17 +1157,17 @@ export class SessionPackageService {
         onProgress: options.onProgress,
         checkFile: async (path, storageKey, checksum) => {
           await assertWebShareableFile(path, webProjection, this.signal)
-          if (!options.consumeSnapshot && !options.allowSensitiveContent)
-            await assertShareableFile(path, this.signal, storageKey, storageKey, {
+          await checkSensitive(() =>
+            assertShareableFile(path, this.signal, storageKey, storageKey, {
               storageKey,
               root: directory,
               relativePath: `objects/${checksum}`,
               checksum
             })
+          )
         }
       })
-      if (!options.consumeSnapshot && !options.allowSensitiveContent)
-        await assertShareable(records, this.signal, 'records.json')
+      await checkSensitive(() => assertShareable(records, this.signal, 'records.json'))
     }
     if (session.packageOrigin && !filmOrigin?.nativeLogOrigin) {
       diagnostic.phase('validate-retained-package')
@@ -1007,8 +1192,7 @@ export class SessionPackageService {
       )
       if (manifest.source.projectId !== origin.sourceManifest.source.projectId)
         throw new Error('Session package source identity mismatch.')
-      if (!options.consumeSnapshot && !options.allowSensitiveContent)
-        await assertShareable(manifest, this.signal, 'manifest.json')
+      await checkSensitive(() => assertShareable(manifest, this.signal, 'manifest.json'))
       const sourceSessionEnvelope = await readPackageJson(join(source, 'session.json'))
       const sourceSession = await readSession(source)
       let forwardedSession = withoutPrivateAuthority(
@@ -1029,8 +1213,7 @@ export class SessionPackageService {
       )
       if (forwardedWeb) forwardedSession = projectWebSessionCopies(forwardedWeb)
       const records = projectWebRecords(sourceRecords, forwardedWeb)
-      if (!options.consumeSnapshot && !options.allowSensitiveContent)
-        await assertShareable(forwardedSession, this.signal, 'session.json')
+      await checkSensitive(() => assertShareable(forwardedSession, this.signal, 'session.json'))
       // Inspect the raw envelope so malformed legacy Side Chat data dropped by the Session
       // sanitizer cannot bypass the rewrite and be copied into the forwarded package.
       const forwardedSessionJson =
@@ -1042,6 +1225,7 @@ export class SessionPackageService {
       const previousFilmKeys = new Set(researchFilmStorageKeys(packageFilms(records)))
       delete records.researchFilms
       delete records.operationReplayFilms
+      delete records.sceneVideoFilms
       const inverseIds = Object.fromEntries(
         Object.entries(origin.identities).map(([oldId, localId]) => [localId, oldId])
       )
@@ -1051,8 +1235,7 @@ export class SessionPackageService {
           [...capturedFilms.files].map(([key, file]) => [remapStorageKey(key, inverseIds), file])
         )
       }
-      if (!options.consumeSnapshot && !options.allowSensitiveContent)
-        await assertShareable(records, this.signal, 'records.json')
+      await checkSensitive(() => assertShareable(records, this.signal, 'records.json'))
       const alreadyExcluded = validateExcludedFiles(records, manifest.excludedFiles)
       const notebooks = await Promise.all(
         manifest.inventory
@@ -1136,6 +1319,7 @@ export class SessionPackageService {
         requiredFeatures: manifest.requiredFeatures?.filter(
           (feature) =>
             feature !== 'research-film' &&
+            (feature !== 'scene-video-film' || !!records.sceneVideoFilms?.films.length) &&
             (feature !== 'web-search-operations-v1' ||
               !!records.webEvidence?.requiredCapabilities?.includes('web-search-operations-v1')) &&
             (feature !== 'web-restricted-result-v1' ||
@@ -1172,9 +1356,10 @@ export class SessionPackageService {
       assertNoExcludedContentCopies(records, forwarded.excludedFiles, forwarded.inventory)
       // Fork transfers this snapshot into its publication journal with rename. Keep both
       // sides on the data volume, which may differ from the operating system temp volume.
+      await this.preparePackageTemporaryRoot()
       const staging = await mkdtemp(
         join(
-          options.consumeSnapshot ? this.options.storageRoot : tmpdir(),
+          options.consumeSnapshot ? this.options.storageRoot : this.packageTemporaryRoot,
           'open-science-package-forward-'
         )
       )
@@ -1200,8 +1385,8 @@ export class SessionPackageService {
             }
             if (!options.consumeSnapshot)
               await assertWebShareableFile(join(source, entry.path), forwardedWeb, this.signal)
-            if (!options.consumeSnapshot && !options.allowSensitiveContent)
-              await assertShareableFile(
+            await checkSensitive(() =>
+              assertShareableFile(
                 join(source, entry.path),
                 this.signal,
                 entry.storageKey ?? entry.path,
@@ -1215,6 +1400,7 @@ export class SessionPackageService {
                     }
                   : undefined
               )
+            )
             await copyFileWithinBudget(
               join(source, entry.path),
               join(staging, entry.path),
@@ -1236,13 +1422,30 @@ export class SessionPackageService {
           options.onProgress?.({ phase: 'validating' })
           diagnostic.phase('validate-package')
           await validatePackageDirectory(staging, this.signal)
-          await validatePackageRecords(staging, forwarded, records, this.signal)
+          await validatePackageRecords(
+            staging,
+            forwarded,
+            records,
+            this.signal,
+            undefined,
+            this.packageTemporaryRoot
+          )
           diagnostic.phase('publish-snapshot')
           if (options.consumeSnapshot) await options.consumeSnapshot(staging)
           else {
             options.onProgress?.({ phase: 'compressing' })
-            await publishUserFile(path, (temporary) =>
-              writePackageArchive(staging, temporary, this.signal)
+            await publishUserFile(
+              options.archiveDestination?.() ?? path,
+              (temporary) =>
+                writePackageArchive(
+                  staging,
+                  temporary,
+                  this.signal,
+                  options.onProgress,
+                  undefined,
+                  options.onArchiveDigest
+                ),
+              { signal: this.signal }
             )
           }
           return preview(forwarded, forwardedSession, records.webEvidence?.omissions)
@@ -1279,6 +1482,7 @@ export class SessionPackageService {
         : keys
     }
     const notebookKeys = await readNotebookKeys()
+    const notebookKeySet = new Set(notebookKeys)
     const notebooks = await readPackageNotebooks(this.options.storageRoot, notebookKeys)
     const environmentManifestKeys = [
       ...new Set(
@@ -1379,6 +1583,13 @@ export class SessionPackageService {
       ).values()
     ]
     const selectable = selectablePackageFiles(records, notebooks)
+    const selectableByKey = new Map(selectable.map((file) => [file.storageKey, file]))
+    const integrityMismatch = (key: string): Error =>
+      new Error(
+        selectableByKey.has(key)
+          ? 'Session package content metadata mismatch.'
+          : 'The Session changed during export. Try again.'
+      )
     diagnostic.phase('collect-execution-evidence')
     const logEvidence = await collectPackageLogEvidence(
       this.options.storageRoot,
@@ -1413,10 +1624,7 @@ export class SessionPackageService {
           : []
       )
     )
-    const sourceObservations = new Map<
-      string,
-      { observation: FileObservation; integrity: { checksum: string; sizeBytes: number } }
-    >()
+    const sourceObservations = new Map<string, FileObservation>()
     const measuredSources = new Map<string, { checksum: string; sizeBytes: number }>()
     diagnostic.phase('measure-content')
     for (const key of new Set([
@@ -1454,7 +1662,7 @@ export class SessionPackageService {
       measuredContent.set(identity, integrity)
       measuredSources.set(key, integrity)
       if (immutableVersions.has(key) && observation.inode !== '0')
-        sourceObservations.set(key, { observation, integrity })
+        sourceObservations.set(key, observation)
       retainedFiles.push({ storageKey: key, filename: key, ...integrity })
     }
     const sessionJson = JSON.stringify({ version: 2, session: sharedSession })
@@ -1518,11 +1726,11 @@ export class SessionPackageService {
     if (excludedKeys.size !== excludedFiles.length)
       throw new Error('Invalid package content selection.')
     validateExcludedFiles(records, excludedFiles)
-    if (!options.consumeSnapshot && !options.allowSensitiveContent)
-      await assertShareable(sharedSession, this.signal, 'session.json')
+    await checkSensitive(() => assertShareable(sharedSession, this.signal, 'session.json'))
+    await this.preparePackageTemporaryRoot()
     const directory = await mkdtemp(
       join(
-        options.consumeSnapshot ? this.options.storageRoot : tmpdir(),
+        options.consumeSnapshot ? this.options.storageRoot : this.packageTemporaryRoot,
         'open-science-package-export-'
       )
     )
@@ -1532,7 +1740,9 @@ export class SessionPackageService {
         // Keep the portable package format independent of the local record layout.
         const notebookSources = new Map<string, string>()
         for (const [key, document] of portableNotebooks) {
-          notebookStaging ??= await mkdtemp(join(tmpdir(), 'open-science-notebook-export-'))
+          notebookStaging ??= await mkdtemp(
+            join(this.packageTemporaryRoot, 'open-science-notebook-export-')
+          )
           const snapshot = join(notebookStaging, `${notebookSources.size}.json`)
           const contents = JSON.stringify(
             encodeRunDocumentDataPaths(document, this.options.storageRoot)
@@ -1547,8 +1757,7 @@ export class SessionPackageService {
         const sourcePath = (key: string): string =>
           notebookSources.get(key) ?? resolveStorageKey(this.options.storageRoot, sourceKey(key))
         diagnostic.phase('copy-content')
-        if (!options.consumeSnapshot && !options.allowSensitiveContent)
-          await assertShareable(publicRecords, this.signal, 'records.json')
+        await checkSensitive(() => assertShareable(publicRecords, this.signal, 'records.json'))
         const totalBytes = metadataBytes
         const storageKeys = [
           ...new Set([
@@ -1560,16 +1769,21 @@ export class SessionPackageService {
           ])
         ].filter((key) => !excludedKeys.has(key))
         const sizes = new Map<string, number>()
-        // Hash before copying so equal bytes can share one object without a temporary second copy.
+        // Size the staging area by unique content before allocating any objects.
         const contentIntegrity = new Map<string, { sizeBytes: number; checksum: string }>()
-        const contentOwners = new Map<string, string>()
+        const uniqueContent = new Set<string>()
+        const directUploads =
+          options.consumeSnapshot || webProjection || selection.includeResearchFilms
+            ? new Set<string>()
+            : immutableUploadKeys(records)
+        const inputs = new Map<string, ArchiveInput>()
         let physicalContentBytes = 0
         for (const key of storageKeys) {
           await assertPackageSourcePath(this.options.storageRoot, sourceKey(key))
           const original = sourcePath(key)
           const observation = observeFile(await lstat(original, { bigint: true }))
           const observed = sourceObservations.get(key)
-          if (observed && !sameFileObservation(observed.observation, observation))
+          if (observed && !sameFileObservation(observed, observation))
             throw new Error('The Session changed during export. Try again.')
           const size = observation.sizeBytes
           if (isNotebookInputCopy(key) && excludedFiles.some((file) => file.sizeBytes === size)) {
@@ -1584,34 +1798,46 @@ export class SessionPackageService {
             }
           }
           sizes.set(key, size)
+          const selectableFile = selectableByKey.get(key)
           const measured = measuredSources.get(key)
-          const integrity =
-            observed?.integrity ??
-            (measured?.sizeBytes === size
+          // Catalog checksums plan physical storage. The copy or duplicate check below verifies the bytes.
+          const integrity = selectableFile?.checksum
+            ? { sizeBytes: selectableFile.sizeBytes, checksum: selectableFile.checksum }
+            : measured?.sizeBytes === size
               ? measured
-              : await digestFileWithinBudget(original, size, this.signal))
+              : await digestFileWithinBudget(original, size, this.signal)
+          if (integrity.sizeBytes !== size) throw integrityMismatch(key)
           if (
-            integrity.sizeBytes !== size ||
-            (!observed &&
-              !sameFileObservation(
-                observation,
-                observeFile(await lstat(original, { bigint: true }))
-              ))
+            !observed &&
+            !sameFileObservation(observation, observeFile(await lstat(original, { bigint: true })))
           )
             throw new Error('The Session changed during export. Try again.')
           if (immutableVersions.has(key) && observation.inode !== '0')
-            sourceObservations.set(key, { observation, integrity })
+            sourceObservations.set(key, observation)
           contentIntegrity.set(key, integrity)
           const contentIdentity = `${integrity.sizeBytes}:${integrity.checksum}`
-          if (!contentOwners.has(contentIdentity)) {
-            contentOwners.set(contentIdentity, key)
+          if (!uniqueContent.has(contentIdentity)) {
+            uniqueContent.add(contentIdentity)
             physicalContentBytes += integrity.sizeBytes
           }
         }
+        const sharedIdentities = new Set<string>()
+        const seenIdentities = new Set<string>()
+        for (const value of contentIntegrity.values()) {
+          if (seenIdentities.has(value.checksum)) sharedIdentities.add(value.checksum)
+          seenIdentities.add(value.checksum)
+        }
+        for (const key of directUploads)
+          if (
+            !sourceObservations.has(key) ||
+            sharedIdentities.has(contentIntegrity.get(key)?.checksum ?? '')
+          )
+            directUploads.delete(key)
         const selectedBytes = [...sizes.values()].reduce((sum, size) => sum + size, 0)
         if (physicalContentBytes + totalBytes > PACKAGE_MAX_BYTES)
           throw new Error('Session package exceeds the export limit.')
-        await assertPackageCapacity(directory, physicalContentBytes + metadataBytes)
+        const directBytes = [...directUploads].reduce((sum, key) => sum + (sizes.get(key) ?? 0), 0)
+        await assertPackageCapacity(directory, physicalContentBytes - directBytes + metadataBytes)
         await writeFile(join(directory, 'session.json'), sessionJson)
         await writeFile(join(directory, 'records.json'), recordsJson)
         await writeFile(join(directory, 'README.md'), PACKAGE_README)
@@ -1636,7 +1862,7 @@ export class SessionPackageService {
           const observation = observeFile(metadata)
           const observed = sourceObservations.get(storageKey)
           const size = observation.sizeBytes
-          if (observed && !sameFileObservation(observed.observation, observation))
+          if (observed && !sameFileObservation(observed, observation))
             throw new Error('The Session changed during export. Try again.')
           if (!metadata.isFile() || size > PACKAGE_MAX_FILE_BYTES)
             throw new Error('Invalid or oversized package source file.')
@@ -1648,15 +1874,15 @@ export class SessionPackageService {
           const contentIdentity = `${measured.sizeBytes}:${measured.checksum}`
           const existing = copiedContent.get(contentIdentity)
           const objectPath = `objects/${sha256(storageKey)}`
-          const currentFile =
-            selectable.find((file) => file.storageKey === storageKey)?.filename ?? storageKey
+          const currentFile = selectableByKey.get(storageKey)?.filename ?? storageKey
           let copied: { sizeBytes: number; checksum: string }
           let objectPathForEntry = objectPath
           if (existing) {
             const current =
-              observed?.integrity ?? (await digestFileWithinBudget(original, size, this.signal))
+              (observed ? measuredSources.get(storageKey) : undefined) ??
+              (await digestFileWithinBudget(original, size, this.signal))
             if (current.checksum !== measured.checksum || current.sizeBytes !== size)
-              throw new Error('The Session changed during export. Try again.')
+              throw integrityMismatch(storageKey)
             copied = existing.integrity
             objectPathForEntry = existing.objectPath
             deduplicated = true
@@ -1670,51 +1896,55 @@ export class SessionPackageService {
               currentFile
             })
           } else {
-            copied = await copyFileWithinBudget(
-              original,
-              join(directory, objectPath),
-              size,
-              this.signal,
-              (bytes) =>
-                options.onProgress?.({
-                  phase: 'copying',
-                  completedBytes: completedBytes + bytes,
-                  totalBytes: selectedBytes,
-                  completedFiles,
-                  totalFiles: sizes.size,
-                  currentFile
-                })
-            )
+            const scanner = fileScanner(storageKey, sourceKey(storageKey), {
+              storageKey: sourceKey(storageKey),
+              root: this.options.storageRoot,
+              relativePath: sourceKey(storageKey),
+              checksum: measured.checksum
+            })
+            if (directUploads.has(storageKey)) {
+              inputs.set(objectPath, {
+                path: original,
+                onChunk: scanner.write,
+                finish: () => checkSensitive(async () => scanner.finish())
+              })
+              copied = measured
+            } else {
+              copied = await copyFileWithinBudget(
+                original,
+                join(directory, objectPath),
+                size,
+                this.signal,
+                (bytes) =>
+                  options.onProgress?.({
+                    phase: 'copying',
+                    completedBytes: completedBytes + bytes,
+                    totalBytes: selectedBytes,
+                    completedFiles,
+                    totalFiles: sizes.size,
+                    currentFile
+                  }),
+                options.consumeSnapshot ? undefined : scanner.write
+              )
+              if (!options.consumeSnapshot) await checkSensitive(async () => scanner.finish())
+            }
             if (copied.sizeBytes !== size || copied.checksum !== measured.checksum)
-              throw new Error('The Session changed during export. Try again.')
+              throw integrityMismatch(storageKey)
             copiedContent.set(contentIdentity, { objectPath, integrity: copied })
             completedBytes += copied.sizeBytes
           }
           completedFiles += 1
           assertNoExcludedContentCopies(records, excludedFiles, [copied])
-          if (!existing && !options.consumeSnapshot) {
+          if (!existing && !options.consumeSnapshot && !inputs.has(objectPathForEntry)) {
             await assertWebShareableFile(
               join(directory, objectPathForEntry),
               webProjection,
               this.signal
             )
-            if (!options.allowSensitiveContent)
-              await assertShareableFile(
-                join(directory, objectPathForEntry),
-                this.signal,
-                storageKey,
-                sourceKey(storageKey),
-                {
-                  storageKey: sourceKey(storageKey),
-                  root: this.options.storageRoot,
-                  relativePath: sourceKey(storageKey),
-                  checksum: copied.checksum
-                }
-              )
           }
           inventory.push({
             path: objectPathForEntry,
-            kind: notebookKeys.includes(storageKey) ? 'notebook' : 'file',
+            kind: notebookKeySet.has(storageKey) ? 'notebook' : 'file',
             ...copied,
             storageKey
           })
@@ -1786,11 +2016,22 @@ export class SessionPackageService {
         if (publicRecords.researchFilms) records.researchFilms = publicRecords.researchFilms
         if (publicRecords.operationReplayFilms)
           records.operationReplayFilms = publicRecords.operationReplayFilms
+        if (publicRecords.sceneVideoFilms) records.sceneVideoFilms = publicRecords.sceneVideoFilms
         await writePackageRoCrateMetadata(directory, manifest, publicRecords, this.signal)
         await writeFile(join(directory, 'manifest.json'), JSON.stringify(manifest))
         options.onProgress?.({ phase: 'validating' })
         diagnostic.phase('validate-package')
-        await validatePackageRecords(directory, manifest, publicRecords, this.signal)
+        await validatePackageRecords(
+          directory,
+          manifest,
+          publicRecords,
+          this.signal,
+          undefined,
+          this.packageTemporaryRoot,
+          undefined,
+          false,
+          directUploads
+        )
         assertSettled()
         if (JSON.stringify(await readNotebookKeys()) !== JSON.stringify(notebookKeys))
           throw new Error('The Session changed during export. Try again.')
@@ -1808,15 +2049,11 @@ export class SessionPackageService {
           const observed = sourceObservations.get(entry.storageKey)
           if (
             observed &&
-            !sameFileObservation(
-              observed.observation,
-              observeFile(await lstat(original, { bigint: true }))
-            )
+            !sameFileObservation(observed, observeFile(await lstat(original, { bigint: true })))
           )
             throw new Error('The Session changed during export. Try again.')
-          const currentFile =
-            observed?.integrity ??
-            (await digestFileWithinBudget(original, entry.sizeBytes, this.signal))
+          if (observed) continue
+          const currentFile = await digestFileWithinBudget(original, entry.sizeBytes, this.signal)
           if (currentFile.sizeBytes !== entry.sizeBytes || currentFile.checksum !== entry.checksum)
             throw new Error('The Session changed during export. Try again.')
         }
@@ -1838,6 +2075,7 @@ export class SessionPackageService {
         if (records.researchFilms) currentRecords.researchFilms = records.researchFilms
         if (records.operationReplayFilms)
           currentRecords.operationReplayFilms = records.operationReplayFilms
+        if (records.sceneVideoFilms) currentRecords.sceneVideoFilms = records.sceneVideoFilms
         if (retainedOrigin?.literature)
           currentRecords.literature = mapPackageReferences(
             retainedOrigin.literature,
@@ -1879,8 +2117,18 @@ export class SessionPackageService {
         if (options.consumeSnapshot) await options.consumeSnapshot(directory)
         else {
           options.onProgress?.({ phase: 'compressing' })
-          await publishUserFile(path, (temporaryPath) =>
-            writePackageArchive(directory, temporaryPath, this.signal)
+          await publishUserFile(
+            options.archiveDestination?.() ?? path,
+            (temporaryPath) =>
+              writePackageArchive(
+                directory,
+                temporaryPath,
+                this.signal,
+                options.onProgress,
+                inputs,
+                options.onArchiveDigest
+              ),
+            { signal: this.signal }
           )
         }
         return preview(manifest, sharedSession, publicRecords.webEvidence?.omissions)
@@ -1953,12 +2201,13 @@ export class SessionPackageService {
           safe.sessionId
         )
         if (!source) throw new Error('Session not found or unreadable.')
+        this.options.assertForkExecutionAllowed?.(safe)
         if (
           source.runtimeContext?.networkApprovals?.some(({ state }) => state === 'pending') ||
           source.runtimeContext?.permission?.state === 'pending' ||
           source.runtimeContext?.plan?.approval === 'pending'
         )
-          throw new Error('Wait for pending approvals before forking this Session.')
+          throw new ForkPendingApprovalError()
         let result: SessionPackageRequest | undefined
         await this.exportNow(safe, '', {
           onProgress,
@@ -1990,14 +2239,17 @@ export class SessionPackageService {
     path: string,
     onProgress?: (progress: PackageProgress) => void
   ): Promise<SessionPackagePreview> {
-    const directory = await mkdtemp(join(tmpdir(), 'open-science-package-inspect-'))
+    await this.preparePackageTemporaryRoot()
+    const directory = await mkdtemp(
+      join(this.packageTemporaryRoot, 'open-science-package-inspect-')
+    )
     return withPackageCleanup(
       () =>
         (this.options.inspectPackage ?? inspectSessionPackage)(
           path,
           directory,
           this.signal,
-          undefined,
+          this.packageTemporaryRoot,
           onProgress
         ),
       () => rm(directory, { recursive: true, force: true })
@@ -2023,11 +2275,10 @@ export class SessionPackageService {
     forkSource?: PersistedChatSession
   ): Promise<{ projectId: string; sessionId: string }> {
     const retries = join(this.configRoot, 'session-package-log-retries')
-    const intentPath = async (): Promise<string> => {
-      const digest = await fileChecksum(
-        forkSource ? join(path, 'manifest.json') : path,
-        this.signal
-      )
+    const intentPath = async (verifiedChecksum?: string): Promise<string> => {
+      const digest =
+        verifiedChecksum ??
+        (await fileChecksum(forkSource ? join(path, 'manifest.json') : path, this.signal))
       return join(
         retries,
         sha256(
@@ -2079,7 +2330,8 @@ export class SessionPackageService {
         }
       }
       const allocate = async (
-        manifestChecksum: string
+        manifestChecksum: string,
+        archiveChecksum?: string
       ): Promise<{ path: string; operationId: string; previous?: LogIdentityPlan }> => {
         if (previous && previous.manifestChecksum !== manifestChecksum)
           throw new Error('Source manifest changed during import retry.')
@@ -2099,7 +2351,9 @@ export class SessionPackageService {
                   ])
                 ) + '.json'
               )
-            : await intentPath())
+            : await intentPath(archiveChecksum))
+        if (retryPath && archiveChecksum && retryPath !== (await intentPath(archiveChecksum)))
+          throw new Error('Session package changed during import.')
         if (!lease.path) claim(key)
         return { path: key, operationId, previous }
       }
@@ -2134,7 +2388,8 @@ export class SessionPackageService {
       sessionId
     }: { operationId: string; projectId: string; sessionId: string },
     allocate: (
-      checksum: string
+      checksum: string,
+      archiveChecksum?: string
     ) => Promise<{ path: string; operationId: string; previous?: LogIdentityPlan }>,
     forkSource?: PersistedChatSession
   ): Promise<{ projectId: string; sessionId: string }> {
@@ -2209,23 +2464,27 @@ export class SessionPackageService {
       })
     try {
       await writeFile(join(operationRoot, '.session-package-owner'), operationId, { flag: 'wx' })
+      let verified: VerifiedArchive | undefined
       if (forkSource) {
         await rename(path, sourceRoot)
         await validatePackageDirectory(sourceRoot, this.signal)
       } else {
+        await this.preparePackageTemporaryRoot()
         const inspected = await (this.options.inspectPackage ?? inspectSessionPackage)(
           path,
           sourceRoot,
           this.signal,
-          undefined,
-          onProgress
+          this.packageTemporaryRoot,
+          onProgress,
+          (result) => {
+            verified = result
+          }
         )
         if (confirm) await this.waitForUser(() => confirm(inspected, this.signal))
       }
       this.signal.throwIfAborted()
       onProgress?.({ phase: 'importing' })
-      // Keep the confirmation boundary small. Only after approval materialize the already
-      // validated private files for remapping and the existing main-process publication owner.
+      // Materialize validated private files into the remapped destination layout.
       const manifest = sessionPackageManifestSchema.parse(
         await readPackageJson(join(sourceRoot, 'manifest.json'))
       )
@@ -2235,7 +2494,7 @@ export class SessionPackageService {
       validateResearchFilms(records, manifest, sourceSession)
       validatePackageLiteratureSession(records, sourceSession)
       const manifestChecksum = await fileChecksum(join(sourceRoot, 'manifest.json'))
-      if (records.logEvidence) retryPlan = await allocate(manifestChecksum)
+      if (records.logEvidence) retryPlan = await allocate(manifestChecksum, verified?.checksum)
       const native = await prepareNativeImport(
         sourceRoot,
         destinationRoot,
@@ -2246,7 +2505,8 @@ export class SessionPackageService {
         sourceSession,
         this.signal,
         onProgress,
-        retryPlan
+        retryPlan,
+        verified?.files
       )
       for (const entry of manifest.inventory) {
         if (!entry.storageKey || !ENVIRONMENT_MANIFEST_STORAGE_KEY.test(entry.storageKey)) continue
@@ -2351,7 +2611,11 @@ export class SessionPackageService {
               // Local reading links are not part of a portable Session package.
               sessionContext: undefined,
               plan: mappedSession.runtimeContext.plan
-                ? { ...mappedSession.runtimeContext.plan, delivery: undefined }
+                ? {
+                    ...mappedSession.runtimeContext.plan,
+                    delivery: undefined,
+                    externalResponse: undefined
+                  }
                 : undefined
             }
           : undefined,
@@ -2416,7 +2680,6 @@ export class SessionPackageService {
       await mkdir(evidenceDirectory, { recursive: true })
       const files: SessionPackageReceipt['files'] = []
       const nativeInventory: SessionPackageManifest['inventory'] = []
-      const verifyContent = createPackageContentVerifier()
       let verifiedFiles = 0
       const totalFiles = manifest.inventory.filter((entry) => entry.storageKey).length
       onProgress?.({
@@ -2428,14 +2691,13 @@ export class SessionPackageService {
       for (const entry of manifest.inventory) {
         if (!entry.storageKey) continue
         const localStorageKey = remapStorageKey(entry.storageKey, native.identities)
+        this.signal.throwIfAborted()
+        const localDigest = native.localDigests.get(localStorageKey)
+        if (!localDigest) throw new Error('Missing materialized Session package content.')
         const localEntry = {
           path: localStorageKey,
           kind: entry.kind,
-          ...(await verifyContent(
-            join(destinationRoot, localStorageKey),
-            PACKAGE_MAX_BYTES,
-            this.signal
-          ))
+          ...localDigest
         }
         files.push({
           sourceStorageKey: entry.storageKey,
@@ -2473,13 +2735,13 @@ export class SessionPackageService {
         native.records,
         this.signal,
         manifest.source,
-        undefined,
+        this.packageTemporaryRoot,
         onProgress,
-        true
+        true,
+        immutableUploadKeys(native.records)
       )
       onProgress?.({ importStage: 'publish', phase: 'importing' })
-      // Fork origin readers need only these two files. Leave the transfer in operation staging
-      // so both successful publication and restart recovery retire its payloads.
+      // Forks keep only provenance. Log receipts also expect these files under origin-metadata.
       if (records.logEvidence || forkSource) {
         const metadata = join(evidenceDirectory, records.logEvidence ? 'origin-metadata' : 'source')
         await mkdir(metadata)
@@ -2833,7 +3095,7 @@ export class SessionPackageService {
 
   async readResearchFilm(
     request: ResearchVideoPresentationRequest,
-    options: { includeUnavailable?: boolean } = {}
+    options: { includeUnavailable?: boolean; filmId?: string } = {}
   ): Promise<ResearchVideoPresentation | undefined> {
     const loaded = await loadSessionMutationAuthority(
       new SessionRepository(this.configRoot),
@@ -2856,7 +3118,7 @@ export class SessionPackageService {
     ) as PackageResearchFilms
     const film = films.find(
       (film) =>
-        film.branchId === branchId &&
+        (options.filmId ? film.id === options.filmId : film.branchId === branchId) &&
         (film.mode ?? 'research-explanation') === (request.mode ?? 'research-explanation')
     )
     if (!film) return undefined

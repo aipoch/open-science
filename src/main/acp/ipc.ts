@@ -1,3 +1,4 @@
+import { acpSessionAdmissionIpcResult } from '../../shared/application-command-contract'
 import { app } from 'electron'
 
 import {
@@ -12,7 +13,6 @@ import type {
   AcpConnectRequest,
   AcpCreateSessionRequest,
   AcpContinueInterruptedTurnRequest,
-  AcpContinueNotebookExecutionRequest,
   AcpDeleteSessionRequest,
   AcpPromptRequest,
   AcpSteerFollowUpRequest,
@@ -69,11 +69,15 @@ const registerAcpIpcHandlerSet = (
   )
   ipcMainHandle('acp:disconnect', () => stateCommand(runtime.disconnect()))
   ipcMainHandle('acp:create-session', (_event, request: AcpCreateSessionRequest) =>
-    withAgentAuthenticationRecovery(() => workflows.createSession(request))
+    acpSessionAdmissionIpcResult(() =>
+      withAgentAuthenticationRecovery(() => workflows.createSession(request))
+    )
   )
   ipcMainHandle('acp:resume-session', async (_event, request: AcpResumeSessionRequest) =>
-    withAgentAuthenticationRecovery(async () =>
-      workflows.resumeSession(await withDurableMemoryPreference(request, resolveMemoryEnabled))
+    acpSessionAdmissionIpcResult(() =>
+      withAgentAuthenticationRecovery(async () =>
+        workflows.resumeSession(await withDurableMemoryPreference(request, resolveMemoryEnabled))
+      )
     )
   )
   ipcMainHandle(
@@ -127,57 +131,22 @@ const registerAcpIpcHandlerSet = (
     }
     return stateCommand(
       workflows.sendPrompt(
-        withNotebookUserOperation(rendererRequest, {
-          assertCurrent: () => {
-            if (lease.signal.aborted || !lease.isCurrent() || _event.sender?.isDestroyed())
-              throw new Error('Notebook user operation expired.')
-          }
-        })
+        canSatisfyHumanApproval(callerContextForEvent(_event))
+          ? withNotebookUserOperation(rendererRequest, {
+              assertCurrent: () => {
+                if (lease.signal.aborted || !lease.isCurrent() || _event.sender?.isDestroyed())
+                  throw new Error('Notebook user operation expired.')
+              }
+            })
+          : rendererRequest
       )
     )
   })
-  ipcMainHandle(
-    'acp:continue-notebook-execution',
-    (event, input: AcpContinueNotebookExecutionRequest) => {
-      const caller = callerContextForEvent(event)
-      const lease = callerLeaseForEvent(event)
-      const assertCurrent = (): void => {
-        if (
-          !canSatisfyHumanApproval(caller) ||
-          lease.signal.aborted ||
-          !lease.isCurrent() ||
-          event.sender.isDestroyed()
-        )
-          throw new Error('Only a current human caller can continue Notebook execution.')
-      }
-      assertCurrent()
-      const { projectId, refusalId, ...request } = input
-      if (!projectId?.trim() || !refusalId?.trim() || !request.text?.trim())
-        throw new Error('Notebook continuation requires a current refusal and a new user prompt.')
-      const { attribution: _untrustedAttribution, ...rendererRequest } =
-        request as AcpPromptRequest & { attribution?: unknown }
-      void _untrustedAttribution
-      const referencedSessions = sanitizeSessionReferences(request.referencedSessions)
-      const parts = sanitizeMessageParts(request.parts)
-      return stateCommand(
-        workflows.sendPrompt(
-          withNotebookUserOperation(
-            {
-              ...rendererRequest,
-              memoryEnabled: request.memoryEnabled !== false,
-              referencedSessions,
-              parts,
-              permissionPrompts: undefined,
-              turnIntent: undefined,
-              continuation: undefined,
-              suppressUserMessage: undefined
-            },
-            { projectId, refusalId, assertCurrent }
-          )
-        )
-      )
-    }
-  )
+  ipcMainHandle('acp:continue-notebook-execution', () => {
+    throw new Error(
+      'Submit a new message in the affected conversation to retry Notebook execution.'
+    )
+  })
   ipcMainHandle('acp:steer-follow-up', (_event, request: AcpSteerFollowUpRequest) =>
     runtime.steerFollowUp({
       sessionId: request.sessionId,

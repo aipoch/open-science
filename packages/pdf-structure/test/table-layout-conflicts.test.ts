@@ -2,10 +2,10 @@ import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 const { reviewFinalNativeTableSources } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-source-integrity.mjs')).href
+  pathToFileURL(resolve('resources/table/source-integrity.mjs')).href
 )
 const { nativeTableLayoutConflicts: conflicts } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-layout-conflicts.mjs')).href
+  pathToFileURL(resolve('resources/table/conflicts/layout-conflicts.mjs')).href
 )
 
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type

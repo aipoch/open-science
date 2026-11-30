@@ -25,20 +25,16 @@ import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { resolve } from './paths'
 const resource = (name: string) => pathToFileURL(resolve(`resources/${name}.mjs`)).href
 const { recoverNativeCitedProseRecordGrid: recover } = await import(
-  resource('literature-pdf-native-cited-prose-records')
+  resource('table/grids/native-cited-prose-records')
 )
-const { tableTextToken } = await import(resource('literature-pdf-orientation'))
-const { collectTableRules, collectGraphicsBounds } = await import(
-  resource('literature-pdf-graphics')
-)
-const { projectPdfTextLines, findCaptionCandidates } = await import(
-  resource('literature-pdf-caption-group')
-)
+const { tableTextToken } = await import(resource('shared/orientation'))
+const { collectTableRules, collectGraphicsBounds } = await import(resource('paint/graphics'))
+const { projectPdfTextLines, findCaptionCandidates } = await import(resource('caption/group'))
 const {
   recordPaintedOperationBounds,
   captureNativeFigureRenderContext,
   matchNativeFigureRenderContext
-} = await import(resource('literature-pdf-render-bounds'))
+} = await import(resource('paint/render-bounds'))
 
 async function withFixture(
   fault: string,

@@ -3,12 +3,10 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 
 const { refineTable } = await import(
-  pathToFileURL(
-    resolve(process.env.PDF_SCALE_REFINE_MODULE ?? 'resources/literature-pdf-table-refine.mjs')
-  ).href
+  pathToFileURL(resolve(process.env.PDF_SCALE_REFINE_MODULE ?? 'resources/table/refine.mjs')).href
 )
 const { recoverRuledScaleCohortGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-scale-cohort-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/scale-cohort-grid.mjs')).href
 )
 const fixture = (): ReturnType<typeof JSON.parse> => {
   const cuts = [20, 130, 180, 220, 290, 360, 440, 490],

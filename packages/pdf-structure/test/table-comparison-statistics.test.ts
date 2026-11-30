@@ -1,9 +1,7 @@
 import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 it('rebuilds paired treatment statistics without joining P values to effect estimates', () => {
   const item = (
     text: string,
@@ -161,7 +159,7 @@ it.each(['HR', 'Ratio'])(
     expect(marked.grid.slice(2)).toEqual(result.grid.slice(1))
     // Incomplete source records must not be filled with guessed values.
     const { recoverRepeatedIntervalGrid } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-record-grid.mjs')).href
+      pathToFileURL(resolve('resources/table/grids/record-grid.mjs')).href
     )
     const missing = items.filter((i) => !(i.rect[0] === 140 && i.rect[1] === 40))
     expect(

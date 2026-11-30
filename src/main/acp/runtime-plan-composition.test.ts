@@ -2522,6 +2522,7 @@ describe('Auto Plan permission handoff', () => {
   it.each([
     { decision: 'approved' as const, arguments: { decision: 'approved' } },
     { decision: 'rejected' as const, arguments: { decision: 'rejected' } },
+    { decision: 'rejected' as const, arguments: { decision: 'rejected', approve: true } },
     { decision: 'approved' as const, arguments: { approve: true } }
   ])('retains inner decision authorization after outer Allow for $arguments', async (testCase) => {
     const harness = createHarness()

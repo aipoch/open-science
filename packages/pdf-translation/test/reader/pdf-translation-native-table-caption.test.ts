@@ -5,9 +5,9 @@ import * as fontkit from 'fontkit'
 import { PDFDocument } from 'pdf-lib'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { expect, it } from 'vitest'
-import { nativeTableCaptionOwners } from '../../src/reader/native-table-caption.js'
-import { getPdfTranslationTextContent } from '../../src/reader/text-content.js'
-import type { PdfTranslationSource } from '../../src/reader/source.js'
+import { nativeTableCaptionOwners } from '../../src/reader/captions/native-table-caption.js'
+import { getPdfTranslationTextContent } from '../../src/reader/extraction/text-content.js'
+import type { PdfTranslationSource } from '../../src/reader/extraction/source.js'
 
 async function fixture(fault = ''): Promise<{
   document: Awaited<ReturnType<typeof getDocument>['promise']>

@@ -122,7 +122,8 @@ describe('PR Gate workflow', () => {
           dir = trustedDir,
           trustedBase = base,
           bundles = ['unit'],
-          comparisonBase = base
+          comparisonBase = base,
+          fixturePackages: string[] = []
         ): string[] => {
           const output = join(cwd, 'output')
           writeFileSync(output, '')
@@ -142,8 +143,11 @@ describe('PR Gate workflow', () => {
             }
           })
           expect(result.status, result.stderr).toBe(0)
-          const [matrixLine, sourceLine] = readFileSync(output, 'utf8').trim().split('\n')
+          const [matrixLine, sourceLine, fixtureLine] = readFileSync(output, 'utf8')
+            .trim()
+            .split('\n')
           const matrix = JSON.parse(matrixLine.slice('matrix='.length))
+          expect(JSON.parse(fixtureLine.slice('fixture_packages='.length))).toEqual(fixturePackages)
           expect(sourceLine).toBe(
             `package_sources=${['pull_request', 'merge_group'].includes(event) && !bundles.includes('unit') && matrix.include.some(({ scope }: { scope: string }) => scope === 'packages')}`
           )
@@ -169,6 +173,11 @@ describe('PR Gate workflow', () => {
           git('reset', '--hard', base)
           write(path)
           git('add', path)
+          const mixedFixture = path === 'packages/compute/src/index.ts'
+          if (mixedFixture) {
+            write('test/fixtures/pdf-translation/reader.json')
+            git('add', 'test/fixtures/pdf-translation/reader.json')
+          }
           git('commit', '--quiet', '-m', 'changed input')
           const head = git('rev-parse', 'HEAD')
           // Candidate selector code cannot authorize a skip.
@@ -176,9 +185,14 @@ describe('PR Gate workflow', () => {
           for (const event of ['pull_request', 'merge_group']) {
             // Exercise ordinary portable coverage and deferred host coverage without duplicating fixtures.
             const bundles = event === 'pull_request' ? ['unit'] : []
-            expect(run(head, event, trustedDir, base, bundles), `${event}: ${path}`).toEqual(
-              selected ? both : host
-            )
+            const readers =
+              mixedFixture || path.startsWith('test/fixtures/pdf-translation/')
+                ? ['packages/pdf-translation']
+                : []
+            expect(
+              run(head, event, trustedDir, base, bundles, base, readers),
+              `${event}: ${path}`
+            ).toEqual(selected ? both : host)
           }
         }
         git('reset', '--hard', base)
@@ -321,6 +335,44 @@ describe('PR Gate workflow', () => {
     }
   })
 
+  it('partitions discovered Ubuntu host specs exactly once regardless of discovery order', () => {
+    const result = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `
+      import { createVitest } from 'vitest/node'
+      const ctx = await createVitest('test', { config: 'scripts/ci/vitest.ubuntu-host.config.ts', watch: false })
+      try {
+        const filters = ['LiteratureLibraryPage.render.test.tsx', 'src/main/session-package/service.test.ts',
+          'scripts/ci/package-test-impact.test.ts', 'scripts/ci/module-test-impact.test.ts']
+        const specs = await ctx.globTestSpecifications(filters)
+        const sequencer = new ctx.config.sequence.sequencer(ctx)
+        const key = spec => spec.project.name + ':' + spec.moduleId
+        const shards = []
+        for (let index = 1; index <= 4; index++) {
+          ctx.config.shard = { index, count: 4 }
+          const selected = await sequencer.shard([...specs].reverse())
+          const repeated = await sequencer.shard([...specs])
+          if (JSON.stringify(selected.map(key)) !== JSON.stringify(repeated.map(key))) throw Error('unstable shard')
+          shards.push(selected.map(key))
+        }
+        console.log(JSON.stringify({ specs: specs.map(key), shards }))
+      } finally { await ctx.close() }
+    `
+      ],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, VITEST_PORTABLE_CI: '1', OPEN_SCIENCE_CI_PORTABLE_SCOPE: 'host' }
+      }
+    )
+    const { specs, shards } = JSON.parse(result) as { specs: string[]; shards: string[][] }
+    expect(specs).toHaveLength(4)
+    expect(shards.flat().sort()).toEqual(specs.sort())
+    expect(shards[0]).toEqual([expect.stringContaining('LiteratureLibraryPage.render.test.tsx')])
+  })
+
   it('runs affected module coverage in the existing portable shards before enforcing merged thresholds', () => {
     const shards = workflow.jobs.unit_shard
     for (const event of ['pull_request', 'merge_group']) {
@@ -332,6 +384,14 @@ describe('PR Gate workflow', () => {
     expect(selected?.run).toContain('--shard=${{ matrix.shard }}/${{ matrix.total }}')
     expect(selected?.run).toContain('--reporter=dot')
     expect(selected?.run).toContain('--reporter=blob')
+    expect(selected?.run).toContain(
+      "matrix.scope == 'host' && '--config=scripts/ci/vitest.ubuntu-host.config.ts'"
+    )
+    for (const job of [shards, workflow.jobs.package_source]) {
+      expect(job.env?.OPEN_SCIENCE_CI_FIXTURE_PACKAGES).toBe(
+        '${{ needs.preflight.outputs.fixture_packages }}'
+      )
+    }
     expect(shards.env?.VITEST_DEFER_COVERAGE_THRESHOLDS).toBe('1')
     const merge = workflow.jobs.unit.steps?.find(({ id }) => id === 'unit_macos_related_merge')
     expect(merge?.run).toContain(
@@ -755,7 +815,8 @@ describe('PR Gate workflow', () => {
       windows_e2e_grep: '${{ steps.windows_mainline.outputs.grep }}',
       windows_e2e_groups: '${{ steps.windows_mainline.outputs.groups }}',
       portable_matrix: '${{ steps.portable_matrix.outputs.matrix }}',
-      package_sources: '${{ steps.portable_matrix.outputs.package_sources }}'
+      package_sources: '${{ steps.portable_matrix.outputs.package_sources }}',
+      fixture_packages: '${{ steps.portable_matrix.outputs.fixture_packages }}'
     })
 
     for (const bundle of manifest.bundleOrder) {
@@ -1087,7 +1148,8 @@ describe('PR Gate workflow', () => {
       windows_e2e_grep: '${{ steps.windows_mainline.outputs.grep }}',
       windows_e2e_groups: '${{ steps.windows_mainline.outputs.groups }}',
       portable_matrix: '${{ steps.portable_matrix.outputs.matrix }}',
-      package_sources: '${{ steps.portable_matrix.outputs.package_sources }}'
+      package_sources: '${{ steps.portable_matrix.outputs.package_sources }}',
+      fixture_packages: '${{ steps.portable_matrix.outputs.fixture_packages }}'
     })
     expect(prepare?.['continue-on-error']).toBeUndefined()
     // The authority marks a trusted base; the whole base tree is exported, never a file list.
@@ -2456,6 +2518,28 @@ describe('PR Gate workflow', () => {
 })
 
 describe('E2E throughput contracts', () => {
+  it('exposes focused Windows browser and functional diagnostics', () => {
+    const windows = load(
+      readFileSync('.github/workflows/windows-e2e-regression.yml', 'utf8')
+    ) as Workflow
+    const raw = readFileSync('.github/workflows/windows-e2e-regression.yml', 'utf8')
+    expect(raw).toContain('diagnostic_suite:')
+    expect(raw).toContain('test_pattern:')
+    const steps = windows.jobs.windows_e2e.steps ?? []
+    expect(steps.find((step) => step.id === 'browser_diagnostic')?.run).toContain(
+      'npm run test:e2e:browser'
+    )
+    expect(steps.find((step) => step.id === 'functional_diagnostic')?.run).toContain(
+      'npm run test:e2e:journey'
+    )
+    expect(steps.find((step) => step.id === 'workspace_diagnostic')?.run).toContain(
+      'npm run test:e2e:workspace'
+    )
+    expect(steps.find((step) => step.name === 'Enforce selected diagnostic')?.run).toContain(
+      'case "$SUITE"'
+    )
+  })
+
   it('dispatches the real E2E bundles with a valid focused plan', () => {
     const classify = workflow.jobs.preflight.steps?.find(({ id }) => id === 'classify')
     const dir = mkdtempSync(join(tmpdir(), 'e2e-plan-'))

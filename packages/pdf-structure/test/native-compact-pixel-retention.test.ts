@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { retainNativeRecoveryInputs, retainNativeCompactPixelInputs } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-figure-recovery-profile.mjs')).href
+  pathToFileURL(resolve('resources/paint/native-figure-recovery-profile.mjs')).href
 )
 
 it('retains all original dense numeric point identities without changing the default object cap', () => {
@@ -79,9 +79,7 @@ it('keeps compact paint handles outside the ordinary certificate registry', asyn
     createNativeCompactFigurePixelCertificate,
     nativeCompactFigurePixelCertificateData,
     nativeFigurePaintCertificateData
-  } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
-  )
+  } = await import(pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href)
   const args = anonymousPhysicalStrokeFrame().args,
     page = args[0],
     tokens = args[4],

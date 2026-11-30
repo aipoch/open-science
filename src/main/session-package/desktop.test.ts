@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { ArchiveAvailabilityError, SessionExportBlockedError } from '../archive/availability-error'
-import { mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname } from 'node:path'
 import { dialog, shell } from 'electron'
 import {
@@ -51,30 +51,6 @@ vi.mock('electron', () => ({
   shell: { showItemInFolder: vi.fn() },
   dialog: { showOpenDialog: vi.fn(), showSaveDialog: vi.fn(), showMessageBox: vi.fn() }
 }))
-// Drive the public confirmation command for transfer tests that do not inspect the UI wait itself.
-const createDesktop = (
-  options: ConstructorParameters<typeof SessionPackageDesktop>[0],
-  review: (
-    snapshot: import('../../shared/session-package').PackageOperationSnapshot
-  ) => boolean | Promise<boolean> = () => true
-): SessionPackageDesktop => {
-  const desktop = new SessionPackageDesktop({
-    ...options,
-    onOperationChanged: (snapshot) => {
-      options.onOperationChanged?.(snapshot)
-      if (snapshot.state === 'awaiting-selection' && snapshot.importPreview) {
-        void Promise.resolve(review(snapshot)).then((accept) => {
-          if (desktop.operations.snapshot?.state === 'awaiting-selection')
-            desktop.respond({
-              action: accept ? 'confirm-import' : 'cancel',
-              operationId: snapshot.id
-            })
-        })
-      }
-    }
-  })
-  return desktop
-}
 const packageFailureMessage =
   'Could not complete the Session package operation. Check the package and available disk space, then try again.'
 const causeMessages = (error: unknown): string[] => {
@@ -147,7 +123,7 @@ it.each([
       getClient: async () => fixture.client
     })
     const release = vi.fn()
-    const desktop = createDesktop({
+    const desktop = new SessionPackageDesktop({
       service,
       translate: englishNativeTranslator,
       withDataRootWrite: async (work) => work(),
@@ -239,7 +215,7 @@ it('leaves the save-location wait while processing files after destination selec
     storageRoot: fixture.storageRoot,
     getClient: async () => fixture.client
   })
-  const desktop = createDesktop({
+  const desktop = new SessionPackageDesktop({
     service,
     translate: englishNativeTranslator,
     withDataRootWrite: (work) => work(),
@@ -290,7 +266,7 @@ it.each([
       storageRoot: fixture.storageRoot,
       getClient: async () => fixture.client
     })
-    const desktop = createDesktop({
+    const desktop = new SessionPackageDesktop({
       service,
       translate: englishNativeTranslator,
       reserveExport: async () => {
@@ -391,7 +367,7 @@ it.each([
       getClient: async () => fixture.client
     })
     const release = vi.fn()
-    const desktop = createDesktop({
+    const desktop = new SessionPackageDesktop({
       service,
       translate: englishNativeTranslator,
       withDataRootWrite: async (work) => work(),
@@ -515,17 +491,13 @@ it.each([
     const inspect = vi.spyOn(service, 'inspect')
     const reserve = vi.fn<(projectId: string) => Promise<() => void>>(async () => () => undefined)
     const afterImport = vi.fn(async () => undefined)
-    const review = vi.fn(() => true)
-    const desktop = createDesktop(
-      {
-        service,
-        translate: englishNativeTranslator,
-        withDataRootWrite: async (work) => work(),
-        reserveImport: reserve,
-        afterImport
-      },
-      review
-    )
+    const desktop = new SessionPackageDesktop({
+      service,
+      translate: englishNativeTranslator,
+      withDataRootWrite: async (work) => work(),
+      reserveImport: reserve,
+      afterImport
+    })
     const request =
       destination === 'existing' ? { projectId: 'target' } : { projectName: 'Imported' }
     if (mode === 'plain')
@@ -534,7 +506,7 @@ it.each([
       )
     try {
       const failure = await desktop
-        .import(undefined, 'client', request, archive, true)
+        .import(undefined, 'client', request, archive)
         .catch((error: unknown) => error)
       expect(failure).toMatchObject({ message: packageFailureMessage, cause: expect.any(Error) })
       expect(causeMessages(failure)).toContain(
@@ -581,8 +553,7 @@ it.each([
       await desktop.respond({ action: 'retry-cleanup', operationId: snapshot.id })
       expect(desktop.operations.snapshot?.cleanupPending).toBe(false)
       expect(importFrom).toHaveBeenCalledOnce()
-      expect(inspect).toHaveBeenCalledOnce()
-      expect(review).toHaveBeenCalledOnce()
+      expect(inspect).not.toHaveBeenCalled()
       expect(afterImport).toHaveBeenCalledExactlyOnceWith(identity, 'client', destination === 'new')
       expect(reserve.mock.calls.map(([id]) => id)).toEqual(
         destination === 'existing' ? ['target', 'target', 'target'] : []
@@ -641,7 +612,7 @@ it.each(['same', 'different'] as const)(
         )
       )
       .mockResolvedValueOnce(nextIdentity)
-    const desktop = createDesktop({
+    const desktop = new SessionPackageDesktop({
       service,
       translate: englishNativeTranslator,
       withDataRootWrite: async (work) => work(),
@@ -711,7 +682,7 @@ it('closes during committed publication without losing its error or retained jou
   await service.exportTo({ projectId: 'source', sessionId: 'original' }, archive)
   const importFrom = vi.spyOn(service, 'importFrom')
   const afterImport = vi.fn(async () => undefined)
-  const desktop = createDesktop({
+  const desktop = new SessionPackageDesktop({
     service,
     translate: englishNativeTranslator,
     withDataRootWrite: async (work) => work(),
@@ -780,7 +751,7 @@ it('clears an unconfirmed import only after the absent witness and its cleanup a
     new Error('Commit witness unavailable')
   )
   const importFrom = vi.spyOn(service, 'importFrom')
-  const desktop = createDesktop({
+  const desktop = new SessionPackageDesktop({
     service,
     translate: englishNativeTranslator,
     withDataRootWrite: async (work) => work(),
@@ -861,7 +832,7 @@ it.each(['menu', 'drop', 'open'] as const)(
     let destinations = 0
     const selectedOperations = new Set<string>()
     const reserve = vi.fn<(projectId: string) => Promise<() => void>>(async () => () => undefined)
-    const desktop = createDesktop({
+    const desktop = new SessionPackageDesktop({
       service,
       translate: englishNativeTranslator,
       withDataRootWrite: async (work) => work(),
@@ -899,16 +870,20 @@ it.each(['menu', 'drop', 'open'] as const)(
       await vi.waitFor(() => expect(desktop.operations.snapshot?.state).toBe('failed'))
       const failed = desktop.operations.snapshot!
       expect(failed.importRequestId).toEqual(expect.any(String))
-      expect(failed.importTarget).toEqual({ projectId: 'target' })
+      expect(failed.importTarget).toEqual(entry === 'open' ? {} : { projectId: 'target' })
       desktop.respond({ action: 'retry-import', operationId: failed.id })
       await vi.waitFor(() => expect(desktop.operations.snapshot?.state).toBe('succeeded'), {
         timeout: 10000
       })
       expect(dialog.showOpenDialog).toHaveBeenCalledTimes(entry === 'menu' ? 1 : 0)
-      expect(destinations).toBe(entry === 'open' ? 1 : 0)
-      expect(reserve.mock.calls.map(([project]) => project)).toEqual(['target', 'target'])
+      expect(destinations).toBe(0)
+      expect(reserve.mock.calls.map(([project]) => project)).toEqual(
+        entry === 'open' ? [] : ['target', 'target']
+      )
       expect(importFrom).toHaveBeenCalledTimes(2)
-      expect(desktop.operations.snapshot?.result?.imported?.projectId).toBe('target')
+      expect(desktop.operations.snapshot?.result?.imported?.projectId).toEqual(
+        entry === 'open' ? expect.stringMatching(/^import-/) : 'target'
+      )
       expect(() => desktop.respond({ action: 'retry-import', operationId: failed.id })).toThrow(
         'no longer active'
       )
@@ -933,7 +908,7 @@ it('keeps a missing original retryable and lets the user deliberately choose ano
   await writeFile(original, 'invalid package')
   const replacement = join(fixture.storageRoot, 'replacement.science')
   await writeFile(replacement, 'different invalid package')
-  const desktop = createDesktop({
+  const desktop = new SessionPackageDesktop({
     service,
     translate: englishNativeTranslator,
     withDataRootWrite: async (work) => work(),
@@ -975,7 +950,7 @@ it('keeps a missing original retryable and lets the user deliberately choose ano
   }
 })
 
-it('accepts dropped packages with an existing Project or deferred destination selection', () => {
+it('accepts dropped packages with an existing Project or an automatic destination', () => {
   const parse = sessionPackageCommandContracts.import.args.parse
   for (const target of [undefined, {}, { projectId: 'target' }]) {
     const args = [target, '/data/research.SCIENCE']
@@ -1022,7 +997,7 @@ it('imports a dropped package into its Project without a picker or destination p
   const afterImport = vi.fn(async () => undefined)
   const states: string[] = []
   let promptedForProject = false
-  const desktop = createDesktop({
+  const desktop = new SessionPackageDesktop({
     service,
     translate: englishNativeTranslator,
     withDataRootWrite: async (work) => work(),
@@ -1048,12 +1023,9 @@ it('imports a dropped package into its Project without a picker or destination p
   expect(release).toHaveBeenCalledOnce()
   expect(result?.projectId).toBe('target')
   expect(afterImport).toHaveBeenCalledWith(result, 'desktop-client', false)
-  expect(states).toContain('copying')
-  expect(states).toContain('validating')
-  expect(states).toContain('confirming')
-  const importing = states.indexOf('importing')
-  expect(importing).toBeGreaterThan(states.indexOf('confirming'))
-  expect(states.slice(importing)).not.toContain('validating')
+  expect(states).not.toContain('copying')
+  expect(states).not.toContain('confirming')
+  expect(states.indexOf('importing')).toBeGreaterThan(states.indexOf('validating'))
   const saved = await repo.loadSession('target', result!.sessionId)
   expect(saved?.title).toBe('Dropped research')
   expect(saved?.packageOrigin).toBeDefined()
@@ -1100,7 +1072,7 @@ it.each([
     if (kind === 'import')
       await service.exportTo({ projectId: 'source', sessionId: 'session' }, archive)
     vi.mocked(dialog.showOpenDialog).mockResolvedValue({ canceled: false, filePaths: [archive] })
-    const desktop = createDesktop({
+    const desktop = new SessionPackageDesktop({
       service,
       translate: englishNativeTranslator,
       withDataRootWrite: async (work) => work(),
@@ -1204,7 +1176,7 @@ it.each([
   }
 )
 
-it('keeps the import confirmation short and offers every omitted item on demand', async () => {
+it('imports without confirmation and lists omitted items on explicit inspection', async () => {
   const fixture = await createProvenanceTestFixture()
   initDataRoot(fixture.storageRoot)
   fixtures.push(fixture)
@@ -1239,39 +1211,40 @@ it('keeps the import confirmation short and offers every omitted item on demand'
   await createTar({ file: archive, cwd: unpacked, gzip: true }, await readdir(unpacked))
   vi.mocked(dialog.showOpenDialog).mockResolvedValue({ canceled: false, filePaths: [archive] })
   let observed: import('../../shared/session-package').SessionPackagePreview | undefined
-  const desktop = createDesktop(
-    {
-      service,
-      translate: englishNativeTranslator,
-      withDataRootWrite: async (work) => work(),
-      afterImport: async () => undefined
-    },
-    (snapshot) => {
-      observed = snapshot.importPreview
-      return true
+  const desktop = new SessionPackageDesktop({
+    service,
+    translate: englishNativeTranslator,
+    withDataRootWrite: async (work) => work(),
+    afterImport: async () => undefined,
+    onOperationChanged: (snapshot) => {
+      if (snapshot.importPreview) observed = snapshot.importPreview
     }
-  )
+  })
   expect(await desktop.import()).not.toBeNull()
-  expect(observed?.omissions.map((item) => item.description)).toEqual(descriptions)
+  expect(observed).toBeUndefined()
+  expect((await service.inspect(archive)).omissions.map((item) => item.description)).toEqual(
+    descriptions
+  )
   expect(dialog.showMessageBox).not.toHaveBeenCalled()
   await desktop.close()
   await service.close()
 })
 
-it('rejects an import snapshot before reading the archive when temporary space is insufficient', async () => {
+it('rejects extraction before writing payloads when the data volume is full', async () => {
   const fixture = await createProvenanceTestFixture()
   initDataRoot(fixture.storageRoot)
   fixtures.push(fixture)
   const archive = join(fixture.storageRoot, 'source.science')
-  await writeFile(archive, 'Archive bytes must not be read')
+  await fsPromises.copyFile(
+    join(__dirname, 'fixtures/session-package-v0.31.1-minimal.science'),
+    archive
+  )
   vi.mocked(dialog.showOpenDialog).mockResolvedValue({ canceled: false, filePaths: [archive] })
   const filesystem = await fsPromises.statfs(fixture.storageRoot)
   const statfs = vi.spyOn(fsPromises, 'statfs').mockResolvedValue({ ...filesystem, bavail: 0 })
   const capacity = vi.spyOn(storageUsage, 'availableBytes')
-  const list = vi.spyOn(fsPromises, 'readdir')
-  const read = vi.spyOn(fsPromises, 'readFile')
   const copy = vi.spyOn(fileIo, 'copyFileWithinBudget')
-  const desktop = createDesktop({
+  const desktop = new SessionPackageDesktop({
     service: new SessionPackageService({
       storageRoot: fixture.storageRoot,
       getClient: async () => fixture.client
@@ -1284,15 +1257,13 @@ it('rejects an import snapshot before reading the archive when temporary space i
   expect(copy).not.toHaveBeenCalled()
   expect(capacity).toHaveBeenCalledTimes(1)
   expect(statfs).toHaveBeenCalledTimes(1)
-  expect(list).not.toHaveBeenCalled()
-  expect(read).not.toHaveBeenCalled()
-  expect(String(capacity.mock.calls[0][0])).toContain('open-science-package-dialog-')
+  expect(String(capacity.mock.calls[0][0])).toContain('session-package-imports')
   expect(desktop.operations.snapshot?.state).toBe('failed')
   expect(vi.mocked(dialog.showMessageBox)).not.toHaveBeenCalled()
   await desktop.close()
 })
 
-it.each(['insufficient', 'exact', 'unavailable'] as const)(
+it.each(['insufficient', 'sufficient', 'unavailable'] as const)(
   'checks the chosen export volume after the save picker with %s capacity',
   async (capacityResult) => {
     const fixture = await createProvenanceTestFixture()
@@ -1312,27 +1283,19 @@ it.each(['insufficient', 'exact', 'unavailable'] as const)(
     const destination = join(fixture.storageRoot, 'existing.science')
     await writeFile(destination, 'Keep existing file')
     let chosen = false
-    let archiveBytes = 0
     const queried: { path: string; afterPicker: boolean }[] = []
     vi.mocked(dialog.showSaveDialog).mockImplementation(async () => {
       chosen = true
       return { canceled: false, filePath: destination }
     })
-    const originalStat = stat
     const capacity = vi.spyOn(storageUsage, 'availableBytes').mockImplementation(async (path) => {
       queried.push({ path, afterPicker: chosen })
       if (dirname(path) !== fixture.storageRoot) return 100 * 1024 ** 3
       if (capacityResult === 'unavailable') throw new Error('Unsupported statfs')
-      return 2 * 1024 ** 3 + archiveBytes - (capacityResult === 'insufficient' ? 1 : 0)
-    })
-    vi.spyOn(fsPromises, 'stat').mockImplementation(async (...args) => {
-      const result = await originalStat(...args)
-      if (chosen && String(args[0]).includes('open-science-package-dialog-'))
-        archiveBytes = Number(result.size)
-      return result
+      return capacityResult === 'insufficient' ? 0 : 3 * 1024 ** 3
     })
     const release = vi.fn()
-    const desktop = createDesktop({
+    const desktop = new SessionPackageDesktop({
       service: new SessionPackageService({
         storageRoot: fixture.storageRoot,
         getClient: async () => fixture.client
@@ -1350,25 +1313,24 @@ it.each(['insufficient', 'exact', 'unavailable'] as const)(
     })
     const result = desktop.export({ projectId: 'project-1', sessionId: 'session-1' })
     if (capacityResult === 'insufficient') {
-      await expect(result).rejects.toThrow('Free up at least 1 B')
+      await expect(result).rejects.toThrow('Not enough disk space')
       expect(await readFile(destination, 'utf8')).toBe('Keep existing file')
       expect(desktop.operations.snapshot?.state).toBe('failed')
     } else {
       await expect(result).resolves.toMatchObject({ saved: true })
-      expect((await stat(destination)).size).toBe(archiveBytes)
+      expect((await stat(destination)).size).toBeGreaterThan(0)
     }
     expect(dialog.showSaveDialog).toHaveBeenCalledWith(
       expect.objectContaining({
         defaultPath: expect.stringMatching(/^Capacity-\d{4}-\d{2}-\d{2}\.science$/)
       })
     )
-    expect(capacity).toHaveBeenCalledTimes(5)
+    expect(capacity).toHaveBeenCalledTimes(4)
     expect(queried.every((query) => query.afterPicker)).toBe(true)
     expect(queried[0].path).toContain('open-science-package-export-')
     expect(queried[1].path).toContain('open-science-package-export-')
     expect(queried[2].path).toContain('open-science-package-validation-')
-    expect(queried[3].path).toContain('open-science-package-dialog-')
-    expect(dirname(queried[4].path)).toBe(fixture.storageRoot)
+    expect(dirname(queried[3].path)).toBe(fixture.storageRoot)
     expect(release).toHaveBeenCalledTimes(1)
     expect(
       (await readdir(fixture.storageRoot)).filter((name) => name.startsWith('.open-science-save-'))
@@ -1378,10 +1340,9 @@ it.each(['insufficient', 'exact', 'unavailable'] as const)(
 )
 
 it.each([
-  { kind: 'export', phase: 'saving', failure: 'ENOSPC' },
-  { kind: 'export', phase: 'saving', failure: 'cancel' },
+  { kind: 'export', phase: 'compressing', failure: 'ENOSPC' },
   { kind: 'export', phase: 'compressing', failure: 'cancel' },
-  { kind: 'import', phase: 'copying', failure: 'ENOSPC' },
+  { kind: 'import', phase: 'validating', failure: 'ENOSPC' },
   { kind: 'import', phase: 'importing', failure: 'ENOSPC' }
 ] as const)('cleans a partial $kind $phase write on $failure', async ({ kind, phase, failure }) => {
   const source = await createProvenanceTestFixture()
@@ -1430,7 +1391,7 @@ it.each([
           storageRoot: target.storageRoot,
           getClient: async () => target.client
         })
-  const desktop = createDesktop({
+  const desktop = new SessionPackageDesktop({
     service,
     translate: englishNativeTranslator,
     withDataRootWrite: async (work) => work(),
@@ -1459,27 +1420,21 @@ it.each([
     })
     vi.spyOn(zlib, 'createGzip').mockImplementation((options) => {
       const stream = createGzip(options)
-      stream.once('data', () => reached())
+      stream.once('data', () => {
+        reached()
+        if (failure === 'ENOSPC')
+          stream.destroy(Object.assign(new Error('No space left on device'), { code: 'ENOSPC' }))
+      })
       return stream
     })
   }
   vi.spyOn(fileIo, 'copyFileWithinBudget').mockImplementation(async (...args) => {
     if (phase === 'compressing') return original(...args)
-    // The initial import copy reports its byte phase on the first progress callback.
-    const entryPhase = kind === 'import' && phase === 'copying' ? 'preparing' : phase
-    if (desktop.operations.snapshot?.progress.phase !== entryPhase) return original(...args)
+    if (desktop.operations.snapshot?.progress.phase !== phase) return original(...args)
     partialPath = args[1]
     await writeFile(partialPath, 'partial output', { flag: 'wx' })
     args[4]?.(Buffer.byteLength('partial output'))
     reached()
-    if (failure === 'cancel') {
-      const signal = args[3]!
-      await new Promise<void>((resolve) => {
-        if (signal.aborted) resolve()
-        else signal.addEventListener('abort', () => resolve(), { once: true })
-      })
-      signal.throwIfAborted()
-    }
     throw Object.assign(new Error('No space left on device'), { code: 'ENOSPC' })
   })
   const pending = (
@@ -1543,19 +1498,12 @@ it.each([false, true])(
     const afterImport = vi.fn(async () => {
       throw new Error('Notification transport closed after durable import')
     })
-    const desktop = createDesktop(
-      {
-        service,
-        translate: englishNativeTranslator,
-        withDataRootWrite: async (work) => work(),
-        afterImport
-      },
-      async (snapshot) => {
-        expect(snapshot.importPreview?.title).toBe('Selected evidence')
-        await writeFile(archive, 'Replaced after preview')
-        return true
-      }
-    )
+    const desktop = new SessionPackageDesktop({
+      service,
+      translate: englishNativeTranslator,
+      withDataRootWrite: async (work) => work(),
+      afterImport
+    })
     if (existing)
       await target.client.project.create({ data: { id: 'existing', name: 'Destination' } })
     const request = existing ? { projectId: 'existing' } : {}
@@ -1587,7 +1535,7 @@ it('does not publish a project when the native file picker is cancelled', async 
   fixtures.push(target)
   vi.mocked(dialog.showOpenDialog).mockResolvedValue({ canceled: true, filePaths: [] })
   const afterImport = vi.fn(async () => undefined)
-  const desktop = createDesktop({
+  const desktop = new SessionPackageDesktop({
     service: new SessionPackageService({
       storageRoot: target.storageRoot,
       getClient: async () => target.client
@@ -1608,7 +1556,7 @@ it('stops waiting for a native picker on shutdown and rejects later import admis
   fixtures.push(target)
   vi.mocked(dialog.showOpenDialog).mockReturnValue(new Promise(() => undefined))
   const afterImport = vi.fn(async () => undefined)
-  const desktop = createDesktop({
+  const desktop = new SessionPackageDesktop({
     service: new SessionPackageService({
       storageRoot: target.storageRoot,
       getClient: async () => target.client
@@ -1636,7 +1584,7 @@ it('cancels without waiting for a native picker and ignores a later file selecti
     throw new Error('Database must not be accessed')
   })
   const afterImport = vi.fn(async () => undefined)
-  const desktop = createDesktop({
+  const desktop = new SessionPackageDesktop({
     service: new SessionPackageService({ storageRoot: '/unused', getClient }),
     translate: englishNativeTranslator,
     withDataRootWrite: async (work) => work(),
@@ -1686,15 +1634,20 @@ it.each(['invalid', 'cancelled', 'rolled-back'] as const)(
     vi.mocked(dialog.showOpenDialog).mockResolvedValue({ canceled: false, filePaths: [archive] })
     const imported = vi.spyOn(service, 'importFrom')
     const afterImport = vi.fn(async () => undefined)
-    const desktop = createDesktop(
-      {
-        service,
-        translate: englishNativeTranslator,
-        withDataRootWrite: async (work) => work(),
-        afterImport
-      },
-      () => outcome !== 'cancelled'
-    )
+    const desktop = new SessionPackageDesktop({
+      service,
+      translate: englishNativeTranslator,
+      withDataRootWrite: async (work) => work(),
+      afterImport,
+      onOperationChanged: (snapshot) => {
+        if (
+          outcome === 'cancelled' &&
+          snapshot.progress.importStage === 'verify-archive' &&
+          snapshot.state === 'running'
+        )
+          desktop.operations.cancel()
+      }
+    })
     const remove = fsPromises.rm
     const retained = new Set<string>()
     const cleanup = vi.spyOn(fsPromises, 'rm').mockImplementation(async (path, ...args) => {
@@ -1775,7 +1728,7 @@ it.each(['import', 'dialog'] as const)(
     vi.mocked(dialog.showOpenDialog).mockResolvedValue({ canceled: false, filePaths: [archive] })
     const imported = vi.spyOn(service, 'importFrom')
     const afterImport = vi.fn(async () => undefined)
-    const desktop = createDesktop({
+    const desktop = new SessionPackageDesktop({
       service,
       translate: englishNativeTranslator,
       withDataRootWrite: async (work) => work(),
@@ -1864,7 +1817,7 @@ it.each(['none', 'dialog', 'export'] as const)(
     vi.mocked(dialog.showSaveDialog).mockResolvedValue({ canceled: false, filePath })
     const release = vi.fn()
     const changes: string[] = []
-    const desktop = createDesktop({
+    const desktop = new SessionPackageDesktop({
       service: new SessionPackageService({
         storageRoot: source.storageRoot,
         getClient: async () => source.client
@@ -1904,7 +1857,7 @@ it.each(['none', 'dialog', 'export'] as const)(
       state: 'succeeded',
       result: { filePath },
       progress: {
-        phase: 'saving',
+        phase: 'compressing',
         completedBytes: expect.any(Number),
         totalBytes: expect.any(Number)
       }
@@ -1935,7 +1888,7 @@ it.each(['none', 'dialog', 'export'] as const)(
   }
 )
 
-it('confirms a selected import in the operation window without a native message box', async () => {
+it('imports the selected file directly without waiting for a preview', async () => {
   const fixture = await createProvenanceTestFixture()
   initDataRoot(fixture.storageRoot)
   fixtures.push(fixture)
@@ -1973,13 +1926,9 @@ it('confirms a selected import in the operation window without a native message 
   const settled = pending.catch(() => null)
   try {
     await vi.waitFor(() => expect(importFrom).toHaveBeenCalledOnce())
-    expect(desktop.operations.snapshot).toMatchObject({
-      state: 'awaiting-selection',
-      importPreview: preview,
-      progress: { phase: 'confirming' }
-    })
+    expect(importFrom.mock.calls[0][0]).toBe(input)
+    expect(importFrom.mock.calls[0][3]).toBeUndefined()
     expect(dialog.showMessageBox).not.toHaveBeenCalled()
-    desktop.respond({ action: 'confirm-import', operationId: desktop.operations.snapshot!.id })
     await expect(settled).resolves.toEqual({ projectId: 'target', sessionId: 'imported' })
   } finally {
     await desktop.close()
@@ -1988,7 +1937,7 @@ it('confirms a selected import in the operation window without a native message 
   }
 })
 
-it('queues OS files without reading payloads before project selection and cancels duplicates once', async () => {
+it('queues OS files behind an active import and cancels duplicates once', async () => {
   const fixture = await createProvenanceTestFixture()
   initDataRoot(fixture.storageRoot)
   fixtures.push(fixture)
@@ -2002,6 +1951,13 @@ it('queues OS files without reading payloads before project selection and cancel
   })
   const reserve = vi.fn<(projectId: string) => Promise<() => void>>(async () => () => undefined)
   const copy = vi.spyOn(fileIo, 'copyFileWithinBudget')
+  vi.spyOn(service, 'importFrom').mockImplementation(async (_path, signal) => {
+    await new Promise<void>((resolve) => {
+      if (signal!.aborted) resolve()
+      else signal!.addEventListener('abort', () => resolve(), { once: true })
+    })
+    throw signal!.reason
+  })
   const desktop = new SessionPackageDesktop({
     service,
     translate: englishNativeTranslator,
@@ -2016,13 +1972,13 @@ it('queues OS files without reading payloads before project selection and cancel
     await vi.waitFor(() =>
       expect(desktop.operations.snapshot).toMatchObject({
         importFilename: 'first.science',
-        state: 'awaiting-selection',
+        state: 'running',
         pendingImports: [{ filename: 'second.science' }]
       })
     )
     expect(copy).not.toHaveBeenCalled()
     expect(reserve).not.toHaveBeenCalled()
-    expect(desktop.hasActiveTransfer()).toBe(false)
+    expect(desktop.hasActiveTransfer()).toBe(true)
     expect(JSON.stringify(desktop.operations.snapshot)).not.toContain(fixture.storageRoot)
     expect(dialog.showOpenDialog).not.toHaveBeenCalled()
     const discarded = vi.fn()
@@ -2041,7 +1997,7 @@ it('queues OS files without reading payloads before project selection and cancel
     await vi.waitFor(() =>
       expect(desktop.operations.snapshot).toMatchObject({
         importFilename: 'second.science',
-        state: 'awaiting-selection',
+        state: 'running',
         pendingImports: []
       })
     )
@@ -2060,7 +2016,7 @@ it('queues OS files without reading payloads before project selection and cancel
   }
 })
 
-it('checks project admission before copying an OS file and keeps a failed request retryable', async () => {
+it('checks admission before reading an OS file and keeps a failed request retryable', async () => {
   const fixture = await createProvenanceTestFixture()
   initDataRoot(fixture.storageRoot)
   fixtures.push(fixture)
@@ -2070,9 +2026,12 @@ it('checks project admission before copying an OS file and keeps a failed reques
     storageRoot: fixture.storageRoot,
     getClient: async () => fixture.client
   })
-  const reserve = vi
-    .fn(async () => () => undefined)
-    .mockRejectedValueOnce(new Error('Project was archived'))
+  const admit = vi
+    .fn(() => undefined)
+    .mockImplementationOnce(() => {
+      throw new Error('Project was archived')
+    })
+  const reserve = vi.fn(async () => () => undefined)
   vi.spyOn(service, 'importFrom').mockResolvedValue({
     projectId: 'archived',
     sessionId: 'imported'
@@ -2083,17 +2042,12 @@ it('checks project admission before copying an OS file and keeps a failed reques
     translate: englishNativeTranslator,
     withDataRootWrite: async (work) => work(),
     reserveImport: reserve,
+    assertCanStart: admit,
     afterImport: async () => undefined
   })
   const released = vi.fn()
   try {
     desktop.enqueueFile(input, released)
-    await vi.waitFor(() => expect(desktop.operations.snapshot?.state).toBe('awaiting-selection'))
-    desktop.respond({
-      action: 'select-project',
-      operationId: desktop.operations.snapshot!.id,
-      target: { projectId: 'archived' }
-    })
     await vi.waitFor(() =>
       expect(desktop.operations.snapshot).toMatchObject({
         state: 'failed',
@@ -2101,10 +2055,10 @@ it('checks project admission before copying an OS file and keeps a failed reques
       })
     )
     expect(copy).not.toHaveBeenCalled()
-    expect(reserve).toHaveBeenCalledWith('archived', expect.any(AbortSignal))
+    expect(reserve).not.toHaveBeenCalled()
     desktop.respond({ action: 'retry-import', operationId: desktop.operations.snapshot!.id })
-    await vi.waitFor(() => expect(reserve).toHaveBeenCalledTimes(2))
-    expect(desktop.operations.snapshot?.importTarget).toEqual({ projectId: 'archived' })
+    await vi.waitFor(() => expect(admit).toHaveBeenCalledTimes(2))
+    expect(desktop.operations.snapshot?.importTarget).toEqual({})
     expect(dialog.showOpenDialog).not.toHaveBeenCalled()
     await vi.waitFor(() => expect(released).toHaveBeenCalledOnce())
   } finally {
@@ -2122,63 +2076,34 @@ it('retries the same opened file once when it is already queued after failure', 
     storageRoot: fixture.storageRoot,
     getClient: async () => fixture.client
   })
+  const files = ['first', 'second'].map((name) => join(fixture.storageRoot, name + '.science'))
+  for (const file of files) await writeFile(file, 'test')
+  const gate = Promise.withResolvers<void>()
+  const importFrom = vi.spyOn(service, 'importFrom').mockImplementation(async () => {
+    await gate.promise
+    throw new Error('Failed to import')
+  })
   const desktop = new SessionPackageDesktop({
     service,
     translate: englishNativeTranslator,
     withDataRootWrite: async (work) => work(),
-    afterImport: async () => undefined,
-    assertCanStart: () => {
-      throw new Error('Handoff in progress')
-    }
+    afterImport: async () => undefined
   })
   try {
-    desktop.enqueueFile(join(fixture.storageRoot, 'first.science'))
-    await vi.waitFor(() => expect(desktop.operations.snapshot?.state).toBe('awaiting-selection'))
-    desktop.respond({
-      action: 'select-project',
-      operationId: desktop.operations.snapshot!.id,
-      target: { projectId: 'target' }
-    })
-    await vi.waitFor(() =>
-      expect(desktop.operations.snapshot).toMatchObject({
-        state: 'failed',
-        importFilename: 'first.science',
-        importRequestId: expect.any(String)
-      })
-    )
-    desktop.enqueueFile(join(fixture.storageRoot, 'second.science'))
-    // A new explicit open after the failed operation may begin the next request.
-    await vi.waitFor(() =>
-      expect(desktop.operations.snapshot?.importFilename).toBe('second.science')
-    )
-    desktop.respond({
-      action: 'select-project',
-      operationId: desktop.operations.snapshot!.id,
-      target: { projectId: 'target' }
-    })
+    await desktop.enqueueFile(files[0])
+    await vi.waitFor(() => expect(importFrom).toHaveBeenCalledOnce())
+    await desktop.enqueueFile(files[1])
+    gate.resolve()
     await vi.waitFor(() => expect(desktop.operations.snapshot?.state).toBe('failed'))
-    desktop.enqueueFile(join(fixture.storageRoot, 'third.science'))
-    desktop.enqueueFile(join(fixture.storageRoot, 'second.science'))
-    await vi.waitFor(() =>
-      expect(desktop.operations.snapshot?.importFilename).toBe('third.science')
-    )
-    desktop.respond({
-      action: 'select-project',
-      operationId: desktop.operations.snapshot!.id,
-      target: { projectId: 'target' }
-    })
-    await vi.waitFor(() => expect(desktop.operations.snapshot?.state).toBe('failed'))
-    desktop.enqueueFile(join(fixture.storageRoot, 'third.science'))
+    await desktop.enqueueFile(files[0])
     await vi.waitFor(() => expect(desktop.operations.snapshot?.pendingImports).toHaveLength(2))
     desktop.respond({ action: 'retry-import', operationId: desktop.operations.snapshot!.id })
-    await vi.waitFor(() =>
-      expect(desktop.operations.snapshot).toMatchObject({
-        importFilename: 'third.science',
-        state: 'failed',
-        importTarget: { projectId: 'target' },
-        pendingImports: [{ filename: 'second.science' }]
-      })
-    )
+    await vi.waitFor(() => expect(importFrom).toHaveBeenCalledTimes(2))
+    expect(desktop.operations.snapshot).toMatchObject({
+      importFilename: 'first.science',
+      state: 'failed',
+      pendingImports: [{ filename: 'second.science' }]
+    })
     desktop.reportOpenOverflow()
     expect(desktop.operations.snapshot?.importQueueFull).toBe(true)
     desktop.respond({
@@ -2192,7 +2117,7 @@ it('retries the same opened file once when it is already queued after failure', 
   }
 })
 
-it('carries a new-project draft from OS file selection through confirmation without creating it early', async () => {
+it('creates a project for an opened OS file without a destination prompt', async () => {
   const fixture = await createProvenanceTestFixture()
   initDataRoot(fixture.storageRoot)
   fixtures.push(fixture)
@@ -2224,24 +2149,14 @@ it('carries a new-project draft from OS file selection through confirmation with
   })
   try {
     desktop.enqueueFile(archive)
-    await vi.waitFor(() => expect(desktop.operations.snapshot?.state).toBe('awaiting-selection'))
-    desktop.respond({
-      action: 'select-project',
-      operationId: desktop.operations.snapshot!.id,
-      target: { projectName: 'Reproduction study' }
-    })
-    await vi.waitFor(() => expect(desktop.operations.snapshot?.importPreview).toBeDefined())
-    expect(desktop.operations.snapshot?.importTarget).toEqual({ projectName: 'Reproduction study' })
-    expect(await fixture.client.project.count()).toBe(1)
     expect(reserveImport).not.toHaveBeenCalled()
-    desktop.respond({ action: 'confirm-import', operationId: desktop.operations.snapshot!.id })
     await vi.waitFor(() => expect(desktop.operations.snapshot?.state).toBe('succeeded'), {
       timeout: 10000
     })
     const imported = desktop.operations.snapshot!.result!.imported!
     expect(
       await fixture.client.project.findUnique({ where: { id: imported.projectId } })
-    ).toMatchObject({ name: 'Reproduction study' })
+    ).toMatchObject({ name: 'Source' })
     expect(afterImport).toHaveBeenCalledWith(imported, undefined, true)
   } finally {
     await desktop.close()
@@ -2289,7 +2204,7 @@ it('applies Auto and live fixed rate changes to Fork I/O', async () => {
       })
     )
   } as unknown as SessionPackageService
-  const desktop = createDesktop({
+  const desktop = new SessionPackageDesktop({
     service,
     translate: englishNativeTranslator,
     withDataRootWrite: (work) => work(),
@@ -2308,7 +2223,7 @@ it('keeps a committed Fork result when notifying the renderer fails', async () =
   const result = { projectId: 'project', sessionId: 'child' }
   const service = { fork: vi.fn(async () => result) } as unknown as SessionPackageService
   const release = vi.fn()
-  const desktop = createDesktop({
+  const desktop = new SessionPackageDesktop({
     service,
     translate: englishNativeTranslator,
     withDataRootWrite: (work) => work(),
@@ -2335,7 +2250,7 @@ it('returns a bounded, redacted reason at the public Fork failure boundary', asy
       throw new Error(`Missing evidence; token=${secret} ${'detail '.repeat(500)}`)
     })
   } as unknown as SessionPackageService
-  const desktop = createDesktop({
+  const desktop = new SessionPackageDesktop({
     service,
     translate: englishNativeTranslator,
     withDataRootWrite: (work) => work(),
@@ -2362,7 +2277,7 @@ it.each(['committed', 'unconfirmed'] as const)(
     const fork = vi.fn(async () => {
       throw new ForkRecoveryRequiredError(recovery, new Error('Lost acknowledgement'))
     })
-    const desktop = createDesktop({
+    const desktop = new SessionPackageDesktop({
       service: { fork } as unknown as SessionPackageService,
       translate: englishNativeTranslator,
       withDataRootWrite: (work) => work(),
@@ -2384,8 +2299,8 @@ it.each([
   ['zh-Hans', false],
   ['zh-Hans', true]
 ] as const)(
-  'asks the user to update before importing a future package (%s, before target: %s)',
-  async (locale, validateBeforeTarget) => {
+  'asks the user to update before importing a future package (%s, automatic target: %s)',
+  async (locale, automaticTarget) => {
     const fixture = await createProvenanceTestFixture()
     fixtures.push(fixture)
     initDataRoot(fixture.storageRoot)
@@ -2401,7 +2316,7 @@ it.each([
     const getClient = vi.fn(async () => fixture.client)
     const afterImport = vi.fn(async () => undefined)
     const service = new SessionPackageService({ storageRoot: fixture.storageRoot, getClient })
-    const desktop = createDesktop({
+    const desktop = new SessionPackageDesktop({
       service,
       afterImport,
       withDataRootWrite: async (work) => work(),
@@ -2416,9 +2331,8 @@ it.each([
         desktop.import(
           undefined,
           undefined,
-          validateBeforeTarget ? {} : { projectName: 'Research' },
-          archive,
-          validateBeforeTarget
+          automaticTarget ? {} : { projectName: 'Research' },
+          archive
         )
       ).rejects.toThrow(message)
       expect(desktop.operations.snapshot).toMatchObject({ state: 'failed', error: message })
@@ -2444,7 +2358,7 @@ it('reports a localized location and rule without exposing the matched value', a
     'assignment'
   )
   vi.spyOn(service, 'exportTo').mockRejectedValue(failure)
-  const desktop = createDesktop({
+  const desktop = new SessionPackageDesktop({
     service,
     translate: (key, options) => translateNativeMessage('zh-Hans', key, options),
     withDataRootWrite: async (work) => work(),
@@ -2510,18 +2424,25 @@ it.each(['minimal', 'full', 'headless', 'forwarded'] as const)(
       })
     }
     const exportTo = vi.spyOn(service, 'exportTo')
+    const review =
+      Promise.withResolvers<import('../../shared/session-package').PackageOperationSnapshot>()
     const release = vi.fn()
     const reserveExport = vi.fn(async () => release)
     const destination = join(fixture.storageRoot, 'private.science')
     vi.mocked(dialog.showSaveDialog).mockResolvedValue({ canceled: false, filePath: destination })
-    const desktop = createDesktop({
+    const desktop = new SessionPackageDesktop({
       service,
       translate: englishNativeTranslator,
       withDataRootWrite: (work) => work(),
       afterImport: async () => undefined,
       reserveExport,
       onOperationChanged: (snapshot) => {
-        if (snapshot.kind === 'export' && snapshot.state === 'awaiting-selection')
+        if (snapshot.sensitiveExportReview) review.resolve(snapshot)
+        if (
+          snapshot.kind === 'export' &&
+          snapshot.state === 'awaiting-selection' &&
+          snapshot.progress.phase === 'selecting'
+        )
           queueMicrotask(() =>
             desktop.respond({
               action: 'select',
@@ -2538,35 +2459,46 @@ it.each(['minimal', 'full', 'headless', 'forwarded'] as const)(
       expect(() =>
         desktop.respond({ action: 'export-with-sensitive-content', operationId: 'missing' })
       ).toThrow()
-      await expect(
-        desktop.export(request, undefined, mode === 'headless' ? destination : undefined)
-      ).rejects.toThrow('Sensitive content detected')
-      const failed = desktop.operations.snapshot!
-      expect(failed.sensitiveContent).toHaveLength(1)
-      expect(selectFiles).toHaveBeenCalledTimes(mode === 'headless' || mode === 'forwarded' ? 0 : 1)
-      expect(dialog.showSaveDialog).toHaveBeenCalledTimes(
-        mode === 'headless' || mode === 'forwarded' ? 0 : 1
+      const exporting = desktop.export(
+        request,
+        undefined,
+        mode === 'headless' ? destination : undefined
       )
-      expect(() =>
-        desktop.respond({ action: 'export-with-sensitive-content', operationId: 'stale' })
-      ).toThrow()
-      await expect(
-        desktop.respond({ action: 'export-with-sensitive-content', operationId: failed.id })
-      ).resolves.toMatchObject({ state: 'succeeded' })
-      expect(exportTo.mock.calls[1][2]).toMatchObject({ allowSensitiveContent: true })
+      if (mode === 'headless') {
+        const pending = await Promise.race([
+          review.promise,
+          exporting.then(() => {
+            throw new Error('Export ended before review.')
+          })
+        ])
+        expect(pending.sensitiveContent?.length).toBeGreaterThan(0)
+        await expect(stat(destination)).rejects.toMatchObject({ code: 'ENOENT' })
+        expect(() =>
+          desktop.respond(
+            { action: 'export-with-sensitive-content', operationId: 'stale' },
+            'desktop'
+          )
+        ).toThrow()
+        vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({
+          response: 1,
+          checkboxChecked: false
+        })
+        await desktop.respond(
+          { action: 'export-with-sensitive-content', operationId: pending.id },
+          'desktop'
+        )
+      }
+      await expect(exporting).resolves.toMatchObject({ saved: true, filePath: destination })
+      expect(desktop.operations.snapshot?.state).toBe('succeeded')
+      if (mode !== 'headless') {
+        expect(desktop.operations.snapshot?.sensitiveContent?.length).toBeGreaterThan(0)
+        expect(dialog.showMessageBox).not.toHaveBeenCalled()
+      }
+      expect(exportTo).toHaveBeenCalledOnce()
       expect(selectFiles).toHaveBeenCalledTimes(mode === 'headless' ? 0 : 1)
       expect(dialog.showSaveDialog).toHaveBeenCalledTimes(mode === 'headless' ? 0 : 1)
-      if (mode === 'minimal' || mode === 'full') {
-        const selection = await exportTo.mock.calls[1][2]!.selectFiles!(
-          [],
-          new AbortController().signal,
-          { retainedFiles: [], metadataBytes: 0 },
-          ''
-        )
-        expect(selection).toEqual(await selectFiles.mock.results[0].value)
-      }
-      expect(reserveExport).toHaveBeenCalledTimes(2)
-      expect(release).toHaveBeenCalledTimes(2)
+      expect(reserveExport).toHaveBeenCalledOnce()
+      expect(release).toHaveBeenCalledOnce()
       const expanded = join(fixture.storageRoot, 'expanded')
       await mkdir(expanded)
       await extractTar({ file: destination, cwd: expanded })
@@ -2586,12 +2518,11 @@ it.each(['minimal', 'full', 'headless', 'forwarded'] as const)(
         'Authorization: Bearer synthetic-private-value'
       )
       expect(() =>
-        desktop.respond({ action: 'export-with-sensitive-content', operationId: failed.id })
+        desktop.respond(
+          { action: 'export-with-sensitive-content', operationId: desktop.operations.snapshot!.id },
+          'desktop'
+        )
       ).toThrow()
-      await expect(
-        desktop.export(request, undefined, mode === 'headless' ? destination : undefined)
-      ).rejects.toThrow('Sensitive content detected')
-      expect(exportTo.mock.calls[2][2]).not.toHaveProperty('allowSensitiveContent')
     } finally {
       await desktop.close()
       await service.close()
@@ -2603,7 +2534,7 @@ it.each(['import', 'fork', 'unrelated-failure', 'cleanup-pending', 'running'] as
   'rejects acknowledgement for %s operations',
   async (scenario) => {
     const exportTo = vi.fn()
-    const desktop = createDesktop({
+    const desktop = new SessionPackageDesktop({
       service: { exportTo } as unknown as SessionPackageService,
       translate: englishNativeTranslator,
       withDataRootWrite: (work) => work(),
@@ -2652,7 +2583,7 @@ await (
 ).configureTestElectronHost(await import('electron'))
 
 it.each(['valid', 'invalid'] as const)(
-  'validates a fully received %s browser package before asking for a destination',
+  'validates and imports a fully received %s browser package in a single pass',
   async (kind) => {
     const fixture = await createProvenanceTestFixture()
     initDataRoot(fixture.storageRoot)
@@ -2682,7 +2613,7 @@ it.each(['valid', 'invalid'] as const)(
     const staging = join(fixture.storageRoot, 'browser-staging')
     const bridge = new BrowserPackageImport({
       root: staging,
-      receive: (path, consumed) => desktop.enqueueFile(path, consumed, true),
+      receive: (path, consumed) => desktop.enqueueFile(path, consumed),
       onChanged: (transfers) => {
         if (transfers[0]) progress.push(transfers[0].completedBytes)
       }
@@ -2702,39 +2633,12 @@ it.each(['valid', 'invalid'] as const)(
       await expect(transfer.send()).resolves.toEqual({ received: true })
       expect(progress.at(-1)).toBe(contents.length)
       await vi.waitFor(() =>
-        expect(desktop.operations.snapshot?.state).toBe(
-          kind === 'valid' ? 'awaiting-selection' : 'failed'
-        )
+        expect(desktop.operations.snapshot?.state).toBe(kind === 'valid' ? 'succeeded' : 'failed')
       )
-      expect(inspect).toHaveBeenCalledWith(
-        expect.stringContaining(await realpath(staging)),
-        expect.any(AbortSignal),
-        expect.any(Function)
-      )
-      expect(await fixture.client.session.count()).toBe(0)
+      expect(inspect).not.toHaveBeenCalled()
+      expect(await fixture.client.session.count()).toBe(kind === 'valid' ? 1 : 0)
       expect(dialog.showMessageBox).not.toHaveBeenCalled()
       if (kind === 'valid') {
-        expect(desktop.operations.snapshot?.progress.overallPercent).toBe(10)
-        desktop.respond({
-          action: 'select-project',
-          operationId: desktop.operations.snapshot!.id,
-          target: { projectName: 'Browser import' }
-        })
-        await vi.waitFor(() => expect(desktop.operations.snapshot?.importPreview).toBeDefined())
-        expect(desktop.operations.snapshot?.state).toBe('awaiting-selection')
-        expect(await fixture.client.session.count()).toBe(0)
-        expect(desktop.operations.snapshot?.progress.overallPercent).toBe(46)
-        desktop.respond({ action: 'confirm-import', operationId: desktop.operations.snapshot!.id })
-        await vi.waitFor(() => expect(desktop.operations.snapshot?.state).toBe('succeeded'), {
-          timeout: 10000
-        })
-        expect(await fixture.client.session.count()).toBe(1)
-        expect(importProgress.length).toBeGreaterThan(3)
-        expect(
-          importProgress.every(
-            (value, index) => value < 100 && (index === 0 || value >= importProgress[index - 1])
-          )
-        ).toBe(true)
         await vi.waitFor(async () => expect(await readdir(staging)).toEqual([]))
       }
     } finally {
@@ -2753,6 +2657,13 @@ it('cancels and releases only the browser source owned by the import queue', asy
     storageRoot: fixture.storageRoot,
     getClient: async () => fixture.client
   })
+  vi.spyOn(service, 'importFrom').mockImplementation(async (_path, signal) => {
+    await new Promise<void>((resolve) => {
+      if (signal!.aborted) resolve()
+      else signal!.addEventListener('abort', () => resolve(), { once: true })
+    })
+    throw signal!.reason
+  })
   const desktop = new SessionPackageDesktop({
     service,
     translate: englishNativeTranslator,
@@ -2768,13 +2679,13 @@ it('cancels and releases only the browser source owned by the import queue', asy
   await writeFile(second, contents)
   const released: string[] = []
   try {
-    await desktop.enqueueFile(first, () => released.push('first'), true)
-    await vi.waitFor(() => expect(desktop.operations.snapshot?.state).toBe('awaiting-selection'))
-    await desktop.enqueueFile(second, () => released.push('second'), true)
+    await desktop.enqueueFile(first, () => released.push('first'))
+    await vi.waitFor(() => expect(desktop.operations.snapshot?.state).toBe('running'))
+    await desktop.enqueueFile(second, () => released.push('second'))
     await desktop.cancelReceivedFile(second)
     expect(released).toEqual(['second'])
     expect(desktop.operations.snapshot?.pendingImports).toEqual([])
-    expect(desktop.operations.snapshot?.state).toBe('awaiting-selection')
+    expect(desktop.operations.snapshot?.state).toBe('running')
     await desktop.cancelReceivedFile(first)
     expect(released).toEqual(['second', 'first'])
     expect(desktop.operations.snapshot?.state).toBe('cancelled')
@@ -2830,33 +2741,29 @@ it.each(['existing', 'new', 'cancelled'] as const)(
         ])
       )
       .mockResolvedValueOnce(new Response(bytes))
-    const inspect = vi.spyOn(service, 'inspect')
-    const desktop = createDesktop({
+    const imported = vi.spyOn(service, 'importFrom')
+    const desktop = new SessionPackageDesktop({
       service,
       translate: englishNativeTranslator,
       withDataRootWrite: async (work) => work(),
       afterImport: async () => undefined,
       onOperationChanged: (snapshot) => {
-        if (snapshot.state === 'awaiting-selection' && !snapshot.importPreview)
-          queueMicrotask(() =>
-            desktop.respond(
-              destination === 'cancelled'
-                ? { action: 'cancel', operationId: snapshot.id }
-                : {
-                    action: 'select-project',
-                    operationId: snapshot.id,
-                    target:
-                      destination === 'existing'
-                        ? { projectId: 'target' }
-                        : { projectName: 'Imported example' }
-                  }
-            )
-          )
+        if (
+          destination === 'cancelled' &&
+          snapshot.progress.importStage === 'read-archive' &&
+          snapshot.state === 'running'
+        )
+          desktop.operations.cancel()
       }
     })
     try {
       await expect(
-        desktop.import(undefined, 'client', {}, { useCase: 'catalog' })
+        desktop.import(
+          undefined,
+          'client',
+          destination === 'existing' ? { projectId: 'target' } : {},
+          { useCase: 'catalog' }
+        )
       ).rejects.toThrow()
       expect(desktop.operations.snapshot?.state).toBe('failed')
       // A download failure retries the same catalog source, without opening the native picker.
@@ -2873,15 +2780,14 @@ it.each(['existing', 'new', 'cancelled'] as const)(
         expect((await repo.loadSession(result.projectId, result.sessionId))?.title).toBe(
           'Catalog research'
         )
-        if (destination === 'existing') expect(result.projectId).toBe('target')
-        else
-          expect(
-            (await fixture.client.project.findUnique({ where: { id: result.projectId } }))?.name
-          ).toBe('Imported example')
+
+        expect(
+          (await fixture.client.project.findUnique({ where: { id: result.projectId } }))?.name
+        ).toBe(destination === 'existing' ? 'Target' : 'Source')
       }
       expect(dialog.showOpenDialog).not.toHaveBeenCalled()
       expect(fetchMock).toHaveBeenCalledTimes(3)
-      const downloadPath = inspect.mock.calls[0][0]
+      const downloadPath = imported.mock.calls[0][0]
       await vi.waitFor(async () =>
         expect(
           await stat(downloadPath).then(
@@ -2912,7 +2818,7 @@ it.each(['retry', 'discard'] as const)(
     const released = vi.fn(async () => {
       await fsPromises.rm(source)
     })
-    const desktop = createDesktop({
+    const desktop = new SessionPackageDesktop({
       service: { importFrom } as unknown as SessionPackageService,
       translate: englishNativeTranslator,
       withDataRootWrite: async (work) => work(),
@@ -2920,7 +2826,7 @@ it.each(['retry', 'discard'] as const)(
     })
     try {
       await expect(
-        desktop.import(undefined, undefined, { projectId: 'p' }, source, false, {
+        desktop.import(undefined, undefined, { projectId: 'p' }, source, {
           onReleased: released
         })
       ).rejects.toThrow()
@@ -2945,7 +2851,7 @@ it.each(['retry', 'discard'] as const)(
   }
 )
 
-it('exports and uploads directly to an organization case without saving locally, including sensitive-content retry', async () => {
+it('uploads the reviewed sensitive package directly to an organization case', async () => {
   const fixture = await createProvenanceTestFixture()
   fixtures.push(fixture)
   initDataRoot(fixture.storageRoot)
@@ -3024,14 +2930,18 @@ it('exports and uploads directly to an organization case without saving locally,
     }
   )
 
-  const desktop = createDesktop({
+  const desktop = new SessionPackageDesktop({
     service,
     translate: englishNativeTranslator,
     withDataRootWrite: (work) => work(),
     afterImport: async () => undefined,
     onOperationChanged: (snapshot) => {
       phases.push(`${snapshot.state}:${snapshot.progress.phase}`)
-      if (snapshot.kind === 'export' && snapshot.state === 'awaiting-selection') {
+      if (
+        snapshot.kind === 'export' &&
+        snapshot.state === 'awaiting-selection' &&
+        snapshot.progress.phase === 'selecting'
+      ) {
         expect(snapshot.sessionTitle).toBe('Sensitive upload session')
         queueMicrotask(() =>
           desktop.respond({
@@ -3051,18 +2961,20 @@ it('exports and uploads directly to an organization case without saving locally,
   const unregister = desktop.registerOrgCaseUploader(uploader)
 
   try {
-    await expect(
-      desktop.export({ projectId: 'project-1', sessionId: 'session-1' })
-    ).rejects.toThrow('Sensitive content detected')
+    const exporting = desktop.export({ projectId: 'project-1', sessionId: 'session-1' })
+    await expect.poll(() => desktop.operations.snapshot?.sensitiveExportReview).toBeDefined()
     expect(uploader).not.toHaveBeenCalled()
     expect(dialog.showSaveDialog).not.toHaveBeenCalled()
 
-    const failed = desktop.operations.snapshot!
-    expect(failed.sensitiveContent).toHaveLength(1)
-
-    await expect(
-      desktop.respond({ action: 'export-with-sensitive-content', operationId: failed.id })
-    ).resolves.toMatchObject({
+    const pending = desktop.operations.snapshot!
+    vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 1, checkboxChecked: false })
+    await desktop.respond(
+      { action: 'export-with-sensitive-content', operationId: pending.id },
+      'desktop'
+    )
+    await expect(exporting).resolves.toMatchObject({ saved: true })
+    expect(desktop.operations.snapshot).toMatchObject({
+      id: pending.id,
       state: 'succeeded',
       exportDestination: 'org-case',
       result: {
@@ -3131,7 +3043,7 @@ it('maps organization upload errors and cleans up staged archives on failure or 
         })
     )
 
-  const desktop = createDesktop({
+  const desktop = new SessionPackageDesktop({
     service,
     translate: englishNativeTranslator,
     withDataRootWrite: (work) => work(),
@@ -3205,7 +3117,7 @@ it('reports specific failure reasons on use-case download failures', async () =>
     .mockRejectedValueOnce(new Error('unexpected internal failure'))
   vi.stubGlobal('fetch', fetchMock)
 
-  const desktop = createDesktop({
+  const desktop = new SessionPackageDesktop({
     service,
     translate: englishNativeTranslator,
     withDataRootWrite: async (work) => work(),

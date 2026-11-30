@@ -9,11 +9,9 @@ const {
   nativeCaptionedKeyedHeatmapStack,
   nativeCaptionedRasterTaskTimeline,
   nativeKeyedPhotoTimelineCropPlan
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-captioned-illustration.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native/captioned-illustration.mjs')).href)
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const fixture = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve(`test/fixtures/source-grids/${name}.jsonl`))
@@ -578,10 +576,10 @@ it.each(['ordinary-list', 'missing-icon', 'wrong-order', 'prose', 'table'])(
 )
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 const { collectClosedFigureFrames } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 const { nativeCaptionedPlotBand } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-bands.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-bands.mjs')).href
 )
 const closedSixFaces = (): ReturnType<typeof JSON.parse> => {
   const page = {

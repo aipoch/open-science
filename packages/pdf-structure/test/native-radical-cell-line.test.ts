@@ -4,7 +4,7 @@ import { expect, it } from 'vitest'
 import { readPdfFixture } from './read-fixture'
 
 const { populateTableCellText } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-cell-text.mjs')).href
+  pathToFileURL(resolve('resources/table/cell-text.mjs')).href
 )
 const fixture = (): ReturnType<typeof JSON.parse> => {
   const x = readPdfFixture(

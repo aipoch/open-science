@@ -4,17 +4,17 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 const { OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs')
 const { tableTextToken: panelTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const { collectTableRules: panelRules } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 const {
   nativeTableSourceConflicts,
   reviewNativeTableSources,
   reviewFinalNativeTableSources,
   trimNativeTablePageCounterCrop
-} = await import(pathToFileURL(resolve('resources/literature-pdf-table-source-integrity.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/table/source-integrity.mjs')).href)
 type Font = {
   text: string
   rect: number[]
@@ -2457,9 +2457,7 @@ function anonymousTypedFraction(control = 'none'): ReturnType<typeof JSON.parse>
 const {
   nativeWholeCellInkPacket: unchangedWholeCellPacket,
   nativeFractionInkPacket: unchangedFractionPacket
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href)
 it('withdraws a flattened numeric fraction with complete Type3 foreign paint without changing text or cells', () => {
   const f = anonymousTypedFraction(),
     before = structuredClone(f.input),

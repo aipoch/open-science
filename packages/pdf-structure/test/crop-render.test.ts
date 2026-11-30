@@ -14,7 +14,7 @@ const {
   MAX_EDGE,
   MAX_BYTES,
   MAX_SCALE
-} = await import(pathToFileURL(resolve('resources/literature-pdf-crop.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/shared/crop.mjs')).href)
 const { getDocument } = await import(
   pathToFileURL(createRequire(import.meta.url).resolve('pdfjs-dist/legacy/build/pdf.mjs')).href
 )
@@ -251,7 +251,7 @@ it('renders an upright crop from sideways PDF content', async () => {
 
 it('recovers two scanned plot frames with a split OCR caption and rejects prose-only pages', async () => {
   const { recoverScannedFigures } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-crop.mjs')).href
+    pathToFileURL(resolve('resources/shared/crop.mjs')).href
   )
   let drawFrames = true
   const page = {
@@ -342,9 +342,7 @@ it('keeps only disjoint source regions without moving their coordinates', async 
 })
 
 // Deferred requests must carry data only, after every immediate proof path declines.
-const deferredCropHelpers = await import(
-  pathToFileURL(resolve('resources/literature-pdf-crop.mjs')).href
-)
+const deferredCropHelpers = await import(pathToFileURL(resolve('resources/shared/crop.mjs')).href)
 const plainCropInput = (): {
   candidate: { caption: object; rect: number[]; graphicsCount: number }
   rect: number[]

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { nativeLiteralMathCandidates as literalMathCandidates } from '../../src/reader/native-literal-math.js'
+import { nativeLiteralMathCandidates as literalMathCandidates } from '../../src/reader/displays/literal-math.js'
 type Content = Parameters<typeof literalMathCandidates>[1]
 type Item = Extract<Content['items'][number], { str: string }>
 type Unit = {
@@ -397,6 +397,47 @@ it.each(['display', 'inline', 'displaced', 'mixed prose'])(
     expect(literalMathCandidates(units, { items, styles: {}, lang: null }, 1)).toEqual(
       new Set(shape === 'display' ? ['upper-script', 'lower'] : inline ? ['upper-script'] : [])
     )
+    expect(units).toEqual(before)
+  }
+)
+
+it.each(['stacked argument', 'flat argument'])(
+  'retains the exponential operator only beside its complete native argument: %s',
+  (geometry) => {
+    const items = [
+      item('An adjacent explanation remains available to translate.', 40, 630),
+      item('q=', 120, 600),
+      item('exp', 150, 600),
+      item('\u0010', 165, 611),
+      item('−', 170, 600),
+      item('r', 176, 607),
+      item('na', 176, geometry === 'flat argument' ? 600 : 593),
+      item('\u0011', 190, 611),
+      item(',', 212, 600),
+      { ...item('(3)', 262, 600), hasEOL: true },
+      { ...item('(4)', 262, 560), hasEOL: true }
+    ]
+    const units: Unit[] = items.flatMap((_, index) => {
+      if (index === 5 || index === 6) return []
+      const owned = index === 4 ? [4, 5, 6] : [index]
+      return [
+        {
+          id: `owner-${index}`,
+          source: owned.map((j) => items[j].str).join(' '),
+          ...(index > 0 && index !== 2 ? { sourceOnly: true, preserve: 'formula' } : {}),
+          fragments: [
+            {
+              pageNumber: 1,
+              rect: { x: 0.1, y: 0.1, width: 0.1, height: 0.02 },
+              items: owned.map((j) => ({ index: j, text: items[j].str }))
+            }
+          ]
+        }
+      ]
+    })
+    const before = structuredClone(units)
+    const selected = literalMathCandidates(units, { items, lang: null, styles: {} }, 1)
+    expect([...selected]).toEqual(geometry === 'stacked argument' ? ['owner-2'] : [])
     expect(units).toEqual(before)
   }
 )

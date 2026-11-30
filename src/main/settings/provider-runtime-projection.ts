@@ -1,5 +1,9 @@
+import { providerNetworkDestination } from '../../shared/provider-network-authorization'
+import { modelHttpDestinationDenied } from './provider-http-access'
+import { resolveConfiguredProviderTarget } from './manual-provider-target'
 import { codeBuddyBaseModels, codeBuddySiteForId } from '../../shared/codebuddy-subscription'
 import {
+  availableOfficialModelIds,
   catalogModelApiEndpoints,
   resolveOfficialModelCatalog,
   isCatalogModelAvailable,
@@ -10,6 +14,7 @@ import {
   type CatalogModel,
   type OfficialVendorId,
   getOfficialVendor,
+  configuredProviderConnectionKind,
   isVendorModelMultimodal,
   resolveVendorBaseUrl,
   resolveVendorChatCompletionsBaseUrl,
@@ -144,6 +149,11 @@ class ProviderRuntimeProjectionOwner {
         provider.type === 'custom' ? provider.reasoningEffortTransport : undefined,
       vendorId: provider.vendorId,
       region: provider.region,
+      ...(provider.cloudflare && { cloudflare: provider.cloudflare }),
+      ...(provider.manualConnection && { manualConnection: provider.manualConnection }),
+      ...(provider.localPresetId && { localPresetId: provider.localPresetId }),
+      ...(provider.localModels && { localModels: provider.localModels }),
+      ...(provider.manualModels && { manualModels: provider.manualModels }),
       models: this.availableModels(
         needsKey && provider.vendorId === 'kilo' ? { ...provider, keyRef: undefined } : provider
       ),
@@ -181,7 +191,8 @@ class ProviderRuntimeProjectionOwner {
   resolveRuntimeTarget(
     storedProvider: StoredProvider,
     selection: RuntimeProviderModelSelection,
-    framework: { id: AgentFrameworkId; supportedApiTypes: readonly ModelProtocol[] }
+    framework: { id: AgentFrameworkId; supportedApiTypes: readonly ModelProtocol[] },
+    options: Readonly<{ allowInsecureHttp?: boolean }> = {}
   ): ProviderRuntimeTarget {
     // Native Codex owns an omitted default; the built-in Agent must pin its model before launch.
     const modelSelection =
@@ -194,7 +205,11 @@ class ProviderRuntimeProjectionOwner {
             requestedModel: storedProvider.model ?? defaultVendorModel('openai')
           }
         : selection
-    const target = this.resolveProviderTarget(storedProvider, modelSelection)
+    const target = this.resolveProviderTarget(
+      storedProvider,
+      modelSelection,
+      options.allowInsecureHttp
+    )
     return this.withFramework(target, framework)
   }
 
@@ -224,7 +239,8 @@ class ProviderRuntimeProjectionOwner {
 
   resolveProviderTarget(
     storedProvider: StoredProvider,
-    selection: RuntimeProviderModelSelection
+    selection: RuntimeProviderModelSelection,
+    allowInsecureHttp = false
   ): ProviderRuntimeTarget {
     const availableModels = this.availableModels(storedProvider)
     // Preserve pinned IDs for history; reject continuation rather than silently selecting another model.
@@ -276,7 +292,7 @@ class ProviderRuntimeProjectionOwner {
       )
     }
 
-    const provider = this.resolveProvider(storedProvider, effectiveModel)
+    const provider = this.resolveProvider(storedProvider, effectiveModel, allowInsecureHttp)
 
     return this.providerTarget(
       storedProvider,
@@ -313,7 +329,8 @@ class ProviderRuntimeProjectionOwner {
 
   resolveRuntimeModelCatalog(
     storedProvider: StoredProvider,
-    framework: { id: AgentFrameworkId; supportedApiTypes: readonly ModelProtocol[] }
+    framework: { id: AgentFrameworkId; supportedApiTypes: readonly ModelProtocol[] },
+    options: Readonly<{ allowInsecureHttp?: boolean }> = {}
   ): ProviderRuntimeTarget[] {
     const { vendorId } = storedProvider
     if (storedProvider.type === 'official' && vendorId) {
@@ -328,9 +345,11 @@ class ProviderRuntimeProjectionOwner {
             descriptor,
             key
           )
-          const effort = descriptor.reasoningEffort
-            ? reasoningProfileFromCapability(descriptor.reasoningEffort)
-            : ({ supported: false } as const)
+          const effort = storedProvider.manualModels
+            ? resolveProviderReasoningEffortProfile(storedProvider, descriptor.id)
+            : descriptor.reasoningEffort
+              ? reasoningProfileFromCapability(descriptor.reasoningEffort)
+              : ({ supported: false } as const)
           return this.withFramework(
             this.providerTarget(storedProvider, descriptor.id, provider, effort),
             framework
@@ -342,7 +361,7 @@ class ProviderRuntimeProjectionOwner {
         isModelStreamingCompatible(framework.id, storedProvider.modelStreaming?.[model])
       )
       .map((model) =>
-        this.resolveRuntimeTarget(storedProvider, { kind: 'required', model }, framework)
+        this.resolveRuntimeTarget(storedProvider, { kind: 'required', model }, framework, options)
       )
   }
 
@@ -356,7 +375,11 @@ class ProviderRuntimeProjectionOwner {
     )
   }
 
-  resolveProvider(provider: StoredProvider, modelOverride?: string): ResolvedProvider {
+  resolveProvider(
+    provider: StoredProvider,
+    modelOverride?: string,
+    allowInsecureHttp = false
+  ): ResolvedProvider {
     if (provider.type === 'codebuddy-subscription') {
       const codeBuddySite = codeBuddySiteForId(provider.id)
       if (!codeBuddySite) throw new Error('Invalid CodeBuddy provider ID.')
@@ -369,8 +392,12 @@ class ProviderRuntimeProjectionOwner {
       }
     }
     if (provider.type === 'custom' && provider.baseUrl) {
-      const error = getCustomProviderBaseUrlError(provider.baseUrl)
-      if (error) throw new Error(error)
+      const error = getCustomProviderBaseUrlError(provider.baseUrl, { allowInsecureHttp })
+      if (error) {
+        if (!allowInsecureHttp && providerNetworkDestination(provider.baseUrl))
+          throw modelHttpDestinationDenied()
+        throw new Error(error)
+      }
     }
     const key =
       provider.type === 'xai-subscription'
@@ -427,7 +454,11 @@ class ProviderRuntimeProjectionOwner {
     // Hand-entered Claude subscription overrides retain their engine-specific context syntax.
     const contextWindow =
       provider.type === 'custom'
-        ? resolveCustomModelContextWindow(provider.contextWindow)
+        ? resolveCustomModelContextWindow(
+            provider.localModels
+              ? provider.localModels.find(({ id }) => id === model)?.contextWindow
+              : provider.contextWindow
+          )
         : isClaudeSubscriptionProvider(provider.type)
           ? /\[1m\]$/i.test(model ?? '')
             ? 1_000_000
@@ -443,6 +474,7 @@ class ProviderRuntimeProjectionOwner {
         ? {}
         : { codexAutoUseHttps: provider.codexAutoUseHttps }),
       baseUrl: provider.baseUrl,
+      ...(allowInsecureHttp ? { allowInsecureHttp: true } : {}),
       model,
       ...(contextWindow === undefined ? {} : { contextWindow }),
       ...(provider.type === 'custom' && provider.maxInputTokens !== undefined
@@ -467,6 +499,14 @@ class ProviderRuntimeProjectionOwner {
     descriptor: CatalogModel | undefined,
     key: string | undefined
   ): ResolvedProvider {
+    // Catalog entries bind the context window to the selected model, including pinned sessions.
+    if (configuredProviderConnectionKind(vendorId)) {
+      if (!descriptor) return { type: 'custom', vendorId, model, apiEndpoints: [] }
+      return {
+        ...resolveConfiguredProviderTarget(vendorId, provider, model, key),
+        contextWindow: descriptor.contextWindow
+      }
+    }
     const contextWindow = descriptor?.contextWindow
     const routes = descriptor?.routes
     const modelAllowsAnonymousAccess =
@@ -547,12 +587,9 @@ class ProviderRuntimeProjectionOwner {
     }
     if (isLabProvider(provider.type))
       return provider.fetchedModels ? [...provider.fetchedModels] : []
-    if (provider.type === 'official' && provider.vendorId) {
-      return resolveOfficialModelCatalog(provider)
-        .filter(isCatalogModelAvailable)
-        .map((entry) => entry.id)
-    }
-    return provider.model ? [provider.model] : []
+    if (provider.type === 'official' && provider.vendorId)
+      return availableOfficialModelIds(provider)
+    return provider.localModels?.map(({ id }) => id) ?? (provider.model ? [provider.model] : [])
   }
 }
 

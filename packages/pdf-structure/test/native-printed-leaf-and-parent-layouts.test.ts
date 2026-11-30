@@ -3,16 +3,14 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const {
   proveNativeClosedLeafHeader,
   proveNativeMeanIntervalParents,
   proveNativePrintedHeaderAtColumns
-} = await import(pathToFileURL(resolve('resources/literature-pdf-native-header-grid.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href)
 const { repairNativeEmptyCellRectangles } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-cell-text.mjs')).href
+  pathToFileURL(resolve('resources/table/cell-text.mjs')).href
 )
 const examples = readPdfFixture(
   resolve('test/fixtures/source-grids/native-printed-leaf-and-parent-layouts.jsonl')

@@ -2,10 +2,10 @@ import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 const { recoverWrappedCountTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-wrapped-count-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/wrapped-count-grid.mjs')).href
 )
 const { refineTable, hasTableEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 type Token = { text: string; rect: number[]; baseline: number; height: number; horizontal: boolean }
 const token = (text: string, x: number, y: number): Token => ({

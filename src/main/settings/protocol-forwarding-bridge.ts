@@ -1,3 +1,4 @@
+import { resolveProviderHttpAccess } from './provider-http-access'
 import {
   observeProviderFailure,
   type ProviderFailureObserver
@@ -25,8 +26,10 @@ import {
 } from './provider-error-replay'
 import {
   fetchProviderRequest,
+  withProviderRequestPolicy,
   readSseRecords,
-  DEFAULT_MAX_PROVIDER_RESPONSE_BYTES
+  DEFAULT_MAX_PROVIDER_RESPONSE_BYTES,
+  type ProviderRequestPolicy
 } from '@aipoch/providers/transport'
 
 const WIRE_PATH = {
@@ -42,9 +45,12 @@ type ProviderErrorSnapshot = Readonly<{
 export type ProtocolForwardingBridgeTarget = Readonly<{
   id: string
   onProviderFailure?: ProviderFailureObserver
+  allowInsecureHttp?: boolean
+  isInsecureHttpAllowed?: (url: string) => Promise<boolean>
   wire: keyof typeof WIRE_PATH
   endpoint: string
   key?: string
+  requestPolicy?: ProviderRequestPolicy
   model: string
   /** Host-only OAuth resolution. These requests never replay errors or expose upstream diagnostics. */
   resolveConnection?: (
@@ -263,6 +269,7 @@ export class ProtocolForwardingBridge {
       providerRequestHeadersFingerprint(headersToForward),
       body
     )
+    const access = await resolveProviderHttpAccess(target, endpoint.toString())
     const replay = connection ? undefined : this.deterministicErrors.get(replayKey)
     if (replay) {
       response.writeHead(replay.status, replay.headers)
@@ -276,15 +283,24 @@ export class ProtocolForwardingBridge {
     const transport: typeof fetch = connection
       ? (url, init) => this.fetchImpl(url, { ...init, redirect: 'error', credentials: 'omit' })
       : this.fetchImpl
-    const fetchUpstream = withProviderConnectionMarker(transport, response)
-    const send = (url: URL, headers: Headers): Promise<Response> =>
-      fetchProviderRequest(fetchUpstream, url, {
+    const fetchUpstream = withProviderConnectionMarker(
+      withProviderRequestPolicy(transport, target.requestPolicy, target.key),
+      response
+    )
+    const send = async (
+      url: URL,
+      headers: Headers,
+      allowInsecureHttp: boolean | undefined
+    ): Promise<Response> => {
+      return fetchProviderRequest(fetchUpstream, url, {
+        allowInsecureHttp,
         method: 'POST',
         headers,
         body,
         signal: request.signal
       })
-    let upstream = await send(endpoint, headersToForward)
+    }
+    let upstream = await send(endpoint, headersToForward, access)
     // A host-owned credential can expire mid-generation. Refresh exactly once; a second 401 is a
     // real authentication failure and must not loop.
     if (
@@ -296,7 +312,12 @@ export class ProtocolForwardingBridge {
       await upstream.body?.cancel()
       const refreshed = await target.resolveConnection(request.signal, true)
       request.signal.throwIfAborted()
-      upstream = await send(resolveEndpoint(refreshed.endpoint), forwardingHeaders(refreshed))
+      const url = resolveEndpoint(refreshed.endpoint)
+      upstream = await send(
+        url,
+        forwardingHeaders(refreshed),
+        await resolveProviderHttpAccess(target, url.toString())
+      )
     }
     if (connection && !upstream.ok) {
       const upstreamBody = await readBoundedProviderErrorBody(upstream, { signal: request.signal })

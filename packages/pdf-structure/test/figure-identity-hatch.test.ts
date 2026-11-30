@@ -7,13 +7,11 @@ const { anonymousIdentityHatchFigure } = await import(
   pathToFileURL(resolve('test/fixtures/identity-hatch-figure.mjs')).href
 )
 const hatch = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-categorical-hatch.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/categorical-hatch.mjs')).href
 ).catch(() => ({}))
-const packets = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
-)
+const packets = await import(pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href)
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 it('completes a whole independent identity-hatch program without granting Source', () => {
   const f = anonymousIdentityHatchFigure(true),

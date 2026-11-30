@@ -8,14 +8,12 @@ const {
   nativeIsolatedOpaqueRasterPngSafe,
   nativeIsolatedRasterImagePng,
   nativeIsolatedRasterCropMetadata
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-opaque-raster-crop.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native-opaque-raster-crop.mjs')).href)
 const { anonymousIsolatedForm } = await import(
   pathToFileURL(resolve('test/fixtures/isolated-form-figure.mjs')).href
 )
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const { createCanvas, Path2D, ImageData } = await import('@napi-rs/canvas')
 

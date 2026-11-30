@@ -373,24 +373,25 @@ describe('application command composition', () => {
     expect(composition.localWeb.commandNames()).toEqual(expectedLocalWebCommands())
   })
 
-  it('keeps MP4 export desktop-only while the Web surfaces generate films without conversation progress', async () => {
+  it('admits paired Web Film controls and retains local-only export and deletion', async () => {
     const composition = createApplicationCommandComposition(dependencies())
     for (const name of [
       'preview-resources:export-research-video',
       'preview-resources:cancel-research-video-export',
-      'preview-resources:research-video-progress'
+      'preview-resources:research-video-progress',
+      'research-video:active-sessions',
+      'research-video:remove'
     ]) {
       expect(composition.desktop.commandNames()).toContain(name)
-      expect(composition.localWeb.commandNames()).not.toContain(name)
+      expect(composition.localWeb.commandNames()).toContain(name)
       expect(composition.remoteWeb.commandNames()).not.toContain(name)
       expect(composition.task.commandNames()).not.toContain(name)
     }
     for (const name of [
-      'research-video:active-sessions',
       'research-video:start',
       'research-video:status',
-      'research-video:remove',
-      'research-video:cancel'
+      'research-video:cancel',
+      'research-video:acquire-preview'
     ]) {
       expect(composition.desktop.commandNames()).toContain(name)
       expect(composition.localWeb.commandNames()).toContain(name)
@@ -625,6 +626,10 @@ describe('application command composition', () => {
       'settings:bootstrap',
       'cli:install',
       'settings:get-preflight',
+      'notebook-env:status',
+      'notebook-env:provision',
+      'settings:get-notebook-network-status',
+      'notebook:memory-policy-state',
       'settings:list-skills',
       'settings:list-connectors',
       'settings:get-connector-detail',
@@ -645,7 +650,6 @@ describe('application command composition', () => {
       'settings:get-settings',
       'settings:set-agent-routing',
       'sessions:load-all',
-      'sessions:list',
       'sessions:load-one',
       'sessions:save-session',
       'sessions:bind-task-session',

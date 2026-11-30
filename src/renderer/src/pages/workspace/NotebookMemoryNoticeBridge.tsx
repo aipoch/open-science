@@ -266,13 +266,7 @@ export const NotebookMemoryNoticeBridge = ({
       await retryTerminal()
       return
     }
-    if (
-      terminalRejection ||
-      !onContinue ||
-      (!reproductionRejection && !rejection.refusalId) ||
-      rejection.projectId !== projectId
-    )
-      return
+    if (!reproductionRejection || !onContinue || rejection.projectId !== projectId) return
     retrying.current = true
     setBusy(true)
     try {
@@ -320,9 +314,15 @@ export const NotebookMemoryNoticeBridge = ({
               <ErrorNotice
                 inline
                 tone="amber"
-                description={t(
-                  'This code did not run. Choose whether to retry or manage Notebook resources.'
-                )}
+                description={
+                  terminalRejection || reproductionRejection
+                    ? t(
+                        'This code did not run. Choose whether to retry or manage Notebook resources.'
+                      )
+                    : t(
+                        'Manage Notebook resources or send a new message in the affected conversation when ready.'
+                      )
+                }
               >
                 {rejection && (
                   <MemoryCheckDetails trigger={rejection.memory} latest={latestCheck} />
@@ -372,16 +372,14 @@ export const NotebookMemoryNoticeBridge = ({
               <Button variant="secondary" disabled={manageDisabled || busy} onClick={manage}>
                 {t('Manage Notebook resources')}
               </Button>
-              {rejection ? (
+              {rejection && (terminalRejection || reproductionRejection) ? (
                 <Button
                   aria-busy={busy || undefined}
                   disabled={
                     busy ||
                     (terminalRejection
                       ? !retryTerminal
-                      : (!reproductionRejection && !rejection.refusalId) ||
-                        rejection.projectId !== projectId ||
-                        !onContinue)
+                      : rejection.projectId !== projectId || !onContinue)
                   }
                   onClick={() => void retry()}
                 >

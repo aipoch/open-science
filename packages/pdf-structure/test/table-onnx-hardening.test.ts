@@ -4,19 +4,17 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const { collectTableRules } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { nativePageTextPacketInventory } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
 const { resolveTableCellMerges } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-cell-merges.mjs')).href
+  pathToFileURL(resolve('resources/table/cell-merges.mjs')).href
 )
 const {
   populateTableCellText,
@@ -24,7 +22,7 @@ const {
   recoverDenseNumericContinuationRows,
   recoverDenseGroupedHeaderSpans,
   reconcileFragmentedCountHeaders
-} = await import(pathToFileURL(resolve('resources/literature-pdf-table-cell-text.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/table/cell-text.mjs')).href)
 
 const token = (text: string, rect: number[]): object => ({
   text,
@@ -2581,7 +2579,7 @@ it('keeps two-record fenced sections on their original model spans', () => {
 })
 
 const { proveNativeTerminalFencedSection } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-fenced-section.mjs')).href
+  pathToFileURL(resolve('resources/table/native-fenced-section.mjs')).href
 )
 function terminalSectionNativeExample(): ReturnType<typeof JSON.parse> {
   const width = 320,

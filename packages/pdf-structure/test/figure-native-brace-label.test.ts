@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { pdfTableSourceItemsSchema } from '../src/result.js'
 import { readWorkerResult } from '../src/worker-result.js'
 const { nativeBraceFigureLabel } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-brace-label.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/brace-label.mjs')).href
 )
 
 function diagram(): ReturnType<typeof JSON.parse> {

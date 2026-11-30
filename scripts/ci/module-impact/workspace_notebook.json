@@ -42,6 +42,7 @@
     "src/renderer/src/pages/workspace/ComputePanel.tsx",
     "src/renderer/src/pages/workspace/ComputeProcessMonitor.tsx",
     "src/renderer/src/pages/workspace/ComputeProcessMonitor.test.tsx",
+    "src/renderer/src/pages/workspace/ComputeResourceActions.tsx",
     "src/renderer/src/pages/workspace/compute-monitor-presentation.ts",
     "src/renderer/src/pages/workspace/compute-monitor-presentation.test.ts"
   ],

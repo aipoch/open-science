@@ -31,7 +31,11 @@ import {
   type ApplicationCommandInstallation,
   type ApplicationCommandRegistrar
 } from '../application-command-router'
-import { canAccessSessionPlan, canSatisfyHumanApproval } from '../caller-context'
+import {
+  canAccessSessionPlan,
+  canRelayTaskInteraction,
+  canSatisfyHumanApproval
+} from '../caller-context'
 import { withNotebookUserOperation } from '../notebook/execution-intent'
 import { z } from 'zod'
 import type { AcpHandlerWorkflows } from './handler-workflows'
@@ -41,7 +45,7 @@ import {
 } from './response-session-admission'
 import { bindResumeRequestToProject } from './session-project-binding'
 import type { AcpRuntimeCoordinator } from './runtime-coordinator'
-import type { ActivePlanProjection } from '../../shared/session-plan/contract'
+import { PlanCommandError, type ActivePlanProjection } from '../../shared/session-plan/contract'
 import { preserveSessionSizeLimitCode } from '../session-persistence/application-command-errors'
 import { withAgentAuthenticationRecovery } from './prompt-error'
 
@@ -141,13 +145,26 @@ const acpResponseCommandContracts = Object.freeze({
               sessionId: z.string().min(1),
               artifactVersionId: z.string().min(1),
               expectedRevision: z.number().int().nonnegative(),
-              decision: z.enum(['approved', 'rejected'])
+              decision: z.enum(['approved', 'rejected']),
+              source: z.literal('user_relay').optional(),
+              expectedBranchId: z.string().min(1).optional()
             })
             .strict(),
           z
             .object({
               projectId: z.string().min(1),
               sessionId: z.string().min(1),
+              feedback: z.string().min(1)
+            })
+            .strict(),
+          z
+            .object({
+              projectId: z.string().min(1),
+              sessionId: z.string().min(1),
+              artifactVersionId: z.string().min(1),
+              expectedRevision: z.number().int().nonnegative(),
+              source: z.literal('user_relay'),
+              expectedBranchId: z.string().min(1),
               feedback: z.string().min(1)
             })
             .strict()
@@ -413,32 +430,9 @@ const registerAcpCommands = (
           )
         )
       },
-      'acp:continue-notebook-execution': (invocation) => {
-        const assertCurrent = (): void => {
-          if (
-            !canSatisfyHumanApproval(invocation.callerContext) ||
-            invocation.callerLease.signal.aborted ||
-            !invocation.callerLease.isCurrent()
-          )
-            throw new Error('Only a current human caller can continue Notebook execution.')
-        }
-        assertCurrent()
-        const { projectId, refusalId, ...request } = invocation.args[0]
-        if (!projectId?.trim() || !refusalId?.trim() || !request.text?.trim())
-          throw new Error('Notebook continuation requires a current refusal and a new user prompt.')
-        return stateCommand(
-          dependencies.workflows.sendPrompt(
-            withNotebookUserOperation(
-              {
-                ...request,
-                turnIntent: undefined,
-                permissionPrompts: undefined,
-                continuation: undefined,
-                suppressUserMessage: undefined
-              },
-              { projectId, refusalId, assertCurrent }
-            )
-          )
+      'acp:continue-notebook-execution': () => {
+        throw new Error(
+          'Submit a new message in the affected conversation to retry Notebook execution.'
         )
       },
       'acp:steer-follow-up': (invocation) =>
@@ -536,19 +530,33 @@ const registerAcpCommands = (
         )
       },
       'acp:respond-plan': (invocation) => {
-        if (!canAccessSessionPlan(invocation.callerContext)) {
-          throw new Error(
-            'Only a current human or Task automation caller can respond to a Session Plan.'
+        const [input] = invocation.args
+        const context = invocation.callerContext
+        const external =
+          input.source === 'user_relay' &&
+          Boolean(input.expectedBranchId) &&
+          canRelayTaskInteraction(context)
+        if (!external && !(input.source === undefined && canSatisfyHumanApproval(context))) {
+          throw new PlanCommandError(
+            'interaction-mismatch',
+            'Plan responses require a current human caller or an authenticated local Task relaying a user decision.'
           )
         }
+        const respond = (): ReturnType<AcpRuntimeCoordinator['respondSessionPlan']> =>
+          external
+            ? dependencies.runtime.respondSessionPlan(
+                input,
+                () => canRelayTaskInteraction(context) && invocation.callerLease.isCurrent()
+              )
+            : dependencies.runtime.respondSessionPlan(input)
         return preserveSessionSizeLimitCode(() =>
           dependencies.archiveAvailability
             ? dependencies.archiveAvailability.withSessionAvailable(
-                invocation.args[0].projectId,
-                invocation.args[0].sessionId,
-                () => dependencies.runtime.respondSessionPlan(invocation.args[0])
+                input.projectId,
+                input.sessionId,
+                respond
               )
-            : dependencies.runtime.respondSessionPlan(invocation.args[0])
+            : respond()
         )
       }
     })

@@ -30,6 +30,7 @@ let needsReset = false
 let resetting: Promise<void> | undefined
 let resetTimedOut = false
 let playerMounted = false
+let allowSceneBlobs = false
 let activePlayerUrl: string | undefined
 
 const acquireRenderSlot = async (signal: AbortSignal): Promise<void> => {
@@ -62,6 +63,7 @@ const resetRenderSession = async (
   if (resetTimedOut) throw error
   const pending = (resetting ??= Promise.resolve()
     .then(async () => {
+      allowSceneBlobs = false
       activePlayerUrl = undefined
       if (playerMounted) {
         isolated.protocol.unhandle('https')
@@ -90,7 +92,12 @@ const createRenderSession = (): Electron.Session => {
   isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
   isolated.setPermissionCheckHandler(() => false)
   isolated.webRequest.onBeforeRequest((details, callback) =>
-    callback({ cancel: details.url !== activePlayerUrl && !details.url.startsWith('data:') })
+    callback({
+      cancel:
+        details.url !== activePlayerUrl &&
+        !details.url.startsWith('data:') &&
+        !(allowSceneBlobs && details.url.startsWith('blob:'))
+    })
   )
   return isolated
 }
@@ -113,11 +120,12 @@ async function withFilmPlayer<T>(
     viewport: FilmViewport
   ) => Promise<T>,
   resolution?: ResearchVideoResolution,
-  aspect: '16x9' | '9x16' = '16x9'
+  aspect: '16x9' | '9x16' = '16x9',
+  sceneVideo = false
 ): Promise<T> {
   await acquireRenderSlot(signal)
   try {
-    return await openFilmPlayer(htmlPath, signal, inspectPlayer, resolution, aspect)
+    return await openFilmPlayer(htmlPath, signal, inspectPlayer, resolution, aspect, sceneVideo)
   } finally {
     const next = renderWaiters.values().next().value
     if (next) next()
@@ -135,7 +143,8 @@ async function openFilmPlayer<T>(
     viewport: FilmViewport
   ) => Promise<T>,
   resolution?: ResearchVideoResolution,
-  aspect: '16x9' | '9x16' = '16x9'
+  aspect: '16x9' | '9x16' = '16x9',
+  sceneVideo = false
 ): Promise<T> {
   signal.throwIfAborted()
   const setupSignal = AbortSignal.any([signal, AbortSignal.timeout(30_000)])
@@ -161,12 +170,14 @@ async function openFilmPlayer<T>(
           status: request.url === playerUrl ? 200 : 403,
           headers: {
             'content-type': 'text/html',
-            'content-security-policy':
-              "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'"
+            'content-security-policy': sceneVideo
+              ? "default-src 'none'; script-src 'unsafe-inline' data: blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src data: blob:; worker-src blob:; base-uri 'none'; form-action 'none'; frame-src about:"
+              : "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src about:"
           }
         })
     )
     playerMounted = true
+    allowSceneBlobs = sceneVideo
     activePlayerUrl = playerUrl
     const window = (activeWindow = new BrowserWindow({
       show: false,
@@ -200,11 +211,11 @@ async function openFilmPlayer<T>(
     signal.throwIfAborted()
     const metadata = (await renderCall(() =>
       window.webContents.executeJavaScript('window.__ready')
-    )) as {
-      duration: number
-      W: number
-      H: number
-    }
+    )) as FilmStage | null | undefined
+    if (metadata == null)
+      throw new Error(
+        'The research film player did not initialize. Regenerate the film and try again.'
+      )
     if (
       metadata.W !== width ||
       metadata.H !== height ||
@@ -223,7 +234,7 @@ async function openFilmPlayer<T>(
   }
 }
 export async function checkResearchVideoHtml(
-  request: { htmlPath: string; includeFrames: boolean },
+  request: { htmlPath: string; includeFrames: boolean; sceneVideo?: true },
   parentSignal: AbortSignal
 ): Promise<FilmVisualResult> {
   const check = (aspect: '16x9' | '9x16'): Promise<FilmVisualResult> => {
@@ -242,7 +253,7 @@ export async function checkResearchVideoHtml(
             if (time > stage.duration) throw new Error('Invalid film review time')
             await inspect(() =>
               window.webContents.executeJavaScript(
-                `window.__seek(${time}); new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`
+                `Promise.resolve(window.__seek(${time})).then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))`
               )
             )
             const image = await inspect(() =>
@@ -265,16 +276,22 @@ export async function checkResearchVideoHtml(
         }
       },
       undefined,
-      aspect
+      aspect,
+      request.sceneVideo
     )
   }
+  if (request.sceneVideo) return check('16x9')
   const portrait = await check('9x16')
   const landscape = await check('16x9')
   return { issues: [...portrait.issues, ...landscape.issues], frames: landscape.frames }
 }
 
 export async function renderResearchVideoMp4(
-  request: { htmlPath: string; resolution?: ResearchVideoResolution } & VideoEncoderPaths,
+  request: {
+    htmlPath: string
+    resolution?: ResearchVideoResolution
+    sceneVideo?: true
+  } & VideoEncoderPaths,
   parentSignal: AbortSignal
 ): Promise<string> {
   parentSignal.throwIfAborted()
@@ -345,7 +362,7 @@ export async function renderResearchVideoMp4(
             async capture(seconds, captureSignal) {
               captureSignal.throwIfAborted()
               await window.webContents.executeJavaScript(
-                `window.__seek(${seconds}); new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`
+                `Promise.resolve(window.__seek(${seconds})).then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))`
               )
               captureSignal.throwIfAborted()
               const frame = await window.webContents.capturePage({
@@ -385,7 +402,9 @@ export async function renderResearchVideoMp4(
         await link(videoPath, outputPath)
         return outputPath
       },
-      resolution
+      resolution,
+      '16x9',
+      request.sceneVideo
     )
   } catch (error) {
     if (error instanceof ResearchVideoEncoderCleanupError) {

@@ -86,9 +86,7 @@ it('shows a live Agent refusal without a Notebook pane and ends it on Escape', a
   })
 
   expect(screen.getByRole('dialog', { name: 'System memory is under pressure' })).toBeTruthy()
-  expect(
-    screen.getByText('This code did not run. Choose whether to retry or manage Notebook resources.')
-  ).toBeTruthy()
+  expect(screen.getByText(/send a new message/i)).toBeTruthy()
   expect(continueExecution).not.toHaveBeenCalled()
   expect(execute).not.toHaveBeenCalled()
 
@@ -99,41 +97,30 @@ it('shows a live Agent refusal without a Notebook pane and ends it on Escape', a
   expect(execute).not.toHaveBeenCalled()
 })
 
-it('keeps a failed explicit continuation visible and dismisses only after a successful click', async () => {
-  const continueExecution = vi
-    .fn()
-    .mockRejectedValueOnce(new Error('Continuation unavailable'))
-    .mockResolvedValue(undefined)
-  const refusal: NotebookMemoryRejectedEvent = {
-    projectId: 'project',
-    sessionId: 'session',
-    workspaceCwd: '/workspace/project',
-    source: 'agent',
-    refusalId: 'refusal',
-    memory: {
-      status: 'pressured',
-      reason: 'low',
-      source: 'linux-procfs',
-      executionScope: 'linux:host',
-      checkedAt: 1
-    }
-  }
+it('leaves the normal composer as the Agent recovery entry', async () => {
+  const openReproduction = vi.fn()
   await act(async () =>
-    root.render(<NotebookMemoryNoticeBridge projectId="project" onContinue={continueExecution} />)
+    root.render(<NotebookMemoryNoticeBridge projectId="project" onContinue={openReproduction} />)
   )
-  await act(async () => rejected(refusal))
-  expect(continueExecution).not.toHaveBeenCalled()
-
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Recheck and retry' })))
-  expect(continueExecution).toHaveBeenCalledExactlyOnceWith(refusal)
-  expect(screen.getByRole('dialog')).toBeTruthy()
-  expect(screen.getByText('Continuation unavailable')).toBeTruthy()
-  expect(execute).not.toHaveBeenCalled()
-
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Recheck and retry' })))
-  expect(continueExecution).toHaveBeenCalledTimes(2)
-  expect(continueExecution).toHaveBeenNthCalledWith(2, refusal)
+  await act(async () =>
+    rejected({
+      projectId: 'project',
+      sessionId: 'session',
+      source: 'agent',
+      refusalId: 'refusal',
+      memory: {
+        status: 'unavailable',
+        reason: 'low',
+        source: 'linux-procfs',
+        executionScope: 'linux:host',
+        checkedAt: 1
+      }
+    })
+  )
+  expect(screen.queryByRole('button', { name: 'Check and continue' })).toBeNull()
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Cancel' })))
   expect(screen.queryByRole('dialog')).toBeNull()
+  expect(openReproduction).not.toHaveBeenCalled()
   expect(execute).not.toHaveBeenCalled()
 })
 

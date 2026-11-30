@@ -3,7 +3,14 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 async function openUseCases(page: Page, surface: 'panel' | 'full'): Promise<void> {
   await page.getByRole('button', { name: 'Resource center', exact: true }).click()
   if (surface === 'panel') {
-    await page.getByRole('combobox', { name: 'Resource type' }).click()
+    const panel = page.getByRole('tabpanel', { name: 'Resource center', exact: true })
+    const selector = panel.getByRole('combobox', { name: 'Resource type' })
+    // The loading header exposes the same selector and unmounts with its open menu.
+    await expect(selector).toBeVisible()
+    await expect(
+      panel.getByRole('status').filter({ hasText: /^Loading(?: Skills)?…$/ })
+    ).toHaveCount(0)
+    await selector.press('ArrowDown')
     await page.getByRole('option', { name: 'Use Cases', exact: true }).click()
   } else {
     await page

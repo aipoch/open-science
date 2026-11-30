@@ -4,10 +4,10 @@ import { pathToFileURL } from 'node:url'
 import { pdfTextRunsSchema } from '../src/result.js'
 
 const { nativeRepeatedMatrixCandidate } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-repeated-matrix-candidate.mjs')).href
+  pathToFileURL(resolve('resources/table/native-repeated-matrix-candidate.mjs')).href
 )
 const { recoverNativeRepeatedMatrixParts } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-repeated-matrix-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-repeated-matrix-grid.mjs')).href
 )
 type Token = { text: string; rect: number[]; baseline: number; height: number; horizontal: boolean }
 type Input = { tokens: Token[]; rules: number[][]; captions: { lines: string[]; rect: number[] }[] }

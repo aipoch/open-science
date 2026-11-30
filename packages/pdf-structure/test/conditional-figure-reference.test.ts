@@ -1,14 +1,13 @@
 import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
-const {
-  findCaptionCandidates,
-  groupPageLines,
-  captionKind,
-  nativeConditionalFigureReferenceStarts
-} = await import(pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href)
+const { findCaptionCandidates, groupPageLines, nativeConditionalFigureReferenceStarts } =
+  await import(pathToFileURL(resolve('resources/caption/group.mjs')).href)
+const { captionKind } = await import(
+  pathToFileURL(resolve('resources/shared/caption-kind.mjs')).href
+)
 const { nativeConditionalFigureReference } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-conditional-figure-reference.mjs')).href
+  pathToFileURL(resolve('resources/caption/native-conditional-figure-reference.mjs')).href
 )
 type NativeLine = {
   text: string

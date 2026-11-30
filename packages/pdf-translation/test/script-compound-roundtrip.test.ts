@@ -10,7 +10,7 @@ import { readPdfTranslationCases } from './fixtures/read-cases.js'
 import { resolve } from './paths.js'
 import { TestCallerRegistry } from './support/callers.js'
 import type { PDFPageProxy } from 'pdfjs-dist'
-import type { PdfTranslationPdfRequest } from '../src/contracts.js'
+import type { PdfTranslationPdfRequest } from '../src/contracts/contracts.js'
 const { source, translation } = readPdfTranslationCases<{ source: string; translation: string }>(
   'native-script-compound-tokens.jsonl'
 )[0]

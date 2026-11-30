@@ -19,6 +19,7 @@ import {
 } from './application-command-contract'
 import type { ArtifactFile } from './artifacts'
 import type { ExecutionFileEvidenceSummary } from './execution-file-evidence'
+import type { NotebookExecutionRefusal } from './execution-recovery'
 import type { NotebookRuntimeBindings } from './notebook-runtime'
 import type { OptionalProjectIdScope, ProjectIdScope } from './project-scope'
 
@@ -317,6 +318,8 @@ export type NotebookOutput =
       // image/png is base64.
       type: 'display'
       data: Record<string, string>
+      /** Read projection only. Stored records retain the captured MIME bundle. */
+      deferredImageTypes?: string[]
     }
 
 export type NotebookWorkingFile = {
@@ -643,6 +646,7 @@ export type NotebookProjectActivityRequest = ProjectIdScope
 export type NotebookProjectActivity = Readonly<{
   kernels: readonly NotebookProjectKernelActivity[]
   backgroundRuns: readonly NotebookProjectBackgroundRunActivity[]
+  executionRefusals?: readonly NotebookExecutionRefusal[]
 }>
 
 // Bounded, non-persisted discovery metadata for one Agent's complete durable history. The renderer
@@ -856,6 +860,12 @@ export const isNotebookRunCursor = (value: unknown): value is NotebookRunCursor 
   )
 }
 
+export type NotebookRunFigureRequest = NotebookSessionRequest & {
+  runId: string
+  outputIndex: number
+  mimeType: string
+}
+
 export type NotebookRunEvidenceRequest = NotebookSessionRequest & { runId: string }
 
 export type NotebookRunEvidenceSnapshot = Pick<
@@ -875,6 +885,8 @@ export type NotebookSessionStateRequest = NotebookSessionRequest & {
   historyLimit?: number
   /** Prefer a smaller initial Run window when opening the Notebook preview. */
   previewHistory?: true
+  /** Return captured image MIME types without transferring their payloads. */
+  deferImages?: true
 }
 
 // Read-only, process-local view of the selected live data-kernel namespace. These values are never

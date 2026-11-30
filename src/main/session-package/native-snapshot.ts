@@ -3,6 +3,7 @@ import {
   packageResearchFilmsSchema,
   researchFilmStorageKeys,
   packageOperationReplayFilmsSchema,
+  packageSceneVideoFilmsSchema,
   packageFilms
 } from './research-films-contract'
 import { imageTaskSchema } from '../../shared/image-task'
@@ -47,6 +48,8 @@ export { type NativeRow, type NativeTable, type PackageRecords } from './records
 
 import type { NotebookRunDocument } from '../../shared/notebook'
 import { resolveStorageKey } from '../artifacts/provenance-storage'
+import type { FileDigest } from '../bounded-file-io'
+import type { VerifiedArchive } from './archive'
 import { createPackageMaterializer } from './materialize'
 import { createFrameNotebookLane } from '../notebook/lane-identity'
 import { NotebookRunRepository } from '../notebook/repository'
@@ -308,6 +311,8 @@ export const parseNativeRecords = (value: unknown): PackageRecords => {
     packageResearchFilmsSchema.parse(value.researchFilms)
   if ('operationReplayFilms' in value && value.operationReplayFilms !== undefined)
     packageOperationReplayFilmsSchema.parse(value.operationReplayFilms)
+  if ('sceneVideoFilms' in value && value.sceneVideoFilms !== undefined)
+    packageSceneVideoFilmsSchema.parse(value.sceneVideoFilms)
   if ('literature' in value && value.literature !== undefined)
     packageLiteratureSchema.parse(value.literature)
   const tables = value.tables as Record<string, unknown>
@@ -360,6 +365,32 @@ export const nativeStorageKeys = (records: PackageRecords): string[] => [
     )
   )
 ]
+
+// Only canonical, published UploadVersion bodies whose path has no other record role.
+export const immutableUploadKeys = (records: PackageRecords): Set<string> => {
+  const owners = new Map(records.tables.UploadFile.map((row) => [row.id, row]))
+  const keys = new Set<string>()
+  for (const version of records.tables.UploadVersion) {
+    const owner = owners.get(version.uploadFileId)
+    const key = version.contentStorageKey
+    if (
+      owner &&
+      version.state === 'ready' &&
+      typeof key === 'string' &&
+      /^uploads\/[^/]+\/[^/]+\/[^/]+\/versions\/[^/]+\/content$/.test(key) &&
+      key ===
+        `uploads/${owner.projectId}/${owner.sessionId}/${owner.id}/versions/${version.id}/content`
+    )
+      keys.add(key)
+  }
+  const otherKeys = nativeStorageKeys({
+    ...records,
+    tables: { ...records.tables, UploadVersion: [] }
+  })
+  const reserved = new Set(otherKeys.map((key) => key.normalize('NFC').toLowerCase()))
+  for (const key of keys) if (reserved.has(key.normalize('NFC').toLowerCase())) keys.delete(key)
+  return keys
+}
 
 export const notebookStorageKeys = async (
   storageRoot: string,
@@ -650,11 +681,13 @@ export const prepareNativeImport = async (
   session?: PersistedChatSession,
   signal?: AbortSignal,
   onProgress?: (progress: import('../../shared/session-package').PackageProgress) => void,
-  retryPlan?: { path: string; operationId: string; previous?: LogIdentityPlan }
+  retryPlan?: { path: string; operationId: string; previous?: LogIdentityPlan },
+  verifiedFiles?: VerifiedArchive['files']
 ): Promise<{
   records: PackageRecords
   identities: Record<string, string>
   checksums: Record<string, string>
+  localDigests: Map<string, FileDigest>
 }> => {
   const identities: Record<string, string> = Object.create(null)
   const checksums: Record<string, string> = Object.create(null)
@@ -806,17 +839,25 @@ export const prepareNativeImport = async (
     destinationRoot,
     contentEntries,
     signal,
-    nativeStorageKeys(records)
+    nativeStorageKeys(records),
+    immutableUploadKeys(records),
+    verifiedFiles
   )
+  const localDigests = new Map<string, FileDigest>()
+  const writeRemapped = async (
+    key: string,
+    contents: string,
+    checksum = sha256(contents)
+  ): Promise<void> => {
+    await writeFile(resolveStorageKey(destinationRoot, key), contents)
+    localDigests.set(key, { sizeBytes: Buffer.byteLength(contents), checksum })
+  }
   let completedBytes = 0
   let completedFiles = 0
   for (const entry of contentEntries) {
     if (!entry.storageKey) continue
-    const target = resolveStorageKey(
-      destinationRoot,
-      remapStorageKey(entry.storageKey!, identities)
-    )
-    await materialize(entry, remapStorageKey(entry.storageKey, identities), (bytes) =>
+    const key = remapStorageKey(entry.storageKey, identities)
+    const digest = await materialize(entry, key, (bytes) =>
       onProgress?.({
         phase: 'importing',
         importStage: 'import-files',
@@ -827,12 +868,15 @@ export const prepareNativeImport = async (
         currentFile: entry.storageKey
       })
     )
+    localDigests.set(key, digest)
     completedBytes += entry.sizeBytes
     completedFiles += 1
     const sidecar = transformedSidecars.get(entry.storageKey)
-    if (sidecar) await writeFile(target, sidecar)
+    if (sidecar) await writeRemapped(key, sidecar, checksums[entry.checksum])
     if (notebookDocumentIdentity(entry.storageKey)) {
-      const original = (await readPackageJson(target)) as NotebookRunDocument
+      const original = (await readPackageJson(
+        resolveStorageKey(destinationRoot, key)
+      )) as NotebookRunDocument
       for (const run of original.runs) {
         if (!run.fileEvidence) continue
         const summary = parseOwnedExecutionFileEvidenceSummary(run.fileEvidence, {
@@ -862,7 +906,7 @@ export const prepareNativeImport = async (
           file.path = `$DATA/${key}`
         }
       }
-      await writeFile(target, JSON.stringify(document))
+      await writeRemapped(key, JSON.stringify(document))
     }
   }
   // Byte totals describe copying only. Derived evidence still needs validation after the last
@@ -879,7 +923,7 @@ export const prepareNativeImport = async (
       mapReferences(JSON.parse(await readFile(file, 'utf8')), identities) as CanonicalJson
     )
     row.checksum = sha256(json)
-    await writeFile(file, json)
+    await writeRemapped(row.storageKey, json, row.checksum)
   }
   for (const rows of Object.values(mapped.tables)) {
     for (const row of rows) {
@@ -902,7 +946,7 @@ export const prepareNativeImport = async (
       mapReferences(JSON.parse(row.snapshotJson), identities) as CanonicalJson
     )
     row.checksum = sha256(row.snapshotJson)
-    await writeFile(resolveStorageKey(destinationRoot, row.storageKey), row.snapshotJson)
+    await writeRemapped(row.storageKey, row.snapshotJson, row.checksum)
   }
   for (const row of mapped.tables.ArtifactVersion) {
     for (const [jsonKey, hashKey, storageKey] of [
@@ -965,7 +1009,7 @@ export const prepareNativeImport = async (
       row[jsonKey] = json
       row[hashKey] = sha256(json)
       if (typeof row[storageKey] === 'string')
-        await writeFile(resolveStorageKey(destinationRoot, row[storageKey]), json)
+        await writeRemapped(row[storageKey], json, row[hashKey])
     }
   }
   for (const version of mapped.reproducibility?.versions ?? []) {
@@ -980,7 +1024,7 @@ export const prepareNativeImport = async (
       output.storageKey = remapStorageKey(output.storageKey, identities)
   }
   for (const task of mapped.imageTasks ?? []) await writeStoredImageTask(destinationRoot, task)
-  return { records: mapped, identities, checksums }
+  return { records: mapped, identities, checksums, localDigests }
 }
 
 export const prepareNativePublication = (

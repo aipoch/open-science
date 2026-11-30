@@ -11,16 +11,16 @@ import { resolve } from './paths'
 
 const resource = (name: string) => import(pathToFileURL(resolve(`resources/${name}.mjs`)).href)
 const { findNativeAlgorithmCandidates, acceptsNativeScopedAlgorithmPng } = await resource(
-  'literature-pdf-algorithm-native-body'
+  'display/algorithm-native-body'
 )
-const { renderPdfCrop } = await resource('literature-pdf-crop')
-const { projectPdfTextLines } = await resource('literature-pdf-caption-group')
-const { collectGraphicsBounds, collectTableRules } = await resource('literature-pdf-graphics')
+const { renderPdfCrop } = await resource('shared/crop')
+const { projectPdfTextLines } = await resource('caption/group')
+const { collectGraphicsBounds, collectTableRules } = await resource('paint/graphics')
 const {
   recordPaintedOperationBounds,
   captureNativeFigureRenderContext,
   matchNativeFigureRenderContext
-} = await resource('literature-pdf-render-bounds')
+} = await resource('paint/render-bounds')
 
 async function inspect(fault = '') {
   const bytes = await colonlessNativeRoutine(fault),

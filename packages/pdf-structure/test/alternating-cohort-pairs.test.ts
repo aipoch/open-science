@@ -2,9 +2,7 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 it('owns wrapped outcome labels and between-group estimates across alternating cohort rows', () => {
   const f = readPdfFixture(
     resolve('test/fixtures/alternating-cohort-pairs-with-shared-between-group-statistics.jsonl')
@@ -23,7 +21,7 @@ it('owns wrapped outcome labels and between-group estimates across alternating c
   expect(r.unassigned).toEqual([])
 })
 const { recoverWrappedRepeatedMeasures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-sectional-records.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/sectional-records.mjs')).href
 )
 it('retains a raised significance marker and a blank second-row stub under an arm heading', () => {
   const f = readPdfFixture(

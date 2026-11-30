@@ -1,6 +1,9 @@
 import { expect } from '@playwright/test'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { createHash } from 'node:crypto'
 import { stat, writeFile, readFile, readdir } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { test } from './fixtures/electron-app'
 import { findBrowserImportPort } from '../src/main/session-package/test-helpers/browser-import-port'
 import { createProjectViaUi } from './fixtures/project'
@@ -189,6 +192,108 @@ test('shows redacted sensitive-content evidence after a failed export', async ({
   })
 })
 
+test('reviews a pending MCP export in Desktop and publishes the exact candidate', async ({
+  app
+}, testInfo) => {
+  const page = await app.completeOnboarding()
+  await createProjectViaUi(page, 'Sensitive export fixture')
+  const projectId = await page.evaluate(
+    async () =>
+      (await window.api.projects.list()).find(
+        (project) => project.name === 'Sensitive export fixture'
+      )!.id
+  )
+  const sessionId = 'mcp-sensitive-export'
+  const workspace = await app.restartWithSessionFixture({
+    id: sessionId,
+    projectId,
+    title: 'Sensitive export fixture',
+    cwd: '',
+    status: 'idle',
+    messages: [
+      {
+        id: 'fixture-message',
+        role: 'user',
+        content: 'Authorization: Bearer synthetic-private-value',
+        status: 'complete',
+        eventIds: [],
+        createdAt: 1,
+        updatedAt: 1
+      }
+    ],
+    createdAt: 1,
+    updatedAt: 2
+  })
+  const nativeDialogs = await app.observeSensitiveExportDialog()
+  const destinationPath = testInfo.outputPath('reviewed.science')
+  // The fixture puts the profile beside its native-save destination.
+  const profile = join(dirname(await app.configureSessionPackageDialogs()), 'storage')
+  const client = new Client({ name: 'sensitive-export-e2e', version: '1' })
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [
+        resolve('packages/open-science/cli.mjs'),
+        'mcp',
+        '--group',
+        'core',
+        '--profile',
+        profile
+      ],
+      stderr: 'pipe'
+    })
+  )
+  try {
+    const attempt = await client.callTool({
+      name: 'export_session',
+      arguments: { projectId, sessionId, destinationPath }
+    })
+    const { error } = attempt.structuredContent as { error: { operationId: string } }
+    expect(attempt.isError).toBe(true)
+    expect(error).toMatchObject({
+      code: 'package_sensitive_content',
+      completionStatus: 'pending',
+      requiresUser: true
+    })
+    await expect(stat(destinationPath)).rejects.toMatchObject({ code: 'ENOENT' })
+    const operation = workspace.getByRole('dialog', { name: 'Export Session package', exact: true })
+    await expect(operation.getByText(destinationPath, { exact: true })).toBeVisible()
+    await operation.getByText('Sensitive-content evidence', { exact: true }).click()
+    await expect(operation.locator('pre')).toContainText('[redacted]')
+    await expect(operation.locator('pre')).not.toContainText('synthetic-private-value')
+    const publish = operation.getByRole('button', { name: 'Export anyway', exact: true })
+    await expect(publish).toBeDisabled()
+    await operation.getByRole('checkbox').check()
+    await publish.click()
+    await expect
+      .poll(async () => {
+        const response = await client.callTool({
+          name: 'get_package_operation',
+          arguments: { operationId: error.operationId }
+        })
+        return (response.structuredContent as { result?: unknown } | undefined)?.result
+      })
+      .toMatchObject({
+        operationId: error.operationId,
+        completionStatus: 'completed',
+        delivery: { status: 'verified', file: { path: destinationPath } }
+      })
+    const sha256 = createHash('sha256')
+      .update(await readFile(destinationPath))
+      .digest('hex')
+    expect(await nativeDialogs.jsonValue()).toEqual([
+      expect.objectContaining({
+        cancelId: 0,
+        defaultId: 0,
+        detail: expect.stringContaining(sha256)
+      })
+    ])
+  } finally {
+    await client.close()
+    await nativeDialogs.dispose()
+  }
+})
+
 test('presents waiting, measurable work and cleanup through native progress events', async ({
   app
 }, testInfo) => {
@@ -280,7 +385,12 @@ test('shows a recoverable disk-capacity error before copying an import', async (
 }, testInfo) => {
   const page = await app.completeOnboarding()
   const archive = await app.configureSessionPackageDialogs({ availableBytes: 0 })
-  await writeFile(archive, 'No archive bytes should be parsed')
+  await writeFile(
+    archive,
+    await readFile(
+      resolve('src/main/session-package/fixtures/session-package-v0.31.1-minimal.science')
+    )
+  )
   await createProjectViaUi(page, 'Capacity test')
   await page.getByRole('button', { name: 'Capacity test', exact: true }).click()
   await page.getByRole('menuitem', { name: 'Import Session package…', exact: true }).click()
@@ -448,17 +558,7 @@ test('exports a Session package and opens the imported Session with replay', asy
   await page.getByRole('menuitem', { name: 'Import Session package…', exact: true }).click()
   await expect(page.getByLabel('Destination project')).toHaveCount(0)
   const importing = page.getByRole('dialog', { name: 'Import Session package', exact: true })
-  await expect(importing.getByRole('button', { name: 'Import', exact: true })).toBeVisible({
-    timeout: 60_000
-  })
-  await page.screenshot({ path: testInfo.outputPath('session-package-import-progress.png') })
-  await importing.getByRole('button', { name: 'Hide progress' }).click()
-  await expect(importing).not.toBeVisible()
-  const backgroundImport = page.getByRole('group', { name: 'Package progress', exact: true })
-  await expect(backgroundImport.getByText('Waiting for import confirmation…')).toBeVisible()
-  await page.screenshot({ path: testInfo.outputPath('session-package-import-background.png') })
-  await backgroundImport.getByRole('button', { name: 'View progress' }).click()
-  await importing.getByRole('button', { name: 'Import', exact: true }).click()
+  await expect(importing.getByRole('button', { name: 'Import', exact: true })).toHaveCount(0)
   await expect(importing.getByRole('status').filter({ hasText: /^Session imported$/ })).toBeVisible(
     {
       timeout: 60_000
@@ -632,20 +732,19 @@ test('receives a package from cold launch arguments and a subsequent file-open e
 }, testInfo) => {
   await app.completeOnboarding()
   const archive = await app.configureSessionPackageDialogs()
-  await writeFile(archive, 'No payload parsing before Project selection')
+  await writeFile(
+    archive,
+    await readFile(
+      resolve('src/main/session-package/fixtures/session-package-v0.31.1-minimal.science')
+    )
+  )
   const page = await app.restartWithPackage(archive)
   const dialog = page.getByRole('dialog', { name: 'Import Session package', exact: true })
-  await expect(dialog.getByText('research.science', { exact: true })).toBeVisible()
-  await expect(dialog.getByRole('button', { name: 'Continue', exact: true })).toBeDisabled()
-  await expect(dialog.getByText('Could not complete', { exact: false })).toHaveCount(0)
+  await expect(dialog.getByText('Session imported', { exact: true }).first()).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('file-open-cold.png') })
-  await dialog.getByRole('button', { name: 'Hide progress' }).click()
-  await expect(dialog).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await app.emitPackageFileOpen(archive)
-  await expect(dialog).toBeVisible()
-  await expect(dialog.getByText(/^Waiting packages/)).toHaveCount(0)
-  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
-  await expect(dialog.getByText('Package operation cancelled', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('Session imported', { exact: true }).first()).toBeVisible()
 })
 
 // Start discovery on an isolated port on the first launch and retain it across restarts.
@@ -734,15 +833,6 @@ for (const launch of ['cold', 'warm'] as const) {
         true
       )
       const dialog = page.getByRole('dialog', { name: 'Import Session package', exact: true })
-      await expect(dialog.getByTitle('study.science', { exact: true })).toBeVisible()
-      await dialog.getByRole('button', { name: 'New project', exact: true }).click()
-      await dialog.getByRole('textbox', { name: 'Project name' }).fill(`Browser ${launch}`)
-      await dialog.getByRole('button', { name: 'Continue', exact: true }).click()
-      await expect(dialog.getByRole('button', { name: 'Import', exact: true })).toBeVisible({
-        timeout: 60_000
-      })
-      await page.screenshot({ path: testInfo.outputPath(`browser-${launch}-confirmation.png`) })
-      await dialog.getByRole('button', { name: 'Import', exact: true }).click()
       await expect(
         dialog.getByRole('status').filter({ hasText: /^Session imported$/ })
       ).toBeVisible({
@@ -790,12 +880,14 @@ for (const launch of ['cold', 'warm'] as const) {
             ).browserPackageTransfer.send()
           )
         ).toEqual({ received: true })
-        // A fresh transfer of the same bytes is received again; final import still needs a choice.
+        const repeated = restarted.getByRole('dialog', {
+          name: 'Import Session package',
+          exact: true
+        })
         await expect(
-          restarted
-            .getByRole('dialog', { name: 'Import Session package', exact: true })
-            .getByTitle('again.science', { exact: true })
+          repeated.getByRole('status').filter({ hasText: /^Session imported$/ })
         ).toBeVisible()
+        await expect(repeated.getByTitle('again.science', { exact: true })).toBeVisible()
       }
     } finally {
       await context.close()

@@ -68,7 +68,10 @@ export async function composeSessionPackages({
   getSessionExportOwners: () => {
     archiveCoordinator: Pick<ArchiveCoordinator, 'reserveSessionExport'>
     sessionPersistenceCoordinator: Pick<SessionPersistenceCommands, 'reserveSessionExport'>
-    notebookService: Pick<NotebookRuntimeService, 'waitForSessionTeardown'>
+    notebookService: Pick<
+      NotebookRuntimeService,
+      'waitForSessionTeardown' | 'currentExecutionIntent'
+    >
   }
   readImageTasks: (scope: ImageTaskScope) => Promise<ImageTask[]>
   modules: ApplicationModuleBuilder
@@ -209,6 +212,10 @@ export async function composeSessionPackages({
       getClient: () => getProjectDbClient(resolveConfigRoot()),
       reserveExport: (request, signal) =>
         reserveSessionExport(request, signal, () => service.prepareExport(request)),
+      assertForkExecutionAllowed: (request) =>
+        getSessionExportOwners()
+          .notebookService.currentExecutionIntent(request)
+          ?.assertExecutable(),
       isSessionActive: (projectId, sessionId) =>
         getDetectSessionExportBlockingSessions()().some(
           (item) => item.projectId === projectId && item.sessionId === sessionId
@@ -344,7 +351,7 @@ export function composeSessionPackageSurfaces({
   })
   const browserPackageImport = new BrowserPackageImport({
     root: join(resolveConfigRoot(), 'browser-package-imports'),
-    receive: (path, consumed) => sessionPackageDesktop.enqueueFile(path, consumed, true),
+    receive: (path, consumed) => sessionPackageDesktop.enqueueFile(path, consumed),
     onChanged: (transfers) => sessionPackageDesktop.operations.setBrowserTransfers(transfers),
     cancelReceived: (path) => sessionPackageDesktop.cancelReceivedFile(path)
   })

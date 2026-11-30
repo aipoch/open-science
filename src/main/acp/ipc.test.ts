@@ -465,7 +465,7 @@ describe('ACP module transport seam', () => {
     completeTurn()
   })
 
-  it('pins the complete ACP call and event inventory shared by Electron and Web', () => {
+  it('keeps Notebook continuation exclusive to the Electron ACP call inventory', () => {
     registerWithFakes()
 
     const invokeChannels = Object.entries(WEB_INVOKE_CHANNELS)
@@ -502,7 +502,11 @@ describe('ACP module transport seam', () => {
       'acp:set-permission-profile',
       'acp:steer-follow-up'
     ])
-    expect(invokeChannels).toEqual([...handlers.keys(), ...runtimeValidatedChannels].sort())
+    expect(invokeChannels).toEqual(
+      [...handlers.keys(), ...runtimeValidatedChannels]
+        .filter((name) => name !== 'acp:continue-notebook-execution')
+        .sort()
+    )
     expect(eventChannels).toEqual([
       'acp:agent-runtime-update',
       'acp:event',
@@ -1555,7 +1559,20 @@ describe('installAcpIpcHandlers — create-session failure logging', () => {
 // gap that let a connector-sessionId regression slip through green.
 describe('installAcpIpcHandlers — acp:send-prompt notification tracking', () => {
   const callerEvent = { sender: { id: 7, isDestroyed: () => false } }
-  it.each(['acp:send-prompt', 'acp:continue-notebook-execution'])(
+  it('rejects the retired synthetic Notebook continuation command without sending a prompt', async () => {
+    registerWithFakes()
+    expect(() =>
+      handlers.get('acp:continue-notebook-execution')!(callerEvent, {
+        sessionId: 'session-1',
+        projectId: 'project-1',
+        refusalId: 'refusal',
+        text: 'Continue'
+      })
+    ).toThrow('Submit a new message')
+    expect(sendPrompt).not.toHaveBeenCalled()
+  })
+
+  it.each(['acp:send-prompt'])(
     'expires prepared Notebook authority from %s when the native document navigates',
     async (channel) => {
       registerWithFakes()

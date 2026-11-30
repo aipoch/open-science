@@ -6,7 +6,7 @@ const { signedNativeRecords } = await import(
   pathToFileURL(resolve('test/fixtures/signed-native-records.mjs')).href
 )
 const { recoverCaptionedRuledTables } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 type Fixture = ReturnType<typeof JSON.parse>
 const recover = (f: Fixture): Fixture[] =>
@@ -64,13 +64,13 @@ it.each([
 // Generated native operations only: no external paper text, names or IDs.
 const { OPS: segmentedOps } = await import('pdfjs-dist/legacy/build/pdf.mjs')
 const { collectTableRules: segmentedRules } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 const { tableTextToken: segmentedToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const { nativePageTextPacketInventory: strictSegmentedPacket } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
 
 function segmentedMixedFixture(): Fixture {
@@ -365,7 +365,7 @@ it('keeps the generated table thumbnail inside the existing owned scratch lifecy
 })
 
 const { recoverUnclaimedTightTableCaption } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const tightCaptionFixture = (): Fixture => {
   const caption = { page: 1, lines: ['Table 2: Summary'], rect: [70, 80, 170, 95] },
