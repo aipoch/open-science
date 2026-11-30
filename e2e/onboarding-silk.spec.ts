@@ -62,6 +62,9 @@ test('animates only the hovered Silk card and keeps keyboard focus visually stab
   app
 }, info) => {
   const { page } = app
+  // Windows can re-hit-test the physical desktop cursor while capturing the card.
+  // This test's window still receives Playwright mouse and keyboard input through Chromium.
+  if (process.platform === 'win32') await app.ignoreNativeMouseEvents()
   await page.emulateMedia({ reducedMotion: 'no-preference', colorScheme: 'dark' })
   await expect(page.locator('html')).toHaveClass(/dark/)
   await page.locator('[data-onboarding-action="next"]').click()

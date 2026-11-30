@@ -541,6 +541,7 @@ type ElectronApp = {
   restoreDelegatedHandoffCleanup: (childName: string) => Promise<void>
   emitPreviewContextMenuAtCssPoint: (point: { x: number; y: number }) => Promise<void>
   showMainWindow: () => Promise<void>
+  ignoreNativeMouseEvents: () => Promise<void>
   restart: (options?: {
     resourceProfilePhase?: string
     gracefulTimeoutMs?: number
@@ -1816,6 +1817,11 @@ class ElectronAppHarness implements ElectronApp {
         await new Promise((resolve) => setTimeout(resolve, 100))
       }
     }
+  }
+
+  async ignoreNativeMouseEvents(): Promise<void> {
+    const window = await this.runningApplication.browserWindow(this.page)
+    await window.evaluate((window) => window.setIgnoreMouseEvents(true))
   }
 
   async showMainWindow(): Promise<void> {
