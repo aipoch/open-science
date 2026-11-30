@@ -45,8 +45,8 @@
       }
       body {
         font-family: -apple-system, 'Segoe UI', system-ui, sans-serif;
-        background: var(--background);
-        color: var(--foreground);
+        background: var(--popover);
+        color: var(--popover-foreground);
         -webkit-user-select: none;
         user-select: none;
         overflow: hidden;
@@ -56,11 +56,32 @@
         height: 100%;
         align-items: center;
         gap: 4px;
+        padding: 0 6px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--popover);
+      }
+      .input-wrap {
+        display: flex;
+        flex: 1 1 auto;
+        min-width: 0;
+        height: 28px;
+        align-items: center;
+        gap: 6px;
         padding: 0 8px;
+        border: 1px solid transparent;
+        border-radius: 6px;
+        transition:
+          border-color 150ms ease,
+          box-shadow 150ms ease;
+      }
+      .input-wrap:has(input:focus-visible) {
+        border-color: var(--ring);
+        box-shadow: 0 0 0 1px var(--ring);
       }
       .icon {
-        width: 16px;
-        height: 16px;
+        width: 14px;
+        height: 14px;
         color: var(--muted-foreground);
         flex: none;
       }
@@ -68,11 +89,12 @@
       input {
         flex: 1 1 auto;
         min-width: 0;
-        height: 28px;
-        border: 1px solid transparent;
+        height: 100%;
+        border: 0;
         background: transparent;
-        padding: 0 4px;
+        padding: 0;
         font-size: 13px;
+        line-height: 20px;
         color: var(--foreground);
         outline: none;
         -webkit-user-select: text;
@@ -81,22 +103,26 @@
       input::placeholder {
         color: var(--muted-foreground);
       }
-      input:focus-visible,
+      input:focus-visible {
+        outline: none;
+      }
       .btn:focus-visible {
         outline: 2px solid var(--ring);
-        outline-offset: 2px;
+        outline-offset: 1px;
       }
       .count {
-        min-width: 48px;
+        min-width: 44px;
+        padding: 0 4px;
         flex: none;
         text-align: center;
         font-size: 12px;
         font-variant-numeric: tabular-nums;
         color: var(--muted-foreground);
+        white-space: nowrap;
       }
       .divider {
         width: 1px;
-        height: 20px;
+        height: 18px;
         background: var(--border);
         flex: none;
       }
@@ -155,6 +181,7 @@
         opacity: 1;
       }
       @media (prefers-reduced-motion: reduce) {
+        .input-wrap,
         .btn,
         .tooltip-content {
           transition: none;
@@ -164,27 +191,29 @@
   </head>
   <body>
     <div class="bar" role="search" aria-label="Find in window">
-      <svg
-        class="icon"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-        aria-hidden="true"
-      >
-        <circle cx="11" cy="11" r="7"></circle>
-        <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-      </svg>
-      <input
-        id="find-overlay-query"
-        type="text"
-        autocomplete="off"
-        autocapitalize="off"
-        autocorrect="off"
-        spellcheck="false"
-        aria-label="Find text"
-        placeholder="Find"
-      />
+      <div class="input-wrap">
+        <svg
+          class="icon"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          aria-hidden="true"
+        >
+          <circle cx="11" cy="11" r="7"></circle>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+        </svg>
+        <input
+          id="find-overlay-query"
+          type="text"
+          autocomplete="off"
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck="false"
+          aria-label="Find text"
+          placeholder="Find"
+        />
+      </div>
       <span class="count" id="find-overlay-count">0 / 0</span>
       <span class="divider" aria-hidden="true"></span>
       <span class="tooltip-anchor">
