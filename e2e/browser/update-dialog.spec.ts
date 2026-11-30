@@ -29,9 +29,6 @@ test('offers Windows Task Manager for known installation blockers', async ({ pag
     .first()
   await expect(dialog.getByRole('button', { name: /Open Task Manager to find PID/ })).toHaveCount(2)
   await expect(processManager).toBeVisible()
-  const download = dialog.getByRole('link', { name: 'Download installer' })
-  await expect(download).toHaveAttribute('href', 'https://aipoch.com/open-science/download')
-  await expect(download).toHaveAttribute('target', '_blank')
   await expect(dialog).toContainText('node.exe')
   await expect(dialog).toContainText('PID 33996')
   await expect(dialog).toContainText('PID 34001')
@@ -46,25 +43,6 @@ test('offers Windows Task Manager for known installation blockers', async ({ pag
     )
     .toBe(1)
   await page.screenshot({ path: testInfo.outputPath('update-blocking-process-manager.png') })
-})
-
-test('reveals the verified installer directly when application files are in use', async ({
-  page
-}, testInfo) => {
-  await page.goto('/update-dialog.html?blocker&package')
-  const dialog = page.getByRole('dialog')
-  const reveal = dialog.getByRole('button', { name: 'Show installer' })
-  await reveal.click()
-  expect(
-    await page.evaluate(
-      () =>
-        (window as unknown as { updateFixture: { actions: { reveal: number } } }).updateFixture
-          .actions.reveal
-    )
-  ).toBe(1)
-  await expect(dialog.getByRole('link', { name: 'Download installer' })).toHaveCount(0)
-  await expect(dialog.getByRole('button', { name: 'Installation instructions' })).toBeVisible()
-  await page.screenshot({ path: testInfo.outputPath('blocked-update-show-installer.png') })
 })
 
 test('exports a prepared macOS patch from the ready and blocked dialogs', async ({ page }) => {
@@ -95,7 +73,7 @@ test('exports a prepared macOS patch from the ready and blocked dialogs', async 
     })
   })
   await expect(dialog.getByRole('button', { name: 'Install manually…' })).toBeVisible()
-  await expect(dialog.getByRole('link', { name: /Download/ })).toHaveCount(0)
+  await expect(dialog.getByRole('link', { name: 'Download from website' })).toBeVisible()
 })
 
 test('recovers historical records only after confirmation in the update dialog', async ({

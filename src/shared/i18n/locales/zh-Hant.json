@@ -7711,8 +7711,6 @@
     "Save the updated app": "儲存新版應用程式",
     "Drag the saved Open-Science.app to Applications and choose Replace. Open it from Applications.": "將儲存的 Open-Science.app 拖到「應用程式」資料夾，選擇「取代」，然後從「應用程式」開啟。",
     "Could not save the updated app. Choose an empty folder or download the installer.": "無法儲存新版應用程式。請選擇空白資料夾，或下載安裝套件。",
-    "Download installer": "下載安裝套件",
-    "Show installer": "顯示安裝套件",
     "Download the installer": "下載安裝程式",
     "Follow the instructions for your package on the official download page, then reopen Open-Science.": "請按照官方下載頁面中適用於您套件的說明操作，然後重新開啟 Open-Science。",
     "For a website download (DMG)": "從網站下載時（DMG）",

@@ -105,7 +105,6 @@ export const RuntimeUpdateDialog = ({
   const blockingProcesses = status.recovery?.blockingProcesses ?? []
   const knownInstallationBlocker =
     status.reason === 'installation-busy' && blockingProcesses.length > 0
-  const showDirectInstall = knownInstallationBlocker && !recovery && !progress && !confirming
   const canOpenProcessManager =
     window.api?.platform === 'win32' &&
     typeof window.api?.update?.openProcessManager === 'function' &&
@@ -453,7 +452,7 @@ export const RuntimeUpdateDialog = ({
                           ))}
                         </ul>
                       ) : null}
-                      {!showDirectInstall && (!status.error || knownInstallationBlocker) ? (
+                      {!status.error || knownInstallationBlocker ? (
                         <ManualUpdateFailure manual={manual} status={status} />
                       ) : null}
                     </ErrorNotice>
@@ -532,7 +531,7 @@ export const RuntimeUpdateDialog = ({
               data-testid="manual-update-footer"
               className="shrink-0 border-t border-border-300/90 px-5 py-3.5"
             >
-              <ManualUpdateLinks manual={manual} directInstall={showDirectInstall} />
+              <ManualUpdateLinks manual={manual} align="end" />
               {confirming ? (
                 <div
                   data-testid="manual-update-controls"
@@ -627,12 +626,10 @@ export const RuntimeUpdateDialog = ({
                               ? t('Checking…')
                               : status.legacyShellRecovery
                                 ? t('Continue')
-                                : showDirectInstall
-                                  ? t('Check again')
-                                  : checkFailed ||
-                                      (blocked && !cli && !(id === 'S04' && status.canForce))
-                                    ? t('Retry')
-                                    : t('Update')}
+                                : checkFailed ||
+                                    (blocked && !cli && !(id === 'S04' && status.canForce))
+                                  ? t('Retry')
+                                  : t('Update')}
                         </Button>
                       ) : null}
                     </>

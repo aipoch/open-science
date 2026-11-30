@@ -7875,8 +7875,6 @@
     "Save the updated app": "Aktualisierte App sichern",
     "Drag the saved Open-Science.app to Applications and choose Replace. Open it from Applications.": "Ziehen Sie die gesicherte Open-Science.app in den Ordner „Programme“ und wählen Sie „Ersetzen“. Öffnen Sie die App dort.",
     "Could not save the updated app. Choose an empty folder or download the installer.": "Die aktualisierte App konnte nicht gesichert werden. Wählen Sie einen leeren Ordner oder laden Sie das Installationspaket herunter.",
-    "Download installer": "Installationspaket herunterladen",
-    "Show installer": "Installationspaket anzeigen",
     "Download the installer": "Installationsprogramm herunterladen",
     "Follow the instructions for your package on the official download page, then reopen Open-Science.": "Folgen Sie den Anweisungen für Ihr Paket auf der offiziellen Downloadseite und öffnen Sie Open-Science anschließend erneut.",
     "For a website download (DMG)": "Bei einem Download von der Website (DMG)",

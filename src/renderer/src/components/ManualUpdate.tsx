@@ -43,14 +43,12 @@ export const ManualUpdateLinks = ({
   manual,
   align = 'end',
   showGuide = true,
-  showDownload = true,
-  directInstall = false
+  showDownload = true
 }: {
   manual: ManualUpdate
   align?: 'start' | 'end'
   showGuide?: boolean
   showDownload?: boolean
-  directInstall?: boolean
 }): React.JSX.Element => {
   const { t } = useTranslation()
   const revealLabel = useRevealLabel(manual.installer)
@@ -70,15 +68,15 @@ export const ManualUpdateLinks = ({
             className={cn(textLink, 'min-h-8')}
             onClick={() => void manual.reveal()}
           >
-            {directInstall ? t('Show installer') : revealLabel}
+            {revealLabel}
           </button>
         ) : null}
-        {showDownload && !manual.exportApp && !(directInstall && manual.installer) ? (
+        {showDownload ? (
           <ExternalTextLink
             href={APP.update.downloadPage}
             className="min-h-8 text-xs font-normal text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            {directInstall ? t('Download installer') : t('Download from website')}
+            {t('Download from website')}
           </ExternalTextLink>
         ) : null}
         {showGuide ? (
