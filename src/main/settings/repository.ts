@@ -419,9 +419,13 @@ class SettingsRepository {
       if (index >= 0) {
         const existing = providers[index]
         const catalog = providerCatalogState(existing)
+        const baseline = configEdit?.catalogBaseline
         // A same-target preview may replace only the catalog it was based on.
-        const keepCatalog = configEdit?.catalogBaseline
-          ? !isDeepStrictEqual(catalog, configEdit.catalogBaseline)
+        const keepCatalog = baseline
+          ? !isDeepStrictEqual(
+              provider.localPresetId ? catalog.modelCatalog : catalog,
+              provider.localPresetId ? baseline.modelCatalog : baseline
+            )
           : sameCatalogTarget(existing, provider) &&
             (existing.fetchedModels || existing.modelCatalog || existing.modelCatalogStatus)
         // The Lab and CodeBuddy account owners supply their current model lists.
@@ -497,23 +501,38 @@ class SettingsRepository {
         return settings
       }
 
-      const nextModel =
-        catalogPatch.localModels && catalogPatch.localModels.length > 0
-          ? selectConfiguredModelId(
-              currentProvider.model,
-              catalogPatch.localModels.map(({ id }) => id)
-            )
-          : currentProvider.model
+      const localModelIds = catalogPatch.localModels?.map(({ id }) => id)
+      const nextModel = localModelIds?.length
+        ? selectConfiguredModelId(currentProvider.model, localModelIds)
+        : currentProvider.model
+      const revision = currentProvider.configRevision ?? 0
+      if (localModelIds && revision >= Number.MAX_SAFE_INTEGER)
+        throw new Error('Provider revision limit reached.')
+
+      let { activeModel } = settings
+      if (
+        localModelIds &&
+        settings.activeProviderId === currentProvider.id &&
+        (!activeModel || !localModelIds.includes(activeModel))
+      ) {
+        activeModel = nextModel
+      }
 
       const providers = [...settings.providers]
       providers[index] = reconcileCatalogHealth(currentProvider, {
         ...currentProvider,
         ...(fetchedModels ? { fetchedModels } : {}),
         ...catalogPatch,
+        // 本地目录会改写可选模型列表，打开中的草稿必须基于同一版本保存。
+        ...(localModelIds && { configRevision: revision + 1 }),
         ...(nextModel !== undefined ? { model: nextModel } : {})
       })
       applied = true
-      return { ...settings, providers }
+      return {
+        ...settings,
+        providers,
+        ...(activeModel !== settings.activeModel && { activeModel })
+      }
     })
 
     return applied

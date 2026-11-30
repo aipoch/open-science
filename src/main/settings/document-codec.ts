@@ -298,7 +298,11 @@ const sanitizeSettings = (value: unknown): StoredSettings => {
   if (activeProvider) {
     settings.activeProviderId = activeProvider.id
     let activeModel = asString(value.activeModel) ?? activeProvider.model
-    if (
+    if (activeProvider.type === 'custom' && activeProvider.localModels) {
+      const availableIds = activeProvider.localModels.map(({ id }) => id)
+      if (!activeModel || !availableIds.includes(activeModel))
+        activeModel = selectConfiguredModelId(activeProvider.model, availableIds)
+    } else if (
       activeProvider.type === 'official' &&
       configuredProviderConnectionKind(activeProvider.vendorId)
     ) {

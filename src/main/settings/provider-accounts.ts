@@ -935,9 +935,14 @@ class ProviderAccountsModule {
       return
     }
 
+    const savedLocalProvider = provider.localPresetId
+      ? settings.providers.find(({ id }) => id === provider.id)
+      : undefined
     await this.repository.upsertProvider(provider, editId, {
       catalogBaseline,
-      expectedConfigRevision: request.expectedConfigRevision
+      expectedConfigRevision:
+        request.expectedConfigRevision ??
+        (savedLocalProvider ? (savedLocalProvider.configRevision ?? 0) : undefined)
     })
   }
 

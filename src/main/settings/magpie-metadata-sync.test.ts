@@ -259,13 +259,26 @@ describe('Magpie local preset metadata sync and override layering', () => {
       catalogDraftToken: initialRefresh.draftToken
     })
 
-    const savedId = (await repository.getSettings()).providers[0].id
+    const saved = (await repository.getSettings()).providers[0]
+    await repository.setActiveProvider(saved.id, 'deprecated/model')
+    const draft = {
+      type: 'custom' as const,
+      localPresetId: 'magpie' as const,
+      baseUrl: saved.baseUrl
+    }
+    const preview = await module.refreshProviderModels({ providerId: saved.id, draft })
+    expect(preview.draftToken).toBeTruthy()
 
     phase = 2
-    const secondRefresh = await module.refreshProviderModels({ providerId: savedId })
+    const secondRefresh = await module.refreshProviderModels({ providerId: saved.id })
     expect(secondRefresh.ok).toBe(true)
+    await expect(
+      module.upsertProvider({ ...draft, id: saved.id, catalogDraftToken: preview.draftToken })
+    ).rejects.toThrow('The provider changed while loading models.')
 
-    const updated = (await repository.getSettings()).providers[0]
+    const settings = await repository.getSettings()
+    expect(settings.activeModel).toBe('openai/gpt-5.4')
+    const updated = settings.providers[0]
     expect(updated.localModels?.map(({ id }) => id)).toEqual([
       'openai/gpt-5.4',
       'deprecated/customized',
@@ -289,7 +302,7 @@ describe('Magpie local preset metadata sync and override layering', () => {
 
     // A failed refresh preserves the last valid snapshot and localModels while updating status.
     phase = 3
-    const failedRefresh = await module.refreshProviderModels({ providerId: savedId })
+    const failedRefresh = await module.refreshProviderModels({ providerId: saved.id })
     expect(failedRefresh.ok).toBe(false)
     expect(failedRefresh.code).toBe('service')
     const afterFailure = (await repository.getSettings()).providers[0]
