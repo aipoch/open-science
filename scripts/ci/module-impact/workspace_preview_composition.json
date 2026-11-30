@@ -12,6 +12,8 @@
     "src/renderer/src/pages/workspace/PreviewFileSurface.tsx",
     "src/renderer/src/pages/workspace/PreviewPanel.test.tsx",
     "src/renderer/src/pages/workspace/PreviewPanel.tsx",
+    "src/renderer/src/pages/workspace/SessionArtifactsPreview.test.tsx",
+    "src/renderer/src/pages/workspace/SessionArtifactsPreview.tsx",
     "src/renderer/src/pages/workspace/previews/PreviewToolContent.multi-plan-progress.test.tsx",
     "src/renderer/src/pages/workspace/previews/PreviewToolContent.plan-progress-refresh.test.tsx",
     "src/renderer/src/pages/workspace/previews/PreviewToolContent.plan.test.tsx",
@@ -24,6 +26,7 @@
     "src/renderer/src/pages/workspace/MobilePreviewSheet.tsx",
     "src/renderer/src/pages/workspace/PreviewFileSurface.tsx",
     "src/renderer/src/pages/workspace/PreviewPanel.tsx",
+    "src/renderer/src/pages/workspace/SessionArtifactsPreview.tsx",
     "src/renderer/src/pages/workspace/previews/PreviewToolContent.tsx"
   ],
   "testFiles": {
@@ -36,13 +39,16 @@
       "src/renderer/src/pages/workspace/PreviewFileSurface.freshness.test.tsx",
       "src/renderer/src/pages/workspace/PreviewFileSurface.test.tsx",
       "src/renderer/src/pages/workspace/PreviewPanel.test.tsx",
+      "src/renderer/src/pages/workspace/SessionArtifactsPreview.test.tsx",
       "src/renderer/src/pages/workspace/previews/PreviewToolContent.multi-plan-progress.test.tsx",
       "src/renderer/src/pages/workspace/previews/PreviewToolContent.plan-progress-refresh.test.tsx",
       "src/renderer/src/pages/workspace/previews/PreviewToolContent.plan.test.tsx",
       "src/renderer/src/pages/workspace/previews/PreviewToolContent.reviewer.integration.test.tsx",
       "src/renderer/src/pages/workspace/previews/PreviewToolContent.test.tsx"
     ],
-    "contract": ["src/main/host-layer-dependencies.architecture.test.ts"],
+    "contract": [
+      "src/main/host-layer-dependencies.architecture.test.ts"
+    ],
     "consumer": [
       "scripts/pdf-translation-corpus.test.ts",
       "scripts/pdfjs-resource-scope.test.ts",
