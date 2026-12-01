@@ -24,7 +24,6 @@ import { errorDetail } from '@/lib/error-detail'
 import { ErrorNotice } from '@/components/error-notice'
 import { useSessionStore } from '@/stores/session-store'
 import { useNavigationStore } from '@/stores/navigation-store'
-import { useSessionStore } from '@/stores/session-store'
 import type {
   PreviewFileItem,
   PreviewItem,
