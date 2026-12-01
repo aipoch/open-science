@@ -1,3 +1,4 @@
+import { NOTEBOOK_SYSTEM_PROMPT_APPEND } from '../../shared/agent-context/primary-system'
 import { nodeRuntimeEnvironmentEntries } from '../node-process-host'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -47,7 +48,6 @@ import {
   NOTEBOOK_MCP_STATE_RESULT_LIMIT,
   REPL_EXECUTE_DOC,
   NOTEBOOK_RPC_TOOLS,
-  NOTEBOOK_SYSTEM_PROMPT_APPEND,
   callNotebookRpc,
   buildNotebookToolContent,
   compactNotebookExecutionResult,

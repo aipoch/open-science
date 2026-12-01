@@ -1,3 +1,4 @@
+import { SKILL_IMPORT_SYSTEM_PROMPT_APPEND } from '../../shared/agent-context/primary-system'
 import { taskRunTracing } from './task-run-tracing'
 import type { ActiveSession, ClientConnection, McpServer } from '@agentclientprotocol/sdk'
 import { resolve } from 'node:path'
@@ -13,7 +14,7 @@ import {
   opencodeFramework,
   type AgentFramework
 } from '../agent-framework'
-import { SKILL_IMPORT_SYSTEM_PROMPT_APPEND } from '../skills/mcp-server'
+
 import type { AcpBackendGenerationView } from './backend-generation-owner'
 import { AcpProviderSessionCreator } from './provider-session-creator'
 import {

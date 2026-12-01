@@ -46,32 +46,7 @@ const HOST_SDK_DISCOVERY_GUIDANCE =
   "Use documented calls directly. Unknown options: `return JSON.stringify(await host.help('topic'))` gives field descriptions; `host.help()` is the role-aware catalog. Do not guess or inspect function source; do not prefetch topics. Check availability: catalog visibility does not grant access."
 const LOCAL_BACKGROUND_RUN_RECEIPT_GUIDANCE =
   'Save runId. Query background_run with action:"query" and the exact runId when relevant. It is a non-blocking snapshot; never scan Run history. followUpDelivery:"suppressed" means the query prevented fallback; "committed" means fallback crossed the dispatch fence. Unread results arrive in a follow-up Turn.'
-const NOTEBOOK_REJECTION_GUIDANCE =
-  'On a memory/intent refusal, explain the outcome and await a new user message in the same conversation. Never auto-retry, queue/replay, poll memory or bypass via tools/languages/environments/Sessions/Subagents. Released variables may vanish.'
 const NOTEBOOK_TOOL_REJECTION_GUIDANCE = 'After refusal, wait for a new user message.'
-
-// Scoped prompt addendum that only applies when the agent is given notebook tools. Keep equivalent
-// guidance concise; the prompt and complete MCP schema share the tested static context budget.
-const NOTEBOOK_SYSTEM_PROMPT_APPEND = [
-  '<open_science_notebook_instructions>',
-  'Guidance only applies when using open-science-notebook tools.',
-  'For materially different interpretations, app-owned `ask_user_question` is the first tool call; do not inspect or use other tools first. Send all 1-3 known questions in one call. Infer reversible details.',
-  'Notebook preview is for code/results; keep explanations and diagnosis in chat.',
-  'One `notebook_execute` per Python/R cell; reuse `cellId`. Idle/capacity reclamation loses variables; persist reusable data. Skills: repeat kernelSkillIds per dependent cell; call directly in code, never import. Connectors require `repl_execute`; respect `host.capabilities()`.',
-  'Use call forms in `repl_execute`; batch safe independent operations.',
-  'Connector documents: use loaded text or the framework Skill loader, never Shell/REPL. `host.skills` manages authored Skills. If neither is available, stop and report.',
-  'Use plain relative paths in the writable session workspace. Resolve connector handoff from `OPEN_SCIENCE_HANDOFF_DIR`; never overwrite a saved path or original user files.',
-  'Use `inspect_packages` for versions and `manage_packages` for installs. Never install in cells/shells or outside `$OPEN_SCIENCE_RUNTIME_DIR`.',
-  'MCP replies are bounded; full output stays in preview. Check errors and workingFiles. The notebook runtime does not classify files for you.',
-  'kernelDispatched: false = not sent; true = sent, not completed; absent means unknown. executionStarted reports whether user code began, when known. After kernel failure/timeout, check possible side effects before retrying.',
-  NOTEBOOK_REJECTION_GUIDANCE,
-  'For a network block record, call `request_network_access` with its recordId and reason. Shell prompts at blocked destinations; approval never replays commands. Retry ended commands explicitly after checking side effects.',
-  'Never bypass protection/TLS. Check settings for setup failures.',
-  'Reads send URLs; grants permit uploads. Once: next matching command/session/runtime. Reconnect; side effects persist.',
-  'Dependency status is not an execution verdict: `clear` means unchanged; `stale` means a tracked dependency changed after that run; `unknown` means incomplete tracking. `stale` does not mean the run failed or its captured output is incorrect; rerun only for current state.',
-  'Call `write_artifact_file({ "filename": "plot.png", "source": { "kind": "localPath", "path": "plot.png" }, "producerRunId": "<runId>" })` from `open-science-artifacts`. Reuse saved relative filename and runId; inline small text.',
-  '</open_science_notebook_instructions>'
-].join('\n')
 
 type NotebookRpcConnection = LocalRpcTransport & {
   token: string
@@ -2124,7 +2099,6 @@ export {
   NOTEBOOK_MCP_SERVER_ARG,
   NOTEBOOK_MCP_SERVER_NAME,
   NOTEBOOK_RPC_TOOLS,
-  NOTEBOOK_SYSTEM_PROMPT_APPEND,
   callNotebookRpc,
   resolveNotebookRpcFetch,
   compactNotebookExecutionResult,

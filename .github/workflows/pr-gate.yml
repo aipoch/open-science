@@ -709,6 +709,14 @@ jobs:
         if: ${{ matrix.group == 'checks' && (contains(fromJSON(needs.preflight.outputs.plan).lanes, 'i18n')) }}
         continue-on-error: true
         run: npx vitest run src/renderer/src/i18n/resources.test.ts
+      - name: Check Agent Context registry
+        id: agent_context
+        if: ${{ matrix.group == 'checks' }}
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ needs.preflight.outputs.base }}
+          HEAD_SHA: ${{ needs.preflight.outputs.head }}
+        run: npx vitest run src/main/agent-context/registry.test.ts
       - name: Enforce selected static checks
         if: ${{ always() }}
         shell: bash
@@ -718,6 +726,7 @@ jobs:
           ACP_SPECIALIZED_OUTCOME: ${{ steps.acp_specialized.outcome }}
           ACP_REPRESENTATIVE_OUTCOME: ${{ steps.acp_representative.outcome }}
           ACP_RUNTIME_OUTCOME: ${{ steps.acp_runtime.outcome }}
+          AGENT_CONTEXT_OUTCOME: ${{ steps.agent_context.outcome }}
           DOCS_OUTCOME: ${{ steps.docs.outcome }}
           FORMAT_OUTCOME: ${{ steps.format.outcome }}
           I18N_OUTCOME: ${{ steps.i18n.outcome }}
@@ -740,6 +749,7 @@ jobs:
           check acp_specialized "$ACP_SPECIALIZED_OUTCOME"
           check acp_runtime "$ACP_RUNTIME_OUTCOME"
           check acp_representative "$ACP_REPRESENTATIVE_OUTCOME"
+          check agent_context "$AGENT_CONTEXT_OUTCOME"
           check docs "$DOCS_OUTCOME"
           check format "$FORMAT_OUTCOME"
           check lint "$LINT_OUTCOME"

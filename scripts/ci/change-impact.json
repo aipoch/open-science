@@ -389,6 +389,7 @@
         "src/preload/**/*path*.ts",
         "src/preload/**/*acl*.ts",
         "src/preload/renderer-api.d.ts",
+        "src/shared/agent-context/primary-system.ts",
         "src/shared/local-fs.ts",
         "src/shared/notebook.ts",
         "src/shared/notebook-network.ts",

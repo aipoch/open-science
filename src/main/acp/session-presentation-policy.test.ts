@@ -1,6 +1,11 @@
+import {
+  AUTHORIZED_DIRECTORIES_PROMPT,
+  IMAGE_TOOL_GUIDANCE,
+  NOTEBOOK_SYSTEM_PROMPT_APPEND,
+  SKILL_IMPORT_SYSTEM_PROMPT_APPEND
+} from '../../shared/agent-context/primary-system'
 import { listAgentFrameworks } from '../agent-framework/registry'
-import { IMAGE_TOOL_GUIDANCE } from '../image-model/mcp-server'
-import { AUTHORIZED_DIRECTORIES_PROMPT } from '../local-fs/authorized-directories'
+
 import { describe, expect, it, vi } from 'vitest'
 
 import { claudeCodeFramework } from '../agent-framework/claude-code'
@@ -8,9 +13,9 @@ import { codexFramework } from '../agent-framework/codex'
 import { codeBuddyFramework } from '../agent-framework/codebuddy'
 import { opencodeFramework } from '../agent-framework/opencode'
 import { harnessFramework } from '../agent-framework/harness'
-import { NOTEBOOK_SYSTEM_PROMPT_APPEND } from '../notebook/mcp-server'
+
 import { shellRuntimeAgentContract } from '../notebook/shell-runtime'
-import { SKILL_IMPORT_SYSTEM_PROMPT_APPEND } from '../skills/mcp-server'
+
 import { AcpSessionPresentationPolicy } from './session-presentation-policy'
 
 const AGENT_BEHAVIOR_APPEND = [

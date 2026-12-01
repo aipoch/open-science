@@ -1,3 +1,4 @@
+import { SKILL_IMPORT_SYSTEM_PROMPT_APPEND } from '../../shared/agent-context/primary-system'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { describe, expect, it, vi } from 'vitest'
@@ -5,7 +6,6 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   REQUEST_SKILL_IMPORT_TOOL_NAME,
   SKILL_IMPORT_MCP_SERVER_NAME,
-  SKILL_IMPORT_SYSTEM_PROMPT_APPEND,
   createSkillImportMcpServer
 } from './mcp-server'
 

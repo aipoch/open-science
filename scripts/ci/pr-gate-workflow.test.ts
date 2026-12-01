@@ -1596,6 +1596,29 @@ describe('PR Gate workflow', () => {
     expect(manifest.laneOrder).toContain('i18n')
   })
 
+  it('requires the Agent Context diff guard against the preflight base', () => {
+    const context = workflow.jobs.static.steps?.find(
+      ({ name }) => name === 'Check Agent Context registry'
+    )
+    const enforce = workflow.jobs.static.steps?.find(
+      ({ name }) => name === 'Enforce selected static checks'
+    )
+
+    expect(context).toMatchObject({
+      id: 'agent_context',
+      if: "${{ matrix.group == 'checks' }}",
+      env: {
+        BASE_SHA: '${{ needs.preflight.outputs.base }}',
+        HEAD_SHA: '${{ needs.preflight.outputs.head }}'
+      },
+      run: 'npx vitest run src/main/agent-context/registry.test.ts'
+    })
+    expect(enforce?.env).toMatchObject({
+      AGENT_CONTEXT_OUTCOME: '${{ steps.agent_context.outcome }}'
+    })
+    expect(enforce?.run).toContain('check agent_context "$AGENT_CONTEXT_OUTCOME"')
+  })
+
   it('verifies the published runtime bundle as a separate runtime check', () => {
     const runtimeBundle = workflow.jobs.runtime_checks.steps?.find(
       ({ name }) => name === 'Verify published runtime bundle'

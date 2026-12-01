@@ -1,0 +1,35 @@
+{
+  "ownerPaths": [
+    "src/main/agent-context/README.md",
+    "src/main/agent-context/registry.test.ts",
+    "src/main/agent-context/registry.ts",
+    "src/shared/agent-context/primary-system.ts"
+  ],
+  "interfacePaths": [
+    "src/main/agent-context/registry.ts",
+    "src/shared/agent-context/primary-system.ts"
+  ],
+  "consumerModules": [
+    "acp_runtime",
+    "image_model_mcp",
+    "main_session_plan",
+    "main_specialist",
+    "notebook_runtime_binding",
+    "settings_backend_resolution",
+    "settings_provider_resolution"
+  ],
+  "testFiles": {
+    "owner": ["src/main/agent-context/registry.test.ts"],
+    "contract": [],
+    "consumer": [
+      "src/main/acp/auto-operation-inventory.test.ts",
+      "src/main/acp/session-presentation-policy.test.ts",
+      "src/main/notebook/shell-runtime.test.ts",
+      "src/main/settings/backend-resolver.test.ts",
+      "src/main/settings/native-responses-compatibility.test.ts",
+      "src/main/specialist/specialist-identity-injection.test.ts"
+    ]
+  },
+  "capabilityOverlays": ["windows_sensitive"],
+  "fallbackCapability": "main_runtime"
+}

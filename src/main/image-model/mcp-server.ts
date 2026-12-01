@@ -1,3 +1,5 @@
+import { IMAGE_TOOL_GUIDANCE } from '../../shared/agent-context/primary-system'
+
 import { ImageModelError } from './contract'
 import { imageModelErrorSchema, type ImageErrorDetail } from '../../shared/image-model-error'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
@@ -66,9 +68,6 @@ type ImageRpcResponse = {
   result?: ImageRpcResult | null
   error?: string | { code: string; message: string; imageError?: ImageErrorDetail }
 }
-
-export const IMAGE_TOOL_GUIDANCE =
-  'For image generation (including scientific mechanism illustrations), call the open-science-images generate_image MCP tool directly. For visual edits, call edit_image with the exact source Version when that tool is available. These are MCP tools, not host SDK methods: host.help, host.capabilities and host.mcp do not discover or invoke them. The tool schema contains the selected model options. Normally send only prompt; omit optional options to use provider defaults. No directory check, Notebook runtime or API-schema discovery is needed for these calls. Use Notebook for data-driven plots or explicit code/vector edits. For visual review, if Notebook and model image input are available, use await host.viewImage({ versionId }) in JavaScript Notebook with the exact versionId from the image tool result. Report what the image actually shows. If image inspection is unavailable or fails, say it could not be verified and present the saved image for review.'
 
 const optionSchema = (spec: ImageOptionSpec): z.ZodType => {
   let schema: z.ZodType

@@ -1,6 +1,6 @@
+import { NOTEBOOK_SYSTEM_PROMPT_APPEND } from '../../shared/agent-context/primary-system'
 import { describe, expect, it } from 'vitest'
 
-import { NOTEBOOK_SYSTEM_PROMPT_APPEND } from '../notebook/mcp-server'
 import {
   LOAD_SKILL_TOOL_CALLABLE_NAME,
   OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION,

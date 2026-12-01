@@ -179,8 +179,9 @@ describe('Auto operation completeness against real tool registrations', () => {
         'artifacts/mcp-server.ts':
           '9e0e7684e9ce91f56ba4e6bfc49bcd2a1bb97bf6dd2a22bd686307c9d634dde2',
         // Image tools use the current turn capability and the configured model's operation schema.
+        // The shared Image guidance import preserves the tool description and authorization.
         'image-model/mcp-server.ts':
-          'a83381424a1c34c05d37c2a3fe9efc71ef47c08dfd561861170d4f165fae893c',
+          'bcc5c18fb501dad061a3fffd28cfb35050a2d012bbc64c4143cb26939b2f964b',
         // Reviewed: save_to_inbox/acquire_pdf advertise candidates as objects; the same strict
         // candidate schema now validates inline records in the handler before any save or download.
         // Citation tool descriptions are shortened only. Trusted origin, permission inputs and
@@ -216,15 +217,17 @@ describe('Auto operation completeness against real tool registrations', () => {
         // notebook_restart describes starting fresh on the next execution. Its schema and dispatch are unchanged.
         // Reviewed: memory refusals carry a code and ask for a new message through the existing
         // tool schemas, RPC dispatch and authorization paths.
+        // Notebook system guidance moved out of the server, with identical MCP tools and authorization.
         'notebook/mcp-server.ts':
-          'f37d0dd8b0811b653b95c6a8742c0b75a61ef086da629564a112734252515086',
+          'edcd36b9123351501a2c6b5de6af9de8e51f414390f355dd3a545b49a3d78419',
 
         // Reviewed: explicit decisions take precedence over legacy approval and still reach
         // the existing Plan authorization checks. Decisions mixed with Plan content are rejected.
         'session-plan/plan-mcp-server.ts':
           'b855d00999c97ace5f7b319bc973232a15542f133f25a48afe95bb65eaef2c66',
         // Reviewed: import errors carry codes and next steps; the schema and preview handoff are unchanged.
-        'skills/mcp-server.ts': '75e23698e0b11be9919ae224e1516ba82241aa703a20ae29c50448c35ce1d8da',
+        // Skill import system guidance moved separately from the preview tool.
+        'skills/mcp-server.ts': 'be692a646e7e45c4dee9f5f7b38c5dcad348ab7d0ec246dac2703bda3702395a',
         // Reviewed: strict shared inputs enter the host-owned route. Search sends queries to
         // anonymous Exa and returns one bounded evidence envelope. Required filters are preserved.
         // Receipt hooks observe revocation and return the authoritative cancellation result.
