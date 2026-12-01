@@ -167,6 +167,52 @@ describe('resolveProviderReasoningEffortProfile', () => {
       'custom-model',
       { supported: true, slots: ['low', 'medium', 'high', 'xhigh', 'max'] }
     ],
+    [
+      'local preset synced catalog reasoning levels when not overridden',
+      {
+        type: 'custom',
+        localModels: [{ id: 'openai/gpt-5.4' }],
+        modelCatalog: {
+          fetchedAt: 1,
+          models: [
+            {
+              id: 'openai/gpt-5.4',
+              reasoningEffort: {
+                supported: true,
+                values: ['minimal', 'low', 'medium', 'high', 'xhigh']
+              }
+            }
+          ]
+        }
+      },
+      'openai/gpt-5.4',
+      {
+        supported: true,
+        slots: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+        exactValues: ['minimal', 'low', 'medium', 'high', 'xhigh']
+      }
+    ],
+    [
+      'local preset explicit off override over synced catalog reasoning levels',
+      {
+        type: 'custom',
+        localModels: [{ id: 'openai/gpt-5.4', reasoningEffortPreset: 'unsupported' }],
+        modelCatalog: {
+          fetchedAt: 1,
+          models: [
+            {
+              id: 'openai/gpt-5.4',
+              reasoningEffort: {
+                supported: true,
+                values: ['low', 'medium', 'high']
+              }
+            }
+          ]
+        }
+      },
+      'openai/gpt-5.4',
+      { supported: false }
+    ],
     ['malformed official provider', { type: 'official' }, 'model', { supported: false }]
   ])('resolves the %s profile', (_name, provider, model, expected) => {
     expect(resolveProviderReasoningEffortProfile(provider, model)).toEqual(expected)

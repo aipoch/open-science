@@ -51,6 +51,7 @@ const renderList = (
     onCancel?: () => void
     onLogin?: () => void
     onLogout?: () => void
+    onRefreshModels?: (provider: ProviderView) => void
     onReimport?: (provider: ProviderView) => void
     isCodexLoginPending?: boolean
     isClaudeSharedLoginPending?: boolean
@@ -86,6 +87,7 @@ const renderList = (
         onEdit={noop}
         onDelete={noop}
         onTest={noop}
+        onRefreshModels={callbacks.onRefreshModels}
         isCodexLoginPending={callbacks.isCodexLoginPending}
         onCancelCodexLogin={callbacks.onCancel}
         onLoginIsolatedCodex={callbacks.onLogin}
@@ -160,6 +162,19 @@ describe('ProviderList', () => {
     renderList([provider({ id: 'p1' })], 'p1')
 
     expect((buttonByLabel('Delete') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('disables a model probe for an empty local catalog and keeps refresh and edit available', () => {
+    renderList(
+      [provider({ localPresetId: 'magpie', model: undefined, models: [], localModels: [] })],
+      undefined,
+      undefined,
+      { onRefreshModels: vi.fn() }
+    )
+
+    expect(buttonByLabel('Test connection')?.disabled).toBe(true)
+    expect(buttonByLabel('Refresh model list')?.disabled).toBe(false)
+    expect(buttonByLabel('Edit')?.disabled).toBe(false)
   })
 
   it('exposes an icon action name as a hover tooltip on focus', async () => {

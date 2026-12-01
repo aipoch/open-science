@@ -5,7 +5,10 @@ import {
   type ModelReasoningEffort,
   type ResolvedReasoningEffort
 } from '@aipoch/providers'
-import { resolveReasoningEffortValue } from '../../shared/reasoning-effort'
+import {
+  resolveReasoningEffortValue,
+  type ReasoningEffortProfile
+} from '../../shared/reasoning-effort'
 
 import {
   canUseClaudeProviderTransport,
@@ -202,6 +205,10 @@ const modelEffort = (
   intent === DEFAULT_REASONING_EFFORT
     ? DEFAULT_REASONING_EFFORT
     : resolveReasoningEffortValue(intent, target.reasoningEffortProfile)
+const supportedReasoningValues = (
+  profile: ReasoningEffortProfile
+): ModelReasoningEffort[] | undefined =>
+  profile.supported ? [...new Set(profile.exactValues ?? profile.slots)] : undefined
 const claudeTargetId = (providerId: string, model: string): string =>
   JSON.stringify([providerId, model])
 const transportTargetId = (
@@ -244,9 +251,7 @@ class BackendRoutePlanner {
     const modelRoute = forcedCompatibility ? 'codex-responses-compatibility' : configuredRoute
     const resolvedEffort = input.resolvedEffort ?? modelEffort(input.effortIntent, input.target)
     const sessionEffort = resolvedEffort === 'default' ? undefined : resolvedEffort
-    const supportedReasoningEfforts = input.target.reasoningEffortProfile.supported
-      ? [...new Set(input.target.reasoningEffortProfile.slots)]
-      : undefined
+    const supportedReasoningEfforts = supportedReasoningValues(input.target.reasoningEffortProfile)
     const routeCandidates = this.routeCandidates(
       input.settings,
       input.target,
@@ -482,15 +487,14 @@ class BackendRoutePlanner {
       candidates.flatMap((target): PlannedProviderTarget[] => {
         const model = target.effectiveModel ?? target.provider.model
         const effort = modelEffort(effortIntent, target)
+        const reasoningEfforts = supportedReasoningValues(target.reasoningEffortProfile)
         return model
           ? [
               Object.freeze({
                 id: transportTargetId(frameworkId, target.providerId, model),
                 target,
                 ...(effort === 'default' ? {} : { reasoningEffort: effort }),
-                ...(target.reasoningEffortProfile.supported
-                  ? { reasoningEfforts: [...new Set(target.reasoningEffortProfile.slots)] }
-                  : {})
+                ...(reasoningEfforts ? { reasoningEfforts } : {})
               })
             ]
           : []
@@ -608,12 +612,11 @@ class BackendRoutePlanner {
       )
       .map((candidate) => {
         const effort = modelEffort(effortIntent, candidate)
+        const reasoningEfforts = supportedReasoningValues(candidate.reasoningEffortProfile)
         return Object.freeze({
           provider: candidate.provider,
           ...(effort === 'default' ? {} : { reasoningEffort: effort }),
-          ...(candidate.reasoningEffortProfile.supported
-            ? { reasoningEfforts: [...new Set(candidate.reasoningEffortProfile.slots)] }
-            : {})
+          ...(reasoningEfforts ? { reasoningEfforts } : {})
         })
       })
   }

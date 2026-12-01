@@ -2487,6 +2487,86 @@ describe('SettingsPage layout', () => {
     expect(document.body.textContent).not.toContain('Authentication failed. Check the API key.')
   })
 
+  it('persists an empty Magpie refresh in the editor without probing a model', async () => {
+    const provider: ProviderView = {
+      ...installCustomProviderSnapshot(),
+      localPresetId: 'magpie',
+      baseUrl: 'http://127.0.0.1:3425/v1',
+      localModels: [{ id: 'model-a' }],
+      modelCatalog: { fetchedAt: 1, models: [{ id: 'model-a' }] }
+    }
+    const catalog = { fetchedAt: 2, models: [] }
+    const refreshProviderModels = vi.fn().mockResolvedValue({
+      ok: true,
+      category: 'ok',
+      models: [],
+      catalog,
+      draftToken: 'empty-catalog'
+    })
+    const persistProvider = vi.fn(async () => {
+      useSettingsStore.setState({
+        providers: [
+          {
+            ...provider,
+            model: undefined,
+            models: [],
+            localModels: [],
+            modelCatalog: catalog,
+            configRevision: 1
+          }
+        ],
+        activeModel: undefined
+      })
+      return provider.id
+    })
+    const saveValidatedProvider = vi.fn()
+    const validateProvider = vi.fn()
+    vi.mocked(window.api.settings.getSettings).mockResolvedValue({
+      ...(await window.api.settings.getSettings()),
+      providers: [provider]
+    })
+    useSettingsStore.setState({
+      refreshProviderModels,
+      persistProvider,
+      saveValidatedProvider,
+      validateProvider
+    })
+    useSettingsStore.getState().openSettingsToPanel('model')
+    await act(async () => root.render(<SettingsPage open onClose={vi.fn()} />))
+    const edit = (): void =>
+      document.body.querySelector<HTMLButtonElement>('[aria-label="Edit"]')?.click()
+    const buttonByText = (label: string, selector = 'button'): HTMLButtonElement | undefined =>
+      [...document.body.querySelectorAll<HTMLButtonElement>(selector)].find(
+        (button) => button.textContent?.trim() === label
+      )
+    const footerButton = (label: string): HTMLButtonElement | undefined =>
+      buttonByText(label, '[data-slot="provider-form-footer"] button')
+    await act(async () => edit())
+    await act(async () => buttonByText('Refresh model list')?.click())
+
+    expect(refreshProviderModels).toHaveBeenCalledOnce()
+    expect(document.body.textContent).toContain('Save to apply the refreshed model list.')
+    expect(footerButton('Save')?.disabled).toBe(false)
+    expect(footerButton('Test connection')).toBeUndefined()
+    await act(async () => footerButton('Save')?.click())
+    expect(persistProvider).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        id: provider.id,
+        expectedConfigRevision: 0,
+        requireExisting: true,
+        model: '',
+        localModels: [],
+        catalogDraftToken: 'empty-catalog'
+      })
+    )
+    expect(saveValidatedProvider).not.toHaveBeenCalled()
+    expect(validateProvider).not.toHaveBeenCalled()
+    await act(async () => edit())
+    expect(document.body.querySelector('[aria-label="Model ID"]')).toBeNull()
+    expect(footerButton('Save')?.disabled).toBe(false)
+    expect(footerButton('Test connection')).toBeUndefined()
+  })
+
   it('blocks Provider save and preserves the draft when a live refresh removes the target', async () => {
     const provider = installCustomProviderSnapshot()
     const saveValidatedProvider = vi
@@ -5321,7 +5401,8 @@ describe('Provider editor leave protection', () => {
     await act(async () => button.click())
   }
   const mountEditor = async (
-    create = false
+    create = false,
+    providerKind = 'official:anthropic'
   ): Promise<{
     onClose: ReturnType<typeof vi.fn<() => void>>
     handle: ReturnType<typeof createRef<SettingsPageHandle>>
@@ -5333,7 +5414,7 @@ describe('Provider editor leave protection', () => {
     await act(async () => root.render(<SettingsPage ref={handle} open onClose={onClose} />))
     if (create) {
       await clickLabel('Add provider')
-      pickProviderKind('official:anthropic')
+      pickProviderKind(providerKind)
     } else await act(async () => field('Edit').click())
     expect(field('Provider name')).not.toBeNull()
     return { onClose, handle }
@@ -5341,6 +5422,25 @@ describe('Provider editor leave protection', () => {
   const edit = (): void => {
     fireEvent.change(field('Provider name'), { target: { value: 'Research endpoint draft' } })
   }
+
+  it('requires a model without a save hint when a new Magpie catalog is empty', async () => {
+    await mountEditor(true, 'local:magpie')
+    const refreshProviderModels = vi.fn().mockResolvedValue({
+      ok: true,
+      category: 'ok',
+      models: [],
+      catalog: { fetchedAt: 1, models: [] },
+      draftToken: 'empty-catalog'
+    })
+    act(() => useSettingsStore.setState({ refreshProviderModels }))
+    expect(field('Base URL').value).toBe('http://127.0.0.1:3425/v1')
+    await clickLabel('Refresh model list')
+
+    expect(refreshProviderModels).toHaveBeenCalledOnce()
+    expect(footerButton('Save').disabled).toBe(true)
+    expect(document.body.textContent).toContain('Model is required.')
+    expect(document.body.textContent).not.toContain('Save to apply the refreshed model list.')
+  })
 
   it('refreshes a switched provider with only its own key and catalog parameters', async () => {
     await mountEditor(true)

@@ -18,7 +18,8 @@ import {
   configuredProviderConnectionKind,
   getOfficialVendor,
   sameConfiguredProviderConnection,
-  selectConfiguredModelId
+  selectConfiguredModelId,
+  selectSyncedLocalModel
 } from '@aipoch/providers'
 import type { LanguagePreference } from '../../shared/locale'
 import type { PackageMirror } from '../../shared/mirror'
@@ -244,6 +245,8 @@ const sameCatalogTarget = (left: StoredProvider, right: StoredProvider): boolean
   left.type === right.type &&
   left.vendorId === right.vendorId &&
   left.region === right.region &&
+  left.localPresetId === right.localPresetId &&
+  (!left.localPresetId || left.baseUrl?.trim() === right.baseUrl?.trim()) &&
   sameConfiguredProviderConnection(left, right) &&
   ((!left.cloudflare && !left.manualConnection) || left.model === right.model) &&
   left.keyRef === right.keyRef &&
@@ -507,9 +510,13 @@ class SettingsRepository {
       if (index >= 0) {
         const existing = providers[index]
         const catalog = providerCatalogState(existing)
+        const baseline = configEdit?.catalogBaseline
         // A same-target preview may replace only the catalog it was based on.
-        const keepCatalog = configEdit?.catalogBaseline
-          ? !isDeepStrictEqual(catalog, configEdit.catalogBaseline)
+        const keepCatalog = baseline
+          ? !isDeepStrictEqual(
+              provider.localPresetId ? catalog.modelCatalog : catalog,
+              provider.localPresetId ? baseline.modelCatalog : baseline
+            )
           : sameCatalogTarget(existing, provider) &&
             (existing.fetchedModels || existing.modelCatalog || existing.modelCatalogStatus)
         // The Lab and CodeBuddy account owners supply their current model lists.
@@ -571,8 +578,17 @@ class SettingsRepository {
         // Apply explicit single-model edits to the current selection. Sessions keep their own pins.
         const changedSingleModel =
           provider.type === 'official' && !provider.manualModels && source?.model !== provider.model
-        if (changedSingleModel || !activeModel || !availableIds.includes(activeModel))
-          activeModel = selectConfiguredModelId(provider.model, availableIds)
+        if (changedSingleModel || !activeModel || !availableIds.includes(activeModel)) {
+          const syncedModel =
+            provider.type === 'custom' && provider.localModels
+              ? selectSyncedLocalModel(
+                  provider.model,
+                  availableIds,
+                  provider.modelCatalog?.models.map(({ id }) => id) ?? provider.fetchedModels
+                )
+              : undefined
+          activeModel = syncedModel ?? selectConfiguredModelId(provider.model, availableIds)
+        }
       }
       return {
         ...settings,
@@ -603,7 +619,7 @@ class SettingsRepository {
   async updateProviderModelCatalogIfTargetMatches(
     expectedProvider: StoredProvider,
     fetchedModels: string[] | undefined,
-    catalogPatch: Pick<StoredProvider, 'modelCatalog' | 'modelCatalogStatus'> = {}
+    catalogPatch: Pick<StoredProvider, 'modelCatalog' | 'modelCatalogStatus' | 'localModels'> = {}
   ): Promise<boolean> {
     let applied = false
 
@@ -619,14 +635,39 @@ class SettingsRepository {
         return settings
       }
 
+      const localModelIds = catalogPatch.localModels?.map(({ id }) => id)
+      const defaultModel = currentProvider.model
+      const keepsDefault = defaultModel !== undefined && localModelIds?.includes(defaultModel)
+      const syncedFallback =
+        localModelIds && selectSyncedLocalModel(defaultModel, localModelIds, fetchedModels)
+      const nextModel = keepsDefault ? defaultModel : (syncedFallback ?? localModelIds?.[0])
+      const revision = currentProvider.configRevision ?? 0
+      if (localModelIds && revision >= Number.MAX_SAFE_INTEGER)
+        throw new Error('Provider revision limit reached.')
+
+      let { activeModel } = settings
+      if (
+        localModelIds &&
+        settings.activeProviderId === currentProvider.id &&
+        (!activeModel || !localModelIds.includes(activeModel))
+      ) {
+        activeModel = syncedFallback ?? nextModel
+      }
+
       const providers = [...settings.providers]
       providers[index] = reconcileCatalogHealth(currentProvider, {
         ...currentProvider,
         ...(fetchedModels ? { fetchedModels } : {}),
-        ...catalogPatch
+        ...catalogPatch,
+        // Local catalog refreshes rewrite selectable models, so open drafts must save against the same revision.
+        ...(localModelIds && { configRevision: revision + 1, model: nextModel })
       })
       applied = true
-      return { ...settings, providers }
+      return {
+        ...settings,
+        providers,
+        ...(activeModel !== settings.activeModel && { activeModel })
+      }
     })
 
     return applied

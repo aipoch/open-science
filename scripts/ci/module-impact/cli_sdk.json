@@ -51,6 +51,7 @@
     "packages/open-science/mcp.integration.test.ts",
     "packages/open-science/mcp-repair.mjs",
     "packages/open-science/mcp-repair.test.ts",
+    "packages/open-science/reasoning-effort.mjs",
     "packages/open-science/runtime-control.test.ts"
   ],
   "interfacePaths": [

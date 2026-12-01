@@ -6,7 +6,12 @@ import {
   type ResolvedReasoningEffort,
   type CustomReasoningEffortTransport
 } from '@aipoch/providers'
-import type { ReasoningEffort } from './model-preference-contract'
+import {
+  exactReasoningEffortValue,
+  MODEL_REASONING_EFFORTS as EFFORT_STRENGTH,
+  REASONING_EFFORT_INTENTS as INTENTS,
+  type ReasoningEffort
+} from './model-preference-contract'
 
 export type ReasoningEffortPresetId =
   | 'standard-5'
@@ -86,6 +91,7 @@ export type ReasoningEffortProfile =
         ModelReasoningEffort,
         ModelReasoningEffort
       ]
+      readonly exactValues?: readonly ModelReasoningEffort[]
     }
 
 export type ReasoningEffortOption = {
@@ -98,14 +104,6 @@ export type ReasoningEffortControl = {
   options: ReasoningEffortOption[]
   selectedValue?: ModelReasoningEffort
 }
-
-const INTENTS: readonly Exclude<ReasoningEffort, 'default'>[] = [
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max'
-]
 
 const PROFILES: Record<ReasoningEffortPresetId, ReasoningEffortProfile> = {
   'standard-5': {
@@ -199,28 +197,34 @@ export const resolveReasoningEffortValue = (
 ): ResolvedReasoningEffort => {
   if (intent === 'default' || !profile.supported) return 'default'
 
-  return profile.slots[INTENTS.indexOf(intent)]
+  const exactValue = exactReasoningEffortValue(intent)
+  if (exactValue) {
+    return (profile.exactValues ?? profile.slots).includes(exactValue) ? exactValue : 'default'
+  }
+  const slot = INTENTS.findIndex((candidate) => candidate === intent)
+  return profile.slots[slot] ?? 'default'
 }
 
 const effortLabel = (value: ModelReasoningEffort): string =>
   value === 'xhigh' ? 'XHigh' : value.charAt(0).toUpperCase() + value.slice(1)
-
-const EFFORT_STRENGTH: readonly ModelReasoningEffort[] = [
-  'none',
-  'minimal',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max',
-  'ultra'
-]
 
 export const resolveReasoningEffortControl = (
   intent: ReasoningEffort,
   profile: ReasoningEffortProfile
 ): ReasoningEffortControl => {
   if (!profile.supported) return { options: [] }
+  const selectedValue = resolveReasoningEffortValue(intent, profile)
+  const control = { selectedValue: selectedValue === 'default' ? undefined : selectedValue }
+  if (profile.exactValues) {
+    return {
+      ...control,
+      options: profile.exactValues.map((value) => ({
+        value,
+        label: effortLabel(value),
+        intent: `model:${value}`
+      }))
+    }
+  }
 
   const lastIntentByValue = new Map<ModelReasoningEffort, Exclude<ReasoningEffort, 'default'>>()
 
@@ -234,12 +238,7 @@ export const resolveReasoningEffortControl = (
     intent: optionIntent
   }))
 
-  const selectedValue = resolveReasoningEffortValue(intent, profile)
-
-  return {
-    options,
-    selectedValue: selectedValue === 'default' ? undefined : selectedValue
-  }
+  return { ...control, options }
 }
 
 export const projectReasoningEffortIntent = (
@@ -270,10 +269,13 @@ export function resolveVendorModelReasoningEffort(
 }
 
 export function reasoningProfileFromCapability(
-  capability: ReasoningCapability
+  capability: ReasoningCapability,
+  options?: { exact?: boolean }
 ): ReasoningEffortProfile {
   if (!capability.supported || capability.values.length === 0) return { supported: false }
   const values = EFFORT_STRENGTH.filter((value) => capability.values.includes(value))
+  // Keep the model's advertised option order while resolving existing preferences against the five intent slots.
+  const exactValues = options?.exact ? [...new Set(capability.values)] : undefined
   if (values.length > INTENTS.length) {
     const closest = (intent: ModelReasoningEffort): ModelReasoningEffort =>
       values.reduce((best, value) =>
@@ -284,11 +286,13 @@ export function reasoningProfileFromCapability(
       )
     return {
       supported: true,
+      ...(exactValues && { exactValues }),
       slots: [closest('low'), closest('medium'), closest('high'), closest('xhigh'), closest('max')]
     }
   }
   return {
     supported: true,
+    ...(exactValues && { exactValues }),
     slots: [
       values[0],
       values[1] ?? values[0],
