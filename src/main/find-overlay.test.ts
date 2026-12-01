@@ -1,5 +1,9 @@
 import { EventEmitter } from 'node:events'
-import { registerFindOverlayOwner, resolveFindOverlayOwner } from './find-overlay-registry'
+import {
+  registerFindOverlayOwner,
+  repositionFindOverlay,
+  resolveFindOverlayOwner
+} from './find-overlay-registry'
 
 import { describe, expect, it, vi, type Mock } from 'vitest'
 
@@ -378,6 +382,71 @@ describe('find overlay manager', () => {
     expect(mainWindow.listenerCount('resize')).toBe(0)
     expect(mainWindow.listenerCount('enter-full-screen')).toBe(0)
     expect(mainWindow.listenerCount('leave-full-screen')).toBe(0)
+  })
+
+  it('repositions an open overlay when interface zoom changes and unregisters on destroy', async () => {
+    let zoomFactor = 1
+    const webContents = {
+      focus: vi.fn(),
+      send: vi.fn(),
+      stopFindInPage: vi.fn(),
+      getZoomFactor: () => zoomFactor,
+      setZoomFactor: (next: number) => {
+        zoomFactor = next
+      }
+    }
+    const mainWindow = Object.assign(new EventEmitter(), {
+      contentView: { addChildView: vi.fn(), removeChildView: vi.fn() },
+      isDestroyed: () => false,
+      getContentBounds: () => ({ width: 1000, height: 800 }),
+      webContents
+    })
+    const view = {
+      webContents: {
+        loadFile: vi.fn(() => Promise.resolve()),
+        send: vi.fn(),
+        focus: vi.fn(),
+        close: vi.fn(),
+        isDestroyed: vi.fn(() => false)
+      },
+      setBounds: vi.fn(),
+      setBackgroundColor: vi.fn(),
+      setBorderRadius: vi.fn(),
+      setVisible: vi.fn()
+    }
+    const manager = createFindOverlayManager({
+      mainWindow,
+      createView: () => view,
+      preloadPath: PRELOAD_PATH,
+      overlayHtmlPath: HTML_PATH,
+      getTopInset: () => Math.round(36 * zoomFactor)
+    })
+
+    // Hidden: reposition triggers must not touch the overlay.
+    zoomFactor = 1.1
+    repositionFindOverlay(webContents)
+    expect(view.setBounds).not.toHaveBeenCalled()
+
+    // Reset to 100% and open.
+    zoomFactor = 1
+    manager.open()
+    await Promise.resolve()
+    expect(view.setBounds).toHaveBeenLastCalledWith({ x: 572, y: 44, width: 420, height: 40 })
+
+    // Increasing zoom while open immediately updates y below the scaled titlebar.
+    zoomFactor = 1.1
+    repositionFindOverlay(webContents)
+    expect(view.setBounds).toHaveBeenLastCalledWith({ x: 572, y: 48, width: 420, height: 40 })
+
+    // Direct manager.reposition() also recomputes bounds.
+    zoomFactor = 1.25
+    manager.reposition()
+    expect(view.setBounds).toHaveBeenLastCalledWith({ x: 572, y: 53, width: 420, height: 40 })
+
+    manager.destroy()
+    view.setBounds.mockClear()
+    repositionFindOverlay(webContents)
+    expect(view.setBounds).not.toHaveBeenCalled()
   })
 })
 

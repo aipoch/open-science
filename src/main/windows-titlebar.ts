@@ -16,6 +16,7 @@ import {
 } from '../shared/window-controls'
 import { ipcMainHandle } from './ipc-handler-registry'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
+import { repositionFindOverlay } from './find-overlay-registry'
 import { applyInterfaceScaleShortcut } from './window-shortcuts'
 
 type TitleBarDeps = {
@@ -85,6 +86,7 @@ export const registerWindowsTitleBarIpc = ({
       ...appearance,
       height: Math.round(WINDOWS_TITLEBAR_HEIGHT * window.webContents.getZoomFactor())
     })
+    repositionFindOverlay(window.webContents)
   })
 
   ipcMainHandle(

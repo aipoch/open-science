@@ -5,8 +5,10 @@ import {
   type WindowFindAppearance
 } from '../shared/window-controls'
 import {
+  registerFindOverlayRepositioner,
   resolveFindOverlayOwner,
   unregisterFindOverlayOwner,
+  unregisterFindOverlayRepositioner,
   type FindOverlayOwner
 } from './find-overlay-registry'
 
@@ -90,6 +92,7 @@ export type FindOverlayManager = {
   close: () => void
   destroy: () => void
   isOpen: () => boolean
+  reposition: () => void
   updateAppearance: (appearance: WindowFindAppearance) => void
 }
 
@@ -136,6 +139,7 @@ export const createFindOverlayManager = (deps: FindOverlayDeps): FindOverlayMana
     ? ['resize', 'enter-full-screen', 'leave-full-screen']
     : ['resize']
   for (const event of repositionEvents) deps.mainWindow.on(event, onReposition)
+  registerFindOverlayRepositioner(deps.mainWindow.webContents, onReposition)
 
   const close = (): void => {
     if (!opened) return
@@ -206,6 +210,8 @@ export const createFindOverlayManager = (deps: FindOverlayDeps): FindOverlayMana
 
     close,
 
+    reposition: onReposition,
+
     updateAppearance: (appearance) => {
       if (appearancesEqual(appearance, cachedAppearance)) return
       cachedAppearance = appearance
@@ -216,6 +222,7 @@ export const createFindOverlayManager = (deps: FindOverlayDeps): FindOverlayMana
     },
 
     destroy: () => {
+      unregisterFindOverlayRepositioner(deps.mainWindow.webContents)
       for (const event of repositionEvents) {
         if (deps.mainWindow.removeListener) {
           deps.mainWindow.removeListener(event, onReposition)

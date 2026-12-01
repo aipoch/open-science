@@ -4,6 +4,7 @@ import { ipcMainHandle } from './ipc-handler-registry'
 
 import { WINDOW_CLOSE_CHANNEL } from '../shared/window-controls'
 import { isInterfaceScale } from '../shared/interface-scale'
+import { repositionFindOverlay } from './find-overlay-registry'
 
 // The minimal window surface the close handler needs; keeps the resolver injectable for tests.
 type ClosableWindow = {
@@ -44,6 +45,7 @@ const registerWindowZoomIpcHandler = (deps: WindowIpcDeps = {}): void => {
     // Avoid triggering a compositor/layout update when startup reapplies the default 100% factor.
     if (!webContents || webContents.getZoomFactor?.() === factor) return
     webContents.setZoomFactor(factor)
+    repositionFindOverlay(webContents)
   })
 }
 
