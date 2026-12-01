@@ -166,3 +166,53 @@ it('remembers an opened evidence panel when its virtualized row remounts', () =>
 
   expect(panel().open).toBe(true)
 })
+
+it('loads the package manifest when a row remounts with its evidence panel open', async () => {
+  const disclosure: NotebookCellDisclosure = new Map([['evidence', true]])
+  const run: NotebookRunRecord = {
+    runId: 'reopened-run',
+    cellId: 'cell',
+    source: 'agent',
+    kernelKind: 'python',
+    script: '',
+    status: 'completed',
+    startedAt: 0,
+    outputs: [],
+    text: { stdout: '', stderr: '', traceback: '', plain: [] },
+    workingFiles: [],
+    environmentManifestChecksum: 'manifest-checksum'
+  }
+  const loadRun = vi.fn().mockResolvedValue({
+    ...run,
+    environmentManifest: {
+      schemaVersion: 1,
+      captureKind: 'completed-run',
+      capturedAt: '2026-01-01T00:00:00.000Z',
+      installedInventory: {
+        capturedAt: '2026-01-01T00:00:00.000Z',
+        source: 'full-scan',
+        validation: 'full-scan'
+      },
+      kernelKind: 'python',
+      environmentName: 'default',
+      runtimeSource: 'managed',
+      inventorySources: ['kernel-native'],
+      packages: [
+        {
+          name: 'numpy',
+          version: '1.0',
+          versionStatus: 'known',
+          ecosystem: 'python',
+          evidenceSources: ['python-kernel-modules']
+        }
+      ],
+      complete: true,
+      captureStatus: 'complete'
+    }
+  })
+
+  render(<NotebookRunEvidence run={run} disclosure={disclosure} loadRun={loadRun} />)
+
+  await waitFor(() => expect(screen.getByText('numpy · 1.0')).toBeTruthy())
+  expect(loadRun).toHaveBeenCalledTimes(1)
+})

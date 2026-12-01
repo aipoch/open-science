@@ -56,6 +56,7 @@ export const NotebookRunEvidence = ({
       open={isOpen}
       className="mt-2 text-xs text-text-300"
       data-testid="notebook-run-evidence"
+      // Also fires when a virtualized row remounts already open, so its manifest reloads then too.
       onToggle={(event) => {
         disclosure?.set('evidence', event.currentTarget.open)
         setIsOpen(event.currentTarget.open)
