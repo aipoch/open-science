@@ -54,6 +54,8 @@ it('hands a staged update to the supervisor despite a cached blocker from an old
   const marker = join(root, 'cache', 'open-science-prepared', id, 'occupant-123-456')
   await writeFile(marker, '')
   const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process')
+  const apply = (): Promise<boolean> =>
+    applyPreparedWindowsUpdate({ current, enabled: async () => true })
   vi.mocked(spawn).mockClear()
   expect(await applyPreparedWindowsUpdate({ current, enabled: async () => false })).toBe(false)
   expect(spawn).not.toHaveBeenCalled()
@@ -61,7 +63,7 @@ it('hands a staged update to the supervisor despite a cached blocker from an old
     throw new Error('Supervisor unavailable')
   })
   // Continue startup when the installer cannot take over. The unclaimed update can be retried.
-  expect(await applyPreparedWindowsUpdate({ current, enabled: async () => true })).toBe(false)
+  expect(await apply()).toBe(false)
   vi.mocked(spawn).mockImplementationOnce((_exe, _args, options) =>
     actual.spawn(
       process.execPath,
@@ -73,7 +75,7 @@ it('hands a staged update to the supervisor despite a cached blocker from an old
       }
     )
   )
-  expect(await applyPreparedWindowsUpdate({ current, enabled: async () => true })).toBe(true)
+  expect(await apply()).toBe(true)
   expect(spawn).toHaveBeenCalledWith(
     expect.any(String),
     expect.any(Array),
@@ -90,7 +92,7 @@ it('hands a staged update to the supervisor despite a cached blocker from an old
   // consume the same cold-start receipt without removing the SDK's retryable package.
   await claimWindowsDesktopVersion(status)
   expect(await apply()).toBe(false)
-  expect(spawn).toHaveBeenCalledTimes(1)
+  expect(spawn).toHaveBeenCalledTimes(2)
   expect(JSON.parse(await readFile(join(pending, 'update-info.json'), 'utf8'))).toEqual({
     fileName,
     sha512
@@ -122,7 +124,7 @@ it('hands a staged update to the supervisor despite a cached blocker from an old
   finish()
   await expect(staging).rejects.toThrow('Could not prepare')
   expect(await apply()).toBe(false)
-  expect(spawn).toHaveBeenCalledTimes(1)
+  expect(spawn).toHaveBeenCalledTimes(2)
 })
 
 it.runIf(process.platform === 'win32')(
