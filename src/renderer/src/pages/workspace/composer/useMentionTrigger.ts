@@ -6,6 +6,7 @@ import {
   createLiteratureScopeChip,
   createSessionChip,
   createSkillChip,
+  createSlotSpan,
   type ComposerNode
 } from './composer-doc'
 
@@ -178,7 +179,9 @@ export const useMentionTrigger = ({
                 ? createLiteratureScopeChip(node)
                 : node.type === 'session'
                   ? createSessionChip(node)
-                  : document.createTextNode(node.text)
+                  : node.type === 'slot'
+                    ? createSlotSpan(node)
+                    : document.createTextNode(node.text)
       range.insertNode(inserted)
       const after = document.createRange()
       after.setStartAfter(inserted)

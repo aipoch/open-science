@@ -7,6 +7,7 @@ import {
   configuredProviderConnectionKind,
   isLocalProviderPresetId,
   isOfficialVendorId,
+  resolveLocalModelCapabilities,
   selectConfiguredModelId,
   supportsConfiguredProviderModelList,
   resolveVendorBaseUrl,
@@ -63,15 +64,17 @@ export const resolveProviderDraft = (draft: ProviderDraft): ResolvedProvider => 
     }
   }
   const tokenLimits = draft.type === 'custom' ? resolveCustomTokenLimits(draft) : undefined
-  const localModels =
-    draft.type === 'custom' && isLocalProviderPresetId(draft.localPresetId)
-      ? decodeLocalProviderModels(draft.localModels)
-      : undefined
+  const isLocalProvider = draft.type === 'custom' && isLocalProviderPresetId(draft.localPresetId)
+  const localModels = isLocalProvider ? decodeLocalProviderModels(draft.localModels) : undefined
   const localModelId = selectConfiguredModelId(
     draft.model,
     localModels?.map(({ id }) => id)
   )
   const localModel = localModels?.find(({ id }) => id === localModelId)
+  const localCapabilities = localModel
+    ? resolveLocalModelCapabilities(localModel, undefined)
+    : undefined
+  const maxOutputTokens = localCapabilities?.maxOutputTokens ?? tokenLimits?.maxOutputTokens
   return {
     type: draft.type,
     ...(draft.codexTransport === undefined ? {} : { codexTransport: draft.codexTransport }),
@@ -80,17 +83,20 @@ export const resolveProviderDraft = (draft: ProviderDraft): ResolvedProvider => 
     ...(draft.type === 'custom'
       ? {
           contextWindow: resolveCustomModelContextWindow(
-            localModel ? localModel.contextWindow : tokenLimits?.contextWindow
+            localCapabilities ? localCapabilities.contextWindow : tokenLimits?.contextWindow
           ),
           ...(tokenLimits?.maxInputTokens === undefined
             ? {}
             : { maxInputTokens: tokenLimits.maxInputTokens }),
-          ...(tokenLimits?.maxOutputTokens === undefined
-            ? {}
-            : { maxOutputTokens: tokenLimits.maxOutputTokens })
+          ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
+          ...(localCapabilities
+            ? {
+                supportsImageInput: localCapabilities.supportsImageInput === true
+              }
+            : {})
         }
       : {}),
-    key: draft.key,
+    key: isLocalProvider ? draft.key?.trim() || undefined : draft.key,
     apiEndpoints: draft.apiEndpoints ?? ['messages'],
     ...(draft.type === 'custom' ? { reasoningEffortTransport: draft.reasoningEffortTransport } : {})
   }

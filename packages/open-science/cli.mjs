@@ -33,6 +33,7 @@ import {
 } from './mcp-repair.mjs'
 import { openBrowser } from './agent-setup-action.mjs'
 import { startLaunchLogReader } from './launch-log.mjs'
+import { REASONING_EFFORT_VALUES } from './reasoning-effort.mjs'
 import { protectInstallationStartup } from './installation-startup.cjs'
 import {
   requestExistingRuntimeWeb,
@@ -130,7 +131,8 @@ Options:
   --provider <provider-id>  Configured Main provider
   --model <model-id>       Main model
   --provider-default-model Follow the provider-owned default model
-  --reasoning-effort <effort>  default, low, medium, high, xhigh, or max
+  --reasoning-effort <effort>  default, low, medium, high, xhigh, max, or model:<level>
+                            Exact levels: none, minimal, low, medium, high, xhigh, max, ultra
   --skill <id>           Force-load a skill for this run (repeatable)
   --compute-host <provider-id>  Select a Compute Host execution target (repeatable)
   --enable-compute-host <provider-id>  Enable a Compute Host without selecting it (repeatable)
@@ -541,10 +543,7 @@ export const parseCliArgs = (argv) => {
     ['--reviewer-effort', options.reviewerEffort],
     ['--subagent-effort', options.subagentEffort]
   ]) {
-    if (
-      value !== undefined &&
-      !['default', 'low', 'medium', 'high', 'xhigh', 'max'].includes(value)
-    ) {
+    if (value !== undefined && !REASONING_EFFORT_VALUES.includes(value)) {
       throw new CliUsageError(`Invalid ${label}: ${value}`)
     }
   }

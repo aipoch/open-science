@@ -16,7 +16,13 @@ export const pdfTranslationAgentModelSchema = z
     frameworkId: z.string().trim().min(1).max(80),
     providerId: z.string().trim().min(1).max(256),
     modelId: z.string().trim().min(1).max(512).optional(),
-    reasoningEffort: z.enum(['default', 'low', 'medium', 'high', 'xhigh', 'max'])
+    reasoningEffort: z.union([
+      z.enum(['default', 'low', 'medium', 'high', 'xhigh', 'max']),
+      z.templateLiteral([
+        'model:',
+        z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+      ])
+    ])
   })
   .strict()
 export type PdfTranslationAgentModel = Readonly<z.infer<typeof pdfTranslationAgentModelSchema>>
