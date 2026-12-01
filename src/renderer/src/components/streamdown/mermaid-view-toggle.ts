@@ -1,4 +1,5 @@
 import { i18next } from '@/i18n'
+import { observedMutations } from '@/lib/global-observer-skip'
 
 import { highlightMermaidSource, LINE_CLASS } from './mermaid-source-highlight'
 import { getMermaidSource, MERMAID_RENDER_ID_ATTRIBUTE } from './mermaid-source-registry'
@@ -196,7 +197,7 @@ const installMermaidViewToggle = (): (() => void) => {
 
   decorate()
   const observer = new MutationObserver((mutations) => {
-    const blocks = blocksForMutations(mutations)
+    const blocks = blocksForMutations(observedMutations(mutations))
     if (blocks.size > 0) decorate(blocks)
   })
   observer.observe(document.body, { childList: true, subtree: true })
