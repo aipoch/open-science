@@ -742,6 +742,7 @@ const createPanelDefaults = (): PanelProps => ({
     planProjectionRecoveryError: false,
     availability: {
       submit: false,
+      notebookRecovery: false,
       submitMode: undefined,
       revise: true,
       resume: true,
@@ -7282,7 +7283,7 @@ describe('ConversationPanel interrupted Session recovery', () => {
         }
       },
       conversation: {
-        availability: { submit: true },
+        availability: { submit: false, notebookRecovery: true },
         actions: { submit: { draft: routeDraftSubmit({ send: onSendMessage }) } }
       }
     })
@@ -7296,12 +7297,40 @@ describe('ConversationPanel interrupted Session recovery', () => {
       '[data-notice-action="notebook-authority-lost-confirm"]'
     )
     expect(useExample?.textContent).toBe('Confirm and continue')
-    await act(async () => {
-      useExample?.click()
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
+    expect(
+      container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')?.disabled
+    ).toBe(true)
+    act(() => useExample?.click())
+    expect(useExample?.disabled).toBe(true)
+    expect(useExample?.textContent).toBe('Sending…')
+    act(() => useExample?.click())
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
     expect(changeDoc).toHaveBeenCalledWith(docFromText('Continue the current task.'))
-    expect(onSendMessage).toHaveBeenCalledWith([])
+    expect(onSendMessage).toHaveBeenCalledExactlyOnceWith([])
+    renderPanel({
+      view: {
+        activeSession: {
+          id: 'session-cold-notebook-resume',
+          projectId: 'project-a',
+          title: 'Cold Notebook Resume',
+          cwd: '/workspace',
+          status: 'error',
+          resumeRecovery: {
+            kind: 'resume-required',
+            promptMessageId: prompt.id,
+            cause: 'notebook-authority-lost'
+          },
+          messages: [prompt],
+          createdAt: 1,
+          updatedAt: 4
+        }
+      },
+      conversation: {
+        runtimeInteractionInFlight: true,
+        availability: { submit: false, notebookRecovery: true }
+      }
+    })
+    expect(useExample?.disabled).toBe(true)
   })
 
   it('shows message-area progress while the Session resume is in flight', async () => {

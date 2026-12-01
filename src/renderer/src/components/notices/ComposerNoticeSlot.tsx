@@ -73,13 +73,15 @@ const ComposerFailureNoticeSlot = ({
   handlers,
   onDismiss,
   primaryButton,
-  onNotebookAuthorityLostConfirm
+  onNotebookAuthorityLostConfirm,
+  notebookRecoveryPending = false
 }: {
   notices: readonly ComposerNotice[]
   handlers: NoticeActionHandlers
   onDismiss?: (notice: ComposerNotice) => void
   primaryButton?: NoticeProps['primaryButton']
   onNotebookAuthorityLostConfirm?: () => void
+  notebookRecoveryPending?: boolean
 }): React.JSX.Element | null => {
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
@@ -351,10 +353,14 @@ const ComposerFailureNoticeSlot = ({
                 size="default"
                 variant="default"
                 data-notice-action="notebook-authority-lost-confirm"
-                aria-label={t('Confirm and continue')}
+                aria-label={notebookRecoveryPending ? t('Sending…') : t('Confirm and continue')}
+                disabled={notebookRecoveryPending}
                 onClick={onNotebookAuthorityLostConfirm}
               >
-                {t('Confirm and continue')}
+                {notebookRecoveryPending ? (
+                  <LoaderCircle className="size-3.5 animate-spin" />
+                ) : null}
+                {notebookRecoveryPending ? t('Sending…') : t('Confirm and continue')}
               </Button>
             ) : null}
           </div>
@@ -497,11 +503,13 @@ export const ComposerNoticeSlot = ({
   draftConflict,
   persistence,
   onNotebookAuthorityLostConfirm,
+  notebookRecoveryPending,
   ...props
 }: Parameters<typeof ComposerFailureNoticeSlot>[0] & {
   draftConflict?: Pick<NoticeProps, 'description' | 'dismissButton'>
   persistence?: Pick<NoticeProps, 'role' | 'level' | 'title' | 'description' | 'primaryButton'>
   onNotebookAuthorityLostConfirm?: () => void
+  notebookRecoveryPending?: boolean
 }): React.JSX.Element => (
   <>
     {draftConflict ? <Notice {...draftConflict} inline level="info" /> : null}
@@ -525,6 +533,7 @@ export const ComposerNoticeSlot = ({
     <ComposerFailureNoticeSlot
       {...props}
       onNotebookAuthorityLostConfirm={onNotebookAuthorityLostConfirm}
+      notebookRecoveryPending={notebookRecoveryPending}
     />
   </>
 )

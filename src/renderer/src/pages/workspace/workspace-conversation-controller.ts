@@ -149,6 +149,7 @@ type WorkspaceConversationController = {
   planProjectionRecoveryError: boolean
   availability: {
     submit: boolean
+    notebookRecovery: boolean
     submitMode: 'send' | 'queue' | undefined
     revise: boolean
     resume: boolean
@@ -995,14 +996,9 @@ const useWorkspaceConversationController = (
       : undefined,
     planProjectionRecoveryError,
     availability: {
-      submit: submitImmediately || notebookAuthorityRecovery || queueDraft,
-      submitMode: submitImmediately
-        ? 'send'
-        : queueDraft
-          ? 'queue'
-          : notebookAuthorityRecovery
-            ? 'send'
-            : undefined,
+      submit: submitImmediately || queueDraft,
+      notebookRecovery: notebookAuthorityRecovery,
+      submitMode: submitImmediately ? 'send' : queueDraft ? 'queue' : undefined,
       revise: canRevise(options) || canQueueRevision(options),
       resume: canResume(options),
       branch: !queueBlocksActiveSession && canBranch(options),

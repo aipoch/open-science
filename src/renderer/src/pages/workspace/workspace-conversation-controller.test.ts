@@ -322,7 +322,9 @@ describe('workspace conversation controller', () => {
     mounted.push(hook)
 
     expect(hook.composer.current.view.doc).toEqual({ nodes: [] })
-    expect(hook.result.current.availability.submit).toBe(true)
+    expect(hook.result.current.availability.submit).toBe(false)
+    expect(hook.result.current.availability.submitMode).toBeUndefined()
+    expect(hook.result.current.availability.notebookRecovery).toBe(true)
     act(() => hook.result.current.actions.submit.draft({ forcedSkillIds: [] }))
     expect(input.runtime.sendMessage).not.toHaveBeenCalled()
 

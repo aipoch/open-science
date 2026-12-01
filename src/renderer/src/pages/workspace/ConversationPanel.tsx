@@ -686,6 +686,7 @@ const ConversationPanel = ({
   const {
     availability: {
       submit: canSendMessage,
+      notebookRecovery: canRecoverNotebook,
       submitMode,
       revise: canEditMessage,
       resume: canResumeSession,
@@ -883,6 +884,8 @@ const ConversationPanel = ({
   const [specialistNoticeVisible, setSpecialistNoticeVisible] = useState(false)
   const [specialistNoticePointerPaused, setSpecialistNoticePointerPaused] = useState(false)
   const [specialistNoticeFocusPaused, setSpecialistNoticeFocusPaused] = useState(false)
+  const [notebookRecoveryPending, setNotebookRecoveryPending] = useState(false)
+  const notebookRecoveryInteractionSeen = useRef(false)
   const [computeControlsOpenRequest, setComputeControlsOpenRequest] = useState(0)
 
   useEffect(() => {
@@ -1683,14 +1686,30 @@ const ConversationPanel = ({
   }
 
   const onNotebookAuthorityLostConfirm = (): void => {
-    if (!canEditDraft || ordinaryComposerBlocked || !effectiveCanSend || authenticationRequired)
+    if (
+      notebookRecoveryPending ||
+      !canRecoverNotebook ||
+      !canEditDraft ||
+      ordinaryComposerBlocked ||
+      authenticationRequired
+    )
       return
+    setNotebookRecoveryPending(true)
+    notebookRecoveryInteractionSeen.current = false
     onValidatedDraftDocChange(docFromText(t('Continue the current task.')), undefined, false)
     window.setTimeout(
       () => submitOptimizedDraft({ forcedSkillIds: [], notebookAuthorityRecovery: true }),
       0
     )
   }
+  useEffect(() => {
+    if (conversation.runtimeInteractionInFlight) {
+      notebookRecoveryInteractionSeen.current = true
+    } else if (notebookRecoveryInteractionSeen.current) {
+      notebookRecoveryInteractionSeen.current = false
+      setNotebookRecoveryPending(false)
+    }
+  }, [conversation.runtimeInteractionInFlight])
 
   // The "Your files" menu appends a linked-folder mention straight into the owned draft doc (the
   // same appendArtifactMention path Global Search uses); ComposerEditor syncs the chip into the DOM.
@@ -2137,6 +2156,7 @@ const ConversationPanel = ({
                   notices={composerNotices.notices}
                   handlers={noticeHandlers}
                   onNotebookAuthorityLostConfirm={onNotebookAuthorityLostConfirm}
+                  notebookRecoveryPending={notebookRecoveryPending}
                   onDismiss={composerNotices.dismiss}
                   persistence={
                     persistenceBlocked
