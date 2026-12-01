@@ -6,7 +6,7 @@ Publish one self-contained HTML scene. Place this declaration near the start of 
 <meta name="open-science-film" content="scene-v1" data-layers="reveal" />
 ```
 
-Use control names meaningful to the subject. Define each control on a 0 to 1 scale. Make manual interaction in the standalone preview and filming operate on the same geometry. When embedded in the Film player:
+Declare up to 32 controls. Use names of 1–64 ASCII characters, starting with a letter and continuing with letters, digits, underscores or hyphens. Choose names meaningful to the subject. Define each control on a 0 to 1 scale. Make manual interaction in the standalone preview and filming operate on the same geometry. When embedded in the Film player:
 
 1. Install a message listener after loading the scene and send `{ kind: 'tour-ready' }` to the parent.
 2. Accept `tour-frame` only from the parent window. Apply the absolute `time` in seconds, the supplied numeric `values` and the camera `pose` (eye, aim, vertical field of view in degrees and horizontal shift). Take control of the animation loop so it cannot overwrite the requested frame. Reconstruct the state when seeking backwards.

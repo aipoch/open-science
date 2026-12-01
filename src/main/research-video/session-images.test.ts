@@ -193,3 +193,30 @@ it('reuses only a linked playable scene and ignores Session packages', async () 
   expect(staged.scene).toMatchObject({ artifactId: unrelated.id, layers: ['reveal'] })
   expect(await readFile(join(root, 'scene.html'), 'utf8')).toBe(html)
 })
+
+it.each([
+  '',
+  'lift invalid!',
+  'a'.repeat(65),
+  Array.from({ length: 33 }, (_, i) => 'layer' + i).join(' ')
+])(
+  'skips invalid layer declarations and falls back to a linked camera-only scene',
+  async (value) => {
+    const { root, session, source } = await fixture()
+    const [older, newer] = session.artifacts!
+    older.name = newer.name = 'scene.html'
+    await writeFile(
+      newer.path,
+      `<meta name="open-science-film" content="scene-v1" data-layers="${value}">`
+    )
+    const signal = new AbortController().signal
+    expect(
+      (await stageSceneVideoSource(source, session, root, undefined, signal)).scene
+    ).toBeUndefined()
+    const html = '<meta name="open-science-film" content="scene-v1">'
+    await writeFile(older.path, html)
+    const staged = await stageSceneVideoSource(source, session, root, root, signal)
+    expect(staged.scene).toMatchObject({ artifactId: older.id, layers: [] })
+    expect(await readFile(join(root, 'scene.html'), 'utf8')).toBe(html)
+  }
+)

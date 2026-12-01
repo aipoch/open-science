@@ -6,6 +6,9 @@ import { readVideoSourceFile, type ResearchVideoSessionSource } from '@aipoch/re
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import { SAFE_SEGMENT_PATTERN } from '../artifacts/storage-layout'
 
+const MAX_SCENE_LAYERS = 32
+const SCENE_LAYER_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/u
+
 /** A playable HTML Artifact on the selected branch may supply the scene geometry. */
 export async function stageSceneVideoSource(
   source: ResearchVideoSessionSource,
@@ -48,6 +51,9 @@ export async function stageSceneVideoSource(
       )
     if (!declaration || !('attrs' in declaration)) continue
     const controls = declaration.attrs.find(({ name }) => name === 'data-layers')?.value
+    const layers = controls === undefined ? [] : controls.trim().split(/\s+/u)
+    if (layers.length > MAX_SCENE_LAYERS || layers.some((name) => !SCENE_LAYER_NAME.test(name)))
+      continue
     const sha256 = createHash('sha256').update(bytes).digest('hex')
     if (artifact.sha256 && artifact.sha256 !== sha256)
       throw new Error('Research scene content changed.')
@@ -60,7 +66,7 @@ export async function stageSceneVideoSource(
         versionNumber: artifact.versionNumber,
         sha256,
         size: bytes.length,
-        layers: controls?.trim().split(/\s+/u).filter(Boolean) ?? []
+        layers
       }
     }
   }
