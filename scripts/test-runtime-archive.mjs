@@ -3,11 +3,12 @@ import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { promisify } from 'node:util'
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
 import { currentRuntimeTarget } from '../packages/open-science/runtime-package.mjs'
 import { archiveFilename, archiveStem, archiveTar, sha256 } from './runtime-archives.mjs'
+import { assertNoInstalledElectron } from './backend-dependencies.mjs'
 import { verifyRuntimeSignatures } from './verify-runtime-signatures.mjs'
 
 const root = resolve(import.meta.dirname, '..')
@@ -137,17 +138,7 @@ console.log('PASS bundled Node and native dependencies');
     profile: join(temporary, 'mcp-profile')
   })
   console.log('PASS extracted MCP stdio initialize and tools/list')
-  const forbidden = async (path) => {
-    for (const entry of await readdir(path, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue
-      assert.ok(
-        !/^(@electron|electron$|electron-builder$)/.test(entry.name),
-        `Electron in archive: ${entry.name}`
-      )
-      await forbidden(join(path, entry.name))
-    }
-  }
-  await forbidden(backend)
+  await assertNoInstalledElectron(backend)
   if (process.env.OPEN_SCIENCE_RUNTIME_VERIFY_SIGNATURES === '1')
     await verifyRuntimeSignatures(installed, {
       nightly: process.env.OPEN_SCIENCE_RUNTIME_NIGHTLY === 'true'
