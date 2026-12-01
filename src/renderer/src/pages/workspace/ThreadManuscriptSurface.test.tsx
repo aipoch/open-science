@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { strToU8, zipSync } from 'fflate'
 import { useRef, useState, type ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -14,6 +15,10 @@ import {
   type ThreadManuscriptSurfaceHandle
 } from './ThreadManuscriptSurface'
 import type { ManuscriptProposal } from './previews/manuscript/manuscript-proposal'
+
+vi.mock('./previews/manuscript/docx-import', () => ({
+  docxToMarkdown: vi.fn().mockResolvedValue('# Word\n')
+}))
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key })
@@ -71,6 +76,33 @@ const createdVersion: ManagedFileVersionDescriptor = {
   originKind: 'user_edit'
 }
 
+const docxItem: PreviewFileItem = {
+  ...item,
+  id: 'artifact-docx-1',
+  artifactId: 'artifact-docx-1',
+  managedFileId: 'artifact-docx-1',
+  title: 'Draft.docx',
+  name: 'Draft.docx',
+  path: 'artifact-version:project-1/session-1/artifact-docx-1/artifact-v1',
+  format: 'word'
+}
+
+const docxInspect: ManagedFileVersionInspectResult = {
+  ...inspect,
+  displayName: 'Draft.docx',
+  canEdit: false,
+  unavailableReason: 'NOT_EDITABLE_EXTENSION',
+  text: undefined
+}
+
+const docxBytes = zipSync({
+  '[Content_Types].xml': strToU8('<Types/>'),
+  'word/document.xml': strToU8(
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+      '<w:body><w:p><w:r><w:t>Word source</w:t></w:r></w:p></w:body></w:document>'
+  )
+})
+
 // The preview header owns the save controls in the application; this harness supplies the same
 // imperative boundary without turning the editor itself back into a save toolbar.
 const SurfaceHarness = (
@@ -82,6 +114,9 @@ const SurfaceHarness = (
     <>
       <button type="button" onClick={() => void ref.current?.save()}>
         Save changes
+      </button>
+      <button type="button" onClick={() => void ref.current?.saveAsDocx()}>
+        Save
       </button>
       {state?.saveError ? <span role="alert">{state.saveError}</span> : null}
       {state?.hasConflict ? (
@@ -100,6 +135,8 @@ const setup = (overrides?: {
   onConflict?: (version: ManagedFileVersionDescriptor) => void
   proposal?: ManuscriptProposal
   onDismissProposal?: (proposalId: string) => void
+  item?: PreviewFileItem
+  inspect?: ManagedFileVersionInspectResult
 }): ReturnType<typeof render> & { onDirtyChange: ReturnType<typeof vi.fn> } => {
   const onDirtyChange = vi.fn()
   window.api.managedFileVersions.saveTextEdit =
@@ -115,9 +152,9 @@ const setup = (overrides?: {
     })
   const view = render(
     <SurfaceHarness
-      item={item}
+      item={overrides?.item ?? item}
       projectId="project-1"
-      managedInspect={inspect}
+      managedInspect={overrides?.inspect ?? inspect}
       onDirtyChange={onDirtyChange}
       onSaved={overrides?.onSaved}
       onConflict={overrides?.onConflict}
@@ -272,5 +309,40 @@ describe('ThreadManuscriptSurface managed Markdown saving', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'View latest version' }))
     expect(onConflict).toHaveBeenCalledWith(head)
+  })
+
+  it('exports an edited DOCX as a new file without using the managed text save path', async () => {
+    const saveBlobFile = vi.fn().mockResolvedValue({ saved: true })
+    window.api.saveBlobFile = saveBlobFile
+    window.api.previewResources = {
+      acquire: vi.fn().mockResolvedValue({
+        id: 'docx-resource',
+        url: 'preview://docx',
+        size: docxBytes.byteLength
+      }),
+      release: vi.fn().mockResolvedValue(undefined)
+    } as unknown as typeof window.api.previewResources
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        arrayBuffer: async () => docxBytes.buffer
+      })
+    )
+    setup({ item: docxItem, inspect: docxInspect })
+
+    const editor = await screen.findByRole('textbox', { name: 'Draft.docx' })
+    editor.firstElementChild!.textContent = 'Edited Word copy'
+    fireEvent.input(editor, { inputType: 'insertText', data: 'Edited Word copy' })
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(saveBlobFile).toHaveBeenCalledOnce())
+    expect(saveBlobFile.mock.calls[0]![0]).toMatchObject({
+      suggestedName: 'Draft-edited.docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    })
+    expect(saveBlobFile.mock.calls[0]![0].data).toBeInstanceOf(ArrayBuffer)
+    expect(window.api.managedFileVersions.saveTextEdit).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
   })
 })

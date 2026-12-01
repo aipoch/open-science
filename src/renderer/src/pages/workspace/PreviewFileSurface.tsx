@@ -17,6 +17,7 @@ import {
   Eye,
   ExternalLink,
   FileDiff,
+  FileDown,
   FilePenLine,
   GitBranch,
   Link2,
@@ -279,6 +280,7 @@ const PreviewFileHeader = ({
   tooltipClassName,
   managedControls,
   manuscriptAction,
+  docxSaveAction,
   managedControlsOnly = false,
   checkingVersion,
   downloadVersionContext,
@@ -300,6 +302,7 @@ const PreviewFileHeader = ({
   onViewInContext?: () => void
   viewInContextDisabled?: boolean
   manuscriptAction?: { editing: boolean; toggle: () => void }
+  docxSaveAction?: { saving: boolean; run: () => void }
   managedControls?: React.ReactNode
   checkingVersion: boolean
   managedControlsOnly?: boolean
@@ -492,6 +495,24 @@ const PreviewFileHeader = ({
           )}
         </Button>
       )}
+      {docxSaveAction ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="shrink-0 px-2 text-primary hover:bg-primary/10 hover:text-primary"
+          disabled={docxSaveAction.saving}
+          aria-label={t('Save')}
+          onClick={docxSaveAction.run}
+        >
+          {docxSaveAction.saving ? (
+            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <FileDown className="size-3.5" aria-hidden="true" />
+          )}
+          {t('Save')}
+        </Button>
+      ) : null}
       {/* A local file has no managed provenance or origin Session, so it takes the reload/copy/open
         actions in place of the whole managed action row. */}
       {item.source === 'local' ? (
@@ -2072,6 +2093,14 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                           requestLeave(() =>
                             setOriginalPreviewKey(showManuscript ? itemIdentityKey : undefined)
                           )
+                      }
+                    : undefined
+                }
+                docxSaveAction={
+                  showManuscript && manuscriptSave?.canSaveAsDocx
+                    ? {
+                        saving: manuscriptSave.savingAsDocx,
+                        run: () => void manuscriptRef.current?.saveAsDocx()
                       }
                     : undefined
                 }

@@ -17,10 +17,13 @@ export type ThreadManuscriptSaveState = {
   saving: boolean
   saveError?: string
   hasConflict: boolean
+  canSaveAsDocx: boolean
+  savingAsDocx: boolean
 }
 
 export type ThreadManuscriptSurfaceHandle = ManuscriptEditorHandle & {
   save: () => Promise<void>
+  saveAsDocx: () => Promise<void>
   viewLatest: () => void
 }
 
@@ -152,7 +155,10 @@ export const ThreadManuscriptSurface = forwardRef<
   const [reviewFailure, setReviewFailure] = useState<{ id: string; stale: boolean }>()
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string>()
+  const [savingAsDocx, setSavingAsDocx] = useState(false)
+  const [saveAsDocxError, setSaveAsDocxError] = useState<string>()
   const [conflictHead, setConflictHead] = useState<ManagedFileVersionDescriptor>()
+  const docx = /\.docx$/iu.test(source.name)
   type ManagedBaseline = {
     source: 'artifact'
     projectId: string
@@ -244,22 +250,44 @@ export const ThreadManuscriptSurface = forwardRef<
   const viewLatest = (): void => {
     if (conflictHead) onConflict?.(conflictHead)
   }
+  const editorMarkdown =
+    canPersist && managedInspect?.text !== undefined ? managedInspect.text : markdown
+  const canSaveAsDocx = docx && editorMarkdown !== undefined
+  const saveAsDocx = async (): Promise<void> => {
+    if (!canSaveAsDocx || savingAsDocx) return
+    setSavingAsDocx(true)
+    setSaveAsDocxError(undefined)
+    try {
+      const content = editorRef.current?.getMarkdown() ?? editorMarkdown ?? ''
+      const { saveMarkdownAsDocx } = await import('./previews/manuscript/docx-export')
+      await saveMarkdownAsDocx({
+        markdown: content,
+        name: source.name,
+        save: (request) => window.api.saveBlobFile(request)
+      })
+    } catch {
+      setSaveAsDocxError(t('Changes could not be saved.'))
+    } finally {
+      setSavingAsDocx(false)
+    }
+  }
   // The preview header owns the save controls, while this surface owns the editor state they act on.
   useEffect(() => {
     onSaveStateChange?.({
       canSave: canPersist,
       saving,
       saveError,
-      hasConflict: conflictHead !== undefined
+      hasConflict: conflictHead !== undefined,
+      canSaveAsDocx,
+      savingAsDocx
     })
-  }, [canPersist, conflictHead, onSaveStateChange, saveError, saving])
-  const editorMarkdown =
-    canPersist && managedInspect?.text !== undefined ? managedInspect.text : markdown
+  }, [canPersist, canSaveAsDocx, conflictHead, onSaveStateChange, saveError, saving, savingAsDocx])
   useImperativeHandle(ref, () => ({
     getMarkdown: () => editorRef.current?.getMarkdown() ?? editorMarkdown ?? '',
     reset: (nextMarkdown) => editorRef.current?.reset(nextMarkdown),
     hasUnsupportedFormatting: () => editorRef.current?.hasUnsupportedFormatting() ?? false,
     save,
+    saveAsDocx,
     viewLatest
   }))
   const matchingProposal =
@@ -348,6 +376,14 @@ export const ThreadManuscriptSurface = forwardRef<
             accepting={reviewBusy}
           />
         ) : null}
+        {saveAsDocxError ? (
+          <div
+            role="alert"
+            className="shrink-0 border-b border-border-300/50 px-3 py-2 text-xs text-destructive"
+          >
+            {saveAsDocxError}
+          </div>
+        ) : null}
         {editorMarkdown === undefined ? (
           <LoadManuscript item={source} onLoaded={setMarkdown} />
         ) : (
@@ -359,7 +395,7 @@ export const ThreadManuscriptSurface = forwardRef<
                 documentName={source.name}
                 onAskAI={onAskAI}
                 onDirtyChange={reportDirty}
-                canPersist={canPersist}
+                markdownOnly={canPersist || docx}
               />
             </div>
           </Suspense>

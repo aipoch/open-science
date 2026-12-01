@@ -150,6 +150,7 @@
     "@xmldom/xmldom": "0.8.15",
     "ajv": "^8.20.0",
     "diff": "9.0.0",
+    "docx": "9.16.2",
     "electron-updater": "^6.3.9",
     "fflate": "0.8.3",
     "fontkit": "2.0.4",

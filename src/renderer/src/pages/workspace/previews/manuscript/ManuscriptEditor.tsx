@@ -47,7 +47,7 @@ type Props = {
   documentName: string
   onAskAI?: (quote: string) => void
   onDirtyChange?: (dirty: boolean) => void
-  canPersist?: boolean
+  markdownOnly?: boolean
 }
 
 const headings = [1, 2, 3, 4, 5, 6] as const
@@ -68,12 +68,11 @@ function placeSelection(host: HTMLElement, range: Range): void {
 }
 
 const ManuscriptEditor = forwardRef<ManuscriptEditorHandle, Props>(function ManuscriptEditor(
-  { initialMarkdown, documentName, onAskAI, onDirtyChange, canPersist = false },
+  { initialMarkdown, documentName, onAskAI, onDirtyChange, markdownOnly = false },
   ref
 ): React.JSX.Element {
   const { t } = useTranslation()
   const id = useId()
-  const markdownOnly = canPersist
   const editor = useRef<HTMLDivElement>(null)
   const sheet = useRef<HTMLDivElement>(null)
   const viewport = useRef<HTMLDivElement>(null)
