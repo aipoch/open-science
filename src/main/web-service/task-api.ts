@@ -10,7 +10,11 @@ import type { CliLauncherStatus } from '../../shared/cli'
 import type { NotebookLanguage } from '../../shared/notebook-language-contract'
 import { isEnvEnabled, type RuntimeEnablement } from '../../shared/notebook-runtime'
 import { DirectNotebookExecutions, directNotebookReviewPrefix } from './direct-notebook-execution'
-import type { DirectNotebookExecutionStatus } from '../../shared/notebook'
+import {
+  NotebookBackgroundRunError,
+  type DirectNotebookExecutionStatus,
+  type NotebookBackgroundRunReceipt
+} from '../../shared/notebook'
 
 import type { AcpRuntimeEvent } from '../../shared/acp'
 import {
@@ -145,11 +149,6 @@ import {
   projectNotebookRunDetail
 } from '../tasks/notebook-history'
 import type { RuntimeWorkflows } from '../notebook/runtime-workflows'
-import type {
-  ExecuteNotebookCodeRequest,
-  NotebookBackgroundRunLookupRequest,
-  NotebookBackgroundRunReceipt
-} from '../../shared/notebook'
 import { containsSecretBearingMaterial } from '../permission-grants/capability'
 import type { TaskControlPorts } from '../tasks/task-control-ports'
 import { TaskSubmissions, taskContinuationRequestId } from '../tasks/task-submissions'
@@ -1399,21 +1398,7 @@ class HeadlessTaskApi {
         'invalid_request',
         'Supply projectId, sessionId, branchId, language and code for Notebook execution.'
       )
-    const session = await this.runner.findSession(parsed.data.sessionId, parsed.data.projectId)
-    if (session.packageOrigin)
-      throw new TaskRunnerError(
-        'session_read_only',
-        'Imported Session history is read-only. Fork it before executing Notebook code.'
-      )
-    if (session.archivedAt !== undefined)
-      throw new TaskRunnerError('session_archived', 'The Session is archived.')
-    const graph = session.conversationGraph
-    const activeFrame = graph?.frames.find(({ id }) => id === graph.activeFrameId)
-    if (!activeFrame || activeFrame.activeBranchId !== parsed.data.branchId)
-      throw new TaskRunnerError(
-        'session_branch_conflict',
-        'The requested Message Branch is no longer active. Read the Session and retry.'
-      )
+    const session = await this.writableNotebookSession(parsed.data)
     if (!this.ports.notebook?.executeBackground)
       throw new TaskRunnerError('notebook_setup_failed', 'Notebook execution is unavailable.')
     try {
@@ -1436,9 +1421,12 @@ class HeadlessTaskApi {
               source: 'agent',
               inputKind: 'cell',
               background: true
-            } as ExecuteNotebookCodeRequest,
+            },
             signal
           ),
+        async () => {
+          await this.writableNotebookSession(parsed.data)
+        },
         (request) => {
           const preview = notebookPermissionPreview(request)
           return preview?.notebookReview.kind === 'runtime'
@@ -1457,6 +1445,33 @@ class HeadlessTaskApi {
         )
       throw error
     }
+  }
+
+  private async writableNotebookSession({
+    sessionId,
+    projectId,
+    branchId
+  }: {
+    sessionId: string
+    projectId: string
+    branchId: string
+  }): Promise<PersistedChatSession> {
+    const session = await this.runner.findSession(sessionId, projectId)
+    if (session.packageOrigin)
+      throw new TaskRunnerError(
+        'session_read_only',
+        'Imported Session history is read-only. Fork it before executing Notebook code.'
+      )
+    if (session.archivedAt !== undefined)
+      throw new TaskRunnerError('session_archived', 'The Session is archived.')
+    const graph = session.conversationGraph
+    const activeFrame = graph?.frames.find(({ id }) => id === graph.activeFrameId)
+    if (!activeFrame || activeFrame.activeBranchId !== branchId)
+      throw new TaskRunnerError(
+        'session_branch_conflict',
+        'The requested Message Branch is no longer active. Read the Session and retry.'
+      )
+    return session
   }
 
   async getNotebookRun(
@@ -1481,13 +1496,22 @@ class HeadlessTaskApi {
     if (admission) return admission
     if (!this.ports.notebook?.getBackgroundRun)
       throw new TaskRunnerError('notebook_setup_failed', 'Notebook lookup is unavailable.')
-    const { receipt, run, followUpDelivery } = await this.ports.notebook.getBackgroundRun({
-      projectId: session.projectId,
-      sessionId: session.id,
-      workspaceCwd: session.cwd,
-      branchId: parsed.data.branchId,
-      submissionIdentity: parsed.data.requestId
-    } as NotebookBackgroundRunLookupRequest)
+    const { receipt, run, followUpDelivery } = await this.ports.notebook
+      .getBackgroundRun({
+        projectId: session.projectId,
+        sessionId: session.id,
+        workspaceCwd: session.cwd,
+        branchId: parsed.data.branchId,
+        submissionIdentity: parsed.data.requestId
+      })
+      .catch((error: unknown) => {
+        if (
+          error instanceof NotebookBackgroundRunError &&
+          error.detail.code === 'BACKGROUND_RUN_NOT_FOUND'
+        )
+          throw new TaskRunnerError('notebook_run_not_found', 'Notebook Run was not found.')
+        throw error
+      })
     const detail = projectNotebookRunDetail(
       session.projectId,
       session.id,

@@ -8,7 +8,7 @@ import type {
   TaskPermissionInteraction,
   TaskPermissionResponse
 } from '../../shared/task-interaction'
-import { directNotebookApproval } from '../notebook/direct-execution-approval'
+import { directNotebookExecutionScope } from '../notebook/direct-execution-approval'
 import { TaskRunnerError } from '../tasks/task-runner'
 
 export const directNotebookReviewPrefix = 'direct-notebook-permission:'
@@ -57,6 +57,7 @@ export class DirectNotebookExecutions {
     scope: Scope,
     fingerprint: string,
     execute: (signal: AbortSignal) => Promise<NotebookBackgroundRunReceipt>,
+    assertActiveBranch: () => Promise<void>,
     projectReview: (request: AcpPermissionRequest) => ReviewProjection | undefined
   ): Promise<NotebookBackgroundRunReceipt | DirectNotebookExecutionStatus> {
     const id = key(scope)
@@ -82,67 +83,71 @@ export class DirectNotebookExecutions {
       reviewed: false
     }
     this.entries.set(id, entry)
-    const work = directNotebookApproval.run(
-      async (request) => {
-        if (
-          request.projectId !== scope.projectId ||
-          request.sessionId !== scope.sessionId ||
-          request.signal?.aborted ||
-          entry.controller.signal.aborted ||
-          entry.review
-        )
-          return false
-        const requestId = randomUUID()
-        const approve = `${requestId}:approve`
-        const decline = `${requestId}:decline`
-        const projected = projectReview({
-          requestId,
-          sessionId: scope.sessionId,
-          appOwned: true,
-          title: request.title,
-          toolCallId: `app-approval:${requestId}`,
-          rawInput: request.rawInput,
-          options: [
-            { optionId: approve, name: 'Approve', kind: 'allow_once', scope: 'once' },
-            { optionId: decline, name: 'Decline', kind: 'reject_once' }
-          ]
-        })
-        if (!projected) return false
-        const signal = AbortSignal.any([
-          entry.controller.signal,
-          ...(request.signal ? [request.signal] : []),
-          AbortSignal.timeout(decisionTimeoutMs)
-        ])
-        const decision = Promise.withResolvers<boolean>()
-        const settle = (allow: boolean): void => {
-          signal.removeEventListener('abort', expire)
-          entry.review = undefined
-          entry.declined = !allow
-          decision.resolve(allow)
+    const work = directNotebookExecutionScope.run(
+      {
+        branchId: scope.branchId,
+        assertActiveBranch,
+        approveRuntime: async (request) => {
+          if (
+            request.projectId !== scope.projectId ||
+            request.sessionId !== scope.sessionId ||
+            request.signal?.aborted ||
+            entry.controller.signal.aborted ||
+            entry.review
+          )
+            return false
+          const requestId = randomUUID()
+          const approve = `${requestId}:approve`
+          const decline = `${requestId}:decline`
+          const projected = projectReview({
+            requestId,
+            sessionId: scope.sessionId,
+            appOwned: true,
+            title: request.title,
+            toolCallId: `app-approval:${requestId}`,
+            rawInput: request.rawInput,
+            options: [
+              { optionId: approve, name: 'Approve', kind: 'allow_once', scope: 'once' },
+              { optionId: decline, name: 'Decline', kind: 'reject_once' }
+            ]
+          })
+          if (!projected) return false
+          const signal = AbortSignal.any([
+            entry.controller.signal,
+            ...(request.signal ? [request.signal] : []),
+            AbortSignal.timeout(decisionTimeoutMs)
+          ])
+          const decision = Promise.withResolvers<boolean>()
+          const settle = (allow: boolean): void => {
+            signal.removeEventListener('abort', expire)
+            entry.review = undefined
+            entry.declined = !allow
+            decision.resolve(allow)
+          }
+          const expire = (): void => settle(false)
+          const { projectId, sessionId, branchId } = scope
+          entry.review = {
+            interaction: {
+              id: `${directNotebookReviewPrefix}${requestId}`,
+              kind: 'permission',
+              projectId,
+              sessionId,
+              branchId,
+              revision: 0,
+              state: 'pending',
+              owner: 'user',
+              actions: [approve, decline],
+              responseCapability: 'respond_permission',
+              ...projected
+            },
+            decide: settle
+          }
+          entry.reviewed = true
+          signal.addEventListener('abort', expire, { once: true })
+          if (signal.aborted) expire()
+          entry.initial.resolve(status(entry))
+          return decision.promise
         }
-        const expire = (): void => settle(false)
-        const { projectId, sessionId, branchId } = scope
-        entry.review = {
-          interaction: {
-            id: `${directNotebookReviewPrefix}${requestId}`,
-            kind: 'permission',
-            projectId,
-            sessionId,
-            branchId,
-            revision: 0,
-            state: 'pending',
-            owner: 'user',
-            actions: [approve, decline],
-            responseCapability: 'respond_permission',
-            ...projected
-          },
-          decide: settle
-        }
-        entry.reviewed = true
-        signal.addEventListener('abort', expire, { once: true })
-        if (signal.aborted) expire()
-        entry.initial.resolve(status(entry))
-        return decision.promise
       },
       () => Promise.resolve().then(() => execute(entry.controller.signal))
     )

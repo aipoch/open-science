@@ -8,7 +8,7 @@ import type {
   NotebookBackgroundRunResult
 } from '../../shared/notebook'
 import { createTaskCallerContext } from '../caller-context'
-import { directNotebookApproval } from '../notebook/direct-execution-approval'
+import { directNotebookExecutionScope } from '../notebook/direct-execution-approval'
 import type { ApplicationCommandByNameDispatcher } from '../application-command-composition-contract'
 import { HeadlessTaskApi } from './task-api'
 
@@ -133,7 +133,7 @@ describe('HeadlessTaskApi Notebook execution', () => {
       const input = { ...scope, branchId, language: 'python', code: 'print(42)' }
       const executeBackground = vi.fn(async () => {
         if (
-          !(await directNotebookApproval.getStore()?.({
+          !(await directNotebookExecutionScope.getStore()?.approveRuntime({
             ...scope,
             title: 'Confirm Notebook kernel and environment',
             rawInput: {

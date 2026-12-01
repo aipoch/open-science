@@ -8,5 +8,9 @@ type DirectApproval = (request: {
   signal?: AbortSignal
 }) => Promise<boolean>
 
-// Only the authenticated external execution entry point installs this per-request relay.
-export const directNotebookApproval = new AsyncLocalStorage<DirectApproval>()
+// Only the authenticated external execution entry point installs this per-request scope.
+export const directNotebookExecutionScope = new AsyncLocalStorage<{
+  branchId: string
+  approveRuntime: DirectApproval
+  assertActiveBranch: () => Promise<void>
+}>()

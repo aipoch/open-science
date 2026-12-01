@@ -2688,7 +2688,11 @@ class NotebookRuntimeService {
           request.agentFrameId,
           request
         )
-        if (!found || found.run.executionMode !== 'background') {
+        if (
+          !found ||
+          found.run.executionMode !== 'background' ||
+          (request.branchId !== undefined && found.run.messageBranchId !== request.branchId)
+        ) {
           throw new NotebookBackgroundRunError(
             {
               code: 'BACKGROUND_RUN_NOT_FOUND',
