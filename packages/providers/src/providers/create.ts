@@ -12,13 +12,18 @@ import {
   type ListModelsOptions,
   type ListModelsResult
 } from '../discovery/models'
+import type { CatalogRequestOptions } from '../protocols/catalog'
 
 export type ProviderConfiguration = Readonly<{
   id: string
   key?: string
   fetch?: typeof fetch
   region?: string
-  discovery?: Readonly<{ url?: string; parameters?: Readonly<Record<string, string>> }>
+  discovery?: Readonly<{
+    url?: string
+    options?: CatalogRequestOptions
+    parameters?: Readonly<Record<string, string>>
+  }>
   textGeneration?: TextGenerationConfiguration
   classification?: Readonly<{ url?: string; maxResponseBytes?: number; maxRequestBytes?: number }>
 }>
@@ -66,7 +71,9 @@ export function createProvider(configuration: ProviderConfiguration): Provider {
           url: modelsUrl,
           vendorId: id,
           key,
-          options: configuration.discovery?.url ? undefined : catalog?.options,
+          options:
+            configuration.discovery?.options ??
+            (configuration.discovery?.url ? undefined : catalog?.options),
           parameters: configuration.discovery?.parameters,
           knownModelIds: isOfficialVendorId(id)
             ? getOfficialVendor(id)?.models.map((m) => m.id)

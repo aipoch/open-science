@@ -134,7 +134,7 @@ const ComposerModelPicker = ({
   // common case — and stays quiet.
   const effortSuffixLabel =
     showEffortRow && reasoningEffort !== 'default' ? selectedEffortLabel : undefined
-  const defaultEffortChecked = reasoningEffort === 'default'
+  const defaultEffortChecked = effortControl.selectedValue === undefined
 
   const options = buildConfiguredModelCatalog({
     providers,

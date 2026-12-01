@@ -1,3 +1,4 @@
+import { resolvePromptCachePlacement } from './prompt-cache'
 import { describe, expect, it } from 'vitest'
 
 import { getProviderModels, resolveProviderImageBaseUrl } from './definitions'
@@ -23,6 +24,37 @@ import {
 import { type OfficialVendorId } from './types'
 
 describe('provider registry', () => {
+  it.each([
+    ['anthropic', 'messages', 'claude', 'top-level'],
+    ['anthropic', 'responses', 'claude', undefined],
+    ['openrouter', 'messages', 'anthropic/claude-sonnet', 'top-level'],
+    ['openrouter', 'messages', 'openai/gpt', undefined],
+    ['openrouter', 'messages', 'openrouter/auto', undefined],
+    ['openrouter', 'messages', 'openrouter/free', undefined],
+    ['openrouter', 'messages', '~anthropic/claude-sonnet-latest', undefined],
+    ['openrouter', 'chat-completions', 'anthropic/claude-sonnet', undefined],
+    ['microsoft-foundry', 'messages', 'research-prod', 'top-level'],
+    ['microsoft-foundry', 'chat-completions', 'research-prod', undefined],
+    [
+      'aws-bedrock',
+      'messages',
+      'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+      'last-eligible-block'
+    ],
+    ['aws-bedrock', 'messages', 'us.anthropic.claude-sonnet-4-6', undefined],
+    ['aws-bedrock', 'messages', 'us.anthropic.claude-sonnet-4-5-20250929-v1:0', undefined],
+    ['aws-bedrock', 'messages', 'eu.anthropic.claude-haiku-4-5-20251001-v1:0', undefined],
+    ['aws-bedrock', 'messages', 'custom-deployment', undefined],
+    ['aws-bedrock', 'chat-completions', 'us.anthropic.claude-haiku-4-5-20251001-v1:0', undefined],
+    ['deepseek', 'messages', 'claude', undefined],
+    [undefined, 'messages', 'claude', undefined]
+  ] as const)(
+    'resolves prompt cache placement for %s %s %s',
+    (vendor, protocol, model, expected) => {
+      expect(resolvePromptCachePlacement(vendor, protocol, model)).toBe(expected)
+    }
+  )
+
   it('excludes context suffix aliases from every bundled official catalog', () => {
     for (const vendor of OFFICIAL_VENDORS) {
       for (const model of vendor.models) {
@@ -1730,7 +1762,7 @@ describe('image provider capability', () => {
     expect(resolveProviderImageBaseUrl('minimax', region)).toBe(expected)
     expect(
       getProviderModels('minimax', 'image-generation', region).map((model) => model.modelId)
-    ).toEqual(['MiniMax-H3-Image'])
+    ).toEqual(['MiniMax-H3-Image', 'MiniMax-H3-Image-Highspeed'])
     expect(
       getProviderModels('minimax', 'text-generation', region).map((model) => model.modelId)
     ).not.toContain('MiniMax-H3-Image')

@@ -4,9 +4,11 @@ import { useTranslation } from 'react-i18next'
 
 const DiagnosticDetails = ({
   detail,
+  displayCode,
   copyable = false
 }: {
   detail?: string
+  displayCode?: string
   copyable?: boolean
 }): React.JSX.Element | null => {
   const { t } = useTranslation()
@@ -39,7 +41,7 @@ const DiagnosticDetails = ({
         <p role="status">{t('Could not copy details. Select the text and copy it manually.')}</p>
       )}
       <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/60 px-2 py-1.5 font-mono text-[11px] leading-4 text-muted-foreground">
-        {detail}
+        {copyFailed ? detail : (displayCode ?? detail)}
       </pre>
     </details>
   )

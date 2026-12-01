@@ -11,6 +11,7 @@ import {
   createPastedTextAnchor,
   docArtifactCount,
   docFromMessageParts,
+  docFromTemplate,
   docFromText,
   docIsEmpty,
   docSessionCount,
@@ -26,6 +27,7 @@ import {
   LONG_PASTE_LINE_THRESHOLD,
   MAX_COMPOSER_ARTIFACT_MENTIONS,
   pastedTextLogicalOffset,
+  plainTextFromTemplate,
   restorePastedTextNode,
   shouldAttachPastedText,
   type ComposerDoc
@@ -1051,5 +1053,55 @@ describe('appendLiteratureMentions', () => {
         (node) => node.type === 'literature'
       )
     ).toHaveLength(MAX_COMPOSER_ARTIFACT_MENTIONS)
+  })
+})
+
+describe('template slot nodes', () => {
+  it('parses [[placeholder]] variables, strips markers for preview, and flattens on send', () => {
+    const template = 'Search past [[5 years]] on [[research topic]].'
+    const doc = docFromTemplate(template)
+    expect(doc.nodes).toEqual([
+      { type: 'text', text: 'Search past ' },
+      { type: 'slot', placeholder: '5 years', value: '' },
+      { type: 'text', text: ' on ' },
+      { type: 'slot', placeholder: 'research topic', value: '' },
+      { type: 'text', text: '.' }
+    ])
+    expect(plainTextFromTemplate(template)).toBe('Search past 5 years on research topic.')
+    expect(docToText(doc)).toBe('Search past 5 years on research topic.')
+    expect(docToMessageParts(doc)).toEqual([
+      { type: 'text', text: 'Search past 5 years on research topic.' }
+    ])
+
+    const filled: ComposerDoc = {
+      nodes: doc.nodes.map((node) =>
+        node.type === 'slot' && node.placeholder === 'research topic'
+          ? { ...node, value: 'CRISPR base editing' }
+          : node
+      )
+    }
+    expect(docToText(filled)).toBe('Search past 5 years on CRISPR base editing.')
+    expect(docToMessageParts(filled)).toEqual([
+      { type: 'text', text: 'Search past 5 years on CRISPR base editing.' }
+    ])
+  })
+
+  it('round-trips empty and filled slot spans through the contenteditable DOM', () => {
+    const root = document.createElement('div')
+    const doc = docFromTemplate('Analyze [[data file]] for [[question]].')
+    applyDocToDom(root, doc)
+
+    const slots = root.querySelectorAll<HTMLElement>('[data-composer-node-type="slot"]')
+    expect(slots).toHaveLength(2)
+    expect(slots[0].getAttribute('data-slot-placeholder')).toBe('data file')
+    expect(slots[0].textContent).toBe('')
+    expect(domToDoc(root)).toEqual(doc)
+
+    slots[0].textContent = 'cohort.csv'
+    expect(domToDoc(root).nodes[1]).toEqual({
+      type: 'slot',
+      placeholder: 'data file',
+      value: 'cohort.csv'
+    })
   })
 })

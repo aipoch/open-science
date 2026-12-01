@@ -2,12 +2,14 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { EmptyConversationBanner } from './EmptyConversationBanner'
+import { EmptyConversationBanner, NewConversationStart } from './EmptyConversationBanner'
 import { ProjectPackageDropZone } from '@/components/ProjectPackageDropZone'
 import { usePackageOperationStore } from '@/stores/package-operation-store'
 
+const translate = (text: string): string => text
+
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (text: string) => text })
+  useTranslation: () => ({ t: translate })
 }))
 
 const importPackage = vi.fn(async () => null)
@@ -132,4 +134,56 @@ it('opens the guide on a touch click without triggering the file picker', () => 
   expect(screen.getByRole('tooltip')).toBeTruthy()
   expect(pickerClick).not.toHaveBeenCalled()
   pickerClick.mockRestore()
+})
+
+it('renders the 12 quick tasks in order and notifies hover preview and click handlers', () => {
+  const originalResizeObserver = globalThis.ResizeObserver
+  globalThis.ResizeObserver = class {
+    observe = vi.fn()
+    unobserve = vi.fn()
+    disconnect = vi.fn()
+  }
+  const onStartResearch = vi.fn()
+  const onPreviewResearch = vi.fn()
+  try {
+    render(
+      <NewConversationStart
+        onStartResearch={onStartResearch}
+        onPreviewResearch={onPreviewResearch}
+      />
+    )
+    const rail = screen.getByTestId('research-scenario-rail')
+    const buttons = within(rail).getAllByRole('button')
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      'Find literature',
+      'Deep paper reading',
+      'Statistical analysis',
+      'Scientific plotting',
+      'Academic translation',
+      'Paper polishing',
+      'Compare papers',
+      'Method Q&A',
+      'Public datasets',
+      'Debug code',
+      'Reviewer response',
+      'Draft a report'
+    ])
+
+    fireEvent.mouseEnter(buttons[0])
+    expect(onPreviewResearch).toHaveBeenLastCalledWith(
+      expect.stringContaining('Search for the 5 most relevant representative biomedical papers')
+    )
+
+    fireEvent.mouseLeave(buttons[0])
+    expect(onPreviewResearch).toHaveBeenLastCalledWith(null)
+
+    fireEvent.mouseEnter(buttons[11])
+    fireEvent.click(buttons[11])
+    expect(onPreviewResearch).toHaveBeenLastCalledWith(null)
+    expect(onStartResearch).toHaveBeenCalledWith(
+      expect.stringContaining('Draft a concise report for [[lab meeting or progress update]]')
+    )
+  } finally {
+    globalThis.ResizeObserver = originalResizeObserver
+  }
 })

@@ -5,7 +5,6 @@ export { DEFAULT_AGENT_FRAMEWORK_ID } from './agent-framework-id'
 export { LAB_PROVIDER_ID }
 import type { AgentFrameworkId, AgentModelRoute } from './agent-framework-id'
 import type { ModelProtocol, OfficialVendorId } from '@aipoch/providers'
-import type { ReasoningEffort } from './model-preference-contract'
 import type {
   ProviderType,
   CodexSubscriptionAuthMode,
@@ -23,15 +22,6 @@ import type {
 } from './settings-types'
 
 // Runtime values shared by the Main and renderer Settings contract.
-
-const REASONING_EFFORTS: readonly ReasoningEffort[] = [
-  'default',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max'
-]
 
 const APP_ICON_VARIANTS: readonly AppIconVariant[] = ['light', 'dark']
 
@@ -345,11 +335,10 @@ export const providerValidationSucceeded = (
   !providerValidationFailed(provider, target)
 
 // How much reasoning effort the user asks the agent to spend. 'default' means "don't override": the
-// agent keeps its own default and nothing is sent. The concrete levels form a relative scale
-// (low < medium < high < xhigh < max): the active model's static profile maps the level onto its
-// concrete supported rungs (e.g. 'max' becomes the model's top level).
+// agent keeps its own default and nothing is sent. Profiles resolve relative intents onto
+// supported levels. Catalog-backed selections can also name an exact level.
 
-export const DEFAULT_REASONING_EFFORT: ReasoningEffort = 'default'
+export const DEFAULT_REASONING_EFFORT = 'default'
 
 export const DEFAULT_SUBAGENT_MODEL_CONFIGURATION: SubagentModelConfiguration = Object.freeze({
   mode: 'inherit'
@@ -374,9 +363,6 @@ export const DEFAULT_SHOW_NOTIFICATION_CONTENT = false
 export const DEFAULT_CONVERSATION_SKILL_IMPORT_ENABLED = true
 
 // Runtime guard for untrusted values (IPC payloads, settings.json): only the known levels pass.
-export const isReasoningEffort = (value: unknown): value is ReasoningEffort =>
-  typeof value === 'string' && (REASONING_EFFORTS as readonly string[]).includes(value)
-
 export const DEFAULT_APP_ICON_VARIANT: AppIconVariant = 'light'
 
 // Runtime guard for untrusted values (IPC payloads, settings.json): only the known variants pass.

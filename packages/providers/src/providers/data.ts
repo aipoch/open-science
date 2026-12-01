@@ -651,7 +651,10 @@ const definitions: readonly OfficialVendor[] = [
         { id: 'china', baseUrl: 'https://api.minimax.cn/v1' }
       ],
       modelsList: bearerCatalog,
-      models: [{ id: 'MiniMax-H3-Image', label: 'MiniMax H3 Image' }]
+      models: [
+        { id: 'MiniMax-H3-Image', label: 'MiniMax H3 Image' },
+        { id: 'MiniMax-H3-Image-Highspeed', label: 'MiniMax H3 Image Highspeed' }
+      ]
     },
     reasoningEffort: { supported: false },
     // MiniMax serves the Anthropic /v1/messages route under `/anthropic`, plus the OpenAI-compatible

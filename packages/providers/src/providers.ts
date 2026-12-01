@@ -19,6 +19,8 @@ export type {
   OfficialVendor,
   ImageGenerationProviderDefinition
 } from './providers/types'
+export { PROMPT_CACHE_PLACEMENTS, type PromptCachePlacement } from './providers/types'
+export { resolvePromptCachePlacement } from './providers/prompt-cache'
 export { getVendorModelReasoningCapability } from './providers/lookup'
 export {
   cloudflareGatewayAcceptsModel,
@@ -59,10 +61,18 @@ export {
 } from './providers/manual-connections'
 export {
   LOCAL_MODEL_PRESETS,
+  hasLocalModelOverrides,
   isLocalProviderPresetId,
+  mergeLocalCatalogModels,
+  normalizeLocalModelReasoningOverrides,
+  resolveLocalModelCapabilities,
+  resolveLocalModelCatalogOptions,
   resolveLocalModelDiscoveryUrl,
+  selectSyncedLocalModel,
+  type LocalModelOverride,
   type LocalModelPreset,
-  type LocalProviderPresetId
+  type LocalProviderPresetId,
+  type ResolvedLocalModelCapabilities
 } from './providers/local-connection'
 export { resolveProviderProbePolicy } from './providers/probe-policy'
 export type {

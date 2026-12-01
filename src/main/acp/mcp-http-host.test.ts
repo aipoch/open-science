@@ -22,6 +22,7 @@ import type { z } from 'zod'
 import { literatureItemInputSchema } from '@aipoch/literature-library/item'
 import { ArtifactRepository } from '../artifacts/repository'
 import { AgentMcpHttpHost } from './mcp-http-host'
+import type { NotebookMcpEnvironment } from '../notebook/mcp-server'
 import {
   HARNESS_INVOCATION,
   HARNESS_RECEIPT_METHOD,
@@ -586,6 +587,125 @@ describe('AgentMcpHttpHost', () => {
       await client.close()
     }
   })
+
+  it.each(['notebook', 'plan'] as const)(
+    'delivers HTTP cancellation to the running %s call of its own route URL only',
+    async (kind) => {
+      const calls: Array<{ sessionId: string; aborted: boolean; settle: () => void }> = []
+      rpcServer = createServer((request, response) => {
+        const chunks: Buffer[] = []
+        request.on('data', (chunk: Buffer) => chunks.push(chunk))
+        request.on('end', () => {
+          const body = JSON.parse(Buffer.concat(chunks).toString())
+          const call = {
+            sessionId: String(body.params?.sessionId),
+            aborted: false,
+            settle: () => {
+              if (response.destroyed) return
+              const result =
+                kind === 'notebook'
+                  ? { status: 'completed', stdout: 'done' }
+                  : { kind: 'feedback', text: 'Reviewed' }
+              response
+                .writeHead(200, { 'content-type': 'application/json' })
+                .end(JSON.stringify({ ok: true, result }))
+            }
+          }
+          response.on('close', () => {
+            if (!response.writableEnded) call.aborted = true
+          })
+          calls.push(call)
+        })
+      })
+      await new Promise<void>((resolve) => rpcServer!.listen(0, '127.0.0.1', resolve))
+      const endpoint = `http://127.0.0.1:${(rpcServer.address() as { port: number }).port}`
+      host = new AgentMcpHttpHost()
+      const { token } = await host.ensureStarted()
+      const environment = (sessionId: string, rpcToken = sessionId): NotebookMcpEnvironment => ({
+        endpoint,
+        token: rpcToken,
+        projectId: 'project',
+        sessionId,
+        workspaceCwd: '/workspace'
+      })
+      const register = (id: string, rpcToken = id): void => {
+        if (kind === 'plan') host!.registerPlan(id, environment(id, rpcToken))
+        else host!.registerNotebook(id, environment(id, rpcToken))
+      }
+      register('first')
+      register('second')
+      const clients: Client[] = []
+      const connect = async (route: string): Promise<Client> => {
+        const client = new Client({ name: 'cancel-test', version: '1' })
+        clients.push(client)
+        await client.connect(
+          new StreamableHTTPClientTransport(new URL(host!.urlFor(kind, route)), {
+            requestInit: { headers: { authorization: `Bearer ${token}` } }
+          })
+        )
+        return client
+      }
+      const execute =
+        kind === 'notebook'
+          ? { name: 'repl_execute', arguments: { code: '1' } }
+          : {
+              name: 'generate_plan',
+              arguments: {
+                task_summary: 'Wait for review',
+                phases: [
+                  {
+                    name: 'Review',
+                    delegations: [
+                      {
+                        name: 'Primary agent',
+                        steps: [{ title: 'Wait', description: 'Wait for review.' }]
+                      }
+                    ]
+                  }
+                ],
+                desired_outputs: [],
+                feasibility: { confidence: 'high', rationale: 'Review is available.' }
+              }
+            }
+      try {
+        const first = await connect('first')
+        const second = await connect('second')
+        const firstResult = first.callTool(execute).catch((error: unknown) => error)
+        const secondResult = second.callTool(execute)
+        await vi.waitFor(() => expect(calls).toHaveLength(2))
+        await first.notification({ method: 'notifications/cancelled', params: { requestId: 1 } })
+        await vi.waitFor(() =>
+          expect(calls.find((call) => call.sessionId === 'first')?.aborted).toBe(true)
+        )
+        const secondCall = calls.find((call) => call.sessionId === 'second')!
+        expect(secondCall.aborted).toBe(false)
+        secondCall.settle()
+        expect((await secondResult).isError).not.toBe(true)
+        await first.close()
+        await firstResult
+
+        // A credential refresh publishes a new URL for the same route. The refreshed client starts its
+        // request IDs again while the previous URL's call is still running; both must be accepted.
+        const previous = await connect('second')
+        const stillRunning = previous.callTool(execute).catch((error: unknown) => error)
+        await vi.waitFor(() => expect(calls).toHaveLength(3))
+        register('second', 'second-refreshed')
+        const refreshed = await connect('second')
+        const refreshedResult = refreshed.callTool(execute)
+        await vi.waitFor(() => expect(calls).toHaveLength(4))
+        await previous.notification({ method: 'notifications/cancelled', params: { requestId: 1 } })
+        await vi.waitFor(() => expect(calls[2].aborted).toBe(true))
+        expect(calls[3].aborted).toBe(false)
+        calls[3].settle()
+        expect((await refreshedResult).isError).not.toBe(true)
+        await previous.close()
+        await stillRunning
+      } finally {
+        for (const call of calls) call.settle()
+        await Promise.all(clients.map((client) => client.close()))
+      }
+    }
+  )
 
   it.each(['replacement', 'unregister', 'clear'] as const)(
     'does not restore a Notebook route after %s supersedes its registration',
@@ -1188,6 +1308,61 @@ describe('AgentMcpHttpHost', () => {
     expect(removed.status).toBe(404)
   })
 
+  it('isolates an in-flight Skill import from request ID reuse after republishing the Session', async () => {
+    const pending = new Map<string, ServerResponse>()
+    rpcServer = createServer((request, response) => {
+      request.resume()
+      pending.set(request.headers.authorization!, response)
+    })
+    await new Promise<void>((resolve) => rpcServer!.listen(0, '127.0.0.1', resolve))
+    const endpoint = `http://127.0.0.1:${(rpcServer.address() as { port: number }).port}`
+    host = new AgentMcpHttpHost()
+    const { token } = await host.ensureStarted()
+    const publish = (credential: string): string => {
+      host!.registerSkillImport('session', { endpoint, sessionId: 'session', token: credential })
+      return host!.urlFor('skill-import', 'session')
+    }
+    const post = (url: string, message: object): Promise<Response> =>
+      fetch(url, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream'
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', ...message })
+      })
+    const call = {
+      id: 1,
+      method: 'tools/call',
+      params: {
+        name: 'request_skill_import',
+        arguments: { github_url: 'https://github.com/acme/skills/tree/main/demo' }
+      }
+    }
+    try {
+      const oldUrl = publish('old')
+      const first = post(oldUrl, call)
+      await vi.waitFor(() => expect(pending.has('Bearer old')).toBe(true))
+      const newUrl = publish('new')
+      const second = post(newUrl, call)
+      await vi.waitFor(() => expect(pending.has('Bearer new')).toBe(true))
+      const cancelled = await post(oldUrl, {
+        method: 'notifications/cancelled',
+        params: { requestId: 1 }
+      })
+      expect(cancelled.status).toBe(202)
+      expect(await (await first).text()).toBe('')
+      pending
+        .get('Bearer new')!
+        .end(JSON.stringify({ result: { status: 'cancelled', skills: [] } }))
+      expect((await (await second).json()).result.isError).not.toBe(true)
+    } finally {
+      for (const response of pending.values())
+        response.end(JSON.stringify({ result: { status: 'cancelled', skills: [] } }))
+    }
+  })
+
   it('keeps Plan execution identity stable across stateless HTTP requests and revokes the route', async () => {
     const routingId = 'plan-session-1'
     const rpcBodies: unknown[] = []
@@ -1378,7 +1553,10 @@ describe('AgentMcpHttpHost', () => {
       body: '{}'
     })
     expect(staleResponse.status).toBe(404)
-    expect(await staleResponse.text()).not.toContain(oldRouteToken)
+    const { error } = await staleResponse.json()
+    expect(error).toContain('use the current MCP configuration supplied by Open-Science')
+    expect(error).not.toContain(oldRouteToken)
+    expect(error).not.toContain(new URL(replacementUrl).searchParams.get('token'))
 
     await expect(
       oldClient.callTool({ name: 'generate_plan', arguments: { approve: true } })

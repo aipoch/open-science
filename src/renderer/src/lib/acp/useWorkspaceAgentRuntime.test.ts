@@ -9674,7 +9674,7 @@ describe('resuming an interrupted session on demand', () => {
           workflows.continueInterruptedTurn(request)
         )
       }
-      const resume = (): Promise<void> =>
+      const resume = (): ReturnType<typeof resumeInterruptedWorkspaceSession> =>
         resumeInterruptedWorkspaceSession(runtime, 'session-1', undefined, {
           agentTarget: { frameworkId: to, providerId: to, reasoningEffort: 'default' },
           historyReplayDescriptor: { target },
@@ -9758,6 +9758,49 @@ describe('resuming an interrupted session on demand', () => {
     expect(userMessages[0].interrupted).toBeUndefined()
     expect(session.activeRun?.promptMessageId).toBe(originalUserMessageId)
     expect(session.interrupted).toBeUndefined()
+  })
+
+  it('leaves a lost Notebook turn for a new message instead of continuing its old prompt', async () => {
+    useSessionStore.getState().appendUserMessage({
+      sessionId: 'session-1',
+      content: 'Run the original Notebook cell',
+      cwd: '/workspace/project',
+      projectId: 'default-project',
+      permissionProfile: 'ask'
+    })
+    const originalUserMessageId = useSessionStore.getState().sessions[0].messages[0].id
+    useSessionStore.getState().markDisconnected('session-1')
+    useSessionStore.setState((state) => ({
+      sessions: state.sessions.map((session) => ({
+        ...session,
+        resumeRecovery: {
+          kind: 'resume-required' as const,
+          promptMessageId: originalUserMessageId,
+          cause: 'notebook-authority-lost' as const
+        }
+      }))
+    }))
+
+    const runtime = {
+      state: createSnapshot(),
+      createSession: vi.fn(),
+      resumeSession: vi
+        .fn()
+        .mockResolvedValue({ sessionId: 'session-1', cwd: '/workspace/project' }),
+      resetSessionContext: vi.fn(),
+      continueInterruptedTurn: vi.fn(acceptTestMainContinuation),
+      sendPrompt: vi.fn().mockResolvedValue(createSnapshot(['session-1']))
+    }
+
+    await expect(resumeInterruptedWorkspaceSession(runtime, 'session-1')).resolves.toEqual({
+      continued: false,
+      resumeRecovery: expect.objectContaining({
+        promptMessageId: originalUserMessageId,
+        cause: 'notebook-authority-lost'
+      })
+    })
+    expect(runtime.continueInterruptedTurn).not.toHaveBeenCalled()
+    expect(useSessionStore.getState().sessions[0].messages).toHaveLength(1)
   })
 
   it('auto-reviews a resumed turn when the refresh precedes its lifecycle event', async ({

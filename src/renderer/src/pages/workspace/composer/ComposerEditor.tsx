@@ -73,6 +73,7 @@ type ComposerEditorProps = {
   onRedo?: (caret?: ComposerCaretPosition) => boolean
   disabled?: boolean
   placeholder: string
+  previewText?: string
   className?: string
   ariaLabel: string
   // Undefined shows Main-enabled Skills; an empty array intentionally hides every Skill.
@@ -97,6 +98,9 @@ const nodesEqual = (a: ComposerNode[], b: ComposerNode[]): boolean => {
     const other = b[index]
     if (node.type !== other.type) return false
     if (node.type === 'text' && other.type === 'text') return node.text === other.text
+    if (node.type === 'slot' && other.type === 'slot') {
+      return node.placeholder === other.placeholder && node.value === other.value
+    }
     if (node.type === 'skill' && other.type === 'skill') {
       return node.id === other.id && node.name === other.name
     }
@@ -459,6 +463,7 @@ export const ComposerEditor = ({
   onRedo,
   disabled = false,
   placeholder,
+  previewText,
   className,
   ariaLabel,
   allowedSkillIds,
@@ -493,7 +498,14 @@ export const ComposerEditor = ({
     (node) => node.type !== 'pasted-text' && (node.type !== 'text' || node.text !== '')
   )
   const hasPastedText = doc.nodes.some((node) => node.type === 'pasted-text')
-  const showInlinePlaceholder = hasPastedText && !hasVisibleContent && !isComposing
+  const hasPreviewText = Boolean(previewText)
+  // Retain the last preview string while fading out so opacity transitions smoothly to 0.
+  const [renderedPreviewText, setRenderedPreviewText] = useState(previewText ?? '')
+  if (previewText && previewText !== renderedPreviewText) {
+    setRenderedPreviewText(previewText)
+  }
+  const showInlinePlaceholder =
+    !hasPreviewText && hasPastedText && !hasVisibleContent && !isComposing
 
   // The hook guards a null current internally; widen the element type for its generic ref option.
   const mention = useMentionTrigger({
@@ -584,9 +596,34 @@ export const ComposerEditor = ({
     if (root && focusRequest !== undefined && canReceiveFocus(root)) moveCaretToEnd(root)
   }, [focusRequest])
 
+  const focusSlot = (root: HTMLElement, slot: HTMLElement): void => {
+    root.focus({ preventScroll: true })
+    const selection = window.getSelection()
+    if (!selection) return
+    const range = document.createRange()
+    if (slot.textContent) {
+      range.selectNodeContents(slot)
+    } else {
+      range.setStart(slot, 0)
+      range.collapse(true)
+    }
+    selection.removeAllRanges()
+    selection.addRange(range)
+  }
+
+  const findFirstEmptySlot = (root: HTMLElement): HTMLElement | null => {
+    for (const slot of root.querySelectorAll<HTMLElement>('[data-composer-node-type="slot"]')) {
+      if (!slot.textContent) return slot
+    }
+    return null
+  }
+
   useLayoutEffect(() => {
     const root = editorRef.current
-    if (root && restoreFocusRequest !== undefined && canReceiveFocus(root)) moveCaretToEnd(root)
+    if (!root || restoreFocusRequest === undefined || !canReceiveFocus(root)) return
+    const firstEmptySlot = findFirstEmptySlot(root)
+    if (firstEmptySlot) focusSlot(root, firstEmptySlot)
+    else moveCaretToEnd(root)
   }, [restoreFocusRequest])
 
   const handleInput = useCallback((): void => {
@@ -598,6 +635,13 @@ export const ComposerEditor = ({
   // read probe. Linked-folder chips still require a currently granted root.
   const handleClick = (event: React.MouseEvent<HTMLDivElement>): void => {
     const root = editorRef.current
+    const slotElement = (event.target as HTMLElement).closest?.(
+      '[data-composer-node-type="slot"]'
+    ) as HTMLElement | null
+    if (root && slotElement && root.contains(slotElement) && !slotElement.textContent) {
+      focusSlot(root, slotElement)
+      return
+    }
     const pastedTextMarker = (event.target as HTMLElement).closest?.(
       '[data-composer-node-type="pasted-text"]'
     ) as HTMLElement | null
@@ -737,6 +781,40 @@ export const ComposerEditor = ({
     }
     // While either mention popup is open it owns Enter/arrow keys; leave them to its document listener.
     if (mention.active || artifactMention.active || sessionMention.active) return
+    if (
+      event.key === 'Tab' &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !composingRef.current &&
+      !event.nativeEvent.isComposing
+    ) {
+      const root = editorRef.current
+      if (root) {
+        const slots = Array.from(
+          root.querySelectorAll<HTMLElement>('[data-composer-node-type="slot"]')
+        )
+        if (slots.length > 0) {
+          const selection = window.getSelection()
+          const anchor = selection?.anchorNode ?? null
+          const currentIndex = anchor ? slots.findIndex((slot) => slot.contains(anchor)) : -1
+          const target = event.shiftKey
+            ? currentIndex > 0
+              ? slots[currentIndex - 1]
+              : undefined
+            : currentIndex === -1
+              ? slots[0]
+              : currentIndex + 1 < slots.length
+                ? slots[currentIndex + 1]
+                : undefined
+          if (target) {
+            event.preventDefault()
+            focusSlot(root, target)
+            return
+          }
+        }
+      }
+    }
     if (
       (event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
       onNavigateHistory &&
@@ -972,8 +1050,10 @@ export const ComposerEditor = ({
         data-inline-placeholder={showInlinePlaceholder ? 'true' : undefined}
         className={cn(
           composerEditorClassName,
+          'transition-opacity duration-150 motion-reduce:transition-none',
           showInlinePlaceholder &&
             'after:pointer-events-none after:text-muted-foreground after:content-[attr(data-placeholder)]',
+          hasPreviewText ? 'opacity-0' : 'opacity-100',
           className
         )}
         onInput={handleInput}
@@ -1000,6 +1080,20 @@ export const ComposerEditor = ({
           emitDocFromDom()
         }}
       />
+      <div
+        aria-hidden="true"
+        data-testid="composer-prompt-preview"
+        data-visible={hasPreviewText ? 'true' : 'false'}
+        onTransitionEnd={() => {
+          if (!hasPreviewText) setRenderedPreviewText('')
+        }}
+        className={cn(
+          'pointer-events-none absolute inset-x-0 top-0 py-1.5 pr-7 text-[15px] leading-relaxed text-muted-foreground transition-opacity duration-150 motion-reduce:transition-none',
+          hasPreviewText ? 'opacity-100' : 'opacity-0'
+        )}
+      >
+        <span className="line-clamp-2 break-words">{renderedPreviewText}</span>
+      </div>
       {pasteStatus?.scope === pasteScope ? (
         <div role="status" className="text-xs text-muted-foreground">
           {pasteStatus.message}
@@ -1015,7 +1109,14 @@ export const ComposerEditor = ({
         {historyStatus}
       </span>
       {!isComposing && !hasVisibleContent && !hasPastedText ? (
-        <div aria-hidden="true" className={composerPlaceholderClassName}>
+        <div
+          aria-hidden="true"
+          className={cn(
+            composerPlaceholderClassName,
+            'transition-opacity duration-150 motion-reduce:transition-none',
+            hasPreviewText ? 'opacity-0' : 'opacity-100'
+          )}
+        >
           {placeholder}
         </div>
       ) : null}

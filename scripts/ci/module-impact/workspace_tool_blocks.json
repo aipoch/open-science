@@ -11,7 +11,14 @@
     "src/renderer/src/pages/workspace/WorkspaceToolCodeBlock.test.tsx",
     "src/renderer/src/pages/workspace/WorkspaceToolCodeBlock.tsx",
     "src/renderer/src/pages/workspace/WorkspaceToolDiffBlock.tsx",
-    "src/renderer/src/pages/workspace/WorkspaceToolSummaryCard.tsx"
+    "src/renderer/src/pages/workspace/WorkspaceToolSummaryCard.tsx",
+    "src/renderer/src/pages/workspace/code-highlight-worker-client.ts",
+    "src/renderer/src/pages/workspace/code-highlight.worker.ts",
+    "src/renderer/src/pages/workspace/deferred-highlight.ts",
+    "src/renderer/src/pages/workspace/code-highlight-worker.test-utils.ts",
+    "src/renderer/src/pages/workspace/code-highlight-worker-client.test.ts",
+    "src/renderer/src/pages/workspace/deferred-highlight.test.ts",
+    "src/renderer/src/pages/workspace/HighlightedCodeLines.defer.render.test.tsx"
   ],
   "interfacePaths": [
     "src/renderer/src/pages/workspace/ElicitationOptionDetails.tsx",
@@ -29,7 +36,10 @@
     "owner": [
       "src/renderer/src/pages/workspace/WorkspaceAgentLoadingRow.render.test.tsx",
       "src/renderer/src/pages/workspace/WorkspaceDelegatedQuestionCard.test.tsx",
-      "src/renderer/src/pages/workspace/WorkspaceToolCodeBlock.test.tsx"
+      "src/renderer/src/pages/workspace/WorkspaceToolCodeBlock.test.tsx",
+      "src/renderer/src/pages/workspace/code-highlight-worker-client.test.ts",
+      "src/renderer/src/pages/workspace/deferred-highlight.test.ts",
+      "src/renderer/src/pages/workspace/HighlightedCodeLines.defer.render.test.tsx"
     ],
     "contract": ["src/main/host-layer-dependencies.architecture.test.ts"],
     "consumer": [

@@ -123,6 +123,7 @@ export const withoutMissingInstaller = (
   installationActive = false
 ): UpdateStatus => {
   const remaining = { ...status }
+  delete remaining.retryInstallation
   delete remaining.localPath
   delete remaining.artifactSha512
   delete remaining.progress
