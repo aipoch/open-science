@@ -81,7 +81,9 @@ import {
 } from './update/installation-protection'
 import {
   applyPreparedWindowsUpdate,
-  claimWindowsDesktopVersion
+  claimWindowsDesktopVersion,
+  launchRequestedWindowsUpdate,
+  readWindowsInstallerRetry
 } from './update/windows-desktop-version'
 import { openSystemProcessManager } from './system-process-manager'
 import {
@@ -1939,6 +1941,10 @@ async function startDesktop(): Promise<void> {
       : undefined
   const update = createUpdateStrategy(process.platform, {
     macSparkle,
+    retryInstaller:
+      desktopStable && process.platform === 'win32'
+        ? await readWindowsInstallerRetry(app.getVersion())
+        : undefined,
     downloadPreference: backgroundDownloads,
     translate,
     getStartupOptions: () => client!.runtimeInfo().startupOptions,
@@ -1955,8 +1961,19 @@ async function startDesktop(): Promise<void> {
     },
     ...(['darwin', 'linux', 'win32'].includes(process.platform)
       ? {
-          executeInstall: async (status, options) => {
-            if (process.platform === 'win32') await claimWindowsDesktopVersion(status)
+          executeInstall: async (status, options, windowsOperationId) => {
+            if (process.platform === 'win32') {
+              if (
+                desktopStable &&
+                (windowsOperationId || status.retryInstallation) &&
+                (await launchRequestedWindowsUpdate(status, windowsOperationId))
+              ) {
+                setImmediate(() => app.quit())
+                return
+              }
+              if (status.retryInstallation) throw new Error('Cannot hand off the cached installer.')
+              await claimWindowsDesktopVersion(status)
+            }
             const operationId = status.recovery?.operationId
             if (isLegacyInstall(status)) return 'legacy' as const
             if (!preparedMacInstallation || !operationId)

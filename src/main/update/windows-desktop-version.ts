@@ -58,8 +58,7 @@ $ErrorActionPreference = 'Stop'
 $file = $env:OPEN_SCIENCE_UPDATE_FILE
 $lock = [IO.File]::Open($file, 'Open', 'Read', 'Read')
 $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($file)
-if ($info.PrivateBuild -notmatch '^Open-Science stage-v1 ([1-9][0-9]*)$' -or $info.ProductVersion -ne $env:OPEN_SCIENCE_UPDATE_VERSION) { throw 'Unsupported installer' }
-$unpacked = [int64]$Matches[1] * 1024
+if ($info.ProductName -ne 'Open-Science' -or $info.ProductVersion -ne $env:OPEN_SCIENCE_UPDATE_VERSION) { throw 'Installer version mismatch' }
 $hash = [Security.Cryptography.SHA512]::Create()
 try { if ([Convert]::ToBase64String($hash.ComputeHash($lock)) -cne $env:OPEN_SCIENCE_UPDATE_SHA512) { throw 'Installer checksum changed' } } finally { $hash.Dispose() }
 $env:PSModulePath = Join-Path $PSHOME 'Modules'
@@ -69,7 +68,14 @@ $candidate = Get-AuthenticodeSignature -LiteralPath $file
 if ($source.Status -ne 'Valid' -or $candidate.Status -ne 'Valid' -or $candidate.SignerCertificate.Subject -ne $source.SignerCertificate.Subject) { throw 'Installer publisher mismatch' }
 `
 
-const extract = String.raw`
+const stagedSize = String.raw`
+if ($info.PrivateBuild -notmatch '^Open-Science stage-v1 ([1-9][0-9]*)$') { throw 'Unsupported installer' }
+$unpacked = [int64]$Matches[1] * 1024
+`
+
+const extract =
+  stagedSize +
+  String.raw`
 $target = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:OPEN_SCIENCE_UPDATE_STAGING))
 $temp = [IO.DriveInfo]::new([IO.Path]::GetPathRoot([IO.Path]::GetTempPath()))
 if ($target.AvailableFreeSpace -lt ($unpacked + $(if ($target.Name -eq $temp.Name) { $lock.Length } else { 0 })) -or $temp.AvailableFreeSpace -lt $lock.Length) { throw 'Insufficient staging space' }
@@ -172,10 +178,29 @@ async function publishWindowsDesktopVersion(
       await fs.rename(join(destination, 'ready.json'), join(destination, marker))
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      // Older desktops could leave only a timed-out scan. An explicit handoff also
+      // consumes that preparation, without making it eligible for automatic install.
+      try {
+        await fs.writeFile(join(destination, marker), JSON.stringify(receipt), {
+          flag: 'wx',
+          flush: true
+        })
+      } catch (writeError) {
+        if ((writeError as NodeJS.ErrnoException).code !== 'EEXIST') throw writeError
+      }
     }
     return true
   }
-  // A concurrent writer or an earlier launch may already have claimed this package.
+  // The SDK may download the same bytes again after the user removed its cached file.
+  // Keep an existing claim manual-only while allowing that download to become usable.
+  const claimed = await readPreparedWindowsUpdate(
+    pending,
+    receipt.executable,
+    status.current,
+    undefined,
+    'installing.json'
+  )
+  if (claimed?.sha512 === artifactSha512 && claimed.version === latest) return true
   const prepared = await readPreparedWindowsUpdate(pending, receipt.executable, status.current)
   return prepared?.sha512 === artifactSha512 && prepared.version === latest
 }
@@ -197,7 +222,8 @@ export async function readPreparedWindowsUpdate(
   pending: string,
   executable: string,
   current: string,
-  stagedDirectory?: string
+  stagedDirectory?: string,
+  markerName: 'ready.json' | 'installing.json' = 'ready.json'
 ): Promise<Prepared | undefined> {
   const infoFile = join(pending, 'update-info.json')
   if (!existsSync(infoFile)) return
@@ -206,7 +232,7 @@ export async function readPreparedWindowsUpdate(
   const canonical = installationFs.realpathSync.native(executable)
   const marker = join(
     stagedDirectory ?? join(preparedRoot(pending), preparedWindowsUpdateId(canonical, info.sha512)),
-    'ready.json'
+    markerName
   )
   if (!existsSync(marker)) return
   const receipt: Prepared = JSON.parse(await fs.readFile(marker, 'utf8'))
@@ -224,10 +250,47 @@ export async function readPreparedWindowsUpdate(
   return receipt
 }
 
+// A claimed target that is still newer than the running desktop is available only on request.
+export async function readWindowsInstallerRetry(
+  current: string
+): Promise<UpdateStatus | undefined> {
+  try {
+    const pending = await pendingDirectory()
+    if (!pending) return
+    const receipt = await readPreparedWindowsUpdate(
+      pending,
+      process.execPath,
+      current,
+      undefined,
+      'installing.json'
+    )
+    if (!receipt) return
+    await exec(resolveWindowsPowerShellExecutable(), powershellArguments(verifiedScript('')), {
+      timeout: 60_000,
+      windowsHide: true,
+      env: installerEnv(pending, receipt)
+    })
+    return {
+      state: 'ready',
+      applyKind: 'restart',
+      current,
+      latest: receipt.version,
+      artifactSha512: receipt.sha512,
+      localPath: join(pending, receipt.fileName),
+      retryInstallation: true
+    }
+  } catch (error) {
+    log.warn('Could not restore cached installer', { error: String(error) })
+    return undefined
+  }
+}
+
 // The installer keeps ownership of shortcut/registry publication, recovery and the next delta
 // basis. Start the original executable after NSIS exits, forwarding this cold launch's exact argv.
 // Claim the receipt once, so even a failed installer cannot put the user in a relaunch loop.
-const install = String.raw`
+const install =
+  stagedSize +
+  String.raw`
 $target = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:OPEN_SCIENCE_UPDATE_SOURCE))
 $temp = [IO.DriveInfo]::new([IO.Path]::GetPathRoot([IO.Path]::GetTempPath()))
 if ($temp.AvailableFreeSpace -lt ($unpacked + $lock.Length) -or $target.AvailableFreeSpace -lt $unpacked) { throw 'Insufficient installation space' }
@@ -301,15 +364,71 @@ export function startWindowsUpdateSupervisor(
   })
 }
 
-function launchInstaller(pending: string, receipt: Prepared, stage: string): Promise<boolean> {
+// NSIS owns the interactive progress window and starts the successor on success. The
+// supervisor reopens the original desktop when the user cancels or replacement fails.
+const requestedInstall = String.raw`
+$parent = [Diagnostics.Process]::GetProcessById([int]$env:OPEN_SCIENCE_UPDATE_PARENT)
+$null = $parent.Handle
+[IO.File]::WriteAllText($env:OPEN_SCIENCE_UPDATE_ACK, '')
+if (!$parent.WaitForExit(30000)) { throw 'Desktop did not exit' }
+$installed = $false
+try {
+  $arguments = if ($env:OPEN_SCIENCE_UPDATE_OPERATION) { "--updated --force-run --open-science-update-operation=$env:OPEN_SCIENCE_UPDATE_OPERATION" } else { '/S --updated' }
+  $setup = Start-Process -FilePath $file -ArgumentList $arguments -PassThru
+  $lock.Dispose()
+  $setup.WaitForExit()
+  $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($env:OPEN_SCIENCE_UPDATE_SOURCE).ProductVersion
+  $installed = $version -in @($env:OPEN_SCIENCE_UPDATE_VERSION, "$env:OPEN_SCIENCE_UPDATE_VERSION.0")
+} finally {
+  if (!$installed -and $env:OPEN_SCIENCE_UPDATE_OPERATION) {
+    $next = [Diagnostics.ProcessStartInfo]::new($env:OPEN_SCIENCE_UPDATE_SOURCE, $env:OPEN_SCIENCE_UPDATE_ARGUMENTS)
+    $next.UseShellExecute = $false
+    $next.WorkingDirectory = $env:OPEN_SCIENCE_UPDATE_LAUNCH_CWD
+    $null = [Diagnostics.Process]::Start($next)
+  }
+}
+`
+
+export async function launchRequestedWindowsUpdate(
+  status: UpdateStatus,
+  operationId?: string
+): Promise<boolean> {
+  if (!status.localPath || !(await publishWindowsDesktopVersion(status, 'installing.json')))
+    return false
+  const pending = dirname(status.localPath)
+  const receipt = await readPreparedWindowsUpdate(
+    pending,
+    process.execPath,
+    status.current,
+    undefined,
+    'installing.json'
+  )
+  if (!receipt || receipt.sha512 !== status.artifactSha512 || receipt.version !== status.latest)
+    throw new Error('The cached installer changed before installation.')
+  const stage = join(
+    preparedRoot(pending),
+    preparedWindowsUpdateId(receipt.executable, receipt.sha512)
+  )
+  if (!(await launchInstaller(pending, receipt, stage, { operationId })))
+    throw new Error('Could not launch the verified Windows installer.')
+  return true
+}
+
+function launchInstaller(
+  pending: string,
+  receipt: Prepared,
+  stage: string,
+  request?: { operationId?: string }
+): Promise<boolean> {
   // CommandLineToArgvW quoting. No user arguments are evaluated as shell source.
   const args = process.argv
     .slice(1)
     .map((arg) => '"' + arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"')
     .join(' ')
-  return startWindowsUpdateSupervisor(verifiedScript(install), stage, {
+  return startWindowsUpdateSupervisor(verifiedScript(request ? requestedInstall : install), stage, {
     ...installerEnv(pending, receipt),
-    OPEN_SCIENCE_PREPARED_ID: basename(stage),
+    OPEN_SCIENCE_PREPARED_ID: request ? undefined : basename(stage),
+    OPEN_SCIENCE_UPDATE_OPERATION: request?.operationId,
     OPEN_SCIENCE_UPDATE_PARENT: String(process.pid),
     OPEN_SCIENCE_UPDATE_LAUNCH_CWD: process.cwd(),
     OPEN_SCIENCE_UPDATE_ARGUMENTS: args

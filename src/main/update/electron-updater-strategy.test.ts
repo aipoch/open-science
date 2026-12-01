@@ -121,6 +121,38 @@ const createStrategy = (deps: ElectronUpdaterDeps): ElectronUpdaterStrategy =>
   new ElectronUpdaterStrategy({ platform: 'darwin', arch: 'arm64', ...deps })
 
 describe('ElectronUpdaterStrategy', () => {
+  it('reveals a recovered installer offline and hands it off only on explicit retry', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'windows-retry-'))
+    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const localPath = join(root, 'setup.exe')
+    await writeFile(localPath, 'cached installer')
+    const updater = new FakeUpdater()
+    const executeInstall = vi.fn(async () => {})
+    const showItemInFolder = vi.fn()
+    const strategy = createStrategy({
+      platform: 'win32',
+      updater,
+      executeInstall,
+      showItemInFolder,
+      currentVersion: '1.0.0',
+      retryInstaller: {
+        state: 'ready',
+        current: '1.0.0',
+        latest: '1.1.0',
+        localPath,
+        retryInstallation: true
+      }
+    })
+    expect(strategy.getBackgroundDownloadOffer()).toBeUndefined()
+    expect(await strategy.revealInstaller()).toBe('revealed')
+    expect(showItemInFolder).toHaveBeenCalledWith(localPath)
+    expect(executeInstall).not.toHaveBeenCalled()
+    await strategy.apply()
+    expect(executeInstall).toHaveBeenCalledOnce()
+    expect(updater.downloadUpdate).not.toHaveBeenCalled()
+    expect(updater.quitAndInstall).not.toHaveBeenCalled()
+  })
+
   it.each(['success', 'invalid-pair', 'handoff-failure'] as const)(
     'uses an admitted signed macOS patch and preserves ZIP fallback (%s)',
     async (scenario) => {

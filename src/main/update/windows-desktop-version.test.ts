@@ -9,6 +9,7 @@ import {
   claimWindowsDesktopVersion,
   preparedWindowsUpdateId,
   readPreparedWindowsUpdate,
+  readWindowsInstallerRetry,
   reclaimInstalledWindowsUpdates,
   stageWindowsDesktopVersion,
   startWindowsUpdateSupervisor
@@ -98,6 +99,16 @@ it('hands a staged update to the supervisor despite a cached blocker from an old
     sha512
   })
   expect(await readFile(status.localPath, 'utf8')).toBe('downloaded fixture')
+  extract.mockImplementationOnce((_exe, _args, _options, done) => done(null, ''))
+  expect(await readWindowsInstallerRetry(current)).toMatchObject({
+    ...status,
+    retryInstallation: true
+  })
+  expect(await readWindowsInstallerRetry(status.latest)).toBeUndefined()
+  extract.mockImplementationOnce((_exe, _args, _options, done) =>
+    done(new Error('Invalid signature'))
+  )
+  expect(await readWindowsInstallerRetry(current)).toBeUndefined()
 
   // Cancelling during extraction must leave no receipt for a subsequent cold launch.
   await rm(dirname(marker), { recursive: true })
@@ -122,7 +133,9 @@ it('hands a staged update to the supervisor despite a cached blocker from an old
   const finish = await extracting.promise
   await claimWindowsDesktopVersion(status)
   finish()
-  await expect(staging).rejects.toThrow('Could not prepare')
+  await staging
+  await stageWindowsDesktopVersion(status)
+  expect(await readPreparedWindowsUpdate(pending, process.execPath, current)).toBeUndefined()
   expect(await apply()).toBe(false)
   expect(spawn).toHaveBeenCalledTimes(2)
 })
