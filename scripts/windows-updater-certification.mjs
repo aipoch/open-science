@@ -542,14 +542,31 @@ const launchAndCheckInstalledDesktop = async (
   const portFile = join(env.OPEN_SCIENCE_USER_DATA, 'DevToolsActivePort')
   await rm(portFile, { force: true })
   const startedAt = Date.now()
+  let restartPort
+  let child
+  let diagnostics = ''
   if (operationId) {
-    // Launch the installed executable directly so the restarted Electron process inherits
-    // our isolated SDK cache as well as the same handoff and profile as the successor.
-    spawn(
+    // A handoff can restore a different profile. Connect independently of its port file.
+    const reservation = createServer()
+    await new Promise((resolve, reject) =>
+      reservation.once('error', reject).listen(0, '127.0.0.1', resolve)
+    )
+    restartPort = reservation.address().port
+    await new Promise((resolve) => reservation.close(resolve))
+    child = spawn(
       join(installDirectory, 'open-science.exe'),
-      ['--remote-debugging-port=0', '--updated', `--open-science-update-operation=${operationId}`],
-      { env, stdio: 'ignore' }
-    ).unref()
+      [
+        `--remote-debugging-port=${restartPort}`,
+        '--updated',
+        `--open-science-update-operation=${operationId}`
+      ],
+      { env, windowsHide: true }
+    )
+    for (const stream of [child.stderr, child.stdout]) {
+      stream.setEncoding('utf8').on('data', (chunk) => {
+        diagnostics = (diagnostics + chunk).slice(-4096)
+      })
+    }
   } else {
     await runProcess(
       'powershell.exe',
@@ -570,16 +587,28 @@ const launchAndCheckInstalledDesktop = async (
       }
     )
   }
-  const browser = await waitFor(
+  const connect = waitFor(
     'the restarted installed workspace',
     async () => {
-      const port = (await readFile(portFile, 'utf8')).split('\n')[0]
+      const port = restartPort ?? (await readFile(portFile, 'utf8')).split('\n')[0]
       const pages = await (await fetchWithTimeout(`http://127.0.0.1:${port}/json/list`)).json()
       if (!pages.some((target) => target.type === 'page' && target.url.startsWith('file:'))) return
       return chromium.connectOverCDP(`http://127.0.0.1:${port}`)
     },
     UPDATE_TIMEOUT_MS
   )
+  const browser = await (child
+    ? Promise.race([
+        connect,
+        observeChildExit(child).then((code) => {
+          throw new Error(`Restarted desktop exited before the workspace opened (${code}).`)
+        })
+      ]).catch((error) => {
+        throw new Error(`${error.message}\n${redactPackagedAppOutput(diagnostics)}`, {
+          cause: error
+        })
+      })
+    : connect)
   try {
     const page = browser
       .contexts()
@@ -1218,33 +1247,38 @@ const main = async () => {
       // Restart the signed installed app with its real confirmed handoff. Keep a valid
       // same-version claim in an isolated SDK cache so absence of a Retry action cannot
       // be explained by an empty cache or by ordinary cold-start reclamation.
-      const local = join(root, 'restart-local')
-      const installedConfig = buildLocalUpdaterConfig(
-        await readFile(updateConfigPath, 'utf8'),
-        assetServer.url
-      )
-      const cache = join(local, installedConfig.updaterCacheDirName)
-      const pending = join(cache, 'pending')
-      const fileName = basename(currentInstaller)
-      const sha512 = await sha512Base64(currentInstaller)
-      await mkdir(pending, { recursive: true })
-      await copyFile(currentInstaller, join(pending, fileName))
-      await writeFile(join(pending, 'update-info.json'), JSON.stringify({ fileName, sha512 }))
-      const stage = await seedPreparedFixture(
-        join(cache, 'open-science-prepared'),
-        installedExecutable,
-        currentVersion,
-        fileName,
-        'installing.json',
-        sha512
-      )
-      await launchAndCheckInstalledDesktop(
-        installDirectory,
-        { ...env, LOCALAPPDATA: local },
-        currentVersion,
-        successor.operationId
-      )
-      await stat(join(stage, 'installing.json'))
+      const originalConfig = await readFile(updateConfigPath, 'utf8')
+      const cache = await mkdtemp(join(env.LOCALAPPDATA, 'open-science-smoke-restart-'))
+      try {
+        // Scope only the updater cache. Chromium, DPAPI and the configuration lease must
+        // see the same native Windows user directories as the installer-launched desktop.
+        const config = load(buildLocalUpdaterConfig(originalConfig, assetServer.url).source)
+        await writeFile(updateConfigPath, dump({ ...config, updaterCacheDirName: basename(cache) }))
+        const pending = join(cache, 'pending')
+        const fileName = basename(currentInstaller)
+        const sha512 = await sha512Base64(currentInstaller)
+        await mkdir(pending)
+        await copyFile(currentInstaller, join(pending, fileName))
+        await writeFile(join(pending, 'update-info.json'), JSON.stringify({ fileName, sha512 }))
+        const stage = await seedPreparedFixture(
+          join(cache, 'open-science-prepared'),
+          installedExecutable,
+          currentVersion,
+          fileName,
+          'installing.json',
+          sha512
+        )
+        await launchAndCheckInstalledDesktop(
+          installDirectory,
+          env,
+          currentVersion,
+          successor.operationId
+        )
+        await stat(join(stage, 'installing.json'))
+      } finally {
+        await writeFile(updateConfigPath, originalConfig)
+        await rm(cache, { recursive: true, force: true })
+      }
       successor.installedRetrySuppressedOnRestart = true
     }
     if (options.coldLaunch) {
