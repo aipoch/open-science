@@ -1,5 +1,7 @@
-import { parseApplicationCommandError } from '../../../../shared/application-command-contract'
-import { MODEL_HTTP_DESTINATION_NOT_ALLOWED } from '../../../../shared/application-command-contract'
+import {
+  MODEL_HTTP_DESTINATION_NOT_ALLOWED,
+  parseApplicationCommandError
+} from '../../../../shared/application-command-contract'
 import { classifyFailure } from '../../../../shared/failure/classify'
 import type { ClassifiedFailure } from '../../../../shared/failure/contract'
 import { create } from 'zustand'
@@ -74,6 +76,7 @@ const reportWorkspaceOperationError = (
 ): void => {
   useWorkspaceOperationErrors.setState(
     ({ errors, failures, providerValidations, providerTargets, diagnostics }) => {
+      const code = parseApplicationCommandError(context?.rawError)?.code
       const next = { ...diagnostics }
       if (context?.operation) {
         const raw = context.rawError
@@ -91,9 +94,8 @@ const reportWorkspaceOperationError = (
           [sessionId]: classifyFailure({
             origin: 'operation',
             code:
-              parseApplicationCommandError(context?.rawError)?.code ===
-              MODEL_HTTP_DESTINATION_NOT_ALLOWED
-                ? MODEL_HTTP_DESTINATION_NOT_ALLOWED
+              code === MODEL_HTTP_DESTINATION_NOT_ALLOWED || code?.startsWith('payload-')
+                ? code
                 : context?.operation === 'resume'
                   ? 'resume-operation'
                   : undefined,

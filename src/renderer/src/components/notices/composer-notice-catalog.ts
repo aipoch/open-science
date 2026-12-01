@@ -234,6 +234,28 @@ export const reasonCatalog: Partial<Record<FailureReason, NoticePresentation>> =
     secondaryActions: ['new-session'],
     feedback: 'none'
   },
+  'internal/payload-caller-released': {
+    ...noticeCatalog.session,
+    descriptionKey: 'The local service disconnected. Reconnect and try again.',
+    primaryAction: undefined
+  },
+  'internal/payload-expired': {
+    ...noticeCatalog.session,
+    descriptionKey: 'The conversation transfer expired. Reload the conversation and try again.',
+    primaryAction: undefined
+  },
+  'internal/payload-prompt-not-sent': {
+    ...noticeCatalog.session,
+    descriptionKey: 'The message was not sent. Try again.',
+    primaryAction: undefined
+  },
+  'internal/payload-write-unconfirmed': {
+    ...noticeCatalog.session,
+    titleKey: 'Conversation storage needs attention',
+    descriptionKey:
+      'Check the conversation to see whether your message was sent before trying again.',
+    primaryAction: undefined
+  },
   'configuration/claude-cli': {
     ...noticeCatalog.configuration,
     primaryAction: 'open-agent-settings'

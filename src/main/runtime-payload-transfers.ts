@@ -27,13 +27,16 @@ const MAX_WAITING_READS = 32
 const MAX_TEMP_BYTES = 1024 * 1024 * 1024
 const IDLE_MS = 60_000
 const LIFETIME_MS = 300_000
+const EXECUTION_DEADLINE_MS = 15 * 60_000
 const SHUTDOWN_CLEANUP_MS = 1_000
 
 type Transfer = {
   id: string
   channel: string
   lease: ApplicationCallerLease
-  mode: 'invoking' | 'upload' | 'download'
+  mode: 'queued' | 'upload' | 'executing' | 'publishing' | 'download'
+  startedAt: number
+  dispatched: boolean
   bytes: number
   offset: number
   file?: FileHandle
@@ -43,8 +46,9 @@ type Transfer = {
   pending: Promise<unknown>
   releasing?: Promise<void>
   wake?: () => void
-  idleTimer: ReturnType<typeof setTimeout>
-  lifetimeTimer: ReturnType<typeof setTimeout>
+  cancelExecution?: () => void
+  idleTimer?: ReturnType<typeof setTimeout>
+  lifetimeTimer?: ReturnType<typeof setTimeout>
   abort: () => void
 }
 
@@ -106,7 +110,7 @@ export class RuntimePayloadTransfers {
       }
       const abort = (): void => {
         cleanup()
-        reject(new Error('Payload transfer caller is no longer authorized.'))
+        reject(this.callerReleased())
       }
       this.readWaiters.add(grant)
       lease.signal.addEventListener('abort', abort, { once: true })
@@ -136,10 +140,16 @@ export class RuntimePayloadTransfers {
       throw new Error('Transfer requests cannot contain command arguments.')
     if (request && request.kind !== 'upload') {
       const entry = this.entries.get(request.snapshotId)
-      if (!entry || entry.lease !== lease || entry.channel !== channel || entry.closed)
-        throw new Error('Payload transfer is no longer available.')
+      if (!entry || entry.lease !== lease || entry.channel !== channel || entry.closed) {
+        if (request.kind === 'read' && !RUNTIME_PAYLOAD_READ_CHANNELS.has(channel))
+          throw this.writeUnconfirmed()
+        throw new ApplicationCommandError(
+          'payload-expired',
+          'Payload transfer is no longer available.'
+        )
+      }
       if (request.kind === 'release') {
-        await this.release(entry)
+        await this.release(entry, entry.mode === 'download' ? undefined : 'client-release')
         return null
       }
       try {
@@ -183,21 +193,19 @@ export class RuntimePayloadTransfers {
             return { nextOffset: entry.offset }
           }
           if (entry.offset !== entry.bytes) throw new Error('Payload upload is incomplete.')
-          entry.mode = 'invoking'
           const byteLength = entry.bytes
           // Reserve admission before materializing arguments, while retaining their original length.
           this.reserve(entry, MAX_RUNTIME_PAYLOAD_BYTES)
           const uploaded = await this.readUploadedArguments(entry, caller, byteLength)
           if (!Array.isArray(uploaded)) throw new Error('Invalid uploaded command arguments.')
-          this.authorize(caller, lease, entry)
-          return this.publish(entry, await dispatch(uploaded), caller)
+          return this.execute(entry, caller, uploaded, dispatch)
         })
       } catch (error) {
         await this.release(entry)
         throw error
       } finally {
         // A completed download stays immutable until the client acknowledges the final page.
-        if (entry.mode === 'invoking') await this.release(entry)
+        if (request.kind === 'commit' && entry.mode !== 'download') await this.release(entry)
       }
     }
     if (request?.kind === 'upload' && !RUNTIME_PAYLOAD_UPLOAD_CHANNELS.has(channel))
@@ -229,7 +237,7 @@ export class RuntimePayloadTransfers {
         if (readBytes === undefined) {
           // Reserve the largest supported result before committing a domain mutation.
           this.reserve(entry, MAX_RUNTIME_PAYLOAD_BYTES)
-          return this.publish(entry, await dispatch(args), caller)
+          return this.execute(entry, caller, args, dispatch)
         }
         return this.publish(entry, readResult, caller, readBytes)
       })
@@ -237,7 +245,7 @@ export class RuntimePayloadTransfers {
       await this.release(entry)
       throw error
     } finally {
-      if (entry.mode === 'invoking') await this.release(entry)
+      if (entry.mode !== 'upload' && entry.mode !== 'download') await this.release(entry)
     }
   }
 
@@ -265,8 +273,28 @@ export class RuntimePayloadTransfers {
   }
 
   private authorize(caller: CallerContext, lease: ApplicationCallerLease, entry?: Transfer): void {
-    if (!lease.isCurrent() || !caller.isAuthorizationCurrent() || entry?.closed)
-      throw new Error('Payload transfer caller is no longer authorized.')
+    if (!lease.isCurrent() || !caller.isAuthorizationCurrent())
+      throw entry?.dispatched ? this.writeUnconfirmed() : this.callerReleased()
+    if (entry?.closed)
+      throw entry.dispatched
+        ? this.writeUnconfirmed()
+        : new ApplicationCommandError('payload-expired', 'Payload transfer is no longer available.')
+  }
+
+  private callerReleased(): ApplicationCommandError {
+    return new ApplicationCommandError(
+      'payload-caller-released',
+      'Payload transfer caller is no longer authorized.'
+    )
+  }
+
+  private writeUnconfirmed(cause?: unknown): ApplicationCommandError {
+    return new ApplicationCommandError(
+      'payload-write-unconfirmed',
+      'The result of the submitted operation could not be confirmed.',
+      undefined,
+      { cause }
+    )
   }
 
   private admitRead(
@@ -292,7 +320,7 @@ export class RuntimePayloadTransfers {
       }
       const abort = (): void => {
         cleanup()
-        reject(new Error('Payload transfer caller is no longer authorized.'))
+        reject(this.callerReleased())
         this.drainReadTransfers()
       }
       const waiter: ReadTransferWaiter = {
@@ -329,27 +357,26 @@ export class RuntimePayloadTransfers {
   private admit(channel: string, lease: ApplicationCallerLease): Transfer {
     if (this.entries.size >= MAX_TRANSFERS)
       throw new Error('Payload transfer capacity is temporarily unavailable.')
-    const expire = (): void => {
-      void this.release(entry).catch(() => logger.warn('temporary payload cleanup failed'))
+    const close = (reason: 'expired' | 'caller-release'): void => {
+      void this.release(entry, reason).catch(() => logger.warn('temporary payload cleanup failed'))
     }
     const entry: Transfer = {
       id: randomUUID(),
       channel,
       lease,
-      mode: 'invoking',
+      mode: 'queued',
+      startedAt: Date.now(),
+      dispatched: false,
       bytes: 0,
       offset: 0,
       busy: false,
       closed: false,
       pending: Promise.resolve(),
-      abort: expire,
-      idleTimer: setTimeout(expire, IDLE_MS),
-      lifetimeTimer: setTimeout(expire, LIFETIME_MS)
+      abort: () => close('caller-release')
     }
-    entry.idleTimer.unref()
-    entry.lifetimeTimer.unref()
+    this.startLifetime(entry)
     this.entries.set(entry.id, entry)
-    lease.signal.addEventListener('abort', expire, { once: true })
+    lease.signal.addEventListener('abort', entry.abort, { once: true })
     return entry
   }
 
@@ -375,10 +402,72 @@ export class RuntimePayloadTransfers {
       return await pending
     } finally {
       entry.busy = false
-      if (!entry.closed) {
-        entry.idleTimer = setTimeout(entry.abort, IDLE_MS)
+      if (!entry.closed && (entry.mode === 'upload' || entry.mode === 'download')) {
+        entry.idleTimer = setTimeout(() => this.expire(entry), IDLE_MS)
         entry.idleTimer.unref()
       }
+    }
+  }
+
+  private expire(entry: Transfer): void {
+    void this.release(entry, 'expired').catch(() => logger.warn('temporary payload cleanup failed'))
+  }
+
+  private startLifetime(entry: Transfer): void {
+    clearTimeout(entry.lifetimeTimer)
+    entry.lifetimeTimer = setTimeout(() => this.expire(entry), LIFETIME_MS)
+    entry.lifetimeTimer.unref()
+  }
+
+  private async execute(
+    entry: Transfer,
+    caller: CallerContext,
+    args: readonly unknown[],
+    dispatch: (args: readonly unknown[]) => Promise<unknown>
+  ): Promise<unknown> {
+    this.authorize(caller, entry.lease, entry)
+    clearTimeout(entry.lifetimeTimer)
+    entry.mode = 'executing'
+    entry.dispatched = true
+    const cancellation = Promise.withResolvers<never>()
+    const cancelled = this.writeUnconfirmed()
+    entry.cancelExecution = () => cancellation.reject(cancelled)
+    const deadline = setTimeout(() => {
+      void this.release(entry, 'execution-deadline').catch(() =>
+        logger.warn('temporary payload cleanup failed')
+      )
+    }, EXECUTION_DEADLINE_MS)
+    deadline.unref()
+
+    let result: unknown
+    try {
+      // The domain command owns its commit and locks. Once arguments are materialized it no
+      // longer needs the transfer file, so cancellation can free capacity without awaiting it.
+      const operation = (async () => {
+        try {
+          return await dispatch(args)
+        } catch (error) {
+          if (!entry.closed && entry.lease.isCurrent() && caller.isAuthorizationCurrent())
+            throw error
+          cancelled.cause = error
+          logger.warn('runtime payload command failed after losing transfer authority', {
+            channel: entry.channel,
+            code: error instanceof ApplicationCommandError ? error.code : 'command-failed'
+          })
+          throw cancelled
+        }
+      })()
+      result = await Promise.race([operation, cancellation.promise])
+    } finally {
+      clearTimeout(deadline)
+      entry.cancelExecution = undefined
+    }
+    try {
+      return await this.publish(entry, result, caller)
+    } catch (error) {
+      throw error instanceof ApplicationCommandError && error.code === 'payload-write-unconfirmed'
+        ? error
+        : this.writeUnconfirmed(error)
     }
   }
 
@@ -408,6 +497,8 @@ export class RuntimePayloadTransfers {
     const serialized = encoded ?? stringifyRpcJson(result ?? null)
     const bytes = Buffer.byteLength(serialized)
     if (bytes <= RUNTIME_PAYLOAD_INLINE_BYTES) return result
+    entry.mode = 'publishing'
+    this.startLifetime(entry)
     if (bytes > entry.bytes) this.reserve(entry, bytes)
     if (!entry.file) await this.createFile(entry)
     // The JSON string captures one immutable revision before asynchronous file writes begin.
@@ -499,9 +590,24 @@ export class RuntimePayloadTransfers {
     }
   }
 
-  private release(entry: Transfer): Promise<void> {
+  private release(
+    entry: Transfer,
+    reason?: 'expired' | 'caller-release' | 'client-release' | 'execution-deadline'
+  ): Promise<void> {
     if (entry.releasing) return entry.releasing
+    if (!entry.closed && reason) {
+      const context = {
+        channel: entry.channel,
+        phase: entry.mode,
+        reason,
+        elapsedMs: Date.now() - entry.startedAt,
+        dispatched: entry.dispatched
+      }
+      if (reason === 'execution-deadline') logger.warn('runtime payload transfer closed', context)
+      else logger.info('runtime payload transfer closed', context)
+    }
     entry.closed = true
+    entry.cancelExecution?.()
     entry.wake?.()
     clearTimeout(entry.idleTimer)
     clearTimeout(entry.lifetimeTimer)

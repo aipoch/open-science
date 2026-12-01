@@ -644,7 +644,7 @@ it('bounds waiting reads, removes cancelled callers and rechecks authority befor
 })
 
 it.each(['inline', 'upload'])(
-  'does not expire a busy %s mutation as an idle transfer',
+  'allows a busy %s mutation to outlive the transfer deadline and expires its result independently',
   async (mode) => {
     vi.useFakeTimers()
     const client = caller()
@@ -680,7 +680,7 @@ it.each(['inline', 'upload'])(
     )
     const outcome = Promise.allSettled([pending])
     await started
-    await vi.advanceTimersByTimeAsync(60_001)
+    await vi.advanceTimersByTimeAsync(300_001)
     finish()
     const [settled] = await outcome
     expect(settled.status).toBe('fulfilled')
@@ -697,7 +697,7 @@ it.each(['inline', 'upload'])(
         snapshotId: result.$payload.snapshotId,
         offset: 0
       })
-    ).rejects.toThrow('no longer available')
+    ).rejects.toMatchObject({ code: 'payload-write-unconfirmed' })
   }
 )
 
@@ -738,8 +738,63 @@ it.each(['inline', 'upload'])(
   }
 )
 
-it('bounds shutdown cleanup when an uploaded command ignores cancellation', async () => {
+it('releases the executing document queue and global capacity at the independent deadline', async () => {
   vi.useFakeTimers()
+  const client = caller('slow-writer')
+  const started = Promise.withResolvers<void>()
+  const dispatch = Promise.withResolvers<unknown>()
+  client.dispatch.mockImplementationOnce(() => {
+    started.resolve()
+    return dispatch.promise
+  })
+  const running = client.invoke('sessions:edit-details')
+  const rejected = expect(running).rejects.toMatchObject({ code: 'payload-write-unconfirmed' })
+  await started.promise
+  await vi.advanceTimersByTimeAsync(15 * 60_000 - 1_000)
+  const queued = client.invoke('sessions:save-session', [], { kind: 'upload', byteLength: 2 })
+  const uploads = await Promise.all(
+    ['other-a', 'other-b'].map((id) =>
+      caller(id).invoke('sessions:save-session', [], { kind: 'upload', byteLength: 2 })
+    )
+  )
+  expect(uploads).toHaveLength(2)
+  const extra = caller('replacement')
+  await expect(extra.invoke('sessions:edit-details')).rejects.toThrow('capacity')
+  try {
+    await vi.advanceTimersByTimeAsync(1_000)
+    await rejected
+    await expect(queued).resolves.toHaveProperty('$payload')
+    await expect(extra.invoke('sessions:edit-details')).resolves.toEqual([])
+    expect(client.dispatch).toHaveBeenCalledOnce()
+  } finally {
+    // A late result cannot restore the expired transfer or reclaim its admission slot.
+    dispatch.resolve('late result')
+    await Promise.allSettled([running, queued])
+  }
+})
+
+it('preserves a domain rejection alongside a simultaneous caller revocation', async () => {
+  const client = caller()
+  const started = Promise.withResolvers<void>()
+  const dispatch = Promise.withResolvers<unknown>()
+  client.dispatch.mockImplementationOnce(() => {
+    started.resolve()
+    return dispatch.promise
+  })
+  const running = client.invoke('sessions:edit-details')
+  const businessError = new Error('The session revision was changed by another writer.')
+  const rejected = expect(running).rejects.toMatchObject({
+    code: 'payload-write-unconfirmed',
+    cause: businessError
+  })
+  await started.promise
+  client.disconnect()
+  dispatch.reject(businessError)
+  await rejected
+  expect(client.dispatch).toHaveBeenCalledOnce()
+})
+
+it('releases uploaded transfer files on disconnect while the domain command remains pending', async () => {
   const client = caller()
   const { $payload } = runtimePayloadDescriptorSchema.parse(
     await client.invoke('sessions:save-session', [], {
@@ -773,20 +828,15 @@ it('bounds shutdown cleanup when an uploaded command ignores cancellation', asyn
     })
   ])
   await started
-  leases.dispose()
-  let settled = false
-  const shutdown = owner.settleReleased().then(() => {
-    settled = true
-  })
+  client.disconnect()
   try {
-    await vi.advanceTimersByTimeAsync(1_500)
-    expect(settled).toBe(true)
+    await expect(operation).resolves.toEqual([
+      { status: 'rejected', reason: expect.objectContaining({ code: 'payload-write-unconfirmed' }) }
+    ])
+    expect(await readdir(root)).toEqual([])
   } finally {
     finish()
-    await operation
-    await shutdown
   }
-  expect(await readdir(root)).toEqual([])
 })
 
 it('commits uploads when payload-sized buffer allocations are unavailable', async () => {
