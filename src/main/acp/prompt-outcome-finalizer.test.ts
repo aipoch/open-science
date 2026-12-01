@@ -130,27 +130,32 @@ const stopped = (
 })
 
 describe('AcpPromptOutcomeFinalizer', () => {
-  it('persists the lost Notebook authority on a cancelled terminal', async () => {
-    const harness = createHarness()
-    harness.handles.interruptionCause = 'notebook-authority-lost'
-    harness.handles.commitTerminal = vi.fn(async (event) => {
-      harness.events.push(event)
-    })
-    harness.interactions.captureTerminal(harness.interaction, 'cancelled')
+  it.each([true, false])(
+    'preserves lost Notebook authority with commitTerminal=%s',
+    async (commitTerminal) => {
+      const harness = createHarness()
+      harness.handles.interruptionCause = 'notebook-authority-lost'
+      if (commitTerminal) {
+        harness.handles.commitTerminal = vi.fn(async (event) => {
+          harness.events.push(event)
+        })
+      }
+      harness.interactions.captureTerminal(harness.interaction, 'cancelled')
 
-    await new AcpPromptOutcomeFinalizer().finalize(
-      harness.handles,
-      stopped({ stopReason: 'cancelled' })
-    )
+      await new AcpPromptOutcomeFinalizer().finalize(
+        harness.handles,
+        stopped({ stopReason: 'cancelled' })
+      )
 
-    expect(harness.events).toContainEqual(
-      expect.objectContaining({
-        kind: 'stop',
-        text: 'cancelled',
-        interruptionCause: 'notebook-authority-lost'
-      })
-    )
-  })
+      expect(harness.events).toContainEqual(
+        expect.objectContaining({
+          kind: 'stop',
+          text: 'cancelled',
+          interruptionCause: 'notebook-authority-lost'
+        })
+      )
+    }
+  )
 
   it('starts terminal retries only after releasing interaction and the admission callback', async () => {
     const h = createHarness()
