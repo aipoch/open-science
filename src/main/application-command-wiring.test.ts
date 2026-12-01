@@ -99,7 +99,7 @@ describe('production application command wiring', () => {
   it('constructs Session package desktop once with shared owners and retains lifecycle bindings', () => {
     const source = domainCompact('session-packages')
     expect(source).toContain(
-      'const sessionPackageDesktop = createSessionPackageDesktop({ sessionPackageService, translate, archiveCoordinator, applicationEvents, projectRepository, sessionRepository, isPackageHandoffHeld: () => packageHandoffHeld.current, cancelBrowserTransfer: (id) => browserPackageImport.cancel(id), onSensitiveContentFailure: rememberSensitiveContentFailure })'
+      'const sessionPackageDesktop = createSessionPackageDesktop({ sessionPackageService, exportReceiptProfile: resolveConfigRoot(), translate, archiveCoordinator, applicationEvents, projectRepository, sessionRepository, isPackageHandoffHeld: () => packageHandoffHeld.current, cancelBrowserTransfer: (id) => browserPackageImport.cancel(id), onSensitiveContentFailure: rememberSensitiveContentFailure })'
     )
     expect(occurrences(source, 'createSessionPackageDesktop(')).toBe(1)
     expect(source).toContain(
@@ -458,11 +458,14 @@ describe('production application command wiring', () => {
       between(ipcSource, '    applicationCommands: {', '    applicationEvents,')
     )
     expect(returnedViews).toContain('beginStopping: applicationCommandComposition.beginStopping')
+    expect(returnedViews).toContain(
+      'holdUpdateAdmission: applicationCommandComposition.holdUpdateAdmission'
+    )
     expect(returnedViews).toContain('localWeb: applicationCommandComposition.localWeb')
     expect(returnedViews).toContain('remoteWeb: applicationCommandComposition.remoteWeb')
     expect(returnedViews).toContain('task: applicationCommandComposition.task')
     expect(returnedViews).toContain('desktop: applicationCommandComposition.desktop')
-    expect(occurrences(returnedViews, 'applicationCommandComposition.')).toBe(5)
+    expect(occurrences(returnedViews, 'applicationCommandComposition.')).toBe(6)
   })
 
   it('shares one Electron page preview resolver with the production Reviewer owner', () => {
