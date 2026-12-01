@@ -130,7 +130,8 @@ it('checks npm replacement against live installation leases in other Profiles wi
   cleanup.push(async () => lease.release())
   const env = { OPEN_SCIENCE_INSTALLATION_STATE_ROOT: installationState }
   const core = await connectMcp(profile, env, cli, 'core')
-  const check = () => core.callTool({ name: 'check_service_upgrade', arguments: {} })
+  const check = (): ReturnType<Client['callTool']> =>
+    core.callTool({ name: 'check_service_upgrade', arguments: {} })
 
   expect((await check()).structuredContent).toMatchObject({
     result: {
@@ -194,7 +195,6 @@ it('reports authenticated restart admission for a running npm installation occup
   cleanup.push(() => rm(installations, { recursive: true, force: true }))
   const env = { OPEN_SCIENCE_INSTALLATION_STATE_ROOT: installations }
   const ownerGeneration = '042a3798-beda-4e60-9d8a-179223668d45'
-  let serviceGeneration: string
   const agent = await resourceAgents(
     (request, response) => {
       expect(request.method).toBe('GET')
@@ -231,7 +231,7 @@ it('reports authenticated restart admission for a running npm installation occup
     agent.profile,
     installations
   )
-  serviceGeneration = lease.identity.generation
+  const serviceGeneration = lease.identity.generation
   cleanup.push(async () => lease.release())
   const { port } = JSON.parse(await readFile(join(agent.profile, 'web-service.json'), 'utf8'))
   await writeFile(
@@ -271,7 +271,8 @@ it('reports only the grouped MCP processes whose actual tool lists the host has 
   const literature = await connectMcp(profile, undefined, cli, 'literature')
   await core.listTools()
   await research.listTools()
-  const read = () => core.callTool({ name: 'list_capabilities', arguments: {} })
+  const read = (): ReturnType<Client['callTool']> =>
+    core.callTool({ name: 'list_capabilities', arguments: {} })
   const partial = (await read()).structuredContent
   expect(partial).toMatchObject({
     result: { mcp: { groups: { core: { toolsListed: true }, research: { toolsListed: true } } } }
