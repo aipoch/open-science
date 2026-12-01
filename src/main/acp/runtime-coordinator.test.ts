@@ -1558,6 +1558,7 @@ describe('AcpRuntimeCoordinator', () => {
             sessionIds: [profile?.sessionId ?? 'unscoped'],
             callbacks
           })
+          if (!profile) fake.setStateSilently({ status: 'idle' })
           fake.captureBackend.mockReturnValue({ framework: { id: 'codebuddy' } } as never)
           created.push(fake)
           return fake.runtime
@@ -1583,6 +1584,7 @@ describe('AcpRuntimeCoordinator', () => {
         coordinator.createSession(request),
         coordinator.createSession(request)
       ])
+      if (selection === 'default') expect(coordinator.getState().status).toBe('connected')
       expect(a.sessionId).not.toBe('unscoped')
       expect(b.sessionId).not.toBe(a.sessionId)
       const owners = created.filter((fake) => fake.createSession.mock.calls.length > 0)

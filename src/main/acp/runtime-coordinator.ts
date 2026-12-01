@@ -2887,15 +2887,11 @@ class AcpRuntimeCoordinator {
     // belong to one primary Session, even when provider, model, and working directory are identical.
     const scopeId = isolate ? (sessionId ?? randomUUID()) : undefined
     const key = this.targetRuntimeKey(target, scopeId)
-    if (
-      scopedDefault === 'codebuddy' &&
-      this.activeRuntime?.getSnapshot().status === 'connected' &&
-      this.activeRuntime.captureBackend().framework.id === 'codebuddy'
-    ) {
-      const warm = this.activeRuntime
+    if (defaultRuntime && scopedDefault === 'codebuddy') {
+      // The scoped executor becomes the default Session owner even on the first cold start.
       this.activeRuntime = undefined
-      this.isolatedRuntimes.add(warm)
-      await this.retireUnusedTargetedRuntime(warm)
+      this.isolatedRuntimes.add(defaultRuntime)
+      await this.retireUnusedTargetedRuntime(defaultRuntime)
     }
     const existing = this.targetedRuntimes.get(key)
     if (existing && this.runtimes.has(existing) && !this.retiredRuntimes.has(existing)) {

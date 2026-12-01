@@ -14,6 +14,7 @@ import {
   SKILL_RUNTIME_ALLOWED_NAMES_ENV,
   SKILL_RUNTIME_ROOT_ENV
 } from '../skills/runtime-mcp-server'
+import { writeAgentConfigFiles } from '../settings/agent-config-files'
 import * as profiles from '../settings/codebuddy-profile'
 import { createCodeBuddyFramework } from './codebuddy'
 
@@ -29,6 +30,33 @@ const provider = {
 }
 
 describe('codebuddy framework', () => {
+  it('materializes subscription settings in the session profile while retaining the regional account home', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'codebuddy-subscription-'))
+    try {
+      const session = { projectId: 'project', sessionId: 'session' }
+      const config = createCodeBuddyFramework().prepareModelConfig(
+        {
+          type: 'codebuddy-subscription',
+          codeBuddySite: 'internal',
+          codeBuddyAuthMode: 'isolated',
+          model: 'model'
+        },
+        { storageRoot: root, executablePath: 'codebuddy', codeBuddySession: session }
+      )
+      const dest = join(codeBuddyProfileDir(root, session.projectId, session.sessionId), 'internal')
+      expect(config.env).toMatchObject({
+        CODEBUDDY_CONFIG_DIR: dest,
+        HOME: join(root, 'codebuddy-cn')
+      })
+      await writeAgentConfigFiles(config.configFiles)
+      expect(JSON.parse(await readFile(join(dest, 'settings.json'), 'utf8'))).toMatchObject({
+        permissions: { deny: ['WebFetch', 'WebSearch'] }
+      })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('restores a legacy transcript with its tool results once and deletes only its owned profile', async () => {
     const root = await mkdtemp(join(tmpdir(), 'codebuddy-history-'))
     try {
