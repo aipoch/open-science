@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { StrictMode } from 'react'
+import { useThemeStore } from '@/stores/theme-store'
 import { literatureItemInputSchema } from '@aipoch/literature-library/item'
 import type { LiteratureItemView } from '@aipoch/literature-library/contracts'
 import {
@@ -13,6 +14,7 @@ import { LiteratureOverview } from './LiteratureOverview'
 
 const studySnapshot = vi.fn()
 const readOverview = vi.fn()
+const saveBlobFile = vi.fn()
 const { render } = createLiteratureTestRenderer({
   get api() {
     return window.api
@@ -70,6 +72,44 @@ const result: LiteratureOverviewResult = {
     limitations: null
   }
 }
+const topicResult: LiteratureOverviewResult = {
+  ...result,
+  mindMap: {
+    question: [
+      {
+        label: 'Survival benefit',
+        detail: 'The trial asks whether treatment improves survival.',
+        evidence: { kind: 'abstract', quote: 'Treatment may improve survival.' }
+      }
+    ],
+    population: [
+      {
+        label: 'Adults with condition',
+        detail: 'Adults were recruited for the trial.',
+        evidence: {
+          kind: 'passage',
+          quote: 'Adult participants were recruited.',
+          pageStart: 2,
+          pageEnd: 2
+        }
+      }
+    ],
+    methods: [
+      {
+        label: 'Randomized allocation',
+        detail: 'Participants were randomly assigned.',
+        evidence: {
+          kind: 'passage',
+          quote: 'Participants were randomly assigned.',
+          pageStart: 3,
+          pageEnd: 4
+        }
+      }
+    ],
+    results: [],
+    limitations: []
+  }
+}
 const pdfResult: LiteratureOverviewResult = {
   ...result,
   sourceKey: literatureOverviewSource(pdfOnly).key,
@@ -77,6 +117,12 @@ const pdfResult: LiteratureOverviewResult = {
 }
 
 beforeEach(() => {
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+    configurable: true,
+    value: vi.fn()
+  })
+  useThemeStore.getState().setPreference('light')
+  saveBlobFile.mockReset().mockResolvedValue({ saved: true })
   studySnapshot.mockReset().mockResolvedValue(result)
   readOverview
     .mockReset()
@@ -84,6 +130,7 @@ beforeEach(() => {
   Object.defineProperty(window, 'api', {
     configurable: true,
     value: {
+      saveBlobFile,
       literature: {
         studySnapshot: (request: { mode?: string }) =>
           request.mode === 'read' ? readOverview(request) : studySnapshot(request)
@@ -91,12 +138,345 @@ beforeEach(() => {
     }
   })
 })
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
 const clickGenerate = (): void => {
   fireEvent.click(screen.getByRole('button', { name: 'Generate overview' }))
 }
 
+const mockExportCanvas = (): void => {
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    clearRect: vi.fn(),
+    fillRect: vi.fn(),
+    fillStyle: '',
+    measureText: (text: string) => ({ width: Array.from(text).length * 7 }),
+    getImageData: () => ({ data: new Uint8ClampedArray([20, 30, 40, 255]) })
+  } as unknown as CanvasRenderingContext2D)
+}
+
 describe('Paper overview in reference details', () => {
+  it('retains selection, zoom and scroll across views and reveals only newly selected details', async () => {
+    readOverview.mockResolvedValue(topicResult)
+    render(<LiteratureOverview item={item} />)
+    await screen.findByText('Does it work?')
+    fireEvent.click(screen.getByRole('radio', { name: 'Mind map' }))
+    const topic = screen.getByRole('button', { name: 'Survival benefit' })
+    topic.focus()
+    fireEvent.click(topic)
+    expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(topic)
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    const region = screen.getByRole('region', { name: 'Mind map' })
+    const canvas = region.firstElementChild as HTMLElement
+    region.scrollLeft = 140
+    region.scrollTop = 30
+    fireEvent.scroll(region)
+    fireEvent.click(screen.getByRole('radio', { name: 'Text' }))
+    expect(screen.queryByRole('button', { name: 'Survival benefit' })).toBeNull()
+    fireEvent.click(screen.getByRole('radio', { name: 'Mind map' }))
+    expect(screen.getByRole('button', { name: 'Survival benefit' })).toBe(topic)
+    expect(topic.getAttribute('aria-expanded')).toBe('true')
+    expect(canvas.style.fontSize).toBe('17.5px')
+    expect(region.scrollLeft).toBe(140)
+    expect(region.scrollTop).toBe(30)
+    expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalledTimes(1)
+    expect(readOverview).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows five collapsed branches with the paper title and keeps selection across theme changes', async () => {
+    readOverview.mockResolvedValue(result)
+    render(<LiteratureOverview item={item} />)
+    await screen.findByText('Does it work?')
+    fireEvent.click(screen.getByRole('radio', { name: 'Mind map' }))
+    expect(screen.getByRole('img', { name: 'Paper' }).getAttribute('title')).toBe('Paper')
+    expect(screen.queryByText('Does it work?')).toBeNull()
+    for (const heading of [
+      'Research question',
+      'Study population',
+      'Research methods',
+      'Main findings',
+      'Study limitations'
+    ]) {
+      expect(screen.getByRole('button', { name: heading }).getAttribute('aria-expanded')).toBe(
+        'false'
+      )
+    }
+    const question = screen.getByRole('button', { name: 'Research question' })
+    fireEvent.click(question)
+    expect(question.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByRole('region', { name: 'Research question' }).textContent).toContain(
+      'Does it work?'
+    )
+    act(() => useThemeStore.getState().setPreference('dark'))
+    expect(screen.getByRole('region', { name: 'Research question' }).textContent).toContain(
+      'Does it work?'
+    )
+    act(() => useThemeStore.getState().setPreference('light'))
+    fireEvent.click(question)
+    expect(screen.queryByRole('region', { name: 'Research question' })).toBeNull()
+    expect(readOverview).toHaveBeenCalledTimes(1)
+    expect(studySnapshot).not.toHaveBeenCalled()
+  })
+
+  it('shows article labels immediately and opens detail, quote and source through native child buttons', async () => {
+    readOverview.mockResolvedValue(topicResult)
+    render(<LiteratureOverview item={item} />)
+    await screen.findByText('Does it work?')
+    fireEvent.click(screen.getByRole('radio', { name: 'Mind map' }))
+    for (const label of ['Survival benefit', 'Adults with condition', 'Randomized allocation']) {
+      const button = screen.getByRole('button', { name: label })
+      expect(button.tagName).toBe('BUTTON')
+      expect(button.getAttribute('aria-expanded')).toBe('false')
+    }
+    expect(screen.queryByText('Regenerate the overview to add article-specific topics.')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Survival benefit' }))
+    const detail = screen.getByRole('region', { name: 'Survival benefit' })
+    expect(detail.textContent).toContain('The trial asks whether treatment improves survival.')
+    expect(detail.querySelector('blockquote')?.textContent).toBe('Treatment may improve survival.')
+    expect(detail.querySelector('figcaption')?.textContent).toBe('Abstract')
+    fireEvent.click(screen.getByRole('button', { name: 'Adults with condition' }))
+    expect(screen.getByRole('region', { name: 'Adults with condition' }).textContent).toContain(
+      'Page 2'
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Randomized allocation' }))
+    expect(screen.getByRole('region', { name: 'Randomized allocation' }).textContent).toContain(
+      'Pages 3–4'
+    )
+    expect(studySnapshot).not.toHaveBeenCalled()
+  })
+
+  it('keeps legacy results readable and waits for explicit regeneration to add article topics', async () => {
+    readOverview.mockResolvedValue(result)
+    studySnapshot.mockResolvedValue(topicResult)
+    render(<LiteratureOverview item={item} />)
+    await screen.findByText('Does it work?')
+    fireEvent.click(screen.getByRole('radio', { name: 'Mind map' }))
+    expect(screen.getByText('Regenerate the overview to add article-specific topics.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Research question' }))
+    expect(studySnapshot).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }))
+    await screen.findByRole('button', { name: 'Survival benefit' })
+    expect(screen.queryByRole('region', { name: 'Research question' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Survival benefit' }))
+    studySnapshot.mockResolvedValue({
+      ...topicResult,
+      mindMap: { ...topicResult.mindMap!, question: [] }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Survival benefit' })).toBeNull()
+    )
+    expect(screen.queryByText('Treatment may improve survival.')).toBeNull()
+    expect(studySnapshot).toHaveBeenCalledTimes(2)
+  })
+
+  it('switches the saved overview locally, retains provenance and recovers after regeneration failure', async () => {
+    readOverview.mockResolvedValue(result)
+    render(<LiteratureOverview item={item} />)
+    await screen.findByText('Does it work?')
+    const mindMap = screen.getByRole('radio', { name: 'Mind map' })
+    fireEvent.click(mindMap)
+    fireEvent.click(screen.getByRole('button', { name: 'Research question' }))
+    expect(mindMap.getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByText('Based on abstract')).toBeTruthy()
+    expect(screen.getByText('Model', { exact: false }).textContent).toContain('test-model')
+    expect(studySnapshot).not.toHaveBeenCalled()
+    expect(readOverview).toHaveBeenCalledTimes(1)
+    studySnapshot.mockRejectedValueOnce(new Error('Failed regeneration'))
+    fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }))
+    await screen.findByRole('alert')
+    expect(screen.getByRole('region', { name: 'Research question' }).textContent).toContain(
+      'Does it work?'
+    )
+    fireEvent.click(screen.getByRole('radio', { name: 'Text' }))
+    expect(screen.getByText('Does it work?', { selector: 'dd' })).toBeTruthy()
+    expect(screen.getByText('Not reported in the available source')).toBeTruthy()
+    expect(studySnapshot).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await screen.findByRole('button', { name: 'Regenerate' })
+    expect(studySnapshot).toHaveBeenCalledTimes(2)
+  })
+
+  it('uses a readable empty-field fallback in either overview view', async () => {
+    readOverview.mockResolvedValue({ ...result, sections: { ...result.sections, question: '  ' } })
+    render(<LiteratureOverview item={item} />)
+    await waitFor(() =>
+      expect(
+        screen.getAllByText('Not reported in the available source', { selector: 'dd' })
+      ).toHaveLength(2)
+    )
+    fireEvent.click(screen.getByRole('radio', { name: 'Mind map' }))
+    expect(screen.queryByText('Not reported in the available source')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Study limitations' }))
+    expect(screen.getByRole('region', { name: 'Study limitations' }).textContent).toContain(
+      'Not reported in the available source'
+    )
+    fireEvent.click(screen.getByRole('radio', { name: 'Text' }))
+    expect(
+      screen.getAllByText('Not reported in the available source', { selector: 'dd' })
+    ).toHaveLength(2)
+  })
+
+  it('keeps the pending export lock when regeneration replaces article topics', async () => {
+    mockExportCanvas()
+    let finishSave!: (value: { saved: boolean }) => void
+    saveBlobFile.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishSave = resolve
+        })
+    )
+    readOverview.mockResolvedValue(topicResult)
+    studySnapshot.mockResolvedValue({
+      ...topicResult,
+      mindMap: { ...topicResult.mindMap!, question: [] }
+    })
+    render(<LiteratureOverview item={item} />)
+    await screen.findByText('Does it work?')
+    fireEvent.click(screen.getByRole('radio', { name: 'Mind map' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Export full overview as SVG' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Survival benefit' })).toBeNull()
+    )
+    const download = screen.getByRole('button', { name: 'Export full overview as SVG' })
+    expect(download).toHaveProperty('disabled', true)
+    act(() => {
+      download.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    expect(saveBlobFile).toHaveBeenCalledTimes(1)
+    await act(async () => finishSave({ saved: true }))
+    expect(download).toHaveProperty('disabled', false)
+  })
+
+  it.each([true, false])(
+    'preserves the export lock across view switches and permits another export after saved=%s',
+    async (saved) => {
+      mockExportCanvas()
+      const pendingSave = Promise.withResolvers<{ saved: boolean }>()
+      saveBlobFile.mockReturnValueOnce(pendingSave.promise)
+      readOverview.mockResolvedValue(topicResult)
+      render(<LiteratureOverview item={item} />)
+      await screen.findByText('Does it work?')
+      fireEvent.click(screen.getByRole('radio', { name: 'Mind map' }))
+      const download = screen.getByRole('button', { name: 'Export full overview as SVG' })
+      act(() => {
+        download.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+        download.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      })
+      fireEvent.click(screen.getByRole('radio', { name: 'Text' }))
+      expect(screen.queryByRole('button', { name: 'Export full overview as SVG' })).toBeNull()
+      fireEvent.click(screen.getByRole('radio', { name: 'Mind map' }))
+      const remountedDownload = screen.getByRole('button', { name: 'Export full overview as SVG' })
+      expect(remountedDownload).toHaveProperty('disabled', true)
+      act(() => {
+        remountedDownload.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+        remountedDownload.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      })
+      expect(saveBlobFile).toHaveBeenCalledTimes(1)
+      fireEvent.click(screen.getByRole('radio', { name: 'Text' }))
+      await act(async () => {
+        pendingSave.resolve({ saved })
+        await pendingSave.promise
+      })
+      fireEvent.click(screen.getByRole('radio', { name: 'Mind map' }))
+      const nextDownload = screen.getByRole('button', { name: 'Export full overview as SVG' })
+      expect(nextDownload).toHaveProperty('disabled', false)
+      fireEvent.click(nextDownload)
+      await waitFor(() => expect(saveBlobFile).toHaveBeenCalledTimes(2))
+      await waitFor(() => expect(nextDownload).toHaveProperty('disabled', false))
+      expect(screen.queryByRole('alert')).toBeNull()
+    }
+  )
+
+  it.each([
+    { record: result, coverage: 'Based on abstract', topics: 0 },
+    {
+      record: { ...topicResult, coverage: 'full-text' as const },
+      coverage: 'Based on full text',
+      topics: 3
+    },
+    {
+      record: { ...topicResult, coverage: 'passages' as const },
+      coverage: 'Based on selected passages',
+      topics: 3
+    }
+  ])(
+    'exports readable metadata for $coverage with $topics article topics',
+    async ({ record, coverage, topics }) => {
+      mockExportCanvas()
+      const model = 'W'.repeat(200) + '\nsecond <model> & name'
+      readOverview.mockResolvedValue({ ...record, model })
+      render(<LiteratureOverview item={item} />)
+      await screen.findByText('Does it work?')
+      fireEvent.click(screen.getByRole('radio', { name: 'Mind map' }))
+      const download = screen.getByRole('button', { name: 'Export full overview as SVG' })
+      fireEvent.click(download)
+      await waitFor(() => expect(saveBlobFile).toHaveBeenCalledTimes(1))
+      const xml = new DOMParser().parseFromString(
+        new TextDecoder().decode(saveBlobFile.mock.calls[0]![0].data),
+        'image/svg+xml'
+      )
+      expect(xml.querySelector('parsererror, model')).toBeNull()
+      expect(xml.querySelector('#overview-metadata')?.textContent).toBe(
+        coverage +
+          'Model: ' +
+          model.replaceAll('\n', '') +
+          'AI-generated. Verify against the original paper.'
+      )
+      expect(xml.querySelectorAll('#overview-metadata tspan').length).toBeGreaterThan(4)
+      expect(xml.querySelectorAll('[id^="overview-topic-"]')).toHaveLength(topics)
+      for (const span of xml.querySelectorAll('#overview-metadata tspan')) {
+        expect(Array.from(span.textContent ?? '').length * 7).toBeLessThanOrEqual(952)
+      }
+      await waitFor(() => expect(download).toHaveProperty('disabled', false))
+    }
+  )
+
+  it('exports the full overview independently of selection and zoom, and contains save failures', async () => {
+    mockExportCanvas()
+    readOverview.mockResolvedValue(topicResult)
+    render(<LiteratureOverview item={item} />)
+    await screen.findByText('Does it work?')
+    fireEvent.click(screen.getByRole('radio', { name: 'Mind map' }))
+    const download = screen.getByRole('button', { name: 'Export full overview as SVG' })
+    act(() => {
+      download.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      download.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await waitFor(() => expect(saveBlobFile).toHaveBeenCalledTimes(1))
+    const initial = new TextDecoder().decode(saveBlobFile.mock.calls[0]![0].data)
+    const xml = new DOMParser().parseFromString(initial, 'image/svg+xml')
+    expect(xml.querySelector('parsererror')).toBeNull()
+    expect(xml.querySelector('title')?.textContent).toBe('Paper')
+    expect(xml.querySelectorAll('[id^="overview-value-"]')).toHaveLength(5)
+    expect(xml.documentElement.textContent).toContain('Randomized trial')
+    expect(xml.querySelectorAll('[id^="overview-topic-"]')).toHaveLength(3)
+    expect(xml.documentElement.textContent).toContain('Participants were randomly assigned.')
+    expect(xml.documentElement.textContent).toContain('Pages 3–4')
+    await waitFor(() => expect(download).toHaveProperty('disabled', false))
+    fireEvent.click(screen.getByRole('button', { name: 'Research methods' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    fireEvent.click(download)
+    await waitFor(() => expect(saveBlobFile).toHaveBeenCalledTimes(2))
+    expect(new TextDecoder().decode(saveBlobFile.mock.calls[1]![0].data)).toBe(initial)
+    await waitFor(() => expect(download).toHaveProperty('disabled', false))
+    saveBlobFile.mockResolvedValueOnce({ saved: false })
+    fireEvent.click(download)
+    await waitFor(() => expect(download).toHaveProperty('disabled', false))
+    expect(screen.queryByRole('alert')).toBeNull()
+    saveBlobFile.mockRejectedValueOnce(new Error('Save failed'))
+    fireEvent.click(download)
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'Could not export the overview. Please try again.'
+    )
+    expect(screen.getByRole('radio', { name: 'Text' })).toBeTruthy()
+    expect(readOverview).toHaveBeenCalledTimes(1)
+    expect(studySnapshot).not.toHaveBeenCalled()
+  })
+
   it.each(['Generate overview', 'Regenerate', 'Retry'])(
     'blocks the %s action during batch generation and restores it afterwards',
     async (action) => {
@@ -378,7 +758,7 @@ describe('Paper overview in reference details', () => {
     expect(screen.getByRole('alert').textContent).toContain(
       'Could not regenerate the overview. The previous result is still shown. Please try again.'
     )
-    expect(screen.getByText('Does it work?')).toBeTruthy()
+    expect(screen.getByText('Does it work?', { selector: 'dd' })).toBeTruthy()
     expect(studySnapshot).toHaveBeenCalledTimes(1)
     studySnapshot.mockResolvedValueOnce({
       ...result,
@@ -408,7 +788,7 @@ describe('Paper overview in reference details', () => {
       finish({ ...result, sections: { ...result.sections, question: 'Old saved question' } })
     )
     expect(screen.queryByText('Old saved question')).toBeNull()
-    expect(screen.getByText('Does it work?')).toBeTruthy()
+    expect(screen.getByText('Does it work?', { selector: 'dd' })).toBeTruthy()
   })
   it('disables generation when the source is absent', () => {
     render(<LiteratureOverview item={{ ...item, item: { ...item.item, abstract: '' } }} />)
@@ -476,7 +856,7 @@ describe('Paper overview in reference details', () => {
     expect((await screen.findByRole('alert')).textContent).toContain(
       'Could not regenerate the overview. The previous result is still shown. Please try again.'
     )
-    expect(screen.getByText('Does it work?')).toBeTruthy()
+    expect(screen.getByText('Does it work?', { selector: 'dd' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull())
     expect(screen.getByRole('button', { name: 'Regenerate' })).toBeTruthy()
@@ -488,7 +868,7 @@ describe('Paper overview in reference details', () => {
     studySnapshot.mockResolvedValueOnce({ sourceKey: result.sourceKey, issue: 'busy' })
     fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }))
     await screen.findByRole('alert')
-    expect(screen.getByText('Does it work?')).toBeTruthy()
+    expect(screen.getByText('Does it work?', { selector: 'dd' })).toBeTruthy()
   })
   it('does not let an issue for another source invalidate the current result', async () => {
     render(<LiteratureOverview item={item} />)
@@ -497,7 +877,7 @@ describe('Paper overview in reference details', () => {
     studySnapshot.mockResolvedValueOnce({ sourceKey: 'another-source', issue: 'source-changed' })
     fireEvent.click(screen.getByRole('button', { name: 'Regenerate' }))
     const alert = await screen.findByRole('alert')
-    expect(screen.getByText('Does it work?')).toBeTruthy()
+    expect(screen.getByText('Does it work?', { selector: 'dd' })).toBeTruthy()
     expect(alert.textContent).toContain(
       'Could not regenerate the overview. The previous result is still shown. Please try again.'
     )

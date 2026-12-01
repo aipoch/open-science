@@ -9021,6 +9021,13 @@
     "Find [[3]] relevant public biomedical datasets for [[research topic]]. List the database, accession number, study subject, data type, sample size and grouping, and source link, note access conditions and details still needing verification, and focus on candidate screening first.": "请围绕[[研究主题]]，查找[[3个]]相关的公开生物医学数据集。列出数据库、登录号、研究对象、数据类型、样本与分组情况及来源链接，说明访问条件和还需核实的信息，本次先完成候选筛选。",
     "Inspect [[Python or R code and error message]], identify the root cause, and make the necessary fixes for the current issue. Provide the corrected code and verification steps, briefly explain the changes, and report the results of any checks actually run.": "请检查[[Python或R代码及报错信息]]，定位错误原因，针对当前问题做必要修改。给出修正代码和验证方法，简要解释改动；实际运行过的检查请说明结果。",
     "Draft a polite, clear point-by-point response based on [[reviewer comments, original manuscript, and revision notes]]. List each comment, response, and revision location separately; mark any unfinished experiments, analyses, or revisions as pending rather than stating them as completed.": "请根据[[审稿意见、原稿和修改说明]]，起草礼貌、清晰的逐条回复。分别列出意见、回复及修改位置；尚未完成的实验、分析或修改标为待补充，不能写成已完成。",
-    "Draft a concise report for [[lab meeting or progress update]] based on [[research progress, experimental notes, or analysis materials]]. Summarize completed work, key results, current issues, and planned next steps, and mark any unsupported items as to be added.": "请根据[[研究进展、实验记录或分析材料]]，撰写一份用于[[组会或阶段汇报]]的简短报告。梳理已完成工作、主要结果、当前问题及已有后续安排，缺少依据的内容标为待补充。"
+    "Draft a concise report for [[lab meeting or progress update]] based on [[research progress, experimental notes, or analysis materials]]. Summarize completed work, key results, current issues, and planned next steps, and mark any unsupported items as to be added.": "请根据[[研究进展、实验记录或分析材料]]，撰写一份用于[[组会或阶段汇报]]的简短报告。梳理已完成工作、主要结果、当前问题及已有后续安排，缺少依据的内容标为待补充。",
+    "Mind map": "思维导图",
+    "Overview view": "概览视图",
+    "Export full overview as SVG": "将完整概览导出为 SVG",
+    "Choose a branch to read its overview.": "选择一个分支以阅读对应的概览。",
+    "Regenerate the overview to add article-specific topics.": "重新生成概览以添加文章特有的主题。",
+    "Choose a topic or category to read more.": "选择主题或类别以阅读更多内容。",
+    "Could not export the overview. Please try again.": "无法导出概览。请重试。"
   }
 }
