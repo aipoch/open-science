@@ -48,6 +48,7 @@ import { CODEX_SUBSCRIPTION_PROVIDER_ID } from '../../shared/settings-runtime'
 import { filterSpecialistConnectorSkills } from '../../shared/specialist'
 import { imageAttachmentMimeType } from '../../shared/uploads'
 import type { ResolvedAgentBackend } from '../agent-framework'
+import { removeCodeBuddyProfile } from '../settings/codebuddy-session-profile'
 import { codeBuddyStorageDir } from '../agent-framework/codebuddy'
 import { codexStorageDir, codexSubscriptionStorageDir } from '../agent-framework/codex'
 import { opencodeStorageDir } from '../agent-framework/opencode'
@@ -625,13 +626,17 @@ const createAcpRuntime = ({
       ? callbacks.onEvent?.(event)
       : clientCallbacks.onEvent?.(event)
 
+  // The coordinator and the default process must use the same settings snapshot.
+  let defaultSelection: ReturnType<typeof settingsService.captureActiveAgentBackendSelection>
   const runtimeCoordinator = new AcpRuntimeCoordinator(
-    (runtimeCallbacks, permissionGrantStore, target) => {
+    (runtimeCallbacks, permissionGrantStore, target, codeBuddySession) => {
       const selection = fixedBackend
         ? undefined
         : target
           ? undefined
-          : settingsService.captureActiveAgentBackendSelection()
+          : codeBuddySession
+            ? { frameworkId: 'codebuddy' as const }
+            : (defaultSelection = settingsService.captureActiveAgentBackendSelection())
       const runtimeOptions: AcpRuntimeOptions = {
         appVersion,
         trackTaskContinuation: (identity, send) =>
@@ -657,21 +662,27 @@ const createAcpRuntime = ({
         ...(delegatedNotebookConnection && fixedBackend?.framework.id !== 'opencode'
           ? { additionalProtectedReadRoots: delegatedProtectedReadRoots }
           : {}),
-        resolveBackend: async (context) =>
-          fixedBackend ??
-          (target
-            ? settingsService.resolveExplicitAgentBackend(
-                {
-                  frameworkId: target.frameworkId,
-                  providerId: target.providerId,
-                  model: target.model
-                    ? { kind: 'required', id: target.model }
-                    : { kind: 'provider-default' },
-                  reasoningEffort: target.reasoningEffort
-                },
-                context
-              )
-            : settingsService.resolveAgentBackend(await selection!, context)),
+        resolveBackend: async (runtimeContext) => {
+          const context = codeBuddySession
+            ? { ...runtimeContext, codeBuddySession }
+            : runtimeContext
+          return (
+            fixedBackend ??
+            (target
+              ? settingsService.resolveExplicitAgentBackend(
+                  {
+                    frameworkId: target.frameworkId,
+                    providerId: target.providerId,
+                    model: target.model
+                      ? { kind: 'required', id: target.model }
+                      : { kind: 'provider-default' },
+                    reasoningEffort: target.reasoningEffort
+                  },
+                  context
+                )
+              : settingsService.resolveAgentBackend(await selection!, context))
+          )
+        },
         ...(spawnAgent ? { spawnAgent } : {}),
         ...(spawnProcess ? { spawnProcess } : {}),
         ...(registerOpenCodeStoreRelease ? { registerOpenCodeStoreRelease } : {}),
@@ -1369,13 +1380,16 @@ const createAcpRuntime = ({
         webInvocations.cancelSession(sessionId)
         onSessionDeleteStarted?.(sessionId)
       },
+      removeUnpublishedCodeBuddyProfile: ({ projectId, sessionId }) =>
+        removeCodeBuddyProfile(configRoot, projectId, sessionId),
       beforeSessionDelete,
       afterSessionDelete
     },
     permissionGrantRegistry
       ? () => projectRegistrySessionGrants(permissionGrantRegistry.listCached())
       : undefined,
-    delegatedWork
+    delegatedWork,
+    fixedBackend ? undefined : async () => (await defaultSelection).frameworkId
   )
   runtimeCoordinatorRef.current = runtimeCoordinator
   return runtimeCoordinator

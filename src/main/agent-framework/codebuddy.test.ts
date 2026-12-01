@@ -1,5 +1,12 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import {
+  codeBuddyProfileDir,
+  importCodeBuddyHistory,
+  removeCodeBuddyProfile
+} from '../settings/codebuddy-session-profile'
 import { describe, expect, it, vi } from 'vitest'
 
 import {
@@ -22,6 +29,41 @@ const provider = {
 }
 
 describe('codebuddy framework', () => {
+  it('restores a legacy transcript with its tool results once and deletes only its owned profile', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'codebuddy-history-'))
+    try {
+      const legacy = join(root, 'codebuddy')
+      const project = join('projects', 'workspace')
+      const artifact = join(project, 'native-id', 'tool-results', 'result.txt')
+      const transcript = join(project, 'native-id.jsonl')
+      const sibling = join(project, 'other-id.jsonl')
+      const profile = { projectId: 'project', sessionId: 'app-id', providerSessionId: 'native-id' }
+      const config = createCodeBuddyFramework().prepareModelConfig(provider, {
+        storageRoot: root,
+        executablePath: 'codebuddy',
+        codeBuddySession: profile
+      })
+      const dest = config.env!.CODEBUDDY_CONFIG_DIR!
+      expect(dest).toBe(join(codeBuddyProfileDir(root, 'project', 'app-id'), 'api'))
+      await mkdir(join(legacy, project, 'native-id', 'tool-results'), { recursive: true })
+      await writeFile(join(legacy, artifact), 'tool result')
+      await writeFile(join(legacy, transcript), 'legacy turn')
+      await writeFile(join(legacy, sibling), 'unrelated')
+      await importCodeBuddyHistory(legacy, dest, profile.providerSessionId)
+      expect(await readFile(join(dest, artifact), 'utf8')).toBe('tool result')
+      expect(await readFile(join(dest, transcript), 'utf8')).toBe('legacy turn')
+      await expect(readFile(join(dest, sibling))).rejects.toMatchObject({ code: 'ENOENT' })
+      await writeFile(join(dest, transcript), 'next turn')
+      await importCodeBuddyHistory(legacy, dest, profile.providerSessionId)
+      expect(await readFile(join(dest, transcript), 'utf8')).toBe('next turn')
+      await removeCodeBuddyProfile(root, profile.projectId, profile.sessionId)
+      await expect(readFile(join(dest, transcript))).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(await readFile(join(legacy, transcript), 'utf8')).toBe('legacy turn')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('starts ACP with isolated, login-free Chat Completions configuration', () => {
     const spawnProcess = vi.fn(() => ({}) as ChildProcessWithoutNullStreams)
     const framework = createCodeBuddyFramework({
