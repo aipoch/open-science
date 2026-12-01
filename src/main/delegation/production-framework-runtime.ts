@@ -96,7 +96,7 @@ type SharedOpenCodeRuntimeConfig = Readonly<{
   sessionId: string
   frameworkId: string
   /** Pooled Attempts with the same Specialist Skill scope share one prepared configuration. */
-  specialistProfileId?: string
+  specialist?: SharedSpecialistScope
 }>
 
 // Everything OpenCode reads once at process start, plus the delegated Session the pool belongs to.
@@ -107,6 +107,9 @@ type SharedSpecialistScope = Readonly<{
   skillIds: readonly string[]
   frameworkNames: readonly string[]
   connectorSkills: readonly string[]
+  prepareSkills: NonNullable<
+    AcpRuntimeCompositionOptions['settingsService']['prepareDelegatedSkills']
+  >
 }>
 
 const sharedOpenCodeRuntimeKey = (
@@ -236,11 +239,11 @@ const createProductionDelegatedFrameworkRuntime = (
             try {
               await mkdir(config.home, { recursive: true, mode: 0o700 })
               prepared = await prepareOpenCodeRuntime(config.backend, config.home)
-              const backend = config.specialistProfileId
+              const backend = config.specialist
                 ? await prepareSharedOpenCodeSpecialist(
                     prepared.backend,
                     config.home,
-                    await resolveSpecialistScope(config.specialistProfileId)
+                    config.specialist
                   )
                 : prepared.backend
               const sessions = new DelegateSessionRegistry()
@@ -302,8 +305,7 @@ const createProductionDelegatedFrameworkRuntime = (
       }
       // Resolves the Specialist's effective Skill scope. A pooled runtime materializes it into the
       // shared home instead of an Attempt home, so the pool key carries the scope identity.
-      // eslint-disable-next-line @typescript-eslint/explicit-function-return-type -- depends on the settings surface
-      const resolveSpecialistScope = async (profileId: string) => {
+      const resolveSpecialistScope = async (profileId: string): Promise<SharedSpecialistScope> => {
         const specialist = await options.runtime.specialistService?.resolveRunnableById(profileId)
         const prepareSkills = options.runtime.settingsService.prepareDelegatedSkills
         if (!specialist?.enabled || !prepareSkills)
@@ -334,21 +336,28 @@ const createProductionDelegatedFrameworkRuntime = (
             excludedConnectorIds: specialist.fullAccess.excludedConnectorIds.map(publicName)
           }
         })
-        return { specialist, effective, connectorSkills, prepareSkills }
+        return {
+          profileId: specialist.id,
+          revision: specialist.revision,
+          skillIds: [...effective.skillIds],
+          frameworkNames: [...effective.frameworkNames],
+          connectorSkills: [...connectorSkills],
+          prepareSkills
+        }
       }
       const prepareSharedOpenCodeSpecialist = async (
         backend: ResolvedAgentBackend,
         home: string,
-        scope: Awaited<ReturnType<typeof resolveSpecialistScope>>
+        scope: SharedSpecialistScope
       ): Promise<ResolvedAgentBackend> => {
         const configRoot = join(home, 'config', 'opencode')
         const preparedSkills = await scope.prepareSkills.call(
           options.runtime.settingsService,
           configRoot,
-          scope.effective.skillIds,
+          scope.skillIds,
           scope.connectorSkills
         )
-        const allowed = new Set([...scope.effective.frameworkNames, ...scope.connectorSkills])
+        const allowed = new Set([...scope.frameworkNames, ...scope.connectorSkills])
         const catalog = preparedSkills.catalog.filter(({ name }) => allowed.has(name))
         const config = JSON.parse(backend.env.OPENCODE_CONFIG_CONTENT ?? '{}')
         return {
@@ -450,17 +459,7 @@ const createProductionDelegatedFrameworkRuntime = (
             : undefined
           const sharedRuntimeKey =
             frameworkId === 'opencode' && options.shareDelegateRuntimes === true
-              ? sharedOpenCodeRuntimeKey(
-                  backend,
-                  input.session,
-                  specialistScope && {
-                    profileId: specialistScope.specialist.id,
-                    revision: specialistScope.specialist.revision,
-                    skillIds: specialistScope.effective.skillIds,
-                    frameworkNames: specialistScope.effective.frameworkNames,
-                    connectorSkills: specialistScope.connectorSkills
-                  }
-                )
+              ? sharedOpenCodeRuntimeKey(backend, input.session, specialistScope)
               : undefined
           if (sharedRuntimeKey && !sharedConfigs.has(sharedRuntimeKey)) {
             sharedConfigs.set(sharedRuntimeKey, {
@@ -476,7 +475,7 @@ const createProductionDelegatedFrameworkRuntime = (
               projectId: input.session.projectId,
               sessionId: input.session.sessionId,
               frameworkId,
-              ...(input.profile ? { specialistProfileId: input.profile } : {})
+              ...(specialistScope ? { specialist: specialistScope } : {})
             })
           }
           if (frameworkId === 'opencode' && !sharedRuntimeKey) {
@@ -490,7 +489,7 @@ const createProductionDelegatedFrameworkRuntime = (
           )
           let runtimeBackend = openCodeRuntime?.backend ?? backend
           if (specialistScope && !sharedRuntimeKey) {
-            const { effective, connectorSkills, prepareSkills } = specialistScope
+            const { skillIds, frameworkNames, connectorSkills, prepareSkills } = specialistScope
             const root =
               frameworkId === 'opencode'
                 ? join(runtimeHome, 'config', 'opencode')
@@ -507,11 +506,11 @@ const createProductionDelegatedFrameworkRuntime = (
             preparedSkills = await prepareSkills.call(
               settingsService,
               configRoot,
-              effective.skillIds,
+              skillIds,
               connectorSkills
             )
             if (frameworkId === 'opencode') {
-              const allowed = new Set([...effective.frameworkNames, ...connectorSkills])
+              const allowed = new Set([...frameworkNames, ...connectorSkills])
               const catalog = preparedSkills.catalog.filter(({ name }) => allowed.has(name))
               const config = JSON.parse(runtimeBackend.env.OPENCODE_CONFIG_CONTENT ?? '{}')
               runtimeBackend = {

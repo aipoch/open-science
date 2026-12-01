@@ -2040,6 +2040,7 @@ it('shares one pooled OpenCode runtime for Attempts with the same Specialist Ski
   admitted.env = { ...admitted.env, OPENCODE_APP_API_KEY: 'synthetic-provider-key' }
   const backends: Array<{ env: Record<string, string>; sessionOptions?: Record<string, unknown> }> =
     []
+  let selectedSkills: string[] = []
   let runtimeCreations = 0
   let sessionCount = 0
   const spy = vi.spyOn(runtimeComposition, 'createAcpRuntime').mockImplementation((options) => {
@@ -2078,19 +2079,23 @@ it('shares one pooled OpenCode runtime for Attempts with the same Specialist Ski
             revision: 1,
             enabled: true,
             capabilityMode: 'selected',
-            selectedCapabilities: { skillIds: ['research'], connectorIds: [] },
+            selectedCapabilities: { skillIds: selectedSkills, connectorIds: [] },
             fullAccess: { excludedSkillIds: [], excludedConnectorIds: [] }
           })
         }
       } as never,
       notebookRpcServer: () =>
         ({
-          issueDelegatedNotebookConnection: async () => ({
-            endpoint: 'http://127.0.0.1:1',
-            token: `notebook-${Math.random()}`,
-            release: () => undefined,
-            revoke: async () => undefined
-          })
+          issueDelegatedNotebookConnection: async () => {
+            // Settings change after admission and before the first pooled runtime is created.
+            selectedSkills = ['research']
+            return {
+              endpoint: 'http://127.0.0.1:1',
+              token: `notebook-${Math.random()}`,
+              release: () => undefined,
+              revoke: async () => undefined
+            }
+          }
         }) as never,
       readSession: async () => delegatedSession('opencode')
     })
@@ -2127,23 +2132,29 @@ it('shares one pooled OpenCode runtime for Attempts with the same Specialist Ski
         slotId
       )
     }
-    const first = await attempt('pool-specialist-a', reservation.slotIds[0], 'specialist-1')
+    const beforeGrant = await attempt('pool-before-grant', reservation.slotIds[0], 'specialist-1')
+    await expect(beforeGrant.completion).resolves.toMatchObject({ status: 'completed' })
+    expect(JSON.parse(backends[0]!.env.OPENCODE_CONFIG_CONTENT!).permission.skill).toEqual({
+      '*': 'deny'
+    })
+    const next = await selected.execution.reserve(1)
+    const first = await attempt('pool-specialist-a', next.slotIds[0], 'specialist-1')
     const second = await attempt('pool-specialist-b', reservation.slotIds[1], 'specialist-1')
     await expect(first.completion).resolves.toMatchObject({ status: 'completed' })
     await expect(second.completion).resolves.toMatchObject({ status: 'completed' })
-    expect(runtimeCreations).toBe(1)
-    const content = JSON.parse(backends[0]!.env.OPENCODE_CONFIG_CONTENT!)
+    expect(runtimeCreations).toBe(2)
+    const content = JSON.parse(backends[1]!.env.OPENCODE_CONFIG_CONTENT!)
     const skillPermission = content.permission?.skill as Record<string, string>
     expect(skillPermission['*']).toBe('deny')
     expect(Object.values(skillPermission)).toContain('ask')
-    const skillRuntime = backends[0]!.sessionOptions?.[
+    const skillRuntime = backends[1]!.sessionOptions?.[
       OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION
     ] as { nativeAllowedNames?: string[] }
     expect(skillRuntime?.nativeAllowedNames?.length).toBe(1)
 
     const generic = await attempt('pool-generic', reservation.slotIds[2])
     await expect(generic.completion).resolves.toMatchObject({ status: 'completed' })
-    expect(runtimeCreations).toBe(2)
+    expect(runtimeCreations).toBe(3)
     await frameworks.shutdown()
     expect(
       await readdir(
