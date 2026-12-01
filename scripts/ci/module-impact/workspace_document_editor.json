@@ -1,5 +1,6 @@
 {
   "ownerPaths": [
+    "src/renderer/src/pages/workspace/ThreadManuscriptSurface.css",
     "src/renderer/src/pages/workspace/ThreadManuscriptSurface.test.tsx",
     "src/renderer/src/pages/workspace/ThreadManuscriptSurface.tsx",
     "src/renderer/src/pages/workspace/previews/manuscript/ManuscriptBlockControls.css",
@@ -20,6 +21,7 @@
     "src/renderer/src/pages/workspace/previews/manuscript/block-format.ts",
     "src/renderer/src/pages/workspace/previews/manuscript/block-icons.ts",
     "src/renderer/src/pages/workspace/previews/manuscript/block-move-history.ts",
+    "src/renderer/src/pages/workspace/previews/manuscript/docx-export.ts",
     "src/renderer/src/pages/workspace/previews/manuscript/docx-import.test.ts",
     "src/renderer/src/pages/workspace/previews/manuscript/docx-import.ts",
     "src/renderer/src/pages/workspace/previews/manuscript/live-markdown.test.ts",
@@ -31,6 +33,8 @@
     "src/renderer/src/pages/workspace/previews/manuscript/manuscript-tables.css",
     "src/renderer/src/pages/workspace/previews/manuscript/markdown-codec.test.ts",
     "src/renderer/src/pages/workspace/previews/manuscript/markdown-codec.ts",
+    "src/renderer/src/pages/workspace/previews/manuscript/markdown-to-docx.test.ts",
+    "src/renderer/src/pages/workspace/previews/manuscript/markdown-to-docx.ts",
     "src/renderer/src/pages/workspace/previews/manuscript/selection-overlays.ts",
     "src/renderer/src/pages/workspace/previews/manuscript/slash-commands.ts",
     "src/renderer/src/pages/workspace/previews/manuscript/toolbar-commands.ts"
@@ -53,7 +57,8 @@
       "src/renderer/src/pages/workspace/previews/manuscript/live-markdown.test.ts",
       "src/renderer/src/pages/workspace/previews/manuscript/manuscript-link.test.ts",
       "src/renderer/src/pages/workspace/previews/manuscript/manuscript-proposal.test.ts",
-      "src/renderer/src/pages/workspace/previews/manuscript/markdown-codec.test.ts"
+      "src/renderer/src/pages/workspace/previews/manuscript/markdown-codec.test.ts",
+      "src/renderer/src/pages/workspace/previews/manuscript/markdown-to-docx.test.ts"
     ],
     "contract": [],
     "consumer": []
