@@ -65,13 +65,14 @@ describe('context registry', () => {
   })
 
   it('keeps newly added tagged source text in the shared context directory', ({ skip }) => {
-    const { BASE_SHA, GITHUB_BASE_REF, GITHUB_EVENT_NAME } = process.env
+    const { BASE_SHA, HEAD_SHA, GITHUB_BASE_REF, GITHUB_EVENT_NAME } = process.env
     const baseRef = BASE_SHA || `origin/${GITHUB_BASE_REF || 'main'}`
     const options = { cwd: root, encoding: 'utf8' as const }
-    const mergeBase = spawnSync('git', ['merge-base', baseRef, 'HEAD'], options)
+    const mergeBase = spawnSync('git', ['merge-base', baseRef, HEAD_SHA || 'HEAD'], options)
     if (mergeBase.status !== 0) {
       if (
         BASE_SHA ||
+        HEAD_SHA ||
         GITHUB_BASE_REF ||
         GITHUB_EVENT_NAME === 'pull_request' ||
         GITHUB_EVENT_NAME === 'merge_group'
@@ -92,6 +93,7 @@ describe('context registry', () => {
         '--no-ext-diff',
         '--no-textconv',
         mergeBase.stdout.trim(),
+        ...(HEAD_SHA ? [HEAD_SHA] : []),
         '--',
         'src/',
         ':(glob)packages/*/src/**',

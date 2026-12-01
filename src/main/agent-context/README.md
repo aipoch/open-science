@@ -31,10 +31,11 @@ to import the relocated exports directly. Record known duplication and proposed 
 Agent Context issue list. When a caller parses a tag, share the tag identifier with its writer.
 
 Run `npx vitest run src/main/agent-context/registry.test.ts` to verify the registry and check added
-tagged source lines against the merge base. The PR gate supplies `BASE_SHA` and requires the
-comparison to run. Locally the test defaults to `origin/main` and skips the diff check when the
-checkout has no merge base with that ref. Set `BASE_SHA` for a specific comparison and stage new
-files before running the check locally.
+tagged source lines against the merge base. The PR gate supplies `BASE_SHA` and `HEAD_SHA` to
+compare the PR's own commits, including when GitHub checks out a synthetic merge. Locally the test
+defaults to `origin/main` against the working tree and skips the diff check when the checkout has
+no merge base with that ref. Set `BASE_SHA` for a specific comparison and stage new files before
+running the check locally.
 
 For a move, freeze inputs against the base checkout, record their hash, and use the same cases to
 compare exact outputs on the candidate checkout. Report branch coverage and evidence for any

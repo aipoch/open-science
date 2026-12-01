@@ -30,6 +30,6 @@
       "src/main/specialist/specialist-identity-injection.test.ts"
     ]
   },
-  "capabilityOverlays": [],
+  "capabilityOverlays": ["windows_sensitive"],
   "fallbackCapability": "main_runtime"
 }

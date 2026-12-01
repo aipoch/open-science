@@ -715,6 +715,7 @@ jobs:
         continue-on-error: true
         env:
           BASE_SHA: ${{ needs.preflight.outputs.base }}
+          HEAD_SHA: ${{ needs.preflight.outputs.head }}
         run: npx vitest run src/main/agent-context/registry.test.ts
       - name: Enforce selected static checks
         if: ${{ always() }}

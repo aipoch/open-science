@@ -1607,7 +1607,10 @@ describe('PR Gate workflow', () => {
     expect(context).toMatchObject({
       id: 'agent_context',
       if: "${{ matrix.group == 'checks' }}",
-      env: { BASE_SHA: '${{ needs.preflight.outputs.base }}' },
+      env: {
+        BASE_SHA: '${{ needs.preflight.outputs.base }}',
+        HEAD_SHA: '${{ needs.preflight.outputs.head }}'
+      },
       run: 'npx vitest run src/main/agent-context/registry.test.ts'
     })
     expect(enforce?.env).toMatchObject({
