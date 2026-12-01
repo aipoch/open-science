@@ -7739,6 +7739,7 @@ describe('session store public contract', () => {
       'src/renderer/src/pages/workspace/image-edit/image-editor-state.ts',
       'src/renderer/src/pages/workspace/previews/LibraryChatButton.tsx',
       'src/renderer/src/pages/workspace/previews/PreviewToolContent.tsx',
+      'src/renderer/src/pages/workspace/previews/manuscript/ask-ai.ts',
       'src/renderer/src/pages/workspace/previews/renderers/PdfPreview.tsx',
       'src/renderer/src/pages/workspace/previews/renderers/PlanJsonPreview.tsx',
       'src/renderer/src/pages/workspace/project-file-mention.ts',
