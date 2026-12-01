@@ -178,7 +178,10 @@ type AcpPromptTurnEnvironment = Readonly<{
     signal: AbortSignal
     assertCurrent(): void
   }) => () => void
-  notebookInterruptionCause?: (request: AcpPromptRequest) => 'notebook-authority-lost' | undefined
+  notebookInterruptionCause?: (
+    request: AcpPromptRequest,
+    outcome: AcpPromptFinalizationOutcome
+  ) => 'notebook-authority-lost' | undefined
 }>
 
 type AcpPromptTurnArtifacts = Readonly<{
@@ -1165,7 +1168,7 @@ class AcpPromptTurnWorkflow {
         errorKind: finalization.errorKind,
         pushEvent: finalization.pushEvent,
         ...(finalization.commitTerminal ? { commitTerminal: finalization.commitTerminal } : {}),
-        interruptionCause: env.notebookInterruptionCause?.(request),
+        interruptionCause: env.notebookInterruptionCause?.(request, outcome),
         retryTerminalCommits: () => finalization.retryTerminalCommits?.(sessionId),
         emitState: this.options.emitState,
         onPromptEnded: () => finalization.onPromptEnded(sessionId, turnToken),

@@ -497,9 +497,11 @@ const composeAcpRuntimePromptOwners = (
       },
       commitNotebookDispatch: (appSessionId) =>
         base.sessionCapabilities.commitNotebookDispatch(appSessionId),
-      notebookInterruptionCause: (request) =>
+      notebookInterruptionCause: (request, outcome) =>
         notebookExecutionIntent(request)?.refusalReason ===
-        'originating-execution-context-unavailable'
+          'originating-execution-context-unavailable' &&
+        (outcome.kind === 'not-dispatched' ||
+          (outcome.kind === 'stopped' && outcome.response.stopReason === 'cancelled'))
           ? 'notebook-authority-lost'
           : undefined,
       prepareNotebookIntent: (request, mode, signal) => {
