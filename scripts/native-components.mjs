@@ -187,10 +187,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   ) {
     const gyp = createRequire(import.meta.url).resolve('node-gyp/bin/node-gyp.js')
     nativeFiles(`${process.platform}-${process.arch}`)
+    const env = { ...process.env }
+    if (process.platform === 'darwin') env.MACOSX_DEPLOYMENT_TARGET = spec.macosMinimum
     for (const pkg of Object.keys(spec.packages)) {
       const args = [gyp, 'rebuild', '--directory', join(root, 'packages', pkg)]
       if (pkg === 'credential-identity-probe-native') args.push('--', '-Dbuild_node_secret=1')
-      execFileSync(process.execPath, args, { stdio: 'inherit' })
+      execFileSync(process.execPath, args, { env, stdio: 'inherit' })
     }
   } else {
     await stageNativeComponents()

@@ -47,6 +47,10 @@ After installing locked build dependencies and generating Prisma Client, run
 first-party packages with node-gyp and stage the standalone backend in `out/standalone`.
 For an offline build, supply Node headers for the target runtime through `npm_config_nodedir`.
 The build needs a C++ toolchain, Python and the platform libraries used by each package.
+On macOS, the build passes the catalog's `macosMinimum` to node-gyp through
+`MACOSX_DEPLOYMENT_TARGET`. The selected Node headers can specify a higher minimum.
+Check the resulting Mach-O files with `vtool -show-build` before declaring a distribution's
+minimum supported macOS version.
 
 On Linux, distributors can set `PRISMA_QUERY_ENGINE_LIBRARY` to the absolute path of a
 locally compiled `.node` library from the locked Prisma Engines commit. Staging verifies
