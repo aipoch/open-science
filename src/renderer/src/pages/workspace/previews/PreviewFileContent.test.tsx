@@ -1563,6 +1563,27 @@ describe('PreviewFileContent', () => {
     expect(container.querySelector('[aria-label="Structure preview of large.mol"]')).toBeNull()
   })
 
+  it.each([
+    ['open-science-preview://film/player.html', 'allow-scripts allow-same-origin'],
+    ['/preview/film/player.html', 'allow-scripts']
+  ])('embeds a published scene film in the existing panel at %s', async (url, sandbox) => {
+    vi.mocked(window.api.previewResources.acquire).mockResolvedValueOnce({
+      id: 'film',
+      url,
+      size: 300,
+      version: 1,
+      mimeType: 'text/html',
+      sceneVideo: true
+    })
+    await renderFile(createFileItem({ format: 'html', name: 'player.html' }))
+    const frame = container.querySelector('iframe')
+    expect(frame?.getAttribute('src')).toBe(url)
+    expect(frame?.getAttribute('sandbox')).toBe(sandbox)
+    expect(registerPreviewFrameSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ frameUrl: url, enabled: true })
+    )
+  })
+
   it('renders HTML from a managed stream inside a script sandbox', async () => {
     await renderFile(createFileItem({ format: 'html', name: 'report.html' }))
 

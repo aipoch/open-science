@@ -3,11 +3,13 @@ import { access, readFile, stat, writeFile } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { chromium, type Page } from 'playwright-core'
 import sharp from 'sharp'
+import { verifySceneOpeningBrand } from './opening-brand-review.js'
 import {
   assertResearchVideoPlayerSize,
   filmVisualCheckSchema,
   RESEARCH_VIDEO_EXPORT_OPTIONS,
   researchVideoExportTimeout,
+  type FilmVisualResult,
   type FilmVisualIssue,
   type ResearchVideoResolution,
   type ResearchVideoStep
@@ -113,6 +115,33 @@ async function withPlayer<T>(
   }
 }
 
+export async function inspectSceneInChromium(
+  htmlPath: string,
+  signal: AbortSignal
+): Promise<Pick<FilmVisualResult, 'sceneStudy' | 'sceneTitle' | 'sceneColor'>> {
+  return withPlayer(
+    htmlPath,
+    '16x9',
+    1,
+    true,
+    AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
+    async (page) => {
+      const { sceneStudy, sceneTitle } = filmVisualCheckSchema.parse(
+        await page.evaluate('window.__checkFilm()')
+      )
+      const { dominant } = await sharp(await page.screenshot())
+        .resize(64, 36)
+        .stats()
+      const sceneColor =
+        '#' +
+        [dominant.r, dominant.g, dominant.b]
+          .map((channel) => channel.toString(16).padStart(2, '0'))
+          .join('')
+      return { sceneStudy, sceneTitle, sceneColor }
+    }
+  )
+}
+
 export async function checkFilmInChromium(
   htmlPath: string,
   signal: AbortSignal,
@@ -128,6 +157,14 @@ export async function checkFilmInChromium(
       AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
       async (page) => {
         const result = filmVisualCheckSchema.parse(await page.evaluate('window.__checkFilm()'))
+        if (sceneVideo && !result.sceneStudy && !result.issues.length) {
+          await verifySceneOpeningBrand(
+            result.frames[0]!.time,
+            { width: 1920, height: 1080 },
+            (script) => page.evaluate(script),
+            (clip) => page.screenshot({ clip, type: 'png' })
+          )
+        }
         for (const issue of result.issues)
           issues.push({ ...issue, message: (aspect + ': ' + issue.message).slice(0, 500) })
       }

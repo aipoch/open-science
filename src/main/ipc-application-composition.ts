@@ -341,6 +341,7 @@ export const createApplicationModules = async (
     managedFileVersionService: uploadStorage.managedFileVersionService,
     ...sessionFoundation,
     getNotebookInputRegistry: () => sessionAuthority.notebookInputRegistry,
+    isSceneVideoFile: (file) => researchFilm.researchVideoPresentation.isSceneVideoFile(file),
     captureImageGenerationPreviewScope: (request) =>
       notebookBridge.notebookRpcServer.captureImageGenerationPreviewScope(request),
     // Catalog access begins after composition, sharing the application's sole Literature owner.

@@ -1,6 +1,8 @@
 import { pendingDirectoryIdentity } from '../notebook/pending-run-files'
 import { readStoredImageTasks, withImageTaskSnapshot } from '../image-model/stored-tasks'
 import { imageTaskIsActive, type ImageTaskScope, type ImageTask } from '../../shared/image-task'
+import type { SceneFile } from '../research-video/scene-source'
+import { queryAuthoritativeFiles } from '../project-files/query-support'
 import { readResearchFilmCard } from '../research-video/stored-presentation'
 import { ReviewRepository } from '../reviewer/repository'
 import { ComputeJobRepository } from '../compute/job-repository'
@@ -3145,6 +3147,48 @@ export class SessionPackageService {
       playerPath,
       sourcePath: join(this.options.storageRoot, film.sourceStorageKey)
     }
+  }
+
+  async readSceneFiles(session: PersistedChatSession): Promise<SceneFile[]> {
+    const client = await this.options.getClient()
+    const rows = await queryAuthoritativeFiles(client, {
+      projectIds: [session.projectId],
+      sessionId: session.id
+    })
+    const ids = rows.flatMap((row) => (row.sourceVersionId ? [row.sourceVersionId] : []))
+    const [artifacts, uploads] = await Promise.all([
+      client.artifactVersion.findMany({
+        where: { id: { in: ids }, state: 'finalized' },
+        select: { id: true, versionNumber: true }
+      }),
+      client.uploadVersion.findMany({
+        where: { id: { in: ids }, state: 'ready' },
+        select: { id: true, versionNumber: true }
+      })
+    ])
+    const versions = new Map([...artifacts, ...uploads].map((v) => [v.id, v.versionNumber]))
+    return rows.flatMap((row) => {
+      const versionId = row.sourceVersionId
+      if (
+        !versionId ||
+        !versions.has(versionId) ||
+        (row.source !== 'artifact' && row.source !== 'upload')
+      )
+        return []
+      return [
+        {
+          id: row.sourceFileId,
+          versionId,
+          versionNumber: versions.get(versionId),
+          name: row.displayName,
+          source: row.source,
+          storageKey: row.storageKey,
+          checksum: row.checksum ?? undefined,
+          messageId: row.messageId,
+          size: Number(row.sizeBytes)
+        }
+      ]
+    })
   }
 
   /** Read-only film evidence; imported jobs remain history and acquire no execution authority. */

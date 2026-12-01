@@ -30,6 +30,7 @@ import {
   ResearchVideoSpeechCleanupError,
   ResearchVideoBuildCleanupError,
   type ResearchFilmAuthor,
+  type ResearchVideoSessionSource,
   type ResearchVideoGenerate
 } from '@aipoch/research-film'
 import { SCENE_VIDEO_ALIGNMENT_ENGINE } from '@aipoch/research-film'
@@ -131,6 +132,7 @@ export function createResearchVideoPresentationOwner(options: {
     'acquireUse' | 'getSnapshot' | 'installForUse'
   >
   loadSession(projectId: string, sessionId: string): Promise<PersistedChatSession | undefined>
+  loadSceneFiles?: Parameters<typeof stageSceneVideoSource>[5]
   writeScreenplay: ResearchFilmAuthor['writeScreenplay']
   reviewScript?: ResearchFilmAuthor['reviewScript']
   confirmSessionApp?: Parameters<typeof stageFilmSessionApp>[6]
@@ -142,6 +144,17 @@ export function createResearchVideoPresentationOwner(options: {
     session: PersistedChatSession
   ) => Promise<import('@aipoch/research-film').ReplayRecords>
   generate: ResearchVideoGenerate
+  inspectScene?: (
+    directory: string,
+    scene: NonNullable<ResearchVideoSessionSource['scene']>,
+    signal: AbortSignal,
+    surface: 'electron' | 'web'
+  ) => Promise<
+    Pick<
+      NonNullable<ResearchVideoSessionSource['scene']>,
+      'study' | 'sceneColor' | 'title' | 'exhibits' | 'interaction'
+    >
+  >
   verifyScenePlayer?: (htmlPath: string, signal: AbortSignal) => Promise<void>
   reviewPlayer?: Parameters<typeof generateResearchFilm>[0]['reviewPlayer']
   webPlayer?: {
@@ -558,6 +571,27 @@ export function createResearchVideoPresentationOwner(options: {
               )
             )
           : researchVideoSessionSource(session, request)
+      if (request.mode === 'scene-video' && options.loadReplayRecords) {
+        const records = await checkFilmReadiness(() => options.loadReplayRecords!(session), signal)
+        const history = operationReplaySource(
+          session,
+          { ...request, mode: 'operation-replay' },
+          records
+        )
+        source.researchEvidence = history.replay?.events
+          .filter(
+            (event) =>
+              event.kind === 'review' ||
+              event.kind === 'plan' ||
+              event.kind === 'remote-job' ||
+              event.execution
+          )
+          .map((event) => ({
+            messageId: event.messageId,
+            title: event.title,
+            text: event.execution?.output ?? event.text
+          }))
+      }
       activeBranchId = source.provenance.branchId
       const conversation = filmConversationDigest(source)
       const checksums: string[] = []
@@ -578,7 +612,8 @@ export function createResearchVideoPresentationOwner(options: {
             session,
             options.dataRoot(),
             undefined,
-            preparation
+            preparation,
+            options.loadSceneFiles
           )
           if (!source.scene) throw new Error(RESEARCH_FILM_SCENE_REQUIRED)
         }
@@ -630,7 +665,7 @@ export function createResearchVideoPresentationOwner(options: {
           checksums,
           ...(request.mode === 'operation-replay' ? [REPLAY_RUNTIME_VERSION] : []),
           ...(request.mode === 'scene-video'
-            ? ['session-scene-v1', SCENE_VIDEO_ALIGNMENT_ENGINE, source.scene]
+            ? ['session-scene-v7', SCENE_VIDEO_ALIGNMENT_ENGINE, source.scene, source.materials]
             : [])
         ])
       )
@@ -806,8 +841,16 @@ export function createResearchVideoPresentationOwner(options: {
         )
         if (request.mode === 'scene-video' && source.scene) {
           const selected = source.scene
+          const materials = source.materials
           source = await diskStep(() =>
-            stageSceneVideoSource(source, session, options.dataRoot(), job!, signal)
+            stageSceneVideoSource(
+              source,
+              session,
+              options.dataRoot(),
+              job!,
+              signal,
+              options.loadSceneFiles
+            )
           )
           if (
             !source.scene ||
@@ -815,6 +858,15 @@ export function createResearchVideoPresentationOwner(options: {
             source.scene.artifactId !== selected.artifactId
           )
             throw new Error('Research scene changed during preparation.')
+          if (JSON.stringify(materials) !== JSON.stringify(source.materials))
+            throw new Error('Research evidence changed during preparation.')
+          if (options.inspectScene)
+            Object.assign(
+              source.scene,
+              await waitForFilmStep(signal, () =>
+                options.inspectScene!(job!, source.scene!, signal, surface)
+              )
+            )
         }
         let sessionAppMode: 'drawn' | 'live' | undefined
         if (

@@ -220,3 +220,57 @@ it.each([
     expect(await readFile(join(root, 'scene.html'), 'utf8')).toBe(html)
   }
 )
+
+it('uses the catalog head of the most recent scene lineage on the selected branch', async () => {
+  const { root, session, source } = await fixture()
+  const [older, recent] = session.artifacts!
+  older.artifactId = 'older'
+  recent.artifactId = 'recent'
+  older.name = recent.name = 'scene.html'
+  const html = '<meta name="open-science-film" content="scene-v1">'
+  const rows = [older, recent].map((artifact) => ({
+    id: artifact.artifactId!,
+    versionId: artifact.id + '-current',
+    versionNumber: 4,
+    name: artifact.name!,
+    storageKey: 'artifacts/p/s/' + artifact.id + '-current',
+    source: 'artifact' as const,
+    size: html.length
+  }))
+  for (const row of rows) await writeFile(join(root, row.storageKey), html + row.id)
+  const result = await stageSceneVideoSource(
+    source,
+    session,
+    root,
+    root,
+    new AbortController().signal,
+    async () => rows
+  )
+  expect(result.scene).toMatchObject({ artifactId: recent.id + '-current', versionNumber: 4 })
+  expect(await readFile(join(root, 'scene.html'), 'utf8')).toBe(html + 'recent')
+})
+
+it('recognizes an older interactive exhibit without a film declaration and validates any declared layers', async () => {
+  const { root, session, source } = await fixture()
+  const artifact = session.artifacts![1]
+  artifact.name = 'lab.html'
+  const native = `<script>
+const stations = []
+PANELS.ice = {}
+renderer.render(scene, camera)
+window.__lab.ready = true;
+</script>`
+  const stage = (): Promise<typeof source> =>
+    stageSceneVideoSource(source, session, root, undefined, new AbortController().signal)
+  await writeFile(artifact.path, native)
+  expect((await stage()).scene).toMatchObject({
+    artifactId: artifact.id,
+    exhibits: ['ice'],
+    layers: []
+  })
+  await writeFile(
+    artifact.path,
+    '<meta name="open-science-film" content="scene-v1" data-layers="bad!">' + native
+  )
+  expect((await stage()).scene).toBeUndefined()
+})

@@ -6,6 +6,23 @@
     <!-- Static presentation of the Open-Science v1.3.4 desktop workspace. Markup and icons from its renderer. -->
     <style>
       /* RELEASE CSS */
+      [data-film-role] {
+        padding: 10px 24px;
+        overflow-wrap: anywhere;
+      }
+      [data-film-role='user'] > div {
+        margin-left: auto;
+        max-width: 88%;
+        width: fit-content;
+        border-radius: 16px;
+        padding: 12px 16px;
+        background: var(--bg-200);
+      }
+      [data-film-role] p,
+      [data-film-role] ul,
+      [data-film-role] ol {
+        margin: 0.4em 0;
+      }
       #labAperture {
         position: relative;
         overflow: hidden;
@@ -832,29 +849,7 @@
                         data-slot="message-scroller-content"
                         class="flex h-max min-h-full flex-col mx-auto w-full max-w-4xl gap-0 px-4 pb-[56px]"
                       >
-                        <div
-                          data-scroll-anchor="false"
-                          data-slot="message-scroller-item"
-                          class="shrink-0 [contain-intrinsic-size:auto_10rem] [content-visibility:auto] min-w-0"
-                        >
-                          <div class="px-4 pb-1 md:px-6 pt-2">
-                            <div
-                              class="relative w-full max-w-[56rem] text-sm leading-relaxed text-text-000 md:text-[15px] select-text overflow-visible"
-                            >
-                              <div data-annotation-surface="true" class="relative rounded-md">
-                                <div class="contents">
-                                  <div class="agent-markdown-root max-w-full min-w-0">
-                                    <div
-                                      class="space-y-4 whitespace-normal [&amp;&gt;*:first-child]:mt-0 [&amp;&gt;*:last-child]:mb-0 agent-markdown prose prose-sm prose-p:my-1 prose-ul:my-1 prose-ol:my-1 prose-li:my-0.5 prose-headings:my-2"
-                                    >
-                                      <!-- NATIVE REPLY -->
-                                    </div>
-                                  </div>
-                                </div>
-                              </div>
-                            </div>
-                          </div>
-                        </div>
+                        <!-- SESSION EXCHANGE -->
                       </div>
                     </div>
                   </div>
@@ -1657,7 +1652,13 @@
           scene.contentWindow.postMessage(message, '*')
         if (
           event.source === scene.contentWindow &&
-          ['tour-ready', 'tour-painted', 'tour-error'].includes(message.kind)
+          [
+            'tour-ready',
+            'tour-painted',
+            'tour-error',
+            'tour-waiting-for-size',
+            'tour-size-restored'
+          ].includes(message.kind)
         )
           parent.postMessage(message, '*')
       })
