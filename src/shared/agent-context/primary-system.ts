@@ -2,8 +2,7 @@
 //
 // This is a pure text layer: it imports nothing from other application modules, so any module may
 // import from here without creating a dependency cycle. Runtime values (paths, names, field lists)
-// enter through render functions. Registration and the contribution rules live in ./registry.ts and
-// ./README.md.
+// enter through render functions. Registration and contribution rules live in src/main/agent-context.
 
 export const AUTHORIZED_DIRECTORIES_PROMPT =
   'For local file operations, obtain authorized directories with list_authorized_directories when needed and follow its reuse rules. Prefer relevant authorized directories for discovery; respect explicit user targets and the session workspace. Use existing MCP tools for actual file operations.'
@@ -162,6 +161,19 @@ export const renderSessionPlanFileInstructions = (input: {
 
 export const renderShellRuntimeInstructions = (sessionInstruction: string): string =>
   ['<open_science_shell_runtime>', sessionInstruction, '</open_science_shell_runtime>'].join('\n')
+
+export const renderShellRuntimeSessionInstruction = (
+  runtime: { kind: 'powershell'; name: string } | { kind: 'wsl2-bash' } | { kind: 'native-posix' }
+): string => {
+  switch (runtime.kind) {
+    case 'powershell':
+      return `Notebook \`bash_execute\` is bound to ${runtime.name} for this Session. Generate PowerShell commands, not POSIX shell syntax.`
+    case 'wsl2-bash':
+      return 'Notebook `bash_execute` is bound to WSL2 Bash for this Session. Generate POSIX Bash commands even though the host and workspace path are Windows; never emit PowerShell syntax.'
+    case 'native-posix':
+      return 'Notebook `bash_execute` is bound to the native POSIX shell for this Session. Generate POSIX shell commands, not PowerShell syntax.'
+  }
+}
 
 export const renderProjectAgentContext = (prompt: string): string =>
   [

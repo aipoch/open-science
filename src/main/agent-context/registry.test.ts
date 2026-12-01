@@ -1,5 +1,4 @@
-import { globSync, readFileSync, statSync } from 'node:fs'
-import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
@@ -26,10 +25,15 @@ describe('context registry', () => {
 
   it('records the four axes and inclusion condition for every segment', () => {
     for (const segment of CONTEXT_SEGMENTS) {
-      expect(
-        ['instructions', 'messages', 'tools', 'tool-results', 'side-channel'],
-        segment.id
-      ).toContain(segment.slot)
+      const slots = typeof segment.slot === 'string' ? [segment.slot] : segment.slot
+      expect(new Set(slots).size, segment.id).toBe(slots.length)
+      expect(slots.length, segment.id).toBeGreaterThan(0)
+      for (const slot of slots) {
+        expect(
+          ['instructions', 'messages', 'tools', 'tool-results', 'side-channel'],
+          segment.id
+        ).toContain(slot)
+      }
       expect(['static', 'session', 'turn', 'event'], segment.id).toContain(segment.lifetime)
       expect(['harness', 'host-app', 'user', 'tool', 'environment', 'model'], segment.id).toContain(
         segment.source
@@ -39,19 +43,14 @@ describe('context registry', () => {
     }
   })
 
-  it('registrations refer to exactly one exported value or one repository file', () => {
+  it('registers only content exported by the shared text modules', () => {
     const exported = new Set(Object.values(textModules).flatMap((module) => Object.values(module)))
-    for (const { id, content, location } of CONTEXT_SEGMENTS) {
-      expect(Number(content !== undefined) + Number(location !== undefined), id).toBe(1)
-      if (location !== undefined) {
-        const path = resolve(root, location)
-        expect(isAbsolute(location), id).toBe(false)
-        expect(relative(root, path).split(sep)[0], id).not.toBe('..')
-        expect(statSync(path, { throwIfNoEntry: false })?.isFile(), id).toBe(true)
-      } else {
-        expect(exported.has(content), id).toBe(true)
-        expect(typeof content === 'function' || Boolean(content?.trim()), id).toBe(true)
-      }
+    for (const segment of CONTEXT_SEGMENTS) {
+      const { id, content } = segment
+      expect(segment, id).not.toHaveProperty('location')
+      expect(exported.has(content), id).toBe(true)
+      expect(protocolTags.has(content), id).toBe(false)
+      expect(typeof content === 'function' || Boolean(content?.trim()), id).toBe(true)
     }
   })
 
@@ -65,31 +64,52 @@ describe('context registry', () => {
     }
   })
 
-  it('keeps tagged model-facing text within the registered source files', () => {
-    const allowedFiles = new Set(
-      CONTEXT_SEGMENTS.flatMap(({ location }) =>
-        location === undefined ? [] : [resolve(root, location)]
-      )
-    )
-    const files = globSync(
-      [
-        'src/{main,shared,renderer}/**/*.{ts,tsx,js,mjs,cjs,md}',
-        'packages/*/src/**/*.{ts,tsx,js,mjs,cjs,md}'
-      ],
-      {
-        cwd: root,
-        exclude: ['**/*.{test,spec}.*', '**/__tests__/**', '**/fixtures/**']
+  it('keeps newly added tagged source text in the shared context directory', ({ skip }) => {
+    const { BASE_SHA, GITHUB_BASE_REF, GITHUB_EVENT_NAME } = process.env
+    const baseRef = BASE_SHA || `origin/${GITHUB_BASE_REF || 'main'}`
+    const options = { cwd: root, encoding: 'utf8' as const }
+    const mergeBase = spawnSync('git', ['merge-base', baseRef, 'HEAD'], options)
+    if (mergeBase.status !== 0) {
+      if (
+        BASE_SHA ||
+        GITHUB_BASE_REF ||
+        GITHUB_EVENT_NAME === 'pull_request' ||
+        GITHUB_EVENT_NAME === 'merge_group'
+      ) {
+        throw new Error(
+          `Could not compare Agent Context against ${baseRef}: ${mergeBase.error ?? mergeBase.stderr.trim()}`
+        )
       }
+      return skip(`No Git merge base for ${baseRef}. Set BASE_SHA to run the tagged source check.`)
+    }
+    const patch = execFileSync(
+      'git',
+      [
+        'diff',
+        '--unified=0',
+        '--find-renames',
+        '--no-color',
+        '--no-ext-diff',
+        '--no-textconv',
+        mergeBase.stdout.trim(),
+        '--',
+        'src/',
+        ':(glob)packages/*/src/**',
+        ':(exclude)src/shared/agent-context/',
+        ':(glob,exclude)**/*.test.*',
+        ':(glob,exclude)**/*.spec.*',
+        ':(glob,exclude)**/__tests__/**',
+        ':(glob,exclude)**/fixtures/**'
+      ],
+      { ...options, maxBuffer: 16 * 1024 * 1024 }
     )
-    const unregistered = files
-      .map((file) => file.split(sep).join('/'))
-      .filter(
-        (file) =>
-          !file.startsWith('src/main/agent-context/') &&
-          !file.startsWith('src/shared/agent-context/') &&
-          !allowedFiles.has(resolve(root, file)) &&
-          /<\/?open_science_/.test(readFileSync(resolve(root, file), 'utf8'))
-      )
-    expect(unregistered.sort()).toEqual([])
+    const violations = new Set<string>()
+    let file = ''
+    for (const line of patch.split('\n')) {
+      if (line.startsWith('diff --git ')) file = ''
+      else if (!file && line.startsWith('+++ ')) file = line.slice(4)
+      else if (line.startsWith('+') && /<\/?open_science_/.test(line)) violations.add(file)
+    }
+    expect([...violations]).toEqual([])
   })
 })

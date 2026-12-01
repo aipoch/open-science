@@ -1,4 +1,4 @@
-// Inventory of model-facing context as it is delivered today. See README.md.
+// Registry of model-facing text centralized in the shared Agent Context directory.
 
 import {
   AGENT_BEHAVIOR_SYSTEM_PROMPT_APPEND,
@@ -14,12 +14,12 @@ import {
   renderProjectAgentContext,
   renderSessionPlanFileInstructions,
   renderShellRuntimeInstructions,
+  renderShellRuntimeSessionInstruction,
   renderSpecialistIdentity,
   renderUserSkillDirectories
 } from '../../shared/agent-context/primary-system'
-import { LOCATED_CONTEXT_SEGMENTS } from './located-segments'
 
-/** Where the segment lands in the provider request. */
+/** Where the segment lands in the provider request after framework adaptation. */
 export type ContextSlot = 'instructions' | 'messages' | 'tools' | 'tool-results' | 'side-channel'
 
 /** How often the fact changes. Determines where it may live and when it is re-sent. */
@@ -31,31 +31,23 @@ export type ContextSource = 'harness' | 'host-app' | 'user' | 'tool' | 'environm
 /** How the fact reaches the model. */
 export type ContextMode = 'pushed' | 'on-demand'
 
-type ContextSegmentMetadata = Readonly<{
+export type ContextSegment = Readonly<{
   id: string
-  slot: ContextSlot
+  slot: ContextSlot | readonly [ContextSlot, ContextSlot, ...ContextSlot[]]
   lifetime: ContextLifetime
   source: ContextSource
   mode: ContextMode
   /** One sentence describing when the segment is included. */
   when: string
+  content: string | ((...args: never[]) => string)
 }>
 
-export type LocatedContextSegment = ContextSegmentMetadata &
-  Readonly<{ location: string; content?: never }>
-
-export type ContextSegment =
-  | LocatedContextSegment
-  | (ContextSegmentMetadata &
-      Readonly<{
-        content: string | ((...args: never[]) => string)
-        location?: never
-      }>)
+const SESSION_INSTRUCTION_SLOTS = Object.freeze(['instructions', 'messages'] as const)
 
 export const CONTEXT_SEGMENTS: readonly ContextSegment[] = Object.freeze([
   {
     id: 'primary.system.agent-behavior',
-    slot: 'instructions',
+    slot: SESSION_INSTRUCTION_SLOTS,
     lifetime: 'static',
     source: 'host-app',
     mode: 'pushed',
@@ -64,7 +56,7 @@ export const CONTEXT_SEGMENTS: readonly ContextSegment[] = Object.freeze([
   },
   {
     id: 'primary.system.authorized-directories-rule',
-    slot: 'instructions',
+    slot: SESSION_INSTRUCTION_SLOTS,
     lifetime: 'static',
     source: 'host-app',
     mode: 'pushed',
@@ -73,7 +65,7 @@ export const CONTEXT_SEGMENTS: readonly ContextSegment[] = Object.freeze([
   },
   {
     id: 'primary.system.turn-continuity',
-    slot: 'instructions',
+    slot: SESSION_INSTRUCTION_SLOTS,
     lifetime: 'static',
     source: 'host-app',
     mode: 'pushed',
@@ -82,7 +74,7 @@ export const CONTEXT_SEGMENTS: readonly ContextSegment[] = Object.freeze([
   },
   {
     id: 'primary.system.large-file',
-    slot: 'instructions',
+    slot: SESSION_INSTRUCTION_SLOTS,
     lifetime: 'static',
     source: 'host-app',
     mode: 'pushed',
@@ -91,7 +83,7 @@ export const CONTEXT_SEGMENTS: readonly ContextSegment[] = Object.freeze([
   },
   {
     id: 'primary.system.remote-compute',
-    slot: 'instructions',
+    slot: SESSION_INSTRUCTION_SLOTS,
     lifetime: 'static',
     source: 'host-app',
     mode: 'pushed',
@@ -100,7 +92,7 @@ export const CONTEXT_SEGMENTS: readonly ContextSegment[] = Object.freeze([
   },
   {
     id: 'primary.system.artifact',
-    slot: 'instructions',
+    slot: SESSION_INSTRUCTION_SLOTS,
     lifetime: 'static',
     source: 'host-app',
     mode: 'pushed',
@@ -109,7 +101,7 @@ export const CONTEXT_SEGMENTS: readonly ContextSegment[] = Object.freeze([
   },
   {
     id: 'primary.system.notebook',
-    slot: 'instructions',
+    slot: SESSION_INSTRUCTION_SLOTS,
     lifetime: 'static',
     source: 'host-app',
     mode: 'pushed',
@@ -118,16 +110,16 @@ export const CONTEXT_SEGMENTS: readonly ContextSegment[] = Object.freeze([
   },
   {
     id: 'primary.system.image-tools',
-    slot: 'instructions',
+    slot: ['instructions', 'messages', 'tools'],
     lifetime: 'static',
     source: 'host-app',
     mode: 'pushed',
-    when: 'Primary session tooling includes image tools.',
+    when: 'Primary sessions with image tools receive this guidance and the generate_image tool description includes the same text.',
     content: IMAGE_TOOL_GUIDANCE
   },
   {
     id: 'primary.system.skill-import',
-    slot: 'instructions',
+    slot: SESSION_INSTRUCTION_SLOTS,
     lifetime: 'static',
     source: 'host-app',
     mode: 'pushed',
@@ -140,7 +132,7 @@ export const CONTEXT_SEGMENTS: readonly ContextSegment[] = Object.freeze([
     lifetime: 'static',
     source: 'host-app',
     mode: 'pushed',
-    when: 'The session has a Plan service.',
+    when: 'The built-in Agent, Codex, CodeBuddy, and OpenCode receive these instructions when a primary session has a Plan service.',
     content: SESSION_PLAN_SYSTEM_PROMPT_APPEND
   },
   {
@@ -149,12 +141,12 @@ export const CONTEXT_SEGMENTS: readonly ContextSegment[] = Object.freeze([
     lifetime: 'static',
     source: 'host-app',
     mode: 'pushed',
-    when: 'The session has a Plan service, notebook tools, and an artifacts data root.',
+    when: 'The built-in Agent, Codex, CodeBuddy, and OpenCode receive these instructions when a primary session has a Plan service, Notebook tools, and an Artifact data root.',
     content: renderSessionPlanFileInstructions
   },
   {
     id: 'primary.system.shell-runtime',
-    slot: 'instructions',
+    slot: SESSION_INSTRUCTION_SLOTS,
     lifetime: 'session',
     source: 'host-app',
     mode: 'pushed',
@@ -162,8 +154,17 @@ export const CONTEXT_SEGMENTS: readonly ContextSegment[] = Object.freeze([
     content: renderShellRuntimeInstructions
   },
   {
+    id: 'framework.shell.runtime',
+    slot: SESSION_INSTRUCTION_SLOTS,
+    lifetime: 'session',
+    source: 'host-app',
+    mode: 'pushed',
+    when: 'Primary Notebook session setup includes the instructions for the resolved Shell binding.',
+    content: renderShellRuntimeSessionInstruction
+  },
+  {
     id: 'primary.system.project-agent-context',
-    slot: 'instructions',
+    slot: SESSION_INSTRUCTION_SLOTS,
     lifetime: 'session',
     source: 'host-app',
     mode: 'pushed',
@@ -172,11 +173,11 @@ export const CONTEXT_SEGMENTS: readonly ContextSegment[] = Object.freeze([
   },
   {
     id: 'primary.system.specialist-identity',
-    slot: 'instructions',
+    slot: SESSION_INSTRUCTION_SLOTS,
     lifetime: 'session',
     source: 'host-app',
     mode: 'pushed',
-    when: 'A bound Specialist has a non-empty system prompt, delivered through the framework session append or prompt prefix.',
+    when: 'An enabled, bound Specialist with a non-empty system prompt is sent in Claude Code session instruction appends and prefixed to each outgoing prompt on other frameworks.',
     content: renderSpecialistIdentity
   },
   {
@@ -185,8 +186,7 @@ export const CONTEXT_SEGMENTS: readonly ContextSegment[] = Object.freeze([
     lifetime: 'session',
     source: 'host-app',
     mode: 'pushed',
-    when: 'An external framework supports Skills and backend resolution includes Skill and connector context.',
+    when: 'Claude Code, Codex, CodeBuddy, and OpenCode receive these instructions when backend resolution includes Skill and connector context.',
     content: renderUserSkillDirectories
-  },
-  ...LOCATED_CONTEXT_SEGMENTS
+  }
 ])

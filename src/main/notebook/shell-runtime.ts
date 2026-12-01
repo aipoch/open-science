@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { renderShellRuntimeSessionInstruction } from '../../shared/agent-context/primary-system'
 import type { ShellRuntimeBinding } from '../../shared/notebook'
 import type { NotebookSandboxTarget } from './process-sandbox'
 
@@ -56,27 +57,27 @@ export const shellRuntimeAgentContract = (
   binding: ShellRuntimeBinding
 ): ShellRuntimeAgentContract => {
   switch (binding.kind) {
-    case 'powershell':
+    case 'powershell': {
+      const name = `${binding.version === '5.1' ? 'Windows ' : ''}PowerShell ${binding.version}`
       return Object.freeze({
-        commandDescription: `${binding.version === '5.1' ? 'Windows ' : ''}PowerShell ${binding.version} command; do not use POSIX shell syntax.`,
+        commandDescription: `${name} command; do not use POSIX shell syntax.`,
         executionDescription: 'Run PowerShell in the shared session workspace.',
-        sessionInstruction: `Notebook \`bash_execute\` is bound to ${binding.version === '5.1' ? 'Windows ' : ''}PowerShell ${binding.version} for this Session. Generate PowerShell commands, not POSIX shell syntax.`
+        sessionInstruction: renderShellRuntimeSessionInstruction({ kind: binding.kind, name })
       })
+    }
     case 'wsl2-bash':
       return Object.freeze({
         commandDescription: 'WSL2 Bash command using POSIX syntax; do not use PowerShell syntax.',
         executionDescription:
           'Run one WSL2 Bash command in the shared session workspace. Use Bash syntax; execution stays in the selected sandboxed WSL2 profile.',
-        sessionInstruction:
-          'Notebook `bash_execute` is bound to WSL2 Bash for this Session. Generate POSIX Bash commands even though the host and workspace path are Windows; never emit PowerShell syntax.'
+        sessionInstruction: renderShellRuntimeSessionInstruction({ kind: binding.kind })
       })
     case 'native-posix': {
       return Object.freeze({
         commandDescription: 'Command for the native POSIX shell; do not use PowerShell syntax.',
         executionDescription:
           'Run one command with the native POSIX shell in the shared session workspace.',
-        sessionInstruction:
-          'Notebook `bash_execute` is bound to the native POSIX shell for this Session. Generate POSIX shell commands, not PowerShell syntax.'
+        sessionInstruction: renderShellRuntimeSessionInstruction({ kind: binding.kind })
       })
     }
   }
