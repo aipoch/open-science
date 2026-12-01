@@ -1762,7 +1762,7 @@ describe('image provider capability', () => {
     expect(resolveProviderImageBaseUrl('minimax', region)).toBe(expected)
     expect(
       getProviderModels('minimax', 'image-generation', region).map((model) => model.modelId)
-    ).toEqual(['MiniMax-H3-Image'])
+    ).toEqual(['MiniMax-H3-Image', 'MiniMax-H3-Image-Highspeed'])
     expect(
       getProviderModels('minimax', 'text-generation', region).map((model) => model.modelId)
     ).not.toContain('MiniMax-H3-Image')
