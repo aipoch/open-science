@@ -36,15 +36,15 @@ export async function stageSceneVideoSource(
 ): Promise<ResearchVideoSessionSource> {
   if (![session.projectId, session.id].every((id) => SAFE_SEGMENT_PATTERN.test(id)))
     throw new Error('Invalid research session')
-  const branch =
+  const branchMessages =
     session.conversationGraph && source.provenance.branchId
       ? resolveMessageBranchPath(session.conversationGraph, source.provenance.branchId)
       : session.messages
-  const messages = new Set(source.messages.map((m) => m.id))
+  const sourceMessageIds = new Set(source.messages.map((m) => m.id))
   const artifacts = new Map(session.artifacts?.map((a) => [a.id, a]))
   const linked = new Set<string>()
   const legacy: SceneFile[] = []
-  for (const message of branch.filter((m) => messages.has(m.id)).reverse()) {
+  for (const message of branchMessages.filter((m) => sourceMessageIds.has(m.id)).reverse()) {
     for (const id of [...(message.artifactIds ?? [])].reverse()) {
       const a = artifacts.get(id)
       if (a?.kind !== 'managed-file' || !a.name) continue
@@ -66,7 +66,7 @@ export async function stageSceneVideoSource(
 
   const files = loadFiles
     ? (await loadFiles(session)).filter(
-        (f) => linked.has(f.id) && (!f.messageId || messages.has(f.messageId))
+        (f) => linked.has(f.id) && (!f.messageId || sourceMessageIds.has(f.messageId))
       )
     : []
   const current = new Set(files.map((f) => f.id))
