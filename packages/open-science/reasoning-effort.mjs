@@ -1,4 +1,4 @@
-// CLI 与 MCP 共用档位列表。CLI 启动时可以直接读取它，无需加载 Zod。
+// CLI and MCP share these values. Keep this list dependency-free so the CLI can start without Zod.
 export const REASONING_EFFORT_VALUES = Object.freeze([
   'default',
   'low',
