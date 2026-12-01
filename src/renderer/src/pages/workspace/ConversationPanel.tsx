@@ -185,12 +185,14 @@ import { FOCUS_COMPOSER_EVENT } from './composer-focus-events'
 import { ComposerEditor } from './composer/ComposerEditor'
 import {
   appendArtifactMention,
+  docFromTemplate,
   docFromText,
   docFromMessageParts,
   docToSkillIds,
   docToText,
   pastedTextAttachmentDomId,
   pastedTextPreviewName,
+  plainTextFromTemplate,
   type ComposerPastedTextNode
 } from './composer/composer-doc'
 import { type SessionReportSubject } from './error-report'
@@ -850,13 +852,10 @@ const ConversationPanel = ({
     )
     return () => animation?.cancel()
   }, [isNewConversation])
+  const [hoveredResearchPrompt, setHoveredResearchPrompt] = useState<string | null>(null)
   const insertResearchPrompt = (prompt: string): void => {
-    const hasContent = draftDoc.nodes.some((node) => node.type !== 'text' || node.text.trim())
-    onValidatedDraftDocChange(
-      hasContent
-        ? { ...draftDoc, nodes: [...draftDoc.nodes, { type: 'text', text: `\n\n${prompt}` }] }
-        : docFromText(prompt)
-    )
+    setHoveredResearchPrompt(null)
+    onValidatedDraftDocChange(docFromTemplate(prompt))
     window.dispatchEvent(new CustomEvent(FOCUS_COMPOSER_EVENT))
   }
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -2107,6 +2106,7 @@ const ConversationPanel = ({
               {isNewConversation && (
                 <NewConversationStart
                   onStartResearch={canEditDraft ? insertResearchPrompt : undefined}
+                  onPreviewResearch={canEditDraft ? setHoveredResearchPrompt : undefined}
                 />
               )}
               <div className="px-1 md:px-3">
@@ -3188,6 +3188,11 @@ const ConversationPanel = ({
                                   shortcut: globalSearchShortcut
                                 }
                               )}
+                              previewText={
+                                isNewConversation && canEditDraft && hoveredResearchPrompt
+                                  ? plainTextFromTemplate(hoveredResearchPrompt)
+                                  : undefined
+                              }
                               ariaLabel={t('Ask anything')}
                               allowedSkillIds={allowedSkillIds}
                               onSelectWslSetup={() => void handleWslSetupCommand()}

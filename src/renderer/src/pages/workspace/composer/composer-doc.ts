@@ -36,6 +36,15 @@ export type ComposerPastedTextNode = {
   attachmentId?: string
 }
 
+// Live-draft-only inline fillable template variable slot. Renders as a highlighted inline pill
+// inside the contenteditable editor and serializes to plain text (user value, or placeholder
+// fallback when left unmodified) across the MessagePart boundary.
+export type ComposerSlotNode = {
+  type: 'slot'
+  placeholder: string
+  value: string
+}
+
 export type ComposerPastedTextStage = ComposerPastedTextNode | readonly ComposerPastedTextNode[]
 
 export type ComposerNode =
@@ -46,6 +55,7 @@ export type ComposerNode =
   | ComposerLiteratureScopeNode
   | ComposerSessionNode
   | ComposerPastedTextNode
+  | ComposerSlotNode
 
 export type ComposerDoc = { nodes: ComposerNode[] }
 
@@ -69,6 +79,7 @@ export const emptyDoc: ComposerDoc = { nodes: [] }
 // linked-folder artifacts as `@<relativePath>` so the text form mirrors the chip label.
 const nodeToText = (node: ComposerNode): string => {
   if (node.type === 'text') return node.text
+  if (node.type === 'slot') return node.value || node.placeholder
   if (node.type === 'skill') return `/${node.name}`
   if (node.type === 'session') return `#${node.title}`
   if (node.type === 'literature') return `@${node.item.title}`
@@ -83,11 +94,60 @@ const nodeToText = (node: ComposerNode): string => {
 export const docToText = (doc: ComposerDoc): string => doc.nodes.map(nodeToText).join('')
 
 // Only durable message parts cross the renderer/runtime boundary. Pasted-text anchors are paired
-// with attachments and deliberately stay out of Session JSON.
-export const docToMessageParts = (doc: ComposerDoc): MessagePart[] =>
-  doc.nodes.filter(
-    (node): node is Exclude<ComposerNode, ComposerPastedTextNode> => node.type !== 'pasted-text'
-  )
+// with attachments and deliberately stay out of Session JSON; template slots flatten to plain text.
+export const docToMessageParts = (doc: ComposerDoc): MessagePart[] => {
+  if (!doc.nodes.some((node) => node.type === 'slot')) {
+    return doc.nodes.filter(
+      (node): node is Exclude<ComposerNode, ComposerPastedTextNode | ComposerSlotNode> =>
+        node.type !== 'pasted-text' && node.type !== 'slot'
+    )
+  }
+  const parts: MessagePart[] = []
+  for (const node of doc.nodes) {
+    if (node.type === 'pasted-text') continue
+    if (node.type === 'slot') {
+      const text = node.value || node.placeholder
+      if (!text) continue
+      const previous = parts.at(-1)
+      if (previous?.type === 'text') previous.text += text
+      else parts.push({ type: 'text', text })
+      continue
+    }
+    if (node.type === 'text') {
+      const previous = parts.at(-1)
+      if (previous?.type === 'text') previous.text += node.text
+      else parts.push({ ...node })
+      continue
+    }
+    parts.push(node)
+  }
+  return parts
+}
+
+const TEMPLATE_SLOT_PATTERN = /\[\[([^[\]]+)\]\]/g
+
+// Parse a prompt template with `[[placeholder]]` variables into text and inline slot nodes.
+export const docFromTemplate = (template: string): ComposerDoc => {
+  if (!template) return emptyDoc
+  const nodes: ComposerNode[] = []
+  let lastIndex = 0
+  for (const match of template.matchAll(TEMPLATE_SLOT_PATTERN)) {
+    const start = match.index ?? 0
+    if (start > lastIndex) {
+      nodes.push({ type: 'text', text: template.slice(lastIndex, start) })
+    }
+    nodes.push({ type: 'slot', placeholder: match[1], value: '' })
+    lastIndex = start + match[0].length
+  }
+  if (lastIndex < template.length) {
+    nodes.push({ type: 'text', text: template.slice(lastIndex) })
+  }
+  return nodes.length === 0 ? emptyDoc : { nodes }
+}
+
+// Strip `[[...]]` markers for readable plain-text previews.
+export const plainTextFromTemplate = (template: string): string =>
+  template.replace(TEMPLATE_SLOT_PATTERN, '$1')
 
 export const shouldAttachPastedText = (text: string): boolean => {
   if (text.length > LONG_PASTE_CHARACTER_THRESHOLD) return true
@@ -391,6 +451,7 @@ const LITERATURE_MENTION_TYPE = 'literature'
 const LITERATURE_SCOPE_MENTION_TYPE = 'literature-scope'
 const SESSION_MENTION_TYPE = 'session'
 const PASTED_TEXT_NODE_TYPE = 'pasted-text'
+const SLOT_NODE_TYPE = 'slot'
 export const PASTED_TEXT_CARET_MARKER = '\u2060'
 const pastedTextByAnchor = new WeakMap<HTMLElement, ComposerPastedTextNode>()
 const literatureByChip = new WeakMap<HTMLElement, ComposerLiteratureNode>()
@@ -553,6 +614,15 @@ const readDom = (
       if (el.getAttribute('data-composer-node-type') === PASTED_TEXT_NODE_TYPE) {
         const node = pastedTextByAnchor.get(el)
         if (node) nodes.push({ ...node })
+        return
+      }
+      if (el.getAttribute('data-composer-node-type') === SLOT_NODE_TYPE) {
+        const placeholder = el.getAttribute('data-slot-placeholder') ?? ''
+        const value = (el.textContent ?? '').replace(/\u200B/g, '')
+        nodes.push({ type: 'slot', placeholder, value })
+        if (selection && el.contains(selection.container) && !caret) {
+          caret = { nodeIndex: nodes.length - 1, offset: value.length }
+        }
         return
       }
       visitChildren(el)
@@ -735,6 +805,16 @@ export const syncPastedTextAnchors = (root: HTMLElement, doc: ComposerDoc): void
   }
 }
 
+export const createSlotSpan = (node: ComposerSlotNode): HTMLSpanElement => {
+  const span = document.createElement('span')
+  span.setAttribute('data-composer-node-type', SLOT_NODE_TYPE)
+  span.setAttribute('data-slot-placeholder', node.placeholder)
+  span.className =
+    'mx-0.5 inline-block min-w-[2ch] rounded-md bg-primary/10 px-1.5 py-0.5 align-baseline text-text-000 outline-none transition-colors empty:before:pointer-events-none empty:before:text-primary/70 empty:before:content-[attr(data-slot-placeholder)]'
+  if (node.value) span.textContent = node.value
+  return span
+}
+
 // Replace the root's content with the doc rendered as text nodes and chip spans.
 export const applyDocToDom = (root: HTMLElement, doc: ComposerDoc): void => {
   root.textContent = ''
@@ -751,7 +831,8 @@ export const applyDocToDom = (root: HTMLElement, doc: ComposerDoc): void => {
           root.appendChild(chip)
         }
       }
-    } else if (node.type === 'skill') root.appendChild(createSkillChip(node))
+    } else if (node.type === 'slot') root.appendChild(createSlotSpan(node))
+    else if (node.type === 'skill') root.appendChild(createSkillChip(node))
     else if (node.type === 'artifact') root.appendChild(createArtifactChip(node))
     else if (node.type === 'literature') root.appendChild(createLiteratureChip(node))
     else if (node.type === 'literature-scope') root.appendChild(createLiteratureScopeChip(node))
