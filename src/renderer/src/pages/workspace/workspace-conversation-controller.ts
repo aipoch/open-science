@@ -1,5 +1,5 @@
 import { reportWorkspaceOperationError } from '@/lib/acp/workspace-operation-error'
-import { getResumeFailureMessage } from '@/lib/acp/workspace-runtime-prompt-preparation-owner'
+import { getResumeFailureMessage } from '@/lib/acp/useWorkspaceAgentRuntime'
 import { i18next } from '@/i18n'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
