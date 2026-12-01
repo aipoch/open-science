@@ -1,4 +1,4 @@
-import { resolvePromptCachePlacement } from './manual-connections'
+import { resolvePromptCachePlacement } from './prompt-cache'
 import { describe, expect, it } from 'vitest'
 
 import { getProviderModels, resolveProviderImageBaseUrl } from './definitions'

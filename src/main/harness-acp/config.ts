@@ -1,3 +1,4 @@
+import { PROMPT_CACHE_PLACEMENTS } from '@aipoch/providers'
 import { z } from 'zod'
 
 export const HARNESS_ACP_ARG = '--internal-agent-acp'
@@ -69,7 +70,7 @@ export const harnessConfigSchema = z
       })
       .strict()
       .optional(),
-    promptCachePlacement: z.enum(['top-level', 'last-eligible-block']).optional(),
+    promptCachePlacement: z.enum(PROMPT_CACHE_PLACEMENTS).optional(),
     sessionHeader: z.literal('x-opencode-session').optional(),
     contextWindow: z.number().int().min(4096),
     maxOutputTokens: z.number().int().positive().optional(),

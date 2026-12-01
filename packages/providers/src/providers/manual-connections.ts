@@ -13,7 +13,7 @@ import {
   type ProviderRequestPolicy
 } from '../protocols/gateway-policies'
 import type { ModelProtocol } from '../protocols/types'
-import type { OfficialVendorId } from './types'
+import type { OfficialVendorId, PromptCachePlacement } from './types'
 import { sameLocalProviderCredentialScope, type LocalProviderConnection } from './local-connection'
 
 export const DEFAULT_CLOUDFLARE_GATEWAY: CloudflareGateway = {
@@ -55,10 +55,12 @@ type ManualProviderDefinition = Readonly<{
 
 const vectrustLocations = ['api.openai-next.com', 'us.api.openai-next.com'] as const
 
-// Cache capability is for bedrock-runtime /anthropic/v1/messages, not Converse or Invoke.
-const bedrockPresets = {
+// promptCache specifies how this route encodes the outbound cache marker; none omits it.
+export const bedrockPresets = {
   messages: [
     { id: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0', promptCache: 'none' },
+    // AWS lists explicit caching for Sonnet 4.6 but marks the bedrock-runtime Messages API unsupported.
+    // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-4-6.html
     { id: 'us.anthropic.claude-sonnet-4-6', promptCache: 'none' },
     { id: 'us.anthropic.claude-haiku-4-5-20251001-v1:0', promptCache: 'last-eligible-block' }
   ],
@@ -66,31 +68,10 @@ const bedrockPresets = {
     { id: 'openai.gpt-oss-120b-1:0', promptCache: 'none' },
     { id: 'openai.gpt-oss-20b-1:0', promptCache: 'none' }
   ]
-} satisfies Record<
+} as const satisfies Record<
   'messages' | 'chat-completions',
-  { id: string; promptCache: 'last-eligible-block' | 'none' }[]
+  readonly { id: string; promptCache: PromptCachePlacement | 'none' }[]
 >
-
-export function resolvePromptCachePlacement(
-  vendorId: OfficialVendorId | undefined,
-  protocol: ModelProtocol,
-  model: string
-): 'top-level' | 'last-eligible-block' | undefined {
-  if (protocol !== 'messages') return undefined
-  if (
-    vendorId === 'anthropic' ||
-    vendorId === 'microsoft-foundry' ||
-    (vendorId === 'openrouter' && model.startsWith('anthropic/claude-'))
-  )
-    return 'top-level'
-  if (
-    vendorId === 'aws-bedrock' &&
-    bedrockPresets.messages.find((preset) => preset.id === model)?.promptCache ===
-      'last-eligible-block'
-  )
-    return 'last-eligible-block'
-  return undefined
-}
 
 const definitions: Partial<Record<OfficialVendorId, ManualProviderDefinition>> = {
   vectrust: {
