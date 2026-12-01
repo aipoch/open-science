@@ -1,7 +1,9 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 // Only the reviewed repository catalog selects executable bytes. CDN metadata is never trusted.
+import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fetch, EnvHttpProxyAgent } from 'undici'
@@ -179,6 +181,19 @@ async function atomicWrite(path, bytes, mode) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  await stageNativeComponents()
-  console.log('Verified and staged pinned native components.')
+  if (
+    process.argv.includes('--backend') &&
+    process.env.OPEN_SCIENCE_BUILD_NATIVE_FROM_SOURCE === '1'
+  ) {
+    const gyp = createRequire(import.meta.url).resolve('node-gyp/bin/node-gyp.js')
+    nativeFiles(`${process.platform}-${process.arch}`)
+    for (const pkg of Object.keys(spec.packages)) {
+      const args = [gyp, 'rebuild', '--directory', join(root, 'packages', pkg)]
+      if (pkg === 'credential-identity-probe-native') args.push('--', '-Dbuild_node_secret=1')
+      execFileSync(process.execPath, args, { stdio: 'inherit' })
+    }
+  } else {
+    await stageNativeComponents()
+    console.log('Verified and staged pinned native components.')
+  }
 }

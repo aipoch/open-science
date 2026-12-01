@@ -40,6 +40,20 @@ This is not a dedicated all-five-target CDN gate. A passing job checks its own t
 local cache does not prove that the CDN object is still available. Before merging a catalog update,
 verify downloads for every target from a clean native-component cache as described below.
 
+## Build a standalone distribution from source
+
+After installing locked build dependencies and generating Prisma Client, run
+`OPEN_SCIENCE_BUILD_NATIVE_FROM_SOURCE=1 npm run stage:backend` to compile the three
+first-party packages with node-gyp and stage the standalone backend in `out/standalone`.
+For an offline build, supply Node headers for the target runtime through `npm_config_nodedir`.
+The build needs a C++ toolchain, Python and the platform libraries used by each package.
+
+On Linux, distributors can set `PRISMA_QUERY_ENGINE_LIBRARY` to the absolute path of a
+locally compiled `.node` library from the locked Prisma Engines commit. Staging verifies
+the commit reported by the loaded library and packages it under the target's engine names.
+A source-built macOS helper has its distributor's signing identity. Existing Keychain items
+can require authorization when switching distributions.
+
 ## Update the binaries
 
 Regenerate artifacts when native sources, the pinned toolchain, or the producer recipe changes:
