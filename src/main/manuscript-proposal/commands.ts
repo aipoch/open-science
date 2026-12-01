@@ -6,7 +6,10 @@ import type {
   ManuscriptProposalRejectOutcome,
   ManuscriptProposalReviewRequest
 } from '../../shared/manuscript-proposal'
-import type { PersistedChatSession, ManuscriptProposalResolution } from '../../shared/session-persistence/session'
+import type {
+  PersistedChatSession,
+  ManuscriptProposalResolution
+} from '../../shared/session-persistence'
 import type { ManagedFileVersionService } from '../managed-file-versions/service'
 import type { ApplicationInvocation } from '../application-command-router'
 import { requireDesktopCaller } from '../caller-context'

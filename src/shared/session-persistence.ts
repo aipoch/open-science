@@ -36,6 +36,7 @@ export type {
   EditSessionDetailsRequest,
   PersistedRuntimeSessionAdmission,
   PersistedChatSession,
+  ManuscriptProposalResolution,
   SessionSummary,
   SessionUsageProjection,
   MaterializedPersistedChatSession,
