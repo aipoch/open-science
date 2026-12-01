@@ -1239,7 +1239,7 @@ const createAcpRuntime = ({
               }
             }
           : {}),
-        callbacks: delegateCallbacks ?? runtimeCallbacks,
+        callbacks: runtimeCallbacks,
         sideChatRelays,
         prepareSessionReading:
           !delegateMode && sessionPersistenceCoordinator
