@@ -632,14 +632,19 @@ class AgentMcpHttpHost {
     // reuse request IDs while the old URL's call is still settling; keep their cancellations apart.
     const caller = JSON.stringify([routingId, routeToken ?? null])
 
-    if (this.sessions.get(routingId) !== registered) {
+    const revoked = this.sessions.get(routingId) !== registered
+    if (!server || revoked) {
       await server?.close()
-      writeJson(response, 404, { error: 'MCP session was revoked during preparation.' })
-      return
-    }
-
-    if (!server) {
-      writeJson(response, 404, { error: `No registered ${kind} MCP session: ${routingId}` })
+      let error = `No registered ${kind} MCP session: ${routingId}`
+      if (kind === 'notebook' || kind === 'plan') {
+        // Reject before reading the body, including when the supplied route token was never valid.
+        error =
+          'This tool connection is unavailable. For new calls, use the current MCP configuration supplied by Open-Science for this session. ' +
+          'If you sent a cancellation, it was not delivered. The original operation may still be running. Do not resend its request ID on another connection.'
+      } else if (revoked) {
+        error = 'MCP session was revoked during preparation.'
+      }
+      writeJson(response, 404, { error })
       return
     }
 

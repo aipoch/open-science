@@ -662,6 +662,9 @@ describe('AgentMcpHttpHost', () => {
       const refreshed = await connect('second')
       const refreshedResult = refreshed.callTool(execute)
       await vi.waitFor(() => expect(calls).toHaveLength(4))
+      await expect(
+        previous.notification({ method: 'notifications/cancelled', params: { requestId: 1 } })
+      ).rejects.toThrow(/cancellation, it was not delivered.*may still be running/i)
       for (const call of calls.slice(2)) call.settle()
       expect((await refreshedResult).isError).not.toBe(true)
       expect((await stillRunning).isError).not.toBe(true)
@@ -1462,7 +1465,10 @@ describe('AgentMcpHttpHost', () => {
       body: '{}'
     })
     expect(staleResponse.status).toBe(404)
-    expect(await staleResponse.text()).not.toContain(oldRouteToken)
+    const { error } = await staleResponse.json()
+    expect(error).toContain('use the current MCP configuration supplied by Open-Science')
+    expect(error).not.toContain(oldRouteToken)
+    expect(error).not.toContain(new URL(replacementUrl).searchParams.get('token'))
 
     await expect(
       oldClient.callTool({ name: 'generate_plan', arguments: { approve: true } })
