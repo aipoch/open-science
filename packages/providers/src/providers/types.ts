@@ -2,6 +2,9 @@ import type { CatalogRequestOptions } from '../protocols/catalog'
 import type { ModelProtocol } from '../protocols/types'
 import type { ReasoningCapability } from '../protocols/types'
 
+export const PROMPT_CACHE_PLACEMENTS = ['top-level', 'last-eligible-block'] as const
+export type PromptCachePlacement = (typeof PROMPT_CACHE_PLACEMENTS)[number]
+
 export type OfficialVendorId =
   | 'openai'
   | 'anthropic'
