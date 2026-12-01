@@ -1308,6 +1308,61 @@ describe('AgentMcpHttpHost', () => {
     expect(removed.status).toBe(404)
   })
 
+  it('isolates an in-flight Skill import from request ID reuse after republishing the Session', async () => {
+    const pending = new Map<string, ServerResponse>()
+    rpcServer = createServer((request, response) => {
+      request.resume()
+      pending.set(request.headers.authorization!, response)
+    })
+    await new Promise<void>((resolve) => rpcServer!.listen(0, '127.0.0.1', resolve))
+    const endpoint = `http://127.0.0.1:${(rpcServer.address() as { port: number }).port}`
+    host = new AgentMcpHttpHost()
+    const { token } = await host.ensureStarted()
+    const publish = (credential: string): string => {
+      host!.registerSkillImport('session', { endpoint, sessionId: 'session', token: credential })
+      return host!.urlFor('skill-import', 'session')
+    }
+    const post = (url: string, message: object): Promise<Response> =>
+      fetch(url, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream'
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', ...message })
+      })
+    const call = {
+      id: 1,
+      method: 'tools/call',
+      params: {
+        name: 'request_skill_import',
+        arguments: { github_url: 'https://github.com/acme/skills/tree/main/demo' }
+      }
+    }
+    try {
+      const oldUrl = publish('old')
+      const first = post(oldUrl, call)
+      await vi.waitFor(() => expect(pending.has('Bearer old')).toBe(true))
+      const newUrl = publish('new')
+      const second = post(newUrl, call)
+      await vi.waitFor(() => expect(pending.has('Bearer new')).toBe(true))
+      const cancelled = await post(oldUrl, {
+        method: 'notifications/cancelled',
+        params: { requestId: 1 }
+      })
+      expect(cancelled.status).toBe(202)
+      expect(await (await first).text()).toBe('')
+      pending
+        .get('Bearer new')!
+        .end(JSON.stringify({ result: { status: 'cancelled', skills: [] } }))
+      expect((await (await second).json()).result.isError).not.toBe(true)
+    } finally {
+      for (const response of pending.values())
+        response.end(JSON.stringify({ result: { status: 'cancelled', skills: [] } }))
+    }
+  })
+
   it('keeps Plan execution identity stable across stateless HTTP requests and revokes the route', async () => {
     const routingId = 'plan-session-1'
     const rpcBodies: unknown[] = []

@@ -84,6 +84,7 @@ const CANCELLABLE_TOOL_KINDS: ReadonlySet<ServerKind> = new Set([
 // The per-session environment registered for each kind, used to build a fresh MCP server per request.
 type SessionEntry = {
   receiptScopes?: Partial<Record<ServerKind, string>>
+  callerIds?: Partial<Record<ServerKind, string>>
   skills?: SkillRuntimeEnvironment
   artifact?: ArtifactMcpEnvironment
   image?: ImageMcpEnvironment
@@ -218,19 +219,25 @@ class AgentMcpHttpHost {
     await closing
   }
 
+  private publishToolClient(kind: ServerKind, routingId: string, entry: SessionEntry): void {
+    entry.callerIds ??= {}
+    entry.callerIds[kind] = randomUUID()
+    this.sessions.set(routingId, entry)
+  }
+
   // Registers (or replaces) the artifact environment for one routing id; re-registration on resume
   // simply overwrites, mirroring the stdio path which respawns with fresh env each connect.
   registerArtifact(routingId: string, environment: ArtifactMcpEnvironment): void {
     const entry = this.sessions.get(routingId) ?? {}
     entry.artifact = environment
-    this.sessions.set(routingId, entry)
+    this.publishToolClient('artifact', routingId, entry)
   }
 
   registerImage(routingId: string, environment: ImageMcpEnvironment): void {
     this.cancelToolRoute('image', routingId)
     const entry = this.sessions.get(routingId) ?? {}
     entry.image = environment
-    this.sessions.set(routingId, entry)
+    this.publishToolClient('image', routingId, entry)
   }
 
   registerNotebook(routingId: string, environment: NotebookMcpEnvironment): () => void {
@@ -252,7 +259,7 @@ class AgentMcpHttpHost {
   registerSkillImport(routingId: string, environment: SkillImportMcpEnvironment): void {
     const entry = this.sessions.get(routingId) ?? {}
     entry.skillImport = environment
-    this.sessions.set(routingId, entry)
+    this.publishToolClient('skill-import', routingId, entry)
   }
 
   registerReceiptScope(routingId: string, scope: string, kind: ServerKind = 'notebook'): void {
@@ -327,10 +334,12 @@ class AgentMcpHttpHost {
     const snapshot: SessionEntry = { [key]: environment }
     if (kind === 'notebook') snapshot.notebookRouteToken = entry.notebookRouteToken
     if (kind === 'plan') snapshot.planRouteToken = entry.planRouteToken
+    const callerId = entry.callerIds?.[kind]
     const scope = entry.receiptScopes?.[kind]
     return () => {
       const restored = this.sessions.get(routingId) ?? {}
       Object.assign(restored, snapshot)
+      if (callerId) restored.callerIds = { ...restored.callerIds, [kind]: callerId }
       if (scope) restored.receiptScopes = { ...restored.receiptScopes, [kind]: scope }
       this.sessions.set(routingId, restored)
     }
@@ -410,7 +419,7 @@ class AgentMcpHttpHost {
     const entry = this.sessions.get(routingId) ?? {}
     const token = Symbol('literature')
     entry.literature = { handler, token }
-    this.sessions.set(routingId, entry)
+    this.publishToolClient('literature', routingId, entry)
     return () => {
       const current = this.sessions.get(routingId)
       if (current?.literature?.token !== token) return
@@ -462,7 +471,7 @@ class AgentMcpHttpHost {
     const entry = this.sessions.get(routingId) ?? {}
     const token = Symbol('library')
     entry.library = { handler, token }
-    this.sessions.set(routingId, entry)
+    this.publishToolClient('library', routingId, entry)
     return () => {
       const current = this.sessions.get(routingId)
       if (current?.library?.token !== token) return
@@ -518,6 +527,8 @@ class AgentMcpHttpHost {
     }
 
     const route = `${this.endpoint}/mcp/${kind}/${encodeURIComponent(routingId)}`
+    const callerId = this.sessions.get(routingId)?.callerIds?.[kind]
+    if (callerId) return `${route}?client=${callerId}`
     if (kind === 'web') {
       const token = this.sessions.get(routingId)?.web?.token
       if (!token) throw new Error('No registered Web route')
@@ -649,7 +660,9 @@ class AgentMcpHttpHost {
     let server = await this.buildServer(kind, routingId, routeToken)
     // A route token names one published URL. After a credential refresh the agent's new client may
     // reuse request IDs while the old URL's call is still settling; keep their cancellations apart.
-    const caller = JSON.stringify([routingId, routeToken ?? null])
+    // A Session-scoped tool without a route token has a publication ID for cancellation
+    // routing. Its backend handler continues to authorize the actual operation.
+    const caller = JSON.stringify([routingId, routeToken ?? url.searchParams.get('client')])
 
     const revoked =
       this.sessions.get(routingId) !== registered ||
