@@ -23,6 +23,7 @@ import { getJobHarvestDir } from '../compute/workspace-path'
 import { createNodeSecureStorageCipher } from '../credential-identity/node-cipher'
 import { configureSecureStorageCipher } from '../secure-storage'
 import { createProjectDbClient, migrateApplicationDatabase } from '../projects/prisma-client'
+import { healthyNotebookMemoryPolicy } from '../notebook/memory-policy.test-support'
 import { NotebookRunRepository } from '../notebook/repository'
 import { NotebookIdleReclamation, NOTEBOOK_SESSION_IDLE_MS } from '../notebook/idle-reclamation'
 import { NotebookRuntimeService } from '../notebook/runtime-service'
@@ -306,6 +307,8 @@ it.each([
       })
       composition = await notebookComposition(root, jobs)
       const { notebook, archive } = composition
+      // Keep expiry and capacity assertions independent of host memory pressure.
+      vi.spyOn(notebook, 'getMemoryPolicy').mockResolvedValue(healthyNotebookMemoryPolicy())
       const sweep = async (): Promise<void> => {
         const before = check.mock.calls.length
         notebook.noteSessionActivity('unrelated-session')

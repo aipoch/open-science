@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 
 import type { UnreadTaskViewState } from '../../../shared/notifications'
 import { STREAMDOWN_FULLSCREEN_SELECTOR } from '@/components/streamdown/dom-selectors'
+import { observedMutations } from '@/lib/global-observer-skip'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { useSessionStore } from '@/stores/session-store'
 
@@ -117,7 +118,7 @@ export const useUnreadTaskViewSync = ({
     // Overlay state is not centralized in one store (native dialogs, Radix dialogs, fullscreen
     // viewers), so observe only the DOM attributes/subtrees that can change acknowledgement.
     const dialogObserver = new MutationObserver((mutations) => {
-      if (mutations.some(mutationTouchesBlockingOverlay)) sync()
+      if (observedMutations(mutations).some(mutationTouchesBlockingOverlay)) sync()
     })
 
     dialogObserver.observe(document.body, {
