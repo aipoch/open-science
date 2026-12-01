@@ -159,6 +159,7 @@ it('requires an explicit stop mode and relays the current instance', async () =>
   expect(stop).toHaveBeenCalledWith({
     mode: 'force',
     instance: { pid: process.pid, port: 43123, generation: 'generation-1' },
+    requireIdle: false,
     signal: undefined
   })
   await expect(
