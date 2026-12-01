@@ -18,6 +18,20 @@ const code = (unit: Unit): boolean =>
     unit.sourceOnly &&
     /(?:\bdef\s+\w+\(|\breturn\b|#include\s*<|\bimport\s+\w+|^[$%>]\s*\w+)/u.test(unit.source)
   )
+
+const codeLike = (unit: Unit): boolean => {
+  const text = unit.source.trim()
+  return (
+    code(unit) ||
+    Boolean(
+      unit.fragments.length === 1 &&
+      unit.fragments[0].items.length > 0 &&
+      /^(?:\d+\s+)?(?:(?:let|const|var|type)\s+[$\w]+\s*=(?!=)|(?:if|for)\s*\([^)]*\)\s*\{|(?:class|interface)\s+[A-Za-z_$][\w$]*\s*\{|function\s+[\w$]+\s*\([^)]*\)\s*\{)/u.test(
+        text
+      )
+    )
+  )
+}
 const union = (a: Region['rect'], b: Region['rect']): Region['rect'] => ({
   x: Math.min(a.x, b.x),
   y: Math.min(a.y, b.y),
@@ -34,7 +48,8 @@ export function applyPdfContentFirstPolicy(source: PdfTranslationSource): PdfTra
     const preserve =
       kinds.get(unit.id) === 'reference'
         ? 'reference'
-        : (unit.preserve ?? (literal(unit.source) ? 'literal' : code(unit) ? 'code' : undefined))
+        : (unit.preserve ??
+          (literal(unit.source) ? 'literal' : codeLike(unit) ? 'code' : undefined))
     if (preserve === 'formula' || preserve === 'code') {
       // Preserve the original glyphs, line spacing and indentation as a block.
       const byPage = new Map<number, Region['rect']>()

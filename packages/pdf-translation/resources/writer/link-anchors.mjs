@@ -3,6 +3,7 @@
 import { check, inlineTargetOffset, objectSourceOffsets, objectTolerance } from './shared.mjs'
 import {
   translatedPdfLinkFragment,
+  translatedFigurePanelPrefix,
   pdfLinkAddressMatches,
   translatedPdfBracketedReference,
   translatedPdfCommaDatedAuthorFragment,
@@ -438,6 +439,16 @@ function localizeLinkLabel({
     sourceOffset
   )
   if (spaceDated !== undefined) check(spaceDated, 'annotations', omittableLink)
+  const panelPrefix = translatedFigurePanelPrefix(
+    unit.source,
+    unit.translation,
+    sourceLabel,
+    sourceOffset
+  )
+  if (panelPrefix !== undefined) {
+    check(panelPrefix, 'annotations', omittableLink)
+    localized = panelPrefix
+  }
   localized ??=
     spaceDated ??
     commaDated ??

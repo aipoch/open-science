@@ -1087,7 +1087,9 @@ const createAcpRuntime = ({
                 mcpEntryPath,
                 isEnabled: () => settingsService.getConversationSkillImportEnabled(),
                 getRpcConnection: ({ sessionId }: { sessionId: string }) =>
-                  notebookRpcServer.issueSkillImportConnection(sessionId),
+                  notebookRpcServer.issueSkillImportConnection(sessionId, {
+                    replaceExisting: false
+                  }),
                 registerSessionAlias: (aliasSessionId: string, sessionId: string) =>
                   notebookRpcServer.registerSessionAlias(aliasSessionId, sessionId),
                 releaseSessionCapabilities: (

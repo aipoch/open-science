@@ -139,7 +139,9 @@ export const createFindOverlayManager = (deps: FindOverlayDeps): FindOverlayMana
     ? ['resize', 'enter-full-screen', 'leave-full-screen']
     : ['resize']
   for (const event of repositionEvents) deps.mainWindow.on(event, onReposition)
-  registerFindOverlayRepositioner(deps.mainWindow.webContents, onReposition)
+  // The BrowserWindow's webContents getter throws by the time its closed listener runs.
+  const mainWebContents = deps.mainWindow.webContents
+  registerFindOverlayRepositioner(mainWebContents, onReposition)
 
   const close = (): void => {
     if (!opened) return
@@ -222,7 +224,7 @@ export const createFindOverlayManager = (deps: FindOverlayDeps): FindOverlayMana
     },
 
     destroy: () => {
-      unregisterFindOverlayRepositioner(deps.mainWindow.webContents)
+      unregisterFindOverlayRepositioner(mainWebContents)
       for (const event of repositionEvents) {
         if (deps.mainWindow.removeListener) {
           deps.mainWindow.removeListener(event, onReposition)

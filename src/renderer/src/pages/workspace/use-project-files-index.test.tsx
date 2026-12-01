@@ -406,7 +406,11 @@ describe('useProjectFilesIndex', () => {
     const search = { filenameContains: 'timeline' }
     await renderHook(search, { kind: 'sessionArtifacts', sessionId: 'session-1' })
 
-    expect(window.api.projectFiles.getOverview).not.toHaveBeenCalled()
+    // The session scope also reads the overview: the empty state must not render before the
+    // index-completeness verdict is known.
+    expect(window.api.projectFiles.getOverview).toHaveBeenCalledWith(
+      expect.objectContaining({ projectId: 'project-1', search })
+    )
     expect(window.api.projectFiles.listArtifactGroups).not.toHaveBeenCalled()
     expect(listFiles).toHaveBeenCalledOnce()
     expect(listFiles).toHaveBeenCalledWith(
@@ -416,8 +420,8 @@ describe('useProjectFilesIndex', () => {
       })
     )
     expect(current.artifactsBySession['session-1']?.totalCount).toBe(2)
-    expect(current.overview.totalCount).toBe(0)
-    expect(current.isOverviewLoaded).toBe(false)
+    expect(current.overview.totalCount).toBe(4)
+    expect(current.isOverviewLoaded).toBe(true)
   })
 
   it('advances upload and per-session artifact cursors independently', async () => {
@@ -491,6 +495,40 @@ describe('useProjectFilesIndex', () => {
     await act(async () => repair.call(current))
 
     expect(repairIndex).toHaveBeenCalledWith({ projectId: 'project-1' })
+    expect(getOverview).toHaveBeenCalledTimes(2)
+    expect(current.overview.isIndexComplete).toBe(true)
+  })
+
+  it('refreshes the session overview after a repair resets a scoped index', async () => {
+    const getOverview = vi.mocked(window.api.projectFiles.getOverview)
+    getOverview
+      .mockResolvedValueOnce({
+        totalCount: 0,
+        uploadCount: 0,
+        artifactCount: 0,
+        artifactGroupCount: 0,
+        isIndexComplete: false
+      })
+      .mockResolvedValue({
+        totalCount: 0,
+        uploadCount: 0,
+        artifactCount: 0,
+        artifactGroupCount: 0,
+        isIndexComplete: true
+      })
+    const repairIndex = vi.fn(async () => {
+      changedListener?.({
+        projectId: 'project-1',
+        sources: ['artifact', 'upload'],
+        kind: 'reset'
+      })
+    })
+    Object.assign(window.api.projectFiles, { repairIndex })
+    await renderHook(undefined, { kind: 'sessionArtifacts', sessionId: 'session-1' })
+    expect(current.overview.isIndexComplete).toBe(false)
+
+    await act(async () => current.repairIndex())
+
     expect(getOverview).toHaveBeenCalledTimes(2)
     expect(current.overview.isIndexComplete).toBe(true)
   })

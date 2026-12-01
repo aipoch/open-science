@@ -390,6 +390,7 @@ import {
 } from '../table/native-table-candidates.mjs'
 import { serializeWorkerResult } from '../scratch.mjs'
 import {
+  attachExactTableSourceItems,
   attachMeasuredTableSourceSegments,
   refineMeasuredAssignedNumericSegments,
   withdrawUnprovedPartialWholeSources
@@ -5065,6 +5066,7 @@ try {
         const sourceTables = { parts: tables.filter((table) => table.page === pageNumber) }
         refineMeasuredAssignedNumericSegments(sourceTables, tokens, measuredRuns)
         attachMeasuredTableSourceSegments(sourceTables, tokens)
+        attachExactTableSourceItems(sourceTables, tokens)
         for (let i = 0; i < tables.length; i++) {
           if (tables[i].page === pageNumber) {
             const reviewContext = {

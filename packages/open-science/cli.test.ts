@@ -13,6 +13,7 @@ import { join, resolve } from 'node:path'
 import { readdirSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 
+import type { ReasoningEffort } from './index'
 import { PUBLIC_TERMINAL_FIXTURE } from './test/fixtures'
 import {
   CliUsageError,
@@ -110,6 +111,35 @@ describe('CLI help', () => {
       command: 'run',
       options: { prompt: '--version' }
     })
+  })
+
+  it('accepts each exact model reasoning level as a CLI option', () => {
+    const efforts: readonly ReasoningEffort[] = [
+      'model:none',
+      'model:minimal',
+      'model:low',
+      'model:medium',
+      'model:high',
+      'model:xhigh',
+      'model:max',
+      'model:ultra'
+    ]
+    for (const effort of efforts) {
+      const parsed = parseCliArgs([
+        'session',
+        'config',
+        'update',
+        'session-1',
+        '--revision',
+        '1',
+        '--reasoning-effort',
+        effort
+      ])
+      expect(parsed.options.reasoningEffort).toBe(effort)
+    }
+    expect(() =>
+      parseCliArgs(['run', '--project', 'demo', '--reasoning-effort', 'model:unknown'])
+    ).toThrow('Invalid --reasoning-effort')
   })
 
   it('omits the application update command while retaining resource updates', async () => {

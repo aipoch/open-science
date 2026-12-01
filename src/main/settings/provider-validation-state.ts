@@ -167,8 +167,14 @@ export const buildProviderValidationPatch = (
       : []
 
   if (result.ok && priorFailure?.category === 'model-not-found' && priorFailure.target) {
+    const hasLocalCatalog = provider.type === 'custom' && provider.localModels !== undefined
     const remaining = target
-      ? previousMissingTargets.filter((failed) => !missingTargetMatchesProbe(failed, target))
+      ? previousMissingTargets.filter(
+          // Once a real model validates, drop legacy model-less failures recorded for an empty catalog.
+          (failed) =>
+            !(hasLocalCatalog && failed.model === undefined) &&
+            !missingTargetMatchesProbe(failed, target)
+        )
       : []
     return {
       lastValidatedAt: at,

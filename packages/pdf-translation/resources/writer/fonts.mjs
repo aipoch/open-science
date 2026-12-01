@@ -75,10 +75,43 @@ export async function prepareFonts(request) {
           ? token.normalize('NFKC')
           : relationGlyph(greekGlyph(token))
   const shapeText = (text) => glyphTokens(text).map(outline).join('')
+  // Share reflow's modifier font, but keep existing script/alias shaping first.
+  const modifierRange = /[\u02b0-\u02ff]/u
+  const needsModifier = (char) =>
+    char.length === 1 &&
+    modifierRange.test(char) &&
+    // A spacing circumflex can sit over a neighboring operand as a math accent.
+    // Font coverage alone does not prove that it can move onto the text baseline.
+    char !== 'ˆ' &&
+    outline(char) === char &&
+    !face.hasGlyphForCodePoint(char.codePointAt(0))
+  let modifierBytes, modifierFace, modifierFontIndex
+  if (
+    units.some(
+      (u) =>
+        u.translation !== u.source &&
+        modifierRange.test(u.translation) &&
+        glyphTokens(u.translation).some(needsModifier)
+    )
+  ) {
+    try {
+      modifierBytes = await readFile(new URL('../DejaVuSans-Modifiers.ttf', import.meta.url))
+      modifierFace = fontkit.create(modifierBytes)
+    } catch {
+      // Without the resource, keep the usual unsupported-glyph fallback.
+    }
+  }
+  const modifierGlyph = (char) =>
+    modifierFace && needsModifier(char) && modifierFace.hasGlyphForCodePoint(char.codePointAt(0))
   const normalizeOutputGlyphs = (text, source) =>
     [...text]
       .map((char) => {
-        if (face.hasGlyphForCodePoint(char.codePointAt(0)) || outline(char) !== char) return char
+        if (
+          face.hasGlyphForCodePoint(char.codePointAt(0)) ||
+          outline(char) !== char ||
+          modifierGlyph(char)
+        )
+          return char
         // A superscript sign/digit needs its native raised glyph. Folding it before
         // anchor matching would silently turn a power into a body-line number.
         if (/^[⁻⁰¹²³⁴⁵⁶⁷⁸⁹]$/u.test(char)) return char
@@ -130,6 +163,7 @@ export async function prepareFonts(request) {
   const glyphAliases = new Map(),
     fontForCharacter = new Map()
   const latinCharacters = new Set(),
+    modifierCharacters = new Set(),
     doubleAcuteGlyphs = new Map()
   let doubleAcuteFontIndex
   for (const unit of units)
@@ -142,6 +176,10 @@ export async function prepareFonts(request) {
       }
       if (latinGlyph(char)) {
         latinCharacters.add(char)
+        continue
+      }
+      if (modifierGlyph(char)) {
+        modifierCharacters.add(char)
         continue
       }
       const glyph = face.glyphForCodePoint(outline(char).codePointAt(0))
@@ -187,6 +225,16 @@ export async function prepareFonts(request) {
     for (const char of doubleAcuteGlyphs.values()) fontForCharacter.set(char, doubleAcuteFontIndex)
     carrierPage.drawText(doubleAcuteGlyphs.values().next().value, { font, size: 12, x: 0, y: 0 })
   }
+  if (modifierCharacters.size) {
+    modifierFontIndex = fonts.length
+    const font = await carrier.embedFont(modifierBytes, {
+      subset: true,
+      features: { liga: false, kern: false }
+    })
+    fonts.push(font)
+    for (const char of modifierCharacters) fontForCharacter.set(char, modifierFontIndex)
+    carrierPage.drawText(modifierCharacters.values().next().value, { font, size: 12, x: 0, y: 0 })
+  }
   const fontRuns = (text) => {
     const runs = []
     for (const char of glyphTokens(text)) {
@@ -205,6 +253,10 @@ export async function prepareFonts(request) {
     doubleAcuteWord,
     latinFace,
     latinGlyph,
+    modifierFace,
+    modifierGlyph,
+    modifierRange,
+    modifierFontIndex,
     glyphTokens,
     fallbackScripts,
     scriptScale,

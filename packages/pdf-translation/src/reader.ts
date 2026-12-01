@@ -19,3 +19,4 @@ export * from '../resources/link-labels.mjs'
 export { sameNativeFunctionDisplay } from './reader/displays/function-display.js'
 
 export * from './reader/displays/mixed-bullet.js'
+export { withoutListingEcho } from './reader/numbered-listing.js'

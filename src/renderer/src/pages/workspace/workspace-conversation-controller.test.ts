@@ -197,7 +197,9 @@ const options = (
       sendMessage: vi.fn(() => Promise.resolve({ sessionId: 'session-a', messageId: 'message-a' })),
       resendEditedMessage: vi.fn(() => Promise.resolve(true)),
       cancelRun: vi.fn(() => Promise.resolve()),
-      resumeInterruptedSession: vi.fn(() => Promise.resolve()),
+      resumeInterruptedSession: vi.fn(() =>
+        Promise.resolve({ continued: true, resumeRecovery: undefined })
+      ),
       ensureSessionReady: vi.fn(() => Promise.resolve())
     },
     sideChatOpen: false,
@@ -308,6 +310,160 @@ afterEach(() => {
 })
 
 describe('workspace conversation controller', () => {
+  it('turns a confirmed cold Notebook Resume into a new message without touching the draft', async () => {
+    vi.stubGlobal('api', {
+      notebook: {
+        getProjectActivity: async () => ({
+          kernels: [],
+          backgroundRuns: [],
+          executionRefusals: [refusalAtOrder(1)]
+        })
+      }
+    })
+    const recovered = session({
+      status: 'error',
+      resumeRecovery: {
+        kind: 'resume-required',
+        promptMessageId: 'message-user-a',
+        cause: 'notebook-authority-lost'
+      }
+    })
+    const input = options({ activeSession: recovered })
+    const hook = renderWithComposer(input)
+    mounted.push(hook)
+    act(() => hook.composer.current.actions.changeDoc(textDoc('Keep this unsent draft')))
+    input.runtime.resumeInterruptedSession = vi.fn(async () => ({
+      continued: false,
+      resumeRecovery: recovered.resumeRecovery
+    }))
+
+    expect(hook.composer.current.view.doc).toEqual(textDoc('Keep this unsent draft'))
+    expect(hook.result.current.availability.submit).toBe(true)
+    await act(async () => hook.result.current.actions.resume())
+
+    expect(input.runtime.resumeInterruptedSession).toHaveBeenCalledOnce()
+    expect(input.runtime.sendMessage).toHaveBeenCalledOnce()
+    expect(input.runtime.sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: recovered.id,
+        projectId: recovered.projectId,
+        text: 'Continue the current task.',
+        requireExistingSession: true
+      })
+    )
+    expect(hook.composer.current.view.doc).toEqual(textDoc('Keep this unsent draft'))
+  })
+
+  it('does not automatically send a new message after an ordinary Resume', async () => {
+    const input = options()
+    const hook = renderWithComposer(input)
+    mounted.push(hook)
+
+    await act(async () => hook.result.current.actions.resume())
+
+    expect(input.runtime.resumeInterruptedSession).toHaveBeenCalledOnce()
+    expect(input.runtime.sendMessage).not.toHaveBeenCalled()
+  })
+
+  it('finishes the same cold Resume click when Notebook authority loss arrives after admission', async () => {
+    let publish!: (refusal: NotebookExecutionRefusal) => void
+    vi.stubGlobal('api', {
+      notebook: {
+        getProjectActivity: async () => ({
+          kernels: [],
+          backgroundRuns: [],
+          executionRefusals: []
+        }),
+        onExecutionRefused: (listener: typeof publish) => {
+          publish = listener
+          return vi.fn()
+        }
+      }
+    })
+    const cold = session({
+      status: 'error',
+      resumeRecovery: {
+        kind: 'resume-required',
+        promptMessageId: 'message-user-a',
+        cause: 'app-restart'
+      }
+    })
+    const input = options({ activeSession: cold })
+    const hook = renderWithComposer(input)
+    mounted.push(hook)
+    act(() => hook.composer.current.actions.changeDoc(textDoc('Keep this unsent draft')))
+    let pending!: Promise<void>
+    await act(async () => {
+      pending = hook.result.current.actions.resume()
+      await Promise.resolve()
+      void hook.result.current.actions.resume()
+    })
+    expect(input.runtime.sendMessage).not.toHaveBeenCalled()
+    const stopped = {
+      ...cold,
+      resumeRecovery: { ...cold.resumeRecovery!, cause: 'notebook-authority-lost' as const }
+    }
+    publish(refusalAtOrder(2))
+    hook.rerender({
+      ...input,
+      activeSession: stopped,
+      promptInFlightSessionIds: [cold.id]
+    })
+    expect(input.runtime.sendMessage).not.toHaveBeenCalled()
+    await act(async () => {
+      hook.rerender({ ...input, activeSession: stopped })
+      await Promise.resolve()
+    })
+    expect(input.runtime.sendMessage).toHaveBeenCalledOnce()
+    expect(input.runtime.sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        notebookSubmission: {
+          refusalId: 'refusal-2',
+          sessionId: cold.id,
+          messageBranchId: undefined
+        }
+      })
+    )
+    await pending
+    expect(input.runtime.resumeInterruptedSession).toHaveBeenCalledOnce()
+    expect(hook.composer.current.view.doc).toEqual(textDoc('Keep this unsent draft'))
+  })
+
+  it.each(['cancelled', 'connection-lost', 'success', 'selection-change', 'unmount'] as const)(
+    'does not send a cold Resume follow-up after %s',
+    async (outcome) => {
+      const cold = session({
+        status: 'error',
+        resumeRecovery: {
+          kind: 'resume-required',
+          promptMessageId: 'message-user-a',
+          cause: 'app-restart'
+        }
+      })
+      const input = options({ activeSession: cold })
+      const hook = renderWithComposer(input)
+      let pending!: Promise<void>
+      await act(async () => {
+        pending = hook.result.current.actions.resume()
+        await Promise.resolve()
+      })
+      if (outcome === 'unmount') hook.unmount()
+      else {
+        mounted.push(hook)
+        const terminal = session({
+          ...(outcome === 'selection-change' ? { id: 'session-b' } : {}),
+          resumeRecovery:
+            outcome === 'cancelled' || outcome === 'connection-lost'
+              ? { ...cold.resumeRecovery!, cause: outcome }
+              : undefined
+        })
+        hook.rerender({ ...input, activeSession: terminal })
+      }
+      await pending
+      expect(input.runtime.sendMessage).not.toHaveBeenCalled()
+    }
+  )
+
   it.each(['direct', 'queued'] as const)(
     'consumes an existing Session body selection after %s admission and keeps the next message native',
     async (path) => {

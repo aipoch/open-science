@@ -7362,6 +7362,55 @@ describe('ConversationPanel interrupted Session recovery', () => {
     }
   )
 
+  it('offers Resume again after identifying an unrecoverable cold Notebook turn', async () => {
+    const prompt = planOriginMessages()[0]
+    const onResumeSession = vi.fn()
+    renderPanel({
+      view: {
+        activeSession: {
+          id: 'session-cold-notebook-resume',
+          projectId: 'project-a',
+          title: 'Cold Notebook Resume',
+          cwd: '/workspace',
+          status: 'error',
+          resumeRecovery: {
+            kind: 'resume-required',
+            promptMessageId: prompt.id,
+            cause: 'notebook-authority-lost'
+          },
+          messages: [
+            {
+              ...prompt,
+              turnOutcome: {
+                kind: 'interrupted',
+                cause: 'notebook-authority-lost',
+                settledAt: 4,
+                recovery: 'resume'
+              }
+            }
+          ],
+          createdAt: 1,
+          updatedAt: 4
+        }
+      },
+      conversation: {
+        actions: { resume: onResumeSession }
+      }
+    })
+
+    const banner = container.querySelector('[data-slot="session-recovery-notice"]')
+    expect(banner?.textContent).toContain(
+      'Previous Notebook run ended after restart. Continue to start a new run.'
+    )
+    expect(
+      container.querySelector('[data-notice-action="notebook-authority-lost-confirm"]')
+    ).toBeNull()
+    const resume = container.querySelector<HTMLButtonElement>('[data-notice-action="resume"]')
+    expect(resume?.disabled).toBe(false)
+    await act(async () => resume?.click())
+    expect(onResumeSession).toHaveBeenCalledOnce()
+  })
+
   it('shows message-area progress while the Session resume is in flight', async () => {
     let resolveResume: (() => void) | undefined
     const onResumeSession = vi.fn(

@@ -156,6 +156,9 @@ it('runs Research and Literature operations through their grouped stdio servers'
         return
       }
       if (request.url === '/api/v1/run-submissions/request-grouped' && request.method === 'PUT') {
+        let body = ''
+        for await (const chunk of request) body += chunk
+        expect(JSON.parse(body).agentConfiguration).toEqual({ reasoningEffort: 'model:none' })
         response.end(
           JSON.stringify({
             data: {
@@ -211,7 +214,12 @@ it('runs Research and Literature operations through their grouped stdio servers'
   })
   const receipt = await research.callTool({
     name: 'start_run',
-    arguments: { requestId: 'request-grouped', projectId: 'p1', prompt: 'Run the grouped study.' }
+    arguments: {
+      requestId: 'request-grouped',
+      projectId: 'p1',
+      prompt: 'Run the grouped study.',
+      reasoningEffort: 'model:none'
+    }
   })
   expect(receipt.structuredContent).toMatchObject({
     result: {
@@ -1682,6 +1690,96 @@ it('applies flat Project and Session settings using the configuration versions r
     error: (await agent.cliError('update_session_configuration', args)).error
   })
   expect(stale.structuredContent).toMatchObject({ error: { code: 'session_revision_conflict' } })
+})
+
+it('round-trips exact model reasoning effort through the Research MCP group and CLI', async () => {
+  const sessionId = 's1'
+  const projectId = 'p1'
+  let revision = 4
+  let agentConfiguration = {
+    providerId: 'magpie',
+    model: 'catalog-model',
+    reasoningEffort: 'model:minimal'
+  }
+  const agent = await resourceAgents(async (request, response) => {
+    const url = new URL(request.url!, 'http://localhost')
+    expect(url.pathname).toBe('/api/v1/sessions/s1/config')
+    if (request.method === 'PATCH') {
+      let body = ''
+      for await (const chunk of request) body += chunk
+      const input = JSON.parse(body)
+      expect(input.expectedRevision).toBe(revision)
+      agentConfiguration = { ...agentConfiguration, ...input.agentConfiguration }
+      revision += 1
+    }
+    response.end(
+      JSON.stringify({
+        data: {
+          sessionId,
+          projectId,
+          revision,
+          persisted: { agentConfiguration },
+          effective: { agentConfiguration }
+        }
+      })
+    )
+  })
+  const research = await connectMcp(agent.profile, undefined, cli, 'research')
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  expect((await core.listTools()).tools.map(({ name }) => name)).not.toContain(
+    'update_session_configuration'
+  )
+  await vi.waitFor(async () => {
+    const status = await core.callTool({ name: 'list_capabilities' })
+    expect(status.structuredContent).toMatchObject({
+      result: {
+        mcp: { groups: { core: { status: 'connected' }, research: { status: 'connected' } } }
+      }
+    })
+  })
+  const read = await research.callTool({
+    name: 'get_session_configuration',
+    arguments: { projectId, sessionId }
+  })
+  expect(read.structuredContent).toMatchObject({
+    result: { revision: 4, effective: { agentConfiguration: { reasoningEffort: 'model:minimal' } } }
+  })
+  const mcpWrite = await research.callTool({
+    name: 'update_session_configuration',
+    arguments: { projectId, sessionId, expectedRevision: 4, reasoningEffort: 'model:minimal' }
+  })
+  expect(mcpWrite.structuredContent).toMatchObject({
+    result: { revision: 5, persisted: { agentConfiguration: { reasoningEffort: 'model:minimal' } } }
+  })
+  expect(await agent.cli('get_session_configuration', { projectId, sessionId })).toEqual(
+    mcpWrite.structuredContent
+  )
+  const { stdout } = await runCli([
+    'session',
+    'config',
+    'update',
+    sessionId,
+    '--revision',
+    '5',
+    '--reasoning-effort',
+    'model:ultra',
+    '--profile',
+    agent.profile,
+    '--json'
+  ])
+  const cliWrite = JSON.parse(stdout)
+  expect(cliWrite).toMatchObject({
+    revision: 6,
+    persisted: { agentConfiguration: { reasoningEffort: 'model:ultra' } }
+  })
+  expect(
+    (
+      await research.callTool({
+        name: 'get_session_configuration',
+        arguments: { projectId, sessionId }
+      })
+    ).structuredContent
+  ).toEqual({ result: cliWrite })
 })
 
 it('shares Literature search defaults and reports unsupported services without falling back to other commands', async () => {

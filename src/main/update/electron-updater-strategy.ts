@@ -80,7 +80,11 @@ export interface MinimalAutoUpdater {
 export type UpdateInstallationHooks = {
   getStartupOptions?: () => RuntimeStartupOptions
   // Resolving 'legacy' defers to electron-updater's own quitAndInstall for uncertified channels.
-  executeInstall?: (status: UpdateStatus, options: UpdateApplyOptions) => Promise<void | 'legacy'>
+  executeInstall?: (
+    status: UpdateStatus,
+    options: UpdateApplyOptions,
+    windowsOperationId?: string
+  ) => Promise<void | 'legacy'>
   prepareInstall?: (
     status: UpdateStatus,
     options: UpdateApplyOptions
@@ -91,6 +95,7 @@ export type UpdateInstallationHooks = {
   recheckInstall?: () => Promise<Partial<UpdateStatus>>
 }
 export type ElectronUpdaterDeps = UpdateInstallationHooks & {
+  retryInstaller?: UpdateStatus
   macSparkle?: Pick<MacSparkleUpdate, 'select' | 'prepare' | 'isReady' | 'install' | 'artifact'>
   downloadPreference?: Promise<DownloadPreference | undefined>
   translate?: NativeTranslator
@@ -316,7 +321,9 @@ export class ElectronUpdaterStrategy implements UpdateStrategy {
       deps.prepareInstallHandoff ??
       (this.platform === 'win32' && !deps.updater && app.isPackaged
         ? async () => {
-            const installerPath = this.updater.installerPath
+            const installerPath = this.status.retryInstallation
+              ? this.status.localPath
+              : this.updater.installerPath
             if (!installerPath) throw new Error('Downloaded installer path is unavailable')
             const startupOptions = deps.getStartupOptions?.()
             if (!startupOptions) throw new Error('Update startup configuration is unavailable')
@@ -340,6 +347,7 @@ export class ElectronUpdaterStrategy implements UpdateStrategy {
     this.updater.autoDownload = false
     this.updater.autoInstallOnAppQuit = false
     this.subscribe()
+    if (deps.retryInstaller) this.publishDownloadedInstaller(deps.retryInstaller)
   }
 
   private readonly macSparkle?: ElectronUpdaterDeps['macSparkle']
@@ -1226,7 +1234,11 @@ export class ElectronUpdaterStrategy implements UpdateStrategy {
       }
       // A supervised installer can exit the application before this hook returns.
       this.updateHandoff?.handoff()
-      const executed = await this.installationHooks.executeInstall?.(this.status, options)
+      const executed = await this.installationHooks.executeInstall?.(
+        this.status,
+        options,
+        this.updateHandoff?.operationId
+      )
       if (!this.installationHooks.executeInstall || executed === 'legacy') {
         this.updater.openScienceUpdateOperation = this.updateHandoff?.operationId
         this.updater.quitAndInstall(

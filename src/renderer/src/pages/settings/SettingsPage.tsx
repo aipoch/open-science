@@ -116,6 +116,7 @@ import {
   defaultProviderKindKey,
   providerKindAvailability,
   getProviderFormErrors,
+  hasConfirmedEmptyLocalModelList,
   hasProviderFormErrors,
   providerFormApiEndpoints,
   providerFormLocalModels,
@@ -269,6 +270,9 @@ const toFormValue = (provider: ProviderView): ProviderFormValue =>
     cloudflare: provider.cloudflare,
     manualConnection: provider.manualConnection,
     localPresetId: provider.localPresetId,
+    syncedLocalModels: provider.localPresetId
+      ? (provider.modelCatalog?.models ?? provider.syncedLocalModelIds?.map((id) => ({ id })))
+      : undefined,
     manualModels:
       provider.type === 'official' && supportsConfiguredProviderModelList(provider.vendorId)
         ? (provider.manualModels?.map(providerModelFormRow) ?? cloudModelFormRows(provider))
@@ -1131,7 +1135,11 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
     credentialSource?.region === formValue.region ? credentialSource : undefined
   const parameters = catalogParameterKey(formValue.catalogParameters)
   const catalogSource =
-    !formValue.key && parameters === catalogParameterKey(regionalCredential?.catalogParameters)
+    !formValue.key &&
+    parameters === catalogParameterKey(regionalCredential?.catalogParameters) &&
+    (!formValue.localPresetId ||
+      (regionalCredential?.localPresetId === formValue.localPresetId &&
+        regionalCredential.baseUrl?.trim() === formValue.baseUrl.trim()))
       ? regionalCredential
       : undefined
   const providerConflict =
@@ -1168,9 +1176,13 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
   ])
   const visibleCatalogPreview =
     catalogPreview?.signature === catalogSignature ? catalogPreview.result : undefined
+  const visibleModelCatalog = visibleCatalogPreview?.catalog ?? catalogSource?.modelCatalog
+  const saveEmptyLocalModels =
+    modelView.kind === 'edit' && hasConfirmedEmptyLocalModelList(formValue, visibleModelCatalog)
   const formErrors = getProviderFormErrors(formValue, {
     hasStoredKey: credentialSource?.hasKey,
-    modelCatalog: visibleCatalogPreview?.catalog ?? catalogSource?.modelCatalog
+    modelCatalog: visibleModelCatalog,
+    allowEmptyLocalModels: saveEmptyLocalModels
   })
   const canSave = canRunProviderOperation && !hasProviderFormErrors(formErrors)
   const [seededModelView, setSeededModelView] = useState<string | undefined>(modelViewKey)
@@ -1283,7 +1295,8 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
     setPendingSkillLeave(null)
     closeForm()
   }
-  const canTestConnection = formValue.type === 'custom' || formValue.type === 'official'
+  const canTestConnection =
+    !saveEmptyLocalModels && (formValue.type === 'custom' || formValue.type === 'official')
   const prospectiveRequest = (): UpsertProviderRequest => ({
     ...toUpsertRequest(formValue, editingProvider?.id),
     catalogDraftToken: visibleCatalogPreview?.draftToken,
@@ -1338,10 +1351,10 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
           result.runtimeReconnectFailed ? 'reconnect' : result.refreshFailed ? 'refresh' : undefined
         )
       } else {
-        // Subscription authentication continues through its existing flow.
         const providerId = await persistProvider(prospectiveRequest())
         if (generation !== formOperationGeneration.current) return
-        if (providerId) {
+        // Persist directly when the catalog confirms no models are available instead of probing a model.
+        if (providerId && !saveEmptyLocalModels) {
           const validationGeneration = ++postSaveValidationGeneration.current
           postSaveValidationProviderId.current = providerId
           setBusyProviderId(providerId)
@@ -1419,10 +1432,16 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
             current.key !== formValue.key
           )
             return current
-          const localModels = mergeLocalModels(current.localModels ?? [], result.models ?? [])
-          return localModels === current.localModels ? current : { ...current, localModels }
+          const localModels = mergeLocalModels(
+            current.localModels ?? [],
+            result.catalog?.models ?? result.models ?? [],
+            current.syncedLocalModels
+          )
+          return { ...current, localModels, syncedLocalModels: result.catalog?.models }
         })
-        setCatalogPreview(undefined)
+        setCatalogPreview(
+          result.catalog || result.draftToken ? { signature: catalogSignature, result } : undefined
+        )
       } else if (refreshSavedProvider && result.ok && !result.refreshFailed) {
         setCatalogPreview(undefined)
       } else {
@@ -2190,9 +2209,7 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                           onRefreshModels={
                             canRunProviderOperation ? handleRefreshModels : undefined
                           }
-                          modelCatalog={
-                            visibleCatalogPreview?.catalog ?? catalogSource?.modelCatalog
-                          }
+                          modelCatalog={visibleModelCatalog}
                           modelCatalogStatus={
                             visibleCatalogPreview?.catalogStatus ??
                             catalogSource?.modelCatalogStatus

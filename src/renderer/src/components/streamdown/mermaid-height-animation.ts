@@ -1,3 +1,5 @@
+import { observedMutations } from '@/lib/global-observer-skip'
+
 import { STREAMDOWN_MERMAID_BLOCK_SELECTOR } from './dom-selectors'
 
 const AGENT_MARKDOWN_ROOT_SELECTOR = '.agent-markdown-root'
@@ -119,7 +121,7 @@ const installMermaidHeightAnimation = (): (() => void) => {
   }
 
   const mutationObserver = new MutationObserver((mutations) => {
-    for (const mutation of mutations) {
+    for (const mutation of observedMutations(mutations)) {
       const added: HTMLElement[] = []
       const removed: HTMLElement[] = []
       mutation.addedNodes.forEach((node) => collectBlocks(node, added))

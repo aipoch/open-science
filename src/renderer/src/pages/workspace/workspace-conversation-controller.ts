@@ -1,4 +1,5 @@
 import { reportWorkspaceOperationError } from '@/lib/acp/workspace-operation-error'
+import { getResumeFailureMessage } from '@/lib/acp/useWorkspaceAgentRuntime'
 import { i18next } from '@/i18n'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
@@ -291,6 +292,24 @@ const canSubmitImmediately = (options: WorkspaceConversationControllerOptions): 
   )
 }
 
+const canSubmitNotebookAuthorityRecovery = (
+  options: WorkspaceConversationControllerOptions
+): boolean =>
+  Boolean(
+    options.activeSession &&
+    options.isPersistenceReady &&
+    options.agentConfigurationReady &&
+    options.composer.view.transfers.length === 0 &&
+    !options.composer.view.readingContext.isPending &&
+    (options.actionability?.actions.startTurn.allowed ?? true) &&
+    !hasRuntimeInteraction(options) &&
+    !options.isTurnAdmissionBlocked &&
+    !options.activeSession.fixLoopActive &&
+    !options.activeSession.conversationGraphSyncBlocked &&
+    !options.activeSession.compacting &&
+    !options.session.view.specialist.barrierInFlight
+  )
+
 const canResume = (options: WorkspaceConversationControllerOptions): boolean =>
   Boolean(
     options.activeSession &&
@@ -401,9 +420,13 @@ const useWorkspaceConversationController = (
   options: WorkspaceConversationControllerOptions
 ): WorkspaceConversationController => {
   const optionsRef = useRef(options)
+  const resumeFollowUpRef = useRef<{ check: () => void; cancel: () => void } | undefined>(undefined)
+  const resumingSessionIds = useRef(new Set<string>())
   useLayoutEffect(() => {
     optionsRef.current = options
+    resumeFollowUpRef.current?.check()
   }, [options])
+  useEffect(() => () => resumeFollowUpRef.current?.cancel(), [])
   const inFlightDraftKeysRef = useRef(new Set<string>())
   const cancelledInFlightSessionRef = useRef<string | undefined>(undefined)
   const { activeSession, cancelInFlightRun, promptInFlightSessionIds, runtime } = options
@@ -426,8 +449,10 @@ const useWorkspaceConversationController = (
         generation = refusal.generation
         markers.clear()
       }
-      if (refusal.order > (markers.get(refusal.sessionId)?.order ?? 0))
+      if (refusal.order > (markers.get(refusal.sessionId)?.order ?? 0)) {
         markers.set(refusal.sessionId, refusal)
+        resumeFollowUpRef.current?.check()
+      }
     }
     const unsubscribe = api.onExecutionRefused?.(remember)
     const hydrate = (retryDelay = 1_000): void => {
@@ -505,6 +530,21 @@ const useWorkspaceConversationController = (
     subscribeSessionChanges: options.subscribeSessionChanges
   })
   const [actions] = useState<WorkspaceConversationController['actions']>(() => {
+    const notebookSubmissionFor = (
+      current: WorkspaceConversationControllerOptions
+    ): Parameters<WorkspaceConversationRuntime['sendMessage']>[0]['notebookSubmission'] => {
+      const activeSession = current.activeSession
+      const graph = activeSession?.conversationGraph
+      const refusal = activeSession && notebookRefusals.current.get(activeSession.id)
+      return activeSession && refusal?.projectId === current.projectId
+        ? {
+            refusalId: refusal.refusalId,
+            sessionId: activeSession.id,
+            messageBranchId: graph?.frames.find(({ id }) => id === graph.activeFrameId)
+              ?.activeBranchId
+          }
+        : undefined
+    }
     const submitDraft = ({
       forcedSkillIds,
       mode = 'continue',
@@ -513,17 +553,7 @@ const useWorkspaceConversationController = (
       const current = optionsRef.current
       const { activeSession, composer, session, runtime } = current
       if (!current.agentConfiguration) return
-      const graph = activeSession?.conversationGraph
-      const refusal = activeSession && notebookRefusals.current.get(activeSession.id)
-      const notebookSubmission =
-        activeSession && refusal?.projectId === current.projectId
-          ? {
-              refusalId: refusal.refusalId,
-              sessionId: activeSession.id,
-              messageBranchId: graph?.frames.find(({ id }) => id === graph.activeFrameId)
-                ?.activeBranchId
-            }
-          : undefined
+      const notebookSubmission = notebookSubmissionFor(current)
       const reconfigureRetry = mode === 'retry-reconfigure'
       if (reconfigureRetry && !session.actions.beginReconfigureRetry()) return
       const queueDraft = mode === 'continue' && canQueueDraft(current)
@@ -930,9 +960,91 @@ const useWorkspaceConversationController = (
       resume: async (): Promise<void> => {
         const current = optionsRef.current
         if (!canResume(current) || !current.activeSession) return
-        await current.runtime.resumeInterruptedSession(current.activeSession.id)
+        const source = current.activeSession
+        const sessionId = source.id
+        if (resumingSessionIds.current.has(sessionId)) return
+        resumingSessionIds.current.add(sessionId)
+        const promptMessageId = source.resumeRecovery?.promptMessageId
+        const frameId = source.conversationGraph?.activeFrameId
+        const branchId = source.conversationGraph?.frames.find(
+          ({ id }) => id === frameId
+        )?.activeBranchId
+        try {
+          const recovery = await current.runtime.resumeInterruptedSession(sessionId)
+          const lostAuthority = recovery.resumeRecovery?.cause === 'notebook-authority-lost'
+          if (
+            !lostAuthority &&
+            !(recovery.continued && source.resumeRecovery?.cause === 'app-restart')
+          )
+            return
+          await new Promise<void>((resolve, reject) => {
+            const finish = (): void => {
+              if (resumeFollowUpRef.current?.check === check) resumeFollowUpRef.current = undefined
+              resolve()
+            }
+            const check = (): void => {
+              const latest = optionsRef.current
+              const target = latest.activeSession
+              const targetFrameId = target?.conversationGraph?.activeFrameId
+              const targetBranchId = target?.conversationGraph?.frames.find(
+                ({ id }) => id === targetFrameId
+              )?.activeBranchId
+              if (
+                target?.id !== sessionId ||
+                target.projectId !== source.projectId ||
+                target.createdAt !== source.createdAt ||
+                targetFrameId !== frameId ||
+                targetBranchId !== branchId ||
+                (target.resumeRecovery &&
+                  target.resumeRecovery.promptMessageId !== promptMessageId) ||
+                (target.activeRun && target.activeRun.promptMessageId !== promptMessageId)
+              )
+                return finish()
+              if (target.activeRun || hasRuntimeInteraction(latest)) return
+              const cause = target.resumeRecovery?.cause
+              if (cause !== 'notebook-authority-lost' && !lostAuthority) {
+                if (cause !== 'app-restart') finish()
+                return
+              }
+              if (
+                !canSubmitNotebookAuthorityRecovery(latest) ||
+                messageQueue.lifecycle.blocksImmediateSend(sessionId)
+              )
+                return
+              const notebookSubmission = notebookSubmissionFor(latest)
+              if (!notebookSubmission) return
+              resumeFollowUpRef.current = undefined
+              void latest.runtime
+                .sendMessage({
+                  sessionId,
+                  projectId: target.projectId,
+                  text: i18next.t('Continue the current task.'),
+                  forcedSkillIds: [],
+                  notebookSubmission,
+                  requireExistingSession: true
+                })
+                .then((sent) => {
+                  if (!sent) throw new Error('The continuation message was not accepted.')
+                  resolve()
+                })
+                .catch(reject)
+            }
+            resumeFollowUpRef.current?.cancel()
+            resumeFollowUpRef.current = { check, cancel: finish }
+            check()
+          })
+        } catch (error) {
+          reportWorkspaceOperationError(sessionId, getResumeFailureMessage(error), {
+            operation: 'resume',
+            rawError: error,
+            providerTarget: source.agentConfiguration
+          })
+        } finally {
+          resumingSessionIds.current.delete(sessionId)
+        }
       },
       cancel: async (): Promise<void> => {
+        resumeFollowUpRef.current?.cancel()
         const current = optionsRef.current
         const session = current.activeSession
         if (!session) return
