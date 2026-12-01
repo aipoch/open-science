@@ -633,7 +633,6 @@ describe('production delegated-work composition', () => {
           await stopped.promise
         })
       const shutdown = vi.fn(() => cleanup.promise)
-      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
       try {
         const composition = createProductionDelegatedWorkComposition({
           dataRoot: root,
@@ -652,13 +651,11 @@ describe('production delegated-work composition', () => {
         const error = new Error('test pool cleanup failed')
         cleanup.reject(error)
         await result
-        expect(warn).toHaveBeenCalledWith(expect.any(String), error)
         expect(finished).toHaveBeenCalledOnce()
       } finally {
         stopped.resolve()
         cleanup.resolve()
         recover.mockRestore()
-        warn.mockRestore()
       }
     }
   )

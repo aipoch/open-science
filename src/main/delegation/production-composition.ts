@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import { DelegatedProcessOwnership } from './process-ownership'
 
 import type {
@@ -49,6 +50,8 @@ import {
 } from './delegation-settlement-wake-owner'
 import { createProductionFrameWorkspace, type ResolvedImmutableInput } from './frame-workspace'
 import { createSessionDelegatedWorkRecords } from './session-record-adapter'
+
+const log = createLogger('delegation:composition')
 
 type CertifiedSessionFramework = Readonly<{
   frameworkId: AgentFrameworkId
@@ -599,7 +602,7 @@ const createProductionDelegatedWorkComposition = (
       try {
         await options.frameworks.shutdown?.()
       } catch (error) {
-        console.warn('Shared delegate runtime shutdown failed.', error)
+        log.warn('Shared delegate runtime shutdown failed.', diagnosticErrorFields(error))
       }
     }
   }

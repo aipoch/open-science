@@ -1,3 +1,4 @@
+import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import { notebookExecutionIntent } from '../notebook/execution-intent'
 import { createHash } from 'node:crypto'
 import { resolveEffectiveSpecialistSkills } from '@aipoch/specialists'
@@ -82,6 +83,7 @@ const DELEGATED_CHILD_SYSTEM_PROMPT_APPEND = [
 // An idle shared runtime is closed after this long. Delegated Attempts arrive in bursts, so the
 // window only has to cover the next fan-out of the same configuration.
 const SHARED_RUNTIME_IDLE_MS = 3 * 60 * 1000
+const log = createLogger('delegation:framework-runtime')
 
 type SharedOpenCodeRuntime = Readonly<{
   runtime: ReturnType<typeof createAcpRuntime>
@@ -221,7 +223,7 @@ const createProductionDelegatedFrameworkRuntime = (
           idleMs: SHARED_RUNTIME_IDLE_MS,
           onEmpty: () => pools.delete(poolId),
           onDisposeError: (_key, error) =>
-            console.warn('Shared delegate runtime cleanup failed.', error),
+            log.warn('Shared delegate runtime cleanup failed.', diagnosticErrorFields(error)),
           async create(key) {
             const config = sharedConfigs.get(key)
             if (!config) throw new Error('Shared delegate runtime configuration is unavailable.')
