@@ -102,8 +102,8 @@ it('routes formatting to the retained native selection and recognizes a native h
   expect(props.onDirtyChange.mock.calls).toEqual([[true], [false]])
 })
 
-it('hides formatting that Markdown cannot save when Save changes is available', async () => {
-  render(<ManuscriptEditor initialMarkdown="Original" documentName="Study.md" onSave={vi.fn()} />)
+it('hides formatting that Markdown cannot save when persistence is available', async () => {
+  render(<ManuscriptEditor initialMarkdown="Original" documentName="Study.md" canPersist />)
   const host = screen.getByRole('textbox', { name: 'Study.md' })
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
     new DOMRect(0, 0, 420, 300)
@@ -119,7 +119,7 @@ it('hides formatting that Markdown cannot save when Save changes is available', 
 })
 
 it('does not indent a paragraph in a save-capable Markdown manuscript', async () => {
-  render(<ManuscriptEditor initialMarkdown="Original" documentName="Study.md" onSave={vi.fn()} />)
+  render(<ManuscriptEditor initialMarkdown="Original" documentName="Study.md" canPersist />)
   const host = screen.getByRole('textbox', { name: 'Study.md' })
   host.focus()
   select(host.firstElementChild!.firstChild!, 0)

@@ -97,6 +97,7 @@ import {
 import { PreviewFileContent } from './previews/PreviewFileContent'
 import {
   ThreadManuscriptSurface,
+  type ThreadManuscriptSaveState,
   type ThreadManuscriptSurfaceHandle
 } from './ThreadManuscriptSurface'
 import type { ManuscriptProposal } from './previews/manuscript/manuscript-proposal'
@@ -743,10 +744,12 @@ const ArtifactVersionNavigation = ({
 
 const ManagedVersionNavigation = ({
   inspect,
-  onSelect
+  onSelect,
+  actions
 }: {
   inspect: ManagedFileVersionInspectResult
   onSelect: (versionId: string) => void
+  actions?: React.ReactNode
 }): React.JSX.Element => {
   const { t } = useTranslation()
   const selectedIndex = inspect.versions.findIndex(
@@ -795,6 +798,7 @@ const ManagedVersionNavigation = ({
       >
         <ChevronRight aria-hidden="true" />
       </Button>
+      {actions ? <div className="ml-auto flex min-w-0 items-center gap-2">{actions}</div> : null}
     </div>
   )
 }
@@ -1327,6 +1331,10 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
     const [originalPreviewKey, setOriginalPreviewKey] = useState<string>()
     const [dirtyManuscriptKey, setDirtyManuscriptKey] = useState<string>()
     const manuscriptRef = useRef<ThreadManuscriptSurfaceHandle>(null)
+    const [manuscriptSaveEntry, setManuscriptSaveEntry] = useState<{
+      key: string
+      state: ThreadManuscriptSaveState
+    }>()
     const manuscriptDirty = dirtyManuscriptKey === itemIdentityKey
     const reportManuscriptDirty = useCallback(
       (dirty: boolean) => {
@@ -1334,6 +1342,14 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
       },
       [itemIdentityKey]
     )
+    const reportManuscriptSaveState = useCallback(
+      (state: ThreadManuscriptSaveState) => {
+        setManuscriptSaveEntry({ key: itemIdentityKey, state })
+      },
+      [itemIdentityKey]
+    )
+    const manuscriptSave =
+      manuscriptSaveEntry?.key === itemIdentityKey ? manuscriptSaveEntry.state : undefined
     const projectReadOnly = useProjectStore((state) =>
       Boolean(
         state.projects.find((project) => project.id === projectId)?.archivedAt ||
@@ -2242,6 +2258,40 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                   <ManagedVersionNavigation
                     inspect={managedNavigationInspect}
                     onSelect={selectManagedVersion}
+                    actions={
+                      showManuscript && manuscriptSave?.canSave ? (
+                        <div className="flex min-w-0 items-center gap-2">
+                          {manuscriptSave.saveError ? (
+                            <span
+                              role="alert"
+                              title={manuscriptSave.saveError}
+                              className="min-w-0 max-w-64 truncate text-xs text-destructive"
+                            >
+                              {manuscriptSave.saveError}
+                            </span>
+                          ) : null}
+                          {manuscriptSave.hasConflict ? (
+                            <button
+                              type="button"
+                              className="shrink-0 text-xs underline"
+                              onClick={() => manuscriptRef.current?.viewLatest()}
+                            >
+                              {t('View latest version')}
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            data-testid="manuscript-save"
+                            aria-label={t('Save changes')}
+                            className="shrink-0 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-50"
+                            disabled={manuscriptSave.saving}
+                            onClick={() => void manuscriptRef.current?.save()}
+                          >
+                            {manuscriptSave.saving ? t('Saving…') : t('Save changes')}
+                          </button>
+                        </div>
+                      ) : undefined
+                    }
                   />
                   <VersionHistoryLoadButton history={managedWorkflow.history} />
                 </>
@@ -2499,6 +2549,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                       onSaved={onManuscriptSaved}
                       onConflict={onManuscriptConflict}
                       onDirtyChange={reportManuscriptDirty}
+                      onSaveStateChange={reportManuscriptSaveState}
                     />
                   ) : renderContent ? (
                     <PptxDraftFrame

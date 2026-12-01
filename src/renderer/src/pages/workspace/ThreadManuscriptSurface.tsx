@@ -12,7 +12,17 @@ import {
 import type { ManuscriptEditorHandle } from './previews/manuscript/ManuscriptEditor'
 import { useTranslation } from 'react-i18next'
 
-export type ThreadManuscriptSurfaceHandle = ManuscriptEditorHandle
+export type ThreadManuscriptSaveState = {
+  canSave: boolean
+  saving: boolean
+  saveError?: string
+  hasConflict: boolean
+}
+
+export type ThreadManuscriptSurfaceHandle = ManuscriptEditorHandle & {
+  save: () => Promise<void>
+  viewLatest: () => void
+}
 
 import { ErrorNotice } from '@/components/error-notice'
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
@@ -99,6 +109,7 @@ export const ThreadManuscriptSurface = forwardRef<
     reviewEnabled?: boolean
     onSaved?: (version: ManagedFileVersionDescriptor) => void
     onConflict?: (head: ManagedFileVersionDescriptor) => void
+    onSaveStateChange?: (state: ThreadManuscriptSaveState) => void
   }
 >(function ThreadManuscriptSurface(
   {
@@ -110,7 +121,8 @@ export const ThreadManuscriptSurface = forwardRef<
     onDismissProposal,
     reviewEnabled,
     onSaved,
-    onConflict
+    onConflict,
+    onSaveStateChange
   },
   ref
 ): React.JSX.Element {
@@ -229,17 +241,27 @@ export const ThreadManuscriptSurface = forwardRef<
       setSaving(false)
     }
   }
+  const viewLatest = (): void => {
+    if (conflictHead) onConflict?.(conflictHead)
+  }
+  // The preview header owns the save controls, while this surface owns the editor state they act on.
+  useEffect(() => {
+    onSaveStateChange?.({
+      canSave: canPersist,
+      saving,
+      saveError,
+      hasConflict: conflictHead !== undefined
+    })
+  }, [canPersist, conflictHead, onSaveStateChange, saveError, saving])
   const editorMarkdown =
     canPersist && managedInspect?.text !== undefined ? managedInspect.text : markdown
-  useImperativeHandle(
-    ref,
-    () => ({
-      getMarkdown: () => editorRef.current?.getMarkdown() ?? editorMarkdown ?? '',
-      reset: (nextMarkdown) => editorRef.current?.reset(nextMarkdown),
-      hasUnsupportedFormatting: () => editorRef.current?.hasUnsupportedFormatting() ?? false
-    }),
-    [editorMarkdown]
-  )
+  useImperativeHandle(ref, () => ({
+    getMarkdown: () => editorRef.current?.getMarkdown() ?? editorMarkdown ?? '',
+    reset: (nextMarkdown) => editorRef.current?.reset(nextMarkdown),
+    hasUnsupportedFormatting: () => editorRef.current?.hasUnsupportedFormatting() ?? false,
+    save,
+    viewLatest
+  }))
   const matchingProposal =
     proposal && matchesManuscriptProposalTarget(proposal, source) ? proposal : undefined
 
@@ -337,13 +359,7 @@ export const ThreadManuscriptSurface = forwardRef<
                 documentName={source.name}
                 onAskAI={onAskAI}
                 onDirtyChange={reportDirty}
-                onSave={canPersist ? save : undefined}
-                saving={saving}
-                saveError={saveError}
-                hasConflict={conflictHead !== undefined}
-                onViewLatest={() => {
-                  if (conflictHead) onConflict?.(conflictHead)
-                }}
+                canPersist={canPersist}
               />
             </div>
           </Suspense>

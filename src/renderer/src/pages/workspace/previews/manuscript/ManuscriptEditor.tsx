@@ -47,11 +47,7 @@ type Props = {
   documentName: string
   onAskAI?: (quote: string) => void
   onDirtyChange?: (dirty: boolean) => void
-  onSave?: () => void | Promise<void>
-  saving?: boolean
-  saveError?: string
-  onViewLatest?: () => void
-  hasConflict?: boolean
+  canPersist?: boolean
 }
 
 const headings = [1, 2, 3, 4, 5, 6] as const
@@ -72,22 +68,12 @@ function placeSelection(host: HTMLElement, range: Range): void {
 }
 
 const ManuscriptEditor = forwardRef<ManuscriptEditorHandle, Props>(function ManuscriptEditor(
-  {
-    initialMarkdown,
-    documentName,
-    onAskAI,
-    onDirtyChange,
-    onSave,
-    saving = false,
-    saveError,
-    onViewLatest,
-    hasConflict = false
-  },
+  { initialMarkdown, documentName, onAskAI, onDirtyChange, canPersist = false },
   ref
 ): React.JSX.Element {
   const { t } = useTranslation()
   const id = useId()
-  const markdownOnly = Boolean(onSave)
+  const markdownOnly = canPersist
   const editor = useRef<HTMLDivElement>(null)
   const sheet = useRef<HTMLDivElement>(null)
   const viewport = useRef<HTMLDivElement>(null)
@@ -488,28 +474,6 @@ const ManuscriptEditor = forwardRef<ManuscriptEditorHandle, Props>(function Manu
 
   return (
     <section className="manuscript-editor" onKeyDown={keyDown}>
-      {onSave && (
-        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border-300/50 px-3 py-2">
-          <button
-            type="button"
-            className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-50"
-            disabled={saving}
-            onClick={() => void onSave()}
-          >
-            {saving ? t('Saving…') : t('Save changes')}
-          </button>
-          {saveError ? (
-            <span role="alert" className="text-xs text-destructive">
-              {saveError}
-            </span>
-          ) : null}
-          {hasConflict && onViewLatest ? (
-            <button type="button" className="text-xs underline" onClick={onViewLatest}>
-              {t('View latest version')}
-            </button>
-          ) : null}
-        </div>
-      )}
       <div className="ms-editor-viewport" onFocus={scheduleSelection} onBlur={scheduleSelection}>
         <div className="ms-editor-scroll" ref={viewport}>
           <div className="ms-editor-sheet" ref={sheet}>

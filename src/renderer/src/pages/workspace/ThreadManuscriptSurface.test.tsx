@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useRef, useState, type ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
@@ -7,7 +8,11 @@ import type {
   ManagedFileVersionDescriptor,
   ManagedFileVersionInspectResult
 } from '../../../../shared/managed-file-versions'
-import { ThreadManuscriptSurface } from './ThreadManuscriptSurface'
+import {
+  ThreadManuscriptSurface,
+  type ThreadManuscriptSaveState,
+  type ThreadManuscriptSurfaceHandle
+} from './ThreadManuscriptSurface'
 import type { ManuscriptProposal } from './previews/manuscript/manuscript-proposal'
 
 vi.mock('react-i18next', () => ({
@@ -66,6 +71,29 @@ const createdVersion: ManagedFileVersionDescriptor = {
   originKind: 'user_edit'
 }
 
+// The preview header owns the save controls in the application; this harness supplies the same
+// imperative boundary without turning the editor itself back into a save toolbar.
+const SurfaceHarness = (
+  props: ComponentProps<typeof ThreadManuscriptSurface>
+): React.JSX.Element => {
+  const ref = useRef<ThreadManuscriptSurfaceHandle>(null)
+  const [state, setState] = useState<ThreadManuscriptSaveState>()
+  return (
+    <>
+      <button type="button" onClick={() => void ref.current?.save()}>
+        Save changes
+      </button>
+      {state?.saveError ? <span role="alert">{state.saveError}</span> : null}
+      {state?.hasConflict ? (
+        <button type="button" onClick={() => ref.current?.viewLatest()}>
+          View latest version
+        </button>
+      ) : null}
+      <ThreadManuscriptSurface {...props} ref={ref} onSaveStateChange={setState} />
+    </>
+  )
+}
+
 const setup = (overrides?: {
   save?: typeof window.api.managedFileVersions.saveTextEdit
   onSaved?: (version: ManagedFileVersionDescriptor) => void
@@ -86,7 +114,7 @@ const setup = (overrides?: {
       }
     })
   const view = render(
-    <ThreadManuscriptSurface
+    <SurfaceHarness
       item={item}
       projectId="project-1"
       managedInspect={inspect}

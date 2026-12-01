@@ -426,6 +426,74 @@ describe('thread manuscript integration', () => {
     expect(window.api.saveBlobFile).not.toHaveBeenCalled()
   })
 
+  it('keeps the managed manuscript save action in the version controls', async () => {
+    const artifactItem: PreviewFileItem = {
+      ...managedUploadItem,
+      id: 'artifact:artifact-file-1',
+      artifactId: 'artifact-file-1',
+      managedFileId: 'artifact-file-1',
+      source: 'artifact',
+      fromThreadArtifact: true,
+      selectedVersionId: 'upload-v2',
+      path: 'artifact-version:project-1/session-1/artifact-file-1/upload-v2'
+    }
+    const inspectValue = {
+      ...managedInspect,
+      source: 'artifact' as const,
+      fileId: 'artifact-file-1',
+      text: '# Source\n'
+    }
+    const savedVersion = {
+      ...inspectValue.versions[1],
+      id: 'artifact-v3',
+      versionNumber: 3,
+      basedOnVersionId: 'upload-v2'
+    }
+    window.api.managedFileVersions.inspect = vi
+      .fn()
+      .mockResolvedValue({ ok: true, value: inspectValue })
+    window.api.managedFileVersions.saveTextEdit = vi.fn().mockResolvedValue({
+      ok: true,
+      value: {
+        kind: 'created',
+        replayed: false,
+        version: savedVersion,
+        headVersionId: savedVersion.id
+      }
+    })
+    await import('./previews/manuscript/ManuscriptEditor')
+    await act(async () => {
+      root.render(<PreviewFileSurface item={artifactItem} onClose={vi.fn()} workbenchConnected />)
+      await Promise.resolve()
+    })
+
+    const editor = await vi.waitFor(() => {
+      const node = container.querySelector<HTMLElement>('[contenteditable="true"][role="textbox"]')
+      if (!node) throw new Error('Editor not visible')
+      return node
+    })
+    const navigation = container.querySelector('[data-testid="managed-preview-version-navigation"]')
+    expect(navigation).not.toBeNull()
+    const saveButton = await vi.waitFor(() => {
+      const node = navigation?.querySelector<HTMLButtonElement>('[data-testid="manuscript-save"]')
+      if (!node) throw new Error('Save action not visible')
+      return node
+    })
+    expect(saveButton.closest('.manuscript-editor')).toBeNull()
+
+    await act(async () => {
+      editor.firstElementChild!.textContent = 'Edited'
+      editor.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await click(saveButton)
+
+    await vi.waitFor(() =>
+      expect(window.api.managedFileVersions.saveTextEdit).toHaveBeenCalledWith(
+        expect.objectContaining({ content: '# Edited\n' })
+      )
+    )
+  })
+
   it('guards a dirty manuscript when the same local document opens from the Files tool', async () => {
     const editor = await openManuscript()
     await act(async () =>
