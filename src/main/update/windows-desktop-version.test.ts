@@ -1,6 +1,15 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { expect, it, vi } from 'vitest'
@@ -109,6 +118,20 @@ it('hands a staged update to the supervisor despite a cached blocker from an old
     done(new Error('Invalid signature'))
   )
   expect(await readWindowsInstallerRetry(current)).toBeUndefined()
+
+  // A legacy timeout can reuse the cached download, but only on explicit retry.
+  await rename(
+    join(dirname(marker), 'installing.json'),
+    join(dirname(marker), 'scan-timed-out.json')
+  )
+  await stageWindowsDesktopVersion(status)
+  expect(await apply()).toBe(false)
+  extract.mockImplementationOnce((_exe, _args, _options, done) => done(null, ''))
+  expect(await readWindowsInstallerRetry(current)).toMatchObject({
+    ...status,
+    retryInstallation: true
+  })
+  expect(spawn).toHaveBeenCalledTimes(2)
 
   // Cancelling during extraction must leave no receipt for a subsequent cold launch.
   await rm(dirname(marker), { recursive: true })

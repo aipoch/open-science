@@ -58,6 +58,8 @@ $ErrorActionPreference = 'Stop'
 $file = $env:OPEN_SCIENCE_UPDATE_FILE
 $lock = [IO.File]::Open($file, 'Open', 'Read', 'Read')
 $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($file)
+if ($info.PrivateBuild -notmatch '^Open-Science stage-v1 ([1-9][0-9]*)$') { throw 'Unsupported installer' }
+$unpacked = [int64]$Matches[1] * 1024
 if ($info.ProductName -ne 'Open-Science' -or $info.ProductVersion -ne $env:OPEN_SCIENCE_UPDATE_VERSION) { throw 'Installer version mismatch' }
 $hash = [Security.Cryptography.SHA512]::Create()
 try { if ([Convert]::ToBase64String($hash.ComputeHash($lock)) -cne $env:OPEN_SCIENCE_UPDATE_SHA512) { throw 'Installer checksum changed' } } finally { $hash.Dispose() }
@@ -68,14 +70,7 @@ $candidate = Get-AuthenticodeSignature -LiteralPath $file
 if ($source.Status -ne 'Valid' -or $candidate.Status -ne 'Valid' -or $candidate.SignerCertificate.Subject -ne $source.SignerCertificate.Subject) { throw 'Installer publisher mismatch' }
 `
 
-const stagedSize = String.raw`
-if ($info.PrivateBuild -notmatch '^Open-Science stage-v1 ([1-9][0-9]*)$') { throw 'Unsupported installer' }
-$unpacked = [int64]$Matches[1] * 1024
-`
-
-const extract =
-  stagedSize +
-  String.raw`
+const extract = String.raw`
 $target = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:OPEN_SCIENCE_UPDATE_STAGING))
 $temp = [IO.DriveInfo]::new([IO.Path]::GetPathRoot([IO.Path]::GetTempPath()))
 if ($target.AvailableFreeSpace -lt ($unpacked + $(if ($target.Name -eq $temp.Name) { $lock.Length } else { 0 })) -or $temp.AvailableFreeSpace -lt $lock.Length) { throw 'Insufficient staging space' }
@@ -230,11 +225,14 @@ export async function readPreparedWindowsUpdate(
   const info = JSON.parse(await fs.readFile(infoFile, 'utf8'))
   if (typeof info.sha512 !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(info.sha512)) return
   const canonical = installationFs.realpathSync.native(executable)
-  const marker = join(
-    stagedDirectory ?? join(preparedRoot(pending), preparedWindowsUpdateId(canonical, info.sha512)),
-    markerName
-  )
-  if (!existsSync(marker)) return
+  const stage =
+    stagedDirectory ?? join(preparedRoot(pending), preparedWindowsUpdateId(canonical, info.sha512))
+  // Older clients renamed ready.json after an occupancy timeout. Only a manual reader
+  // may use that receipt; leave it untouched so a cold launch cannot claim it again.
+  const names =
+    markerName === 'installing.json' ? [markerName, 'scan-timed-out.json'] : [markerName]
+  const marker = names.map((name) => join(stage, name)).find(existsSync)
+  if (!marker) return
   const receipt: Prepared = JSON.parse(await fs.readFile(marker, 'utf8'))
   if (
     !sameExecutable(receipt.executable, executable) ||
@@ -288,9 +286,7 @@ export async function readWindowsInstallerRetry(
 // The installer keeps ownership of shortcut/registry publication, recovery and the next delta
 // basis. Start the original executable after NSIS exits, forwarding this cold launch's exact argv.
 // Claim the receipt once, so even a failed installer cannot put the user in a relaunch loop.
-const install =
-  stagedSize +
-  String.raw`
+const install = String.raw`
 $target = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:OPEN_SCIENCE_UPDATE_SOURCE))
 $temp = [IO.DriveInfo]::new([IO.Path]::GetPathRoot([IO.Path]::GetTempPath()))
 if ($temp.AvailableFreeSpace -lt ($unpacked + $lock.Length) -or $target.AvailableFreeSpace -lt $unpacked) { throw 'Insufficient installation space' }
