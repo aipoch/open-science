@@ -212,16 +212,20 @@ it('uses the catalog output limit for an official Messages target projected as c
   ).toBe(128_000)
 })
 
-it.each(['none', 'high'] as const)(
-  'keeps Messages cache placement separate from %s effort',
-  (effort) => {
+it.each([
+  ['anthropic', 'none', 'top-level'],
+  ['anthropic', 'high', 'top-level'],
+  ['deepseek', 'high', undefined]
+] as const)(
+  'resolves Messages cache placement for %s independently of %s effort',
+  (vendorId, effort, placement) => {
     const config = harnessConfigSchema.parse(
       harnessFramework.prepareModelConfig(
         {
           type: 'custom',
-          vendorId: 'anthropic',
-          model: 'claude-sonnet-4-6',
-          agentProviderId: 'p/m',
+          vendorId,
+          model: 'model',
+          agentProviderId: `${vendorId}/model`,
           apiEndpoints: ['messages']
         },
         {
@@ -232,7 +236,7 @@ it.each(['none', 'high'] as const)(
         }
       ).authentication?._meta?.['open-science-agent']
     )
-    expect(config.promptCachePlacement).toBe('top-level')
+    expect(config.promptCachePlacement).toBe(placement)
     expect(config.parameters).toEqual(
       effort === 'none' ? { thinking: { type: 'disabled' } } : { output_config: { effort } }
     )
@@ -240,6 +244,7 @@ it.each(['none', 'high'] as const)(
       harnessConfigSchema.safeParse({
         ...config,
         protocol: 'responses',
+        promptCachePlacement: 'top-level',
         endpoint: config.endpoint.replace('/messages', '/responses')
       }).success
     ).toBe(false)
