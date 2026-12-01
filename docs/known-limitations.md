@@ -8,8 +8,8 @@ for suspected vulnerabilities; do not add undisclosed exploit details here.
 
 ## Review baseline
 
-The entries below were reviewed against source and documentation at [`v1.3.5`](https://github.com/aipoch/open-science/tree/v1.3.5)
-(commit `448321d90b1c`, application version **1.3.5**) on **2026-11-29**. Each entry's scope applies to that
+The entries below were reviewed against source and documentation at [`v1.4.0`](https://github.com/aipoch/open-science/tree/v1.4.0)
+(commit `3c7ac38a5`, application version **1.4.0**) on **2026-12-01**. Each entry's scope applies to that
 baseline; historical affected ranges and later fixes must be established separately. Independent
 packages retain their own versions. This review does not constitute new runtime testing, a security
 certification, or a claim that every release/platform combination has been exercised.
@@ -17,7 +17,7 @@ certification, or a claim that every release/platform combination has been exerc
 All entries share that review date unless an entry records a newer one. **Documented boundary** means
 the limitation remains relevant at this baseline, not that a fix is scheduled. **Verification gap**
 means the stated assurance has not been established by this review. Release-specific changes belong
-in the [release notes](../release-notes/1.3.5/en.md).
+in the [release notes](../release-notes/1.4.0/en.md).
 
 ## Source risk detection is bounded
 
@@ -121,6 +121,21 @@ in the [release notes](../release-notes/1.3.5/en.md).
   Retain original inputs and report the exact evidence and comparison performed.
 - **Details:** [Research use](usage-scope.md#research-judgment-and-high-consequence-uses) and
   [traceability and replay](ROADMAP.md#traceability-replay-and-scientific-validity).
+
+## Research films present a recorded session
+
+- **Scope / status:** Research film generation, 3D scene videos, web export, and paired-browser
+  playback (v1.4.1); documented boundary.
+- **Trigger and impact:** A film is prepared from a recorded conversation branch; it does not
+  re-execute the work and it adds no new evidence. Producing one needs a scene that is ready to
+  render, a rendering component that the browser build downloads on first use, and the locally
+  configured narration model. Playback in a paired browser runs in an isolated document, so the film
+  cannot reach the network or another page, and cannot be enriched while it plays.
+- **Precautions:** Present a film as a summary of the record and keep the session and its
+  verification records with it. Prepare the first export on a connected machine, and review the
+  exported player before sharing it.
+- **Details:** [Research use](usage-scope.md#research-judgment-and-high-consequence-uses) and
+  [data recipients](security.md#data-recipients).
 
 ## Extensions and remote work retain their granted authority
 

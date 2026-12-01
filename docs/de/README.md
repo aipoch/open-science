@@ -53,17 +53,17 @@
 
 > Dieses Dokument ist eine Übersetzung der englischen `README.md`. Bei Abweichungen ist die [englische Version](../../README.md) maßgeblich.
 
-### 💡 AIPOCH Open-Science v1.4.0 — Neuerungen
+### 💡 AIPOCH Open-Science v1.4.1 — Neuerungen
 
-_29. November 2026_
+_1. Dezember 2026_
 
-- **Eine erneuerte Ersteinrichtung**: Neue Installationen öffnen sich mit einer Willkommensanimation und führen durch das Verbinden eines Providers und eine optionale erweiterte Einrichtung bis zu einer startklaren Bestätigung.
-- **Sitzungen schneller finden**: Die Sitzungsseitenleiste erhält Alle ein-/ausklappen, Sortierung nach letzter Aktualisierung oder Titel sowie eine Titelsuche in langen Projekten.
-- **Ein schnellerer, leistungsfähigerer PDF-Reader**: Den markierten Text mit Cmd/Ctrl+F durchsuchen — auch über Zeilenumbrüche hinweg — mit schnellerem Rendern dichter Seiten sowie Abbildungen und Modellverwaltung über den Remote-Webzugriff.
-- **Geteilte Modellziele für Notebooks**: Ein gespeicherter benutzerdefinierter Provider mit einer Remote-HTTP-Basis-URL kann nun Notebook-Code Zugriff auf dasselbe Ziel gewähren — mit Klartext-Warnhinweis und ausdrücklichem Widerruf.
-- **Stabilere Sitzungen und Updates**: Notebooks erholen sich, während eine frühere Bereinigung noch aussteht, erkannte Anthropic-Modelle melden wieder ihre Kontextfenster, und Update-Hinweise verbergen sich nicht mehr hinter der Windows-Titelleiste.
+- **Forschungsfilme in 3D**: Aus einem abgeschlossenen Konversationszweig wird ein vertontes 3D-Szenenvideo, und eine neue Fähigkeit zum Erstellen bereitet die Ausstellungsinhalte auf.
+- **Forschungsfilme im Browser**: Sitzungsfilme lassen sich aus der lokalen Web-App erzeugen und exportieren und in einem gekoppelten Browser in einem isolierten Player abspielen.
+- **Eine Werkbank für jede Sitzung**: Ein neuer Artefakt-Tab listet, was eine Sitzung erzeugt hat, gruppiert nach Interaktion, als Raster oder Liste, mit einem Download aller Ergebnisse.
+- **Schnellaufgaben mit Vorschau**: Forschungs-Schnellaufgaben bringen jetzt Prompt-Vorlagen mit — Zeigen Sie sie per Hover an, füllen Sie die Platzhalter aus und passen Sie den Wortlaut vor dem Senden an.
+- **Notebooks überwachen und stoppen**: Lokale Notebook-Ressourcen sind nach Projekt und Sitzung gruppiert, lassen sich öffnen und stoppen, und eine geschlossene Sitzung wird mit einem Klick fortgesetzt.
 
-[Vollständige Versionshinweise v1.4.0](https://github.com/aipoch/open-science/releases/tag/v1.4.0)
+[Vollständige Versionshinweise v1.4.1](https://github.com/aipoch/open-science/releases/tag/v1.4.1)
 
 <a id="share-your-research"></a>
 

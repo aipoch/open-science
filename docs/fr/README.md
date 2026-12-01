@@ -53,17 +53,17 @@
 
 > Ce document est une traduction de `README.md` en anglais. En cas de divergence, la [version anglaise](../../README.md) fait foi.
 
-### 💡 AIPOCH Open-Science v1.4.0 — Nouveautés
+### 💡 AIPOCH Open-Science v1.4.1 — Nouveautés
 
-_29 novembre 2026_
+_1 décembre 2026_
 
-- **Un assistant de premier démarrage repensé** : Les nouvelles installations s'ouvrent sur une animation de bienvenue, puis vous guident pour connecter un fournisseur et, en option, un paramétrage avancé, jusqu'à une confirmation prête à l'exploration.
-- **Retrouvez vos sessions plus vite** : La barre latérale des sessions gagne des commandes réduire/développer tout, un tri par dernière mise à jour ou par titre, et une recherche par titre dans les longs projets.
-- **Un lecteur PDF plus rapide et plus complet** : Recherchez le texte sélectionné avec Cmd/Ctrl+F — même à cheval sur plusieurs lignes — avec un rendu plus rapide des pages denses, et des figures ainsi que la gestion des modèles via l'accès web à distance.
-- **Des destinations de modèles partagées avec les Notebooks** : Un fournisseur personnalisé enregistré avec une URL de base HTTP distante peut désormais donner au code du Notebook l'accès à la même destination, avec un avertissement sur le texte en clair et une révocation explicite.
-- **Des sessions et des mises à jour plus stables** : Les Notebooks récupèrent alors qu'un nettoyage précédent est encore en attente, les modèles Anthropic découverts indiquent à nouveau leurs fenêtres de contexte, et les notifications de mise à jour ne se cachent plus sous la barre de titre Windows.
+- **Des films de recherche en 3D** : Transformez une branche de conversation terminée en vidéo de scène 3D narrée, avec une nouvelle compétence de création qui prépare les ressources de l'exposition.
+- **Des films de recherche dans le navigateur** : Générez et exportez des films de session depuis l'application Web locale, puis lisez-les dans un navigateur appairé via une visionneuse isolée.
+- **Un atelier pour chaque session** : Un nouvel onglet Artefacts recense ce qu'une session a produit, regroupé par tour, en vue grille ou liste, avec un téléchargement groupé.
+- **Des tâches rapides prévisualisables** : Les tâches rapides de recherche disposent désormais d'invites modèles — survolez pour les prévisualiser, remplissez les champs et ajustez la formulation avant l'envoi.
+- **Surveillez et arrêtez vos Notebooks** : Les ressources Notebook locales sont regroupées par projet et par session, avec des commandes d'ouverture et d'arrêt, et une session fermée reprend en un clic.
 
-[Notes complètes v1.4.0](https://github.com/aipoch/open-science/releases/tag/v1.4.0)
+[Notes complètes v1.4.1](https://github.com/aipoch/open-science/releases/tag/v1.4.1)
 
 <a id="share-your-research"></a>
 

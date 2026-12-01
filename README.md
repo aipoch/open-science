@@ -51,17 +51,17 @@
   <a href="./docs/es/README.md"><img alt="Español README" src="https://img.shields.io/badge/Español-d9d9d9"></a>
 </p>
 
-### 💡 AIPOCH Open-Science v1.4.0 updates
+### 💡 AIPOCH Open-Science v1.4.1 updates
 
-_November 29, 2026_
+_December 1, 2026_
 
-- **A refreshed first-run setup**: New installations open with a welcome animation, then guide you through connecting a provider and optional advanced setup to a ready-to-explore confirmation.
-- **Find sessions faster**: The session sidebar gains collapse/expand all, last-updated or title sorting, and title search across long projects.
-- **A faster, more capable PDF reader**: Search the text you selected with Cmd/Ctrl+F — even across line breaks — with faster dense-page rendering and figures plus model management over remote web access.
-- **Shared model destinations for Notebooks**: A saved custom provider with a remote HTTP base URL can now grant Notebook code access to the same destination, with a plaintext warning and explicit revocation.
-- **Steadier sessions and updates**: Notebooks recover while prior cleanup is pending, discovered Anthropic models report context windows again, and update toasts stay clear of the Windows title bar.
+- **Research films in 3D**: Turn a finished conversation branch into a narrated 3D scene video, with a new authoring skill that prepares the exhibit assets.
+- **Research films in the browser**: Generate and export session films from the local web app, and play them back in a paired browser through an isolated viewer.
+- **A workbench for every session**: A new Artifacts tab lists what a session produced, grouped by turn, with grid or list layout and a download-all action.
+- **Quick tasks you can preview**: Research quick tasks now carry templated prompts — hover to preview them, fill in the placeholders, and edit the wording before sending.
+- **See and stop your Notebooks**: Local Notebook resources are grouped by project and session with open and stop controls, and a closed session resumes with one click.
 
-[View the full v1.4.0 release notes](https://github.com/aipoch/open-science/releases/tag/v1.4.0)
+[View the full v1.4.1 release notes](https://github.com/aipoch/open-science/releases/tag/v1.4.1)
 
 <a id="share-your-research"></a>
 
