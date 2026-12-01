@@ -35,6 +35,7 @@ import { codeBuddyStorageDir } from '../agent-framework/codebuddy'
 import { codexStorageDir, codexSubscriptionStorageDir } from '../agent-framework/codex'
 import { opencodeConfigDir } from '../agent-framework/opencode'
 import { renderConnectorInstructions } from '../connectors/skill-document-renderer'
+import { harnessEntryPath } from '../harness-acp/config'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-constants'
 import type { AgentRuntimeManager } from './agent-runtime-manager'
 import { BackendRoutePlanner } from './backend-route-planner'
@@ -510,7 +511,7 @@ export class AgentBackendResolver {
             lease.route.model
           ])
         }
-        const executablePath = this.skillRuntimeMcpEntryPath
+        const executablePath = harnessEntryPath(this.skillRuntimeMcpEntryPath)
         const effort =
           resolvedEffort ??
           this.planner.projectModelChange({ settings, frameworkId, target, effortIntent })
@@ -545,7 +546,7 @@ export class AgentBackendResolver {
                 sessionOptions: {
                   [OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]: {
                     command: process.execPath,
-                    entryPath: executablePath,
+                    entryPath: this.skillRuntimeMcpEntryPath,
                     root: skillRoot,
                     skillsDirectory: join(skillRoot, 'skills'),
                     mainAllowedNames: discovery.mainAllowedNames

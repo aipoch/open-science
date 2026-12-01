@@ -11705,6 +11705,7 @@
         "src/main/harness-acp/agent.ts",
         "src/main/harness-acp/mcp.ts",
         "src/main/harness-acp/entry.ts",
+        "src/main/harness-acp/node-entry.ts",
         "src/main/harness-acp/tool-receipts.ts",
         "src/main/harness-acp/storage-cleanup.ts"
       ],
