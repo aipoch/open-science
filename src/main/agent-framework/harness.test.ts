@@ -212,28 +212,45 @@ it('uses the catalog output limit for an official Messages target projected as c
   ).toBe(128_000)
 })
 
-it('enables automatic prompt caching only for Anthropic Messages targets', () => {
-  const context = {
-    storageRoot: resolve('data'),
-    executablePath: resolve('main.cjs'),
-    responsesConnection: { baseUrl: 'http://127.0.0.1:1234', token: 'local' }
-  }
-  const parameters = (vendorId: 'anthropic' | 'deepseek'): Record<string, unknown> =>
-    harnessConfigSchema.parse(
+it.each(['none', 'high'] as const)(
+  'keeps Messages cache placement separate from %s effort',
+  (effort) => {
+    const config = harnessConfigSchema.parse(
       harnessFramework.prepareModelConfig(
         {
           type: 'custom',
-          vendorId,
-          model: 'model',
-          agentProviderId: `${vendorId}/model`,
+          vendorId: 'anthropic',
+          model: 'claude-sonnet-4-6',
+          agentProviderId: 'p/m',
           apiEndpoints: ['messages']
         },
-        context
+        {
+          storageRoot: resolve('data'),
+          executablePath: resolve('main.cjs'),
+          responsesConnection: { baseUrl: 'http://127.0.0.1:1234', token: 'local' },
+          reasoningEffort: effort
+        }
       ).authentication?._meta?.['open-science-agent']
-    ).parameters
-  expect(parameters('anthropic')).toMatchObject({ cache_control: { type: 'ephemeral' } })
-  expect(parameters('deepseek')).not.toHaveProperty('cache_control')
-})
+    )
+    expect(config.promptCachePlacement).toBe('top-level')
+    expect(config.parameters).toEqual(
+      effort === 'none' ? { thinking: { type: 'disabled' } } : { output_config: { effort } }
+    )
+    expect(
+      harnessConfigSchema.safeParse({
+        ...config,
+        protocol: 'responses',
+        endpoint: config.endpoint.replace('/messages', '/responses')
+      }).success
+    ).toBe(false)
+    expect(
+      harnessConfigSchema.safeParse({
+        ...config,
+        parameters: { cache_control: { type: 'ephemeral' } }
+      }).success
+    ).toBe(false)
+  }
+)
 
 it.each(['MiniMax-M3', 'MiniMax-M3.1-Flash', 'MiniMax-M2.7'])(
   'narrows native media capabilities for documented MiniMax model %s',

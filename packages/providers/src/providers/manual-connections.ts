@@ -55,6 +55,43 @@ type ManualProviderDefinition = Readonly<{
 
 const vectrustLocations = ['api.openai-next.com', 'us.api.openai-next.com'] as const
 
+// Cache capability is for bedrock-runtime /anthropic/v1/messages, not Converse or Invoke.
+const bedrockPresets = {
+  messages: [
+    { id: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0', promptCache: 'none' },
+    { id: 'us.anthropic.claude-sonnet-4-6', promptCache: 'none' },
+    { id: 'us.anthropic.claude-haiku-4-5-20251001-v1:0', promptCache: 'last-eligible-block' }
+  ],
+  'chat-completions': [
+    { id: 'openai.gpt-oss-120b-1:0', promptCache: 'none' },
+    { id: 'openai.gpt-oss-20b-1:0', promptCache: 'none' }
+  ]
+} satisfies Record<
+  'messages' | 'chat-completions',
+  { id: string; promptCache: 'last-eligible-block' | 'none' }[]
+>
+
+export function resolvePromptCachePlacement(
+  vendorId: OfficialVendorId | undefined,
+  protocol: ModelProtocol,
+  model: string
+): 'top-level' | 'last-eligible-block' | undefined {
+  if (protocol !== 'messages') return undefined
+  if (
+    vendorId === 'anthropic' ||
+    vendorId === 'microsoft-foundry' ||
+    (vendorId === 'openrouter' && model.startsWith('anthropic/claude-'))
+  )
+    return 'top-level'
+  if (
+    vendorId === 'aws-bedrock' &&
+    bedrockPresets.messages.find((preset) => preset.id === model)?.promptCache ===
+      'last-eligible-block'
+  )
+    return 'last-eligible-block'
+  return undefined
+}
+
 const definitions: Partial<Record<OfficialVendorId, ManualProviderDefinition>> = {
   vectrust: {
     defaultConnection: { location: vectrustLocations[0], protocol: 'chat-completions' },
@@ -163,12 +200,8 @@ const definitions: Partial<Record<OfficialVendorId, ManualProviderDefinition>> =
     editableModelList: true,
     protocols: ['messages', 'chat-completions'],
     models: {
-      messages: [
-        'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
-        'us.anthropic.claude-sonnet-4-6',
-        'us.anthropic.claude-haiku-4-5-20251001-v1:0'
-      ],
-      'chat-completions': ['openai.gpt-oss-120b-1:0', 'openai.gpt-oss-20b-1:0']
+      messages: bedrockPresets.messages.map(({ id }) => id),
+      'chat-completions': bedrockPresets['chat-completions'].map(({ id }) => id)
     },
     // A commercial AWS region must fit in one label of the Bedrock hostname.
     parseLocation: (location) =>

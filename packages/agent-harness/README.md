@@ -507,6 +507,11 @@ features outside the mapped event sets remain adapter work. Messages preserves b
 conversation storage. Native call IDs survive replay and compaction. Both adapters reject parameters
 that could replace the authorized tool set or core request fields.
 
+For Messages, set `promptCachePlacement` to `top-level` or `last-eligible-block` when the upstream
+route supports that form of ephemeral prompt caching. The block form marks the last eligible message
+block during serialization and leaves checkpoint data intact. Standalone callers can still pass an
+explicit `parameters.cache_control` (including a TTL). Supplying both options is an error.
+
 ### Native input media
 
 | Input           | Chat Completions                                   | Messages                                       | Responses                                                                             |

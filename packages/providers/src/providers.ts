@@ -52,6 +52,7 @@ export {
   manualProviderDefaultContextWindow,
   manualProviderDefinition,
   manualProviderPresetModels,
+  resolvePromptCachePlacement,
   publishedManualProviderContextWindow,
   resolveManualProviderConnection,
   sameManualProviderCredentialScope,

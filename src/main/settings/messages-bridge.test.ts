@@ -2,6 +2,7 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { gzipSync } from 'node:zlib'
 
+import { createMessagesModel } from '@aipoch/agent-harness/messages'
 import { fetch as nodeFetch } from 'undici'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -68,6 +69,63 @@ describe('MessagesBridge', () => {
     await Promise.all(bridges.splice(0).map((bridge) => bridge.close()))
     await Promise.all(servers.splice(0).map(close))
   })
+
+  it.each(['top-level', 'last-eligible-block'] as const)(
+    'forwards the harness %s marker exactly once',
+    async (placement) => {
+      const upstream = vi.fn<typeof fetch>(
+        async () =>
+          new Response(
+            'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\ndata: {"type":"message_stop"}\n\n',
+            { headers: { 'content-type': 'text/event-stream' } }
+          )
+      )
+      const target = {
+        id: 'route',
+        model: 'actual-deployment',
+        baseUrl: 'https://upstream.invalid'
+      }
+      const bridge = new MessagesBridge([target], target.id, upstream)
+      bridges.push(bridge)
+      const connection = await bridge.start()
+      const model = createMessagesModel({
+        endpoint: connection.baseUrl + '/v1/messages',
+        apiKey: () => connection.token,
+        model: 'local-name',
+        promptCachePlacement: placement,
+        parameters: { output_config: { effort: 'high' } }
+      })
+      const events = await Array.fromAsync(
+        model.stream(
+          {
+            requestId: 'r',
+            instructions: 'system',
+            tools: [],
+            maxOutputTokens: 64,
+            messages: [{ id: 'u', role: 'user', content: [{ type: 'text', text: 'question' }] }]
+          },
+          new AbortController().signal
+        )
+      )
+      expect(events.at(-1)?.type).toBe('finish')
+      expect(upstream).toHaveBeenCalledTimes(1)
+      const serialized = String(upstream.mock.calls[0][1]?.body)
+      expect(serialized.match(/"cache_control":/g)).toHaveLength(1)
+      const marker = { cache_control: { type: 'ephemeral' } }
+      expect(JSON.parse(serialized)).toMatchObject({
+        model: target.model,
+        output_config: { effort: 'high' },
+        ...(placement === 'top-level' && marker),
+        messages: [
+          {
+            content: [
+              { type: 'text', text: 'question', ...(placement === 'last-eligible-block' && marker) }
+            ]
+          }
+        ]
+      })
+    }
+  )
 
   it('blocks an open Messages session after revocation before reaching the upstream', async () => {
     let allowed = true

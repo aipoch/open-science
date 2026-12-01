@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { frozen } from './session-state'
 import { createMessagesModel } from './messages'
 import { createResponsesModel } from './responses'
 import { createChatCompletionsModel } from './chat-completions'
@@ -27,6 +28,108 @@ async function finish(
 }
 type AdapterEvent = { type: string; [key: string]: unknown }
 describe('independent protocol adapter subpaths', () => {
+  const captureMessagesBody = async (
+    messages: ModelRequest['messages'],
+    options: Pick<Parameters<typeof createMessagesModel>[0], 'promptCachePlacement' | 'parameters'>
+  ): Promise<Record<string, unknown>> => {
+    const bodies: string[] = []
+    const model = createMessagesModel({
+      id: 'fixture',
+      endpoint: 'https://fixture.example/messages',
+      model: 'fixture',
+      apiKey: () => 'key',
+      ...options,
+      fetch: async (_url, init) => {
+        bodies.push(String(init?.body))
+        return response(
+          sse([
+            { type: 'message_delta', delta: { stop_reason: 'end_turn' } },
+            { type: 'message_stop' }
+          ])
+        )
+      }
+    })
+    const input = frozen({ ...request, messages })
+    await finish(model, input)
+    await finish(model, input)
+    expect(bodies[0]).toEqual(bodies[1])
+    return JSON.parse(bodies[0])
+  }
+  const ephemeral = { type: 'ephemeral' }
+  it('marks only the last outer parallel tool result, including on replay', async () => {
+    const calls = ['a', 'b'].map((id) => ({ id, name: 'sum', arguments: {} }))
+    const messages: ModelRequest['messages'] = [
+      ...request.messages,
+      { id: 'assistant', role: 'assistant', content: [], calls },
+      ...calls.map(({ id }) => ({
+        id,
+        role: 'tool' as const,
+        invocationId: 'assistant/' + id,
+        content: [{ type: 'text' as const, text: id }]
+      }))
+    ]
+    const body = await captureMessagesBody(messages, {
+      promptCachePlacement: 'last-eligible-block'
+    })
+    expect(body.messages).toMatchObject([
+      {},
+      {},
+      {
+        content: [
+          { type: 'tool_result', tool_use_id: 'a' },
+          {
+            type: 'tool_result',
+            tool_use_id: 'b',
+            content: [{ type: 'text', text: 'b' }],
+            cache_control: ephemeral
+          }
+        ]
+      }
+    ])
+    expect(JSON.stringify(body).match(/"cache_control":/g)).toHaveLength(1)
+  })
+  it('walks back across empty text and ineligible reasoning blocks without modifying history', async () => {
+    const assistant: ModelRequest['messages'][number] = {
+      id: 'a',
+      role: 'assistant' as const,
+      content: [{ type: 'text' as const, text: '' }],
+      providerState: {
+        adapterId: 'fixture',
+        value: {
+          thinking_blocks: [
+            { type: 'thinking', thinking: 'reason' },
+            { type: 'redacted_thinking', data: 'opaque' }
+          ]
+        }
+      }
+    }
+    const options = { promptCachePlacement: 'last-eligible-block' as const }
+    const body = await captureMessagesBody([...request.messages, assistant], options)
+    expect(body.messages).toMatchObject([
+      { content: [{ type: 'text', text: 'hello', cache_control: ephemeral }] },
+      {}
+    ])
+    expect(JSON.stringify(body).match(/"cache_control":/g)).toHaveLength(1)
+    expect(JSON.stringify(await captureMessagesBody([assistant], options))).not.toContain(
+      '"cache_control":'
+    )
+  })
+  it('sets one top-level marker and preserves explicit parameters for standalone callers', async () => {
+    const body = await captureMessagesBody(request.messages, { promptCachePlacement: 'top-level' })
+    expect(body.cache_control).toEqual(ephemeral)
+    expect(JSON.stringify(body).match(/"cache_control":/g)).toHaveLength(1)
+    const parameters = { cache_control: { ...ephemeral, ttl: '1h' } }
+    expect((await captureMessagesBody(request.messages, { parameters })).cache_control).toEqual(
+      parameters.cache_control
+    )
+    await expect(
+      captureMessagesBody(request.messages, {
+        parameters,
+        promptCachePlacement: 'last-eligible-block'
+      })
+    ).rejects.toThrow('Conflicting Messages cache controls')
+  })
+
   it('maps Responses SSE text and function output items', async () => {
     const fetch = vi.fn(async () =>
       response(

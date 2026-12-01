@@ -69,12 +69,17 @@ export const harnessConfigSchema = z
       })
       .strict()
       .optional(),
+    promptCachePlacement: z.enum(['top-level', 'last-eligible-block']).optional(),
     sessionHeader: z.literal('x-opencode-session').optional(),
     contextWindow: z.number().int().min(4096),
     maxOutputTokens: z.number().int().positive().optional(),
     parameters: z.record(z.string(), z.unknown()).default({})
   })
   .strict()
+  .refine((value) => !value.promptCachePlacement || value.protocol === 'messages')
+  .refine(
+    (value) => value.protocol !== 'messages' || !Object.hasOwn(value.parameters, 'cache_control')
+  )
   .refine(
     (value) =>
       new URL(value.endpoint).pathname ===
