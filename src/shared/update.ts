@@ -55,6 +55,7 @@ export type UpdateStatus = {
   // the dialog can render the shared DownloadProgressLine.
   downloadProgress?: import('@aipoch/resilient-download').DownloadProgress
   artifactSha512?: string // provider checksum of the downloaded installer; rechecked before extraction
+  retryInstallation?: boolean // An explicitly retriable Windows installer from a prior handoff.
   localPath?: string // set when state === 'ready'
   // A previously confirmed current artifact disappeared or changed. Separate from lifecycle errors
   // so read-only inspection can report it without hiding an existing install/recovery failure.
