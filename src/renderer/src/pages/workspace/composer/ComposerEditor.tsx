@@ -504,7 +504,8 @@ export const ComposerEditor = ({
   if (previewText && previewText !== renderedPreviewText) {
     setRenderedPreviewText(previewText)
   }
-  const showInlinePlaceholder = !hasPreviewText && hasPastedText && !hasVisibleContent && !isComposing
+  const showInlinePlaceholder =
+    !hasPreviewText && hasPastedText && !hasVisibleContent && !isComposing
 
   // The hook guards a null current internally; widen the element type for its generic ref option.
   const mention = useMentionTrigger({

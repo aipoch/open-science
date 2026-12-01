@@ -853,11 +853,6 @@ const ConversationPanel = ({
     return () => animation?.cancel()
   }, [isNewConversation])
   const [hoveredResearchPrompt, setHoveredResearchPrompt] = useState<string | null>(null)
-  useEffect(() => {
-    if (!isNewConversation || !canEditDraft) {
-      setHoveredResearchPrompt(null)
-    }
-  }, [isNewConversation, canEditDraft])
   const insertResearchPrompt = (prompt: string): void => {
     setHoveredResearchPrompt(null)
     onValidatedDraftDocChange(docFromTemplate(prompt))

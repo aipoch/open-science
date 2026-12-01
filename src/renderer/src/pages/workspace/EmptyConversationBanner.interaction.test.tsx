@@ -139,9 +139,9 @@ it('opens the guide on a touch click without triggering the file picker', () => 
 it('renders the 12 quick tasks in order and notifies hover preview and click handlers', () => {
   const originalResizeObserver = globalThis.ResizeObserver
   globalThis.ResizeObserver = class {
-    observe(): void {}
-    unobserve(): void {}
-    disconnect(): void {}
+    observe = vi.fn()
+    unobserve = vi.fn()
+    disconnect = vi.fn()
   }
   const onStartResearch = vi.fn()
   const onPreviewResearch = vi.fn()
