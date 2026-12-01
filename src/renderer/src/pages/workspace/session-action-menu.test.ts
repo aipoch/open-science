@@ -204,6 +204,35 @@ describe('session action menu', () => {
     expect(onViewReplay).toHaveBeenCalledWith(context.session)
     expect(onDiscussSession).toHaveBeenCalledWith(context.session)
   })
+  it('opens the Session Artifacts tab before the one-shot bulk actions when the owner provides it', async () => {
+    const onOpenArtifacts = vi.fn()
+    const bindings = createSessionActionBindings({
+      canMutateConversations: true,
+      canDeleteConversations: true,
+      canDownloadArtifacts: true,
+      onTogglePin: vi.fn(),
+      onRenameSession: vi.fn(),
+      onDownloadArtifacts: vi.fn(),
+      onOpenArtifacts
+    })
+    const context = invocation(createSession())
+    const entries = resolveActionMenuEntries(
+      {
+        identityKey: 'artifacts',
+        catalog: SESSION_ACTION_CATALOG,
+        recipe: SESSION_ACTION_RECIPE,
+        bindings
+      },
+      context
+    )
+    const actionIndex = (action: string): number =>
+      entries.findIndex((entry) => entry.kind === 'action' && entry.action === action)
+    expect(actionIndex('view-artifacts')).toBeGreaterThanOrEqual(0)
+    expect(actionIndex('view-artifacts')).toBeLessThan(actionIndex('download-artifacts'))
+    await bindings['view-artifacts'].execute(context)
+    expect(onOpenArtifacts).toHaveBeenCalledWith(context.session)
+  })
+
   it('preserves the existing action order and executes every action for the invocation session', async () => {
     const session = createSession()
     const handlers = {
