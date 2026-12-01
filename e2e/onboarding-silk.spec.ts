@@ -259,8 +259,9 @@ test('keeps search and filters pinned above the configured provider and its deta
     await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'light' })
     const dialog = page.getByRole('dialog', { name: 'Open-Science onboarding' })
     await dialog.getByRole('button', { name: 'Next', exact: true }).click()
-    await dialog.getByRole('button', { name: 'Advanced mode', exact: true }).focus()
-    await page.keyboard.press('Enter')
+    const advanced = page.getByRole('button', { name: 'Advanced mode', exact: true })
+    await dialog.getByRole('article').filter({ has: advanced }).hover()
+    await advanced.click()
 
     const search = dialog.getByRole('searchbox', { name: 'Search providers' })
     const filters = dialog.getByRole('group', { name: 'Provider category' })
