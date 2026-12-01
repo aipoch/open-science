@@ -9011,8 +9011,7 @@
     "This branch needs a film-ready 3D scene.": "このブランチには撮影できる 3D シーンが必要です。",
     "Send this in the conversation, then return once the scene is ready.": "会話で次のメッセージを送信し、シーンができたらここに戻ってください。",
     "Use the 3d-assets skill to create a film-ready scene from this conversation and publish it as an artifact.": "3d-assets スキルを使って、この会話の内容から撮影できるシーンを作成し、成果物として公開してください。",
-    "Previous Notebook run ended after restart. Send a new message to continue.": "再起動後、以前の Notebook 実行は終了しました。新しいメッセージを送信して続行してください。",
-    "Confirm and continue": "確認して続行",
-    "Continue the current task.": "現在のタスクを続行する。"
+    "Continue the current task.": "現在のタスクを続行する。",
+    "Previous Notebook run ended after restart. Continue to start a new run.": "再起動後、以前の Notebook 実行は終了しました。続行すると新しい実行を開始します。"
   }
 }

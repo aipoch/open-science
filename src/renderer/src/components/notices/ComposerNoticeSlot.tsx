@@ -72,16 +72,12 @@ const ComposerFailureNoticeSlot = ({
   notices,
   handlers,
   onDismiss,
-  primaryButton,
-  onNotebookAuthorityLostConfirm,
-  notebookRecoveryPending = false
+  primaryButton
 }: {
   notices: readonly ComposerNotice[]
   handlers: NoticeActionHandlers
   onDismiss?: (notice: ComposerNotice) => void
   primaryButton?: NoticeProps['primaryButton']
-  onNotebookAuthorityLostConfirm?: () => void
-  notebookRecoveryPending?: boolean
 }): React.JSX.Element | null => {
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
@@ -177,7 +173,6 @@ const ComposerFailureNoticeSlot = ({
   const primaryAction = (notice: ComposerNotice): NoticeActionId | undefined => {
     const item = noticePresentation(notice.failure, notice.operation)
     if (item.informationalOnly) return undefined
-    if (notice.recoveryCause === 'notebook-authority-lost') return undefined
     const action = item.primaryAction
     return notice.source === 'session' && available('resume', notice)
       ? 'resume'
@@ -239,7 +234,7 @@ const ComposerFailureNoticeSlot = ({
   // Known Main diagnostics are stored in English; localize them for display only.
   const sessionRecoveryMessage = (notice: ComposerNotice, fallback: string): string => {
     if (notice.recoveryCause === 'notebook-authority-lost')
-      return t('Previous Notebook run ended after restart. Send a new message to continue.')
+      return t('Previous Notebook run ended after restart. Continue to start a new run.')
     const raw = notice.failure.diagnostics.raw?.trim()
     if (!raw || raw === 'This turn was interrupted. Resume to continue.') {
       if (notice.recoveryCause === 'connection-lost')
@@ -346,23 +341,6 @@ const ComposerFailureNoticeSlot = ({
               </h2>
             </div>
             {primary ? actionButton(primary, current, true) : null}
-            {current.recoveryCause === 'notebook-authority-lost' &&
-            onNotebookAuthorityLostConfirm ? (
-              <Button
-                type="button"
-                size="default"
-                variant="default"
-                data-notice-action="notebook-authority-lost-confirm"
-                aria-label={notebookRecoveryPending ? t('Sending…') : t('Confirm and continue')}
-                disabled={notebookRecoveryPending}
-                onClick={onNotebookAuthorityLostConfirm}
-              >
-                {notebookRecoveryPending ? (
-                  <LoaderCircle className="size-3.5 animate-spin" />
-                ) : null}
-                {notebookRecoveryPending ? t('Sending…') : t('Confirm and continue')}
-              </Button>
-            ) : null}
           </div>
           {actionFailure?.id === current.id ? (
             <p role="alert" className="pt-1 text-sm text-destructive">
@@ -502,14 +480,10 @@ const ComposerFailureNoticeSlot = ({
 export const ComposerNoticeSlot = ({
   draftConflict,
   persistence,
-  onNotebookAuthorityLostConfirm,
-  notebookRecoveryPending,
   ...props
 }: Parameters<typeof ComposerFailureNoticeSlot>[0] & {
   draftConflict?: Pick<NoticeProps, 'description' | 'dismissButton'>
   persistence?: Pick<NoticeProps, 'role' | 'level' | 'title' | 'description' | 'primaryButton'>
-  onNotebookAuthorityLostConfirm?: () => void
-  notebookRecoveryPending?: boolean
 }): React.JSX.Element => (
   <>
     {draftConflict ? <Notice {...draftConflict} inline level="info" /> : null}
@@ -530,10 +504,6 @@ export const ComposerNoticeSlot = ({
     ) : persistence ? (
       <Notice {...persistence} inline className="mb-2" />
     ) : null}
-    <ComposerFailureNoticeSlot
-      {...props}
-      onNotebookAuthorityLostConfirm={onNotebookAuthorityLostConfirm}
-      notebookRecoveryPending={notebookRecoveryPending}
-    />
+    <ComposerFailureNoticeSlot {...props} />
   </>
 )

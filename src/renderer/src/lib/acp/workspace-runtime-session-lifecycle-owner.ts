@@ -47,6 +47,11 @@ type ResumeInterruptedWorkspaceSessionOptions = {
   flushPersistence?: (target?: string) => Promise<void>
 }
 
+type ResumeInterruptedWorkspaceSessionResult = {
+  continued: boolean
+  resumeRecovery: ChatSession['resumeRecovery']
+}
+
 type WorkspaceMessageRuntime = Pick<
   ReturnType<typeof useAcpRuntime>,
   'state' | 'createSession' | 'resumeSession' | 'resetSessionContext' | 'sendPrompt'
@@ -257,13 +262,17 @@ const resumeInterruptedWorkspaceSession = async (
   sessionId: string,
   drainRuntimeEvents?: RuntimeEventDrain,
   options?: ResumeInterruptedWorkspaceSessionOptions
-): Promise<void> => {
+): Promise<ResumeInterruptedWorkspaceSessionResult> => {
+  const result = (
+    continued = false,
+    resumeRecovery: ChatSession['resumeRecovery'] = undefined
+  ): ResumeInterruptedWorkspaceSessionResult => ({ continued, resumeRecovery })
   clearWorkspaceOperationError(sessionId)
   if (hasPendingWorkspacePromptRollback(sessionId)) {
     const { failure } = await retryPendingWorkspacePromptRollback(sessionId)
     if (failure !== undefined) {
       reportWorkspaceOperationError(sessionId, failure)
-      return
+      return result()
     }
   }
   let session = workspaceSession(sessionId)
@@ -313,20 +322,20 @@ const resumeInterruptedWorkspaceSession = async (
     } catch (error) {
       if (!invalidated && currentRecoverySource())
         reportWorkspaceOperationError(sessionId, resumeOperationMessage(error))
-      return
+      return result()
     } finally {
       unsubscribe()
     }
     session = invalidated ? undefined : currentRecoverySource()
   }
 
-  if (!session || session.contentLoaded === false) return
+  if (!session || session.contentLoaded === false) return result()
   if (session.delegationPolicyAuthorityPending) {
     try {
       await confirmPendingDelegationPolicyAuthority(session)
     } catch (error) {
       reportWorkspaceOperationError(sessionId, getResumeFailureMessage(error))
-      return
+      return result()
     }
   }
 
@@ -379,21 +388,24 @@ const resumeInterruptedWorkspaceSession = async (
   // Otherwise that snapshot can restore an older auto-review setting before continuation.
   try {
     await (options?.flushPersistence ?? flushSessionPersistence)(`session:${sessionId}`)
-    if (!currentRecoverySession()) return
+    if (!currentRecoverySession()) return result()
   } catch (error) {
     reportWorkspaceOperationError(sessionId, resumeOperationMessage(error), {
       operation: 'resume',
       rawError: error,
       providerTarget: options?.agentTarget ?? session.agentConfiguration
     })
-    return
+    return result()
   }
 
   if (runtimeAlreadyAttached) {
     try {
       await drainRuntimeEvents?.(sessionId)
       const current = currentRecoverySession()
-      if (!current) return
+      if (!current) return result()
+      if (current.resumeRecovery?.cause === 'notebook-authority-lost') {
+        return result(false, current.resumeRecovery)
+      }
       const promptMessageId = current.resumeRecovery?.promptMessageId
       if (promptMessageId) {
         if (
@@ -410,6 +422,7 @@ const resumeInterruptedWorkspaceSession = async (
       } else {
         useSessionStore.getState().markResumed(sessionId)
       }
+      return result(true)
     } catch (error) {
       reportWorkspaceOperationError(sessionId, resumeOperationMessage(error), {
         operation: 'resume',
@@ -417,14 +430,14 @@ const resumeInterruptedWorkspaceSession = async (
         providerTarget: options?.agentTarget ?? session.agentConfiguration
       })
     }
-    return
+    return result()
   }
 
   const resumeCwd = session.cwd || runtime.state.cwd
 
   if (!resumeCwd) {
     reportWorkspaceOperationError(sessionId, RESUME_WORKSPACE_MISSING_MESSAGE)
-    return
+    return result()
   }
 
   try {
@@ -449,7 +462,8 @@ const resumeInterruptedWorkspaceSession = async (
     // Attachment commits restart recovery in Main. Its projection can arrive after a metadata
     // save acknowledgement omitted the marker, so choose the prompt only after that lane drains.
     const current = currentRecoverySession()
-    if (!current) return
+    if (!current) return result()
+    const notebookAuthorityRecovery = current.resumeRecovery?.cause === 'notebook-authority-lost'
     const promptMessageId = current.resumeRecovery?.promptMessageId
     const providerUpdate = resumeResult
       ? {
@@ -460,6 +474,11 @@ const resumeInterruptedWorkspaceSession = async (
           wslSetup: resumeResult.wslSetup
         }
       : undefined
+    if (notebookAuthorityRecovery) {
+      const recovery = current.resumeRecovery
+      useSessionStore.getState().markResumed(sessionId, providerUpdate)
+      return result(false, recovery)
+    }
     if (promptMessageId) {
       const continued = await continueInterruptedWorkspaceTurn(
         runtime,
@@ -491,12 +510,14 @@ const resumeInterruptedWorkspaceSession = async (
           : undefined
       )
     }
+    return result(true)
   } catch (error) {
     reportWorkspaceOperationError(sessionId, resumeOperationMessage(error), {
       operation: 'resume',
       rawError: error,
       providerTarget: options?.agentTarget ?? session.agentConfiguration
     })
+    return result()
   }
 }
 
@@ -902,7 +923,7 @@ const createWorkspaceRuntimeSessionLifecycleOwner = () => {
   const overflowRecoveryCooldownSessionIds = new Set<string>()
   const activeOverflowRecoverySessionIds = new Set<string>()
   const cancelledOverflowRecoverySessionIds = new Set<string>()
-  const resumeOperations = new Map<string, Promise<void>>()
+  const resumeOperations = new Map<string, Promise<ResumeInterruptedWorkspaceSessionResult>>()
   const memoryReconfigurationTails = new Map<string, Promise<void>>()
   const admittedAgentTargetBySessionId = new Map<string, AcpSessionAgentTarget>()
   const pruneAdmittedAgentTargets = (): void => {
@@ -999,7 +1020,7 @@ const createWorkspaceRuntimeSessionLifecycleOwner = () => {
       sessionId: string,
       drainRuntimeEvents: RuntimeEventDrain,
       options: ResumeInterruptedWorkspaceSessionOptions
-    ): Promise<void> {
+    ): Promise<ResumeInterruptedWorkspaceSessionResult> {
       const existing = resumeOperations.get(sessionId)
       if (existing) return existing
       const operation = resumeInterruptedWorkspaceSession(

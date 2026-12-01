@@ -742,7 +742,6 @@ const createPanelDefaults = (): PanelProps => ({
     planProjectionRecoveryError: false,
     availability: {
       submit: false,
-      notebookRecovery: false,
       submitMode: undefined,
       revise: true,
       resume: true,
@@ -7249,12 +7248,10 @@ describe('ConversationPanel interrupted Session recovery', () => {
     }
   )
 
-  it('replaces an unusable cold Notebook Resume with a direct new-message action', async () => {
+  it('offers Resume again after identifying an unrecoverable cold Notebook turn', async () => {
     const prompt = planOriginMessages()[0]
-    const changeDoc = vi.fn()
-    const onSendMessage = vi.fn()
+    const onResumeSession = vi.fn()
     renderPanel({
-      composer: { actions: { changeDoc } },
       view: {
         activeSession: {
           id: 'session-cold-notebook-resume',
@@ -7283,54 +7280,21 @@ describe('ConversationPanel interrupted Session recovery', () => {
         }
       },
       conversation: {
-        availability: { submit: false, notebookRecovery: true },
-        actions: { submit: { draft: routeDraftSubmit({ send: onSendMessage }) } }
+        actions: { resume: onResumeSession }
       }
     })
 
     const banner = container.querySelector('[data-slot="session-recovery-notice"]')
     expect(banner?.textContent).toContain(
-      'Previous Notebook run ended after restart. Send a new message to continue.'
+      'Previous Notebook run ended after restart. Continue to start a new run.'
     )
-    expect(container.querySelector('button[aria-label="Resume session"]')).toBeNull()
-    const useExample = container.querySelector<HTMLButtonElement>(
-      '[data-notice-action="notebook-authority-lost-confirm"]'
-    )
-    expect(useExample?.textContent).toBe('Confirm and continue')
     expect(
-      container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')?.disabled
-    ).toBe(true)
-    act(() => useExample?.click())
-    expect(useExample?.disabled).toBe(true)
-    expect(useExample?.textContent).toBe('Sending…')
-    act(() => useExample?.click())
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
-    expect(changeDoc).toHaveBeenCalledWith(docFromText('Continue the current task.'))
-    expect(onSendMessage).toHaveBeenCalledExactlyOnceWith([])
-    renderPanel({
-      view: {
-        activeSession: {
-          id: 'session-cold-notebook-resume',
-          projectId: 'project-a',
-          title: 'Cold Notebook Resume',
-          cwd: '/workspace',
-          status: 'error',
-          resumeRecovery: {
-            kind: 'resume-required',
-            promptMessageId: prompt.id,
-            cause: 'notebook-authority-lost'
-          },
-          messages: [prompt],
-          createdAt: 1,
-          updatedAt: 4
-        }
-      },
-      conversation: {
-        runtimeInteractionInFlight: true,
-        availability: { submit: false, notebookRecovery: true }
-      }
-    })
-    expect(useExample?.disabled).toBe(true)
+      container.querySelector('[data-notice-action="notebook-authority-lost-confirm"]')
+    ).toBeNull()
+    const resume = container.querySelector<HTMLButtonElement>('[data-notice-action="resume"]')
+    expect(resume?.disabled).toBe(false)
+    await act(async () => resume?.click())
+    expect(onResumeSession).toHaveBeenCalledOnce()
   })
 
   it('shows message-area progress while the Session resume is in flight', async () => {

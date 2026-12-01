@@ -9528,8 +9528,7 @@
     "This branch needs a film-ready 3D scene.": "В этой ветке нужна 3D-сцена для съёмки.",
     "Send this in the conversation, then return once the scene is ready.": "Отправьте это сообщение в диалоге и вернитесь, когда сцена будет готова.",
     "Use the 3d-assets skill to create a film-ready scene from this conversation and publish it as an artifact.": "Используй навык 3d-assets, чтобы создать по этому диалогу сцену для съёмки, и опубликуй её как артефакт.",
-    "Previous Notebook run ended after restart. Send a new message to continue.": "Предыдущее выполнение Notebook завершилось после перезапуска. Отправьте новое сообщение, чтобы продолжить.",
-    "Confirm and continue": "Подтвердить и продолжить",
-    "Continue the current task.": "Продолжить текущую задачу."
+    "Continue the current task.": "Продолжить текущую задачу.",
+    "Previous Notebook run ended after restart. Continue to start a new run.": "Предыдущее выполнение Notebook завершилось после перезапуска. Продолжите, чтобы начать новое выполнение."
   }
 }
