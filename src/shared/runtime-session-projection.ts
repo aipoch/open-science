@@ -275,7 +275,8 @@ const terminalize = (
     event.interruptionCause === 'app-restart' ||
     event.interruptionCause === 'notebook-authority-lost' ||
     event.interruptionCause === 'terminal-commit-failed'
-  const failed = event.kind === 'error' || cancelled
+  const failed =
+    event.kind === 'error' || cancelled || event.interruptionCause === 'notebook-authority-lost'
   const responses = graph.messages.filter(
     (message) =>
       message.agentFrameId === scope.agentFrameId &&
@@ -517,11 +518,12 @@ const applyRuntimeSessionEventsWithCollector = (
       )
         continue
     }
-    // A cancelled provider turn cannot regain transcript ownership through queued chunks. Native
-    // artifact publication remains admissible because finalization may complete after cancellation.
+    // A cancelled or unrecoverable provider turn cannot regain transcript ownership through queued
+    // chunks. Native artifact publication remains admissible because finalization may complete late.
     if (
       event.kind !== 'artifact' &&
-      session.resumeRecovery?.cause === 'cancelled' &&
+      (session.resumeRecovery?.cause === 'cancelled' ||
+        session.resumeRecovery?.cause === 'notebook-authority-lost') &&
       session.resumeRecovery.promptMessageId === scope.promptMessageId
     ) {
       continue
