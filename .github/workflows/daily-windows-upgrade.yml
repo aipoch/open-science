@@ -87,6 +87,10 @@ jobs:
             ./scripts/ci/build-upgrade-fixture.ps1 $PWD $env:VERSION_C "$env:RUNNER_TEMP/upgrade-c" $cert.Thumbprint -ReuseDependencies
           }
 
+      - name: Exercise the controlled lock release fixture on Windows
+        if: env.ARTIFACT_RUN == ''
+        run: npx --no-install vitest run scripts/windows-program-cleanup.test.ts -t 'continues an upgrade after a controlled lock'
+
       - name: Verify previously signed release installers
         if: env.ARTIFACT_RUN != ''
         shell: pwsh

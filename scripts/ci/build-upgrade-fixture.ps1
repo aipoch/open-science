@@ -20,6 +20,28 @@ try {
   }
   npm version --no-git-tag-version --allow-same-version --ignore-scripts $Version
   npm run build:e2e
+  # Instrument only the disposable, test-signed main bundle. Emit source locations and
+  # compiled statements from our bundle without logging exception messages or runtime values.
+  @'
+;process.on('uncaughtExceptionMonitor', (error) => {
+  try {
+    const fs = process.getBuiltinModule('node:fs')
+    const path = process.getBuiltinModule('node:path')
+    for (const frame of String(error.stack).split('\n').slice(1, 14)) {
+      const location = /[\\/]app\.asar[\\/]out[\\/]main[\\/]([\w./\\-]+\.js):(\d+):(\d+)/.exec(frame)
+      if (!location) {
+        const native = /\bat ([\w.$<> ]+).*?(node:[\w./-]+):(\d+):(\d+)/.exec(frame)
+        if (native) fs.writeSync(2, 'QUIT TRACE ' + native.slice(1).join(' ') + '\n')
+        continue
+      }
+      const [, file, line, column] = location
+      let code
+      try { code = require('node:fs').readFileSync(path.join(__dirname, file), 'utf8').split('\n')[Number(line) - 1] } catch {}
+      fs.writeSync(2, 'QUIT TRACE ' + file + ':' + line + ':' + column + ' ' + (code || '').trim().slice(0, 240) + '\n')
+    }
+  } catch {}
+})
+'@ | Add-Content -LiteralPath 'out/main/index.js'
   $config = Join-Path $env:RUNNER_TEMP 'upgrade-builder.json'
   @{
     extends = (Resolve-Path electron-builder.yml).Path
