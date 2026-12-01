@@ -325,6 +325,39 @@ describe('HeadlessTaskApi Notebook execution', () => {
   })
 })
 
+describe('HeadlessTaskApi Notebook history scope', () => {
+  it('validates the Project and Message Branch before reading Notebook storage', async () => {
+    const current = session()
+    const branchId = current.conversationGraph!.frames[0]!.activeBranchId
+    const scope = { projectId: current.projectId, sessionId: current.id, branchId }
+    const readAgentRunIndex = vi.fn(async () => [])
+    const readAgentRun = vi.fn(async () => ({ ...completedRun, messageBranchId: branchId }))
+    const api = new HeadlessTaskApi({
+      commands: commands(current),
+      agent: {} as never,
+      notebook: { readAgentRunIndex, readAgentRun } as never
+    })
+
+    for (const [override, code] of [
+      [{ projectId: 'another-project' }, 'session_project_mismatch'],
+      [{ branchId: 'another-branch' }, 'session_branch_not_found'],
+      [{ sessionId: '../outside' }, 'invalid_request']
+    ] as const) {
+      await expect(api.listNotebookRuns({ ...scope, ...override })).rejects.toMatchObject({ code })
+      await expect(
+        api.getNotebookRunDetail({ ...scope, ...override, runId: completedRun.runId })
+      ).rejects.toMatchObject({ code })
+    }
+    expect(readAgentRunIndex).not.toHaveBeenCalled()
+    expect(readAgentRun).not.toHaveBeenCalled()
+
+    await expect(api.listNotebookRuns(scope)).resolves.toMatchObject({ ...scope, items: [] })
+    await expect(
+      api.getNotebookRunDetail({ ...scope, runId: completedRun.runId })
+    ).resolves.toMatchObject({ ...scope, stdout: '42' })
+  })
+})
+
 describe('HeadlessTaskApi Compute Host management', () => {
   const host = {
     id: 'host-1',

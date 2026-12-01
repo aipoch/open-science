@@ -190,6 +190,52 @@ it('does not expose unexpected RPC body stream errors', async () => {
 const runWithCallerContext = <Result>(_context: CallerContext, operation: () => Result): Result =>
   operation()
 
+it('preserves Project file exclusions through SDK and HTTP validation', async () => {
+  const listFiles = vi.fn().mockResolvedValue({ items: [] })
+  const tasks = new HeadlessTaskApi({
+    commands: { commandNames: () => [], invoke: vi.fn() },
+    agent: {} as never,
+    controls: {
+      projectFiles: { listFiles, readFile: vi.fn() },
+      specialists: { resolve: vi.fn() }
+    }
+  })
+  const server = await startTestWebHttpServer({
+    host: '127.0.0.1',
+    port: 0,
+    token: 'test-token',
+    staticRoot: '/unused',
+    rpc: { channels: () => [], invoke: vi.fn() },
+    tasks,
+    bootstrap: {
+      appName: 'Open-Science',
+      appVersion: '0.0.0',
+      configRoot: '/fake/root',
+      platform: 'test',
+      versions: { node: 'test' }
+    }
+  })
+  servers.push(server)
+  const client = new OpenScienceClient({
+    baseUrl: `http://127.0.0.1:${server.port}`,
+    token: 'test-token'
+  })
+  const excludedSessionIds = Array.from({ length: 1000 }, (_, i) => `a-long-session-id-${i}`)
+  const input = {
+    projectId: 'project-1',
+    collection: { kind: 'all' } as const,
+    cursor: 'next-page',
+    limit: 20,
+    search: { filenameContains: 'report', excludedSessionIds }
+  }
+  await expect(client.listProjectFiles(input)).resolves.toEqual({ items: [] })
+  expect(listFiles).toHaveBeenCalledWith(input)
+  await expect(
+    client.listProjectFiles({ ...input, search: { ...input.search, excludedSessionIds: [''] } })
+  ).rejects.toMatchObject({ code: 'invalid_request' })
+  expect(listFiles).toHaveBeenCalledTimes(1)
+})
+
 it('routes local Project file uploads and exact operation lookups', async () => {
   const uploadResult = {
     requestId: 'upload-1',

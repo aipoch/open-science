@@ -153,7 +153,12 @@ import { containsSecretBearingMaterial } from '../permission-grants/capability'
 import type { TaskControlPorts } from '../tasks/task-control-ports'
 import { TaskSubmissions, taskContinuationRequestId } from '../tasks/task-submissions'
 import type { TaskRunJournal } from '../tasks/task-run-journal'
-import { listSessionBranches, listSessionHistory } from '../tasks/session-history'
+import {
+  listSessionBranches,
+  listSessionHistory,
+  requireSessionHistoryBranch,
+  sessionHistoryStorageId
+} from '../tasks/session-history'
 import type { SwitchSessionBranchResult } from '../tasks/session-branch'
 import {
   TaskRunner,
@@ -551,8 +556,8 @@ type TaskApiPorts = {
 }
 
 const notebookHistoryScope = z.strictObject({
-  projectId: z.string().trim().min(1).max(512),
-  sessionId: z.string().trim().min(1).max(512),
+  projectId: z.string().trim().pipe(sessionHistoryStorageId),
+  sessionId: z.string().trim().pipe(sessionHistoryStorageId),
   branchId: z.string().trim().min(1).max(512)
 })
 const notebookRunListRequest = notebookHistoryScope.extend({
@@ -1746,10 +1751,12 @@ class HeadlessTaskApi {
     const notebook = this.ports.notebook
     if (!notebook)
       throw new TaskRunnerError('unsupported_capability', 'Notebook history is unavailable.')
+    const session = await this.runner.findSession(parsed.data.sessionId, parsed.data.projectId)
+    requireSessionHistoryBranch(session, parsed.data.branchId)
     try {
       const runs = await notebook.readAgentRunIndex({
-        projectId: parsed.data.projectId,
-        sessionId: parsed.data.sessionId
+        projectId: session.projectId,
+        sessionId: session.id
       })
       return projectNotebookRuns(
         parsed.data.projectId,
@@ -1773,6 +1780,8 @@ class HeadlessTaskApi {
     const notebook = this.ports.notebook
     if (!notebook)
       throw new TaskRunnerError('unsupported_capability', 'Notebook history is unavailable.')
+    const session = await this.runner.findSession(parsed.data.sessionId, parsed.data.projectId)
+    requireSessionHistoryBranch(session, parsed.data.branchId)
     const run = await notebook.readAgentRun(parsed.data)
     const detail = run
       ? projectNotebookRunDetail(

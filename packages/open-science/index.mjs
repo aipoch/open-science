@@ -438,6 +438,13 @@ export class OpenScienceClient {
     { projectId, collection = { kind: 'all' }, search, cursor, limit = 20 },
     options
   ) {
+    const path = `/api/v1/projects/${encodeURIComponent(projectId)}/files`
+    if (search?.excludedSessionIds?.length)
+      return this.request(path, {
+        ...options,
+        method: 'POST',
+        body: { collection, search, cursor, limit }
+      })
     const query = new URLSearchParams({
       collection: collection.kind,
       limit: String(limit)
@@ -446,10 +453,7 @@ export class OpenScienceClient {
     if (search?.filenameContains !== undefined)
       query.set('filenameContains', search.filenameContains)
     if (cursor !== undefined) query.set('cursor', cursor)
-    return this.request(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/files?${query.toString()}`,
-      options
-    )
+    return this.request(`${path}?${query.toString()}`, options)
   }
 
   readProjectFile(request, options) {

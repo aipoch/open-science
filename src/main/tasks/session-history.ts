@@ -8,7 +8,7 @@ import { SESSION_HISTORY_PAGE_SIZE } from '../../shared/session-history'
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import { TaskRunnerError } from './task-runner-error'
 
-const storageId = z
+export const sessionHistoryStorageId = z
   .string()
   .min(1)
   .max(512)
@@ -17,7 +17,7 @@ const storageId = z
       id !== '.' && id !== '..' && !id.includes('/') && !id.includes('\\') && !id.includes('\0')
   )
 const cursor = z.string().min(1).max(2048).optional()
-const scope = { projectId: storageId, sessionId: storageId }
+const scope = { projectId: sessionHistoryStorageId, sessionId: sessionHistoryStorageId }
 const branchesRequest = z.strictObject({
   ...scope,
   cursor,
@@ -79,6 +79,20 @@ const graphOf = (session: PersistedChatSession): ReturnType<typeof createLinearC
     createdAt: session.createdAt,
     updatedAt: session.updatedAt
   })
+
+export const requireSessionHistoryBranch = (
+  session: PersistedChatSession,
+  branchId: string
+): {
+  graph: ReturnType<typeof graphOf>
+  branch: ReturnType<typeof graphOf>['branches'][number]
+} => {
+  const graph = graphOf(session)
+  const branch = graph.branches.find(({ id }) => id === branchId)
+  if (!branch)
+    throw new TaskRunnerError('session_branch_not_found', 'Branch not found in this Session.')
+  return { graph, branch }
+}
 
 export const listSessionBranches = async (
   load: (sessionId: string, projectId: string) => Promise<PersistedChatSession>,
@@ -155,11 +169,7 @@ export const listSessionHistory = async (
     throw new TaskRunnerError('invalid_request', 'Invalid Session history query.')
   const { projectId, sessionId, branchId, beforeCursor, limit } = parsed.data
   const session = await load(sessionId, projectId)
-  const graph = graphOf(session)
-  const branch = graph.branches.find(({ id }) => id === branchId)
-  if (!branch) {
-    throw new TaskRunnerError('session_branch_not_found', 'Branch not found in this Session.')
-  }
+  const { graph, branch } = requireSessionHistoryBranch(session, branchId)
   const frameId = branch.agentFrameId
   const messages = resolveMessageBranchPath(graph, branchId)
   const binding = cursorScope(serviceId, session, 'history', frameId, branchId)

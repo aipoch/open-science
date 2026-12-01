@@ -1614,6 +1614,22 @@ const handleTaskApiRequest = async (
         return true
       }
       const projectFilesMatch = url.pathname.match(/^\/api\/v1\/projects\/([^/]+)\/files$/)
+      if (projectFilesMatch && request.method === 'POST' && tasks.listProjectFiles) {
+        const body = (await readJsonBody(
+          request,
+          response,
+          requestBodyBudgetRegistry,
+          requestBodyClientId
+        )) as Record<string, unknown>
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        reply(200, {
+          data: await tasks.listProjectFiles({
+            ...body,
+            projectId: decodeURIComponent(projectFilesMatch[1])
+          })
+        })
+        return true
+      }
       if (projectFilesMatch && request.method === 'GET' && tasks.listProjectFiles) {
         const projectId = decodeURIComponent(projectFilesMatch[1])
         const collectionKind = url.searchParams.get('collection') ?? 'all'
