@@ -1587,6 +1587,13 @@ describe('AcpRuntimeCoordinator', () => {
       await coordinator.sendPrompt({ sessionId: b.sessionId, text: 'continue' })
       expect(ownerB.sendPrompt).toHaveBeenCalledOnce()
       expect(ownerB.requestRetirement).not.toHaveBeenCalled()
+      const runtimeCount = created.length
+      await coordinator.requestProviderReconnect(['other-provider'], false)
+      expect(ownerB.requestProviderReconnect).not.toHaveBeenCalled()
+      await coordinator.requestProviderReconnect(['provider'], selection === 'default')
+      expect(ownerB.requestProviderReconnect).toHaveBeenCalledOnce()
+      expect(ownerA.requestProviderReconnect).not.toHaveBeenCalled()
+      expect(created).toHaveLength(runtimeCount)
     }
   )
 

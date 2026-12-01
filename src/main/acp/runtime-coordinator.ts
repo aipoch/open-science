@@ -2340,7 +2340,7 @@ class AcpRuntimeCoordinator {
     await this.retireRuntimeGenerations(affected, 'scoped-invalidation')
   }
 
-  // Provider edits reconnect the default generation only when it uses the affected default, plus every
+  // Provider edits reconnect default generations only when the default is affected, plus every
   // live targeted generation pinned to that provider. Retiring generations stay on their old settings
   // while active workflows drain.
   async requestProviderReconnect(
@@ -2348,7 +2348,15 @@ class AcpRuntimeCoordinator {
     includeDefault = true
   ): Promise<void> {
     const affected = new Set<AcpRuntime>()
-    if (includeDefault) affected.add(this.getActiveRuntime())
+    if (includeDefault) {
+      // Isolating a default Session consumes activeRuntime, but the owner still uses default settings.
+      for (const runtime of this.runtimes) {
+        if (!this.runtimeTargets.has(runtime) && !this.retiredRuntimes.has(runtime)) {
+          affected.add(runtime)
+        }
+      }
+      if (affected.size === 0) affected.add(this.getActiveRuntime())
+    }
     if (providerIds) {
       for (const runtime of this.runtimes) {
         if (
