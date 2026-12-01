@@ -1885,7 +1885,7 @@ if (process.argv.includes('--version')) {
       }
       const continueChild =
         coldRecoverySessions.has(context.params.sessionId) &&
-        prompt.includes('Recheck memory and reconsider the blocked Notebook work.')
+        prompt.includes('Continue the cold recovery child.')
       if (continueChild || prompt.includes('Run delegated cold recovery regression.')) {
         const reportOnly =
           !continueChild && prompt.includes('Continue the interrupted turn from where it stopped.')
