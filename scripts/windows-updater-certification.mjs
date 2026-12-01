@@ -888,11 +888,25 @@ const runElectronUpdater = async ({
         UPDATE_TIMEOUT_MS
       )
       await stat(claimedFixture)
+      phase = 'normal-desktop-quit'
       await page.evaluate(() => {
         void window.api.databaseStartup.quit()
       })
       const code = await waitForShutdownExit(exit, child, diagnosticOutput)
-      if (code !== 0) throw new Error(`Normal desktop quit failed (${code})`)
+      if (code !== 0) {
+        // The fatal handler writes to main.log synchronously, bypassing stdout and stderr.
+        const log = await readFile(
+          join(env.OPEN_SCIENCE_USER_DATA, 'desktop-logs', 'main.log'),
+          'utf8'
+        ).catch(() => '')
+        const fatal = log
+          .split('\n')
+          .filter((line) => /"msg":"(?:uncaughtException|unhandledRejection)"/.test(line))
+          .at(-1)
+        throw new Error(
+          `Normal desktop quit failed (${code}). Fatal record: ${fatal || 'unavailable'}`
+        )
+      }
       return {
         normalQuit: true,
         admission,
