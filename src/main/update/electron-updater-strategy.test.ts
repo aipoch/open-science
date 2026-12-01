@@ -121,37 +121,57 @@ const createStrategy = (deps: ElectronUpdaterDeps): ElectronUpdaterStrategy =>
   new ElectronUpdaterStrategy({ platform: 'darwin', arch: 'arm64', ...deps })
 
 describe('ElectronUpdaterStrategy', () => {
-  it('reveals a recovered installer offline and hands it off only on explicit retry', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'windows-retry-'))
-    onTestFinished(() => rm(root, { recursive: true, force: true }))
-    const localPath = join(root, 'setup.exe')
-    await writeFile(localPath, 'cached installer')
-    const updater = new FakeUpdater()
-    const executeInstall = vi.fn(async () => {})
-    const showItemInFolder = vi.fn()
-    const strategy = createStrategy({
-      platform: 'win32',
-      updater,
-      executeInstall,
-      showItemInFolder,
-      currentVersion: '1.0.0',
-      retryInstaller: {
+  it.each([true, false])(
+    'rechecks and retries a recovered installer offline (relaunch=%s)',
+    async (relaunch) => {
+      const root = await mkdtemp(join(tmpdir(), 'windows-retry-'))
+      onTestFinished(() => rm(root, { recursive: true, force: true }))
+      const localPath = join(root, 'setup.exe')
+      await writeFile(localPath, 'cached installer')
+      const updater = new FakeUpdater()
+      const executeInstall = vi.fn(async () => {})
+      const showItemInFolder = vi.fn()
+      const prepareInstallHandoff = vi.fn(async () => ({
+        operationId: 'retry-operation',
+        handoff: vi.fn(),
+        cancel: vi.fn()
+      }))
+      const strategy = createStrategy({
+        prepareInstallHandoff,
+        recheckInstall: async () => ({ reason: undefined }),
+        platform: 'win32',
+        updater,
+        executeInstall,
+        showItemInFolder,
+        currentVersion: '1.0.0',
+        retryInstaller: {
+          state: 'ready',
+          current: '1.0.0',
+          latest: '1.1.0',
+          localPath,
+          retryInstallation: true
+        }
+      })
+      expect(strategy.getBackgroundDownloadOffer()).toBeUndefined()
+      expect(await strategy.revealInstaller()).toBe('revealed')
+      expect(showItemInFolder).toHaveBeenCalledWith(localPath)
+      expect(executeInstall).not.toHaveBeenCalled()
+      expect(await strategy.recheck()).toMatchObject({
         state: 'ready',
-        current: '1.0.0',
-        latest: '1.1.0',
         localPath,
         retryInstallation: true
-      }
-    })
-    expect(strategy.getBackgroundDownloadOffer()).toBeUndefined()
-    expect(await strategy.revealInstaller()).toBe('revealed')
-    expect(showItemInFolder).toHaveBeenCalledWith(localPath)
-    expect(executeInstall).not.toHaveBeenCalled()
-    await strategy.apply()
-    expect(executeInstall).toHaveBeenCalledOnce()
-    expect(updater.downloadUpdate).not.toHaveBeenCalled()
-    expect(updater.quitAndInstall).not.toHaveBeenCalled()
-  })
+      })
+      await strategy.apply({ relaunch })
+      expect(prepareInstallHandoff).toHaveBeenCalledTimes(relaunch ? 1 : 0)
+      expect(executeInstall).toHaveBeenCalledWith(
+        expect.objectContaining({ localPath, retryInstallation: true }),
+        expect.objectContaining({ relaunch }),
+        relaunch ? 'retry-operation' : undefined
+      )
+      expect(updater.downloadUpdate).not.toHaveBeenCalled()
+      expect(updater.quitAndInstall).not.toHaveBeenCalled()
+    }
+  )
 
   it.each(['success', 'invalid-pair', 'handoff-failure'] as const)(
     'uses an admitted signed macOS patch and preserves ZIP fallback (%s)',

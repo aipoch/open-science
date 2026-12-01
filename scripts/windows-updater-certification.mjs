@@ -72,9 +72,9 @@ const sha512Base64 = async (path) =>
     .digest('base64')
 
 // Model a cached package without duplicating a full extracted installer on the runner.
-const seedPreparedFixture = async (root, executable, version, fileName, marker) => {
+const seedPreparedFixture = async (root, executable, version, fileName, marker, digest) => {
   const canonical = await realpath(executable)
-  const sha512 = createHash('sha512').update(randomUUID()).digest('base64')
+  const sha512 = digest ?? createHash('sha512').update(randomUUID()).digest('base64')
   const id = createHash('sha256')
     .update(canonical.toLowerCase())
     .update('\0')
@@ -533,28 +533,45 @@ const readShortcutEvidence = async (env, since) => {
 
 // Launch the installer-created link itself. Its unchanged target and the version reported by
 // the healthy renderer distinguish activation from a harness that launched the staged exe.
-const launchInstalledShortcut = async (installDirectory, env, expectedVersion) => {
+const launchAndCheckInstalledDesktop = async (
+  installDirectory,
+  env,
+  expectedVersion,
+  operationId
+) => {
   const portFile = join(env.OPEN_SCIENCE_USER_DATA, 'DevToolsActivePort')
   await rm(portFile, { force: true })
   const startedAt = Date.now()
-  await runProcess(
-    'powershell.exe',
-    [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
+  if (operationId) {
+    // Launch the installed executable directly so the restarted Electron process inherits
+    // our isolated SDK cache as well as the same handoff and profile as the successor.
+    spawn(
+      join(installDirectory, 'open-science.exe'),
+      ['--remote-debugging-port=0', '--updated', `--open-science-update-operation=${operationId}`],
+      { env, stdio: 'ignore' }
+    ).unref()
+  } else {
+    await runProcess(
+      'powershell.exe',
       [
-        "$ErrorActionPreference = 'Stop'",
-        "$shortcut = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Open-Science.lnk'",
-        '$target = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath',
-        "if ($target -ne $env:OPEN_SCIENCE_EXPECTED_SHORTCUT) { throw 'Unexpected desktop shortcut' }",
-        "Start-Process -FilePath $shortcut -ArgumentList '--remote-debugging-port=0'"
-      ].join('\n')
-    ],
-    { env: { ...env, OPEN_SCIENCE_EXPECTED_SHORTCUT: join(installDirectory, 'open-science.exe') } }
-  )
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        [
+          "$ErrorActionPreference = 'Stop'",
+          "$shortcut = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Open-Science.lnk'",
+          '$target = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath',
+          "if ($target -ne $env:OPEN_SCIENCE_EXPECTED_SHORTCUT) { throw 'Unexpected desktop shortcut' }",
+          "Start-Process -FilePath $shortcut -ArgumentList '--remote-debugging-port=0'"
+        ].join('\n')
+      ],
+      {
+        env: { ...env, OPEN_SCIENCE_EXPECTED_SHORTCUT: join(installDirectory, 'open-science.exe') }
+      }
+    )
+  }
   const browser = await waitFor(
-    'the workspace launched through the shortcut',
+    'the restarted installed workspace',
     async () => {
       const port = (await readFile(portFile, 'utf8')).split('\n')[0]
       const pages = await (await fetchWithTimeout(`http://127.0.0.1:${port}/json/list`)).json()
@@ -571,7 +588,15 @@ const launchInstalledShortcut = async (installDirectory, env, expectedVersion) =
     await page.waitForFunction(
       async () => (await window.api?.databaseStartup.getState())?.phase === 'ready'
     )
-    const { current } = await page.evaluate(() => window.api.update.getStatus())
+    const status = await page.evaluate(() => window.api.update.getStatus())
+    const { current } = status
+    if (
+      operationId &&
+      (current !== expectedVersion ||
+        status.retryInstallation ||
+        (status.latest === current && status.state === 'ready'))
+    )
+      throw new Error('Already-installed update offered on restart: ' + JSON.stringify(status))
     const { scans, decisions } = await readShortcutEvidence(env, startedAt)
     console.log('Shortcut occupancy scans:', JSON.stringify({ expectedVersion, current, scans }))
     // The database can already be ready while the renderer is still hydrating. Quit from the
@@ -579,7 +604,7 @@ const launchInstalledShortcut = async (installDirectory, env, expectedVersion) =
     await page
       .locator('[data-home-scroll]')
       .waitFor({ state: 'attached', timeout: UPDATE_TIMEOUT_MS })
-    console.log(`Original shortcut opened the home screen on ${current}.`)
+    console.log(`Installed desktop opened the home screen on ${current}.`)
     page.on('console', (message) => {
       if (message.text().startsWith('Smoke quit confirmation:')) console.log(message.text())
     })
@@ -1188,6 +1213,40 @@ const main = async () => {
     )
     if (options.coldLaunch) await waitForInstalledApplicationsToExit(installDirectory, env)
     else await terminateDirectoryProcesses(installDirectory)
+    if (options.rollback && !options.coldLaunch) {
+      if (!successor.operationId) throw new Error('Missing confirmed Windows update handoff.')
+      // Restart the signed installed app with its real confirmed handoff. Keep a valid
+      // same-version claim in an isolated SDK cache so absence of a Retry action cannot
+      // be explained by an empty cache or by ordinary cold-start reclamation.
+      const local = join(root, 'restart-local')
+      const installedConfig = buildLocalUpdaterConfig(
+        await readFile(updateConfigPath, 'utf8'),
+        assetServer.url
+      )
+      const cache = join(local, installedConfig.updaterCacheDirName)
+      const pending = join(cache, 'pending')
+      const fileName = basename(currentInstaller)
+      const sha512 = await sha512Base64(currentInstaller)
+      await mkdir(pending, { recursive: true })
+      await copyFile(currentInstaller, join(pending, fileName))
+      await writeFile(join(pending, 'update-info.json'), JSON.stringify({ fileName, sha512 }))
+      const stage = await seedPreparedFixture(
+        join(cache, 'open-science-prepared'),
+        installedExecutable,
+        currentVersion,
+        fileName,
+        'installing.json',
+        sha512
+      )
+      await launchAndCheckInstalledDesktop(
+        installDirectory,
+        { ...env, LOCALAPPDATA: local },
+        currentVersion,
+        successor.operationId
+      )
+      await stat(join(stage, 'installing.json'))
+      successor.installedRetrySuppressedOnRestart = true
+    }
     if (options.coldLaunch) {
       // The upgrade's nested uninstall must leave a future preparation for this installation.
       const nextVersion = currentVersion.replace(/\d+$/, (patch) => String(Number(patch) + 1))
@@ -1199,7 +1258,7 @@ const main = async () => {
         basename(currentInstaller),
         'ready.json'
       )
-      const shortcut = await launchInstalledShortcut(installDirectory, env, currentVersion)
+      const shortcut = await launchAndCheckInstalledDesktop(installDirectory, env, currentVersion)
       if (shortcut.current !== currentVersion)
         throw new Error('Unexpected prepared update handoff: ' + JSON.stringify(shortcut))
       successor.nextDeltaBasisSha512 = await verifyCachedInstaller(
