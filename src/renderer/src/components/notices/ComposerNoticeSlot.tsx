@@ -351,10 +351,10 @@ const ComposerFailureNoticeSlot = ({
                 size="default"
                 variant="default"
                 data-notice-action="notebook-authority-lost-confirm"
-                aria-label={t('Confirm and use example')}
+                aria-label={t('Confirm and continue')}
                 onClick={onNotebookAuthorityLostConfirm}
               >
-                {t('Confirm and use example')}
+                {t('Confirm and continue')}
               </Button>
             ) : null}
           </div>

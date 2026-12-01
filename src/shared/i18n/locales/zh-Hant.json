@@ -9011,9 +9011,8 @@
     "This branch needs a film-ready 3D scene.": "目前分支缺少可拍攝的 3D 場景",
     "Send this in the conversation, then return once the scene is ready.": "請回到對話傳送以下訊息。場景準備好後，再回來製作影片。",
     "Use the 3d-assets skill to create a film-ready scene from this conversation and publish it as an artifact.": "請使用 3d-assets 技能，根據目前的對話建立可拍攝的場景，並將場景發佈為產物。",
-    "Walks through a 3D scene with synchronized narration and captions.": "透過同步旁白與字幕帶您瀏覽 3D 場景。",
     "Previous Notebook run ended after restart. Send a new message to continue.": "重新啟動後先前的 Notebook 執行已結束。傳送新訊息即可繼續。",
-    "Confirm and use example": "確認並填入範例",
+    "Confirm and continue": "確認並繼續",
     "Continue the current task.": "繼續目前任務。"
   }
 }

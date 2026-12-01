@@ -7248,9 +7248,10 @@ describe('ConversationPanel interrupted Session recovery', () => {
     }
   )
 
-  it('replaces an unusable cold Notebook Resume with new-message guidance', () => {
+  it('replaces an unusable cold Notebook Resume with a direct new-message action', async () => {
     const prompt = planOriginMessages()[0]
     const changeDoc = vi.fn()
+    const onSendMessage = vi.fn()
     renderPanel({
       composer: { actions: { changeDoc } },
       view: {
@@ -7280,7 +7281,10 @@ describe('ConversationPanel interrupted Session recovery', () => {
           updatedAt: 4
         }
       },
-      conversation: { availability: { submit: true } }
+      conversation: {
+        availability: { submit: true },
+        actions: { submit: { draft: routeDraftSubmit({ send: onSendMessage }) } }
+      }
     })
 
     const banner = container.querySelector('[data-slot="session-recovery-notice"]')
@@ -7291,12 +7295,13 @@ describe('ConversationPanel interrupted Session recovery', () => {
     const useExample = container.querySelector<HTMLButtonElement>(
       '[data-notice-action="notebook-authority-lost-confirm"]'
     )
-    expect(useExample?.textContent).toBe('Confirm and use example')
-    act(() => useExample?.click())
+    expect(useExample?.textContent).toBe('Confirm and continue')
+    await act(async () => {
+      useExample?.click()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
     expect(changeDoc).toHaveBeenCalledWith(docFromText('Continue the current task.'))
-    expect(
-      container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')?.disabled
-    ).toBe(false)
+    expect(onSendMessage).toHaveBeenCalledWith([])
   })
 
   it('shows message-area progress while the Session resume is in flight', async () => {

@@ -9009,9 +9009,8 @@
     "This branch needs a film-ready 3D scene.": "이 분기에 촬영할 수 있는 3D 장면이 필요합니다.",
     "Send this in the conversation, then return once the scene is ready.": "대화에서 다음 메시지를 보내고 장면이 준비되면 돌아오세요.",
     "Use the 3d-assets skill to create a film-ready scene from this conversation and publish it as an artifact.": "3d-assets 스킬을 사용해 이 대화의 내용으로 촬영 가능한 장면을 만들고 아티팩트로 게시해 주세요.",
-    "Walks through a 3D scene with synchronized narration and captions.": "내레이션과 자막을 동기화해 3D 장면을 안내합니다.",
     "Previous Notebook run ended after restart. Send a new message to continue.": "다시 시작한 후 이전 Notebook 실행이 종료되었습니다. 계속하려면 새 메시지를 보내세요.",
-    "Confirm and use example": "확인하고 예시 사용",
+    "Confirm and continue": "확인하고 계속",
     "Continue the current task.": "현재 작업 계속"
   }
 }

@@ -308,6 +308,38 @@ afterEach(() => {
 })
 
 describe('workspace conversation controller', () => {
+  it('submits a recovered Notebook example from an empty draft without weakening ordinary send guards', async () => {
+    const recovered = session({
+      status: 'error',
+      resumeRecovery: {
+        kind: 'resume-required',
+        promptMessageId: 'message-user-a',
+        cause: 'notebook-authority-lost'
+      }
+    })
+    const input = options({ activeSession: recovered })
+    const hook = renderWithComposer(input)
+    mounted.push(hook)
+
+    expect(hook.composer.current.view.doc).toEqual({ nodes: [] })
+    expect(hook.result.current.availability.submit).toBe(true)
+    act(() => hook.result.current.actions.submit.draft({ forcedSkillIds: [] }))
+    expect(input.runtime.sendMessage).not.toHaveBeenCalled()
+
+    act(() => hook.composer.current.actions.changeDoc(textDoc('Continue the current task.')))
+    await act(async () =>
+      hook.result.current.actions.submit.draft({
+        forcedSkillIds: [],
+        notebookAuthorityRecovery: true
+      })
+    )
+
+    expect(input.runtime.sendMessage).toHaveBeenCalledOnce()
+    expect(input.runtime.sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'Continue the current task.' })
+    )
+  })
+
   it.each(['direct', 'queued'] as const)(
     'consumes an existing Session body selection after %s admission and keeps the next message native',
     async (path) => {

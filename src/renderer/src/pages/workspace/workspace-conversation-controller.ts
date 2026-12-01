@@ -57,6 +57,7 @@ type DraftSubmitIntent = {
   forcedSkillIds: string[]
   onAccepted?: () => void
   mode?: 'continue' | 'branch' | 'plan-first' | 'retry-reconfigure'
+  notebookAuthorityRecovery?: boolean
 }
 
 type RestoredPlanResponse = { decision: 'approved' | 'rejected' } | { feedback: string }
@@ -291,6 +292,24 @@ const canSubmitImmediately = (options: WorkspaceConversationControllerOptions): 
   )
 }
 
+const canSubmitNotebookAuthorityRecovery = (
+  options: WorkspaceConversationControllerOptions
+): boolean =>
+  Boolean(
+    options.activeSession?.resumeRecovery?.cause === 'notebook-authority-lost' &&
+    options.isPersistenceReady &&
+    options.agentConfigurationReady &&
+    options.composer.view.transfers.length === 0 &&
+    !options.composer.view.readingContext.isPending &&
+    (options.actionability?.actions.startTurn.allowed ?? true) &&
+    !hasRuntimeInteraction(options) &&
+    !options.isTurnAdmissionBlocked &&
+    !options.activeSession.fixLoopActive &&
+    !options.activeSession.conversationGraphSyncBlocked &&
+    !options.activeSession.compacting &&
+    !options.session.view.specialist.barrierInFlight
+  )
+
 const canResume = (options: WorkspaceConversationControllerOptions): boolean =>
   Boolean(
     options.activeSession &&
@@ -508,7 +527,8 @@ const useWorkspaceConversationController = (
     const submitDraft = ({
       forcedSkillIds,
       mode = 'continue',
-      onAccepted
+      onAccepted,
+      notebookAuthorityRecovery: intentNotebookAuthorityRecovery
     }: DraftSubmitIntent): void => {
       const current = optionsRef.current
       const { activeSession, composer, session, runtime } = current
@@ -531,7 +551,15 @@ const useWorkspaceConversationController = (
       const queueBlocksImmediateSend = Boolean(
         activeSession && messageQueue.lifecycle.blocksImmediateSend(activeSession.id)
       )
-      if (!queueDraft && (queueBlocksImmediateSend || !canSubmitImmediately(current))) return
+      const notebookAuthorityRecovery =
+        mode === 'continue' &&
+        intentNotebookAuthorityRecovery === true &&
+        canSubmitNotebookAuthorityRecovery(current)
+      if (
+        !queueDraft &&
+        (queueBlocksImmediateSend || (!notebookAuthorityRecovery && !canSubmitImmediately(current)))
+      )
+        return
 
       const branchInNewSession = mode === 'branch'
       if (branchInNewSession && !activeSession) return
@@ -953,6 +981,8 @@ const useWorkspaceConversationController = (
     options.activeSession && messageQueue.lifecycle.blocksImmediateSend(options.activeSession.id)
   )
   const submitImmediately = !queueBlocksActiveSession && canSubmitImmediately(options)
+  const notebookAuthorityRecovery =
+    !queueBlocksActiveSession && canSubmitNotebookAuthorityRecovery(options)
   const queueDraft = canQueueDraft(options)
 
   return {
@@ -965,8 +995,14 @@ const useWorkspaceConversationController = (
       : undefined,
     planProjectionRecoveryError,
     availability: {
-      submit: submitImmediately || queueDraft,
-      submitMode: submitImmediately ? 'send' : queueDraft ? 'queue' : undefined,
+      submit: submitImmediately || notebookAuthorityRecovery || queueDraft,
+      submitMode: submitImmediately
+        ? 'send'
+        : queueDraft
+          ? 'queue'
+          : notebookAuthorityRecovery
+            ? 'send'
+            : undefined,
       revise: canRevise(options) || canQueueRevision(options),
       resume: canResume(options),
       branch: !queueBlocksActiveSession && canBranch(options),

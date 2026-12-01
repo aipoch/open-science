@@ -683,11 +683,6 @@ const ConversationPanel = ({
     const validation = validateAnnotations(annotations, docToText(nextDoc))
     onSetComposerError(validation ? annotationValidationMessage(validation, t) : null)
   }
-  const onNotebookAuthorityLostConfirm = (): void => {
-    if (!canEditDraft) return
-    onValidatedDraftDocChange(docFromText(t('Continue the current task.')), undefined, false)
-    window.dispatchEvent(new CustomEvent(FOCUS_COMPOSER_EVENT))
-  }
   const {
     availability: {
       submit: canSendMessage,
@@ -1685,6 +1680,16 @@ const ConversationPanel = ({
       return
     }
     onSendMessage(docToSkillIds(draftDoc))
+  }
+
+  const onNotebookAuthorityLostConfirm = (): void => {
+    if (!canEditDraft || ordinaryComposerBlocked || !effectiveCanSend || authenticationRequired)
+      return
+    onValidatedDraftDocChange(docFromText(t('Continue the current task.')), undefined, false)
+    window.setTimeout(
+      () => submitOptimizedDraft({ forcedSkillIds: [], notebookAuthorityRecovery: true }),
+      0
+    )
   }
 
   // The "Your files" menu appends a linked-folder mention straight into the owned draft doc (the
