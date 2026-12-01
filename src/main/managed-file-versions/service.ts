@@ -788,19 +788,31 @@ class ManagedFileVersionService {
 
   // A review decision can be interrupted after publication but before Session persistence.
   // Only resume journaled writes here; rejecting a fresh proposal must never start a write.
-  recoverTextEdit(request: ManagedFileVersionSaveTextEditRequest): Promise<SaveTextEditResult | undefined> {
+  recoverTextEdit(
+    request: ManagedFileVersionSaveTextEditRequest
+  ): Promise<SaveTextEditResult | undefined> {
     return this.writeTextEdit(request, true)
   }
 
-  private writeTextEdit(request: ManagedFileVersionSaveTextEditRequest, recoverOnly: false): Promise<SaveTextEditResult>
-  private writeTextEdit(request: ManagedFileVersionSaveTextEditRequest, recoverOnly: true): Promise<SaveTextEditResult | undefined>
-  private async writeTextEdit(request: ManagedFileVersionSaveTextEditRequest, recoverOnly: boolean): Promise<SaveTextEditResult | undefined> {
+  private writeTextEdit(
+    request: ManagedFileVersionSaveTextEditRequest,
+    recoverOnly: false
+  ): Promise<SaveTextEditResult>
+  private writeTextEdit(
+    request: ManagedFileVersionSaveTextEditRequest,
+    recoverOnly: true
+  ): Promise<SaveTextEditResult | undefined>
+  private async writeTextEdit(
+    request: ManagedFileVersionSaveTextEditRequest,
+    recoverOnly: boolean
+  ): Promise<SaveTextEditResult | undefined> {
     this.assertSaveRequest(request)
     const client = await this.options.getClient()
     const existing = await client.managedFileVersionWriteOperation.findUnique({
       where: { operationId: request.operationId }
     })
-    if (recoverOnly && (!existing || existing.state === 'failed' || existing.state === 'conflict')) return undefined
+    if (recoverOnly && (!existing || existing.state === 'failed' || existing.state === 'conflict'))
+      return undefined
     await this.assertProjectWritable(client, request.projectId)
     const logicalFile = await this.loadLogicalFile(client, request)
     await this.assertFileWritable(client, logicalFile)

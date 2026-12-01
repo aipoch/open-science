@@ -2,7 +2,7 @@ import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 import type { ManagedFileVersionInspectResult } from '../../../../../../shared/managed-file-versions'
 import {
   sanitizeManuscriptProposal,
-  type ManuscriptProposal,
+  type ManuscriptProposal
 } from '../../../../../../shared/manuscript-proposal'
 import { diffLines } from 'diff'
 
@@ -29,7 +29,7 @@ export const matchesManuscriptProposalTarget = (
     (proposal.target.projectId === undefined || proposal.target.projectId === item.projectId) &&
     proposal.target.source === targetSource &&
     (proposal.target.fileId === undefined || proposal.target.fileId === targetFileId) &&
-    (proposal.target.fileId && targetSource !== 'local' || proposal.target.path === item.path) &&
+    ((proposal.target.fileId && targetSource !== 'local') || proposal.target.path === item.path) &&
     proposal.target.name === item.name
   )
 }

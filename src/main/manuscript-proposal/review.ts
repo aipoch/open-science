@@ -18,7 +18,9 @@ export type ManuscriptProposalReviewService = Readonly<{
     request: ManagedFileIdentity & { versionId?: string }
   ): Promise<ManagedFileVersionInspectResult>
   saveTextEdit(request: ManagedFileVersionSaveTextEditRequest): Promise<SaveTextEditResult>
-  recoverTextEdit(request: ManagedFileVersionSaveTextEditRequest): Promise<SaveTextEditResult | undefined>
+  recoverTextEdit(
+    request: ManagedFileVersionSaveTextEditRequest
+  ): Promise<SaveTextEditResult | undefined>
 }>
 
 export type ManuscriptProposalReviewScope = Readonly<{
@@ -80,7 +82,9 @@ export const proposalSourceFromSession = (
 }
 
 const operationIdForProposal = ({ id, target }: ManuscriptProposal): string =>
-  `manuscript-proposal-${createHash('sha256').update(JSON.stringify([target.projectId, target.sessionId, target.source, target.fileId, id])).digest('hex')}`
+  `manuscript-proposal-${createHash('sha256')
+    .update(JSON.stringify([target.projectId, target.sessionId, target.source, target.fileId, id]))
+    .digest('hex')}`
 
 const writeRequest = (
   identity: ManagedFileIdentity,
@@ -137,7 +141,13 @@ class ManuscriptProposalReview {
       versionId: proposal.base.versionId
     })
     const baseVersionId = proposal.base.versionId
-    if (!baseVersionId || inspected.sessionId !== proposal.target.sessionId || inspected.displayName !== proposal.target.name || !/\.(md|markdown)$/iu.test(inspected.displayName)) return { kind: 'invalid-target', proposalId }
+    if (
+      !baseVersionId ||
+      inspected.sessionId !== proposal.target.sessionId ||
+      inspected.displayName !== proposal.target.name ||
+      !/\.(md|markdown)$/iu.test(inspected.displayName)
+    )
+      return { kind: 'invalid-target', proposalId }
     if (inspected.selectedVersionId !== baseVersionId || inspected.text !== proposal.base.content) {
       return inspected.headVersion
         ? { kind: 'stale', proposalId, actualHead: inspected.headVersion }
@@ -150,13 +160,15 @@ class ManuscriptProposalReview {
     // completed operation into a false stale result. recoverTextEdit is recovery-only and cannot
     // create a new journal entry.
     const recovered = await this.service.recoverTextEdit(request)
-    const result = recovered ??
+    const result =
+      recovered ??
       (inspected.headVersionId === baseVersionId
         ? await this.service.saveTextEdit(request)
         : undefined)
-    if (!result) return inspected.headVersion
-      ? { kind: 'stale', proposalId, actualHead: inspected.headVersion }
-      : { kind: 'invalid-target', proposalId }
+    if (!result)
+      return inspected.headVersion
+        ? { kind: 'stale', proposalId, actualHead: inspected.headVersion }
+        : { kind: 'invalid-target', proposalId }
     if (result.kind === 'conflict') {
       return { kind: 'stale', proposalId, actualHead: result.actualHead }
     }

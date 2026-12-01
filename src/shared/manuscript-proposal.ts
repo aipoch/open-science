@@ -48,7 +48,9 @@ export type ManuscriptProposalAcceptOutcome =
   | { kind: 'invalid-target'; proposalId: string }
 
 export type ManuscriptProposalRejectOutcome =
-  ManuscriptProposalResolvedOutcome | { kind: 'rejected'; proposalId: string } | { kind: 'missing'; proposalId: string }
+  | ManuscriptProposalResolvedOutcome
+  | { kind: 'rejected'; proposalId: string }
+  | { kind: 'missing'; proposalId: string }
 
 const isIdentity = (value: unknown): value is string =>
   typeof value === 'string' && ID_PATTERN.test(value)

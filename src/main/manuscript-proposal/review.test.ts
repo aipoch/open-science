@@ -33,7 +33,9 @@ const head = {
   createdAt: '2026-11-27T00:00:00.000Z'
 }
 
-const inspect = (overrides: Partial<ManagedFileVersionInspectResult> = {}): ManagedFileVersionInspectResult => ({
+const inspect = (
+  overrides: Partial<ManagedFileVersionInspectResult> = {}
+): ManagedFileVersionInspectResult => ({
   source: 'artifact',
   projectId: 'project-1',
   fileId: 'file-1',
@@ -81,12 +83,20 @@ describe('ManuscriptProposalReview', () => {
     const saveTextEdit = vi.fn()
     const actualHead = { ...head, id: 'version-2', versionNumber: 2 }
     const review = new ManuscriptProposalReview(
-      { recoverTextEdit: vi.fn(), inspect: vi.fn().mockResolvedValue(inspect({ headVersionId: actualHead.id, headVersion: actualHead })), saveTextEdit },
+      {
+        recoverTextEdit: vi.fn(),
+        inspect: vi
+          .fn()
+          .mockResolvedValue(inspect({ headVersionId: actualHead.id, headVersion: actualHead })),
+        saveTextEdit
+      },
       { get: vi.fn().mockResolvedValue(proposal), accept: vi.fn(), reject: vi.fn() }
     )
 
     await expect(review.accept(identity, proposal.id)).resolves.toEqual({
-      kind: 'stale', proposalId: proposal.id, actualHead
+      kind: 'stale',
+      proposalId: proposal.id,
+      actualHead
     })
     expect(saveTextEdit).not.toHaveBeenCalled()
   })
@@ -102,10 +112,12 @@ describe('ManuscriptProposalReview', () => {
     const review = new ManuscriptProposalReview(
       {
         recoverTextEdit: recovered,
-        inspect: vi.fn().mockResolvedValue(inspect({
-          headVersionId: 'version-user-edit',
-          headVersion: { ...head, id: 'version-user-edit', versionNumber: 2 }
-        })),
+        inspect: vi.fn().mockResolvedValue(
+          inspect({
+            headVersionId: 'version-user-edit',
+            headVersion: { ...head, id: 'version-user-edit', versionNumber: 2 }
+          })
+        ),
         saveTextEdit: vi.fn()
       },
       { get: vi.fn().mockResolvedValue(proposal), accept: accepted, reject: vi.fn() }
@@ -126,7 +138,10 @@ describe('ManuscriptProposalReview', () => {
       { recoverTextEdit: recovered, inspect: vi.fn(), saveTextEdit: vi.fn() },
       { get: vi.fn().mockResolvedValue(proposal), accept: vi.fn(), reject: rejected }
     )
-    await expect(review.reject(identity, proposal.id)).resolves.toEqual({ kind: 'rejected', proposalId: proposal.id })
+    await expect(review.reject(identity, proposal.id)).resolves.toEqual({
+      kind: 'rejected',
+      proposalId: proposal.id
+    })
     expect(recovered).not.toHaveBeenCalled()
     expect(rejected).toHaveBeenCalledWith(identity, proposal.id)
   })

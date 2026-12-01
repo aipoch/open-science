@@ -12,7 +12,12 @@
     "src/main/manuscript-proposal/review.ts",
     "src/shared/manuscript-proposal.ts"
   ],
-  "consumerModules": ["acp_runtime", "ipc_surfaces", "session_persistence", "workspace_document_editor"],
+  "consumerModules": [
+    "acp_runtime",
+    "ipc_surfaces",
+    "session_persistence",
+    "workspace_document_editor"
+  ],
   "testFiles": {
     "owner": [
       "src/main/manuscript-proposal/commands.test.ts",
