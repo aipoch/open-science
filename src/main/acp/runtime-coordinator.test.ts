@@ -1547,6 +1547,49 @@ describe('AcpRuntimeCoordinator', () => {
     }
   )
 
+  it.each(['default', 'explicit'] as const)(
+    'gives sibling CodeBuddy Sessions separate approval processes (%s target)',
+    async (selection) => {
+      const created: ReturnType<typeof createFakeRuntime>[] = []
+      const coordinator = new AcpRuntimeCoordinator((callbacks) => {
+        const fake = createFakeRuntime({
+          frameworkId: 'codebuddy',
+          sessionIds: [`a-${created.length}`, `b-${created.length}`],
+          callbacks
+        })
+        fake.captureBackend.mockReturnValue({ framework: { id: 'codebuddy' } } as never)
+        created.push(fake)
+        return fake.runtime
+      })
+      const agentTarget = {
+        frameworkId: 'codebuddy',
+        providerId: 'provider',
+        model: 'model',
+        reasoningEffort: 'default'
+      } as const
+      const request = { cwd: '/same-project', ...(selection === 'explicit' ? { agentTarget } : {}) }
+      const [a, b] = await Promise.all([
+        coordinator.createSession(request),
+        coordinator.createSession(request)
+      ])
+      const owners = created.filter((fake) => fake.createSession.mock.calls.length > 0)
+      expect(owners).toHaveLength(2)
+      const ownerA = owners.find((fake) =>
+        fake.runtime.getSnapshot().sessionIds.includes(a.sessionId)
+      )!
+      const ownerB = owners.find((fake) =>
+        fake.runtime.getSnapshot().sessionIds.includes(b.sessionId)
+      )!
+      await coordinator.resumeSession({ ...request, sessionId: a.sessionId })
+      expect(ownerA.resumeSession).toHaveBeenCalledOnce()
+      await coordinator.deleteSession({ sessionId: a.sessionId })
+      expect(ownerA.requestRetirement).toHaveBeenCalledOnce()
+      await coordinator.sendPrompt({ sessionId: b.sessionId, text: 'continue' })
+      expect(ownerB.sendPrompt).toHaveBeenCalledOnce()
+      expect(ownerB.requestRetirement).not.toHaveBeenCalled()
+    }
+  )
+
   it('resolves the default backend before concurrent Session allocation', async () => {
     const created: ReturnType<typeof createFakeRuntime>[] = []
     const coordinator = new AcpRuntimeCoordinator((callbacks) => {

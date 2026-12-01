@@ -2812,7 +2812,10 @@ class AcpRuntimeCoordinator {
     if (active && active.getSnapshot().status !== 'connected') await active.connect({ cwd })
     if (active && active !== this.activeRuntime)
       return this.runtimeForTarget(target, sessionId, cwd)
-    const isolate = (target?.frameworkId ?? active?.captureBackend().framework?.id) === 'opencode'
+    const frameworkId = target?.frameworkId ?? active?.captureBackend().framework?.id
+    // CodeBuddy 2.185.0 and 2.188.0 can stop forwarding tool approvals for an older
+    // Session after a sibling Session is created in the same process.
+    const isolate = frameworkId === 'opencode' || frameworkId === 'codebuddy'
     if (!target && !isolate) return active!
     // OpenCode 1.18.14 registers ACP MCP servers by directory/name, not Session. Two Sessions
     // sharing a process and cwd overwrite each other's tool credentials. A process must therefore
