@@ -9005,6 +9005,9 @@
     "Title A–Z": "제목순(A–Z)",
     "Search session titles": "세션 제목 검색",
     "Scene video": "장면 동영상",
-    "Walks through a 3D scene with synchronized narration and captions.": "내레이션과 자막을 동기화해 3D 장면을 안내합니다."
+    "First use the 3d-assets skill in this branch to create a film-ready 3D scene.": "먼저 이 분기에서 3d-assets 스킬로 촬영할 수 있는 3D 장면을 만드세요.",
+    "This branch needs a film-ready 3D scene.": "이 분기에 촬영할 수 있는 3D 장면이 필요합니다.",
+    "Send this in the conversation, then return once the scene is ready.": "대화에서 다음 메시지를 보내고 장면이 준비되면 돌아오세요.",
+    "Use the 3d-assets skill to create a film-ready scene from this conversation and publish it as an artifact.": "3d-assets 스킬을 사용해 이 대화의 내용으로 촬영 가능한 장면을 만들고 아티팩트로 게시해 주세요."
   }
 }

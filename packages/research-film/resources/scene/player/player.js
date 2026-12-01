@@ -60,11 +60,8 @@ const openingWorkspace = el('openingWorkspace')
 let openingChat = null
 let frame = el('world'),
   aperture = null
-const wordmark = el('wordmark')
-if (tour.shots.some((shot) => shot.exhibit)) {
-  stage.classList.add('exhibit-tour')
-  if (tour.title.length > 40) stage.querySelector('h1').style.fontSize = '3.2cqw'
-}
+if (tour.title.length > 40 && tour.shots.some((shot) => shot.exhibit))
+  stage.querySelector('h1').style.fontSize = '3.2cqw'
 const stageStyle = getComputedStyle(stage)
 const backdrops = {
   opening: stageStyle.getPropertyValue('--opening-bg').trim(),
@@ -94,8 +91,6 @@ const stamp = (value) =>
 
 el('series').textContent = tour.series
 el('signoff').setAttribute('aria-label', assets.signoff)
-for (const img of stage.querySelectorAll('[data-product-logo]')) img.src = assets.logo
-el('publisher').src = assets.publisherLogo
 for (const line of tour.titleLines) {
   const mask = document.createElement('span'),
     text = document.createElement('b')
@@ -466,12 +461,10 @@ function graphics(state) {
   const tail = clamp((end - time) / 0.52)
   captions.classList.toggle('opening-caption', !!opening)
   visibility(el('opening'), !!opening)
-  visibility(el('openingPartner'), !!opening)
   if (opening) {
     stage.style.setProperty('--opening-shade', 1 - opening.exit)
     const inset = 100 * opening.exit + '%'
     el('opening').style.setProperty('--exit-inset', inset)
-    el('openingPartner').style.setProperty('--exit-inset', inset)
     updateOpeningWorkspace(opening)
     el('titleRule').style.transform = 'scaleX(' + lerp(0.23, 1, easeOut(opening.age / 0.95)) + ')'
     el('series').style.opacity = lerp(0.72, 1, easeOut(opening.age / 0.75))
@@ -486,8 +479,6 @@ function graphics(state) {
   const desktopReveal = close ? smootherstep(closingTime / 1.52) : 0
   if (desktopReveal !== reveal) setFraming(desktopReveal)
   stage.classList.toggle('closing', close)
-  const wordmarkOpacity = close ? 1 - smooth((closingTime - 0.08) / 0.54) : 1
-  visibility(wordmark, wordmarkOpacity > 0, wordmarkOpacity)
   const nameIn = easeOut((local - 0.12) / 0.5)
   const nameOpacity = nameIn * clamp((3.15 - local) / 0.6)
   visibility(el('stop'), !!shot.legend && nameOpacity > 0, nameOpacity)

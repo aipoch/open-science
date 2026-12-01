@@ -180,7 +180,9 @@ it('reuses only a linked playable scene and ignores Session packages', async () 
   const [archive, unrelated, otherBranch] = session.artifacts!
   archive.name = 'input.science'
   unrelated.name = otherBranch.name = 'scene.html'
-  const html = '<canvas></canvas><script>function draw(t, pose) {}</script>'
+  const html =
+    '<meta name="open-science-film" content="scene-v1" data-layers="reveal"><canvas></canvas>'
+  await writeFile(unrelated.path, '<canvas></canvas><script>function draw(t, pose) {}</script>')
   await writeFile(otherBranch.path, html)
   const signal = new AbortController().signal
   expect(
@@ -188,6 +190,33 @@ it('reuses only a linked playable scene and ignores Session packages', async () 
   ).toBeUndefined()
   await writeFile(unrelated.path, html)
   const staged = await stageSceneVideoSource(source, session, root, root, signal)
-  expect(staged.scene?.artifactId).toBe(unrelated.id)
+  expect(staged.scene).toMatchObject({ artifactId: unrelated.id, layers: ['reveal'] })
   expect(await readFile(join(root, 'scene.html'), 'utf8')).toBe(html)
 })
+
+it.each([
+  '',
+  'lift invalid!',
+  'a'.repeat(65),
+  Array.from({ length: 33 }, (_, i) => 'layer' + i).join(' ')
+])(
+  'skips invalid layer declarations and falls back to a linked camera-only scene',
+  async (value) => {
+    const { root, session, source } = await fixture()
+    const [older, newer] = session.artifacts!
+    older.name = newer.name = 'scene.html'
+    await writeFile(
+      newer.path,
+      `<meta name="open-science-film" content="scene-v1" data-layers="${value}">`
+    )
+    const signal = new AbortController().signal
+    expect(
+      (await stageSceneVideoSource(source, session, root, undefined, signal)).scene
+    ).toBeUndefined()
+    const html = '<meta name="open-science-film" content="scene-v1">'
+    await writeFile(older.path, html)
+    const staged = await stageSceneVideoSource(source, session, root, root, signal)
+    expect(staged.scene).toMatchObject({ artifactId: older.id, layers: [] })
+    expect(await readFile(join(root, 'scene.html'), 'utf8')).toBe(html)
+  }
+)

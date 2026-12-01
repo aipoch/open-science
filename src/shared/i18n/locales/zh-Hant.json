@@ -9007,6 +9007,9 @@
     "Title A–Z": "標題 A–Z",
     "Search session titles": "搜尋工作階段標題",
     "Scene video": "場景影片",
-    "Walks through a 3D scene with synchronized narration and captions.": "透過同步旁白與字幕帶您瀏覽 3D 場景。"
+    "First use the 3d-assets skill in this branch to create a film-ready 3D scene.": "先在目前的對話分支使用 3d-assets 技能產生可拍攝的 3D 場景。",
+    "This branch needs a film-ready 3D scene.": "目前分支缺少可拍攝的 3D 場景",
+    "Send this in the conversation, then return once the scene is ready.": "請回到對話傳送以下訊息。場景準備好後，再回來製作影片。",
+    "Use the 3d-assets skill to create a film-ready scene from this conversation and publish it as an artifact.": "請使用 3d-assets 技能，根據目前的對話建立可拍攝的場景，並將場景發佈為產物。"
   }
 }

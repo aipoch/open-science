@@ -5,6 +5,7 @@ import { generateResearchVideoInWorker } from './generation.js'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, expect, it, vi } from 'vitest'
+import { strFromU8, unzipSync } from 'fflate'
 import {
   buildSceneVideoPlayer,
   parseSceneVideoTour,
@@ -178,7 +179,18 @@ it('builds a self-contained scene player and source archive', async () => {
   const root = await mkdtemp(join(tmpdir(), 'scene-player-'))
   roots.push(root)
   await writeFile(join(root, 'tour.json'), JSON.stringify(tour))
-  await writeFile(join(root, 'scene.html'), '<!doctype html><canvas></canvas>')
+  // Native lab geometry can already have its own producer-supplied frame controller.
+  const scene = `<head></head><canvas></canvas><script>
+const stations = []; const PANELS = {}; PANELS.viewer = {};
+function draw() { renderer.render(scene, camera) }
+window.__lab.ready = true;
+window.addEventListener('message', ({ data }) => {
+  if (data.kind === 'tour-frame') { draw(); parent.postMessage({ kind: 'tour-painted', seq: data.seq }, '*') }
+});
+parent.postMessage({ kind: 'tour-ready' }, '*');
+</script>`
+  expect(inspectSceneAdapter(scene)?.kind).toBe('panels')
+  await writeFile(join(root, 'scene.html'), scene)
   const result = await buildSceneVideoPlayer({
     tourPath: join(root, 'tour.json'),
     scenePath: join(root, 'scene.html'),
@@ -195,9 +207,11 @@ it('builds a self-contained scene player and source archive', async () => {
   const player = await readFile(result.playerPath, 'utf8')
   expect(player).toContain('Live 3D scene')
   expect(player).toContain('@layer properties')
-  expect(player).toContain('background: #e3e8e9')
-  expect(player).toContain('id="closingLogo"')
-  expect((await readFile(result.sourcePath)).length).toBeGreaterThan(0)
+  expect(player).toContain('background: #f4f4f4')
+  expect(player).not.toContain('id="wordmark"')
+  expect(player.match(/<path [^>]+data-phase="/gu)).toHaveLength(84)
+  const sources = unzipSync(await readFile(result.sourcePath))
+  expect(strFromU8(sources['scene.html']!)).toBe(scene)
 })
 
 it('binds the native viewer after its assets load and keeps embedded source text intact', async () => {
@@ -258,9 +272,16 @@ it('authors scene geometry from Session messages without an input file', async (
       writeScreenplay: async () => {
         throw new Error('Unexpected screenplay')
       },
-      writeSceneTour: async () => JSON.stringify(tour),
+      writeSceneTour: async (_source, _signal, correction) => {
+        if (!correction) return JSON.stringify(tour)
+        expect(correction.error).toContain('final signoff cue')
+        return JSON.stringify({
+          ...tour,
+          narration: [...tour.narration, { at: 11, role: 'signoff' }]
+        })
+      },
       writeSceneWorld: async (input, storyboard, _signal, correction) => {
-        expect(storyboard.narration).toEqual(tour.narration)
+        expect(storyboard.narration.at(-1)?.role).toBe('signoff')
         expect(input.messages).toEqual(source.messages)
         if (!correction)
           return JSON.stringify({
@@ -297,7 +318,13 @@ it('anchors an illustrated reflection to a supported Session observation and its
     }
   }
   const replies = [
-    { ...tour, narration: [{ at: 3, text: evidence }] },
+    {
+      ...tour,
+      narration: [
+        { at: 3, text: evidence },
+        { at: 11, role: 'signoff' }
+      ]
+    },
     { kind: 'wave-reflection', evidence }
   ]
   const author = createResearchFilmAuthor(async () => {
