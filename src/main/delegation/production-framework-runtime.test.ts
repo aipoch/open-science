@@ -2169,6 +2169,12 @@ it('shares one pooled OpenCode runtime for Attempts with the same Specialist Ski
     ] as { nativeAllowedNames?: string[] }
     expect(skillRuntime?.nativeAllowedNames?.length).toBe(1)
 
+    admitted.sessionOptions = {
+      [OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]: {
+        mainAllowedNames: ['research'],
+        nativeAllowedNames: ['research']
+      }
+    }
     const generic = await attempt('pool-generic', reservation.slotIds[2])
     await expect(generic.completion).resolves.toMatchObject({ status: 'completed' })
     expect(runtimeCreations).toBe(3)
@@ -2182,6 +2188,28 @@ it('shares one pooled OpenCode runtime for Attempts with the same Specialist Ski
     await expect(rotatedAttempt.completion).resolves.toMatchObject({ status: 'completed' })
     expect(runtimeCreations).toBe(4)
     expect(backends[3]!.env.OPENCODE_APP_API_KEY).toBe('rotated-provider-key')
+
+    const credentialsUnchanged = await selected.execution.reserve(2)
+    admitted.sessionOptions = {
+      [OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]: {
+        nativeAllowedNames: ['research'],
+        mainAllowedNames: ['research']
+      }
+    }
+    const reordered = await attempt('pool-reordered-options', credentialsUnchanged.slotIds[0])
+    await expect(reordered.completion).resolves.toMatchObject({ status: 'completed' })
+    expect(runtimeCreations).toBe(4)
+
+    admitted.sessionOptions = {
+      [OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]: {
+        mainAllowedNames: ['research'],
+        nativeAllowedNames: []
+      }
+    }
+    const restricted = await attempt('pool-restricted-options', credentialsUnchanged.slotIds[1])
+    await expect(restricted.completion).resolves.toMatchObject({ status: 'completed' })
+    expect(runtimeCreations).toBe(5)
+    expect(backends[4]!.sessionOptions).toEqual(admitted.sessionOptions)
     await frameworks.shutdown()
     expect(
       await readdir(

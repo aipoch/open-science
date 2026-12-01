@@ -114,6 +114,18 @@ type SharedSpecialistScope = Readonly<{
   >
 }>
 
+// Provider Session options are JSON. Preserve array order while ignoring object insertion order.
+const canonicalSessionOptions = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(canonicalSessionOptions)
+  if (value === null || typeof value !== 'object') return value
+  const options = value as Record<string, unknown>
+  return Object.fromEntries(
+    Object.keys(options)
+      .sort()
+      .map((key) => [key, canonicalSessionOptions(options[key])])
+  )
+}
+
 const sharedOpenCodeRuntimeKey = (
   backend: ResolvedAgentBackend,
   session: Readonly<{ projectId: string; sessionId: string }>,
@@ -144,6 +156,7 @@ const sharedOpenCodeRuntimeKey = (
         backendId: backend.backendId,
         modelRoute: backend.modelRoute,
         sessionModel: backend.sessionModel,
+        sessionOptions: canonicalSessionOptions(backend.sessionOptions ?? {}),
         proxyEnvironmentMode: backend.proxyEnvironmentMode,
         majorVersion: backend.opencodeMajorVersion,
         files: (backend.opencodeConfigFiles ?? []).map((file) => [file.path, file.content]),
