@@ -164,11 +164,9 @@ export function createResearchFilmAuthor(
                 titleLines: [source.sessionTitle],
                 series: 'Scene studies',
                 duration: 16,
-                layerDefaults: Object.fromEntries(
-                  (source.scene?.layers ?? []).map((name) => [name, 0])
-                ),
+                layerDefaults: {},
                 cameraTracks: {
-                  walk: [
+                  subject: [
                     { at: 0, eye: [5, 4, 6], aim: [0, 0, 0], fov: 42, shift: 0.19 },
                     { at: 2.5, eye: [5, 4, 6], aim: [0, 0, 0], fov: 42, shift: 0.19 },
                     { at: 4, eye: [3, 2, 4], aim: [0, 0, 0], fov: 40 },
@@ -181,17 +179,12 @@ export function createResearchFilmAuthor(
                   at,
                   title: [
                     source.sessionTitle,
-                    source.scene?.layers?.join(' / ') || 'Observed result',
+                    '<visible research observation>',
                     'Return to the session'
                   ][i],
                   treatment: ['open', 'middle', 'close'][i],
-                  cameraTrack: 'walk',
-                  layers: Object.fromEntries(
-                    (source.scene?.layers ?? []).map((name) => [
-                      name,
-                      i === 1 ? [3, 3.8, 0, 1] : i === 2 ? 1 : 0
-                    ])
-                  )
+                  cameraTrack: 'subject',
+                  layers: {}
                 })),
                 narration: [
                   { at: 0.4, role: 'body', text: '<introduce the scientific subject>' },
