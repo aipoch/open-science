@@ -65,6 +65,7 @@ type ProductionDelegatedWorkOptions = Readonly<{
   }>
   resolveInput(identity: string, session: SessionKey): Promise<ResolvedImmutableInput>
   frameworks: Readonly<{
+    shutdown?(): Promise<void>
     forSession(
       session: PersistedChatSession,
       ownership?: DelegatedProcessOwnership
@@ -591,6 +592,18 @@ const createProductionDelegatedWorkComposition = (
     }
   }
 
+  const stopForGlobalGate = async (): Promise<void> => {
+    try {
+      await stopScopedWork(true, console)
+    } finally {
+      try {
+        await options.frameworks.shutdown?.()
+      } catch (error) {
+        console.warn('Shared delegate runtime shutdown failed.', error)
+      }
+    }
+  }
+
   const root: RootDelegatedWorkControl = Object.freeze({
     taskInteractions: {
       async permissions(key) {
@@ -787,11 +800,11 @@ const createProductionDelegatedWorkComposition = (
     },
     async shutdownForQuit() {
       settlementWake?.shutdown()
-      await stopScopedWork(true, console) // Suppress cleanup-pending at quit gate
+      await stopForGlobalGate()
     },
     async shutdownForUpdateGate() {
       settlementWake?.invalidateAll() // Invalidate current work without latching to stopped
-      await stopScopedWork(true, console) // Suppress cleanup-pending at update gate
+      await stopForGlobalGate()
     },
     async deleteSession(sessionId) {
       settlementWake?.invalidateSession(sessionId)

@@ -15,6 +15,7 @@ type DelegateRuntimePoolOptions<Value> = Readonly<{
   setTimer?: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>
   clearTimer?: (handle: ReturnType<typeof setTimeout>) => void
   onDisposeError?: (key: string, error: unknown) => void
+  onEmpty?: () => void
 }>
 
 /**
@@ -27,7 +28,8 @@ type DelegateRuntimePoolOptions<Value> = Readonly<{
  */
 export class DelegateRuntimePool<Value> {
   private readonly entries = new Map<string, PoolEntryState<Value>>()
-  private readonly creating = new Map<string, Promise<PoolEntry<Value>>>()
+  private readonly creating = new Map<string, Promise<PoolEntryState<Value>>>()
+  private readonly closing = new Map<string, Promise<void>>()
   private readonly now: () => number
   private readonly setTimer: NonNullable<DelegateRuntimePoolOptions<Value>['setTimer']>
   private readonly clearTimer: NonNullable<DelegateRuntimePoolOptions<Value>['clearTimer']>
@@ -44,52 +46,42 @@ export class DelegateRuntimePool<Value> {
 
   async acquire(key: string): Promise<Value> {
     if (this.closed) throw new Error('Delegate runtime pool is closed.')
-    const existing = this.entries.get(key)
-    if (existing) {
-      existing.active += 1
-      existing.lastUsedAt = this.now()
-      if (existing.idleTimer) {
-        this.clearTimer(existing.idleTimer)
-        existing.idleTimer = undefined
+    let state = this.entries.get(key)
+    if (!state) {
+      let creating = this.creating.get(key)
+      if (!creating) {
+        creating = this.createEntry(key).finally(() => {
+          this.creating.delete(key)
+          this.notifyIfEmpty()
+        })
+        this.creating.set(key, creating)
       }
-      return existing.entry.value
+      state = await creating
+      if (this.closed) throw new Error('Delegate runtime pool is closed.')
     }
+    state.active += 1
+    state.lastUsedAt = this.now()
+    if (state.idleTimer) {
+      this.clearTimer(state.idleTimer)
+      state.idleTimer = undefined
+    }
+    return state.entry.value
+  }
 
-    let creating = this.creating.get(key)
-    if (!creating) {
-      creating = this.options.create(key)
-      this.creating.set(key, creating)
+  private async createEntry(key: string): Promise<PoolEntryState<Value>> {
+    const previous = this.closing.get(key)
+    if (previous) {
+      await previous
+      if (this.closed) throw new Error('Delegate runtime pool is closed.')
     }
-    let entry: PoolEntry<Value>
-    try {
-      entry = await creating
-    } finally {
-      if (this.creating.get(key) === creating) this.creating.delete(key)
-    }
-    // The pool may have closed while the runtime was starting; never keep an orphan process.
+    const entry = await this.options.create(key)
     if (this.closed) {
       await this.disposeEntry(key, entry)
       throw new Error('Delegate runtime pool is closed.')
     }
-    const raced = this.entries.get(key)
-    if (raced) {
-      // A concurrent acquire published first. Only dispose our duplicate; the winner is shared.
-      if (raced.entry !== entry) await this.disposeEntry(key, entry)
-      raced.active += 1
-      raced.lastUsedAt = this.now()
-      if (raced.idleTimer) {
-        this.clearTimer(raced.idleTimer)
-        raced.idleTimer = undefined
-      }
-      return raced.entry.value
-    }
-    const state: PoolEntryState<Value> = {
-      entry,
-      active: 1,
-      lastUsedAt: this.now()
-    }
+    const state = { entry, active: 0, lastUsedAt: this.now() }
     this.entries.set(key, state)
-    return entry.value
+    return state
   }
 
   /** Called once per successful `acquire`, after the Attempt's provider Session is gone. */
@@ -125,11 +117,12 @@ export class DelegateRuntimePool<Value> {
 
   async dispose(): Promise<void> {
     this.closed = true
-    await Promise.all(
-      [...this.entries.entries()].map(([key, state]) => this.closeEntry(key, state))
-    )
-    const pending = [...this.creating.values()]
-    await Promise.allSettled(pending)
+    for (const [key, state] of this.entries) void this.closeEntry(key, state)
+    await Promise.allSettled([...this.creating.values(), ...this.closing.values()])
+  }
+
+  private notifyIfEmpty(): void {
+    if (!this.entries.size && !this.creating.size && !this.closing.size) this.options.onEmpty?.()
   }
 
   private armIdleTimer(key: string, state: PoolEntryState<Value>): void {
@@ -155,7 +148,14 @@ export class DelegateRuntimePool<Value> {
       state.idleTimer = undefined
     }
     this.entries.delete(key)
-    await this.disposeEntry(key, state.entry)
+    const closing = Promise.resolve()
+      .then(() => this.disposeEntry(key, state.entry))
+      .finally(() => {
+        this.closing.delete(key)
+        this.notifyIfEmpty()
+      })
+    this.closing.set(key, closing)
+    await closing
   }
 
   private async disposeEntry(key: string, entry: PoolEntry<Value>): Promise<void> {

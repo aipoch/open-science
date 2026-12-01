@@ -1875,6 +1875,15 @@ it('shares one OpenCode runtime between Attempts that resolve the same configura
     }
   >()
   const deleted: string[] = []
+  const secondPrompt = Promise.withResolvers<void>()
+  const finishSecond = Promise.withResolvers<void>()
+  const provider = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'])
+  const providerExited = new Promise<void>((resolve) => provider.once('exit', () => resolve()))
+  const shutdownProvider = vi.fn(async () => {
+    provider.kill()
+    await providerExited
+    return { reaped: true }
+  })
   let runtimeCreations = 0
   let sessionCount = 0
   const spy = vi.spyOn(runtimeComposition, 'createAcpRuntime').mockImplementation((options) => {
@@ -1901,6 +1910,11 @@ it('shares one OpenCode runtime between Attempts that resolve the same configura
         delegateBySession
           .get(request.sessionId)
           ?.callbacks?.onProviderPromptAccepted?.(request.sessionId)
+        if (request.sessionId === 'shared-session-1') await secondPrompt.promise
+        if (request.sessionId === 'shared-session-2') {
+          secondPrompt.resolve()
+          await finishSecond.promise
+        }
         return { stopReason: 'end_turn' }
       },
       deleteSession: async (request: { sessionId: string }) => {
@@ -1911,7 +1925,7 @@ it('shares one OpenCode runtime between Attempts that resolve the same configura
       setPermissionProfile: async () => undefined,
       respondToPermission: async () => undefined,
       respondTaskPermission: async () => false,
-      shutdownForQuit: async () => ({ reaped: true })
+      shutdownForQuit: shutdownProvider
     } as never
   })
   const tokens: string[] = []
@@ -1970,6 +1984,9 @@ it('shares one OpenCode runtime between Attempts that resolve the same configura
     const first = await attempt('shared-attempt-a', reservation.slotIds[0])
     const second = await attempt('shared-attempt-b', reservation.slotIds[1])
     await expect(first.completion).resolves.toMatchObject({ status: 'completed' })
+    expect(shutdownProvider).not.toHaveBeenCalled()
+    expect(provider.exitCode).toBeNull()
+    finishSecond.resolve()
     await expect(second.completion).resolves.toMatchObject({ status: 'completed' })
     expect(runtimeCreations).toBe(1)
     expect(tokens).toHaveLength(2)
@@ -1977,7 +1994,16 @@ it('shares one OpenCode runtime between Attempts that resolve the same configura
     expect(new Set([...delegateBySession.values()].map((value) => value.notebook.token)).size).toBe(
       2
     )
+    const homes = join(dataRoot, 'delegation', 'project-1', 'session-opencode', 'shared-runtimes')
+    expect(await readdir(homes)).toHaveLength(1)
+    await frameworks.shutdown()
+    expect(shutdownProvider).toHaveBeenCalledOnce()
+    expect(provider.exitCode !== null || provider.signalCode !== null).toBe(true)
+    expect(await readdir(homes)).toEqual([])
   } finally {
+    finishSecond.resolve()
+    secondPrompt.resolve()
+    provider.kill()
     spy.mockRestore()
     await rm(dataRoot, { recursive: true, force: true })
   }
@@ -2118,6 +2144,15 @@ it('shares one pooled OpenCode runtime for Attempts with the same Specialist Ski
     const generic = await attempt('pool-generic', reservation.slotIds[2])
     await expect(generic.completion).resolves.toMatchObject({ status: 'completed' })
     expect(runtimeCreations).toBe(2)
+    await frameworks.shutdown()
+    expect(
+      await readdir(
+        join(dataRoot, 'delegation', 'project-1', 'session-opencode', 'shared-runtimes')
+      )
+    ).toEqual([])
+    expect(await readFile(join(bundle, 'research', 'SKILL.md'), 'utf8')).toContain(
+      'POOLED_RESEARCH_DOCUMENT'
+    )
   } finally {
     spy.mockRestore()
     await rm(dataRoot, { recursive: true, force: true })

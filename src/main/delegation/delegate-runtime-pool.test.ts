@@ -131,4 +131,36 @@ describe('DelegateRuntimePool', () => {
     expect(disposed).toEqual(['a'])
     expect(timers).toHaveLength(0)
   })
+
+  it.each(['starting', 'evicting'] as const)(
+    'joins cleanup exactly once while %s',
+    async (phase) => {
+      const { pool, create } = createHarness()
+      const started = Promise.withResolvers<void>()
+      const reaped = Promise.withResolvers<void>()
+      const dispose = vi.fn(() => reaped.promise)
+      create.mockImplementation(async (key) => {
+        await started.promise
+        return { value: { key }, dispose }
+      })
+      const acquisitions = Promise.allSettled([pool.acquire('a'), pool.acquire('a')])
+      if (phase === 'evicting') {
+        started.resolve()
+        await acquisitions
+        void pool.evict('a')
+      }
+      const finished = vi.fn()
+      const shutdown = pool.dispose().then(finished)
+      started.resolve()
+      await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce())
+      expect(finished).not.toHaveBeenCalled()
+      reaped.resolve()
+      await shutdown
+      const outcomes = await acquisitions
+      expect(outcomes.map((item) => item.status)).toEqual(
+        phase === 'starting' ? ['rejected', 'rejected'] : ['fulfilled', 'fulfilled']
+      )
+      expect(dispose).toHaveBeenCalledOnce()
+    }
+  )
 })

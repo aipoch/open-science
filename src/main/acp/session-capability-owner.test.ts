@@ -51,6 +51,41 @@ const createOwner = (
   })
 
 describe('ACP session capability owner', () => {
+  it.each(['revoke', 'dispose'] as const)(
+    'forgets the delegate Notebook connection on %s',
+    async (action) => {
+      const owner = createOwner()
+      const request = {
+        stableAppSessionId: 'session',
+        sessionCwd: '/workspace',
+        projectId: 'project',
+        framework: claudeCodeFramework,
+        nativeMcpEnabled: true,
+        bridgeMcpAliasesEnabled: false,
+        policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY
+      }
+      const delegate = {
+        notebook: { endpoint: 'http://127.0.0.1:3', token: 'old-delegate-token' },
+        permissionGrant: { projectId: 'project', sessionId: 'parent' }
+      }
+      const delegated = await owner.provision({ ...request, delegate })
+      delegated.commit('session')
+      if (action === 'revoke') owner.revokeSession('session')
+      else owner.dispose()
+      const next = await owner.provision(request)
+      next.commit('session')
+      const refresh = await owner.prepareNotebookConnectionRefresh({
+        appSessionId: 'session',
+        projectId: 'project',
+        cwd: '/workspace',
+        executionIntent: new NotebookExecutionIntent({ projectId: 'project', sessionId: 'session' })
+      })
+      expect(JSON.stringify(refresh.mcpServers)).not.toContain('old-delegate-token')
+      refresh.release()
+      owner.dispose()
+    }
+  )
+
   it('refreshes only Notebook credentials while preserving other capabilities and the namespace', async () => {
     let sequence = 0
     const notebook = {

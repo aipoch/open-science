@@ -183,9 +183,11 @@ const makeRuntimeCopyRemovable = async (path: string): Promise<void> => {
 
 const createProductionDelegatedFrameworkRuntime = (
   options: ProductionFrameworkRuntimeOptions
-): ProductionDelegatedFrameworks => {
+): ProductionDelegatedFrameworks & { shutdown(): Promise<void> } => {
   let standaloneOwnership: DelegatedProcessOwnership | undefined
-  return createProductionDelegatedFrameworks({
+  const pools = new Map<symbol, DelegateRuntimePool<SharedOpenCodeRuntime>>()
+  let draining: Promise<void> | undefined
+  const frameworks = createProductionDelegatedFrameworks({
     capacity: options.capacity,
     async certify(session, suppliedOwnership) {
       const ownership =
@@ -207,76 +209,97 @@ const createProductionDelegatedFrameworkRuntime = (
       // Specialists carry their own prepared Skills and configuration, so they keep a distinct
       // runtime until Agent selection is expressible per Session.
       const sharedConfigs = new Map<string, SharedOpenCodeRuntimeConfig>()
-      const sharedRuntimes = new DelegateRuntimePool<SharedOpenCodeRuntime>({
-        idleMs: SHARED_RUNTIME_IDLE_MS,
-        async create(key) {
-          const config = sharedConfigs.get(key)
-          if (!config) throw new Error('Shared delegate runtime configuration is unavailable.')
-          let prepared: PreparedOpenCodeRuntime | undefined
-          const releasePreparation = async (): Promise<void> => {
-            prepared?.dispose()
-            await makeRuntimeCopyRemovable(config.home)
-            await rm(config.home, { recursive: true, force: true })
-          }
-          try {
-            await mkdir(config.home, { recursive: true, mode: 0o700 })
-            prepared = await prepareOpenCodeRuntime(config.backend, config.home)
-            const backend = config.specialistProfileId
-              ? await prepareSharedOpenCodeSpecialist(
-                  prepared.backend,
-                  config.home,
-                  await resolveSpecialistScope(config.specialistProfileId)
-                )
-              : prepared.backend
-            const sessions = new DelegateSessionRegistry()
-            const sharedId = `shared-runtime-${key.slice(0, 32)}`
-            const spawnProcess = ownership.createProcessSpawner({
-              projectId: config.projectId,
-              sessionId: config.sessionId,
-              frameId: sharedId,
-              attemptId: sharedId,
-              frameworkId: config.frameworkId
-            })
-            const runtime = createAcpRuntime({
-              ...options.runtime,
-              // A lost connection makes the process unusable for later Attempts; never hand it out
-              // again. Attempts still attached fail through their own runtime callbacks.
-              onDisconnected: () => {
-                void sharedRuntimes.evict(key)
-                options.runtime.onDisconnected?.()
-              },
-              notebookRpcServer: options.notebookRpcServer(),
-              fixedBackend: withDelegatedChildContext(backend),
-              delegateSessions: sessions,
-              delegatedRuntimeHome: config.home,
-              spawnProcess,
-              spawnAgent: () =>
-                backend.framework.spawn({
-                  executablePath: backend.executablePath,
-                  args: backend.args ?? [],
-                  env: backend.env,
-                  proxyEnvironmentMode: backend.proxyEnvironmentMode,
-                  spawnProcess
-                })
-            })
-            const value: SharedOpenCodeRuntime = { runtime, sessions, home: config.home }
-            return {
-              value,
-              async dispose() {
-                try {
-                  await runtime.shutdownForQuit()
-                } catch {
-                  // Process ownership still carries the receipt; recovery reaps it after a restart.
-                }
-                await releasePreparation()
-              }
+      const poolId = Symbol()
+      const getPool = (): DelegateRuntimePool<SharedOpenCodeRuntime> => {
+        if (draining) throw new Error('Shared delegate runtimes are shutting down.')
+        const existing = pools.get(poolId)
+        if (existing) return existing
+        const sharedRuntimes = new DelegateRuntimePool<SharedOpenCodeRuntime>({
+          idleMs: SHARED_RUNTIME_IDLE_MS,
+          onEmpty: () => pools.delete(poolId),
+          onDisposeError: (_key, error) =>
+            console.warn('Shared delegate runtime cleanup failed.', error),
+          async create(key) {
+            const config = sharedConfigs.get(key)
+            if (!config) throw new Error('Shared delegate runtime configuration is unavailable.')
+            let prepared: PreparedOpenCodeRuntime | undefined
+            const releasePreparation = async (): Promise<void> => {
+              prepared?.dispose()
+              await makeRuntimeCopyRemovable(config.home)
+              await rm(config.home, {
+                recursive: true,
+                force: true,
+                maxRetries: 10,
+                retryDelay: 100
+              })
             }
-          } catch (error) {
-            await releasePreparation()
-            throw error
+            try {
+              await mkdir(config.home, { recursive: true, mode: 0o700 })
+              prepared = await prepareOpenCodeRuntime(config.backend, config.home)
+              const backend = config.specialistProfileId
+                ? await prepareSharedOpenCodeSpecialist(
+                    prepared.backend,
+                    config.home,
+                    await resolveSpecialistScope(config.specialistProfileId)
+                  )
+                : prepared.backend
+              const sessions = new DelegateSessionRegistry()
+              const sharedId = `shared-runtime-${key.slice(0, 32)}`
+              const processScope = {
+                projectId: config.projectId,
+                sessionId: config.sessionId,
+                frameId: sharedId,
+                attemptId: sharedId,
+                frameworkId: config.frameworkId
+              }
+              const spawnProcess = ownership.createProcessSpawner(processScope)
+              const storeReleases = new Set<() => void>()
+              const runtime = createAcpRuntime({
+                ...options.runtime,
+                // A lost connection makes the process unusable for later Attempts; never hand it out
+                // again. Attempts still attached fail through their own runtime callbacks.
+                onDisconnected: () => {
+                  void sharedRuntimes.evict(key)
+                  options.runtime.onDisconnected?.()
+                },
+                notebookRpcServer: options.notebookRpcServer(),
+                fixedBackend: withDelegatedChildContext(backend),
+                delegateSessions: sessions,
+                delegatedRuntimeHome: config.home,
+                registerOpenCodeStoreRelease: (release) => storeReleases.add(release),
+                spawnProcess,
+                spawnAgent: () =>
+                  backend.framework.spawn({
+                    executablePath: backend.executablePath,
+                    args: backend.args ?? [],
+                    env: backend.env,
+                    proxyEnvironmentMode: backend.proxyEnvironmentMode,
+                    spawnProcess
+                  })
+              })
+              const value: SharedOpenCodeRuntime = { runtime, sessions, home: config.home }
+              return {
+                value,
+                async dispose() {
+                  try {
+                    await runtime.shutdownForQuit()
+                  } finally {
+                    await ownership.recover(processScope, true)
+                    ownership.assertClear(processScope)
+                    for (const release of storeReleases) release()
+                    await releasePreparation()
+                  }
+                }
+              }
+            } catch (error) {
+              await releasePreparation()
+              throw error
+            }
           }
-        }
-      })
+        })
+        pools.set(poolId, sharedRuntimes)
+        return sharedRuntimes
+      }
       // Resolves the Specialist's effective Skill scope. A pooled runtime materializes it into the
       // shared home instead of an Attempt home, so the pool key carries the scope identity.
       // eslint-disable-next-line @typescript-eslint/explicit-function-return-type -- depends on the settings surface
@@ -730,6 +753,7 @@ const createProductionDelegatedFrameworkRuntime = (
         if (!owned) throw new Error('Delegated runtime scope is unavailable.')
         if (scope.sharedRuntimeKey) {
           const key = scope.sharedRuntimeKey
+          let pool: DelegateRuntimePool<SharedOpenCodeRuntime> | undefined
           let shared: SharedOpenCodeRuntime | undefined
           let leaseReleased = false
           const attached = (): SharedOpenCodeRuntime => {
@@ -739,11 +763,12 @@ const createProductionDelegatedFrameworkRuntime = (
           const releaseLease = (): void => {
             if (leaseReleased) return
             leaseReleased = true
-            sharedRuntimes.release(key)
+            pool?.release(key)
           }
           return {
             async createSession(request) {
-              shared = await sharedRuntimes.acquire(key)
+              pool = getPool()
+              shared = await pool.acquire(key)
               try {
                 const delegate: DelegateSessionContext = {
                   notebook: owned.connection,
@@ -849,6 +874,17 @@ const createProductionDelegatedFrameworkRuntime = (
       }
     }
   })
+  return {
+    ...frameworks,
+    shutdown() {
+      draining ??= Promise.allSettled([...pools.values()].map((pool) => pool.dispose()))
+        .then(() => undefined)
+        .finally(() => {
+          draining = undefined
+        })
+      return draining
+    }
+  }
 }
 
 export {
