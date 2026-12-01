@@ -543,15 +543,19 @@ describe('find overlay terminal races', () => {
     expect(manager.isOpen()).toBe(false)
   })
 
-  it('does not access the content view after the parent window is destroyed', async () => {
+  it('cleans up after the parent window and its native properties are destroyed', async () => {
     const { manager, mainWindow, view } = createFakes()
     manager.open()
     await Promise.resolve()
     mainWindow.isDestroyed = () => true
-    Object.defineProperty(mainWindow, 'contentView', {
+    const destroyed = {
       get: () => {
-        throw new Error('Object has been destroyed')
+        throw new TypeError('Object has been destroyed')
       }
+    }
+    Object.defineProperties(mainWindow, {
+      contentView: destroyed,
+      webContents: destroyed
     })
     manager.destroy()
     expect(view.webContents.close).toHaveBeenCalledTimes(1)
