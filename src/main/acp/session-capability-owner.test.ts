@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { resolve } from 'node:path'
+import { once } from 'node:events'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { harnessFramework } from '../agent-framework/harness'
 import { createSkillRuntimeAcpServerConfig } from '../skills/runtime-mcp-server'
@@ -7,6 +8,8 @@ import { createSkillRuntimeAcpServerConfig } from '../skills/runtime-mcp-server'
 import { SCHEDULE_MCP_NAME, scheduleToolInputs } from '../../shared/session-schedules'
 import type { ScheduleMcp } from '../schedules/mcp'
 import type { ShellRuntimeBinding } from '../../shared/notebook'
+import { NotebookLocalRpcServer } from '../notebook/local-rpc-server'
+import type { NotebookRpcConnection } from '../notebook/mcp-server'
 import { NotebookExecutionIntent } from '../notebook/execution-intent'
 import {
   claudeCodeFramework,
@@ -1854,43 +1857,185 @@ describe('ACP session capability owner', () => {
     expect(unregister).toHaveBeenCalledWith('session-1')
   })
 
-  it('revokes a committed same-ID HTTP route when its replacement fails before registration', async () => {
-    const startupFailure = new Error('MCP host startup failed')
-    const ensureStarted = vi
-      .fn()
-      .mockResolvedValueOnce({ endpoint: 'http://127.0.0.1:3', token: 'host' })
-      .mockRejectedValueOnce(startupFailure)
-    const unregister = vi.fn()
-    const host = {
-      ensureStarted,
-      registerNotebook: vi.fn(),
-      urlFor: vi.fn((kind: string, routingId: string) => `http://127.0.0.1:3/${kind}/${routingId}`),
-      unregister,
-      clear: vi.fn(),
-      close: vi.fn()
-    } as unknown as AgentMcpHttpHost
-    const owner = createOwner({
-      artifacts: undefined,
-      skillImport: undefined,
-      mcpHttpHost: host
-    })
-    const input = {
-      stableAppSessionId: 'session-1',
-      framework: { ...opencodeFramework, acceptsStdioMcp: false },
-      nativeMcpEnabled: true,
-      bridgeMcpAliasesEnabled: false,
-      policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
-      sessionCwd: '/workspace',
-      projectId: 'project'
+  it.each(['tcp', 'pipe'] as const)(
+    'keeps the published MCP URL and %s RPC credential after listener loss',
+    async (transport) => {
+      const host = new AgentMcpHttpHost()
+      const request = vi.fn().mockResolvedValue({ status: 'cancelled', skills: [] })
+      const rpc = new NotebookLocalRpcServer({} as never, { transport, skillImporter: { request } })
+      try {
+        const { token } = await host.ensureStarted()
+        const connection = await rpc.issueSkillImportConnection('session')
+        host.registerSkillImport('session', { ...connection, sessionId: 'session' })
+        const url = host.urlFor('skill-import', 'session')
+        // Drop only the sockets. The existing client receives no refreshed URL or token.
+        await Promise.all(
+          [host['listener']!.server, rpc['server']!].map(async (server) => {
+            const listening = once(server, 'listening')
+            server.close()
+            await listening
+          })
+        )
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${token}`,
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream'
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: {
+              name: 'request_skill_import',
+              arguments: { github_url: 'https://github.com/acme/skills/tree/main/demo' }
+            }
+          })
+        })
+        expect((await response.json()).result.isError).not.toBe(true)
+        expect(request).toHaveBeenCalledExactlyOnceWith({
+          sessionId: 'session',
+          githubUrl: 'https://github.com/acme/skills/tree/main/demo'
+        })
+      } finally {
+        await host.close()
+        await rpc.close()
+      }
     }
-    const committed = await owner.provision(input)
-    committed.commit('session-1')
+  )
 
-    await expect(owner.provision(input)).rejects.toBe(startupFailure)
+  it.each(['before registration', 'after registration'] as const)(
+    'preserves committed tools and respects RPC revocation when a replacement fails %s',
+    async (stage) => {
+      const host = new AgentMcpHttpHost()
+      const requestImport = vi.fn().mockResolvedValue({ status: 'cancelled', skills: [] })
+      const rpc = new NotebookLocalRpcServer({ execute: vi.fn() } as never, {
+        transport: 'tcp',
+        skillImporter: { request: requestImport }
+      })
+      const connections: NotebookRpcConnection[] = []
+      const skillConnections: NotebookRpcConnection[] = []
+      const owner = createOwner({
+        mcpHttpHost: host,
+        notebook: {
+          projectId: 'project',
+          mcpEntryPath: '/app/main.js',
+          getRpcConnection: async ({ sessionId, projectId, executionIntent }) => {
+            const connection = await rpc.issueSessionConnection(
+              sessionId,
+              projectId,
+              'root-frame-session',
+              false,
+              executionIntent
+            )
+            connections.push(connection)
+            return connection
+          },
+          releaseSessionCapabilities: (id, tokens) =>
+            rpc.releaseSessionCapabilitiesIfOwned(id, tokens)
+        },
+        skillImport: {
+          mcpEntryPath: '/app/main.js',
+          getRpcConnection: async ({ sessionId }) => {
+            const connection = await rpc.issueSkillImportConnection(sessionId, {
+              replaceExisting: false
+            })
+            skillConnections.push(connection)
+            return connection
+          }
+        }
+      })
+      const provision = (): Promise<SessionCapabilityProvision> =>
+        owner.provision({
+          stableAppSessionId: 'session',
+          framework: codexFramework,
+          nativeMcpEnabled: true,
+          bridgeMcpAliasesEnabled: false,
+          policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
+          sessionCwd: '/workspace',
+          projectId: 'project'
+        })
+      const { token } = await host.ensureStarted()
+      const post = (url: string, method = 'tools/list', params = {}): Promise<Response> =>
+        fetch(url, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${token}`,
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream'
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
+        })
+      const checkCredential = (connection: NotebookRpcConnection): Promise<Response> =>
+        fetch(connection.endpoint, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${connection.token}`,
+            'content-type': 'application/json'
+          },
+          body: JSON.stringify({ method: 'capabilitiesCall', params: {} })
+        })
+      try {
+        const committed = await provision()
+        committed.commit('session')
+        const artifact = host.urlFor('artifact', 'session')
+        const notebook = host.urlFor('notebook', 'session')
+        const skill = host.urlFor('skill-import', 'session')
+        if (stage === 'before registration') {
+          vi.spyOn(host, 'ensureStarted').mockRejectedValueOnce(new Error('startup failure'))
+          await expect(provision()).rejects.toThrow('startup failure')
+        } else {
+          const replacement = await provision()
+          const provisionalUrl = host.urlFor('notebook', 'session')
+          await replacement.release({ ownsStableIdentity: true })
+          expect((await post(provisionalUrl)).status).toBe(404)
+        }
+        expect((await post(artifact)).status).toBe(200)
+        expect((await post(notebook)).status).toBe(stage === 'before registration' ? 200 : 404)
+        const requestSkill = (): Promise<Response> =>
+          post(skill, 'tools/call', {
+            name: 'request_skill_import',
+            arguments: { github_url: 'https://github.com/acme/skills/tree/main/demo' }
+          })
+        const skillResult = await requestSkill()
+        expect((await skillResult.json()).result.isError).not.toBe(true)
+        expect(requestImport).toHaveBeenCalledExactlyOnceWith({
+          sessionId: 'session',
+          githubUrl: 'https://github.com/acme/skills/tree/main/demo'
+        })
+        if (stage === 'after registration') {
+          expect((await checkCredential(skillConnections[1])).status).toBe(401)
+          expect((await checkCredential(connections[0])).status).toBe(401)
+          expect((await checkCredential(connections[1])).status).toBe(401)
+          const refresh = await owner.prepareNotebookConnectionRefresh({
+            appSessionId: 'session',
+            projectId: 'project',
+            cwd: '/workspace',
+            executionIntent: new NotebookExecutionIntent({
+              sessionId: 'session',
+              projectId: 'project'
+            })
+          })
+          expect(refresh.providerRefreshRequired).toBe(true)
+          refresh.commit()
+          expect((await checkCredential(connections[2])).status).toBe(200)
+          expect((await post(host.urlFor('notebook', 'session'))).status).toBe(200)
+          expect((await post(notebook)).status).toBe(404)
 
-    expect(unregister).toHaveBeenCalledOnce()
-    expect(unregister).toHaveBeenCalledWith('session-1')
-  })
+          const successor = await provision()
+          successor.commit('session')
+          expect((await checkCredential(skillConnections[0])).status).toBe(401)
+          expect((await (await requestSkill()).json()).result.isError).not.toBe(true)
+          expect(requestImport).toHaveBeenCalledTimes(2)
+        }
+      } finally {
+        owner.revokeSession('session')
+        await host.close()
+        await rpc.close()
+      }
+    }
+  )
 
   it('retains provisional cleanup ownership through disposal', async () => {
     let resolveConnection!: (connection: { endpoint: string; token: string }) => void
