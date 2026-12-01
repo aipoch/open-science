@@ -118,14 +118,29 @@ const sharedOpenCodeRuntimeKey = (
   backend: ResolvedAgentBackend,
   session: Readonly<{ projectId: string; sessionId: string }>,
   specialist?: SharedSpecialistScope
-): string =>
-  createHash('sha256')
+): string => {
+  const args = backend.args ?? []
+  // prepareOpenCodeRuntime replaces the 1.x usage listener with a pool-owned one.
+  const ownsUsageListener = Boolean(backend.opencodeUsageApi && backend.opencodeMajorVersion !== 2)
+  const processArgs = ownsUsageListener
+    ? args.filter(
+        (arg, index) =>
+          !/^--(?:port|hostname)(?:=|$)/.test(arg) &&
+          args[index - 1] !== '--port' &&
+          args[index - 1] !== '--hostname'
+      )
+    : args
+  const processEnv = Object.entries(backend.env).filter(
+    ([name]) => !ownsUsageListener || name !== 'OPENCODE_SERVER_PASSWORD'
+  )
+  return createHash('sha256')
     .update(
       JSON.stringify({
         framework: backend.framework.id,
         executablePath: backend.executablePath,
-        args: backend.args ?? [],
-        env: Object.entries(backend.env).sort(([left], [right]) => left.localeCompare(right)),
+        args: processArgs,
+        env: processEnv.sort(([left], [right]) => left.localeCompare(right)),
+        ownsUsageListener,
         backendId: backend.backendId,
         modelRoute: backend.modelRoute,
         sessionModel: backend.sessionModel,
@@ -148,6 +163,7 @@ const sharedOpenCodeRuntimeKey = (
       })
     )
     .digest('hex')
+}
 const withDelegatedChildContext = (backend: ResolvedAgentBackend): ResolvedAgentBackend => ({
   ...backend,
   systemPromptAppends: [

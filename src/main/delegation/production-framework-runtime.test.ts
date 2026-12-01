@@ -2041,6 +2041,7 @@ it('shares one pooled OpenCode runtime for Attempts with the same Specialist Ski
   const backends: Array<{ env: Record<string, string>; sessionOptions?: Record<string, unknown> }> =
     []
   let selectedSkills: string[] = []
+  let admissionCount = 0
   let runtimeCreations = 0
   let sessionCount = 0
   const spy = vi.spyOn(runtimeComposition, 'createAcpRuntime').mockImplementation((options) => {
@@ -2104,10 +2105,13 @@ it('shares one pooled OpenCode runtime for Attempts with the same Specialist Ski
     const attempt = async (
       attemptId: string,
       slotId: string,
-      profile?: string
+      profile?: string,
+      providerKey = 'synthetic-provider-key'
     ): Promise<RunningDelegateExecution> => {
       const workspace = join(dataRoot, attemptId)
       await mkdir(workspace, { recursive: true })
+      const port = String(32000 + ++admissionCount)
+      const password = `listener-${admissionCount}`
       return selected.execution.run(
         {
           session: { projectId: 'project-1', sessionId: 'session-opencode' },
@@ -2122,7 +2126,20 @@ it('shares one pooled OpenCode runtime for Attempts with the same Specialist Ski
             model: 'admitted-model',
             reasoningEffort: 'default'
           },
-          executionBackend: admitted,
+          executionBackend: {
+            ...admitted,
+            opencodeMajorVersion: 1,
+            args: ['acp', '--port', port, '--hostname', '127.0.0.1'],
+            env: {
+              ...admitted.env,
+              OPENCODE_SERVER_PASSWORD: password,
+              OPENCODE_APP_API_KEY: providerKey
+            },
+            opencodeUsageApi: {
+              baseUrl: `http://127.0.0.1:${port}`,
+              authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`
+            }
+          },
           task: 'Investigate',
           inputs: [],
           workspaceCwd: workspace,
@@ -2155,6 +2172,16 @@ it('shares one pooled OpenCode runtime for Attempts with the same Specialist Ski
     const generic = await attempt('pool-generic', reservation.slotIds[2])
     await expect(generic.completion).resolves.toMatchObject({ status: 'completed' })
     expect(runtimeCreations).toBe(3)
+    const rotated = await selected.execution.reserve(1)
+    const rotatedAttempt = await attempt(
+      'pool-rotated-key',
+      rotated.slotIds[0],
+      undefined,
+      'rotated-provider-key'
+    )
+    await expect(rotatedAttempt.completion).resolves.toMatchObject({ status: 'completed' })
+    expect(runtimeCreations).toBe(4)
+    expect(backends[3]!.env.OPENCODE_APP_API_KEY).toBe('rotated-provider-key')
     await frameworks.shutdown()
     expect(
       await readdir(
