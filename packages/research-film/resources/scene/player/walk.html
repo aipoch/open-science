@@ -32,7 +32,7 @@
         display: grid;
         grid-template-columns: minmax(0, 1fr);
         place-items: center;
-        background: #121717;
+        background: #141414;
         color: #ecf2ed;
       }
       main {
@@ -86,11 +86,9 @@
         grid-template-rows: minmax(0, 1fr) auto;
         padding-top: max(9.8cqw, 43px);
         row-gap: 2.4cqw;
-      }
-      .exhibit-tour #opening {
         isolation: isolate;
       }
-      .exhibit-tour #opening::before {
+      #opening::before {
         content: '';
         position: absolute;
         inset: 0 auto -8% -5.4cqw;
@@ -104,51 +102,15 @@
           transparent
         );
       }
-      #wordmark,
       #closing,
       #stop,
       #map {
         position: absolute;
         pointer-events: none;
       }
-      #wordmark {
-        top: 6.5%;
-        left: 5.4%;
-        --open-width: max(17.6cqw, 100px);
-        width: var(--open-width);
-        visibility: hidden;
-      }
-      img {
-        display: block;
-        width: 100%;
-      }
-      #openingPartner {
-        --gap: calc(0.085 * var(--open-width));
-        position: absolute;
-        top: 50%;
-        left: calc(100% + var(--gap));
-        translate: 0 -50%;
-        display: flex;
-        align-items: center;
-        gap: var(--gap);
-        visibility: hidden;
-      }
-      #openingPartner::before {
-        content: '';
-        width: max(1px, 0.065cqw);
-        height: calc(0.108 * var(--open-width));
-        background: var(--rule);
-        opacity: 0.72;
-      }
-      #publisher {
-        width: auto;
-        height: calc(0.138 * var(--open-width));
-      }
       /* Equal travel and inset keep each clipping edge at its original screen position. */
       #titleBlock,
-      #openingSession,
-      #openingPartner::before,
-      #publisher {
+      #openingSession {
         translate: calc(0% - var(--exit-inset, 0%)) 0;
         clip-path: inset(-100% -1px -100% var(--exit-inset, 0%));
       }
@@ -383,11 +345,6 @@
             <div id="series"></div>
             <h1></h1>
           </div>
-        </div>
-        <div id="wordmark">
-          <img alt="Open-Science" data-product-logo /><span id="openingPartner"
-            ><img id="publisher" alt="AIPOCH"
-          /></span>
         </div>
         <div id="stop"></div>
         <canvas id="map" width="384" height="276" aria-label="Camera location in the room"></canvas>

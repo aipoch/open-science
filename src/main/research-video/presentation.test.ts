@@ -559,6 +559,17 @@ it.each([undefined, 'scene-video'] as const)(
   }
 )
 
+it('requires a Film scene only when starting scene generation', async () => {
+  const f = await fixture()
+  const owner = createResearchVideoPresentationOwner(f.options)
+  const scope = { ...request, mode: 'scene-video' as const }
+  expect((await owner.status(scope)).preflightError).toBeUndefined()
+  expect((await owner.start(scope)).preflightError).toBe('This branch needs a film-ready 3D scene.')
+  expect(f.options.writeScreenplay).not.toHaveBeenCalled()
+  expect(f.options.generate).not.toHaveBeenCalled()
+  await owner.close()
+})
+
 it('corrects malformed screenplay output once against the same frozen source', async () => {
   const f = await fixture()
   f.options.writeScreenplay.mockResolvedValueOnce('{broken').mockResolvedValueOnce(script)

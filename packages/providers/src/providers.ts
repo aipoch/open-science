@@ -19,6 +19,8 @@ export type {
   OfficialVendor,
   ImageGenerationProviderDefinition
 } from './providers/types'
+export { PROMPT_CACHE_PLACEMENTS, type PromptCachePlacement } from './providers/types'
+export { resolvePromptCachePlacement } from './providers/prompt-cache'
 export { getVendorModelReasoningCapability } from './providers/lookup'
 export {
   cloudflareGatewayAcceptsModel,

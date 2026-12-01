@@ -25,7 +25,7 @@ export type UpdateDownloadOptions = { nonInteractive?: boolean }
 // revealing this artifact never accepts a renderer-provided path or starts the installer.
 export type UpdateInstaller = {
   fileName: string
-  format: 'zip' | 'dmg' | 'exe' | 'deb' | 'appimage' | 'unknown'
+  format: 'app' | 'zip' | 'dmg' | 'exe' | 'deb' | 'appimage' | 'unknown'
   platform: NodeJS.Platform
 }
 export type UpdateInstallerRevealResult = 'revealed' | 'missing' | 'unavailable'

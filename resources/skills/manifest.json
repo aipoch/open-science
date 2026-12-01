@@ -176,6 +176,12 @@
       "name": "PPTX Generation",
       "source": "featured",
       "updatedAt": "2026-11-13T00:00:00.000Z"
+    },
+    {
+      "id": "3d-assets",
+      "name": "3D Assets",
+      "source": "featured",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
     }
   ]
 }

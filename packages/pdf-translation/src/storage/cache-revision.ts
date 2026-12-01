@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 // Package-owned assets only. Recompute so a dev worker/font update cannot reuse an older PDF.
@@ -30,7 +30,8 @@ export async function pdfTranslationCacheRevision(
     }
   }
   hash.update(await readFile(require.resolve('@embedpdf/pdfium/pdfium.wasm')))
-  for (const name of (await readdir(resources))
+  for (const name of (await readdir(resources, { recursive: true }))
+    .map((name) => name.split(sep).join('/'))
     .filter((name) => /\.(?:mjs|otf|ttf|woff2?)$/u.test(name))
     .sort()) {
     hash.update(name).update(await readFile(join(resources, name)))

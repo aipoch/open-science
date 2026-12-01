@@ -26,6 +26,14 @@ vendor lookup helpers and unused endpoint builders are not public API.
 For gateways using Messages, `resolveMessagesUrl(baseUrl)` from `/protocol` builds the full
 `/v1/messages` endpoint and preserves the deployment path and query parameters.
 
+The built-in agent uses `resolvePromptCachePlacement(vendorId, protocol, model)` for Messages
+requests. Anthropic, Microsoft Foundry's Anthropic route (including deployment aliases), and
+OpenRouter's `anthropic/claude-*` routes use top-level automatic caching. Bedrock Runtime uses a
+trailing content-block breakpoint only for exact preset IDs marked eligible. The initial eligible
+ID is `us.anthropic.claude-haiku-4-5-20251001-v1:0`. Unlisted IDs, including other regional profile
+prefixes, use the ordinary request. Eligibility is independent of which presets the picker shows
+in the selected region.
+
 ## Provider and model management
 
 Capabilities are named by the operation they provide: `textGenerationModel` and `classificationModel`.

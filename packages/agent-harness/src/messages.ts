@@ -25,6 +25,8 @@ export type MessagesModelOptions = {
   fetch?: typeof globalThis.fetch
   summarizeProviderError?: SummarizeProviderError
   anthropicVersion?: string
+  /** Provider-approved prompt caching on this route. Mutually exclusive with parameters.cache_control. */
+  promptCachePlacement?: 'top-level' | 'last-eligible-block'
   parameters?: Readonly<Record<string, Json>>
   maxResponseBytes?: number
   /** Serialized request limit; defaults to 32 MiB. Not a media-token budget. */
@@ -71,7 +73,7 @@ function messagesOf(
   request: ModelRequest,
   adapterId: string,
   capabilities: AgentModel['capabilities']
-): unknown[] {
+): { role: string; content: unknown[] }[] {
   const calls = new Map<string, string>()
   const result: { role: string; content: unknown[] }[] = []
   for (const message of request.messages) {
@@ -109,6 +111,30 @@ function messagesOf(
   }
   return result
 }
+// Only touch outer wire blocks. Opaque replay blocks can still belong to a frozen checkpoint.
+function markLastCacheableBlock(messages: ReturnType<typeof messagesOf>): void {
+  for (let m = messages.length - 1; m >= 0; m--) {
+    const content = messages[m].content
+    for (let i = content.length - 1; i >= 0; i--) {
+      const block = content[i]
+      if (!block || typeof block !== 'object' || !('type' in block)) continue
+      if (
+        (block.type === 'text' &&
+          'text' in block &&
+          typeof block.text === 'string' &&
+          block.text.length > 0) ||
+        block.type === 'tool_result' ||
+        block.type === 'tool_use' ||
+        block.type === 'image' ||
+        block.type === 'document'
+      ) {
+        content[i] = { ...block, cache_control: { type: 'ephemeral' } }
+        return
+      }
+    }
+  }
+}
+
 export function createMessagesModel(input: MessagesModelOptions): AgentModel {
   const endpoint = new URL(input.endpoint)
   if (
@@ -128,6 +154,9 @@ export function createMessagesModel(input: MessagesModelOptions): AgentModel {
   const id = input.id ?? `messages:${endpoint.href}:${input.model}`,
     transport = input.fetch ?? globalThis.fetch,
     parameters = frozen(input.parameters ?? {})
+  const placement = input.promptCachePlacement
+  if (placement !== undefined && 'cache_control' in parameters)
+    throw new Error('Conflicting Messages cache controls')
   json(parameters)
   for (const key of ['model', 'tools', 'tool_choice', 'stream', 'messages', 'system', 'max_tokens'])
     if (key in parameters) throw new Error('Reserved messages parameter')
@@ -143,9 +172,11 @@ export function createMessagesModel(input: MessagesModelOptions): AgentModel {
     async *stream(request, signal) {
       signal.throwIfAborted()
       const messages = messagesOf(request, id, capabilities)
+      if (placement === 'last-eligible-block') markLastCacheableBlock(messages)
       const body = requestBody(
         {
           ...parameters,
+          ...(placement === 'top-level' && { cache_control: { type: 'ephemeral' } }),
           model: input.model,
           system: request.instructions,
           messages,

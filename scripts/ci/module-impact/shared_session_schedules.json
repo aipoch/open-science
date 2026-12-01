@@ -2,12 +2,13 @@
   "ownerPaths": [
     "src/shared/schedule-time.ts",
     "src/shared/schedule-time.test.ts",
-    "src/shared/session-schedules.ts"
+    "src/shared/session-schedules.ts",
+    "src/shared/session-schedules.test.ts"
   ],
   "interfacePaths": ["src/shared/schedule-time.ts", "src/shared/session-schedules.ts"],
   "consumerModules": ["main_session_schedules", "workspace_schedules"],
   "testFiles": {
-    "owner": ["src/shared/schedule-time.test.ts"],
+    "owner": ["src/shared/schedule-time.test.ts", "src/shared/session-schedules.test.ts"],
     "contract": [],
     "consumer": ["src/main/schedules/dispatcher.test.ts"]
   },

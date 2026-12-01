@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { dirname, join } from 'node:path'
+import { dirname, join, toNamespacedPath } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -216,8 +216,10 @@ describe('cold Windows resource scans', () => {
                 readdirSync: readdir
               }
             : name === 'node:path'
-              ? { join }
-              : { listWindowsInstallationOccupants: occupants },
+              ? { join, toNamespacedPath }
+              : name === 'node:child_process'
+                ? { execFileSync: () => '[]' }
+                : { listWindowsInstallationOccupants: occupants },
         process: {
           argv: ['', args[2], root],
           pid: 123,
@@ -262,7 +264,7 @@ describe('cold Windows resource scans', () => {
     )
     mocks.run.mockResolvedValue({ stdout: JSON.stringify({ root, pids: [] }) })
     await inspectInstallationProcessesAsync(root)
-    expect(mocks.run.mock.calls[0][1].slice(2)).toEqual([
+    expect(mocks.run.mock.calls[0][1].slice(2, 4)).toEqual([
       'C:/Apps/Science/resources/app.asar.unpacked/node_modules/@aipoch/process-tree-native/build/Release/process_tree_native.node',
       root
     ])
@@ -434,7 +436,8 @@ describe.each(['sync', 'async'] as const)('%s installation occupancy', (mode) =>
       const requireFixture = (id: string): unknown => {
         if (id === 'node:fs')
           return { realpathSync: mocks.realpath, statSync: mocks.stat, readdirSync: mocks.readdir }
-        if (id === 'node:path') return { join }
+        if (id === 'node:path') return { join, toNamespacedPath }
+        if (id === 'node:child_process') return { execFileSync: () => '[]' }
         return mocks.windows
       }
       new Function('require', 'process', args[1])(requireFixture, {
@@ -480,7 +483,7 @@ describe.each(['sync', 'async'] as const)('%s installation occupancy', (mode) =>
       ])
       expect(await inspect('c:\\apps\\science')).toEqual([43, 42])
       const query = mocks.windows.listWindowsInstallationOccupants
-      // Ordinary data files are left to the installer's staged removal and rollback.
+      // An ordinary file with delete sharing needs no Restart Manager attribution.
       expect(query).toHaveBeenCalledWith([
         join('c:\\apps\\science', 'node.exe'),
         join('c:\\apps\\science', 'Resources.PAK'),

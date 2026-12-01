@@ -7,6 +7,7 @@ import {
   RESEARCH_VIDEO_STATUS_TIMEOUT_MS,
   RESEARCH_VIDEO_STATUS_TIMEOUT_MESSAGE,
   RESEARCH_FILM_BUSY_MESSAGE,
+  RESEARCH_FILM_SCENE_REQUIRED,
   researchVideoPresentationRequestSchema,
   researchVideoStatusRequestSchema,
   researchVideoStartRequestSchema,
@@ -571,7 +572,7 @@ export function createResearchVideoPresentationOwner(options: {
           checksums
         )
         preparation.throwIfAborted()
-        if (request.mode === 'scene-video')
+        if (request.mode === 'scene-video') {
           source = await stageSceneVideoSource(
             source,
             session,
@@ -579,6 +580,8 @@ export function createResearchVideoPresentationOwner(options: {
             undefined,
             preparation
           )
+          if (!source.scene) throw new Error(RESEARCH_FILM_SCENE_REQUIRED)
+        }
         measure('readiness')
         if (!resume || installNarration) await options.checkReadiness?.(preparation)
       }, signal)
