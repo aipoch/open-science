@@ -102,6 +102,7 @@ import { projectRegistrySessionGrants } from './permission-broker'
 import { AcpRuntime } from './runtime'
 import { composeAcpRuntimeBaseOwners } from './runtime-base-composition'
 import type { AcpRuntimeCallbacks, AcpRuntimeOptions } from './runtime-contract'
+import type { DelegateSessionRegistry } from './delegate-session-context'
 import { AcpRuntimeCoordinator } from './runtime-coordinator'
 import { createAcpRuntimeEventBroadcastCoalescer } from './runtime-event-broadcast-coalescer'
 import { composeAcpRuntimeSessionOwners } from './runtime-session-composition'
@@ -249,6 +250,9 @@ type AcpRuntimeCompositionOptions = AcpRuntimeArtifacts & {
   // Keep the per-attempt home protected even when a parent data directory is granted.
   delegatedRuntimeHome?: string
   delegatedArtifactCurrentRunFile?: string
+  // A runtime that hosts several delegated Attempts: each Session registers its notebook route,
+  // artifact handoff, grant scope and listeners instead of the runtime owning one of each.
+  delegateSessions?: DelegateSessionRegistry
   spawnAgent?: () => ChildProcessWithoutNullStreams
   spawnProcess?: AcpRuntimeOptions['spawnProcess']
   registerOpenCodeStoreRelease?: AcpRuntimeOptions['registerOpenCodeStoreRelease']
@@ -339,6 +343,7 @@ const createAcpRuntime = ({
   delegatedNotebookConnection,
   delegatedRuntimeHome,
   delegatedArtifactCurrentRunFile,
+  delegateSessions,
   spawnAgent,
   spawnProcess,
   registerOpenCodeStoreRelease,
@@ -559,7 +564,35 @@ const createAcpRuntime = ({
       )
     }
   }
-  const clientCallbacks = runtimeCallbacks ?? defaultCallbacks
+  // A shared delegate runtime has no runtime-wide listener; every event belongs to the Attempt
+  // that created its provider Session.
+  const delegateCallbacks: AcpRuntimeCallbacks | undefined = delegateSessions
+    ? {
+        onEvent: (event) => {
+          if (event.sessionId) delegateSessions.lookup(event.sessionId)?.callbacks?.onEvent?.(event)
+        },
+        onPermissionRequest: (request) => {
+          delegateSessions.lookup(request.sessionId)?.callbacks?.onPermissionRequest?.(request)
+        },
+        onPromptStarted: (sessionId, turnToken, promptAttemptId) => {
+          delegateSessions
+            .lookup(sessionId)
+            ?.callbacks?.onPromptStarted?.(sessionId, turnToken, promptAttemptId)
+        },
+        onProviderPromptAccepted: (sessionId, promptAttemptId) => {
+          delegateSessions
+            .lookup(sessionId)
+            ?.callbacks?.onProviderPromptAccepted?.(sessionId, promptAttemptId)
+        },
+        onPromptEnded: (sessionId, turnToken) => {
+          delegateSessions.lookup(sessionId)?.callbacks?.onPromptEnded?.(sessionId, turnToken)
+        }
+      }
+    : undefined
+  // A shared delegate runtime has no runtime-wide notebook route, but it is still a delegated
+  // runtime for every capability decision below.
+  const delegateMode = Boolean(delegatedNotebookConnection || delegateSessions)
+  const clientCallbacks = delegateCallbacks ?? runtimeCallbacks ?? defaultCallbacks
   const codexTransportFallbackLog = new CodexTransportFallbackLogObserver()
   const rememberCodexHttps = (): void => {
     void settingsService
@@ -642,12 +675,12 @@ const createAcpRuntime = ({
         trackTaskContinuation: (identity, send) =>
           runtimeCoordinator.trackTaskContinuation(identity, send),
         auxiliaryUsage,
-        classifySkills: delegatedNotebookConnection ? undefined : classifySkills,
-        classifyReadingRoute: delegatedNotebookConnection ? undefined : classifyReadingRoute,
+        classifySkills: delegateMode ? undefined : classifySkills,
+        classifyReadingRoute: delegateMode ? undefined : classifyReadingRoute,
         ...(runtimeSessionOwner ? { runtimeSessions: runtimeSessionOwner } : {}),
         // Packaged macOS apps often start with cwd at "/" or the app bundle; use home instead.
         defaultCwd,
-        ...(delegatedNotebookConnection && fixedBackend?.framework.id === 'opencode'
+        ...(delegateMode && fixedBackend?.framework.id === 'opencode'
           ? {
               additionalProtectedReadRoots: [
                 ...delegatedProtectedReadRoots,
@@ -659,7 +692,7 @@ const createAcpRuntime = ({
               ].filter((path): path is string => Boolean(path))
             }
           : {}),
-        ...(delegatedNotebookConnection && fixedBackend?.framework.id !== 'opencode'
+        ...(delegateMode && fixedBackend?.framework.id !== 'opencode'
           ? { additionalProtectedReadRoots: delegatedProtectedReadRoots }
           : {}),
         resolveBackend: async (runtimeContext) => {
@@ -686,7 +719,7 @@ const createAcpRuntime = ({
         ...(spawnAgent ? { spawnAgent } : {}),
         ...(spawnProcess ? { spawnProcess } : {}),
         ...(registerOpenCodeStoreRelease ? { registerOpenCodeStoreRelease } : {}),
-        web: delegatedNotebookConnection
+        web: delegateMode
           ? undefined
           : {
               cancelSession: (sessionId) => webInvocations.cancelSession(sessionId),
@@ -704,7 +737,7 @@ const createAcpRuntime = ({
                   webInvocations.receiptCommitted({ projectId, sessionId }, result)
               })
             },
-        schedules: delegatedNotebookConnection ? undefined : schedules,
+        schedules: delegateMode ? undefined : schedules,
         mcpHttpHost: new AgentMcpHttpHost({
           receiptDirectory: join(dataRoot, 'open-science-agent', 'tool-receipts')
         }),
@@ -1009,7 +1042,7 @@ const createAcpRuntime = ({
               }
             }
           : {}),
-        ...(delegatedNotebookConnection ? {} : { uploads: { repository: uploadRepository } }),
+        ...(delegateMode ? {} : { uploads: { repository: uploadRepository } }),
         authorizedDirectories: grantedRootsRepository?.authorizedSnapshot
           ? new AuthorizedDirectoryNotices(() => grantedRootsRepository.authorizedSnapshot!())
           : undefined,
@@ -1022,7 +1055,7 @@ const createAcpRuntime = ({
             }
           : undefined,
         notebook: {
-          ...(!delegatedNotebookConnection
+          ...(!delegateMode
             ? {
                 bindTaskRuntime: bindTaskNotebookRuntime,
                 createExecutionIntent: (
@@ -1091,7 +1124,7 @@ const createAcpRuntime = ({
                 isReplNamespaceUnavailable
               })
         },
-        ...(delegatedNotebookConnection
+        ...(delegateMode
           ? {}
           : {
               skillImport: {
@@ -1200,7 +1233,7 @@ const createAcpRuntime = ({
               }
             }
           : {}),
-        callbacks: runtimeCallbacks,
+        callbacks: delegateCallbacks ?? runtimeCallbacks,
         sideChatRelays,
         prepareSessionReading:
           !delegatedNotebookConnection && sessionPersistenceCoordinator
@@ -1215,6 +1248,13 @@ const createAcpRuntime = ({
         permissionGrantStore,
         permissionGrantRegistry,
         permissionGrantContext,
+        ...(delegateSessions
+          ? {
+              delegateSessions,
+              permissionGrantContextFor: (appSessionId: string) =>
+                delegateSessions.lookup(appSessionId)?.permissionGrant
+            }
+          : {}),
         imageInputCompatibility,
         ...(sessionPersistenceCoordinator
           ? {
@@ -1389,7 +1429,8 @@ const createAcpRuntime = ({
       ? () => projectRegistrySessionGrants(permissionGrantRegistry.listCached())
       : undefined,
     delegatedWork,
-    fixedBackend ? undefined : async () => (await defaultSelection).frameworkId
+    fixedBackend ? undefined : async () => (await defaultSelection).frameworkId,
+    Boolean(delegateSessions)
   )
   runtimeCoordinatorRef.current = runtimeCoordinator
   return runtimeCoordinator

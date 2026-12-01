@@ -43,6 +43,8 @@ type PreparedProductionFrameworkScope = PreparedDelegateExecution &
       sessionSetup: SessionSetup
       modelConfig: AgentModelConfig
       spawn: AgentSpawnInput
+      /** Set when this Attempt shares a framework process with other Attempts. */
+      sharedRuntimeKey: string
     }>
   >
 

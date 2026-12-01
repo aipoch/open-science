@@ -1,0 +1,134 @@
+import { describe, expect, it, vi, type Mock } from 'vitest'
+
+import { DelegateRuntimePool } from './delegate-runtime-pool'
+
+type Runtime = { readonly key: string }
+
+type Harness = Readonly<{
+  pool: DelegateRuntimePool<Runtime>
+  create: Mock<(key: string) => Promise<{ value: Runtime; dispose(): Promise<void> }>>
+  disposed: string[]
+  timers: Array<{ callback: () => void; ms: number }>
+  now: { value: number }
+  fire(): Promise<void>
+}>
+
+const createHarness = (idleMs = 1000): Harness => {
+  const timers: Array<{ callback: () => void; ms: number }> = []
+  const disposed: string[] = []
+  const now = { value: 0 }
+  const create = vi.fn(async (key: string) => ({
+    value: { key },
+    async dispose() {
+      disposed.push(key)
+    }
+  }))
+  const pool = new DelegateRuntimePool<Runtime>({
+    idleMs,
+    create,
+    now: () => now.value,
+    setTimer: (callback, ms) => {
+      const handle = { callback, ms } as unknown as ReturnType<typeof setTimeout>
+      timers.push({ callback, ms })
+      return handle
+    },
+    clearTimer: () => undefined
+  })
+  const fire = async (): Promise<void> => {
+    const timer = timers.shift()
+    timer?.callback()
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  return { pool, create, disposed, timers, now, fire }
+}
+
+describe('DelegateRuntimePool', () => {
+  it('shares one runtime between concurrent Attempts with the same key', async () => {
+    const { pool, create } = createHarness()
+    const first = await pool.acquire('a')
+    const second = await pool.acquire('a')
+    expect(second).toBe(first)
+    expect(create).toHaveBeenCalledTimes(1)
+  })
+
+  it('creates a separate runtime per key', async () => {
+    const { pool, create } = createHarness()
+    expect(await pool.acquire('a')).not.toBe(await pool.acquire('b'))
+    expect(create).toHaveBeenCalledTimes(2)
+  })
+
+  it('deduplicates concurrent creation of the same key without disposing the winner', async () => {
+    const { pool, create, disposed } = createHarness()
+    const [first, second] = await Promise.all([pool.acquire('a'), pool.acquire('a')])
+    expect(first).toBe(second)
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(disposed).toEqual([])
+  })
+
+  it('keeps an active entry after its idle timer fires', async () => {
+    const { pool, disposed, fire } = createHarness(1000)
+    await pool.acquire('a')
+    await fire()
+    expect(disposed).toEqual([])
+  })
+
+  it('disposes an entry once every Attempt released it and the idle time passed', async () => {
+    const { pool, disposed, now, fire } = createHarness(1000)
+    await pool.acquire('a')
+    pool.release('a')
+    now.value = 500
+    await fire()
+    expect(disposed).toEqual([])
+    now.value = 1001
+    await fire()
+    expect(disposed).toEqual(['a'])
+  })
+
+  it('recreates a runtime after the idle entry was closed', async () => {
+    const { pool, create, now, fire } = createHarness(1000)
+    await pool.acquire('a')
+    pool.release('a')
+    now.value = 5000
+    await fire()
+    await pool.acquire('a')
+    expect(create).toHaveBeenCalledTimes(2)
+  })
+
+  it('retires an idle key immediately', async () => {
+    const { pool, disposed } = createHarness()
+    await pool.acquire('a')
+    pool.release('a')
+    await pool.retire('a')
+    expect(disposed).toEqual(['a'])
+  })
+
+  it('keeps a busy key alive when retired and closes it after release', async () => {
+    const { pool, disposed } = createHarness()
+    await pool.acquire('a')
+    await pool.retire('a')
+    expect(disposed).toEqual([])
+    pool.release('a')
+    expect(disposed).toEqual([])
+    await pool.retire('a')
+    expect(disposed).toEqual(['a'])
+  })
+
+  it('closes every entry on dispose and rejects later acquisition', async () => {
+    const { pool, disposed } = createHarness()
+    await pool.acquire('a')
+    await pool.acquire('b')
+    await pool.dispose()
+    expect(disposed.sort()).toEqual(['a', 'b'])
+    await expect(pool.acquire('a')).rejects.toThrow(/closed/)
+  })
+
+  it('disposes a runtime that finished starting after the pool closed', async () => {
+    const { pool, disposed, timers } = createHarness()
+    const acquisition = pool.acquire('a')
+    await pool.dispose()
+    await expect(acquisition).rejects.toThrow(/closed/)
+    // The idle timer is armed only for entries that survive; a closed pool must not keep it.
+    expect(disposed).toEqual(['a'])
+    expect(timers).toHaveLength(0)
+  })
+})
