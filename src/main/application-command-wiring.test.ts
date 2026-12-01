@@ -600,11 +600,10 @@ describe('production application command wiring', () => {
     expect(webServiceSource).toContain(
       "Pick<ApplicationCommandComposition, 'localWeb' | 'remoteWeb' | 'task'>"
     )
-    expect(webServiceSource).toContain(
-      "taskNotebook?: Pick<NotebookRuntimeService, 'inspectTaskExecution'>"
-    )
+    expect(webServiceSource).toContain("taskNotebook?: TaskApiPorts['notebook']")
+    expect(webServiceSource).toContain("computeHosts?: TaskApiPorts['compute']")
     expect(compact(webServiceSource)).toContain(
-      '{ commands: applicationCommands.task, agent: taskAgent, notebook: taskNotebook, notebookEnvironment: taskNotebookEnvironment, notebookRuntimes: taskNotebookRuntimes, controls: taskControls, computePreferences, detectActiveSessions }'
+      '{ commands: applicationCommands.task, agent: taskAgent, compute: computeHosts, notebook: taskNotebook, notebookEnvironment: taskNotebookEnvironment, notebookRuntimes: taskNotebookRuntimes, controls: taskControls, computePreferences, detectActiveSessions }'
     )
     expect(webServiceSource).toContain('localWeb: applicationCommands.localWeb')
     expect(webServiceSource).toContain('remoteWeb: applicationCommands.remoteWeb')

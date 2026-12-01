@@ -25,6 +25,7 @@ type AcpTaskAgentRuntime = {
   assertAttachedTracingReady?(sessionId: string): Promise<void>
   getSnapshot(): { sessionIds: string[] }
   resumeSession(request: AcpResumeSessionRequest): Promise<AcpCreateSessionResponse>
+  resetSessionContext(request: AcpResumeSessionRequest): Promise<AcpCreateSessionResponse>
   setPermissionProfile(request: AcpSetPermissionProfileRequest): Promise<unknown>
   setMemoryEnabled(sessionId: string, enabled: boolean): void
   sendPrompt(request: AcpPromptRequest): Promise<unknown>
@@ -56,6 +57,7 @@ const toAcpPromptRequest = (request: TaskAgentPromptRequest): AcpPromptRequest =
   sessionId: request.sessionId,
   ...(request.otelTraces ? { [taskRunTracing]: true } : {}),
   text: request.text,
+  ...(request.uploadReferences ? { referencedArtifacts: request.uploadReferences } : {}),
   ...(request.permissionPrompts ? { permissionPrompts: request.permissionPrompts } : {}),
   provenanceContext: request.provenanceContext,
   ...(request.turnIntent ? { turnIntent: request.turnIntent } : {}),
@@ -117,7 +119,10 @@ const createAcpTaskAgentPort = (
       agentModel: request.previousModel,
       agentConfiguration: request.agentConfiguration
     })
-    const response = await runtime.resumeSession({
+    const resume = request.resetContext
+      ? runtime.resetSessionContext.bind(runtime)
+      : runtime.resumeSession.bind(runtime)
+    const response = await resume({
       ...(request.otelTraces ? { [taskRunTracing]: true } : {}),
       sessionId: request.sessionId,
       cwd: request.cwd,
@@ -126,8 +131,12 @@ const createAcpTaskAgentPort = (
       memoryEnabled: request.memoryEnabled !== false,
       previousFrameworkId: request.previousFrameworkId,
       previousBackendId: request.previousBackendId,
-      providerSessionId: request.providerSessionId,
-      providerContinuityToken: request.providerContinuityToken,
+      ...(request.resetContext
+        ? {}
+        : {
+            providerSessionId: request.providerSessionId,
+            providerContinuityToken: request.providerContinuityToken
+          }),
       ...(request.specialistId ? { specialistId: request.specialistId } : {}),
       ...(request.specialistBindingPending === true ? { specialistBindingPending: true } : {}),
       ...(agentTarget ? { agentTarget } : {})

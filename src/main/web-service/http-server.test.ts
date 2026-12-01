@@ -190,6 +190,74 @@ it('does not expose unexpected RPC body stream errors', async () => {
 const runWithCallerContext = <Result>(_context: CallerContext, operation: () => Result): Result =>
   operation()
 
+it('routes local Project file uploads and exact operation lookups', async () => {
+  const uploadResult = {
+    requestId: 'upload-1',
+    operationId: 'upload-1',
+    projectId: 'project-1',
+    sessionId: 'session-1',
+    source: 'upload',
+    sourceFileId: 'file-1',
+    sourceVersionId: 'version-1',
+    name: 'input.csv',
+    sizeBytes: 10,
+    checksum: 'a'.repeat(64),
+    status: 'completed'
+  }
+  const uploadProjectFile = vi.fn(async () => uploadResult)
+  const getProjectFileUpload = vi.fn(async () => ({ status: 'completed', result: uploadResult }))
+  const server = await startTestWebHttpServer({
+    host: '127.0.0.1',
+    port: 0,
+    token: 'test-token',
+    staticRoot: '/unused',
+    rpc: { channels: () => [], invoke: vi.fn() },
+    tasks: {
+      runWithCallerContext,
+      subscribeProgress: () => () => undefined,
+      uploadProjectFile,
+      getProjectFileUpload
+    } as never,
+    bootstrap: {
+      appName: 'Open-Science',
+      appVersion: '0.0.0',
+      configRoot: '/fake/root',
+      platform: 'test',
+      versions: { node: 'test' }
+    }
+  })
+  servers.push(server)
+  const base = `http://127.0.0.1:${server.port}`
+  const headers = { authorization: 'Bearer test-token', 'content-type': 'application/json' }
+  const body = { sessionId: 'session-1', sourcePath: '/tmp/input.csv', requestId: 'upload-1' }
+  const uploaded = await fetch(`${base}/api/v1/projects/project-1/files/upload`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body)
+  })
+  expect(uploaded.status).toBe(200)
+  expect(uploadProjectFile).toHaveBeenCalledWith({ ...body, projectId: 'project-1' })
+  expect(await uploaded.json()).toEqual({ data: uploadResult })
+  const status = await fetch(`${base}/api/v1/project-file-uploads/upload-1`, { headers })
+  expect(status.status).toBe(200)
+  expect(getProjectFileUpload).toHaveBeenCalledWith('upload-1')
+  for (const browserAuth of [
+    { suffix: '', headers: { cookie: 'open_science_web_token=test-token' } },
+    { suffix: '?token=test-token', headers: {} as Record<string, string> }
+  ]) {
+    const rejected = await fetch(
+      `${base}/api/v1/projects/project-1/files/upload${browserAuth.suffix}`,
+      {
+        method: 'POST',
+        headers: { ...browserAuth.headers, 'content-type': 'application/json' },
+        body: JSON.stringify(body)
+      }
+    )
+    expect(rejected.status).toBeGreaterThanOrEqual(400)
+  }
+  expect(uploadProjectFile).toHaveBeenCalledTimes(1)
+})
+
 const readLogRecords = async (logDir: string): Promise<Record<string, unknown>[]> => {
   await flushLogs()
   return (await readFile(join(logDir, 'main.log'), 'utf8'))
@@ -5690,6 +5758,132 @@ describe('Agent runtime Task HTTP routes', () => {
       { framework: 'codex', status: 'missing' },
       { framework: 'codebuddy', status: 'missing' }
     ])
+    await tasks.dispose()
+  })
+})
+
+describe('Compute Host Task HTTP routes', () => {
+  it('serves the four local Compute Host operations and rejects remote callers', async () => {
+    const host = {
+      providerId: 'ssh:cluster/1',
+      displayName: 'Cluster',
+      sshAlias: 'cluster',
+      shape: 'direct_ssh',
+      executionMode: 'direct_ssh',
+      authentication: {
+        mode: 'ssh_config',
+        credentialStatus: 'configured',
+        revision: 1
+      }
+    } as never
+    const list = vi.fn(async () => [host])
+    const save = vi.fn(async () => host)
+    const probe = vi.fn(async () => ({
+      ok: true,
+      probedAt: '2026-11-26T00:00:00.000Z',
+      exitCode: 0,
+      errorTail: null
+    }))
+    const deletionStatus = vi.fn(async () => ({ blockedByJobs: false, blockingJobs: [] }))
+    const remove = vi.fn(async () => undefined)
+    const tasks = new HeadlessTaskApi({
+      commands: { commandNames: () => [], invoke: vi.fn() },
+      agent: {} as never,
+      compute: { list, save, probe, deletionStatus, delete: remove }
+    })
+    const server = await startTestWebHttpServer({
+      host: '127.0.0.1',
+      port: 0,
+      token: 'test-token',
+      staticRoot: '/unused',
+      tasks,
+      rpc: { channels: () => [], invoke: vi.fn() },
+      externalAccess: {
+        authorizeHttp: async () => accessOnlyExternalAccess(),
+        authorizeWebSocket: async () => undefined
+      },
+      bootstrap: {
+        appName: 'Open-Science',
+        appVersion: 'test',
+        configRoot: '/fake/root',
+        platform: 'test',
+        versions: { electron: '1', chrome: '1', node: '1' }
+      }
+    })
+    servers.push(server)
+    const baseUrl = `http://127.0.0.1:${server.port}`
+    const local = new OpenScienceClient({ baseUrl, token: 'test-token' })
+    const remote = new OpenScienceClient({ baseUrl, token: 'remote-token' })
+
+    expect((await local.health()).taskCapabilities).toContain('compute-hosts')
+    await expect(local.listComputeHosts()).resolves.toMatchObject({
+      hosts: [
+        expect.objectContaining({
+          providerId: 'ssh:cluster/1',
+          displayName: 'Cluster',
+          sshAlias: 'cluster',
+          shape: 'direct_ssh',
+          executionMode: 'direct_ssh',
+          authentication: {
+            mode: 'ssh_config',
+            credentialStatus: 'configured',
+            revision: 1
+          },
+          address: 'cluster',
+          username: expect.any(String),
+          port: 22
+        })
+      ]
+    })
+    await expect(
+      local.saveComputeHost({
+        sshAlias: 'cluster',
+        displayName: 'Cluster',
+        user: 'researcher',
+        port: 2222,
+        identityFile: '/Users/researcher/.ssh/id_ed25519',
+        executionMode: 'direct_ssh'
+      })
+    ).resolves.toMatchObject({
+      providerId: 'ssh:cluster/1',
+      displayName: 'Cluster',
+      sshAlias: 'cluster',
+      shape: 'direct_ssh',
+      executionMode: 'direct_ssh',
+      authentication: {
+        mode: 'ssh_config',
+        credentialStatus: 'configured',
+        revision: 1
+      },
+      address: 'cluster',
+      username: expect.any(String),
+      port: 22
+    })
+    await expect(local.testComputeHost('ssh:cluster/1')).resolves.toMatchObject({
+      providerId: 'ssh:cluster/1',
+      probe: { ok: true }
+    })
+    await expect(local.removeComputeHost('ssh:cluster/1')).resolves.toEqual({
+      providerId: 'ssh:cluster/1',
+      removed: true,
+      blockedByJobs: false
+    })
+    await expect(remote.listComputeHosts()).rejects.toMatchObject({ status: 403 })
+    expect((await remote.health()).taskCapabilities).not.toContain('compute-hosts')
+
+    expect(save).toHaveBeenCalledWith({
+      providerId: 'ssh:cluster/1',
+      sshAlias: 'cluster',
+      displayName: 'Cluster',
+      user: 'researcher',
+      port: 2222,
+      identityFile: '/Users/researcher/.ssh/id_ed25519',
+      executionMode: 'direct_ssh'
+    })
+    expect(probe).toHaveBeenCalledWith('ssh:cluster/1')
+    expect(remove).toHaveBeenCalledWith('ssh:cluster/1', {
+      allowPasswordCredentialDeletion: true
+    })
     await tasks.dispose()
   })
 })

@@ -1,6 +1,7 @@
 import type { AcpRuntimeCoordinator } from '../acp/runtime-coordinator'
 import type { NotebookRuntimeService } from '../notebook/runtime-service'
 import type { PermissionProfileId } from '../../shared/permission-profiles'
+import { directNotebookApproval } from '../notebook/direct-execution-approval'
 
 // Each callback reads the current Session profile at the actual host decision, after discovery.
 // Binding preparation and code-risk approval remain separate capabilities.
@@ -47,6 +48,6 @@ export function bindNotebookApprovals(
     if (profile === 'full' || (profile === 'auto' && request.defaultManagedFirstBinding))
       return true
     if (request.permissionPrompts === 'none') return false
-    return runtime().requestAppApproval(request)
+    return directNotebookApproval.getStore()?.(request) ?? runtime().requestAppApproval(request)
   })
 }

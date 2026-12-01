@@ -3116,6 +3116,28 @@ class NotebookRuntimeService {
     )
   }
 
+  // Agent history reads use the repository's compact index directly. They deliberately do not call
+  // sessionLifecycle.ensure(), so browsing a dormant Notebook never creates an executor or starts a
+  // kernel process.
+  async readAgentRunIndex(request: {
+    projectId: string
+    sessionId: string
+  }): Promise<ReplayRunIndex[]> {
+    return this.repository.withinHistoryRead(request.projectId, request.sessionId, () =>
+      this.repository.readSessionRunIndex(request.projectId, request.sessionId)
+    )
+  }
+
+  async readAgentRun(request: {
+    projectId: string
+    sessionId: string
+    runId: string
+  }): Promise<NotebookRunRecord | undefined> {
+    return this.repository.withinHistoryRead(request.projectId, request.sessionId, () =>
+      this.repository.readSessionRun(request.projectId, request.sessionId, request.runId)
+    )
+  }
+
   private async sessionForHistoryRead(
     request: NotebookSessionRequest,
     projectId: string

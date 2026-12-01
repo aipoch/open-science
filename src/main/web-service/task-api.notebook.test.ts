@@ -1,0 +1,499 @@
+import { describe, expect, it, vi } from 'vitest'
+import {
+  materializeSessionConversationGraph,
+  type PersistedChatSession
+} from '../../shared/session-persistence'
+import type {
+  NotebookBackgroundRunReceipt,
+  NotebookBackgroundRunResult
+} from '../../shared/notebook'
+import { createTaskCallerContext } from '../caller-context'
+import { directNotebookApproval } from '../notebook/direct-execution-approval'
+import type { ApplicationCommandByNameDispatcher } from '../application-command-composition-contract'
+import { HeadlessTaskApi } from './task-api'
+
+const session = (overrides: Partial<PersistedChatSession> = {}): PersistedChatSession =>
+  materializeSessionConversationGraph({
+    id: 'session-1',
+    projectId: 'project-1',
+    title: 'Notebook task',
+    cwd: '/workspace/session-1',
+    status: 'idle',
+    createdAt: 1,
+    updatedAt: 1,
+    messages: [
+      {
+        id: 'prompt-1',
+        role: 'user',
+        content: 'Prepare the data.',
+        status: 'complete',
+        eventIds: [],
+        createdAt: 1,
+        updatedAt: 1
+      }
+    ],
+    ...overrides
+  })
+
+const commands = (current: PersistedChatSession): ApplicationCommandByNameDispatcher => ({
+  commandNames: () => [],
+  invoke: async (name) => {
+    if (name === 'sessions:load-one') return current
+    if (name === 'sessions:load-all') return { sessions: [current] }
+    throw new Error(`Unexpected command: ${name}`)
+  }
+})
+
+const receipt: NotebookBackgroundRunReceipt = {
+  runId: 'run-1',
+  executionType: 'python-notebook-run',
+  projectId: 'project-1',
+  sessionId: 'session-1',
+  status: 'queued',
+  acceptedAt: 2,
+  lifecycleScope: 'app-process',
+  submissionIdentity: 'notebook-request-1'
+}
+
+const completedRun = {
+  runId: receipt.runId,
+  cellId: 'cell-1',
+  source: 'agent',
+  kernelKind: 'python',
+  startedAt: 2,
+  status: 'completed',
+  script: 'print(42)',
+  text: { stdout: '42', stderr: '', traceback: '', plain: [] },
+  outputs: [],
+  workingFiles: [],
+  inputFiles: [],
+  notebookSessionRoot: '/workspace/notebooks',
+  dataRoot: '/workspace/data',
+  runtimeRoot: '/workspace/runtime',
+  kernelName: 'python3'
+} satisfies NotebookBackgroundRunResult['run']
+
+const { readEffectiveConfigMock, resolveSshBinaryMock } = vi.hoisted(() => ({
+  readEffectiveConfigMock: vi.fn(async () => ({})),
+  resolveSshBinaryMock: vi.fn(() => 'ssh')
+}))
+
+vi.mock('@aipoch/compute/node', () => ({
+  readEffectiveConfig: readEffectiveConfigMock,
+  resolveSshBinary: resolveSshBinaryMock
+}))
+
+describe('HeadlessTaskApi Notebook execution', () => {
+  it('binds a direct execution to the writable active branch and durable request ID', async () => {
+    const current = session()
+    const branchId = current.conversationGraph!.frames[0]!.activeBranchId
+    const executeBackground = vi.fn(async (): Promise<NotebookBackgroundRunReceipt> => receipt)
+    const api = new HeadlessTaskApi({
+      commands: commands(current),
+      agent: {} as never,
+      notebook: { executeBackground, getBackgroundRun: vi.fn() } as never
+    })
+
+    await api.runWithCallerContext(
+      createTaskCallerContext({ authenticatedLocalBearer: true }),
+      () =>
+        api.executeNotebook('notebook-request-1', {
+          projectId: current.projectId,
+          sessionId: current.id,
+          branchId,
+          language: 'python',
+          code: 'x = 41'
+        })
+    )
+
+    expect(executeBackground).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: current.projectId,
+        sessionId: current.id,
+        workspaceCwd: current.cwd,
+        branchId,
+        code: 'x = 41',
+        language: 'python',
+        executionInvocationId: 'notebook-request-1',
+        background: true,
+        source: 'agent',
+        inputKind: 'cell'
+      }),
+      expect.any(AbortSignal)
+    )
+  })
+
+  it.each([true, false])(
+    'returns a first binding review and records approval=%s on the same request',
+    async (approve) => {
+      const current = session()
+      const scope = { projectId: current.projectId, sessionId: current.id }
+      const branchId = current.conversationGraph!.frames[0]!.activeBranchId
+      const requestId = 'notebook-request-1'
+      const input = { ...scope, branchId, language: 'python', code: 'print(42)' }
+      const executeBackground = vi.fn(async () => {
+        if (
+          !(await directNotebookApproval.getStore()?.({
+            ...scope,
+            title: 'Confirm Notebook kernel and environment',
+            rawInput: {
+              notebookRuntimeSelection: { language: 'python', runtimeId: 'fixture-python' }
+            }
+          }))
+        )
+          throw new Error('Runtime approval declined')
+        return receipt
+      })
+      const getBackgroundRun = vi.fn(async () => ({
+        receipt: { ...receipt, status: 'completed' },
+        run: { ...completedRun, messageBranchId: branchId }
+      }))
+      const api = new HeadlessTaskApi({
+        commands: commands(current),
+        agent: {
+          withSessionAvailable: async (
+            _project: string,
+            _session: string,
+            run: () => Promise<unknown>
+          ) => run()
+        } as never,
+        notebook: { executeBackground, getBackgroundRun } as never
+      })
+      try {
+        await api.runWithCallerContext(
+          createTaskCallerContext({ authenticatedLocalBearer: true }),
+          async () => {
+            const pending = await api.executeNotebook(requestId, input)
+            expect(pending).toMatchObject({ requestId, status: 'waiting_for_user' })
+            await expect(api.getNotebookRun({ ...scope, branchId, requestId })).resolves.toEqual(
+              pending
+            )
+            await expect(api.executeNotebook(requestId, input)).resolves.toEqual(pending)
+            await expect(
+              api.executeNotebook(requestId, { ...input, code: 'print(0)' })
+            ).rejects.toMatchObject({ code: 'submission_conflict' })
+            const [reference] = await api.listInteractions(scope)
+            expect(reference).toMatchObject({
+              owner: 'user',
+              notebookReview: { kind: 'runtime', language: 'python' }
+            })
+            const detail = await api.getInteraction(reference.id, scope)
+            expect(detail).toMatchObject({ request: { input: { runtimeId: 'fixture-python' } } })
+            const decision = {
+              optionId: reference.actions[approve ? 0 : 1],
+              expectedRevision: 0,
+              expectedBranchId: branchId,
+              expectedLanguage: 'python' as const
+            }
+            await expect(
+              api.respondPermission(reference.id, scope, { ...decision, source: 'delegated_agent' })
+            ).rejects.toMatchObject({ code: 'interaction_revision_conflict' })
+            await expect(
+              api.respondPermission(reference.id, scope, { ...decision, source: 'user_relay' })
+            ).resolves.toMatchObject({ changed: true, interaction: { state: 'responded' } })
+            await expect(
+              api.getNotebookRun({ ...scope, branchId, requestId })
+            ).resolves.toMatchObject(
+              approve
+                ? { receipt: { submissionIdentity: requestId, status: 'completed' } }
+                : { requestId, status: 'failed', code: 'notebook_review_declined' }
+            )
+            if (!approve) expect(getBackgroundRun).not.toHaveBeenCalled()
+            expect(executeBackground).toHaveBeenCalledOnce()
+          }
+        )
+      } finally {
+        await api.dispose()
+      }
+    }
+  )
+
+  it('rejects read-only Sessions and branch changes before starting execution', async () => {
+    const current = session({ packageOrigin: {} as never })
+    const executeBackground = vi.fn()
+    const api = new HeadlessTaskApi({
+      commands: commands(current),
+      agent: {} as never,
+      notebook: { executeBackground, getBackgroundRun: vi.fn() } as never
+    })
+    const caller = createTaskCallerContext({ authenticatedLocalBearer: true })
+    const branchId = current.conversationGraph!.frames[0]!.activeBranchId
+
+    await expect(
+      api.runWithCallerContext(caller, () =>
+        api.executeNotebook('request-1', {
+          projectId: current.projectId,
+          sessionId: current.id,
+          branchId,
+          language: 'r',
+          code: 'x <- 1'
+        })
+      )
+    ).rejects.toMatchObject({ code: 'session_read_only' })
+
+    await expect(
+      api.runWithCallerContext(caller, () =>
+        api.executeNotebook('request-2', {
+          projectId: current.projectId,
+          sessionId: current.id,
+          branchId: 'stale-branch',
+          language: 'r',
+          code: 'x <- 1'
+        })
+      )
+    ).rejects.toMatchObject({ code: 'session_read_only' })
+    expect(executeBackground).not.toHaveBeenCalled()
+
+    const writable = session()
+    const writableApi = new HeadlessTaskApi({
+      commands: commands(writable),
+      agent: {} as never,
+      notebook: { executeBackground, getBackgroundRun: vi.fn() } as never
+    })
+    await expect(
+      writableApi.runWithCallerContext(caller, () =>
+        writableApi.executeNotebook('request-3', {
+          projectId: writable.projectId,
+          sessionId: writable.id,
+          branchId: 'stale-branch',
+          language: 'r',
+          code: 'x <- 1'
+        })
+      )
+    ).rejects.toMatchObject({ code: 'session_branch_conflict' })
+  })
+
+  it('looks up the original request without creating a replacement execution', async () => {
+    const current = session()
+    const branchId = current.conversationGraph!.frames[0]!.activeBranchId
+    const stdout = 'x'.repeat(2 * 1024 * 1024)
+    const result = {
+      receipt: { ...receipt, status: 'completed' },
+      run: {
+        ...completedRun,
+        messageBranchId: branchId,
+        script: 'x'.repeat(20 * 1024),
+        text: { stdout, stderr: '', traceback: '', plain: [stdout] },
+        outputs: [
+          { type: 'stream', name: 'stdout', text: stdout },
+          { type: 'display', data: { 'image/png': 'a'.repeat(4 * 1024 * 1024) } }
+        ]
+      }
+    } satisfies NotebookBackgroundRunResult
+    const getBackgroundRun = vi.fn(async () => result)
+    const api = new HeadlessTaskApi({
+      commands: commands(current),
+      agent: {} as never,
+      notebook: { executeBackground: vi.fn(), getBackgroundRun } as never
+    })
+
+    const response = await api.runWithCallerContext(
+      createTaskCallerContext({ authenticatedLocalBearer: true }),
+      () =>
+        api.getNotebookRun({
+          projectId: current.projectId,
+          sessionId: current.id,
+          branchId,
+          requestId: 'notebook-request-1'
+        })
+    )
+    expect(Buffer.byteLength(JSON.stringify(response))).toBeLessThan(64 * 1024)
+    expect(response).toMatchObject({
+      receipt: result.receipt,
+      run: {
+        runId: receipt.runId,
+        status: 'completed',
+        script: 'x'.repeat(16 * 1024),
+        scriptTruncated: true,
+        text: { stdout: 'x'.repeat(32 * 1024), stderr: '', traceback: '' },
+        textTruncated: true,
+        outputReferences: [
+          { index: 0, type: 'stream', truncated: true },
+          { index: 1, type: 'display', deferredImageTypes: ['image/png'] }
+        ]
+      }
+    })
+    expect(getBackgroundRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectId: current.projectId,
+        sessionId: current.id,
+        workspaceCwd: current.cwd,
+        branchId,
+        submissionIdentity: 'notebook-request-1'
+      })
+    )
+  })
+})
+
+describe('HeadlessTaskApi Compute Host management', () => {
+  const host = {
+    id: 'host-1',
+    providerId: 'ssh:cluster',
+    displayName: 'Cluster',
+    shape: 'direct_ssh' as const,
+    executionMode: 'direct_ssh' as const,
+    sshAlias: 'cluster',
+    sshOverrides: undefined,
+    authentication: undefined,
+    scratchRoot: undefined,
+    scratchPinned: false,
+    concurrencyLimit: undefined,
+    probeResult: undefined,
+    detailsDoc: '',
+    detailsUpdatedAt: undefined,
+    detailsUpdatedBy: undefined,
+    createdAt: 1,
+    updatedAt: 1
+  }
+
+  it('projects non-secret host operations and retains hosts blocked by jobs', async () => {
+    const compute = {
+      list: vi.fn(async () => [host]),
+      save: vi.fn(async () => host),
+      probe: vi.fn(async () => ({ ok: true, probedAt: 'now', exitCode: 0, errorTail: null })),
+      deletionStatus: vi.fn(async () => ({
+        blockedByJobs: true,
+        blockingJobs: [
+          {
+            jobId: 'job-1',
+            projectId: 'project-1',
+            sessionId: 'session-1',
+            status: 'running' as const,
+            intent: 'research',
+            createdAt: 1
+          }
+        ]
+      })),
+      delete: vi.fn()
+    }
+    const api = new HeadlessTaskApi({ commands: commands(session()), agent: {} as never, compute })
+    const caller = createTaskCallerContext({ authenticatedLocalBearer: true })
+
+    await expect(api.runWithCallerContext(caller, () => api.listComputeHosts())).resolves.toEqual({
+      hosts: [expect.objectContaining({ providerId: host.providerId, sshAlias: host.sshAlias })]
+    })
+    await expect(
+      api.runWithCallerContext(caller, () => api.saveComputeHost({ sshAlias: 'cluster' }))
+    ).resolves.toEqual(expect.objectContaining({ providerId: host.providerId }))
+    expect(compute.save).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: host.providerId, sshAlias: 'cluster' })
+    )
+    await expect(
+      api.runWithCallerContext(caller, () => api.testComputeHost({ providerId: host.providerId }))
+    ).resolves.toMatchObject({ providerId: host.providerId, probe: { ok: true } })
+    await expect(
+      api.runWithCallerContext(caller, () => api.removeComputeHost({ providerId: host.providerId }))
+    ).resolves.toMatchObject({
+      providerId: host.providerId,
+      removed: false,
+      blockedByJobs: true,
+      blockingJobs: [expect.objectContaining({ jobId: 'job-1' })]
+    })
+    expect(compute.delete).not.toHaveBeenCalled()
+  })
+
+  it('projects an SSH alias effective address, account and port without config secrets', async () => {
+    readEffectiveConfigMock.mockResolvedValueOnce({
+      hostname: 'compute.example.org',
+      user: 'ubuntu',
+      port: '2222',
+      identityfile: '/private/ssh/id_ed25519'
+    })
+    const api = new HeadlessTaskApi({
+      commands: commands(session()),
+      agent: {} as never,
+      compute: {
+        list: vi.fn(async () => [host]),
+        save: vi.fn(async () => host),
+        probe: vi.fn(),
+        deletionStatus: vi.fn(),
+        delete: vi.fn()
+      }
+    })
+
+    const result = await api.runWithCallerContext(
+      createTaskCallerContext({ authenticatedLocalBearer: true }),
+      () => api.listComputeHosts()
+    )
+
+    expect(result.hosts[0]).toMatchObject({
+      address: 'compute.example.org',
+      username: 'ubuntu',
+      port: 2222
+    })
+    expect(JSON.stringify(result.hosts[0])).not.toContain('identityfile')
+    expect(JSON.stringify(result.hosts[0])).not.toContain('/private/ssh/id_ed25519')
+    expect(readEffectiveConfigMock).toHaveBeenCalledWith('cluster', 'ssh')
+  })
+
+  it('falls back to the alias and default port when effective SSH config is unavailable', async () => {
+    readEffectiveConfigMock.mockRejectedValueOnce(new Error('ssh config unavailable'))
+    const api = new HeadlessTaskApi({
+      commands: commands(session()),
+      agent: {} as never,
+      compute: {
+        list: vi.fn(async () => [host]),
+        save: vi.fn(async () => host),
+        probe: vi.fn(),
+        deletionStatus: vi.fn(),
+        delete: vi.fn()
+      }
+    })
+
+    const result = await api.runWithCallerContext(
+      createTaskCallerContext({ authenticatedLocalBearer: true }),
+      () => api.listComputeHosts()
+    )
+
+    expect(result.hosts[0]).toMatchObject({ address: 'cluster', port: 22 })
+    expect(result.hosts[0]).not.toHaveProperty('username')
+  })
+
+  it('paginates Compute Host listings with a stable offset cursor', async () => {
+    const second = { ...host, providerId: 'ssh:cluster/2', sshAlias: 'cluster-2' }
+    const api = new HeadlessTaskApi({
+      commands: commands(session()),
+      agent: {} as never,
+      compute: {
+        list: vi.fn(async () => [host, second]),
+        save: vi.fn(),
+        probe: vi.fn(),
+        deletionStatus: vi.fn(),
+        delete: vi.fn()
+      }
+    })
+    const caller = createTaskCallerContext({ authenticatedLocalBearer: true })
+
+    await expect(
+      api.runWithCallerContext(caller, () => api.listComputeHosts({ limit: 1 }))
+    ).resolves.toEqual({
+      hosts: [expect.objectContaining({ providerId: host.providerId })],
+      nextCursor: '1'
+    })
+    await expect(
+      api.runWithCallerContext(caller, () => api.listComputeHosts({ cursor: '1', limit: 1 }))
+    ).resolves.toEqual({
+      hosts: [expect.objectContaining({ providerId: second.providerId })]
+    })
+  })
+
+  it('rejects Compute Host operations from remote callers', async () => {
+    const api = new HeadlessTaskApi({
+      commands: commands(session()),
+      agent: {} as never,
+      compute: {
+        list: vi.fn(),
+        save: vi.fn(),
+        probe: vi.fn(),
+        deletionStatus: vi.fn(),
+        delete: vi.fn()
+      }
+    })
+    await expect(
+      api.runWithCallerContext(
+        createTaskCallerContext({ location: 'remote', authenticatedLocalBearer: false }),
+        () => api.listComputeHosts()
+      )
+    ).rejects.toMatchObject({ code: 'task_relay_required' })
+  })
+})

@@ -1,0 +1,109 @@
+import { describe, expect, it } from 'vitest'
+import { readProjectFile, MAX_PROJECT_FILE_READ_BYTES } from './project-files'
+
+type FileLease = Awaited<ReturnType<Parameters<typeof readProjectFile>[0]['openVersion']>>
+
+const lease = (bytes: Uint8Array, overrides: Record<string, unknown> = {}): FileLease => ({
+  logicalFile: {
+    source: 'upload' as const,
+    id: 'file-1',
+    projectId: 'project-1',
+    sessionId: 'session-1',
+    displayName: 'notes.txt',
+    currentVersionId: 'version-2'
+  },
+  version: {
+    id: 'version-2',
+    fileId: 'file-1',
+    versionNumber: 2,
+    state: 'ready',
+    managedVisibleAt: null,
+    originKind: 'user_upload',
+    basedOnVersionId: 'version-1',
+    storageTag: null,
+    storedFilename: null,
+    writeOperationId: null,
+    contentStorageKey: 'uploads/file-1/version-2',
+    filename: 'notes.txt',
+    originalFilename: 'notes.txt',
+    contentType: 'text/plain',
+    sizeBytes: BigInt(bytes.byteLength),
+    checksum: 'a'.repeat(64),
+    createdAt: new Date(1)
+  },
+  size: bytes.byteLength,
+  readRange: async (begin: number, end: number) => bytes.slice(begin, end),
+  verifyUnchanged: async () => undefined,
+  close: async () => undefined,
+  ...overrides
+})
+
+describe('readProjectFile', () => {
+  it('reads an exact historical version as bounded UTF-8 text', async () => {
+    const content = new TextEncoder().encode('old\ntext')
+    const openVersion = async (): Promise<FileLease> => lease(content)
+
+    await expect(
+      readProjectFile(
+        { openVersion },
+        {
+          projectId: 'project-1',
+          source: 'upload',
+          sourceFileId: 'file-1',
+          sourceVersionId: 'version-2'
+        }
+      )
+    ).resolves.toMatchObject({
+      sourceVersionId: 'version-2',
+      content: 'old\ntext',
+      encoding: 'utf8',
+      truncated: false,
+      returnedBytes: 8
+    })
+  })
+
+  it('returns a continuation offset when the requested version exceeds the read budget', async () => {
+    const content = new Uint8Array(MAX_PROJECT_FILE_READ_BYTES + 10)
+    content.fill(65)
+    const openVersion = async (): Promise<FileLease> =>
+      lease(content, {
+        version: {
+          ...lease(content).version,
+          contentType: 'application/octet-stream',
+          checksum: 'b'.repeat(64)
+        }
+      })
+
+    const result = await readProjectFile(
+      { openVersion },
+      {
+        projectId: 'project-1',
+        source: 'upload',
+        sourceFileId: 'file-1',
+        sourceVersionId: 'version-2'
+      }
+    )
+    expect(result).toMatchObject({
+      encoding: 'base64',
+      returnedBytes: MAX_PROJECT_FILE_READ_BYTES,
+      truncated: true,
+      nextOffset: MAX_PROJECT_FILE_READ_BYTES
+    })
+  })
+
+  it('rejects a caller supplied offset outside the exact version', async () => {
+    const openVersion = async (): Promise<FileLease> => lease(new TextEncoder().encode('short'))
+    await expect(
+      readProjectFile(
+        { openVersion },
+        {
+          projectId: 'project-1',
+          source: 'upload',
+          sourceFileId: 'file-1',
+          sourceVersionId: 'version-2',
+          offset: 99
+        }
+      )
+    ).rejects.toMatchObject({ code: 'invalid_request' })
+  })
+})

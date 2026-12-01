@@ -50,7 +50,8 @@ type ApplicationStartupProjection = Readonly<{
   }>
 }>
 
-const openRuntimeSettings = (): void => useSettingsStore.getState().openSettingsToPanel('runtimes')
+const openSettings = (panel: 'model' | 'runtimes'): void =>
+  useSettingsStore.getState().openSettingsToPanel(panel)
 
 // Owns application initialization order while projecting only the startup state and commands the
 // presentation and event-binding modules need.
@@ -59,7 +60,7 @@ const useApplicationStartup = (): ApplicationStartupProjection => {
   const quitPersistence = useQuitPersistenceFlush()
   useDeepLinkNavigation(
     { isHydrated: sessions.isHydrated, isReady: sessions.isReady },
-    openRuntimeSettings
+    openSettings
   )
 
   const loadProjects = useProjectStore((state) => state.loadProjects)

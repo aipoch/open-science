@@ -59,6 +59,11 @@ describe('ACP Task Agent port', () => {
         backendId: 'opencode:shared',
         contextReset: true
       })),
+      resetSessionContext: vi.fn(async () => ({
+        sessionId: 'session-stable',
+        providerSessionId: 'new-provider-session',
+        contextReset: true
+      })),
       setPermissionProfile: vi.fn(async () => undefined),
       setMemoryEnabled: vi.fn(),
       sendPrompt: vi.fn(async () => undefined),
@@ -136,6 +141,28 @@ describe('ACP Task Agent port', () => {
       sessionId: 'session-resumed',
       contextReset: true
     })
+    await expect(
+      port.resumeSession({
+        sessionId: 'session-stable',
+        cwd: '/workspace/stable',
+        projectId: 'project-1',
+        permissionProfile: 'ask',
+        providerSessionId: 'previous-provider-session',
+        providerContinuityToken: 'previous-provider-continuity',
+        resetContext: true
+      })
+    ).resolves.toMatchObject({
+      sessionId: 'session-stable',
+      providerSessionId: 'new-provider-session',
+      contextReset: true
+    })
+    expect(runtime.resetSessionContext).toHaveBeenCalledWith({
+      sessionId: 'session-stable',
+      cwd: '/workspace/stable',
+      projectId: 'project-1',
+      permissionProfile: 'ask',
+      memoryEnabled: true
+    })
     await port.setPermissionProfile('session-stable', 'full')
     await port.setMemoryEnabled('session-stable', false)
     await port.prompt({
@@ -207,6 +234,7 @@ describe('ACP Task Agent port', () => {
     const runtime = {
       getSnapshot: vi.fn(() => ({ sessionIds: [] })),
       resumeSession: vi.fn(async () => ({ sessionId: 'session-legacy' })),
+      resetSessionContext: vi.fn(),
       setPermissionProfile: vi.fn(async () => undefined),
       setMemoryEnabled: vi.fn(),
       sendPrompt: vi.fn(async () => undefined),
@@ -269,6 +297,7 @@ describe('ACP Task Agent port', () => {
       {
         getSnapshot: () => ({ sessionIds: [] }),
         resumeSession: vi.fn(),
+        resetSessionContext: vi.fn(),
         setPermissionProfile: vi.fn(),
         setMemoryEnabled: vi.fn(),
         sendPrompt,
@@ -314,6 +343,7 @@ describe('ACP Task Agent port', () => {
           captureNotebookTaskIntent: (request) => withNotebookExecutionIntent(request, intent),
           getSnapshot: () => ({ sessionIds: ['session'] }),
           resumeSession: vi.fn(),
+          resetSessionContext: vi.fn(),
           setPermissionProfile: vi.fn(),
           setMemoryEnabled: vi.fn(),
           sendPrompt,
@@ -362,6 +392,7 @@ describe('ACP Task Agent port', () => {
       {
         getSnapshot: () => ({ sessionIds: [] }),
         resumeSession: vi.fn(),
+        resetSessionContext: vi.fn(),
         setPermissionProfile: vi.fn(),
         setMemoryEnabled: vi.fn(),
         sendPrompt,

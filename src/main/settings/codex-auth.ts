@@ -679,6 +679,7 @@ export const createCodexAuthEnvironment = (
 type CodexAuthenticationSnapshot = Readonly<{
   content: string
   providerRoute?: ImportedCodexProviderRoute
+  customProviderSelected?: boolean
 }>
 
 export type CodexStoredAuthInspection =
@@ -793,13 +794,21 @@ const readCodexAuthenticationSnapshot = async (
   }
 
   let providerRoute: ImportedCodexProviderRoute | undefined
+  let customProviderSelected = false
   try {
-    providerRoute = extractCodexProviderRoute(await readFile(sourceConfigPath, 'utf8'))
+    const config = await readFile(sourceConfigPath, 'utf8')
+    providerRoute = extractCodexProviderRoute(config)
+    for (const line of removeCodexTransportRoute(config).split(/\r?\n/)) {
+      if (/^\s*\[/.test(line)) break
+      const assignment = parseTomlScalarAssignment(line)
+      if (assignment?.key === 'model_provider')
+        customProviderSelected = assignment.value !== 'openai'
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
 
-  return { content, ...(providerRoute ? { providerRoute } : {}) }
+  return { content, customProviderSelected, ...(providerRoute ? { providerRoute } : {}) }
 }
 
 const writeCodexAuthenticationSnapshot = async (
@@ -842,11 +851,35 @@ const writeCodexAuthenticationSnapshot = async (
 // Provider setup imports an existing login plus the safe, non-secret subset of its active provider
 // route. Global model defaults, MCP servers, Skills, sessions, memories, hooks, and tokens embedded in
 // provider config remain outside Open-Science.
+const assertCodexSubscriptionSnapshot = (
+  snapshot: CodexAuthenticationSnapshot | undefined
+): void => {
+  const parsed: unknown = snapshot ? JSON.parse(snapshot.content) : undefined
+  if (
+    !isJsonObject(parsed) ||
+    !['chatgpt', 'chatgptAuthTokens'].includes(String(resolveCodexStoredAuthMode(parsed))) ||
+    !hasCodexCredentialMaterial(parsed) ||
+    snapshot?.providerRoute ||
+    snapshot?.customProviderSelected
+  ) {
+    throw new Error(
+      'A file-backed ChatGPT subscription login without a custom provider route is required.'
+    )
+  }
+}
+
+// Subscription bootstrap must not mislabel imported API/gateway authentication as a subscription.
+export const verifyCodexSubscriptionAuthentication = async (home: string): Promise<void> => {
+  assertCodexSubscriptionSnapshot(await readCodexAuthenticationSnapshot(home, true))
+}
+
 export const importCodexAuthentication = async (
   sourceHome: string,
-  destinationHome: string
+  destinationHome: string,
+  subscriptionOnly = false
 ): Promise<void> => {
   const snapshot = await readCodexAuthenticationSnapshot(sourceHome, true)
+  if (subscriptionOnly) assertCodexSubscriptionSnapshot(snapshot)
   await writeCodexAuthenticationSnapshot(snapshot, destinationHome, 'file')
 }
 

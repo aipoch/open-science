@@ -1689,6 +1689,7 @@ class SettingsService {
       }
       if (
         request.action === 'provider-options' ||
+        request.action === 'provider-import-subscription' ||
         request.action === 'provider-credential-target' ||
         request.action === 'provider-save' ||
         request.action === 'provider-activate'
