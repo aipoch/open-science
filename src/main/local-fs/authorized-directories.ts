@@ -1,8 +1,5 @@
 import type { GrantedLocalRootAccess } from '../../shared/local-fs'
 
-export const AUTHORIZED_DIRECTORIES_PROMPT =
-  'For local file operations, obtain authorized directories with list_authorized_directories when needed and follow its reuse rules. Prefer relevant authorized directories for discovery; respect explicit user targets and the session workspace. Use existing MCP tools for actual file operations.'
-
 export const AUTHORIZED_DIRECTORIES_DESCRIPTION =
   'List authorized local directories, ro/rw access, and recorded grant times (legacy entries may show import time). Reuse the latest successful list across this conversation; do not query per file or turn. An application authorization-change notice invalidates it: refresh before the next local file operation. Also refresh if the list is missing from context or access is denied. This tool neither reads files nor grants access.'
 

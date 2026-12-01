@@ -1,3 +1,4 @@
+import { NOTEBOOK_SYSTEM_PROMPT_APPEND } from '../../shared/agent-context/primary-system'
 import { describe, expect, it } from 'vitest'
 import { Tiktoken } from 'js-tiktoken/lite'
 import cl100kBase from 'js-tiktoken/ranks/cl100k_base'
@@ -6,8 +7,7 @@ import { z } from 'zod'
 import {
   BASH_EXECUTE_DOC,
   buildShellExecuteDoc,
-  buildShellExecuteToolSchema,
-  NOTEBOOK_SYSTEM_PROMPT_APPEND
+  buildShellExecuteToolSchema
 } from '../notebook/mcp-server'
 import type { AgentFrameworkId } from '../agent-framework/types'
 import { AGENT_FRAMEWORK_ID_VALUES } from '../../shared/agent-framework-id'

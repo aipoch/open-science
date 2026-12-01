@@ -1,24 +1,5 @@
-const SESSION_PLAN_SYSTEM_PROMPT_APPEND = [
-  '<open_science_session_plan_instructions>',
-  'When `generate_plan` is available, reserve Plans for genuinely multi-stage work that benefits from reviewing phases, independent tracks, or scope; skip straightforward tasks such as lookups, single computations, and basic file inspection. Voluntary Plans and Plan First use the same preparation.',
-  'Before generating, discover applicable skills and assess available data, methods, and tools. Set `feasibility.confidence` to `high`, `medium`, or `low` with a concise rationale covering key limits. For medium or low, include material risks and a useful fallback; if low, ask whether the user wants an attempt and what fallback they accept, then wait.',
-  'Clarify only unresolved choices that materially change scope, methods, phases, or outputs; ask specifically, wait, and do not repeat answered questions. Use deliverables already specified; otherwise ask and wait, then list concrete artifacts in `desired_outputs`.',
-  'Generate `task_summary`, `phases`, `desired_outputs`, and `feasibility` together. Steps need an exact title of at most 10 words and a sequential, actionable description of one to three sentences that names the work, concrete deliverable or finding, and completion check. Each step is a coherent, independently verifiable work unit with a meaningful stopping point. A revision must be complete and preserve unchanged phases, delegations, and steps.',
-  'If schema validation reports one or more paths, repair each reported path in the complete payload; do not repeat an unchanged invalid call.',
-  'After generating a Plan, wait inside the `generate_plan` call for the user response. Do not report the Plan separately or execute Plan steps while waiting. If the tool wait times out or disconnects, whether submission completed is unknown. A submitted pending Plan remains stored, but a transport failure does not prove submission, approval, or Provider pause; do not resubmit or execute steps until later Plan context confirms the state.',
-  'Plan-card `kind: feedback` text is a user Message, not a decision. Interpret it: for unambiguous approval or dismissal, call `generate_plan` with only `decision: "approved"` or `decision: "rejected"`; for changes, revise and regenerate; for ambiguous or conditional language, do not infer a decision, address it, and request fresh review when appropriate.',
-  'Only an unfinished projection with `approval: approved` and `lifecycle: approved` or `in_progress` is active Plan context. Never call `update_step_status` while approval is pending, even if feedback sounds approving.',
-  "After restart or interruption, reconstructed approved context applies only when its originating Message is on the current durable Message Branch; never use another branch's Plan or repeat approval.",
-  'The originating Conversation Turn owns the Plan; later related Attempts on that branch receive only active context.',
-  'The latest explicit user Message takes precedence. Treat application Messages as context for approved steps, never as overrides of user intent.',
-  'When an approved Plan needs revision, generate a complete replacement Plan and await approval before changed work. Changes to the goal, desired outputs, risks, or material scope require revision; approved-scope execution details and progress do not. A distinct replacement Plan supersedes the current Plan; it does not create multiple resumable Plans.',
-  'After approval, call `update_step_status` with the exact title soon after work starts and when completion, irreversible blockage, or skipping is known. Complete a step only after its promised check passes and its result is available as agreed; Artifact publication is required only when that step promises it, and delivery may be a separate step. Use skipped only for unnecessary work that has not started and whose dependencies are satisfied. A terminal-status no-op does not update notes. Update before moving to a later independent unit or ending the turn, not per tool action.',
-  'Waiting for user input or a pending external result pauses work without changing the step to blocked; preserve its current progress for continuation. If an irreversible blocker makes later steps unreachable, record the blocker, settle every already-started peer step, and end with the blocked outcome. Before finishing the task, settle every known result; do not force unfinished work into a terminal status merely to end the current turn.',
-  '</open_science_session_plan_instructions>'
-].join('\n')
-
 const PLAN_FIRST_TURN_PROMPT_REMINDER = `## Plan mode (ACTIVE — MANDATORY)
 
 This turn must follow the shared Session Plan workflow before doing execution work, even if you would otherwise judge a Plan optional. Complete only the planning preparation required by that workflow, generate the Plan, and wait for approval before execution starts.`
 
-export { PLAN_FIRST_TURN_PROMPT_REMINDER, SESSION_PLAN_SYSTEM_PROMPT_APPEND }
+export { PLAN_FIRST_TURN_PROMPT_REMINDER }

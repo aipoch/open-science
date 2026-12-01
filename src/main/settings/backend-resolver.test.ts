@@ -1,3 +1,4 @@
+import { SKILL_IMPORT_SYSTEM_PROMPT_APPEND } from '../../shared/agent-context/primary-system'
 import { codeBuddyAccounts } from '../../shared/codebuddy-subscription'
 import { ProviderRuntimeProjectionOwner } from './provider-runtime-projection'
 import { CODEX_BRIDGE_MODEL } from '../agent-framework/codex'
@@ -15,7 +16,7 @@ import type { ResolvedAgentBackend } from '../agent-framework'
 import { SETTINGS_FILE_VERSION } from '../../shared/settings-runtime'
 import type { AgentConfigFile, AgentFrameworkId } from '../agent-framework'
 import { opencodeTransportProviderId } from '../agent-framework/opencode'
-import { SKILL_IMPORT_SYSTEM_PROMPT_APPEND } from '../skills/mcp-server'
+
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-server'
 import { buildLabProviderRecord } from './lab-provider'
 import type { ResolvedProvider } from './provider-env'

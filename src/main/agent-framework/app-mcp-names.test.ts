@@ -1,10 +1,8 @@
+import { SESSION_PLAN_SYSTEM_PROMPT_APPEND } from '../../shared/agent-context/primary-system'
 import { describe, expect, it } from 'vitest'
 
 import { PRE_REGISTERED_PERMISSION_IDENTITIES } from '../permission-grants/identity-catalog'
-import {
-  PLAN_FIRST_TURN_PROMPT_REMINDER,
-  SESSION_PLAN_SYSTEM_PROMPT_APPEND
-} from '../session-plan/guidance'
+import { PLAN_FIRST_TURN_PROMPT_REMINDER } from '../session-plan/guidance'
 import {
   appMcpToolIdentities,
   appMcpServerAliases,

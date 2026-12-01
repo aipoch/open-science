@@ -1,8 +1,9 @@
+import { SESSION_PLAN_SYSTEM_PROMPT_APPEND } from '../../shared/agent-context/primary-system'
 import { SandboxNetworkApprovalOwner } from './sandbox-network-approval-owner'
 import { recordResourceEvent } from '../resource-diagnostics/recorder'
 import { createLogger } from '@aipoch/diagnostics/node'
 import type { SessionPermissionProfileState } from '../../shared/permission-profiles'
-import { SESSION_PLAN_SYSTEM_PROMPT_APPEND } from '../session-plan/guidance'
+
 import { SESSION_PLAN_FILE_SYSTEM_PROMPT_APPEND } from '../session-plan/plan-context-guidance'
 import { AcpAppContinuationOwner } from './app-continuation-owner'
 import { AcpClientInteractionOwner } from './client-interaction-owner'

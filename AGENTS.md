@@ -208,6 +208,11 @@ MCP group, CLI entrypoint, and validation commands in the PR.
 
 For Desktop-only or internal capabilities, record the CLI/MCP boundary and rationale in the PR.
 
+## Model-facing context
+
+Follow [the Agent Context contribution guide](src/main/agent-context/README.md) when adding or moving
+text sent to an Agent.
+
 ## Reusable error surfaces
 
 ### ErrorNotice (`src/renderer/src/components/error-notice.tsx`)

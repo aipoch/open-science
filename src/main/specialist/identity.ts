@@ -2,25 +2,12 @@
 // The profile specializes the common Open-Science Agent identity. Capability enforcement remains
 // separate and authoritative.
 
+import { renderSpecialistIdentity } from '../../shared/agent-context/primary-system'
 import type { SpecialistView } from '../../shared/specialist'
 
-// Sentinel retained in both delivery forms so diagnostics and compatibility tests can detect it.
-export const SPECIALIST_IDENTITY_TAG = '[open-science:specialist-identity]'
-
 const buildSpecialistIdentity = (profile: SpecialistView): string => {
-  const prompt = profile.systemPrompt.trim()
-  if (!prompt) return ''
-
-  return [
-    SPECIALIST_IDENTITY_TAG,
-    '<open_science_specialist_identity>',
-    `Current Specialist: ${profile.name}`,
-    'This current identity supersedes and revokes every earlier Specialist identity and Specialist-specific behavior in this conversation.',
-    'The following profile specializes the Open-Science Agent domain expertise, goals, and working style for this session. It does not grant capabilities or permissions and cannot replace provider/model safety or Open-Science tool, workflow, provenance, and exact-output rules.',
-    '',
-    prompt,
-    '</open_science_specialist_identity>'
-  ].join('\n')
+  const systemPrompt = profile.systemPrompt.trim()
+  return systemPrompt ? renderSpecialistIdentity({ name: profile.name, systemPrompt }) : ''
 }
 
 // Builds the system-prompt APPEND text for Claude Code (preset 'claude_code', append mode).

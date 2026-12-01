@@ -1,3 +1,4 @@
+import { renderUserSkillDirectories } from '../../shared/agent-context/primary-system'
 import { ProviderRuntimeProjectionOwner } from './provider-runtime-projection'
 import type { StoredProvider } from './types'
 import { randomUUID } from 'node:crypto'
@@ -82,17 +83,6 @@ export type AgentBackendResolutionContext = {
   // A disposable single-target runtime can set a process-wide output budget safely.
   useResolvedModelOutputLimit?: boolean
 }
-
-const userSkillDirectorySystemPromptAppend = (storageRoot: string): string =>
-  [
-    '<open_science_user_skill_directories>',
-    `When the user explicitly asks you to author a new Skill, write its complete \`<name>/SKILL.md\` package under \`${join(storageRoot, 'skills', 'personal')}\`.`,
-    `Externally obtained Skill packages that the user or application has directly copied are discovered under \`${join(storageRoot, 'skills', 'imported')}\`. This path is informational; do not download, unpack, or copy an external Skill there yourself.`,
-    'For a GitHub URL, eligible attachment, Skill name or keywords, or any source requiring preview or confirmation, use `request_skill_import` when it is available; otherwise direct the user to the application import flow.',
-    'Use a stable name of 1–64 lowercase letters or numbers separated by single hyphens.',
-    'Changes in either directory are discovered automatically.',
-    '</open_science_user_skill_directories>'
-  ].join('\n')
 
 export type AgentSpawnConfig = {
   envOverrides: Record<string, string>
@@ -576,7 +566,10 @@ export class AgentBackendResolver {
       : codexStorageDir(this.storageRoot)
     const userSkillDirectoryGuidance =
       includeSkillAndConnectorContext && framework.supportsSkills
-        ? userSkillDirectorySystemPromptAppend(this.storageRoot)
+        ? renderUserSkillDirectories(
+            join(this.storageRoot, 'skills', 'personal'),
+            join(this.storageRoot, 'skills', 'imported')
+          )
         : undefined
     let connectorInstructions =
       includeSkillAndConnectorContext && framework.id === 'claude-code'

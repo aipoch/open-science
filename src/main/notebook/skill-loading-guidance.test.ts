@@ -1,3 +1,4 @@
+import { NOTEBOOK_SYSTEM_PROMPT_APPEND } from '../../shared/agent-context/primary-system'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -5,7 +6,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { HostSkillsService } from '../skills/host-skills-service'
-import { NOTEBOOK_RPC_TOOLS, NOTEBOOK_SYSTEM_PROMPT_APPEND } from './mcp-server'
+import { NOTEBOOK_RPC_TOOLS } from './mcp-server'
 
 const roots: string[] = []
 

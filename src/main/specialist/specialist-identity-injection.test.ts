@@ -1,12 +1,9 @@
+import { SPECIALIST_IDENTITY_TAG } from '../../shared/agent-context/primary-system'
 // Tests for specialist first-turn identity injection.
 // Covers: Claude append, Codex/OpenCode prefix, None, unavailable race.
 
 import { describe, it, expect, vi } from 'vitest'
-import {
-  buildSpecialistIdentityAppend,
-  buildSpecialistIdentityPrefix,
-  SPECIALIST_IDENTITY_TAG
-} from './identity'
+import { buildSpecialistIdentityAppend, buildSpecialistIdentityPrefix } from './identity'
 import { AcpRuntime } from '../acp/runtime.test-utils'
 import { claudeCodeFramework, codexFramework, opencodeFramework } from '../agent-framework'
 import { emptyFullAccessConfig, emptySelectedConfig } from '@aipoch/specialists'

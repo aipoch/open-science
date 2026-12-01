@@ -1,3 +1,4 @@
+import { ARTIFACT_INSTRUCTIONS_TAG } from '../../shared/agent-context/primary-system'
 import { resolveProviderHttpAccess } from './provider-http-access'
 import {
   prepareNativeResponsesRequest,
@@ -138,8 +139,8 @@ const containsText = (value: unknown, marker: string): boolean => {
   return isObject(value) && Object.values(value).some((item) => containsText(item, marker))
 }
 
-const ARTIFACT_INSTRUCTIONS_START = '<open_science_artifact_instructions>'
-const ARTIFACT_INSTRUCTIONS_END = '</open_science_artifact_instructions>'
+const ARTIFACT_INSTRUCTIONS_START = `<${ARTIFACT_INSTRUCTIONS_TAG}>`
+const ARTIFACT_INSTRUCTIONS_END = `</${ARTIFACT_INSTRUCTIONS_TAG}>`
 
 const promoteArtifactDeveloperInstructions = (body: JsonObject): JsonObject => {
   if (
@@ -957,10 +958,10 @@ export class NativeResponsesCompatibilityProxy {
       )
       const topLevelArtifactInstructionPresent = containsText(
         upstreamRequest.instructions,
-        '<open_science_artifact_instructions>'
+        ARTIFACT_INSTRUCTIONS_START
       )
       const developerArtifactInstructionPresent = developerItems.some((item) =>
-        containsText(item.content, '<open_science_artifact_instructions>')
+        containsText(item.content, ARTIFACT_INSTRUCTIONS_START)
       )
       log.info('native Responses compatibility request', {
         requestId,
