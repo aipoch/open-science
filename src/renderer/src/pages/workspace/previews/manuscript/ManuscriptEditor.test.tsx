@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, createEvent, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, it, vi, type Mock } from 'vitest'
 import { editorDomToMarkdown } from './markdown-codec'
 import ManuscriptEditor from './ManuscriptEditor'
@@ -100,6 +100,31 @@ it('routes formatting to the retained native selection and recognizes a native h
   host.firstElementChild!.textContent = 'Original'
   fireEvent.input(host, { inputType: 'historyUndo' })
   expect(props.onDirtyChange.mock.calls).toEqual([[true], [false]])
+})
+
+it('hides formatting that Markdown cannot save when Save changes is available', async () => {
+  render(<ManuscriptEditor initialMarkdown="Original" documentName="Study.md" onSave={vi.fn()} />)
+  const host = screen.getByRole('textbox', { name: 'Study.md' })
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+    new DOMRect(0, 0, 420, 300)
+  )
+  Range.prototype.getBoundingClientRect = () => new DOMRect(20, 70, 10, 18)
+  host.focus()
+  select(host.firstElementChild!.firstChild!, 0, 4)
+  const toolbar = await screen.findByRole('toolbar', { name: 'Text formatting' })
+  expect(within(toolbar).queryByRole('button', { name: 'Underline' })).toBeNull()
+  expect(within(toolbar).queryByRole('button', { name: 'Text and background color' })).toBeNull()
+  expect(within(toolbar).queryByRole('button', { name: 'Alignment and indentation' })).toBeNull()
+  expect(within(toolbar).getByRole('button', { name: 'Bold' })).toBeTruthy()
+})
+
+it('does not indent a paragraph in a save-capable Markdown manuscript', async () => {
+  render(<ManuscriptEditor initialMarkdown="Original" documentName="Study.md" onSave={vi.fn()} />)
+  const host = screen.getByRole('textbox', { name: 'Study.md' })
+  host.focus()
+  select(host.firstElementChild!.firstChild!, 0)
+  fireEvent.keyDown(host, { key: 'Tab' })
+  expect(host.querySelector('[data-manuscript-indent]')).toBeNull()
 })
 
 it('quotes just the current unsaved selection', async () => {

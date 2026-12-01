@@ -8,16 +8,23 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 export function ManuscriptLinkHover({
   editor,
   viewport,
-  onAction
+  onAction,
+  onVisibilityChange
 }: {
   editor: RefObject<HTMLDivElement | null>
   viewport: RefObject<HTMLDivElement | null>
   onAction: (link: HTMLElement, action: 'edit' | 'remove') => void
+  onVisibilityChange?: (visible: boolean) => void
 }): React.JSX.Element | null {
   const { t } = useTranslation()
   const [target, setTarget] = useState<HTMLElement | null>(null)
+  const visible = target !== null
   const bubble = useRef<HTMLDivElement>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => {
+    onVisibilityChange?.(visible)
+    return () => onVisibilityChange?.(false)
+  }, [onVisibilityChange, visible])
   function keep(): void {
     clearTimeout(timer.current)
   }

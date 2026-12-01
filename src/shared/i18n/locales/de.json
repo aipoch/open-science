@@ -2530,6 +2530,7 @@
     "Sandbox tools that run without preview": "Sandbox-Tools, die ohne Vorschau ausgeführt werden",
     "Save": "Speichern",
     "Save changes": "Änderungen speichern",
+    "Markdown cannot save underline, color, alignment or paragraph indentation. Remove it and try again.": "Markdown kann Unterstreichung, Farbe, Ausrichtung oder Absatzeinzug nicht speichern. Entfernen Sie die Formatierung und versuchen Sie es erneut.",
     "Save one .ipynb per data kernel ({{count}} files) to a chosen directory._one": "Speichern Sie eine .ipynb-Datei pro Datenkernel ({{count}} Datei) in einem ausgewählten Verzeichnis.",
     "Save one .ipynb per data kernel ({{count}} files) to a chosen directory._other": "Speichern Sie eine .ipynb-Datei pro Datenkernel ({{count}} Dateien) in einem ausgewählten Verzeichnis.",
     "Saved": "Gespeichert",
@@ -9255,6 +9256,8 @@
     "Show original preview": "Originalvorschau anzeigen",
     "Open manuscript editor": "Manuskripteditor öffnen",
     "Block actions": "Blockaktionen",
-    "Add below": "Darunter hinzufügen"
+    "Add below": "Darunter hinzufügen",
+    "Add column right": "Spalte rechts hinzufügen",
+    "Delete column": "Spalte löschen"
   }
 }

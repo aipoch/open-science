@@ -407,6 +407,15 @@ function normalize(node: RootContent): void {
       node.children.unshift({ type: 'paragraph', children: [{ type: 'text', value: ' ' }] })
     else if (!body.children.length) body.children.push({ type: 'text', value: ' ' })
   }
+  // A trailing empty quoted line is a browser editing artifact, not content. Saving it as
+  // lone `>` lines makes the manuscript reopen with a blank quoted block.
+  if (node.type === 'blockquote') {
+    while (node.children.length) {
+      const last = node.children.at(-1)
+      if (last?.type !== 'paragraph' || last.children.length) break
+      node.children.pop()
+    }
+  }
   if (
     node.type !== 'paragraph' &&
     node.type !== 'tableCell' &&
@@ -436,7 +445,10 @@ function normalize(node: RootContent): void {
 
 function serialize(children: Root['children']): string {
   children.forEach(normalize)
-  return markdown.stringify({ type: 'root', children }).replace(/\n$/, '')
+  const content = children.filter(
+    (child) => child.type !== 'blockquote' || child.children.length > 0
+  )
+  return markdown.stringify({ type: 'root', children: content }).replace(/\n$/, '')
 }
 
 export function editorDomToMarkdown(root: HTMLElement): string {

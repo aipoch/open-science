@@ -2800,6 +2800,7 @@
     "Save": "Enregistrer",
     "Save and sign in": "Enregistrer et se connecter",
     "Save changes": "Enregistrer les modifications",
+    "Markdown cannot save underline, color, alignment or paragraph indentation. Remove it and try again.": "Markdown ne peut pas enregistrer le soulignement, la couleur, l’alignement ou le retrait de paragraphe. Supprimez la mise en forme et réessayez.",
     "Save one .ipynb per data kernel ({{count}} files) to a chosen directory._one": "Enregistrez un fichier .ipynb par noyau de données ({{count}} fichier) dans le répertoire choisi.",
     "Save one .ipynb per data kernel ({{count}} files) to a chosen directory._other": "Enregistrez un fichier .ipynb par noyau de données ({{count}} fichiers) dans le répertoire choisi.",
     "Save one .ipynb per data kernel ({{count}} files) to a chosen directory._many": "Enregistrez un fichier .ipynb par noyau de données ({{count}} fichiers) dans le répertoire choisi.",
@@ -9439,6 +9440,8 @@
     "Show original preview": "Afficher l’aperçu de l’original",
     "Open manuscript editor": "Ouvrir l’éditeur de manuscrit",
     "Block actions": "Actions du bloc",
-    "Add below": "Ajouter en dessous"
+    "Add below": "Ajouter en dessous",
+    "Add column right": "Ajouter une colonne à droite",
+    "Delete column": "Supprimer la colonne"
   }
 }

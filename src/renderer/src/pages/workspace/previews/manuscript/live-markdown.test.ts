@@ -2,10 +2,15 @@
 import type { ClipboardEvent, KeyboardEvent } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  addManuscriptTableColumn,
   handleLiveMarkdownInput,
   handleLiveMarkdownKeyDown,
   handleLiveMarkdownPaste,
-  insertManuscriptTable
+  handleManuscriptBlockquoteEnter,
+  handleManuscriptLinkEnter,
+  insertManuscriptTable,
+  manuscriptTableCellAtSelection,
+  removeManuscriptTableColumn
 } from './live-markdown'
 
 function editor(html: string): HTMLElement {
@@ -164,6 +169,79 @@ describe('live Markdown editing', () => {
     expect(host.innerHTML).toBe('<p>---</p>')
   })
 
+  it('leaves a blockquote from its empty last line and creates a root paragraph', () => {
+    const host = editor('<blockquote><p>Quoted</p><p><br></p></blockquote>')
+    const empty = host.querySelector('blockquote p:last-child')!
+    const range = document.createRange()
+    range.selectNodeContents(empty)
+    range.collapse(true)
+    const selection = document.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+    const event = enter()
+    expect(handleLiveMarkdownKeyDown(host, event)).toBe(true)
+    expect(event.preventDefault).toHaveBeenCalledOnce()
+    expect(host.querySelector('blockquote')?.textContent).toBe('Quoted')
+    expect(host.querySelector('blockquote')?.children).toHaveLength(1)
+    const after = host.querySelector('blockquote + p')
+    expect(after?.querySelector('br')).not.toBeNull()
+    expect(selection.anchorNode).toBe(after)
+    expect(selection.anchorOffset).toBe(0)
+  })
+
+  it('removes a whole empty quote when its only line is left', () => {
+    const host = editor('<blockquote><p><br></p></blockquote>')
+    const range = document.createRange()
+    range.selectNodeContents(host.querySelector('blockquote p')!)
+    range.collapse(true)
+    expect(handleManuscriptBlockquoteEnter(host, range)).toBe(true)
+    expect(host.querySelector('blockquote')).toBeNull()
+    expect(host.querySelector('p br')).not.toBeNull()
+  })
+
+  it('starts a root paragraph after a trailing link instead of extending the link', () => {
+    const host = editor(
+      '<p>Read <span data-markdown-link="https://example.test">this link</span></p>'
+    )
+    const link = host.querySelector('[data-markdown-link]')!
+    const range = document.createRange()
+    range.selectNodeContents(link)
+    range.collapse(false)
+    const selection = document.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+    const event = enter()
+    expect(handleLiveMarkdownKeyDown(host, event)).toBe(true)
+    expect(event.preventDefault).toHaveBeenCalledOnce()
+    expect(host.querySelector('p')?.textContent).toBe('Read this link')
+    const after = host.querySelector('p + p')
+    expect(after?.querySelector('br')).not.toBeNull()
+    expect(after?.querySelector('[data-markdown-link]')).toBeNull()
+    expect(selection.anchorNode).toBe(after)
+    expect(selection.anchorOffset).toBe(0)
+  })
+
+  it('does not start a paragraph when the caret is inside a link', () => {
+    const host = editor(
+      '<p>Read <span data-markdown-link="https://example.test">this link</span></p>'
+    )
+    const link = host.querySelector('[data-markdown-link]')!
+    const range = document.createRange()
+    range.selectNodeContents(link)
+    range.setStart(link.firstChild!, 2)
+    range.collapse(true)
+    expect(handleManuscriptLinkEnter(host, range)).toBe(false)
+  })
+
+  it('does not leave a quote from a line with content', () => {
+    const host = editor('<blockquote><p>Quoted</p></blockquote>')
+    const range = document.createRange()
+    range.selectNodeContents(host.querySelector('blockquote p')!)
+    range.collapse(false)
+    expect(handleManuscriptBlockquoteEnter(host, range)).toBe(false)
+    expect(host.querySelector('blockquote')?.textContent).toBe('Quoted')
+  })
+
   it('turns adjacent header and divider lines into aligned, text-only editable cells', () => {
     const host = editor('<p>keep</p>| &lt;img&gt; | Method | C |<div>| :--- | :---: | ---: |</div>')
     expect(handleLiveMarkdownKeyDown(host, enter())).toBe(true)
@@ -210,6 +288,45 @@ describe('live Markdown editing', () => {
     expect(document.getSelection()!.anchorNode).toBe(host.querySelector('th'))
     expect(host.textContent).not.toContain('/')
     expect(insert).toHaveBeenCalledOnce()
+  })
+
+  it('adds and removes one aligned table column at the selected cell', () => {
+    const host = editor(
+      '<p>before</p><table><thead><tr><th align="right">A</th><th align="left">B</th></tr></thead><tbody><tr><td>a</td><td>b</td></tr></tbody></table>'
+    )
+    const table = host.querySelector('table')!
+    const first = table.tHead!.rows[0].cells[0]
+    const range = document.createRange()
+    range.selectNodeContents(first)
+    range.collapse(true)
+    const selection = document.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+    expect(manuscriptTableCellAtSelection(host)).toBe(first)
+    expect(addManuscriptTableColumn(host, first)).toBe(true)
+    expect(Array.from(table.rows, (row) => row.cells.length)).toEqual([3, 3])
+    expect(
+      Array.from(table.rows, (row) => Array.from(row.cells, (cell) => cell.textContent))
+    ).toEqual([
+      ['A', '', 'B'],
+      ['a', '', 'b']
+    ])
+    expect(table.tHead!.rows[0].cells[1].getAttribute('align')).toBe('right')
+    expect(document.getSelection()!.anchorNode).toBe(table.tHead!.rows[0].cells[1])
+    const added = table.tHead!.rows[0].cells[1]
+    expect(removeManuscriptTableColumn(host, added)).toBe(true)
+    expect(Array.from(table.rows, (row) => row.cells.length)).toEqual([2, 2])
+    expect(Array.from(table.rows[0].cells, (cell) => cell.textContent)).toEqual(['A', 'B'])
+    expect(document.getSelection()!.anchorNode).toBe(table.tHead!.rows[0].cells[1])
+  })
+
+  it('refuses to remove the last table column', () => {
+    const host = editor(
+      '<table><thead><tr><th>A</th></tr></thead><tbody><tr><td>a</td></tr></tbody></table>'
+    )
+    const cell = host.querySelector('th')!
+    expect(removeManuscriptTableColumn(host, cell)).toBe(false)
+    expect(host.querySelectorAll('th,td')).toHaveLength(2)
   })
 
   it('uses only the plain clipboard flavor and keeps pasted raw HTML and links inert', () => {

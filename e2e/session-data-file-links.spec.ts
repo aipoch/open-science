@@ -367,9 +367,21 @@ test('edits Notebook manuscripts in the sidebar without modifying the original f
       imported.evaluate((el) => el.previousElementSibling?.textContent)
     const previous = await previousText()
     await imported.getByRole('cell', { name: '42', exact: true }).hover()
-    await page.getByRole('button', { name: '块操作', exact: true }).click()
+    const handle = page.getByRole('button', { name: '块操作', exact: true })
+    await expect(handle).toBeVisible()
+    const handleBox = (await handle.boundingBox())!
+    const previousBox = await imported.evaluate((el) => {
+      const sibling = el.previousElementSibling as HTMLElement | null
+      return sibling?.getBoundingClientRect().toJSON()
+    })
+    if (!previousBox) throw new Error('The imported table has no previous block to drag onto.')
     await page.screenshot({ path: testInfo.outputPath('06-block-menu.png') })
-    await page.getByRole('menuitem', { name: '上移块' }).click()
+    // Drag the table by its gutter handle above the previous block. The handle also opens
+    // its menu on hover; a deliberate drag closes that menu after the pointer moves.
+    await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + handleBox.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(handleBox.x + handleBox.width / 2, previousBox.y + 2, { steps: 8 })
+    await page.mouse.up()
     await expect.poll(previousText).not.toEqual(previous)
     await editor.press('ControlOrMeta+z')
     await expect.poll(previousText).toEqual(previous)

@@ -26,6 +26,7 @@ import {
   handleLiveMarkdownInput,
   handleLiveMarkdownKeyDown,
   handleLiveMarkdownPaste,
+  handleManuscriptTableTab,
   insertManuscriptTable
 } from './live-markdown'
 import './manuscript-tables.css'
@@ -38,6 +39,7 @@ import './ManuscriptEditor.css'
 export type ManuscriptEditorHandle = {
   getMarkdown: () => string
   reset: (markdown: string) => void
+  hasUnsupportedFormatting: () => boolean
 }
 
 type Props = {
@@ -54,6 +56,13 @@ type Props = {
 
 const headings = [1, 2, 3, 4, 5, 6] as const
 const stateCommands = [...markCommands, ...alignCommands]
+// Markdown can only round-trip a subset of the browser's rich-text DOM. These inline
+// styles are deliberately editor-only, so a save-capable manuscript must not contain
+// them; otherwise Save would silently discard what the author just applied.
+const unsupportedFormatting =
+  'u, font, [data-manuscript-indent], [style*="text-align"], [style*="text-decoration"], [style*="margin-left"], [style*="color"], [style*="background"]'
+const containsUnsupportedFormatting = (host: HTMLElement | null): boolean =>
+  Boolean(host?.querySelector(unsupportedFormatting))
 
 function placeSelection(host: HTMLElement, range: Range): void {
   host.focus({ preventScroll: true })
@@ -78,6 +87,7 @@ const ManuscriptEditor = forwardRef<ManuscriptEditorHandle, Props>(function Manu
 ): React.JSX.Element {
   const { t } = useTranslation()
   const id = useId()
+  const markdownOnly = Boolean(onSave)
   const editor = useRef<HTMLDivElement>(null)
   const sheet = useRef<HTMLDivElement>(null)
   const viewport = useRef<HTMLDivElement>(null)
@@ -85,6 +95,7 @@ const ManuscriptEditor = forwardRef<ManuscriptEditorHandle, Props>(function Manu
   const placeholder = useRef<HTMLSpanElement>(null)
   const frame = useRef(0)
   const selecting = useRef(false)
+  const linkHovering = useRef(false)
   const initial = useRef(initialMarkdown)
   const baseline = useRef('')
   const savedRange = useRef<Range | null>(null)
@@ -126,6 +137,10 @@ const ManuscriptEditor = forwardRef<ManuscriptEditorHandle, Props>(function Manu
     const tools = toolbar.current
     const hint = placeholder.current
     if (!host || !tools || !hint || !viewport.current) return
+    if (linkHovering.current) {
+      tools.hidden = hint.hidden = true
+      return
+    }
     const doc = host.ownerDocument
     const inTools = tools.contains(doc.activeElement)
     const range = inTools ? (savedRange.current ?? editorRange(host)) : editorRange(host)
@@ -204,6 +219,29 @@ const ManuscriptEditor = forwardRef<ManuscriptEditorHandle, Props>(function Manu
     })
   }, [captureSelection])
 
+  const updateDirty = useCallback(
+    (next: boolean): void => {
+      if (dirtyRef.current === next) return
+      dirtyRef.current = next
+      onDirtyChange?.(next)
+    },
+    [onDirtyChange]
+  )
+
+  const reportLinkHover = useCallback(
+    (visible: boolean) => {
+      linkHovering.current = visible
+      if (visible) {
+        if (toolbar.current) toolbar.current.hidden = true
+        if (placeholder.current) placeholder.current.hidden = true
+        setPanel(null)
+        return
+      }
+      scheduleSelection()
+    },
+    [scheduleSelection]
+  )
+
   useImperativeHandle(
     ref,
     () => ({
@@ -217,9 +255,10 @@ const ManuscriptEditor = forwardRef<ManuscriptEditorHandle, Props>(function Manu
         savedRange.current = null
         updateDirty(false)
         scheduleSelection()
-      }
+      },
+      hasUnsupportedFormatting: () => containsUnsupportedFormatting(editor.current)
     }),
-    [ref, scheduleSelection]
+    [updateDirty, scheduleSelection]
   )
 
   useEffect(() => {
@@ -252,12 +291,6 @@ const ManuscriptEditor = forwardRef<ManuscriptEditorHandle, Props>(function Manu
       port.removeEventListener('scroll', handleScroll)
     }
   }, [scheduleSelection])
-
-  function updateDirty(next: boolean): void {
-    if (dirtyRef.current === next) return
-    dirtyRef.current = next
-    onDirtyChange?.(next)
-  }
 
   // Chromium's editing commands, unlike Range DOM surgery, participate in the native undo stack.
   function command(name: string, value?: string): void {
@@ -380,11 +413,28 @@ const ManuscriptEditor = forwardRef<ManuscriptEditorHandle, Props>(function Manu
     }
     if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)
       return
+    if (
+      !menu &&
+      event.key === 'Tab' &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      event.target === editor.current &&
+      editor.current
+    ) {
+      const result = handleManuscriptTableTab(editor.current, event.shiftKey)
+      if (result) {
+        event.preventDefault()
+        if (result === 'added') updateDirty(true)
+        scheduleSelection()
+        return
+      }
+    }
     if (!menu) {
       if (
         event.target === editor.current &&
         editor.current &&
-        handleLiveMarkdownKeyDown(editor.current, event)
+        handleLiveMarkdownKeyDown(editor.current, event, { markdownOnly })
       ) {
         updateDirty(true)
         scheduleSelection()
@@ -604,6 +654,7 @@ const ManuscriptEditor = forwardRef<ManuscriptEditorHandle, Props>(function Manu
           link={link}
           {...colors}
           indentState={indentState}
+          markdownOnly={markdownOnly}
           restore={() => {
             const range = retainedRange()
             if (range) placeSelection(editor.current!, range)
@@ -648,6 +699,7 @@ const ManuscriptEditor = forwardRef<ManuscriptEditorHandle, Props>(function Manu
           <ManuscriptLinkHover
             editor={editor}
             viewport={viewport}
+            onVisibilityChange={reportLinkHover}
             onAction={(target, action) => {
               const host = editor.current!
               const range = manuscriptLinkRange(host, target)
@@ -669,6 +721,7 @@ const ManuscriptEditor = forwardRef<ManuscriptEditorHandle, Props>(function Manu
           editor={editor}
           viewport={viewport}
           onAskAI={onAskAI}
+          markdownOnly={markdownOnly}
           onChange={() => {
             updateDirty(true)
             scheduleSelection()

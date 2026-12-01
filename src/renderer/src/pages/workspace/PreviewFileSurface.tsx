@@ -17,6 +17,7 @@ import {
   Eye,
   ExternalLink,
   FileDiff,
+  FilePenLine,
   GitBranch,
   Link2,
   Link2Off,
@@ -483,7 +484,11 @@ const PreviewFileHeader = ({
           }
           onClick={manuscriptAction.toggle}
         >
-          {manuscriptAction.editing ? <Eye aria-hidden="true" /> : <Pencil aria-hidden="true" />}
+          {manuscriptAction.editing ? (
+            <Eye aria-hidden="true" />
+          ) : (
+            <FilePenLine aria-hidden="true" />
+          )}
         </Button>
       )}
       {/* A local file has no managed provenance or origin Session, so it takes the reload/copy/open
@@ -827,7 +832,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
       onLinkReadingContext,
       onUnlinkReadingContext,
       manuscriptProposal,
-      onDismissManuscriptProposal,
+      onDismissManuscriptProposal
     },
     ref
   ): React.JSX.Element => {
@@ -2484,7 +2489,12 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                       projectId={projectId}
                       managedInspect={managedNavigationInspect}
                       proposal={manuscriptProposal}
-                      reviewEnabled={Boolean(manuscriptProposal?.target.fileId && manuscriptProposal.target.projectId && manuscriptProposal.target.source !== 'local' && manuscriptProposal.base.versionId)}
+                      reviewEnabled={Boolean(
+                        manuscriptProposal?.target.fileId &&
+                        manuscriptProposal.target.projectId &&
+                        manuscriptProposal.target.source !== 'local' &&
+                        manuscriptProposal.base.versionId
+                      )}
                       onDismissProposal={onDismissManuscriptProposal}
                       onSaved={onManuscriptSaved}
                       onConflict={onManuscriptConflict}

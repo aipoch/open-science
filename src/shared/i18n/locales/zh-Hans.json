@@ -2804,6 +2804,7 @@
     "Save": "保存",
     "Save and sign in": "保存并登录",
     "Save changes": "保存更改",
+    "Markdown cannot save underline, color, alignment or paragraph indentation. Remove it and try again.": "Markdown 无法保存下划线、颜色、对齐或段落缩进。请先移除这些格式，再重试。",
     "Save one .ipynb per data kernel ({{count}} files) to a chosen directory._other": "将每个数据内核的 .ipynb 分别保存到所选目录（共 {{count}} 个文件）。",
     "Saved": "已保存",
     "Saved conversation data was damaged": "已保存的对话数据已损坏",
@@ -9079,6 +9080,8 @@
     "Show original preview": "查看原文件预览",
     "Open manuscript editor": "打开文稿编辑器",
     "Block actions": "块操作",
-    "Add below": "在下方添加"
+    "Add below": "在下方添加",
+    "Add column right": "在右侧添加列",
+    "Delete column": "删除列"
   }
 }

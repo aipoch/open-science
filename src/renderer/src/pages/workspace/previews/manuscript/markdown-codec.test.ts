@@ -155,6 +155,21 @@ describe('Markdown editor codec', () => {
     )
   })
 
+  it('drops an entirely empty quote when saving', () => {
+    const root = editor('> Quoted')
+    root.querySelector('blockquote')!.replaceChildren()
+    expect(editorDomToMarkdown(root)).toBe('')
+  })
+
+  it('drops trailing empty quoted lines when saving', () => {
+    const root = editor('> Quoted')
+    const quote = root.querySelector('blockquote')!
+    const empty = document.createElement('p')
+    empty.append(document.createElement('br'))
+    quote.append(empty)
+    expect(editorDomToMarkdown(root)).toBe('> Quoted')
+  })
+
   it('serializes contenteditable formatting, hard breaks, lists, and quote commands', () => {
     const root = document.createElement('div')
     root.innerHTML =

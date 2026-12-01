@@ -29,6 +29,7 @@ import {
   type ManuscriptProposal
 } from './previews/manuscript/manuscript-proposal'
 import { useManagedPreviewResource } from './previews/useManagedPreviewResource'
+import './ThreadManuscriptSurface.css'
 
 const ManuscriptEditor = lazy(() => import('./previews/manuscript/ManuscriptEditor'))
 
@@ -126,7 +127,9 @@ export const ThreadManuscriptSurface = forwardRef<
   const mounted = useRef(true)
   useEffect(() => {
     mounted.current = true
-    return () => { mounted.current = false }
+    return () => {
+      mounted.current = false
+    }
   }, [])
   const reportDirty = (next: boolean): void => {
     dirtyRef.current = next
@@ -168,6 +171,14 @@ export const ThreadManuscriptSurface = forwardRef<
   const canPersist = managedBaseline !== undefined
   const save = async (): Promise<void> => {
     if (!canPersist || !managedBaseline || saving) return
+    if (editorRef.current?.hasUnsupportedFormatting()) {
+      setSaveError(
+        t(
+          'Markdown cannot save underline, color, alignment or paragraph indentation. Remove it and try again.'
+        )
+      )
+      return
+    }
     const content = editorRef.current?.getMarkdown() ?? markdown ?? ''
     const baseline = { ...managedBaseline, content }
     const pending = pendingSaveRef.current
@@ -224,18 +235,26 @@ export const ThreadManuscriptSurface = forwardRef<
     ref,
     () => ({
       getMarkdown: () => editorRef.current?.getMarkdown() ?? editorMarkdown ?? '',
-      reset: (nextMarkdown) => editorRef.current?.reset(nextMarkdown)
+      reset: (nextMarkdown) => editorRef.current?.reset(nextMarkdown),
+      hasUnsupportedFormatting: () => editorRef.current?.hasUnsupportedFormatting() ?? false
     }),
-    [editorMarkdown, ref]
+    [editorMarkdown]
   )
   const matchingProposal =
     proposal && matchesManuscriptProposalTarget(proposal, source) ? proposal : undefined
 
-  const stale = matchingProposal && managedInspect && !matchesManuscriptProposal(matchingProposal, source, managedInspect)
+  const stale =
+    matchingProposal &&
+    managedInspect &&
+    !matchesManuscriptProposal(matchingProposal, source, managedInspect)
   const review = async (decision: 'accept' | 'reject'): Promise<void> => {
     if (!matchingProposal || !projectId || reviewBusy || !reviewEnabled) return
     if (decision === 'accept' && (dirtyRef.current || saving || !managedInspect)) return
-    const request = { projectId, sessionId: matchingProposal.target.sessionId, proposalId: matchingProposal.id }
+    const request = {
+      projectId,
+      sessionId: matchingProposal.target.sessionId,
+      proposalId: matchingProposal.id
+    }
     setReviewBusy(true)
     setReviewFailure(undefined)
     try {
@@ -273,45 +292,63 @@ export const ThreadManuscriptSurface = forwardRef<
     <ManuscriptErrorBoundary
       fallback={<ErrorNotice inline role="alert" title={t('Could not open this file.')} />}
     >
-      {matchingProposal ? (
-        <ManuscriptProposalReview
-          key={matchingProposal.id}
-          proposal={matchingProposal}
-          notice={dirty && reviewEnabled
-            ? t('Save or discard your manuscript changes before accepting these edits.')
-            : reviewFailure?.id === matchingProposal.id && !reviewFailure.stale
-              ? t('Changes could not be saved.')
-              : stale || reviewFailure?.id === matchingProposal.id && reviewFailure.stale
-                ? t('The file changed after these edits were suggested. Ask the AI to try again.')
-                : undefined}
-          onDismiss={(proposalId) => onDismissProposal?.(proposalId)}
-          onReject={reviewEnabled ? () => review('reject') : undefined}
-          onAccept={reviewEnabled && !dirty && !saving && managedInspect && !stale && !(reviewFailure?.id === matchingProposal.id && reviewFailure.stale) ? () => review('accept') : undefined}
-          accepting={reviewBusy}
-        />
-      ) : null}
-      {editorMarkdown === undefined ? (
-        <LoadManuscript item={source} onLoaded={setMarkdown} />
-      ) : (
-        <Suspense fallback={<div role="status">{t('Loading…')}</div>}>
-          <div className="contents" inert={saving || reviewBusy}>
-          <ManuscriptEditor
-            ref={editorRef}
-            initialMarkdown={editorMarkdown}
-            documentName={source.name}
-            onAskAI={onAskAI}
-            onDirtyChange={reportDirty}
-            onSave={canPersist ? save : undefined}
-            saving={saving}
-            saveError={saveError}
-            hasConflict={conflictHead !== undefined}
-            onViewLatest={() => {
-              if (conflictHead) onConflict?.(conflictHead)
-            }}
+      <div
+        className="thread-manuscript-surface"
+        data-thread-proposal={matchingProposal ? '' : undefined}
+      >
+        {matchingProposal ? (
+          <ManuscriptProposalReview
+            key={matchingProposal.id}
+            proposal={matchingProposal}
+            notice={
+              dirty && reviewEnabled
+                ? t('Save or discard your manuscript changes before accepting these edits.')
+                : reviewFailure?.id === matchingProposal.id && !reviewFailure.stale
+                  ? t('Changes could not be saved.')
+                  : stale || (reviewFailure?.id === matchingProposal.id && reviewFailure.stale)
+                    ? t(
+                        'The file changed after these edits were suggested. Ask the AI to try again.'
+                      )
+                    : undefined
+            }
+            onDismiss={(proposalId) => onDismissProposal?.(proposalId)}
+            onReject={reviewEnabled ? () => review('reject') : undefined}
+            onAccept={
+              reviewEnabled &&
+              !dirty &&
+              !saving &&
+              managedInspect &&
+              !stale &&
+              !(reviewFailure?.id === matchingProposal.id && reviewFailure.stale)
+                ? () => review('accept')
+                : undefined
+            }
+            accepting={reviewBusy}
           />
-          </div>
-        </Suspense>
-      )}
+        ) : null}
+        {editorMarkdown === undefined ? (
+          <LoadManuscript item={source} onLoaded={setMarkdown} />
+        ) : (
+          <Suspense fallback={<div role="status">{t('Loading…')}</div>}>
+            <div className="thread-manuscript-surface-editor" inert={saving || reviewBusy}>
+              <ManuscriptEditor
+                ref={editorRef}
+                initialMarkdown={editorMarkdown}
+                documentName={source.name}
+                onAskAI={onAskAI}
+                onDirtyChange={reportDirty}
+                onSave={canPersist ? save : undefined}
+                saving={saving}
+                saveError={saveError}
+                hasConflict={conflictHead !== undefined}
+                onViewLatest={() => {
+                  if (conflictHead) onConflict?.(conflictHead)
+                }}
+              />
+            </div>
+          </Suspense>
+        )}
+      </div>
     </ManuscriptErrorBoundary>
   )
 })

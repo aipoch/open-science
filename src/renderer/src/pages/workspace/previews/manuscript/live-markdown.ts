@@ -1,7 +1,8 @@
 import type { ClipboardEvent, KeyboardEvent } from 'react'
-import { addTaskCheckbox, markdownToEditorDom } from './markdown-codec'
+import { addTaskCheckbox, fitsEditorTable, markdownToEditorDom } from './markdown-codec'
 import { applyBlockStyle, applyManuscriptIndent, getBlockStyle } from './block-format'
-import { recordManuscriptEdit } from './block-move-history'
+import { focusBlock, recordManuscriptEdit } from './block-move-history'
+import { linkAt } from './manuscript-link'
 
 // Only look behind the caret on a delimiter, never parse or serialize the host on input.
 const lookbehind = 2048
@@ -249,6 +250,154 @@ export function insertManuscriptTable(host: HTMLElement, target: Range): boolean
   return insertTable(host, target, ['', ''], ['', ''], true)
 }
 
+function focusTableCell(host: HTMLElement, cell: HTMLTableCellElement, end = false): void {
+  host.focus({ preventScroll: true })
+  const selection = host.ownerDocument.getSelection()
+  const range = host.ownerDocument.createRange()
+  range.selectNodeContents(cell)
+  range.collapse(!end)
+  selection?.removeAllRanges()
+  selection?.addRange(range)
+}
+
+export function manuscriptTableCellAtSelection(host: HTMLElement): HTMLTableCellElement | null {
+  const selection = host.ownerDocument.getSelection()
+  if (!selection?.anchorNode || !host.contains(selection.anchorNode)) return null
+  const cell = elementAt(selection.anchorNode)?.closest<HTMLTableCellElement>('th,td')
+  return cell && host.contains(cell) ? cell : null
+}
+
+export function addManuscriptTableColumn(host: HTMLElement, cell: HTMLTableCellElement): boolean {
+  const table = cell.closest<HTMLTableElement>('table')
+  const rows = table ? Array.from(table.rows) : []
+  const index = cell.cellIndex
+  const width = rows[0]?.cells.length ?? 0
+  if (
+    !table ||
+    !host.contains(cell) ||
+    index < 0 ||
+    !rows.length ||
+    !fitsEditorTable(rows.length, width + 1)
+  )
+    return false
+  const header = table.tHead?.rows[0]
+  const align = header?.cells[index]?.getAttribute('align') ?? cell.getAttribute('align')
+  const added: HTMLTableCellElement[] = []
+  for (const row of rows) {
+    const source = row.cells[index]
+    if (!source) return false
+    const next = host.ownerDocument.createElement(source.tagName === 'TH' ? 'th' : 'td')
+    if (source.tagName === 'TH') next.scope = 'col'
+    if (align) next.setAttribute('align', align)
+    next.append(host.ownerDocument.createElement('br'))
+    added.push(next)
+  }
+  const place = (): void => {
+    rows.forEach((row, i) => {
+      const reference = row.cells[index + 1] ?? null
+      const next = added[i]
+      if (next) row.insertBefore(next, reference)
+    })
+    focusTableCell(host, added[0]!)
+  }
+  const undo = (): void => {
+    added.forEach((node) => node.remove())
+    focusTableCell(host, cell, true)
+  }
+  if (!recordManuscriptEdit(host, { redo: place, undo })) place()
+  return true
+}
+
+export function removeManuscriptTableColumn(
+  host: HTMLElement,
+  cell: HTMLTableCellElement
+): boolean {
+  const table = cell.closest<HTMLTableElement>('table')
+  const rows = table ? Array.from(table.rows) : []
+  const index = cell.cellIndex
+  if (!table || !host.contains(cell) || index < 0 || (rows[0]?.cells.length ?? 0) <= 1) return false
+  const removed = rows.map((row) => row.cells[index])
+  if (removed.some((node) => !node)) return false
+  const sourceRow = cell.parentElement as HTMLTableRowElement | null
+  const place = (): void => {
+    rows.forEach((_, i) => removed[i]?.remove())
+    const next = sourceRow?.cells[index] ?? sourceRow?.cells[index - 1]
+    if (next) focusTableCell(host, next)
+  }
+  const undo = (): void => {
+    rows.forEach((row, i) => {
+      const node = removed[i]
+      if (node) row.insertBefore(node, row.cells[index] ?? null)
+    })
+    focusTableCell(host, cell)
+  }
+  if (!recordManuscriptEdit(host, { redo: place, undo })) place()
+  return true
+}
+
+// Native Tab leaves the contenteditable host, which makes a GFM table impossible to edit
+// from the keyboard. Move through the table's cells in DOM order; Tab on the last cell adds
+// a body row, matching common table editors, and Shift+Tab on the first cell leaves the table.
+export function handleManuscriptTableTab(
+  host: HTMLElement,
+  backwards: boolean
+): 'moved' | 'added' | false {
+  const range = rangeIn(host)
+  const cell = range && elementAt(range.startContainer)?.closest<HTMLTableCellElement>('th,td')
+  const table = cell?.closest<HTMLTableElement>('table')
+  if (!range || !cell || !table || !host.contains(cell)) return false
+  const cells = Array.from(table.rows).flatMap((row) => Array.from(row.cells))
+  const index = cells.indexOf(cell)
+  if (index < 0) return false
+  const next = cells[index + (backwards ? -1 : 1)]
+  if (next) {
+    focusTableCell(host, next, backwards)
+    return 'moved'
+  }
+  if (backwards) {
+    const previous = table.previousElementSibling
+    host.focus({ preventScroll: true })
+    const selection = host.ownerDocument.getSelection()
+    const target = host.ownerDocument.createRange()
+    if (previous instanceof HTMLElement && previous.parentElement === host) {
+      target.selectNodeContents(previous)
+      target.collapse(false)
+    } else {
+      target.selectNodeContents(host)
+      target.collapse(true)
+    }
+    selection?.removeAllRanges()
+    selection?.addRange(target)
+    return 'moved'
+  }
+  const body = table.tBodies[0] ?? table.createTBody()
+  const last = table.rows[table.rows.length - 1]
+  const columns = last?.cells.length ?? 0
+  if (!columns) return false
+  const row = host.ownerDocument.createElement('tr')
+  for (let column = 0; column < columns; column++) {
+    const newCell = host.ownerDocument.createElement('td')
+    const align = last?.cells[column]?.getAttribute('align')
+    if (align) newCell.setAttribute('align', align)
+    newCell.append(host.ownerDocument.createElement('br'))
+    row.append(newCell)
+  }
+  const place = (): void => {
+    body.append(row)
+    focusTableCell(host, row.cells[0])
+  }
+  const recorded = recordManuscriptEdit(host, {
+    redo: place,
+    undo: () => {
+      row.remove()
+      focusTableCell(host, cell, true)
+    }
+  })
+  if (recorded) return 'added'
+  place()
+  return 'added'
+}
+
 function insertTable(
   host: HTMLElement,
   target: Range,
@@ -336,9 +485,107 @@ function taskEnter(host: HTMLElement, range: Range): boolean {
   })
 }
 
+function emptyQuoteLine(
+  host: HTMLElement,
+  range: Range
+): { line: HTMLElement; quote: HTMLElement } | null {
+  if (!range.collapsed) return null
+  const line = elementAt(range.startContainer)?.closest<HTMLElement>('p,div')
+  const quote = line?.parentElement
+  if (!line || !quote || quote.localName !== 'blockquote' || !host.contains(line)) return null
+  if (
+    line.textContent?.replace(/\u200b/g, '') ||
+    line.querySelector('input,ul,ol,table,pre,blockquote') ||
+    quote.lastElementChild !== line
+  )
+    return null
+  return { line, quote }
+}
+
+function trailingLinkLine(
+  host: HTMLElement,
+  range: Range
+): { line: HTMLElement; link: HTMLElement } | null {
+  if (!range.collapsed) return null
+  const link = linkAt(range)
+  if (!link || !host.contains(link) || !link.contains(range.startContainer)) return null
+  const line = link.closest<HTMLElement>('p,div,h1,h2,h3,h4,h5,h6')
+  if (!line || line.parentElement !== host) return null
+  const after = range.cloneRange()
+  after.selectNodeContents(link)
+  after.setStart(range.startContainer, range.startOffset)
+  if (after.toString().replace(/\u200b/g, '')) return null
+  // Enter at the absolute end of a link is the natural way to start the next paragraph. Native
+  // editing keeps that paragraph inside the link; leave the inline mark explicitly instead.
+  for (let current: Node | null = link; current && current !== line; current = current.parentNode) {
+    for (let sibling = current.nextSibling; sibling; sibling = sibling.nextSibling) {
+      if (sibling instanceof Element) return null
+      if (sibling instanceof Text && sibling.data.trim()) return null
+    }
+  }
+  return { line, link }
+}
+
+// A native Enter at the end of a blockquote keeps adding empty quoted lines. When the last
+// quoted line is empty, leave the quote and put the caret in a fresh root paragraph instead.
+export function handleManuscriptBlockquoteEnter(host: HTMLElement, range: Range): boolean {
+  const found = emptyQuoteLine(host, range)
+  if (!found) return false
+  const { line, quote } = found
+  const parent = quote.parentElement
+  if (!parent) return false
+  const next = quote.nextSibling
+  const paragraph = host.ownerDocument.createElement('p')
+  paragraph.append(host.ownerDocument.createElement('br'))
+  const place = (): void => {
+    line.remove()
+    if (!quote.childNodes.length) quote.remove()
+    parent.insertBefore(paragraph, next)
+    focusBlock(host, paragraph)
+  }
+  const undo = (): void => {
+    paragraph.remove()
+    if (!quote.parentNode) parent.insertBefore(quote, next)
+    quote.append(line)
+    focusBlock(host, line)
+  }
+  if (recordManuscriptEdit(host, { redo: place, undo })) return true
+  place()
+  return true
+}
+
+export function handleManuscriptLinkEnter(host: HTMLElement, range: Range): boolean {
+  const found = trailingLinkLine(host, range)
+  if (!found) return false
+  const { line, link } = found
+  const parent = line.parentElement
+  if (!parent) return false
+  const next = line.nextSibling
+  const paragraph = host.ownerDocument.createElement('p')
+  paragraph.append(host.ownerDocument.createElement('br'))
+  const place = (): void => {
+    parent.insertBefore(paragraph, next)
+    focusBlock(host, paragraph)
+  }
+  const undo = (): void => {
+    paragraph.remove()
+    host.focus({ preventScroll: true })
+    const selection = host.ownerDocument.getSelection()
+    const target = host.ownerDocument.createRange()
+    target.selectNodeContents(link)
+    target.collapse(false)
+    selection?.removeAllRanges()
+    selection?.addRange(target)
+  }
+  if (recordManuscriptEdit(host, { redo: place, undo })) return true
+  place()
+  return true
+}
+
 export function handleLiveMarkdownKeyDown(
   host: HTMLElement,
-  event: KeyboardEvent<HTMLElement>
+  event: KeyboardEvent<HTMLElement>,
+  options: { markdownOnly?: boolean } = {}
 ): boolean {
   const bypass = focusTab.delete(host)
   if (
@@ -365,9 +612,16 @@ export function handleLiveMarkdownKeyDown(
     if (event.key === 'Tab') {
       // The floating toolbar is the next Tab stop for selected prose; Escape then Tab also
       // lets keyboard users leave an indented paragraph or list without modifying it.
+      const style = getBlockStyle(host, range)
+      // Paragraph indentation has no Markdown representation. On a save-capable manuscript
+      // let native Tab navigate instead of creating an indent that Save must reject; lists
+      // still nest because that is expressible in Markdown.
+      const editorOnlyIndent =
+        options.markdownOnly && style !== 'ul' && style !== 'ol' && style !== 'task'
       if (
         bypass ||
-        (!range.collapsed && getBlockStyle(host, range) === 'p') ||
+        editorOnlyIndent ||
+        (!range.collapsed && style === 'p') ||
         !applyManuscriptIndent(host, range, event.shiftKey ? 'outdent' : 'indent')
       )
         return false
@@ -388,6 +642,14 @@ export function handleLiveMarkdownKeyDown(
     return true
   }
   if (range && taskEnter(host, range)) {
+    event.preventDefault()
+    return true
+  }
+  if (range && handleManuscriptBlockquoteEnter(host, range)) {
+    event.preventDefault()
+    return true
+  }
+  if (range && handleManuscriptLinkEnter(host, range)) {
     event.preventDefault()
     return true
   }

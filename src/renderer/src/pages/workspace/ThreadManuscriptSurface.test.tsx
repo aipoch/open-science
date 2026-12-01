@@ -145,6 +145,20 @@ describe('ThreadManuscriptSurface managed Markdown saving', () => {
     expect(onDirtyChange.mock.calls).toEqual([[true], [false]])
   })
 
+  it('refuses to save formatting that Markdown cannot represent', async () => {
+    setup()
+    const editor = await screen.findByRole('textbox', { name: 'Draft.md' })
+    editor.firstElementChild!.innerHTML = '<u>Unsupported</u>'
+    fireEvent.input(editor, { inputType: 'insertText', data: 'Unsupported' })
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    expect(window.api.managedFileVersions.saveTextEdit).not.toHaveBeenCalled()
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'Markdown cannot save underline, color, alignment or paragraph indentation. Remove it and try again.'
+    )
+  })
+
   it('reuses the same operation request after an uncertain save failure', async () => {
     const save = vi
       .fn<typeof window.api.managedFileVersions.saveTextEdit>()
@@ -201,6 +215,10 @@ describe('ThreadManuscriptSurface managed Markdown saving', () => {
 
     expect(await screen.findByRole('region', { name: 'Review' })).toBeTruthy()
     expect(screen.getAllByText('Draft.md').length).toBeGreaterThanOrEqual(1)
+    expect(
+      document.querySelector('.thread-manuscript-surface')?.getAttribute('data-thread-proposal')
+    ).toBe('')
+    expect(document.querySelector('.thread-manuscript-surface-editor')).toBeTruthy()
     expect(onDirtyChange).not.toHaveBeenCalled()
     expect(window.api.managedFileVersions.saveTextEdit).not.toHaveBeenCalled()
 

@@ -16,7 +16,7 @@ afterEach(() => {
   Reflect.deleteProperty(document, 'execCommand')
 })
 
-function setup(): {
+function setup(options: { markdownOnly?: boolean } = {}): {
   host: HTMLElement
   button: HTMLElement
   marker: HTMLElement
@@ -43,7 +43,12 @@ function setup(): {
             <pre data-markdown-source="">[source]</pre>
           </div>
         </div>
-        <ManuscriptBlockControls editor={editor} viewport={viewport} onChange={change} />
+        <ManuscriptBlockControls
+          editor={editor}
+          viewport={viewport}
+          onChange={change}
+          markdownOnly={options.markdownOnly}
+        />
       </div>
     )
   }
@@ -82,6 +87,16 @@ it('pins a nested table hit to its root and removes block move actions', async (
   expect(screen.queryByRole('menuitem', { name: 'Move block down' })).toBeNull()
   expect(screen.queryByRole('menuitem', { name: 'Paragraph' })).toBeNull()
   expect(Array.from(host.children)).toEqual(items)
+})
+
+it('omits editor-only formatting when the manuscript is saved as Markdown', async () => {
+  const { button, hover, items } = setup({ markdownOnly: true })
+  await hover(items[0])
+  fireEvent.click(button)
+  expect(screen.getByRole('group', { name: 'Convert to' })).toBeTruthy()
+  expect(screen.queryByRole('menuitem', { name: 'Alignment and indentation' })).toBeNull()
+  expect(screen.queryByRole('menuitem', { name: 'Color' })).toBeNull()
+  expect(screen.getByRole('menuitem', { name: 'Add below' })).toBeTruthy()
 })
 
 it('opens from keyboard focus using the caret owner and limits styles to text blocks', async () => {

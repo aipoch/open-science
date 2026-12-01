@@ -2718,6 +2718,7 @@
     "Save": "저장",
     "Save and sign in": "저장하고 로그인",
     "Save changes": "변경사항 저장",
+    "Markdown cannot save underline, color, alignment or paragraph indentation. Remove it and try again.": "Markdown은 밑줄, 색상, 정렬 또는 단락 들여쓰기를 저장할 수 없습니다. 서식을 제거한 후 다시 시도하세요.",
     "Save one .ipynb per data kernel ({{count}} files) to a chosen directory._other": "데이터 커널마다 .ipynb 파일 하나를 선택한 디렉터리에 저장합니다(총 {{count}}개).",
     "Saved": "저장됨",
     "Saved conversation data was damaged": "저장된 대화 데이터가 손상됨",
@@ -9077,6 +9078,8 @@
     "Show original preview": "원본 미리보기",
     "Open manuscript editor": "원고 편집기 열기",
     "Block actions": "블록 작업",
-    "Add below": "아래에 추가"
+    "Add below": "아래에 추가",
+    "Add column right": "오른쪽에 열 추가",
+    "Delete column": "열 삭제"
   }
 }

@@ -28,10 +28,15 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
-import { blockMoveHistory, focusBlock } from './block-move-history'
+import { blockMoveHistory, focusBlock, recordManuscriptEdit } from './block-move-history'
 import { applyBlockStyle, applyManuscriptIndent, getManuscriptIndentState } from './block-format'
 import { blockIcons } from './block-icons'
-import { insertManuscriptTable } from './live-markdown'
+import {
+  addManuscriptTableColumn,
+  insertManuscriptTable,
+  manuscriptTableCellAtSelection,
+  removeManuscriptTableColumn
+} from './live-markdown'
 import { ManuscriptColors } from './ManuscriptColors'
 import './ManuscriptBlockControls.css'
 
@@ -40,6 +45,7 @@ type Props = {
   viewport: RefObject<HTMLDivElement | null>
   onChange: () => void
   onAskAI?: (quote: string) => void
+  markdownOnly?: boolean
 }
 
 const blockTags = 'p,div,h1,h2,h3,h4,h5,h6,pre,blockquote,ul,ol,table,hr'
@@ -72,7 +78,8 @@ export default function ManuscriptBlockControls({
   editor,
   viewport,
   onChange,
-  onAskAI
+  onAskAI,
+  markdownOnly = false
 }: Props): React.JSX.Element {
   const { t } = useTranslation()
   const handle = useRef<HTMLButtonElement>(null)
@@ -250,6 +257,37 @@ export default function ManuscriptBlockControls({
       offered?.scrollIntoView?.({ block: 'nearest' })
       position(offered)
     }
+    function keyboardMove(event: KeyboardEvent): void {
+      if (
+        event.defaultPrevented ||
+        !event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        gesture ||
+        menuOwner.current ||
+        composing.current ||
+        host.hasAttribute('aria-activedescendant') ||
+        (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')
+      )
+        return
+      const source = target.current
+      if (!source || source.parentNode !== host) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (
+        (event.key === 'ArrowUp' && !source.previousSibling) ||
+        (event.key === 'ArrowDown' && !source.nextSibling)
+      )
+        return
+      const to =
+        event.key === 'ArrowUp' ? source.previousSibling : (source.nextSibling?.nextSibling ?? null)
+      if (!history.current?.move(source, to)) return
+      offered = source
+      position(source)
+      button.focus({ preventScroll: true })
+      changed.current()
+    }
     function down(event: PointerEvent): void {
       const source = target.current
       if (
@@ -262,7 +300,6 @@ export default function ManuscriptBlockControls({
       )
         return
       event.preventDefault() // Radix normally opens on pointerdown; wait to distinguish a drag.
-      if (menuOwner.current) openMenu(false)
       suppressClick.current = false
       gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, source, dragging: false }
       button.setPointerCapture(event.pointerId)
@@ -271,6 +308,9 @@ export default function ManuscriptBlockControls({
       if (gesture?.id !== event.pointerId || !gesture) return
       if (!gesture.dragging && Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) < 5)
         return
+      // Keep a menu opened by hover when the author simply clicks the handle. A deliberate drag
+      // still closes it before moving the block.
+      if (!gesture.dragging && menuOwner.current) openMenu(false)
       gesture.dragging = suppressClick.current = true
       button.dataset.dragging = ''
       point = { x: event.clientX, y: event.clientY }
@@ -328,6 +368,7 @@ export default function ManuscriptBlockControls({
     button.addEventListener('pointerup', up, { signal })
     button.addEventListener('pointercancel', cancel, { signal })
     button.addEventListener('lostpointercapture', cancel, { signal })
+    button.addEventListener('keydown', keyboardMove, { signal })
     host.addEventListener('blur', rememberCaret, { signal })
     host.addEventListener('input', reset, { signal })
     host.addEventListener('pointerdown', reset, { signal })
@@ -493,6 +534,9 @@ export default function ManuscriptBlockControls({
         quote: 'blockquote',
         code: 'pre'
       } as const
+      const parent = menu.parentNode
+      if (!parent) return
+      const anchor = menu.nextSibling
       const next = host.ownerDocument.createElement(tags[kind])
       if (kind === 'bulleted' || kind === 'numbered' || kind === 'task') {
         const item = host.ownerDocument.createElement('li')
@@ -510,9 +554,55 @@ export default function ManuscriptBlockControls({
       } else {
         next.append(host.ownerDocument.createElement('br'))
       }
-      menu.after(next)
-      focusBlock(host, next)
+      const place = (): void => {
+        parent.insertBefore(next, anchor?.parentNode === parent ? anchor : null)
+        focusBlock(host, next)
+      }
+      const undo = (): void => {
+        next.remove()
+        focusBlock(host, menu)
+      }
+      if (!recordManuscriptEdit(host, { redo: place, undo })) place()
     }
+    edited.current = true
+    changed.current()
+    menuOwner.current = null
+    setMenu(null)
+  }
+
+  const tableCell =
+    menu?.matches('table') && editor.current ? manuscriptTableCellAtSelection(editor.current) : null
+  const table = tableCell?.closest<HTMLTableElement>('table') ?? null
+  const canDeleteColumn = Boolean(table && (table.rows[0]?.cells.length ?? 0) > 1)
+
+  function addTableColumn(): void {
+    const host = editor.current
+    if (
+      !host ||
+      !menu ||
+      menu.parentNode !== host ||
+      !tableCell ||
+      tableCell.closest('table') !== menu
+    )
+      return
+    if (!addManuscriptTableColumn(host, tableCell)) return
+    edited.current = true
+    changed.current()
+    menuOwner.current = null
+    setMenu(null)
+  }
+
+  function deleteTableColumn(): void {
+    const host = editor.current
+    if (
+      !host ||
+      !menu ||
+      menu.parentNode !== host ||
+      !tableCell ||
+      tableCell.closest('table') !== menu
+    )
+      return
+    if (!removeManuscriptTableColumn(host, tableCell)) return
     edited.current = true
     changed.current()
     menuOwner.current = null
@@ -528,6 +618,7 @@ export default function ManuscriptBlockControls({
             ref={handle}
             className="ms-block-handle"
             aria-label={t('Block actions')}
+            aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
             onClick={(event) => {
               if (!menu && (!suppressClick.current || event.detail === 0)) openMenu(true)
             }}
@@ -556,6 +647,24 @@ export default function ManuscriptBlockControls({
                 <DropdownMenuItem onSelect={sendBlockToChat}>
                   <Send size={15} />
                   {t('Send to chat')}
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+              <DropdownMenuSeparator />
+            </>
+          )}
+          {menu?.matches('table') && (
+            <>
+              <DropdownMenuGroup>
+                <DropdownMenuItem disabled={!tableCell} onSelect={addTableColumn}>
+                  <Plus size={15} />
+                  {t('Add column right')}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={!tableCell || !canDeleteColumn}
+                  onSelect={deleteTableColumn}
+                >
+                  <Trash2 size={15} />
+                  {t('Delete column')}
                 </DropdownMenuItem>
               </DropdownMenuGroup>
               <DropdownMenuSeparator />
@@ -591,62 +700,66 @@ export default function ManuscriptBlockControls({
               ))}
             </div>
           )}
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger>
-              <AlignLeft size={15} />
-              <span>{t('Alignment and indentation')}</span>
-              <ChevronRight size={15} aria-hidden="true" />
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent className="ms-block-align-menu">
-              {(
-                [
-                  ['justifyLeft', AlignLeft, 'Align left'],
-                  ['justifyCenter', AlignCenter, 'Align center'],
-                  ['justifyRight', AlignRight, 'Align right'],
-                  ['justifyFull', AlignJustify, 'Justify']
-                ] as const
-              ).map(([command, Icon, label]) => (
-                <DropdownMenuItem key={command} onSelect={() => applyBlockCommand(command)}>
-                  <Icon size={16} aria-hidden="true" />
-                  <span>{t(label)}</span>
-                </DropdownMenuItem>
-              ))}
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                disabled={!canIndent('indent')}
-                onSelect={() => applyBlockCommand('indent')}
-              >
-                <IndentIncrease size={16} aria-hidden="true" />
-                <span>{t('Increase indent')}</span>
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                disabled={!canIndent('outdent')}
-                onSelect={() => applyBlockCommand('outdent')}
-              >
-                <IndentDecrease size={16} aria-hidden="true" />
-                <span>{t('Decrease indent')}</span>
-              </DropdownMenuItem>
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger>
-              <Palette size={15} />
-              <span>{t('Color')}</span>
-              <ChevronRight size={15} aria-hidden="true" />
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent
-              className="ms-block-color-menu"
-              onPointerDown={(event) => event.stopPropagation()}
-            >
-              <ManuscriptColors
-                ink={colors.ink}
-                fill={colors.fill}
-                dark={colors.dark}
-                apply={applyColor}
-                reset={() => applyColor('resetColors', '')}
-              />
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
+          {!markdownOnly && (
+            <>
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger>
+                  <AlignLeft size={15} />
+                  <span>{t('Alignment and indentation')}</span>
+                  <ChevronRight size={15} aria-hidden="true" />
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="ms-block-align-menu">
+                  {(
+                    [
+                      ['justifyLeft', AlignLeft, 'Align left'],
+                      ['justifyCenter', AlignCenter, 'Align center'],
+                      ['justifyRight', AlignRight, 'Align right'],
+                      ['justifyFull', AlignJustify, 'Justify']
+                    ] as const
+                  ).map(([command, Icon, label]) => (
+                    <DropdownMenuItem key={command} onSelect={() => applyBlockCommand(command)}>
+                      <Icon size={16} aria-hidden="true" />
+                      <span>{t(label)}</span>
+                    </DropdownMenuItem>
+                  ))}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    disabled={!canIndent('indent')}
+                    onSelect={() => applyBlockCommand('indent')}
+                  >
+                    <IndentIncrease size={16} aria-hidden="true" />
+                    <span>{t('Increase indent')}</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    disabled={!canIndent('outdent')}
+                    onSelect={() => applyBlockCommand('outdent')}
+                  >
+                    <IndentDecrease size={16} aria-hidden="true" />
+                    <span>{t('Decrease indent')}</span>
+                  </DropdownMenuItem>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger>
+                  <Palette size={15} />
+                  <span>{t('Color')}</span>
+                  <ChevronRight size={15} aria-hidden="true" />
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent
+                  className="ms-block-color-menu"
+                  onPointerDown={(event) => event.stopPropagation()}
+                >
+                  <ManuscriptColors
+                    ink={colors.ink}
+                    fill={colors.fill}
+                    dark={colors.dark}
+                    apply={applyColor}
+                    reset={() => applyColor('resetColors', '')}
+                  />
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            </>
+          )}
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={() => applyBlockCommand('cut')}>
             <Scissors size={15} />
@@ -659,12 +772,26 @@ export default function ManuscriptBlockControls({
           <DropdownMenuItem
             onSelect={() => {
               if (!menu || !editor.current) return
-              const next = menu.nextElementSibling ?? menu.previousElementSibling
-              menu.remove()
-              editor.current.focus({ preventScroll: true })
-              if (next instanceof HTMLElement) focusBlock(editor.current, next)
+              const host = editor.current
+              const parent = menu.parentNode
+              if (!parent) return
+              const anchor = menu.nextSibling
+              const neighbor = menu.nextElementSibling ?? menu.previousElementSibling
+              const remove = (): void => {
+                menu.remove()
+                host.focus({ preventScroll: true })
+                if (neighbor instanceof HTMLElement && neighbor.parentNode === parent)
+                  focusBlock(host, neighbor)
+              }
+              const restore = (): void => {
+                parent.insertBefore(menu, anchor?.parentNode === parent ? anchor : null)
+                focusBlock(host, menu)
+              }
+              if (!recordManuscriptEdit(host, { redo: remove, undo: restore })) remove()
               edited.current = true
               changed.current()
+              menuOwner.current = null
+              setMenu(null)
             }}
           >
             <Trash2 size={15} />

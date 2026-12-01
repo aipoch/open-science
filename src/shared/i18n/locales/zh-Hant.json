@@ -2802,6 +2802,7 @@
     "Save": "儲存",
     "Save and sign in": "儲存並登入",
     "Save changes": "儲存變更",
+    "Markdown cannot save underline, color, alignment or paragraph indentation. Remove it and try again.": "Markdown 無法儲存底線、顏色、對齊或段落縮排。請先移除這些格式，再重試。",
     "Save one .ipynb per data kernel ({{count}} files) to a chosen directory._other": "將每個資料核心的 .ipynb 分別儲存到所選目錄（共 {{count}} 個檔案）。",
     "Saved": "已儲存",
     "Saved conversation data was damaged": "已儲存的對話資料已損壞",
@@ -9079,6 +9080,8 @@
     "Show original preview": "檢視原始檔案預覽",
     "Open manuscript editor": "開啟文稿編輯器",
     "Block actions": "區塊操作",
-    "Add below": "在下方新增"
+    "Add below": "在下方新增",
+    "Add column right": "在右側新增欄",
+    "Delete column": "刪除欄"
   }
 }

@@ -45,6 +45,7 @@ type Props = {
   fill: string
   dark: boolean
   indentState: { indent: boolean; outdent: boolean }
+  markdownOnly?: boolean
   changeStyle: (style: ManuscriptBlockStyle) => void
   command: (name: string, value?: string) => void
   editLink: (value: string | null) => void
@@ -80,6 +81,7 @@ export default function ManuscriptToolbar({
   fill,
   dark,
   indentState,
+  markdownOnly = false,
   changeStyle,
   command,
   editLink,
@@ -89,6 +91,9 @@ export default function ManuscriptToolbar({
   const { t } = useTranslation()
   const alignLabels = [t('Align left'), t('Align center'), t('Align right'), t('Justify')]
   const markLabels = [t('Bold'), t('Strikethrough'), t('Italic'), t('Underline')]
+  const markEntries = markCommands
+    .map((cmd, i) => ({ cmd, Icon: markIcons[i], label: markLabels[i] }))
+    .filter(({ cmd }) => !markdownOnly || cmd !== 'underline')
   const index = alignCommands.findIndex((cmd) => marks.includes(cmd))
   const AlignIcon = alignIcons[Math.max(index, 0)]
   const BlockIcon = block && block !== 'mixed' ? icons[block] : Type
@@ -220,75 +225,74 @@ export default function ManuscriptToolbar({
                 </Menu.Content>
               </Menu.Portal>
             </Menu.Root>
-            <Menu.Root
-              modal={false}
-              open={panel === 'layout'}
-              onOpenChange={(open) => setPanel(open ? 'layout' : null)}
-            >
-              {menuTrigger(t('Alignment and indentation'), AlignIcon)}
-              <Menu.Portal container={container}>
-                <Menu.Content
-                  {...placement}
-                  {...dismiss}
-                  className="ms-tool-popup ms-tool-menu"
-                  aria-label={t('Alignment and indentation')}
-                >
-                  <Menu.RadioGroup value={alignCommands[index] ?? ''}>
-                    {alignCommands.map((cmd, i) => {
-                      const Icon = alignIcons[i]
-                      return (
-                        <Menu.RadioItem
-                          key={cmd}
-                          value={cmd}
-                          className="ms-menu-item"
-                          onSelect={() => command(cmd)}
-                        >
-                          <Icon />
-                          <span>{alignLabels[i]}</span>
-                          <Menu.ItemIndicator>
-                            <Check />
-                          </Menu.ItemIndicator>
-                        </Menu.RadioItem>
-                      )
-                    })}
-                  </Menu.RadioGroup>
-                  <Menu.Separator className="ms-menu-sep" />
-                  <Menu.Item
-                    className="ms-menu-item"
-                    disabled={!indentState.indent}
-                    onSelect={() => command('indent')}
+            {!markdownOnly && (
+              <Menu.Root
+                modal={false}
+                open={panel === 'layout'}
+                onOpenChange={(open) => setPanel(open ? 'layout' : null)}
+              >
+                {menuTrigger(t('Alignment and indentation'), AlignIcon)}
+                <Menu.Portal container={container}>
+                  <Menu.Content
+                    {...placement}
+                    {...dismiss}
+                    className="ms-tool-popup ms-tool-menu"
+                    aria-label={t('Alignment and indentation')}
                   >
-                    <IndentIncrease />
-                    <span>{t('Increase indent')}</span>
-                  </Menu.Item>
-                  <Menu.Item
-                    className="ms-menu-item"
-                    disabled={!indentState.outdent}
-                    onSelect={() => command('outdent')}
-                  >
-                    <IndentDecrease />
-                    <span>{t('Decrease indent')}</span>
-                  </Menu.Item>
-                </Menu.Content>
-              </Menu.Portal>
-            </Menu.Root>
+                    <Menu.RadioGroup value={alignCommands[index] ?? ''}>
+                      {alignCommands.map((cmd, i) => {
+                        const Icon = alignIcons[i]
+                        return (
+                          <Menu.RadioItem
+                            key={cmd}
+                            value={cmd}
+                            className="ms-menu-item"
+                            onSelect={() => command(cmd)}
+                          >
+                            <Icon />
+                            <span>{alignLabels[i]}</span>
+                            <Menu.ItemIndicator>
+                              <Check />
+                            </Menu.ItemIndicator>
+                          </Menu.RadioItem>
+                        )
+                      })}
+                    </Menu.RadioGroup>
+                    <Menu.Separator className="ms-menu-sep" />
+                    <Menu.Item
+                      className="ms-menu-item"
+                      disabled={!indentState.indent}
+                      onSelect={() => command('indent')}
+                    >
+                      <IndentIncrease />
+                      <span>{t('Increase indent')}</span>
+                    </Menu.Item>
+                    <Menu.Item
+                      className="ms-menu-item"
+                      disabled={!indentState.outdent}
+                      onSelect={() => command('outdent')}
+                    >
+                      <IndentDecrease />
+                      <span>{t('Decrease indent')}</span>
+                    </Menu.Item>
+                  </Menu.Content>
+                </Menu.Portal>
+              </Menu.Root>
+            )}
             <i className="ms-tool-divider" />
-            {markCommands.map((cmd, i) => {
-              const Icon = markIcons[i]
-              return (
-                <Hint key={cmd} label={markLabels[i]}>
-                  <button
-                    type="button"
-                    aria-label={markLabels[i]}
-                    aria-pressed={marks.includes(cmd)}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => command(cmd)}
-                  >
-                    <Icon size={16} />
-                  </button>
-                </Hint>
-              )
-            })}
+            {markEntries.map(({ cmd, Icon, label }) => (
+              <Hint key={cmd} label={label}>
+                <button
+                  type="button"
+                  aria-label={label}
+                  aria-pressed={marks.includes(cmd)}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => command(cmd)}
+                >
+                  <Icon size={16} />
+                </button>
+              </Hint>
+            ))}
             <Hint label={t('Link')}>
               <button
                 type="button"
@@ -303,38 +307,40 @@ export default function ManuscriptToolbar({
                 <Link2 size={16} />
               </button>
             </Hint>
-            <Popover.Root
-              modal={false}
-              open={panel === 'color'}
-              onOpenChange={(open) => setPanel(open ? 'color' : null)}
-            >
-              <Hint label={t('Text and background color')}>
-                <Popover.Trigger type="button" aria-label={t('Text and background color')}>
-                  <Baseline
-                    size={17}
-                    style={{ color: ink || undefined, backgroundColor: fill || undefined }}
-                  />
-                  <ChevronDown size={12} />
-                </Popover.Trigger>
-              </Hint>
-              <Popover.Portal container={container}>
-                <Popover.Content
-                  {...placement}
-                  {...dismiss}
-                  align="end"
-                  className="ms-tool-popup ms-color-popup"
-                  aria-label={t('Text and background color')}
-                >
-                  <ManuscriptColors
-                    ink={ink}
-                    fill={fill}
-                    dark={dark}
-                    apply={command}
-                    reset={() => command('resetColors')}
-                  />
-                </Popover.Content>
-              </Popover.Portal>
-            </Popover.Root>
+            {!markdownOnly && (
+              <Popover.Root
+                modal={false}
+                open={panel === 'color'}
+                onOpenChange={(open) => setPanel(open ? 'color' : null)}
+              >
+                <Hint label={t('Text and background color')}>
+                  <Popover.Trigger type="button" aria-label={t('Text and background color')}>
+                    <Baseline
+                      size={17}
+                      style={{ color: ink || undefined, backgroundColor: fill || undefined }}
+                    />
+                    <ChevronDown size={12} />
+                  </Popover.Trigger>
+                </Hint>
+                <Popover.Portal container={container}>
+                  <Popover.Content
+                    {...placement}
+                    {...dismiss}
+                    align="end"
+                    className="ms-tool-popup ms-color-popup"
+                    aria-label={t('Text and background color')}
+                  >
+                    <ManuscriptColors
+                      ink={ink}
+                      fill={fill}
+                      dark={dark}
+                      apply={command}
+                      reset={() => command('resetColors')}
+                    />
+                  </Popover.Content>
+                </Popover.Portal>
+              </Popover.Root>
+            )}
           </div>
         )}
       </div>

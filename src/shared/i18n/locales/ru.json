@@ -2816,6 +2816,7 @@
     "Save": "Сохранить",
     "Save and sign in": "Сохранить и войти",
     "Save changes": "Сохранить изменения",
+    "Markdown cannot save underline, color, alignment or paragraph indentation. Remove it and try again.": "Markdown не может сохранить подчёркивание, цвет, выравнивание или отступ абзаца. Удалите форматирование и повторите попытку.",
     "Save one .ipynb per data kernel ({{count}} files) to a chosen directory._one": "Сохранить по одному .ipynb для каждого ядра данных ({{count}} файл) в выбранную папку.",
     "Save one .ipynb per data kernel ({{count}} files) to a chosen directory._few": "Сохранить по одному .ipynb для каждого ядра данных ({{count}} файла) в выбранную папку.",
     "Save one .ipynb per data kernel ({{count}} files) to a chosen directory._many": "Сохранить по одному .ipynb для каждого ядра данных ({{count}} файлов) в выбранную папку.",
@@ -9596,6 +9597,8 @@
     "Show original preview": "Показать исходный документ",
     "Open manuscript editor": "Открыть редактор рукописи",
     "Block actions": "Действия с блоком",
-    "Add below": "Добавить ниже"
+    "Add below": "Добавить ниже",
+    "Add column right": "Добавить столбец справа",
+    "Delete column": "Удалить столбец"
   }
 }

@@ -2711,6 +2711,7 @@
     "Save": "保存",
     "Save and sign in": "保存してサインイン",
     "Save changes": "変更を保存",
+    "Markdown cannot save underline, color, alignment or paragraph indentation. Remove it and try again.": "Markdown では下線、色、配置、段落インデントを保存できません。書式を削除してから再試行してください。",
     "Save one .ipynb per data kernel ({{count}} files) to a chosen directory._other": "データカーネルごとに 1 つの .ipynb ({{count}} ファイル) を選択したディレクトリに保存します。",
     "Saved": "保存済み",
     "Saved conversation data was damaged": "保存された会話データが破損しました",
@@ -9079,6 +9080,8 @@
     "Show original preview": "元のファイルをプレビュー",
     "Open manuscript editor": "原稿エディターを開く",
     "Block actions": "ブロックの操作",
-    "Add below": "下に追加"
+    "Add below": "下に追加",
+    "Add column right": "右に列を追加",
+    "Delete column": "列を削除"
   }
 }
