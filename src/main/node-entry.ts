@@ -838,7 +838,9 @@ async function main(): Promise<void> {
           if (
             runtime.hasActivePackageTransfer() ||
             runtime.getActiveSettingsInstallId() ||
-            ['running', 'awaiting-selection', 'cancelling'].includes(packageOperation?.state ?? '') ||
+            ['running', 'awaiting-selection', 'cancelling'].includes(
+              packageOperation?.state ?? ''
+            ) ||
             packageOperation?.cleanupPending
           )
             return 'installation_busy'

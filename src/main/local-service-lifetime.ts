@@ -25,11 +25,7 @@ export type AppLeaveAttempt = { attemptId: string; deadlineAt: number }
 export type AppLeaveOptions = Partial<AppLeaveAttempt> & { detachOnDisconnect?: boolean }
 export type AppLeaveResult = ServiceLifetimeSnapshot & { scopeChanged?: true }
 export type ServiceRestartAdmission =
-  | 'idle'
-  | 'active'
-  | 'unknown'
-  | 'desktop_owned'
-  | 'installation_busy'
+  'idle' | 'active' | 'unknown' | 'desktop_owned' | 'installation_busy'
 type GuardedStopResult =
   | { lifetime: ServiceLifetimeSnapshot }
   | {

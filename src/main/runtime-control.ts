@@ -106,7 +106,10 @@ export async function startRuntimeControl(
         response.writeHead(400).end()
         return
       }
-      if (url.pathname === '/service/stop-if-idle' || url.pathname === '/service/stop-for-restart') {
+      if (
+        url.pathname === '/service/stop-if-idle' ||
+        url.pathname === '/service/stop-for-restart'
+      ) {
         const { inspectRestart, holdRestartAdmission } = service
         if (!inspectRestart || !holdRestartAdmission || !service.lifetime.stopForRestart) {
           response.writeHead(404).end()
