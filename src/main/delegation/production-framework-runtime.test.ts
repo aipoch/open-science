@@ -15,6 +15,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
   rm,
   stat,
   symlink,
@@ -1313,7 +1314,8 @@ it.each([
   'malformed-config',
   'unsafe-file-policy',
   'capability-failure',
-  'construction-failure'
+  'construction-failure',
+  'shared-construction-failure'
 ] as const)(
   'fails %s without spawning a child process and cleans only the failed Attempt runtime directory',
   async (failure) => {
@@ -1333,7 +1335,9 @@ it.each([
       }
     ]
     const createRuntime = vi.spyOn(runtimeComposition, 'createAcpRuntime')
-    if (failure === 'construction-failure')
+    const shared = failure === 'shared-construction-failure'
+    const constructionFailure = shared || failure === 'construction-failure'
+    if (constructionFailure)
       createRuntime.mockImplementation(() => {
         throw new Error('Runtime construction failed')
       })
@@ -1357,6 +1361,7 @@ it.each([
       const frameworks = createProductionDelegatedFrameworkRuntime({
         capacity: 1,
         dataRoot,
+        shareDelegateRuntimes: shared,
         runtime: { settingsService: {} } as never,
         notebookRpcServer: () => ({ issueDelegatedNotebookConnection: capability }) as never,
         readSession: async () => delegatedSession('opencode')
@@ -1405,9 +1410,14 @@ it.each([
         )
       ).rejects.toMatchObject({ code: 'ENOENT' })
       expect(String(failureResult).length).toBeLessThan(1024)
-      expect(createRuntime).toHaveBeenCalledTimes(failure === 'construction-failure' ? 1 : 0)
+      expect(createRuntime).toHaveBeenCalledTimes(constructionFailure ? 1 : 0)
+      if (shared) {
+        await expect(
+          readdir(join(dataRoot, 'delegation', 'project-1', 'session-opencode', 'shared-runtimes'))
+        ).resolves.toEqual([])
+      }
       expect(revoke).toHaveBeenCalledTimes(
-        failure === 'unsafe-file-policy' || failure === 'construction-failure' ? 1 : 0
+        failure === 'unsafe-file-policy' || constructionFailure ? 1 : 0
       )
       await expect(
         readFile(

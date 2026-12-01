@@ -1,6 +1,16 @@
+import type { AcpRuntimeEvent } from '../../shared/acp'
+import type { AcpPermissionRequest } from '../../shared/acp-permission-contract'
 import type { NotebookExecutionIntent } from '../notebook/execution-intent'
 import type { NotebookRpcConnection } from '../notebook/mcp-server'
-import type { AcpRuntimeCallbacks } from './runtime-contract'
+
+export type SessionRuntimeCallbacks = {
+  onEvent?: (event: AcpRuntimeEvent) => void
+  onPermissionRequest?: (request: AcpPermissionRequest) => void
+  onPromptStarted?: (sessionId: string, turnToken: string, promptAttemptId?: string) => void
+  // The provider accepted the request and produced its first update or terminal response.
+  onProviderPromptAccepted?: (sessionId: string, promptAttemptId?: string) => void
+  onPromptEnded?: (sessionId: string, turnToken: string) => void
+}
 
 /**
  * Everything a delegated Attempt needs that the Agent runtime cannot share between Sessions.
@@ -22,7 +32,7 @@ export type DelegateSessionContext = Readonly<{
   /** Permission grants resolve against the Attempt, not the originating app Session. */
   permissionGrant: Readonly<{ projectId: string; sessionId: string }>
   /** Events for this Attempt's listeners; the shared runtime dispatches by provider Session id. */
-  callbacks?: AcpRuntimeCallbacks
+  callbacks?: SessionRuntimeCallbacks
 }>
 
 /**

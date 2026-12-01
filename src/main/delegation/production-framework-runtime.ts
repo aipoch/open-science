@@ -212,59 +212,68 @@ const createProductionDelegatedFrameworkRuntime = (
         async create(key) {
           const config = sharedConfigs.get(key)
           if (!config) throw new Error('Shared delegate runtime configuration is unavailable.')
-          await mkdir(config.home, { recursive: true, mode: 0o700 })
-          const prepared = await prepareOpenCodeRuntime(config.backend, config.home)
-          const backend = config.specialistProfileId
-            ? await prepareSharedOpenCodeSpecialist(
-                prepared.backend,
-                config.home,
-                await resolveSpecialistScope(config.specialistProfileId)
-              )
-            : prepared.backend
-          const sessions = new DelegateSessionRegistry()
-          const sharedId = `shared-runtime-${key.slice(0, 32)}`
-          const spawnProcess = ownership.createProcessSpawner({
-            projectId: config.projectId,
-            sessionId: config.sessionId,
-            frameId: sharedId,
-            attemptId: sharedId,
-            frameworkId: config.frameworkId
-          })
-          const runtime = createAcpRuntime({
-            ...options.runtime,
-            // A lost connection makes the process unusable for later Attempts; never hand it out
-            // again. Attempts still attached fail through their own runtime callbacks.
-            onDisconnected: () => {
-              void sharedRuntimes.evict(key)
-              options.runtime.onDisconnected?.()
-            },
-            notebookRpcServer: options.notebookRpcServer(),
-            fixedBackend: withDelegatedChildContext(backend),
-            delegateSessions: sessions,
-            delegatedRuntimeHome: config.home,
-            spawnProcess,
-            spawnAgent: () =>
-              backend.framework.spawn({
-                executablePath: backend.executablePath,
-                args: backend.args ?? [],
-                env: backend.env,
-                proxyEnvironmentMode: backend.proxyEnvironmentMode,
-                spawnProcess
-              })
-          })
-          const value: SharedOpenCodeRuntime = { runtime, sessions, home: config.home }
-          return {
-            value,
-            async dispose() {
-              try {
-                await runtime.shutdownForQuit()
-              } catch {
-                // Process ownership still carries the receipt; recovery reaps it after a restart.
+          let prepared: PreparedOpenCodeRuntime | undefined
+          const releasePreparation = async (): Promise<void> => {
+            prepared?.dispose()
+            await makeRuntimeCopyRemovable(config.home)
+            await rm(config.home, { recursive: true, force: true })
+          }
+          try {
+            await mkdir(config.home, { recursive: true, mode: 0o700 })
+            prepared = await prepareOpenCodeRuntime(config.backend, config.home)
+            const backend = config.specialistProfileId
+              ? await prepareSharedOpenCodeSpecialist(
+                  prepared.backend,
+                  config.home,
+                  await resolveSpecialistScope(config.specialistProfileId)
+                )
+              : prepared.backend
+            const sessions = new DelegateSessionRegistry()
+            const sharedId = `shared-runtime-${key.slice(0, 32)}`
+            const spawnProcess = ownership.createProcessSpawner({
+              projectId: config.projectId,
+              sessionId: config.sessionId,
+              frameId: sharedId,
+              attemptId: sharedId,
+              frameworkId: config.frameworkId
+            })
+            const runtime = createAcpRuntime({
+              ...options.runtime,
+              // A lost connection makes the process unusable for later Attempts; never hand it out
+              // again. Attempts still attached fail through their own runtime callbacks.
+              onDisconnected: () => {
+                void sharedRuntimes.evict(key)
+                options.runtime.onDisconnected?.()
+              },
+              notebookRpcServer: options.notebookRpcServer(),
+              fixedBackend: withDelegatedChildContext(backend),
+              delegateSessions: sessions,
+              delegatedRuntimeHome: config.home,
+              spawnProcess,
+              spawnAgent: () =>
+                backend.framework.spawn({
+                  executablePath: backend.executablePath,
+                  args: backend.args ?? [],
+                  env: backend.env,
+                  proxyEnvironmentMode: backend.proxyEnvironmentMode,
+                  spawnProcess
+                })
+            })
+            const value: SharedOpenCodeRuntime = { runtime, sessions, home: config.home }
+            return {
+              value,
+              async dispose() {
+                try {
+                  await runtime.shutdownForQuit()
+                } catch {
+                  // Process ownership still carries the receipt; recovery reaps it after a restart.
+                }
+                await releasePreparation()
               }
-              prepared.dispose()
-              await makeRuntimeCopyRemovable(config.home)
-              await rm(config.home, { recursive: true, force: true })
             }
+          } catch (error) {
+            await releasePreparation()
+            throw error
           }
         }
       })

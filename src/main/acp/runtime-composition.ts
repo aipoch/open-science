@@ -508,8 +508,11 @@ const createAcpRuntime = ({
     () => getProjectDbClient(resolveConfigRoot()),
     configRoot
   )
+  const delegateMode = Boolean(delegatedNotebookConnection || delegateSessions)
+  const delegateNotebookFor = (sessionId: string): typeof delegatedNotebookConnection =>
+    delegateSessions?.lookup(sessionId)?.notebook ?? delegatedNotebookConnection
   const runtimeSessionOwner =
-    !delegatedNotebookConnection && sessionPersistenceCoordinator && finalizeRuntimeArtifacts
+    !delegateMode && sessionPersistenceCoordinator && finalizeRuntimeArtifacts
       ? new RuntimeSessionOwner({
           loadSession: (scope) =>
             sessionPersistenceCoordinator.loadSessionForContinuation(
@@ -589,9 +592,6 @@ const createAcpRuntime = ({
         }
       }
     : undefined
-  // A shared delegate runtime has no runtime-wide notebook route, but it is still a delegated
-  // runtime for every capability decision below.
-  const delegateMode = Boolean(delegatedNotebookConnection || delegateSessions)
   const clientCallbacks = delegateCallbacks ?? runtimeCallbacks ?? defaultCallbacks
   const codexTransportFallbackLog = new CodexTransportFallbackLogObserver()
   const rememberCodexHttps = (): void => {
@@ -1071,37 +1071,43 @@ const createAcpRuntime = ({
           resolveExecutionIntent: (scope, promptId) =>
             notebookRpcServer.resolveExecutionIntent(scope, promptId),
           canOwnRuntimeBindingDecision: async (request) => {
+            const connection = delegateNotebookFor(request.sessionId)
+            if (delegateMode && !connection) return false
             const trustedRequest = notebookRpcServer.runtimeBindingAdmissionRequest(
               request,
-              delegatedNotebookConnection
+              connection
             )
             return trustedRequest && canOwnRuntimeBindingDecision
               ? canOwnRuntimeBindingDecision(trustedRequest)
               : false
           },
-          authorizeRuntimeBindingAdmission: (admission) =>
-            notebookRpcServer.authorizeRuntimeBindingAdmission(
-              admission,
-              delegatedNotebookConnection
-            ),
+          authorizeRuntimeBindingAdmission: (admission) => {
+            const connection = delegateNotebookFor(admission.sessionId)
+            if (delegateMode && !connection) return false
+            return notebookRpcServer.authorizeRuntimeBindingAdmission(admission, connection)
+          },
           projectId: DEFAULT_ARTIFACT_PROJECT_ID,
           mcpEntryPath,
-          memoryTools: !delegatedNotebookConnection,
+          memoryTools: !delegateMode,
           isMemoryEnabled: () => memory?.isEnabled?.() ?? Promise.resolve(false),
           getShellRuntimeBinding,
-          getRpcConnection: ({ sessionId, projectId, memoryTools, executionIntent }) =>
-            delegatedNotebookConnection
-              ? executionIntent && delegatedNotebookConnection.refreshExecutionIntent
-                ? delegatedNotebookConnection.refreshExecutionIntent(executionIntent)
-                : Promise.resolve(delegatedNotebookConnection)
-              : notebookRpcServer.issueSessionConnection(
-                  sessionId,
-                  projectId,
-                  `root-frame-${sessionId}`,
-                  memoryTools,
-                  executionIntent
-                ),
-          ...(delegatedNotebookConnection
+          getRpcConnection: async ({ sessionId, projectId, memoryTools, executionIntent }) => {
+            if (delegateMode) {
+              const connection = delegateNotebookFor(sessionId)
+              if (!connection) throw new Error('Delegated Notebook connection is unavailable.')
+              return executionIntent && connection.refreshExecutionIntent
+                ? connection.refreshExecutionIntent(executionIntent)
+                : connection
+            }
+            return notebookRpcServer.issueSessionConnection(
+              sessionId,
+              projectId,
+              `root-frame-${sessionId}`,
+              memoryTools,
+              executionIntent
+            )
+          },
+          ...(delegateMode
             ? {}
             : {
                 registerSessionAlias: (aliasSessionId, sessionId) =>
@@ -1144,7 +1150,7 @@ const createAcpRuntime = ({
                 authorizeReferencedUploads: authorizeSkillImportReferencedUploads
               }
             }),
-        ...(!delegatedNotebookConnection && sessionPersistenceCoordinator
+        ...(!delegateMode && sessionPersistenceCoordinator
           ? {
               permissionWait: {
                 networkApprovalOwner: sandboxNetworkApprovalOwner,
@@ -1236,7 +1242,7 @@ const createAcpRuntime = ({
         callbacks: delegateCallbacks ?? runtimeCallbacks,
         sideChatRelays,
         prepareSessionReading:
-          !delegatedNotebookConnection && sessionPersistenceCoordinator
+          !delegateMode && sessionPersistenceCoordinator
             ? (request) =>
                 new SessionReadingOwner(
                   new SessionReplayRepository(() => getProjectDbClient(resolveConfigRoot())),
@@ -1244,7 +1250,7 @@ const createAcpRuntime = ({
                 ).prepare(request)
             : undefined,
         hasPendingCredentialRequest,
-        ...(!delegatedNotebookConnection && memory ? { memory } : {}),
+        ...(!delegateMode && memory ? { memory } : {}),
         permissionGrantStore,
         permissionGrantRegistry,
         permissionGrantContext,

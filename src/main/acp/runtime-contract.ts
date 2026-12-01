@@ -4,10 +4,9 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import type {
   AcpCancelPromptRequest,
   AcpPermissionSettlementState,
-  AcpRuntimeEvent,
   AcpStateUpdate
 } from '../../shared/acp'
-import type { AcpPermissionRequest } from '../../shared/acp-permission-contract'
+import type { SessionRuntimeCallbacks } from './delegate-session-context'
 import type { ArtifactLiteratureRequest } from '../../shared/artifact-literature'
 import type { ArtifactRpcCapabilityBinding } from '../../shared/artifact-provenance'
 import type { FileReference } from '../../shared/artifacts'
@@ -65,17 +64,10 @@ import type { AcpSpecialistResolutionContext, AcpTurnSkillHooks } from './turn-s
 
 export type { AcpSpecialistResolutionContext } from './turn-skill-owner'
 
-export type AcpRuntimeCallbacks = {
+export type AcpRuntimeCallbacks = SessionRuntimeCallbacks & {
   onStateChanged?: (state: AcpStateUpdate) => void
-  onEvent?: (event: AcpRuntimeEvent) => void
-  onPermissionRequest?: (request: AcpPermissionRequest) => void
   onPermissionSettled?: (requestId: string, state: AcpPermissionSettlementState) => void
-  onPromptStarted?: (sessionId: string, turnToken: string, promptAttemptId?: string) => void
-  // Fires after the provider prompt yields its first update/terminal response. Reaching this point
-  // proves startup did not reject before the provider accepted the request.
-  onProviderPromptAccepted?: (sessionId: string, promptAttemptId?: string) => void
   onCodexWebSocketFallback?: () => void
-  onPromptEnded?: (sessionId: string, turnToken: string) => void
   onSkillImportAttachmentEligible?: (
     sessionId: string,
     turnToken: string,
