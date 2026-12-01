@@ -391,6 +391,10 @@ function ordinaryAcademicHeading(source: string): string | undefined {
     .replace(/\s+/gu, ' ')
     .replace(/^(?:[A-Z]|\d+)(?:\.\d+)+\.?\s+/iu, '')
   const ordinary =
+    /^(?:author|accepted|author accepted) manuscript$/iu.test(heading) ||
+    /^(?:(?:statistical|descriptive|sensitivity|subgroup|secondary|exploratory|interim) analys(?:is|es)|(?:sample size|statistical power|effect size) (?:calculations?|estimations?|determination)|(?:early |premature )?(?:study|trial|experiment) (?:termination|completion|discontinuation))$/iu.test(
+      heading
+    ) ||
     /^(?:ethics statement|open science(?: statement)?|training details|additional results|implementation details|data availability|funding information|ethical considerations|ablation study|related work|computation details|target simulations|brightness simulation|sky predictions|future plans|(?:\d{1,3}\.?\s+)?limitations? and (?:outlook|future work))$/iu.test(
       heading
     ) ||

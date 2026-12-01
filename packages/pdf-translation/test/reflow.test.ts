@@ -20,6 +20,13 @@ import type {
 import { TestCallerRegistry } from './support/callers.js'
 import { resolve } from './paths.js'
 import { generateReflow } from '../resources/reflow.mjs'
+import { engine } from '../resources/pdfium.mjs'
+import {
+  extractPdfTranslationSource,
+  preservePdfFigureSources,
+  applyPdfContentFirstPolicy,
+  pdfReflowContentKinds
+} from '../src/reader.js'
 
 const fragment = (
   pageNumber: number,
@@ -29,10 +36,781 @@ const fragment = (
   rect: { x: 0.1, y, width: 0.8, height: 0.05 }
 })
 
+it('round-trips an unnumbered listing once without retaining its neighboring prose', async () => {
+  const pdf = await PDFDocument.create(),
+    page = pdf.addPage([420, 520]),
+    mono = await pdf.embedFont(StandardFonts.Courier),
+    body = await pdf.embedFont(StandardFonts.Helvetica)
+  const source = 'This paragraph explains the result in ordinary prose.',
+    target = '这段正文独立翻译。'
+  for (const [i, line] of ['SELECT name, score', 'FROM results', 'WHERE score > 5;'].entries())
+    page.drawText(line, { font: mono, x: 50, y: 460 - i * 13, size: 10 })
+  page.drawText(source, { font: body, x: 40, y: 376, size: 11 })
+  const task = getDocument({ data: await pdf.save() }),
+    doc = await task.promise,
+    signal = new AbortController().signal
+  try {
+    const extraction = await extractPdfTranslationSource({
+        document: doc,
+        resourceRequestKey: 'integration',
+        signal
+      }),
+      ids = new Set<string>(),
+      s = applyPdfContentFirstPolicy(
+        (
+          await preservePdfFigureSources({
+            document: doc,
+            extraction,
+            operators: OPS,
+            signal,
+            onReflowFigure: (owners) => owners.forEach((id) => ids.add(id))
+          })
+        ).source
+      ),
+      k = pdfReflowContentKinds(s)
+    expect(ids.size).toBeGreaterThan(0)
+    const neighbor = s.units.find((u) => u.source === source)!
+    expect(neighbor).toBeDefined()
+    expect(neighbor.sourceOnly).not.toBe(true)
+    const out = await generate(
+      pdf,
+      s.units.map((u) => ({
+        source: u.source,
+        translation: u.id === neighbor.id ? target : u.source,
+        kind: k.get(u.id),
+        fragments: u.fragments
+      })),
+      { originalRegions: s.originalRegions }
+    )
+    expect(out.layoutFailures).toEqual([])
+    const reopen = getDocument({ data: out.data.slice() })
+    try {
+      const p = await (await reopen.promise).getPage(1)
+      expect(
+        (await p.getOperatorList()).fnArray.filter((op) => op === OPS.paintImageXObject)
+      ).toHaveLength(1)
+      expect((await p.getTextContent()).items.map((i) => ('str' in i ? i.str : '')).join('')).toBe(
+        target
+      )
+    } finally {
+      await reopen.destroy()
+    }
+  } finally {
+    await task.destroy()
+  }
+})
+
+it('moves a split table caption to the next page with its verified body', async () => {
+  const pdf = await PDFDocument.create(),
+    page = pdf.addPage([500, 500])
+  const units: PdfTranslationPdfRequest['units'][number][] = []
+  const add = (
+    source: string,
+    translation: string,
+    y: number,
+    kind: 'text' | 'visual' = 'text'
+  ): void => {
+    page.drawText(source, { x: 50, y: (1 - y) * 500 - 6, size: 6 })
+    units.push({
+      source,
+      translation,
+      kind,
+      fragments: [{ pageNumber: 1, rect: { x: 0.1, y, width: 0.25, height: 0.014 } }]
+    })
+  }
+  add('Opening paragraph', Array(40).fill('line').join('\n'), 0.08)
+  add('Table 7', '表 7', 0.3)
+  add('Annual inventory', '年度库存', 0.32)
+  add('Item', 'Item', 0.35, 'visual')
+  add('Quantity', 'Quantity', 0.4, 'visual')
+  const rect = { x: 0.1, y: 0.34, width: 0.75, height: 0.12 }
+  const out = await generate(pdf, units, { originalRegions: [{ pageNumber: 1, rect }] })
+  expect(out.layoutFailures).toEqual([])
+  const locations = units.map((_, i) => out.reflow!.units.find((u) => u.unitIndex === i)!.fragments)
+  expect(locations[0].every((f) => f.pageNumber === 1)).toBe(true)
+  expect(
+    locations
+      .slice(1)
+      .flat()
+      .every((f) => f.pageNumber === 2)
+  ).toBe(true)
+  expect(locations[3]).toEqual(locations[4])
+})
+
+it.each(['ruled', 'no-separator', 'translated-cell', 'two-column-prose'] as const)(
+  'recovers only the native table body when padding overlaps a translated note: %s',
+  async (variant) => {
+    const pdf = await PDFDocument.create(),
+      page = pdf.addPage([500, 500])
+    const units: PdfTranslationPdfRequest['units'][number][] = []
+    const add = (
+      source: string,
+      translation: string,
+      x: number,
+      y: number,
+      kind: 'visual' | 'text'
+    ): void => {
+      page.drawText(source, { x: x * 500, y: (1 - y) * 500 - 6, size: 6 })
+      units.push({
+        source,
+        translation,
+        kind,
+        fragments: [{ pageNumber: 1, rect: { x, y, width: 0.12, height: 0.016 } }]
+      })
+    }
+    add('Panel heading', '标题', 0.1, 0.16, 'text')
+    for (const y of variant === 'two-column-prose'
+      ? []
+      : variant === 'no-separator'
+        ? [0.2, 0.4]
+        : [0.2, 0.25, 0.4])
+      page.drawRectangle({ x: 50, y: (1 - y) * 500, width: 200, height: 0.5 })
+    const kind = variant === 'two-column-prose' ? 'text' : 'visual'
+    add('Group', 'Group', 0.11, 0.22, kind)
+    add('Value', 'Value', 0.33, 0.22, kind)
+    add('Example', variant === 'translated-cell' ? '译文' : 'Example', 0.11, 0.29, kind)
+    add('42', '42', 0.33, 0.29, kind)
+    add('Note attached to table', '中文表注', 0.1, 0.402, 'text')
+    const out = await generate(pdf, units, {
+      originalRegions: [
+        { pageNumber: 1, rect: { x: 0.098, y: 0.196, width: 0.404, height: 0.207 } }
+      ]
+    })
+    expect(out.layoutFailures).toEqual([])
+    const boxes = [1, 2, 3, 4].map(
+      (i) => out.reflow!.units.find((u) => u.unitIndex === i)!.fragments
+    )
+    expect(new Set(boxes.map((b) => JSON.stringify(b))).size === 1).toBe(variant === 'ruled')
+    const task = getDocument({ data: out.data.slice() })
+    try {
+      const p = await (await task.promise).getPage(1),
+        text = (await p.getTextContent()).items.map((i) => ('str' in i ? i.str : '')).join('')
+      expect(text).toContain('中文表注')
+      if (variant === 'translated-cell') expect(text).toContain('译文')
+      if (variant === 'two-column-prose') expect(text).toContain('Example')
+      if (variant === 'ruled') {
+        expect(
+          (await p.getOperatorList()).fnArray.filter((op) => op === OPS.paintImageXObject)
+        ).toHaveLength(1)
+        expect(text).not.toContain('Example')
+      }
+    } finally {
+      await task.destroy()
+    }
+  }
+)
+
+it.each([
+  ['FitH', 500, true],
+  ['FitBH', 500, true],
+  ['FitBH', 499, false]
+] as const)(
+  'preserves the opening %s view at %i without guessing an anchor',
+  async (mode, top, edge) => {
+    const pdf = await PDFDocument.create(),
+      first = pdf.addPage([400, 500])
+    pdf.addPage([400, 500])
+    pdf.catalog.set(PDFName.of('OpenAction'), pdf.context.obj([first.ref, mode, top]))
+    const units = pdf.getPages().map((p, i) => {
+      const source = `Paragraph ${i + 1}.`
+      p.drawText(source, { x: 42, y: 432, size: 12 })
+      return { source, translation: `译文${i + 1}。`, fragments: [fragment(i + 1, 0.1)] }
+    })
+    const out = await generate(pdf, units),
+      task = getDocument({ data: out.data.slice() })
+    try {
+      const doc = await task.promise,
+        page = await doc.getPage(1),
+        view = await doc.getOpenAction()
+      expect(view?.dest).toEqual([page.ref, { name: mode }, edge ? page.view[3] : top])
+      expect(out.layoutFailures.map((f) => f.code)).toEqual(edge ? [] : ['annotations'])
+      expect(
+        (await page.getTextContent()).items.map((i) => ('str' in i ? i.str : '')).join('')
+      ).toContain(edge ? '译文1。' : 'Paragraph 1.')
+    } finally {
+      await task.destroy()
+    }
+  }
+)
+
+it.each(['proven', 'ambiguous', 'no-link'] as const)(
+  'raises only an independently linked footnote digit: %s',
+  async (variant) => {
+    const pdf = await PDFDocument.create(),
+      page = pdf.addPage([400, 500]),
+      font = await pdf.embedFont(StandardFonts.Helvetica),
+      x = 40 + font.widthOfTextAtSize('Method', 12)
+    page.drawText('Method', { x: 40, y: 430, size: 12, font })
+    page.drawText('7', { x, y: 434, size: 8, font })
+    page.drawText('7https://example.org', { x: 40, y: 60, size: 9, font })
+    pdf.catalog.set(
+      PDFName.of('Names'),
+      pdf.context.obj({
+        Dests: { Names: [PDFString.of('Hfootnote.7'), [page.ref, 'XYZ', 40, 60, null]] }
+      })
+    )
+    if (variant !== 'no-link')
+      link(pdf, 1, [x - 1, 432, x + 6, 443], { Dest: PDFString.of('Hfootnote.7') })
+    const out = await generate(
+      pdf,
+      [
+        {
+          source: 'Method7',
+          translation: variant === 'ambiguous' ? '方法7和对照7' : '方法7',
+          kind: 'text',
+          fragments: [
+            {
+              pageNumber: 1,
+              rect: { x: 0.095, y: 0.105, width: 0.18, height: 0.05 },
+              items: [
+                { index: 0, text: 'Method' },
+                { index: 1, text: '7' }
+              ]
+            }
+          ]
+        },
+        {
+          source: '7https://example.org',
+          translation: '7https://example.org',
+          kind: 'text',
+          fragments: [fragment(1, 0.86)]
+        }
+      ],
+      { allowLinkOmission: true }
+    )
+    expect(out.layoutFailures.map((v) => v.unitIndex)).toEqual(variant === 'proven' ? [] : [0])
+    if (variant === 'proven') {
+      const t = getDocument({ data: out.data.slice() })
+      try {
+        const doc = await t.promise,
+          page = await doc.getPage(1),
+          c = await page.getTextContent(),
+          f = c.items.find((i) => 'str' in i && i.str.trim() === '7')
+        expect(f && 'height' in f && f.height).toBeCloseTo((11 * 8) / 12, 2)
+        const links = await page.getAnnotations()
+        expect(links).toHaveLength(1)
+        const dest =
+          typeof links[0].dest === 'string'
+            ? await doc.getDestination(links[0].dest)
+            : links[0].dest
+        expect(await doc.getPageIndex(dest[0])).toBe(0)
+        if (!f || !('transform' in f)) throw Error('Missing footnote marker')
+        expect(links[0].rect[0]).toBeCloseTo(f.transform[4], 2)
+        expect(links[0].rect[1]).toBeCloseTo(f.transform[5], 2)
+      } finally {
+        await t.destroy()
+      }
+    }
+  }
+)
+
+it('round-trips fraction slashes inside mixed text without admitting other missing glyphs', async () => {
+  const pdf = await PDFDocument.create(),
+    page = pdf.addPage([400, 500]),
+    target = '浓度 ∼2 cfu ⁄ cc，比例 ∼16 ⁄ 31。p𝑝、α𝛼、ρ𝜌。p˂0.01，p˃0.05；a<b，a>b。'
+  const units = ['First paragraph.', 'Second paragraph.'].map((source, i) => {
+    page.drawText(source, { x: 42, y: 432 - i * 100, size: 12 })
+    return {
+      source,
+      translation: i ? '缺字\u{10FFFF}' : target,
+      fragments: [fragment(1, 0.1 + i * 0.2)]
+    }
+  })
+  const out = await generate(pdf, units),
+    task = getDocument({ data: out.data.slice() })
+  try {
+    expect(out.layoutFailures.map((f) => [f.unitIndex, f.code])).toEqual([[1, 'font']])
+    const text = await (await (await task.promise).getPage(1)).getTextContent()
+    expect(
+      text.items
+        .map((i) => ('str' in i ? i.str : ''))
+        .join('')
+        .replace(/\s/gu, '')
+    ).toContain(target.replace(/\s/gu, ''))
+  } finally {
+    await task.destroy()
+  }
+})
+
+it.each([
+  'italic',
+  'rotated',
+  'reflected',
+  'missing-owner',
+  'mismatched-text',
+  'ambiguous'
+] as const)(
+  'requires a horizontal baseline and matching native text for synthetic italic: %s',
+  async (variant) => {
+    const pdf = await PDFDocument.create(),
+      page = pdf.addPage([400, 500]),
+      source = 'Horizontal prose.',
+      target = '水平正文。'
+    page.drawText(source, {
+      font: await pdf.embedFont(StandardFonts.Helvetica),
+      size: 12,
+      x: 80,
+      y: 420,
+      ...(variant === 'rotated'
+        ? { rotate: degrees(18) }
+        : variant === 'reflected'
+          ? { rotate: degrees(180), ySkew: degrees(18) }
+          : { ySkew: degrees(18) })
+    })
+    const f = {
+      pageNumber: 1,
+      rect: { x: 0, y: 0, width: 0.75, height: 0.35 },
+      items:
+        variant === 'missing-owner'
+          ? []
+          : [{ index: 0, text: variant === 'mismatched-text' ? 'Other text.' : source }]
+    }
+    const out = await generate(pdf, [
+      { source, translation: target, kind: 'text', fragments: [f] },
+      ...(variant === 'ambiguous'
+        ? [{ source, translation: source, kind: 'text' as const, fragments: [f] }]
+        : [])
+    ])
+    const ready = variant === 'italic'
+    expect(out.reflow!.originalPageNumbers).toEqual(ready ? [] : [1])
+    expect(out.layoutFailures.map((f) => f.code)).toEqual(ready ? [] : ['unsupported-layout'])
+    const task = getDocument({ data: out.data.slice() })
+    try {
+      const text = await (await (await task.promise).getPage(1)).getTextContent()
+      expect(
+        text.items
+          .map((i) => ('str' in i ? i.str : ''))
+          .join('')
+          .includes(target)
+      ).toBe(ready)
+    } finally {
+      await task.destroy()
+    }
+  }
+)
+
+it.each(['unique', 'duplicate', 'different-margin'] as const)(
+  'maps a numbered table destination in the caption margin only with a unique owner: %s',
+  async (variant) => {
+    const pdf = await PDFDocument.create(),
+      page = pdf.addPage([400, 500])
+    const units: PdfTranslationPdfRequest['units'][number][] = []
+    const add = (source: string, translation: string, top: number): void => {
+      page.drawText(source, { x: 40, y: top - 9, size: 10 })
+      units.push({
+        source,
+        translation,
+        kind: 'text',
+        fragments: [
+          {
+            pageNumber: 1,
+            rect: { x: 0.1, y: 1 - top / 500, width: 0.42, height: 0.025 },
+            items: [{ index: units.length, text: source }]
+          }
+        ]
+      })
+    }
+    add('Opening paragraph.', '独立正文。', 460)
+    add('Table 7. Annual volumes.', '表7：年度总量。', 360)
+    if (variant === 'duplicate') add('Table 7. Repeated label.', '表7：重复标签。', 250)
+    const dest = [page.ref, 'XYZ', variant === 'different-margin' ? 68 : 40, 363, null]
+    pdf.catalog.set(
+      PDFName.of('Names'),
+      pdf.context.obj({ Dests: { Names: [PDFString.of('tbl7'), dest] } })
+    )
+    const out = await generate(pdf, units, { allowLinkOmission: true })
+    const task = getDocument({ data: out.data.slice() })
+    try {
+      const doc = await task.promise,
+        target = await doc.getDestination('tbl7')
+      expect(target).toBeTruthy()
+      if (variant === 'unique') {
+        expect(out.layoutFailures).toEqual([])
+        const f = out.reflow!.units.find((u) => u.unitIndex === 1)!.fragments[0]
+        expect(await doc.getPageIndex(target![0])).toBe(f.pageNumber - 1)
+        expect(target![3]).toBeCloseTo((1 - f.rect.y) * 841.89, 2)
+      } else {
+        expect(out.reflow!.originalPageNumbers).toEqual([1])
+        expect(target!.slice(2)).toEqual(dest.slice(2))
+      }
+    } finally {
+      await task.destroy()
+    }
+  }
+)
+
+it.each(['same', 'changed panel'] as const)(
+  'keeps two partial figure links distinct after reflow: %s',
+  async (variant) => {
+    const pdf = await PDFDocument.create(),
+      page = pdf.addPage([500, 500]),
+      font = await pdf.embedFont(StandardFonts.Helvetica)
+    const s = 'First see Fig. 8A here, then see Fig. 8B there.',
+      t = variant === 'same' ? '先见图8A，再见图8B。' : '先见图8A，再见图8C。'
+    page.drawText(s, { x: 40, y: 410, font, size: 10 })
+    for (const [i, m] of [...s.matchAll(/Fig\. 8/g)].entries()) {
+      const x = 40 + font.widthOfTextAtSize(s.slice(0, m.index), 10)
+      link(pdf, 1, [x, 409, x + font.widthOfTextAtSize(m[0], 10), 418], {
+        A: { S: 'URI', URI: PDFString.of(`https://example.org/panel-${i}`) }
+      })
+    }
+    const out = await generate(
+      pdf,
+      [
+        {
+          source: s,
+          translation: t,
+          kind: 'text',
+          fragments: [
+            {
+              pageNumber: 1,
+              rect: { x: 0.076, y: 0.15, width: 0.66, height: 0.05 },
+              items: [{ index: 0, text: s }]
+            }
+          ]
+        }
+      ],
+      { allowLinkOmission: true }
+    )
+    const task = getDocument({ data: out.data.slice() })
+    try {
+      const doc = await task.promise,
+        p = await doc.getPage(1),
+        ann = await p.getAnnotations()
+      expect(ann.map((a) => a.url)).toEqual([
+        'https://example.org/panel-0',
+        'https://example.org/panel-1'
+      ])
+      expect(ann[0].rect[2]).toBeLessThan(ann[1].rect[0])
+      if (variant === 'same') {
+        expect(out.layoutFailures).toEqual([])
+        expect(
+          (await p.getTextContent()).items.map((i) => ('str' in i ? i.str : '')).join('')
+        ).toBe(t)
+      } else expect(out.reflow!.originalPageNumbers).toEqual([1])
+    } finally {
+      await task.destroy()
+    }
+  }
+)
+
+it.each(['unique', 'prefix', 'duplicate', 'wrong-position', 'missing-alias'] as const)(
+  'maps an independently named XYZ bookmark to the native heading: %s',
+  async (variant) => {
+    const pdf = await PDFDocument.create(),
+      page = pdf.addPage([400, 500]),
+      font = await pdf.embedFont(StandardFonts.Helvetica),
+      n = PDFName.of,
+      ctx = pdf.context
+    page.drawText('Actual heading', { x: 50, y: 435, size: 12, font })
+    if (variant === 'prefix') page.drawText('Further details.', { x: 50, y: 416, size: 12, font })
+    page.drawText('Plain text.', { x: 40, y: 300, size: 12, font })
+    if (variant === 'duplicate') page.drawText('Actual heading', { x: 50, y: 355, size: 12, font })
+    const dest = [page.ref, 'XYZ', variant === 'wrong-position' ? 160 : 50, 448, 0],
+      root = ctx.obj({ Type: 'Outlines', Count: 1 }),
+      ref = ctx.register(root),
+      item = ctx.register(
+        ctx.obj({ Title: PDFString.of('Actual heading'), Parent: ref, Dest: dest })
+      )
+    root.set(n('First'), item)
+    root.set(n('Last'), item)
+    pdf.catalog.set(n('Outlines'), ref)
+    if (variant !== 'missing-alias')
+      pdf.catalog.set(n('Names'), ctx.obj({ Dests: { Names: [PDFString.of('section'), dest] } }))
+    const out = await generate(pdf, [
+      {
+        source: 'Plain text.',
+        translation: '译文。',
+        kind: 'text',
+        fragments: [fragment(1, 0.37)]
+      },
+      ...(variant === 'prefix'
+        ? [
+            {
+              source: 'Actual heading Further details.',
+              translation: 'Actual heading Further details.',
+              kind: 'text' as const,
+              fragments: [
+                {
+                  pageNumber: 1,
+                  rect: { x: 0.12, y: 0.116, width: 0.25, height: 0.06 },
+                  items: [
+                    { index: 0, text: 'Actual heading' },
+                    { index: 1, text: 'Further details.' }
+                  ]
+                }
+              ]
+            }
+          ]
+        : [])
+    ])
+    expect(out.layoutFailures.map((f) => f.code)).toEqual(
+      variant === 'unique' || variant === 'prefix' ? [] : ['annotations']
+    )
+    const task = getDocument({ data: out.data.slice() })
+    try {
+      const doc = await task.promise,
+        outline = await doc.getOutline()
+      expect(outline?.[0].title).toBe('Actual heading')
+      if (variant === 'unique' || variant === 'prefix') {
+        expect(await doc.getDestination('section')).toEqual(outline![0].dest)
+        if (variant === 'unique')
+          expect((await (await doc.getPage(1)).getOperatorList()).fnArray).toContain(
+            OPS.paintImageXObject
+          )
+      }
+    } finally {
+      await task.destroy()
+    }
+  }
+)
+
+it.each(['isolated', 'translated-overlap', 'small-ink', 'verified-run'] as const)(
+  'localizes adjacent sheared glyphs without a guessed paragraph: %s',
+  async (variant) => {
+    const pdf = await PDFDocument.create(),
+      page = pdf.addPage([400, 500]),
+      font = await pdf.embedFont(StandardFonts.Helvetica)
+    for (const [i, ch] of (variant === 'small-ink' ? ['…'] : ['W', 'W', 'W']).entries())
+      page.drawText(ch, { font, x: 60 + 10 * i, y: 430, size: 12, ySkew: degrees(18) })
+    page.drawText('Plain text.', { font, x: 40, y: 350, size: 12 })
+    const out = await generate(pdf, [
+      {
+        source: 'Plain text.',
+        translation: '普通正文。',
+        kind: 'text',
+        fragments: [
+          variant !== 'translated-overlap'
+            ? fragment(1, 0.27)
+            : { pageNumber: 1, rect: { x: 0.08, y: 0.1, width: 0.8, height: 0.3 } }
+        ]
+      },
+      ...(variant === 'verified-run'
+        ? [
+            {
+              source: 'WWW',
+              translation: '字形归属已确认。',
+              kind: 'text' as const,
+              fragments: [
+                {
+                  pageNumber: 1,
+                  rect: { x: 0.15, y: 0.121, width: 0.08, height: 0.02 },
+                  items: [{ index: 0, text: 'WWW' }]
+                }
+              ]
+            }
+          ]
+        : [])
+    ])
+    expect(out.layoutFailures.map((f) => f.code)).toEqual(
+      variant !== 'translated-overlap' ? [] : ['unsupported-layout']
+    )
+    if (variant !== 'translated-overlap') {
+      const task = getDocument({ data: out.data.slice() })
+      try {
+        expect(
+          (await (await (await task.promise).getPage(1)).getOperatorList()).fnArray.filter(
+            (op) => op === OPS.paintImageXObject
+          )
+        ).toHaveLength(variant === 'verified-run' ? 0 : 1)
+        if (variant === 'verified-run')
+          expect(
+            (await (await (await task.promise).getPage(1)).getTextContent()).items
+              .map((i) => ('str' in i ? i.str : ''))
+              .join('')
+          ).toContain('字形归属已确认。')
+      } finally {
+        await task.destroy()
+      }
+    }
+  }
+)
+
+it.each([true, false])(
+  'pairs a header emblem only with an adjacent short title: adjacent=%s',
+  async (adjacent) => {
+    const pdf = await PDFDocument.create(),
+      p = pdf.addPage([400, 500]),
+      image = await pdf.embedPng(createCanvas(30, 30).toBuffer('image/png'))
+    p.drawImage(image, { x: 30, y: 445, width: 30, height: 30 })
+    const x = adjacent ? 64 : 102
+    p.drawText('Archive edition', { x, y: 459, size: 12 })
+    const out = await generate(pdf, [
+      {
+        source: 'Archive edition',
+        translation: '档案版本',
+        kind: 'text',
+        fragments: [{ pageNumber: 1, rect: { x: x / 400, y: 0.05, width: 0.28, height: 0.032 } }]
+      }
+    ])
+    expect(out.layoutFailures).toEqual([])
+    const r = out.reflow!.units[0].fragments[0].rect
+    expect(r.x > 0.1).toBe(adjacent)
+  }
+)
+
+it.each(['down', 'up', 'edge-border', 'linked', 'overlap', 'axis', 'destination'] as const)(
+  'lays out an isolated manuscript band without dropping its raster: %s',
+  async (variant) => {
+    const pdf = await PDFDocument.create(),
+      page = pdf.addPage([400, 500]),
+      font = await pdf.embedFont(StandardFonts.Helvetica),
+      label = variant === 'axis' ? 'Long axis label' : 'Author Manuscript',
+      up = variant === 'up'
+    page.drawRectangle({ x: 10, y: 50, width: 13, height: 390, color: rgb(0.9, 0.9, 0.9) })
+    page.drawText(`${label} ${label}`, {
+      font,
+      size: 10,
+      x: up ? 21 : 13,
+      y: up ? 55 : 435,
+      rotate: degrees(up ? 90 : -90)
+    })
+    page.drawText('An ordinary paragraph.', { font, size: 12, x: 50, y: 440 })
+    if (variant === 'edge-border')
+      page.drawRectangle({ x: 22, y: 421, width: 32, height: 0.6, color: rgb(0, 0, 0) })
+    if (variant === 'overlap')
+      page.drawRectangle({ x: 11, y: 60, width: 5, height: 5, color: rgb(0, 0, 0) })
+    if (variant === 'linked')
+      link(pdf, 1, [10, 55, 23, 435], { A: { S: 'URI', URI: PDFString.of('https://example.org') } })
+    if (variant === 'destination')
+      pdf.catalog.set(PDFName.of('OpenAction'), pdf.context.obj([page.ref, 'Fit']))
+    const rect = { x: 10 / 400, y: 0.12, width: 13 / 400, height: 0.78 },
+      units = [
+        ...Array.from({ length: 2 }, (_, i) => ({
+          source: label,
+          translation: label,
+          kind: 'visual' as const,
+          fragments: [
+            {
+              pageNumber: 1,
+              rect: { ...rect, y: (up ? 0.54 : 0.13) + i * 0.17, height: 0.17 },
+              items: [{ index: i, text: label }]
+            }
+          ]
+        })),
+        {
+          source: 'An ordinary paragraph.',
+          translation: '普通正文。',
+          fragments: [fragment(1, 0.08)]
+        }
+      ]
+    const out = await generate(pdf, units, { originalRegions: [{ pageNumber: 1, rect }] }),
+      task = getDocument({ data: out.data.slice() })
+    try {
+      expect(out.layoutFailures).toEqual([])
+      const doc = await task.promise,
+        op = await (await doc.getPage(1)).getOperatorList(),
+        band = out.reflow!.units.find((u) => u.unitIndex === 0)!.fragments[0].rect
+      expect(op.fnArray).toContain(OPS.paintImageXObject)
+      expect(band.width > band.height).toBe(variant === 'down' || variant === 'edge-border' || up)
+      if (variant === 'down' || variant === 'edge-border' || up)
+        expect(
+          op.argsArray.some(
+            (a, i) =>
+              op.fnArray[i] === OPS.transform &&
+              Math.abs(a[0]) < 1e-6 &&
+              a[1] === (up ? -1 : 1) &&
+              a[2] === (up ? 1 : -1)
+          )
+        ).toBe(true)
+    } finally {
+      await task.destroy()
+    }
+  }
+)
+
+it.each(['repeat', 'once', 'axis', 'linked', 'stale'] as const)(
+  'compacts only repeated isolated publisher notices: %s',
+  async (variant) => {
+    const pdf = await PDFDocument.create(),
+      font = await pdf.embedFont(StandardFonts.Helvetica),
+      notice =
+        variant === 'axis'
+          ? 'Measurements on a vertical axis. '.repeat(5).trim()
+          : 'Downloaded from https://example.org/paper for reading. See the Terms and Conditions for permitted use.',
+      size = 420 / font.widthOfTextAtSize(notice, 1),
+      savedNotice = variant === 'stale' ? notice.replace('paper', 'other') : notice,
+      count = variant === 'once' ? 1 : 2
+    for (let i = 0; i < count; i++) {
+      const page = pdf.addPage([400, 500])
+      page.drawText('Body paragraph.', { font, x: 40, y: 440, size: 12 })
+      page.drawText(notice, { font, x: 395, y: 30, size, rotate: degrees(90) })
+      if (variant === 'linked')
+        link(pdf, i + 1, [388, 30, 397, 450], {
+          A: { S: 'URI', URI: PDFString.of('https://example.org') }
+        })
+    }
+    const data = await pdf.save(),
+      native = await engine(),
+      src = native.open(data),
+      units = [],
+      originalRegions = []
+    try {
+      for (let i = 1; i <= count; i++) {
+        const p = native.p.FPDF_LoadPage(src.doc, i - 1)
+        try {
+          const [l, b, r, t] = native
+              .objects(p)
+              .find((o) => o.type === 1 && o.text.trim() === notice).bounds,
+            rect = { x: l / 400, y: 1 - t / 500, width: (r - l) / 400, height: (t - b) / 500 }
+          units.push(
+            {
+              source: 'Body paragraph.',
+              translation: '保留的正文。',
+              kind: 'text',
+              fragments: [fragment(i, 0.08)]
+            },
+            {
+              source: savedNotice,
+              translation: savedNotice,
+              kind: 'visual',
+              fragments: [{ pageNumber: i, rect, items: [{ index: 1, text: savedNotice }] }]
+            }
+          )
+          originalRegions.push({ pageNumber: i, rect })
+        } finally {
+          native.p.FPDF_ClosePage(p)
+        }
+      }
+    } finally {
+      src.close()
+    }
+    const out = await generateReflow({
+        data,
+        pages: pdf.getPages().map((p) => p.getSize()),
+        units,
+        originalRegions
+      }),
+      task = getDocument({ data: out.data.slice() })
+    try {
+      const doc = await task.promise
+      let pictures = 0,
+        text = ''
+      for (let i = 1; i <= doc.numPages; i++) {
+        const page = await doc.getPage(i)
+        pictures += (await page.getOperatorList()).fnArray.filter(
+          (op) => op === OPS.paintImageXObject
+        ).length
+        text += (await page.getTextContent()).items.map((x) => ('str' in x ? x.str : '')).join('')
+      }
+      expect(out.layoutFailures).toEqual([])
+      expect(text.split('保留的正文。').length - 1).toBe(count)
+      expect(pictures).toBe(variant === 'repeat' ? 0 : count)
+      expect(text.replace(/\s/gu, '').split(notice.replace(/\s/gu, '')).length - 1).toBe(
+        variant === 'repeat' ? 1 : 0
+      )
+    } finally {
+      await task.destroy()
+    }
+  }
+)
+
 async function generate(
   pdf: PDFDocument,
   units: PdfTranslationPdfRequest['units'],
-  options: Partial<Pick<PdfTranslationPdfRequest, 'originalRegions' | 'pages'>> = {}
+  options: Partial<
+    Pick<PdfTranslationPdfRequest, 'originalRegions' | 'pages' | 'allowLinkOmission'>
+  > = {}
 ): Promise<PdfTranslationPdfResult> {
   const writer = new PdfTranslationWriter(() => resolve('resources/worker.mjs'))
   const caller = new TestCallerRegistry().acquire({ leaseId: 'reflow-safety', surface: 'electron' })
@@ -73,6 +851,86 @@ function link(
     )
   )
 }
+
+it.each([0, 1])('keeps an unmappable valid external link with border width %i', async (border) => {
+  const pdf = await PDFDocument.create(),
+    page = pdf.addPage([400, 500])
+  pdf.addPage([400, 500])
+  page.drawText('Open site for more information.', { x: 40, y: 400, size: 12 })
+  page.node.addAnnot(
+    pdf.context.register(
+      pdf.context.obj({
+        Type: 'Annot',
+        Subtype: 'Link',
+        Rect: [70, 398, 94, 413],
+        Border: [0, 0, border],
+        A: { S: 'URI', URI: PDFString.of('https://example.org/') }
+      })
+    )
+  )
+  const out = await generate(
+    pdf,
+    [
+      {
+        source: 'Open site for more information.',
+        translation: '请查阅网站了解更多信息。',
+        kind: 'text',
+        fragments: [{ pageNumber: 1, rect: { x: 0.09, y: 0.16, width: 0.65, height: 0.06 } }]
+      }
+    ],
+    { allowLinkOmission: true }
+  )
+  expect(out.layoutFailures).toContainEqual(
+    expect.objectContaining({ unitIndex: 0, code: 'annotations' })
+  )
+  const task = getDocument({ data: out.data.slice() })
+  try {
+    const ann = await (await (await task.promise).getPage(1)).getAnnotations()
+    expect(ann).toHaveLength(1)
+    expect(ann[0].url).toBe('https://example.org/')
+  } finally {
+    await task.destroy()
+  }
+})
+
+it.each([false, true])(
+  'isolates broken invisible links across a joined paragraph (omission=%s)',
+  async (allowLinkOmission) => {
+    const pdf = await PDFDocument.create()
+    for (const line of ['First half', 'Second half'])
+      pdf.addPage([400, 500]).drawText(line, { x: 40, y: 440, size: 12 })
+    link(pdf, 1, [40, 438, 95, 454], { A: { S: 'URI', URI: PDFString.of('relative/path') } })
+    link(pdf, 2, [40, 438, 95, 454], { Dest: PDFString.of('missing') })
+    const output = await generate(
+      pdf,
+      [
+        {
+          source: 'First half Second half',
+          translation: '两页合并的正文。',
+          fragments: [fragment(1, 0.08), fragment(2, 0.08)]
+        }
+      ],
+      { allowLinkOmission }
+    )
+    if (!allowLinkOmission) {
+      expect(output.reflow?.originalPageNumbers).toEqual([1, 2])
+      return
+    }
+    expect(output.layoutFailures).toEqual([])
+    expect(output.reflow?.originalPageNumbers).toEqual([])
+    const task = getDocument({ data: output.data.slice() })
+    try {
+      const doc = await task.promise,
+        page = await doc.getPage(1)
+      expect(
+        (await page.getTextContent()).items.map((i) => ('str' in i ? i.str : '')).join('')
+      ).toContain('两页合并的正文。')
+      expect(await page.getAnnotations()).toEqual([])
+    } finally {
+      await task.destroy()
+    }
+  }
+)
 
 it.each([false, true])(
   'retains the original PDF for a chained action (array=%s)',
@@ -1312,7 +2170,7 @@ it.each([false, true])(
 )
 
 it.each(['Text', 'Highlight', 'Widget', 'visible-form', 'hidden-form', 'xfa'])(
-  'retains the complete original document for unsupported annotations/forms (%s)',
+  'retains only affected pages for unsupported annotations and forms (%s)',
   async (kind) => {
     const pdf = await PDFDocument.create(),
       font = await pdf.embedFont(StandardFonts.Helvetica)
@@ -1354,12 +2212,40 @@ it.each(['Text', 'Highlight', 'Widget', 'visible-form', 'hidden-form', 'xfa'])(
       },
       { source: 'Original.', translation: 'Translated.', fragments: [fragment(2, 0.08)] }
     ])
-    expect(output.data).toEqual(bytes)
-    expect(output.reflow!.originalPageNumbers).toEqual([1, 2])
+    if (kind === 'Highlight') {
+      expect(output.layoutFailures).toEqual([])
+      expect(output.reflow!.originalPageNumbers).toEqual([])
+      return
+    }
+    const pageLocal = kind === 'Text' || kind === 'Widget'
+    if (!pageLocal) expect(output.data).toEqual(bytes)
+    expect(output.reflow!.originalPageNumbers).toEqual(pageLocal ? [2] : [1, 2])
     expect(output.layoutFailures).toEqual([
-      expect.objectContaining({ code: 'annotations', unitIndex: 0 }),
-      expect.objectContaining({ code: 'annotations', unitIndex: 1 })
+      ...(pageLocal
+        ? [expect.objectContaining({ code: 'annotations', unitIndex: 1 })]
+        : [
+            expect.objectContaining({ code: 'annotations', unitIndex: 0 }),
+            expect.objectContaining({ code: 'annotations', unitIndex: 1 })
+          ])
     ])
+    if (pageLocal) {
+      const task = getDocument({ data: output.data.slice() })
+      try {
+        const document = await task.promise
+        expect(
+          (await (await document.getPage(1)).getTextContent()).items
+            .map((item) => ('str' in item ? item.str : ''))
+            .join('')
+        ).toContain('Translated introduction.')
+        expect(
+          (await (await document.getPage(2)).getTextContent()).items
+            .map((item) => ('str' in item ? item.str : ''))
+            .join('')
+        ).toContain('Original.')
+      } finally {
+        await task.destroy()
+      }
+    }
   }
 )
 
@@ -1433,15 +2319,26 @@ it.each([
   }
 )
 
-it.each(['link', 'bookmark'])(
-  'preserves the complete FitR rectangle for a %s destination',
-  async (kind) => {
+it.each(
+  ['link', 'bookmark', 'opening view', 'named target'].flatMap((kind) =>
+    [false, true].map((allowLinkOmission) => ({ kind, allowLinkOmission }))
+  )
+)(
+  'preserves the complete FitR rectangle for a $kind destination (omission=$allowLinkOmission)',
+  async ({ kind, allowLinkOmission }) => {
     const pdf = await PDFDocument.create(),
       font = await pdf.embedFont(StandardFonts.Helvetica)
     for (const text of ['See target.', 'Target paragraph.'])
       pdf.addPage([400, 500]).drawText(text, { font, size: 12, x: 40, y: 440 })
     const dest = [pdf.getPage(1).ref, 'FitR', 40, 430, 100, 450]
     if (kind === 'link') link(pdf, 1, [40, 438, 120, 454], { Dest: dest })
+    else if (kind === 'opening view')
+      pdf.catalog.set(PDFName.of('OpenAction'), pdf.context.obj(dest))
+    else if (kind === 'named target')
+      pdf.catalog.set(
+        PDFName.of('Names'),
+        pdf.context.obj({ Dests: { Names: [PDFString.of('section'), dest] } })
+      )
     else {
       const root = pdf.context.obj({ Type: 'Outlines', Count: 1 }),
         rootRef = pdf.context.register(root)
@@ -1452,18 +2349,22 @@ it.each(['link', 'bookmark'])(
       root.set(PDFName.of('Last'), item)
       pdf.catalog.set(PDFName.of('Outlines'), rootRef)
     }
-    const output = await generate(pdf, [
-      {
-        source: 'See target.',
-        translation: 'Expanded introduction. '.repeat(400),
-        fragments: [fragment(1, 0.08)]
-      },
-      {
-        source: 'Target paragraph.',
-        translation: 'Translated target.',
-        fragments: [fragment(2, 0.08)]
-      }
-    ])
+    const output = await generate(
+      pdf,
+      [
+        {
+          source: 'See target.',
+          translation: 'Expanded introduction. '.repeat(400),
+          fragments: [fragment(1, 0.08)]
+        },
+        {
+          source: 'Target paragraph.',
+          translation: 'Translated target.',
+          fragments: [fragment(2, 0.08)]
+        }
+      ],
+      { allowLinkOmission }
+    )
     expect(output.layoutFailures).toContainEqual(
       expect.objectContaining({ code: 'annotations', unitIndex: 1 })
     )
@@ -1473,7 +2374,11 @@ it.each(['link', 'bookmark'])(
       const destination =
         kind === 'link'
           ? (await (await parsed.getPage(1)).getAnnotations())[0].dest
-          : (await parsed.getOutline())![0].dest
+          : kind === 'opening view'
+            ? (await parsed.getOpenAction())!.dest
+            : kind === 'named target'
+              ? await parsed.getDestination('section')
+              : (await parsed.getOutline())![0].dest
       expect(destination.slice(1)).toEqual([{ name: 'FitR' }, 40, 430, 100, 450])
       const targetIndex = await parsed.getPageIndex(destination[0])
       expect(output.reflow!.originalPageNumbers).toContain(targetIndex + 1)
@@ -1649,15 +2554,21 @@ it('remaps page labels, print ranges, unreferenced named destinations and openin
   }
 })
 
-it.each([false, true])(
-  'retains a whole native script owner before graphics without mutating its target (raised=%s)',
-  async (raised) => {
+it.each([
+  [false, false],
+  [true, false],
+  [false, true],
+  [true, true]
+])(
+  'retains a whole native script owner before graphics without mutating its target (raised=%s, long=%s)',
+  async (raised, long) => {
     const pdf = await PDFDocument.create(),
       font = await pdf.embedFont(StandardFonts.Helvetica),
       page = pdf.addPage([400, 500]),
       prefix = 'Explain x',
       suffix = ' without changing scripts.',
-      source = prefix + '2' + suffix,
+      continuation = 'The same formula occurs within this longer paragraph.',
+      source = prefix + '2' + suffix + (long ? ' ' + continuation : ''),
       smallX = 40 + font.widthOfTextAtSize(prefix, 12)
     page.drawText(prefix, { font, x: 40, y: 440, size: 12 })
     page.drawText('2', { font, x: smallX, y: raised ? 444 : 440, size: 8 })
@@ -1667,6 +2578,7 @@ it.each([false, true])(
       y: 440,
       size: 12
     })
+    if (long) page.drawText(continuation, { font, x: 40, y: 423, size: 11 })
     page.drawText('Another ordinary paragraph.', { font, x: 40, y: 330, size: 12 })
     const data = await pdf.save(),
       original = getDocument({ data: data.slice() })
@@ -1687,7 +2599,7 @@ it.each([false, true])(
           fragments: [
             {
               pageNumber: 1,
-              rect: { x: 0.1, y: 0.075, width: 0.8, height: 0.08 },
+              rect: { x: 0.1, y: 0.075, width: 0.8, height: long ? 0.14 : 0.08 },
               items: items!.filter((i) => i.y > 420).map(({ index, text }) => ({ index, text }))
             }
           ]
@@ -2030,15 +2942,7 @@ it('preserves a named FitR target on its original page with a valid output page 
   }
 })
 
-it.each([
-  'StructTreeRoot',
-  'OCProperties',
-  'UnknownCatalogFeature',
-  'OpenAction',
-  'Names',
-  'MarkInfo',
-  'PageLabels'
-])(
+it.each(['OCProperties', 'UnknownCatalogFeature', 'OpenAction', 'Names', 'PageLabels'])(
   'keeps the exact original document with a structural diagnostic for unsupported %s',
   async (key) => {
     const pdf = await PDFDocument.create(),
@@ -2063,6 +2967,408 @@ it.each([
     expect(output.layoutFailures).toEqual([
       expect.objectContaining({ code: 'document-structure', unitIndex: 0 })
     ])
+  }
+)
+
+it('reflows tagged PDFs without copying a stale source structure tree', async () => {
+  const pdf = await PDFDocument.create(),
+    font = await pdf.embedFont(StandardFonts.Helvetica)
+  pdf.addPage([400, 500]).drawText('Original.', { font, x: 40, y: 440, size: 12 })
+  pdf.catalog.set(PDFName.of('StructTreeRoot'), pdf.context.obj({ Source: pdf.getPage(0).ref }))
+  pdf.catalog.set(PDFName.of('MarkInfo'), pdf.context.obj({ Marked: true }))
+
+  const output = await generate(pdf, [
+    { source: 'Original.', translation: 'Translated body.', fragments: [fragment(1, 0.08)] }
+  ])
+  expect(output.data).not.toEqual(await pdf.save())
+  expect(output.layoutFailures).toEqual([])
+
+  const task = getDocument({ data: output.data.slice() })
+  try {
+    const document = await task.promise,
+      text = (await (await document.getPage(1)).getTextContent()).items
+        .map((item) => ('str' in item ? item.str : ''))
+        .join('')
+    expect(text).toContain('Translated body.')
+  } finally {
+    await task.destroy()
+  }
+
+  const saved = await PDFDocument.load(output.data, { updateMetadata: false })
+  expect(saved.catalog.lookup(PDFName.of('StructTreeRoot'))).toBeUndefined()
+  expect(saved.catalog.lookup(PDFName.of('MarkInfo'))).toBeUndefined()
+})
+
+it('retains only the page with an unsupported annotation while reflowing other pages', async () => {
+  const pdf = await PDFDocument.create(),
+    font = await pdf.embedFont(StandardFonts.Helvetica)
+  pdf.addPage([400, 500]).drawText('Annotated original.', { font, x: 40, y: 440, size: 12 })
+  pdf.addPage([400, 500]).drawText('Second original.', { font, x: 40, y: 440, size: 12 })
+  pdf.getPage(0).node.addAnnot(
+    pdf.context.register(
+      pdf.context.obj({
+        Type: 'Annot',
+        Subtype: 'Text',
+        Rect: [40, 438, 120, 460],
+        Contents: PDFString.of('Keep this annotation')
+      })
+    )
+  )
+
+  const output = await generate(pdf, [
+    {
+      source: 'Annotated original.',
+      translation: '带批注的页面保留原文。',
+      fragments: [fragment(1, 0.08)]
+    },
+    {
+      source: 'Second original.',
+      translation: '第二页正常回填。',
+      fragments: [fragment(2, 0.08)]
+    }
+  ])
+  expect(output.reflow?.originalPageNumbers).toEqual([1])
+  expect(output.layoutFailures).toEqual([
+    expect.objectContaining({ code: 'annotations', unitIndex: 0 })
+  ])
+
+  const task = getDocument({ data: output.data.slice() })
+  try {
+    const document = await task.promise
+    expect(
+      (await (await document.getPage(1)).getTextContent()).items
+        .map((item) => ('str' in item ? item.str : ''))
+        .join('')
+    ).toContain('Annotated original.')
+    expect(
+      (await (await document.getPage(2)).getTextContent()).items
+        .map((item) => ('str' in item ? item.str : ''))
+        .join('')
+    ).toContain('第二页正常回填。')
+  } finally {
+    await task.destroy()
+  }
+})
+
+it.each([
+  'owned',
+  'Underline',
+  'StrikeOut',
+  'unknown-private-data',
+  'no-appearance',
+  'incomplete-source'
+] as const)('omits text markup only for a verified replacement: %s', async (variant) => {
+  const pdf = await PDFDocument.create(),
+    page = pdf.addPage([400, 500]),
+    second = pdf.addPage([400, 500]),
+    s = PDFString.of
+  page.drawText('Marked words.', { x: 50, y: 430, size: 12 })
+  second.drawText('Other words.', { x: 50, y: 430, size: 12 })
+  const piece = pdf.context.obj({
+    WPS_ICV: {
+      LastModified: s('D:20261120120000Z'),
+      DocICV: { TYPE: s('TEXT'), REPID: s('a'.repeat(32)), ICV: s('b'.repeat(32) + '_42') }
+    }
+  })
+  if (variant === 'unknown-private-data') piece.set(PDFName.of('Other'), s('keep me'))
+  pdf.catalog.set(PDFName.of('PieceInfo'), piece)
+  const appearance = pdf.context.register(pdf.context.formXObject([], { BBox: [0, 0, 30, 8] }))
+  page.node.addAnnot(
+    pdf.context.register(
+      pdf.context.obj({
+        Subtype: variant === 'Underline' || variant === 'StrikeOut' ? variant : 'Squiggly',
+        Rect: [52, 430, 82, 438],
+        QuadPoints: [52, 438, 82, 438, 52, 430, 82, 430],
+        Contents: s('my note'),
+        ...(variant === 'no-appearance' ? {} : { AP: { N: appearance } })
+      })
+    )
+  )
+  const units = [
+    {
+      source: variant === 'incomplete-source' ? 'Marked' : 'Marked words.',
+      translation: '有标记的段落。',
+      fragments: [fragment(1, 0.1)]
+    },
+    { source: 'Other words.', translation: '其他正文。', fragments: [fragment(2, 0.1)] }
+  ]
+  const out = await generate(pdf, units, { allowLinkOmission: true })
+  if (variant === 'unknown-private-data') {
+    expect(out.layoutFailures.every((f) => f.code === 'document-structure')).toBe(true)
+    return
+  }
+  const retained = variant === 'incomplete-source'
+  expect(out.layoutFailures.map((f) => f.unitIndex)).toEqual(retained ? [0] : [])
+  const parsed = await PDFDocument.load(out.data)
+  expect(parsed.catalog.has(PDFName.of('PieceInfo'))).toBe(false)
+  const marks = parsed.getPages().flatMap(
+    (p) =>
+      p.node
+        .Annots()
+        ?.asArray()
+        .map((a) => parsed.context.lookup(a, PDFDict)) ?? []
+  )
+  expect(marks).toHaveLength(retained ? 1 : 0)
+  if (retained)
+    expect(marks[0].lookup(PDFName.of('Contents'), PDFString).decodeText()).toBe('my note')
+  else {
+    const task = getDocument({ data: out.data.slice() })
+    try {
+      const text = await (await (await task.promise).getPage(1)).getTextContent()
+      expect(text.items.map((i) => ('str' in i ? i.str : '')).join('')).toContain(
+        units[0].translation
+      )
+    } finally {
+      await task.destroy()
+    }
+  }
+  expect(out.reflow!.originalPageNumbers).toEqual([])
+})
+
+it.each([
+  'normal',
+  'broken-ring',
+  'wrong-page-index',
+  'article-action',
+  'foreign-catalog'
+] as const)('omits only validated source article paths in a reflowed copy: %s', async (variant) => {
+  const pdf = await PDFDocument.create(),
+    p = pdf.addPage([400, 500]),
+    q = pdf.addPage([400, 500]),
+    ctx = pdf.context,
+    n = PDFName.of
+  p.drawText('Translate me.', { x: 40, y: 432, size: 12 })
+  q.drawText('Keep me.', { x: 40, y: 432, size: 12 })
+  const t = ctx.nextRef(),
+    a = ctx.nextRef(),
+    b = ctx.nextRef()
+  ctx.assign(t, ctx.obj({ Type: 'Thread', F: a }))
+  ctx.assign(a, ctx.obj({ T: t, N: b, V: b, P: p.ref, R: [40, 430, 100, 450] }))
+  ctx.assign(
+    b,
+    ctx.obj({ N: variant === 'broken-ring' ? b : a, V: a, P: q.ref, R: [40, 430, 100, 450] })
+  )
+  pdf.catalog.set(n('Threads'), ctx.obj([t]))
+  p.node.set(n('B'), ctx.obj([a]))
+  q.node.set(n('B'), ctx.obj([variant === 'wrong-page-index' ? a : b]))
+  if (variant === 'article-action')
+    q.node.addAnnot(
+      ctx.register(ctx.obj({ Subtype: 'Link', Rect: [20, 20, 40, 40], A: { S: 'Thread', D: 0 } }))
+    )
+  if (variant === 'foreign-catalog') pdf.catalog.set(n('CustomEntry'), ctx.obj({}))
+  const out = await generate(pdf, [
+    { source: 'Translate me.', translation: '译文。', fragments: [fragment(1, 0.09)] },
+    { source: 'Keep me.', translation: 'Keep me.', fragments: [fragment(2, 0.09)] }
+  ])
+  if (variant !== 'normal') {
+    expect(out.layoutFailures.map((f) => f.code)).toEqual(['document-structure'])
+    expect(out.data).toEqual(await pdf.save())
+    return
+  }
+  expect(out.layoutFailures).toEqual([])
+  const copy = await PDFDocument.load(out.data)
+  expect(copy.catalog.has(n('Threads'))).toBe(false)
+  expect(copy.getPages().every((page) => !page.node.has(n('B')))).toBe(true)
+  expect(q.node.has(n('B'))).toBe(true)
+  expect(out.reflow!.originalPageNumbers).toContain(2)
+})
+
+it.each([
+  'minimal',
+  'with-repository-id',
+  'invalid-repository-id',
+  'extra-data',
+  'missing-identity'
+] as const)('reflows only recognized WPS identity records: %s', async (variant) => {
+  const pdf = await PDFDocument.create(),
+    page = pdf.addPage([400, 500]),
+    n = PDFName.of,
+    s = PDFString.of
+  page.drawText('Original paragraph.', { x: 40, y: 432, size: 12 })
+  const record = pdf.context.obj({ TYPE: s('TEXT'), ICV: s('a'.repeat(32) + '_71') })
+  if (variant === 'with-repository-id' || variant === 'invalid-repository-id')
+    record.set(n('REPID'), s(variant === 'with-repository-id' ? 'b'.repeat(32) : 'unrecognized'))
+  if (variant === 'extra-data') record.set(n('Custom'), page.ref)
+  if (variant === 'missing-identity') record.delete(n('ICV'))
+  pdf.catalog.set(
+    n('PieceInfo'),
+    pdf.context.obj({
+      WPS_ICV: { DocICV: pdf.context.register(record), LastModified: s("D:20251209091010+08'00'") }
+    })
+  )
+  const out = await generate(pdf, [
+    { source: 'Original paragraph.', translation: '这是一段译文。', fragments: [fragment(1, 0.09)] }
+  ])
+  if (variant !== 'minimal' && variant !== 'with-repository-id') {
+    expect(out.layoutFailures.map((f) => f.code)).toEqual(['document-structure'])
+    expect(out.data).toEqual(await pdf.save())
+    return
+  }
+  expect(out.layoutFailures).toEqual([])
+  const copy = await PDFDocument.load(out.data)
+  expect(copy.catalog.has(n('PieceInfo'))).toBe(false)
+  expect(pdf.catalog.has(n('PieceInfo'))).toBe(true)
+  const task = getDocument({ data: out.data.slice() })
+  try {
+    const content = await (await (await task.promise).getPage(1)).getTextContent()
+    expect(content.items.map((i) => ('str' in i ? i.str : '')).join('')).toContain('这是一段译文。')
+  } finally {
+    await task.destroy()
+  }
+})
+
+it.each([
+  'passive',
+  'empty-form',
+  'dead-destination',
+  'stale-label',
+  'plain-wps',
+  'private-stream',
+  'widget',
+  'extra-form-key'
+] as const)(
+  'separates optional document data from translated page content: %s',
+  async (variant) => {
+    const pdf = await PDFDocument.create(),
+      page = pdf.addPage([400, 500]),
+      n = PDFName.of,
+      s = PDFString.of,
+      ctx = pdf.context
+    page.drawText('A paragraph.', { x: 40, y: 432, size: 12 })
+    if (variant === 'passive' || variant === 'private-stream') {
+      pdf.catalog.set(
+        n('PieceInfo'),
+        ctx.obj({
+          SampleEditor: {
+            LastModified: s('D:20200101120000Z'),
+            Private:
+              variant === 'passive'
+                ? { Build: 15, Note: s('editor metadata') }
+                : ctx.register(ctx.stream('opaque'))
+          }
+        })
+      )
+    } else if (variant === 'plain-wps')
+      pdf.catalog.set(
+        n('PieceInfo'),
+        ctx.obj({
+          WPS_ICV: {
+            LastModified: s('D:20200101120000Z'),
+            DocICV: { TYPE: s('TEXT'), ICV: s('a'.repeat(32)) }
+          }
+        })
+      )
+    else if (variant === 'dead-destination') {
+      const missing = ctx.nextRef()
+      pdf.catalog.set(
+        n('Names'),
+        ctx.obj({ Dests: { Names: [s('gone'), [missing, 'Fit'], s('kept'), [page.ref, 'Fit']] } })
+      )
+      pdf.catalog.set(n('OpenAction'), s('gone'))
+    } else if (variant === 'stale-label')
+      pdf.catalog.set(
+        n('PageLabels'),
+        ctx.obj({ Nums: [0, { S: 'D', St: 3 }, 12, { S: 'D', St: 22 }] })
+      )
+    else {
+      pdf.catalog.set(
+        n('AcroForm'),
+        ctx.obj({
+          Fields: [],
+          DA: s('/F1 12 Tf'),
+          DR: {},
+          ...(variant === 'extra-form-key' ? { SigFlags: 3 } : {})
+        })
+      )
+      pdf.catalog.set(n('Names'), ctx.obj({ EmbeddedFiles: {} }))
+      if (variant === 'widget')
+        page.node.addAnnot(
+          ctx.register(
+            ctx.obj({ Subtype: 'Widget', Rect: [12, 12, 30, 30], FT: 'Tx', V: s('keep') })
+          )
+        )
+    }
+    const original = await pdf.save(),
+      out = await generate(pdf, [
+        {
+          source: 'A paragraph.',
+          translation: '这段文字应当正常显示。',
+          fragments: [fragment(1, 0.09)]
+        }
+      ])
+    if (['private-stream', 'widget', 'extra-form-key'].includes(variant)) {
+      expect(out.data).toEqual(original)
+      expect(out.layoutFailures).toHaveLength(1)
+      return
+    }
+    expect(out.layoutFailures).toEqual([])
+    const t = getDocument({ data: out.data.slice() })
+    try {
+      const d = await t.promise,
+        txt = await (await d.getPage(1)).getTextContent()
+      expect(txt.items.map((i) => ('str' in i ? i.str : '')).join('')).toContain(
+        '这段文字应当正常显示。'
+      )
+      if (variant === 'dead-destination') {
+        expect(await d.getDestination('gone')).toBeNull()
+        expect(await d.getDestination('kept')).not.toBeNull()
+        expect(await d.getOpenAction()).toBeNull()
+      }
+      if (variant === 'stale-label') expect(await d.getPageLabels()).toEqual(['3'])
+    } finally {
+      await t.destroy()
+    }
+    expect(await pdf.save()).toEqual(original)
+  }
+)
+
+it.each(['invalid-uri', 'orphan-bookmark'] as const)(
+  'isolates unusable navigation without losing unrelated translated prose: %s',
+  async (variant) => {
+    const pdf = await PDFDocument.create(),
+      p = pdf.addPage([400, 500]),
+      n = PDFName.of,
+      ctx = pdf.context
+    p.drawText('Chapter.', { x: 40, y: 432, size: 12 })
+    if (variant === 'invalid-uri')
+      link(pdf, 1, [40, 430, 75, 445], {
+        A: { S: 'URI', URI: PDFHexString.of('68747470733a2f2f6578616d706c652e6f72672fff') }
+      })
+    else {
+      const root = ctx.obj({ Type: 'Outlines', Count: 1 }),
+        rr = ctx.register(root),
+        item = ctx.register(
+          ctx.obj({
+            Title: PDFString.of('Old chapter'),
+            Parent: rr,
+            Dest: [null, 'XYZ', 42, 450, 0]
+          })
+        )
+      root.set(n('First'), item)
+      root.set(n('Last'), item)
+      pdf.catalog.set(n('Outlines'), rr)
+    }
+    const out = await generate(
+      pdf,
+      [{ source: 'Chapter.', translation: '章节。', fragments: [fragment(1, 0.09)] }],
+      { allowLinkOmission: true }
+    )
+    expect(out.layoutFailures).toEqual([])
+    const task = getDocument({ data: out.data.slice() })
+    try {
+      const d = await task.promise,
+        pg = await d.getPage(1)
+      expect(
+        (await pg.getTextContent()).items.map((i) => ('str' in i ? i.str : '')).join('')
+      ).toContain('章节。')
+      if (variant === 'invalid-uri') expect(await pg.getAnnotations()).toHaveLength(0)
+      else
+        expect(await d.getOutline()).toEqual([
+          expect.objectContaining({ title: 'Old chapter', dest: null })
+        ])
+    } finally {
+      await task.destroy()
+    }
   }
 )
 

@@ -954,6 +954,54 @@ it('retries a statistical header without its linked footnote', async () => {
   h.owner.close(operationId, h.caller.lease)
 })
 
+it.each([true, false])(
+  'retries incomplete long prose in bounded parts and rejects partial success: valid=%s',
+  async (valid) => {
+    const h = setup(),
+      left =
+        'First, ' +
+        'the investigators independently measured the outcome in each eligible group and recorded their observations before the next visit; '.repeat(
+          2
+        ) +
+        'The expected rate was 12.8%.5',
+      right =
+        'Next, ' +
+        'the investigators used independent assessments and documented their procedures before the final comparison; '.repeat(
+          2
+        ) +
+        'The final rate was 33%.',
+      source = left + ' ' + right
+    const { operationId } = await h.owner.begin(
+        { ...input, contentFirst: true, sources: [source] },
+        h.caller.lease
+      ),
+      request = { operationId, sourceIndex: 0, source }
+    h.runner.run
+      .mockResolvedValueOnce({ text: '', stopReason: 'max_tokens' })
+      .mockImplementation(async ({ prompt }) => {
+        const s = JSON.parse(prompt).source
+        return {
+          text: s.includes('33%')
+            ? valid
+              ? '最终比例为 33%。'
+              : '最终比例为 30%。'
+            : '预期比例为 12.8%。5',
+          stopReason: 'end_turn'
+        }
+      })
+    await expect(h.owner.translate(request, h.caller.lease)).rejects.toThrow('incomplete-output')
+    const retry = h.owner.translate(request, h.caller.lease)
+    if (valid) await expect(retry).resolves.toContain('33%')
+    else await expect(retry).rejects.toThrow('incomplete-output')
+    const requests = h.runner.run.mock.calls.slice(1).map(([r]) => JSON.parse(r.prompt).source)
+    expect(requests).toHaveLength(2)
+    expect(requests.join(' ')).toBe(source)
+    expect(requests[0]).toContain('12.8%.5')
+    expect(h.finishUsage).toHaveBeenCalledTimes(3)
+    h.owner.close(operationId, h.caller.lease)
+  }
+)
+
 it('retries a translation that changes a standalone proper name', async () => {
   const h = setup()
   const source = 'Hugging Face'

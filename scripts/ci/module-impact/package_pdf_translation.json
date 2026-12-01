@@ -788,7 +788,23 @@
     "packages/pdf-translation/src/translation/owner.ts",
     "packages/pdf-translation/src/translation/prompts.ts",
     "packages/pdf-translation/src/translation/validation.ts",
-    "packages/pdf-translation/test/output-review.test.ts"
+    "packages/pdf-translation/test/output-review.test.ts",
+    "packages/pdf-translation/resources/DejaVuSans-Modifiers.ttf",
+    "packages/pdf-translation/resources/LICENSE-DejaVuSans.txt",
+    "packages/pdf-translation/resources/reflow-italic.mjs",
+    "packages/pdf-translation/resources/reflow-local-text.mjs",
+    "packages/pdf-translation/resources/reflow-markup.mjs",
+    "packages/pdf-translation/src/paragraph-retry.ts",
+    "packages/pdf-translation/src/reader/bottom-vector-figure.ts",
+    "packages/pdf-translation/src/reader/captioned-content-panels.ts",
+    "packages/pdf-translation/src/reader/framed-figure.ts",
+    "packages/pdf-translation/src/reader/numbered-listing.ts",
+    "packages/pdf-translation/test/paragraph-retry.test.ts",
+    "packages/pdf-translation/test/reader/bottom-vector-figure.test.ts",
+    "packages/pdf-translation/test/reader/captioned-content-panels.test.ts",
+    "packages/pdf-translation/test/reader/framed-figure.test.ts",
+    "packages/pdf-translation/test/reader/numbered-listing.test.ts",
+    "packages/pdf-translation/test/scientific-scripts-ispta.test.ts"
   ],
   "interfacePaths": [
     "packages/pdf-translation/src/index.ts",
@@ -1055,7 +1071,13 @@
       "packages/pdf-translation/test/writer-radical-powers.test.ts",
       "packages/pdf-translation/test/writer-radical-stencil.test.ts",
       "packages/pdf-translation/test/writer-raised-comparison.test.ts",
-      "packages/pdf-translation/test/writer.test.ts"
+      "packages/pdf-translation/test/writer.test.ts",
+      "packages/pdf-translation/test/paragraph-retry.test.ts",
+      "packages/pdf-translation/test/reader/bottom-vector-figure.test.ts",
+      "packages/pdf-translation/test/reader/captioned-content-panels.test.ts",
+      "packages/pdf-translation/test/reader/framed-figure.test.ts",
+      "packages/pdf-translation/test/reader/numbered-listing.test.ts",
+      "packages/pdf-translation/test/scientific-scripts-ispta.test.ts"
     ],
     "contract": ["scripts/pdf-package-fixtures.test.ts"],
     "consumer": [

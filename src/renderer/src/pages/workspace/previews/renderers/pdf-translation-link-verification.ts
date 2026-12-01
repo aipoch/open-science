@@ -1,4 +1,5 @@
 import { pdfjsLib } from '../pdfjs'
+import { isPrintedUrlHit } from './pdf-printed-url-hit'
 import { provesIsolatedLink, readIsolatedLinkLabels } from './pdf-isolated-link-label'
 import {
   verifiedPdfLatinAccentText,
@@ -59,6 +60,29 @@ export const textKey = (text: string): string => text.normalize('NFC').replace(/
 
 type TextContent = Awaited<ReturnType<PDFPageProxy['getTextContent']>>
 type TextItem = Extract<TextContent['items'][number], { str: string }>
+
+export function isRangeDashInk(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  maxRows: number
+): boolean {
+  if (width < 5 || height < 3 || data.length !== width * height * 4) return false
+  let first = -1,
+    last = -1
+  for (let j = 0; j < height; j++) {
+    let ink = 0
+    for (let k = 0; k < width; k++) {
+      const i = (j * width + k) * 4
+      if (data[i + 3] > 128 && Math.min(data[i], data[i + 1], data[i + 2]) < 180) ink++
+    }
+    if (!ink) continue
+    if (ink < width * 0.85 || (last >= 0 && j !== last + 1)) return false
+    if (first < 0) first = j
+    last = j
+  }
+  return first > 0 && last < height - 1 && last - first + 1 <= maxRows
+}
 
 // Align crops to each glyph origin, so save-time coordinate rounding never
 // changes raster phase; require exactly identical, nonempty native ink.
@@ -383,6 +407,161 @@ export async function verifyPdfTranslationLinks({
   const pendingRetentions = new Map<number, string>()
   let isolatedDraws: Awaited<ReturnType<typeof readIsolatedLinkLabels>> | undefined
   const pendingOwners = new Set<string>()
+  const dashInk = new Map<TextItem, Promise<boolean>>()
+  // Inspect only the center of the standalone legacy glyph. A real lowercase
+  // letter (including one drawn in the translation font) must not prove a dash.
+  const hasDashInk = (page: PDFPageProxy, item: TextItem): Promise<boolean> => {
+    const known = dashInk.get(item)
+    if (known) return known
+    const proof = (async () => {
+      const [a, b, c, d, x, y] = item.transform
+      if (
+        !(
+          d > 0 &&
+          a / d > 0.9 &&
+          a / d < 1.1 &&
+          b === 0 &&
+          c === 0 &&
+          item.width > a * 0.35 &&
+          item.width < a * 1.5
+        ) ||
+        page.rotate !== 0
+      )
+        return false
+      const viewport = page.getViewport({ scale: 8 }),
+        [left, top] = viewport.convertToViewportPoint(x + item.width * 0.18, y + d * 0.85)
+      const width = Math.ceil(item.width * 0.64 * 8),
+        height = Math.ceil(d * 8)
+      if (width < 5 || width > 256 || height > 256) return false
+      const canvas = document.createElement('canvas')
+      canvas.width = width
+      canvas.height = height
+      try {
+        const ctx = canvas.getContext('2d', { willReadFrequently: true })
+        if (!ctx) return false
+        await page.render({
+          canvas,
+          canvasContext: ctx,
+          viewport,
+          transform: [1, 0, 0, 1, -left, -top]
+        }).promise
+        const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+        return isRangeDashInk(data, width, height, Math.ceil(d * 8 * 0.13))
+      } finally {
+        canvas.width = canvas.height = 0
+      }
+    })().catch(() => false)
+    dashInk.set(item, proof)
+    return proof
+  }
+  const provenRangeOwner = async (
+    index: number,
+    digit: string
+  ): Promise<(typeof units)[number] | undefined> => {
+    if (!/^\d{1,4}$/u.test(digit) || source.rotation || target.rotation) return undefined
+    if (!linkedItems(originalText, sourceAnnotations[index].rect, true).some((v) => v.str === 'e'))
+      return undefined
+    const find = (
+      content: TextContent,
+      annotations: readonly AnnotationSnapshot[],
+      after: boolean
+    ): { dash: TextItem; l: TextItem; r: TextItem; pair: string; range: string } | undefined => {
+      const seq = (content === text ? visibleTargetItems : visibleSourceItems).filter(
+        (v): v is TextItem => 'str' in v && !!v.str.trim()
+      )
+      const matches = []
+      for (let i = 1; i + 1 < seq.length; i++) {
+        const dash = seq[i]
+        if (dash.str !== 'e') continue
+        const l = seq[i - 1],
+          r = seq[i + 1],
+          left = (after ? /^(\d{1,4})$/u : /\[(\d{1,4})$/u).exec(l.str.trim()),
+          right = (after ? /^(\d{1,4})$/u : /^(\d{1,4})\]/u).exec(r.str.trim())
+        if (!left || !right || +left[1] >= +right[1] || ![left[1], right[1]].includes(digit))
+          continue
+        if (
+          after &&
+          (!seq[i - 2]?.str.trimEnd().endsWith('[') || !seq[i + 2]?.str.trimStart().startsWith(']'))
+        )
+          continue
+        const y = dash.transform[5],
+          x = dash.transform[4],
+          end = x + dash.width
+        if (
+          ![l, r].every(
+            (v) =>
+              v.transform[0] > 0 &&
+              !v.transform[1] &&
+              !v.transform[2] &&
+              Math.abs(v.transform[5] - y) < 0.25
+          )
+        )
+          continue
+        const pair = annotations
+          .map((v, k) => ({ v, k }))
+          .filter(
+            ({ v }) =>
+              v.type === 2 &&
+              !v.uri &&
+              v.destinationCoordinates.length &&
+              y >= v.rect[1] &&
+              y <= v.rect[3] &&
+              (Math.abs(v.rect[2] - x) < 2 || Math.abs(v.rect[0] - end) < 2)
+          )
+          .sort((a, b) => a.v.rect[0] - b.v.rect[0])
+        if (
+          pair.length !== 2 ||
+          pair[0].k === pair[1].k ||
+          pair[Number(digit === right[1])].k !== index ||
+          Math.abs(pair[0].v.rect[2] - (l.transform[4] + l.width)) > 2 ||
+          Math.abs(pair[1].v.rect[0] - r.transform[4]) > 2 ||
+          Math.abs(pair[0].v.rect[2] - x) > 2 ||
+          Math.abs(pair[1].v.rect[0] - end) > 2
+        )
+          continue
+        matches.push({
+          dash,
+          l,
+          r,
+          pair: pair.map((v) => v.k).join(','),
+          range: `[${left[1]}e${right[1]}]`
+        })
+      }
+      return matches.length === 1 ? matches[0] : undefined
+    }
+    const from = find(originalText, sourceAnnotations, false),
+      to = find(text, targetAnnotations, true)
+    if (
+      !from ||
+      !to ||
+      from.pair !== to.pair ||
+      from.range !== to.range ||
+      Math.abs(from.dash.width - to.dash.width) > 0.001
+    )
+      return undefined
+    const owners = units.filter(
+      (unit, i) =>
+        !unchanged(i) &&
+        unit.source.split(from.range).length === 2 &&
+        renderUnits[i].translation.split(from.range).length === 2 &&
+        unit.fragments.some(
+          (f) =>
+            f.pageNumber === number &&
+            [from.l, from.dash, from.r].every((v) =>
+              f.items.some(
+                (p) => originalText.items[p.index] === v && textKey(p.text) === textKey(v.str)
+              )
+            )
+        )
+    )
+    if (
+      owners.length !== 1 ||
+      !(await hasDashInk(sourcePage, from.dash)) ||
+      !(await hasDashInk(translatedPage, to.dash))
+    )
+      return undefined
+    return owners[0]
+  }
   for (const [index, annotation] of sourceAnnotations.entries()) {
     const moved = targetAnnotations[index]
     if (
@@ -593,7 +772,12 @@ export async function verifyPdfTranslationLinks({
           )
         })()
         if (
-          (inside || originalAuthor) &&
+          (inside ||
+            originalAuthor ||
+            (claims.length === 1 &&
+              source.rotation === 0 &&
+              annotation.uri &&
+              isPrintedUrlHit(annotation.uri, annotation.rect, hit))) &&
           (pendingOwners.size < 8 || pendingOwners.has(unit.id)) &&
           !preservedIds.has(unit.id) &&
           !unit.sourceOnly &&
@@ -2598,6 +2782,7 @@ export async function verifyPdfTranslationLinks({
       bracketedOwners.length === 1 &&
       sourceLabel === label &&
       /^\d{1,4}$/u.test(label)
+    let rangeOwner: (typeof units)[number] | undefined
     if (
       !label ||
       (typedReferenceRequired && !typedReferenceNumber && !verifiedMergedBracketNumber) ||
@@ -2627,12 +2812,22 @@ export async function verifyPdfTranslationLinks({
         !fragmentLabels.includes(sourceLabel) &&
         (!key || pdfLinkLabelKey(sourceLabel) !== key))
     ) {
-      if ((await provenIsolated()) || retainLink()) continue
-      throw validationError('PDF link label changed')
+      rangeOwner =
+        sourceLabel === label &&
+        !typedReferenceRequired &&
+        !sharedDottedHit &&
+        !sourceAnnotations[index].uri
+          ? await provenRangeOwner(index, label)
+          : undefined
+      if (!rangeOwner) {
+        if ((await provenIsolated()) || retainLink()) continue
+        throw validationError('PDF link label changed')
+      }
     }
     const owners = units.filter(
       (unit, unitIndex) =>
         !unchanged(unitIndex) &&
+        (!rangeOwner || unit === rangeOwner) &&
         (!verifiedUri || uriOwners.includes(unit)) &&
         (!verifiedCollective || collectiveOwners.includes(unit)) &&
         (!verifiedRepeatedDated || repeatedDatedOwners.includes(unit)) &&

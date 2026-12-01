@@ -467,6 +467,34 @@ it('offers separate layout and translation retries for a retained passage', asyn
   }
 })
 
+it('keeps the three original progress filters and lists only missing translations under Not in PDF', () => {
+  const props = {
+    translation: {
+      ...translation,
+      units: [
+        translation.units[0],
+        { ...translation.units[0], id: 'table', translation: 'Table caption' }
+      ]
+    },
+    retainedUnitIds: ['accepted', 'table'],
+    unfilledUnitIds: ['accepted'],
+    query: '',
+    onQueryChange: vi.fn(),
+    onSelect: vi.fn(),
+    onCollapse: vi.fn(),
+    onRetryLayout: vi.fn()
+  }
+  render(<PdfTranslationSidebar {...props} />)
+  const progress = within(screen.getByRole('group', { name: 'Translation progress' }))
+  expect(progress.getAllByRole('button')).toHaveLength(3)
+  expect(progress.getByRole('button', { name: '2 Translated' })).toBeTruthy()
+  expect(progress.getByRole('button', { name: '0 Failed' })).toBeTruthy()
+  expect(screen.getByText('Table caption')).toBeTruthy()
+  fireEvent.click(progress.getByRole('button', { name: '1 Not in PDF' }))
+  expect(screen.queryByText('Table caption')).toBeNull()
+  expect(screen.getByText('完整段落跨页。')).toBeTruthy()
+})
+
 it('filters retained passages together with search and can restore the full list', () => {
   const props = {
     translation,
