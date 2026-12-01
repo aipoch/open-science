@@ -185,7 +185,9 @@ type WorkspaceAgentRuntime = {
       expectedFrameworkId?: AgentFrameworkId
     }
   ) => Promise<AcpSteerFollowUpResult>
-  resumeInterruptedSession: (sessionId: string) => Promise<void>
+  resumeInterruptedSession: (
+    sessionId: string
+  ) => Promise<{ continued: boolean; resumeRecovery: ChatSession['resumeRecovery'] }>
   respondToPermission: (requestId: string, optionId?: string) => Promise<void>
   setPermissionProfile: (sessionId: string, profile: PermissionProfileId) => Promise<boolean>
   setMemoryEnabled: (sessionId: string, enabled: boolean) => Promise<void>
@@ -477,7 +479,9 @@ const useOwnedWorkspaceAgentRuntime = (
     drainRuntimeEvents
   })
   const resumeInterruptedSession = useCallback(
-    (sessionId: string): Promise<void> => {
+    async (
+      sessionId: string
+    ): Promise<{ continued: boolean; resumeRecovery: ChatSession['resumeRecovery'] }> => {
       const selected = getSessionRuntimeSelection(sessionId)
       return lifecycleOwner.resume(runtime, sessionId, drainRuntimeEvents, {
         historyReplayDescriptor: getSessionHistoryReplayDescriptor(sessionId),

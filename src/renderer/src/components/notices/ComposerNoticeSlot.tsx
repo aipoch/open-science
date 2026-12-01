@@ -233,6 +233,8 @@ const ComposerFailureNoticeSlot = ({
     ) : null
   // Known Main diagnostics are stored in English; localize them for display only.
   const sessionRecoveryMessage = (notice: ComposerNotice, fallback: string): string => {
+    if (notice.recoveryCause === 'notebook-authority-lost')
+      return t('Previous Notebook run ended after restart. Continue to start a new run.')
     const raw = notice.failure.diagnostics.raw?.trim()
     if (!raw || raw === 'This turn was interrupted. Resume to continue.') {
       if (notice.recoveryCause === 'connection-lost')
