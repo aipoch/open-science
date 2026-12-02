@@ -1394,8 +1394,8 @@ const ConversationPanel = ({
   const blockingInteraction = permissionInApplicationDialog
     ? visibleBlockingInteraction
     : (actionability?.blockingInteraction ?? visibleBlockingInteraction)
-  const hasPendingPermission = blockingInteraction === 'permission'
-  const hasPendingCredential = blockingInteraction === 'credential'
+  const hasPendingPermission = visibleBlockingInteraction === 'permission'
+  const hasPendingCredential = visibleBlockingInteraction === 'credential'
   const delegatedQuestion = projectDelegatedQuestionQueue(activeSession)[0]
   const packageOperation = usePackageOperationStore((state) => state.operation)
   const packageLocked = sessionExportLocked(packageOperation, activeSession)
@@ -1405,6 +1405,11 @@ const ConversationPanel = ({
   )
   const ordinaryComposerBlocked = Boolean(
     blockingInteraction || packageLocked || authenticationRequired || imageComposerActive
+  )
+  // Session wait state and request data arrive separately. Keep the draft in view and inert
+  // until an actual card can take its place.
+  const ordinaryComposerCovered = Boolean(
+    visibleBlockingInteraction || packageLocked || authenticationRequired || imageComposerActive
   )
   const pendingChoiceQuestions = resolveAgentUserChoiceQuestions(
     pendingElicitationRequest?.fields ?? pendingElicitation?.fields ?? []
@@ -1421,7 +1426,7 @@ const ConversationPanel = ({
     elicitationPresentation.key === elicitationPresentationKey && elicitationPresentation.collapsed
   const canRevealElicitation = Boolean(
     pendingChoiceQuestions &&
-    blockingInteraction === 'elicitation' &&
+    visibleBlockingInteraction === 'elicitation' &&
     !pendingElicitation?.continuationRecovery &&
     !authenticationRequired &&
     !packageLocked
@@ -2268,7 +2273,7 @@ const ConversationPanel = ({
                       notebookReference || messageQueue.items.length > 0 || hasBookmarkEntry
                         ? 'relative -mb-8 min-h-[68px] items-start rounded-2xl bg-bg-200 pt-1 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-1 motion-safe:duration-200 motion-safe:ease-out'
                         : 'mb-2 min-h-9 items-center rounded-lg border border-border-200 bg-bg-000 shadow-card',
-                      ordinaryComposerBlocked && 'invisible pointer-events-none'
+                      ordinaryComposerCovered && 'invisible pointer-events-none'
                     )}
                   >
                     {activeSession &&
@@ -2337,7 +2342,7 @@ const ConversationPanel = ({
                     )}
                   />
 
-                  {ordinaryComposerBlocked &&
+                  {visibleBlockingInteraction &&
                   !imageComposerActive &&
                   (!authenticationRequired || pendingElicitation?.continuationRecovery) ? (
                     <div
@@ -2573,7 +2578,7 @@ const ConversationPanel = ({
                         inert={ordinaryComposerBlocked || undefined}
                         className={cn(
                           'relative z-10 flex flex-col gap-2 rounded-2xl border border-border-200 bg-bg-000 px-3 py-2',
-                          ordinaryComposerBlocked && 'invisible pointer-events-none'
+                          ordinaryComposerCovered && 'invisible pointer-events-none'
                         )}
                         data-specialist-color={specialistComposerColor}
                         onSubmit={(event) => event.preventDefault()}
