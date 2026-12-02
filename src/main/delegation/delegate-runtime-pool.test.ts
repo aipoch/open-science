@@ -25,7 +25,7 @@ const createHarness = (idleMs = 1000): Harness => {
   }))
   const pool = new DelegateRuntimePool<Runtime>({
     idleMs,
-    create,
+    create: (key) => create(key),
     now: () => now.value,
     setTimer: (callback, ms) => {
       const handle = { callback, ms } as unknown as ReturnType<typeof setTimeout>
@@ -152,6 +152,26 @@ describe('DelegateRuntimePool', () => {
     await pool.dispose()
     expect(disposed.sort()).toEqual(['a', 'b'])
     await expect(pool.acquire('a')).rejects.toThrow(/closed/)
+  })
+
+  it('notifies its owner when an unused pool closes', async () => {
+    const onEmpty = vi.fn()
+    const pool = new DelegateRuntimePool({ idleMs: 1000, create: vi.fn(), onEmpty })
+    await pool.dispose()
+    expect(onEmpty).toHaveBeenCalledOnce()
+  })
+
+  it('uses the acquiring Attempt configuration when recreating an idle key', async () => {
+    const create = vi.fn(async (_key: string, config: string) => ({
+      value: config,
+      dispose: async () => undefined
+    }))
+    const pool = new DelegateRuntimePool<string, string>({ idleMs: 1000, create })
+    expect(await pool.acquire('a', 'first')).toBe('first')
+    pool.release('a')
+    await pool.retire('a')
+    expect(await pool.acquire('a', 'second')).toBe('second')
+    await pool.dispose()
   })
 
   it('rejects disposal until every retained runtime confirms cleanup', async () => {

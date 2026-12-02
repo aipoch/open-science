@@ -2278,6 +2278,9 @@ it('shares one pooled OpenCode runtime for Attempts with the same Specialist Ski
     await runFor(other, 'other-after', otherExecution)
     expect(runtimeCreations).toBe(7)
     await frameworks.shutdown()
+    await runFor(other, 'other-after-update-gate', otherExecution)
+    expect(runtimeCreations).toBe(8)
+    await frameworks.shutdown()
     expect(
       await readdir(
         join(dataRoot, 'delegation', 'project-1', 'session-opencode', 'shared-runtimes')

@@ -9,10 +9,10 @@ type PoolEntryState<Value> = {
   closing?: Promise<void>
 }
 
-type DelegateRuntimePoolOptions<Value> = Readonly<{
+type DelegateRuntimePoolOptions<Value, Config> = Readonly<{
   /** How long an unused runtime keeps its process before it is closed. */
   idleMs: number
-  create(key: string): Promise<PoolEntry<Value>>
+  create(key: string, config: Config): Promise<PoolEntry<Value>>
   now?: () => number
   setTimer?: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>
   clearTimer?: (handle: ReturnType<typeof setTimeout>) => void
@@ -28,15 +28,15 @@ type DelegateRuntimePoolOptions<Value> = Readonly<{
  * Entries with no active Attempt are closed after `idleMs`, and an expired key never serves a new
  * Attempt: callers drop the key when the configuration it was built from changes.
  */
-export class DelegateRuntimePool<Value> {
+export class DelegateRuntimePool<Value, Config = void> {
   private readonly entries = new Map<string, PoolEntryState<Value>>()
   private readonly creating = new Map<string, Promise<PoolEntryState<Value>>>()
   private readonly now: () => number
-  private readonly setTimer: NonNullable<DelegateRuntimePoolOptions<Value>['setTimer']>
-  private readonly clearTimer: NonNullable<DelegateRuntimePoolOptions<Value>['clearTimer']>
+  private readonly setTimer: NonNullable<DelegateRuntimePoolOptions<Value, Config>['setTimer']>
+  private readonly clearTimer: NonNullable<DelegateRuntimePoolOptions<Value, Config>['clearTimer']>
   private closed = false
 
-  constructor(private readonly options: DelegateRuntimePoolOptions<Value>) {
+  constructor(private readonly options: DelegateRuntimePoolOptions<Value, Config>) {
     if (!Number.isFinite(options.idleMs) || options.idleMs < 0) {
       throw new Error('Delegate runtime pool idle time must be a non-negative number.')
     }
@@ -45,13 +45,13 @@ export class DelegateRuntimePool<Value> {
     this.clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle))
   }
 
-  async acquire(key: string): Promise<Value> {
+  async acquire(key: string, config: Config): Promise<Value> {
     if (this.closed) throw new Error('Delegate runtime pool is closed.')
     let state = this.entries.get(key)
     if (!state || state.drained) {
       let creating = this.creating.get(key)
       if (!creating) {
-        creating = this.createEntry(key).finally(() => {
+        creating = this.createEntry(key, config).finally(() => {
           this.creating.delete(key)
           this.notifyIfEmpty()
         })
@@ -59,7 +59,7 @@ export class DelegateRuntimePool<Value> {
       }
       state = await creating
       if (this.closed) throw new Error('Delegate runtime pool is closed.')
-      if (state.drained) return this.acquire(key)
+      if (state.drained) return this.acquire(key, config)
     }
     state.active += 1
     state.lastUsedAt = this.now()
@@ -70,13 +70,13 @@ export class DelegateRuntimePool<Value> {
     return state.entry.value
   }
 
-  private async createEntry(key: string): Promise<PoolEntryState<Value>> {
+  private async createEntry(key: string, config: Config): Promise<PoolEntryState<Value>> {
     const previous = this.entries.get(key)
     if (previous) {
       await this.closeEntry(key, previous)
       if (this.closed) throw new Error('Delegate runtime pool is closed.')
     }
-    const entry = await this.options.create(key)
+    const entry = await this.options.create(key, config)
     const state = { entry, active: 0, lastUsedAt: this.now() }
     this.entries.set(key, state)
     if (this.closed) {
@@ -115,8 +115,13 @@ export class DelegateRuntimePool<Value> {
     await this.closeEntry(key, state, true).catch(() => undefined)
   }
 
+  /** The owner stops scoped work before shutdown. Disposal may force-close outstanding leases. */
   async dispose(): Promise<void> {
     this.closed = true
+    if (!this.entries.size && !this.creating.size) {
+      this.notifyIfEmpty()
+      return
+    }
     const results = await Promise.allSettled([
       ...this.creating.values(),
       ...Array.from(this.entries, ([key, state]) => this.closeEntry(key, state, true))
