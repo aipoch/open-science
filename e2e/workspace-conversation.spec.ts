@@ -493,6 +493,7 @@ test('continues on the branch selected through Research MCP while Desktop is att
     expect(reply.isError, JSON.stringify(reply.structuredContent)).not.toBe(true)
     return (reply.structuredContent as { result: Record<string, unknown> }).result
   }
+  let target: string
   try {
     for (const [group, client] of [
       ['core', core],
@@ -509,7 +510,7 @@ test('continues on the branch selected through Research MCP while Desktop is att
     const prior = await call('list_session_branches', scope)
     const branches = prior.items as Array<{ branchId: string; active: boolean }>
     expect(branches).toHaveLength(2)
-    const target = branches.find(({ active }) => !active)!.branchId
+    target = branches.find(({ active }) => !active)!.branchId
     const previous = branches.find(({ active }) => active)!.branchId
     const switched = await call('switch_session_branch', {
       ...scope,
@@ -547,18 +548,6 @@ test('continues on the branch selected through Research MCP while Desktop is att
       'Branch replay: original=true edited=false'
     ])
     expect(contents(previousHistory)).toEqual([revised, AGENT_REPLY])
-    const restarted = await app.restart()
-    const saved = await restarted.evaluate(async () => {
-      const session = (await window.api.sessions.loadAll()).sessions[0]
-      const graph = session.conversationGraph!
-      return {
-        activeBranchId: graph.frames.find(({ id }) => id === graph.activeFrameId)?.activeBranchId,
-        providerSessionId: session.providerSessionId
-      }
-    })
-    expect(saved.activeBranchId).toBe(target)
-    expect(saved.providerSessionId).toBeTruthy()
-    expect(saved.providerSessionId).not.toBe(previousProviderSession)
     await testInfo.attach('branch-continuation', {
       contentType: 'application/json',
       body: JSON.stringify({
@@ -566,13 +555,25 @@ test('continues on the branch selected through Research MCP while Desktop is att
         requestId,
         run: await getRun(),
         targetHistory,
-        previousHistory,
-        saved
+        previousHistory
       })
     })
   } finally {
     await Promise.allSettled([core.close(), research.close()])
   }
+
+  const restarted = await app.restart()
+  const saved = await restarted.evaluate(async () => {
+    const session = (await window.api.sessions.loadAll()).sessions[0]
+    const graph = session.conversationGraph!
+    return {
+      activeBranchId: graph.frames.find(({ id }) => id === graph.activeFrameId)?.activeBranchId,
+      providerSessionId: session.providerSessionId
+    }
+  })
+  expect(saved.activeBranchId).toBe(target)
+  expect(saved.providerSessionId).toBeTruthy()
+  expect(saved.providerSessionId).not.toBe(previousProviderSession)
 })
 
 test('persists Memory toggles after idle provider release and restart', async ({
