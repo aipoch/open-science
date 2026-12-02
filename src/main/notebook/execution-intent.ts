@@ -31,6 +31,7 @@ export class NotebookExecutionIntent {
     reason: string
     blockedAt: number
     order: number
+    abandonedFreshPreparation: boolean
     recheckMemory?: NotebookMemoryRecheck
   }>
   private continuationClaimed = false
@@ -92,6 +93,13 @@ export class NotebookExecutionIntent {
     return this.continuedRefusal
   }
 
+  acceptsHumanSubmissionFrom(messageBranchId: string | undefined): boolean {
+    return (
+      this.scope.messageBranchId === messageBranchId ||
+      this.refusal?.abandonedFreshPreparation === true
+    )
+  }
+
   inheritRefusalHistory(intent: NotebookExecutionIntent | undefined): void {
     const refusal = intent?.latestRefusal
     if (
@@ -129,10 +137,21 @@ export class NotebookExecutionIntent {
       errorCategory?: string
     } = {}
   ): string {
-    if (this.refusal) return this.refusal.id
+    // A later resource or user stop must invalidate the abandoned preparation's composer marker.
+    if (
+      this.refusal &&
+      (!this.refusal.abandonedFreshPreparation || reason === ABANDONED_NOTEBOOK_PREPARATION)
+    )
+      return this.refusal.id
+    this.continuedRefusal = false
     this.refusal = Object.freeze({
       id: randomUUID(),
       reason,
+      // Failing to resume a real stop must retain its originating-branch restriction.
+      abandonedFreshPreparation:
+        reason === ABANDONED_NOTEBOOK_PREPARATION &&
+        (!this.continuingRefusal ||
+          this.continuingRefusal.refusal?.abandonedFreshPreparation === true),
       blockedAt: performance.timeOrigin + performance.now(),
       order: ++nextRefusalOrder,
       recheckMemory: options.recheckMemory
@@ -185,10 +204,11 @@ export class NotebookExecutionIntent {
 
   abandonUserExecution(): void {
     this.userMemoryRecheck = undefined
+    if (this.userPreparationPending) {
+      this.userPreparationPending = false
+      this.block(ABANDONED_NOTEBOOK_PREPARATION)
+    }
     this.continuingRefusal = undefined
-    if (!this.userPreparationPending) return
-    this.userPreparationPending = false
-    this.block(ABANDONED_NOTEBOOK_PREPARATION)
   }
 
   assertExecutable(): void {
@@ -475,9 +495,9 @@ export class NotebookExecutionIntentOwner {
     for (const ref of this.live(scope)) {
       const intent = ref.deref()
       if (intent) {
-        const alreadyRefused = Boolean(intent.refusalId)
+        const previousId = intent.refusalId
+        const alreadyRefused = intent.block(reason) === previousId
         if (!alreadyRefused) newlyRefused.set(originKey(intent), intent)
-        intent.block(reason)
         affected.set(intent, alreadyRefused)
       }
     }

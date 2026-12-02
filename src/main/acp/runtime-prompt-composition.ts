@@ -637,7 +637,7 @@ const composeAcpRuntimePromptOwners = (
             submission.messageBranchId === scope.messageBranchId &&
             submission.refusalId === refusal?.refusalId
           const matchingRefusal =
-            followsRefusal && scope.messageBranchId === refusal?.scope.messageBranchId
+            followsRefusal && refusal?.acceptsHumanSubmissionFrom(scope.messageBranchId)
               ? refusal
               : undefined
           if (refusal && (!followsRefusal || (!matchingRefusal && !refusal.refusalWasContinued)))
