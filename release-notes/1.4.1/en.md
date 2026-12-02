@@ -5,6 +5,8 @@
 - **A workbench for everything a session produced.** A new tab in the session workspace lists that session's artifacts — files, figures, tables and exports — grouped by the turn that produced them, with grid or list layout and a download-all action. (#4801)
 - **Quick tasks you can see before you run them.** The research quick tasks now carry templated prompts: hover to preview the full prompt, fill in the placeholders, and edit the wording before it is sent. (#4824)
 - **See what your Notebooks are doing — and stop it.** Local Notebook resources are grouped by project and session, offer open-session and stop controls, and a session that was shut down can be resumed with one click. (#4752, #4808)
+- **More room to run at once.** The built-in Agent now needs about half the memory for the same work — two open sessions dropped from roughly 212 MiB to 112 MiB on Windows — and each additional delegated run from around 600 MiB to about 72 MiB. (#4838)
+- **Literature overviews you can explore.** An overview now comes with a mind map beside the text: the article's own topics grouped into five research categories, each one carrying the supporting quotation and where it came from in the paper, and the whole map exports as a standalone SVG. (#4840)
 
 ## ⚠️ Scope & Safety
 
@@ -12,6 +14,7 @@
 - **Paired-browser playback runs in an isolated document.** A film opened in a paired browser is handed to a sandboxed page that cannot open network connections, open other frames, submit forms, or embed itself in another page. Playback therefore stays offline, and the film bytes are transferred into that document rather than loaded from a third-party host. (#4800)
 - **Stopping Notebook resources ends work that is still running.** The stop control terminates the visible resources of the selected session: it first asks the resources to release themselves, retries once if the result is partial, then force-closes the original process trees that remain and verifies they are gone. Items that could not be stopped are reported with the reason instead of being silently dropped. (#4752)
 - **In-app updates on macOS prepare a verified copy before installing it.** The update is reconstructed and verified in an installation-scoped cache before it replaces the installed app, so a preparation that fails leaves the installed app untouched. It needs extra free disk space while it runs, and the prepared copy stays cached until a later update replaces it. (#4793)
+- **CodeBuddy sessions now run apart from each other.** To make sure a tool approval always reaches the session that asked for it, every CodeBuddy session gets its own runtime instead of sharing one. The cost is resident memory: two open CodeBuddy sessions keep roughly 790 MiB resident on Windows. (#4837)
 
 ## 🚀 New Features
 
@@ -27,6 +30,7 @@
 - With a Lab organization connected, **points billing** is displayed — the point scale, the organization wallet, the member allowance and the effective balance — together with each model's price multiplier, and models that your current Agent cannot drive stay visible with the reason stated. (#4750)
 - **Magpie** model capabilities are now read from the catalog instead of assumed, so the context window, the maximum output size, the reasoning effort and image input support match what the model actually offers. (#4805)
 - The image model catalog includes **MiniMax H3 Image Highspeed** in the regional catalogs. (#4820)
+- The literature overview gains a **mind map** next to its text: article-specific topics are grouped into five research categories, picking one shows the topic detail with its verbatim quotation and source location, and the map can be zoomed and exported as a standalone SVG carrying the whole overview. Switching between the text and the map reuses the same overview and asks the model nothing extra. (#4840)
 
 ## 🔧 Improvements
 
@@ -37,6 +41,7 @@
 - The update flow waits for the Windows cold-launch preparation to finish before reporting that the update is ready. (#4809)
 - Sessions in a busy project start faster and recover on their own from transient metadata failures. (#4798)
 - The per-turn schedule prompt no longer repeats guidance that the agent already has, which shortens every scheduled run. (#4804)
+- Delegated runs that resolve to the same setup now **share one runtime**, so each additional run costs about 72 MiB instead of roughly 600 MiB. Runs that use a different specialist keep their own runtime, and a shared one is closed again after a few idle minutes. (#4838)
 
 ## 🐛 Bug Fixes
 
@@ -45,6 +50,8 @@
 - In-app updates on Windows hand file locking to the installer, so an update no longer fails while the app still holds a file open. (#4741)
 - A provenance icon now explains itself on hover when the execution evidence behind it is incomplete. (#4803)
 - The source preview and the Windows regression coverage are restored after the PDF reader was reorganized. (#4796)
+- Two CodeBuddy sessions opened in the same folder could stall: a tool call in the older one waited for an approval that never arrived, and it held up the next session. Each CodeBuddy session now runs on its own, so an approval always reaches the session that asked for it while the other session keeps working. (#4837)
+- Delegated runs set up through a local OpenCode installation could fail before the prompt ever reached the model, because the delegated run looked for a session record it never had. Delegated runs no longer read the parent session's records, so the prompt is delivered and the run answers. (#4843)
 
 ## 🙏 Acknowledgements
 
@@ -62,3 +69,4 @@
 - Thanks to [@aloneangel45](https://github.com/aloneangel45) for scene navigation in the operation replay player ([#4765](https://github.com/aipoch/open-science/pull/4765)).
 - Thanks to [@Windy9796](https://github.com/Windy9796) for the PDF translation writeback that preserves reading order ([#4836](https://github.com/aipoch/open-science/pull/4836)).
 - Thanks to [@daanveer-tech](https://github.com/daanveer-tech) for the refreshed first-time setup documentation ([#4797](https://github.com/aipoch/open-science/pull/4797)).
+- Thanks to [@nasus2002](https://github.com/nasus2002) for the grounded literature overview mind map ([#4840](https://github.com/aipoch/open-science/pull/4840)).
