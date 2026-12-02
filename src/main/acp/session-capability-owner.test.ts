@@ -667,6 +667,58 @@ describe('ACP session capability owner', () => {
     ])
     expect(built.descriptor.transport).toBe('http')
   })
+  it.each([codexFramework, claudeCodeFramework, codeBuddyFramework, opencodeFramework] as const)(
+    'serves the delegated Skill loader over HTTP for $id instead of a stdio helper',
+    async (framework) => {
+      const registerSkillRuntime = vi.fn(() => ({
+        routingId: 'skills-delegate',
+        server: {
+          type: 'http' as const,
+          name: 'skills',
+          url: 'http://127.0.0.1:5/skills/skills-delegate',
+          headers: []
+        },
+        release: vi.fn()
+      }))
+      const host = {
+        ensureStarted: vi.fn(async () => ({ endpoint: 'http://127.0.0.1:5', token: 'host' })),
+        registerSkillRuntime,
+        registerReceiptScope: vi.fn(),
+        unregister: vi.fn()
+      } as unknown as AgentMcpHttpHost
+      const owner = createOwner({
+        artifacts: undefined,
+        notebook: undefined,
+        skillImport: undefined,
+        mcpHttpHost: host
+      })
+      const provision = await owner.provision({
+        framework,
+        nativeMcpEnabled: true,
+        bridgeMcpAliasesEnabled: false,
+        policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
+        sessionCwd: '/workspace',
+        projectId: 'project-1'
+      })
+      const built = provision.includeFrameworkMcpServers([
+        createSkillRuntimeAcpServerConfig({
+          command: process.execPath,
+          entryPath: resolve('entry.js'),
+          root: resolve('skills')
+        })
+      ])
+      expect(registerSkillRuntime).toHaveBeenCalledOnce()
+      expect(built.mcpServers).toEqual([
+        {
+          type: 'http',
+          name: 'skills',
+          url: 'http://127.0.0.1:5/skills/skills-delegate',
+          headers: []
+        }
+      ])
+    }
+  )
+
   it.each([
     [claudeCodeFramework, 'open-science-library'],
     [codexFramework, 'open-science-library'],
