@@ -42,7 +42,36 @@ export const findLiteratureDuplicateGroups = (
     }
     return index
   }
-  const keys = new Map<string, Set<number>>()
+  // Keep each partition's representatives in first-seen order so a candidate that must scan
+  // several partitions still joins the same representative a single-bucket scan would pick.
+  type RepresentativeEntry = { root: number; sequence: number }
+  let sequence = 0
+  const partitionEntries = new Map<string, RepresentativeEntry[]>()
+  const orderedEntries = new Map<string, RepresentativeEntry[]>()
+  const appendEntry = (
+    map: Map<string, RepresentativeEntry[]>,
+    key: string,
+    entry: RepresentativeEntry
+  ): void => {
+    const entries = map.get(key)
+    if (entries) entries.push(entry)
+    else map.set(key, [entry])
+  }
+  const mergeEntries = (
+    left: RepresentativeEntry[],
+    right: RepresentativeEntry[]
+  ): RepresentativeEntry[] => {
+    if (left.length === 0) return right
+    if (right.length === 0) return left
+    const merged: RepresentativeEntry[] = []
+    let l = 0
+    let r = 0
+    while (l < left.length && r < right.length)
+      merged.push(left[l].sequence < right[r].sequence ? left[l++] : right[r++])
+    if (l < left.length) merged.push(...left.slice(l))
+    if (r < right.length) merged.push(...right.slice(r))
+    return merged
+  }
   const join = (left: number, right: number): void => {
     left = root(left)
     right = root(right)
@@ -74,6 +103,7 @@ export const findLiteratureDuplicateGroups = (
   // compatible joins. Partition by those values before scanning representatives. This also
   // works when components acquire additional schemes through other keys.
   const commonSchemes = new Map<string, string[]>()
+  const schemeCounts = new Map<string, Map<string, number>>()
   candidateKeys.forEach((itemKeys, index) => {
     for (const key of itemKeys) {
       const previous = commonSchemes.get(key)
@@ -83,20 +113,64 @@ export const findLiteratureDuplicateGroups = (
           ? previous.filter((scheme) => identifiers[index].has(scheme))
           : [...identifiers[index].keys()].sort()
       )
+      const counts = schemeCounts.get(key) ?? new Map<string, number>()
+      for (const scheme of identifiers[index].keys())
+        counts.set(scheme, (counts.get(scheme) ?? 0) + 1)
+      schemeCounts.set(key, counts)
     }
   })
+  // One member missing a scheme must not collapse the whole key. Split the members that carry
+  // the best-represented non-common scheme; members missing it are compared against every
+  // partition, so known-conflicting values never compare pairwise.
+  const partialSchemes = new Map<string, string>()
+  for (const [key, counts] of schemeCounts) {
+    const common = new Set(commonSchemes.get(key))
+    let partial: string | undefined
+    let coverage = 0
+    for (const [scheme, count] of counts) {
+      if (common.has(scheme)) continue
+      if (!partial || count > coverage || (count === coverage && scheme < partial)) {
+        partial = scheme
+        coverage = count
+      }
+    }
+    if (partial) partialSchemes.set(key, partial)
+  }
+  const partitionKey = (index: number, originalKey: string, absentPartial = false): string => {
+    const partial = partialSchemes.get(originalKey)
+    return JSON.stringify([
+      originalKey,
+      commonSchemes
+        .get(originalKey)!
+        .map((scheme) => [scheme, [...identifiers[index].get(scheme)!].sort()]),
+      partial
+        ? [
+            partial,
+            !absentPartial && identifiers[index].has(partial)
+              ? [...identifiers[index].get(partial)!].sort()
+              : null
+          ]
+        : null
+    ])
+  }
   candidateKeys.forEach((itemKeys, index) => {
     for (const originalKey of itemKeys) {
-      const key = JSON.stringify([
-        originalKey,
-        commonSchemes
-          .get(originalKey)!
-          .map((scheme) => [scheme, [...identifiers[index].get(scheme)!].sort()])
-      ])
-      const representatives = new Set([...(keys.get(key) ?? [])].map(root))
+      const partition = partitionKey(index, originalKey)
+      const partial = partialSchemes.get(originalKey)
+      let entries: RepresentativeEntry[]
+      if (!partial) entries = partitionEntries.get(partition) ?? []
+      else if (!identifiers[index].has(partial)) entries = orderedEntries.get(originalKey) ?? []
+      else
+        entries = mergeEntries(
+          partitionEntries.get(partition) ?? [],
+          partitionEntries.get(partitionKey(index, originalKey, true)) ?? []
+        )
+      const representatives = new Set<number>()
+      for (const entry of entries) representatives.add(root(entry.root))
       for (const previous of representatives) join(previous, index)
-      representatives.add(index)
-      keys.set(key, new Set([...representatives].map(root)))
+      const current = { root: root(index), sequence: sequence++ }
+      appendEntry(partitionEntries, partition, current)
+      appendEntry(orderedEntries, originalKey, current)
     }
   })
   const groups = new Map<number, DuplicateCandidate[]>()
