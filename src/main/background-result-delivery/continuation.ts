@@ -12,6 +12,9 @@ type PersistedDeliveryMessage = Readonly<{
   role: 'user' | 'agent'
   status: string
   content: string
+  agentFrameId?: string
+  introducedOnBranchId?: string
+  runtimeSegmentId?: string
   responseToMessageId?: string
   attribution?: unknown
 }>
@@ -20,6 +23,7 @@ type SavedResultContinuation = Readonly<{
   text: string
   deliveryIds: readonly string[]
   complete: boolean
+  reusable?: boolean
 }>
 
 // The delivery origin is a lookup key for Notebook admission. The continuation
@@ -61,7 +65,8 @@ const buildAgentResultContinuationPrompt = (
 
 const readSavedAgentResultContinuation = (
   messages: readonly PersistedDeliveryMessage[],
-  continuationMessageId: string
+  continuationMessageId: string,
+  activePath?: Readonly<{ agentFrameId: string; branchId: string; runtimeSegmentId: string }>
 ): SavedResultContinuation | undefined => {
   const prompt = messages.find(({ id }) => id === continuationMessageId)
   if (!prompt) return undefined
@@ -72,6 +77,12 @@ const readSavedAgentResultContinuation = (
   return {
     text: prompt.content,
     deliveryIds: attribution?.deliveryIds ?? [],
+    reusable:
+      attribution !== undefined &&
+      activePath !== undefined &&
+      prompt.agentFrameId === activePath.agentFrameId &&
+      prompt.introducedOnBranchId === activePath.branchId &&
+      prompt.runtimeSegmentId === activePath.runtimeSegmentId,
     complete:
       attribution !== undefined &&
       messages.some(

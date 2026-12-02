@@ -143,10 +143,12 @@ describe('BackgroundResultDeliveryRepository', () => {
     { sameOrigin: false, promptWritten: false },
     { sameOrigin: true, promptWritten: false },
     { sameOrigin: false, promptWritten: true },
-    { sameOrigin: true, promptWritten: true, legacy: true }
+    { sameOrigin: true, promptWritten: true, legacy: true },
+    { sameOrigin: false, promptWritten: true, sameBatchPath: 'current' },
+    { sameOrigin: false, promptWritten: true, sameBatchPath: 'previous' }
   ])(
-    'recovers after direct observation removes a batch member (%j)',
-    async ({ sameOrigin, promptWritten, legacy }) => {
+    'recovers interrupted delivery with the correct prompt and source (%j)',
+    async ({ sameOrigin, promptWritten, legacy, sameBatchPath }) => {
       const remaining = localRun('run-remaining')
       const observed = localRun('run-observed')
       await repository.enqueue(remaining)
@@ -162,9 +164,9 @@ describe('BackgroundResultDeliveryRepository', () => {
       const sendContinuation = vi.fn<BackgroundResultDeliveryOwnerOptions['sendContinuation']>(
         (request) => ({
           admitted: Promise.resolve(),
-          // The runtime rejects a different payload for an already saved application message.
+          // The runtime also rejects an unchanged prompt from a previous path or segment.
           result:
-            request.continuationMessageId === writtenMessageId
+            request.continuationMessageId === writtenMessageId && sameBatchPath !== 'current'
               ? Promise.reject(new Error('Application prompt conflicts with its durable message'))
               : Promise.resolve({
                   stopReason: 'end_turn',
@@ -201,7 +203,12 @@ describe('BackgroundResultDeliveryRepository', () => {
             return { text: retry.text, deliveryIds: retry.deliveryIds, complete: true }
           if (writtenMessageId !== continuationMessageId) return undefined
           const original = sendContinuation.mock.calls[0][0]
-          return { text: original.text, deliveryIds: original.deliveryIds, complete: false }
+          return {
+            text: original.text,
+            deliveryIds: original.deliveryIds,
+            complete: false,
+            reusable: sameBatchPath !== 'previous'
+          }
         },
         canStartSessionTurn: () => true
       }
@@ -213,13 +220,21 @@ describe('BackgroundResultDeliveryRepository', () => {
           owner.dispose()
           owner = new BackgroundResultDeliveryOwner(options)
         }
-        await expect(owner.acknowledgeObserved(observed)).resolves.toBe('suppressed')
-        await expect(owner.acknowledgeObserved(observed)).resolves.toBe('suppressed')
+        if (!sameBatchPath) {
+          await expect(owner.acknowledgeObserved(observed)).resolves.toBe('suppressed')
+          await expect(owner.acknowledgeObserved(observed)).resolves.toBe('suppressed')
+        }
         await expect(owner.drainSession(remaining.sessionId)).resolves.toBe('consumed')
         const retry = sendContinuation.mock.calls[1][0]
-        expect(retry.deliveryIds).toEqual(['local-run:run-remaining'])
+        expect(retry.deliveryIds).toEqual(
+          sameBatchPath
+            ? sendContinuation.mock.calls[0][0].deliveryIds
+            : ['local-run:run-remaining']
+        )
         expect(retry.origin).toEqual(sameOrigin && !legacy ? origin : undefined)
-        if (promptWritten) expect(retry.continuationMessageId).not.toBe(writtenMessageId)
+        if (promptWritten && sameBatchPath !== 'current')
+          expect(retry.continuationMessageId).not.toBe(writtenMessageId)
+        if (sameBatchPath === 'current') expect(retry.continuationMessageId).toBe(writtenMessageId)
       } finally {
         owner.dispose()
       }

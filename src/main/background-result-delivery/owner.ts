@@ -471,10 +471,11 @@ class BackgroundResultDeliveryOwner {
             this.schedule(sessionId)
             return undefined
           }
-          // The durable prompt must match both the delivery IDs (in order) and the text.
+          // Reusing a durable prompt requires the same conversation path and payload.
           if (
             saved &&
-            (saved.text !== text ||
+            (!saved.reusable ||
+              saved.text !== text ||
               saved.deliveryIds.length !== ids.length ||
               !ids.every((id, index) => saved.deliveryIds[index] === id))
           )

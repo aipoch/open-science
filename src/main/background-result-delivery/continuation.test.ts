@@ -12,6 +12,9 @@ const prompt = {
   role: 'user' as const,
   status: 'complete',
   content: 'Background result 1',
+  agentFrameId: 'frame-1',
+  introducedOnBranchId: 'branch-1',
+  runtimeSegmentId: 'segment-1',
   attribution: {
     kind: 'application',
     feature: 'background-results',
@@ -30,7 +33,7 @@ const reply = {
 
 describe('readSavedAgentResultContinuation', () => {
   it('keeps the persisted payload even when the prompt has no completed Agent reply', () => {
-    const payload = { text: prompt.content, deliveryIds: ['local-run:run-1'] }
+    const payload = { text: prompt.content, deliveryIds: ['local-run:run-1'], reusable: false }
     expect(readSavedAgentResultContinuation([prompt, reply], prompt.id)).toEqual({
       ...payload,
       complete: true
@@ -46,6 +49,18 @@ describe('readSavedAgentResultContinuation', () => {
     expect(
       readSavedAgentResultContinuation([{ ...prompt, attribution: undefined }, reply], prompt.id)
     ).toMatchObject({ deliveryIds: [], complete: false })
+  })
+
+  it('only reuses a saved prompt on the active frame, branch and segment', () => {
+    const path = { agentFrameId: 'frame-1', branchId: 'branch-1', runtimeSegmentId: 'segment-1' }
+    expect(readSavedAgentResultContinuation([prompt], prompt.id, path)?.reusable).toBe(true)
+    expect(
+      readSavedAgentResultContinuation([prompt], prompt.id, { ...path, branchId: 'fork' })?.reusable
+    ).toBe(false)
+    expect(
+      readSavedAgentResultContinuation([prompt], prompt.id, { ...path, runtimeSegmentId: 'new' })
+        ?.reusable
+    ).toBe(false)
   })
 })
 

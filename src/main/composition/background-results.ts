@@ -242,8 +242,23 @@ export async function composeBackgroundResults({
           projectId,
           sessionId
         )
-        const messages = [...(saved.conversationGraph?.messages ?? []), ...saved.messages]
-        return readSavedAgentResultContinuation(messages, continuationMessageId)
+        const graph = saved.conversationGraph
+        const frame = graph?.frames.find(({ id }) => id === graph.activeFrameId)
+        const segment = graph?.runtimeSegments.findLast(
+          ({ agentFrameId }) => agentFrameId === frame?.id
+        )
+        const messages = [...(graph?.messages ?? []), ...saved.messages]
+        return readSavedAgentResultContinuation(
+          messages,
+          continuationMessageId,
+          frame && segment
+            ? {
+                agentFrameId: frame.id,
+                branchId: frame.activeBranchId,
+                runtimeSegmentId: segment.id
+              }
+            : undefined
+        )
       },
       canStartSessionTurn: (sessionId: string) => {
         const runtime = runtimeRef.current
