@@ -2,15 +2,19 @@ import type {
   TaskNotebookOutputReference,
   TaskNotebookRunDetail,
   TaskNotebookRunListItem,
+  TaskNotebookRunOutputPage,
+  TaskNotebookRunOutputSelection,
   TaskNotebookRunPage
 } from '../../shared/task-api'
 import type { NotebookRunRecord } from '../../shared/notebook'
 import type { ReplayRunIndex } from '../../shared/replay'
+import { TaskRunnerError } from './task-runner-error'
 
 export const NOTEBOOK_AGENT_RUN_PAGE_DEFAULT = 20
 export const NOTEBOOK_AGENT_RUN_PAGE_MAX = 100
 export const NOTEBOOK_AGENT_SCRIPT_LIMIT = 16 * 1024
 export const NOTEBOOK_AGENT_TEXT_LIMIT = 32 * 1024
+export const NOTEBOOK_AGENT_OUTPUT_PAGE_CHARACTERS = 8 * 1024
 
 type Cursor = { branchId: string; startedAt: number; runId: string }
 
@@ -102,6 +106,58 @@ const bounded = (value: string, limit: number): { value: string; truncated: bool
   value: value.slice(0, limit),
   truncated: value.length > limit
 })
+
+const outputValue = (
+  run: Pick<NotebookRunRecord, 'script' | 'text' | 'outputs'>,
+  selection: TaskNotebookRunOutputSelection
+): { value: string; encoding: TaskNotebookRunOutputPage['encoding'] } | undefined => {
+  if (selection.field === 'script') return { value: run.script, encoding: 'text' }
+  if (selection.field !== 'output') return { value: run.text[selection.field], encoding: 'text' }
+  const output = run.outputs[selection.outputIndex]
+  if (!output) return undefined
+  if (output.type === 'display') {
+    const { mimeType } = selection
+    if (!mimeType || !Object.hasOwn(output.data, mimeType)) return undefined
+    return {
+      value: output.data[mimeType],
+      encoding: mimeType.startsWith('image/') ? 'base64' : 'text'
+    }
+  }
+  if (selection.mimeType !== undefined) return undefined
+  if ('text' in output) return { value: output.text, encoding: 'text' }
+  return { value: JSON.stringify(output), encoding: 'json' }
+}
+
+const splitsSurrogate = (value: string, offset: number): boolean =>
+  /[\uD800-\uDBFF]/u.test(value.charAt(offset - 1)) && /[\uDC00-\uDFFF]/u.test(value.charAt(offset))
+
+export const projectNotebookRunOutput = (
+  scope: Pick<TaskNotebookRunOutputPage, 'projectId' | 'sessionId' | 'branchId' | 'runId'>,
+  run: Pick<NotebookRunRecord, 'script' | 'text' | 'outputs' | 'truncated'>,
+  selection: TaskNotebookRunOutputSelection,
+  offset: number
+): TaskNotebookRunOutputPage | undefined => {
+  const selected = outputValue(run, selection)
+  if (!selected) return undefined
+  const { value, encoding } = selected
+  if (offset > value.length || splitsSurrogate(value, offset))
+    throw new TaskRunnerError(
+      'invalid_request',
+      'Notebook output offset is invalid. Use the last nextOffset.'
+    )
+  const end = Math.min(offset + NOTEBOOK_AGENT_OUTPUT_PAGE_CHARACTERS, value.length)
+  const next = splitsSurrogate(value, end) ? end - 1 : end
+  return {
+    ...scope,
+    selection,
+    encoding,
+    offset,
+    totalCharacters: value.length,
+    content: value.slice(offset, next),
+    ...(next < value.length ? { nextOffset: next } : {}),
+    ...(run.truncated === undefined ? {} : { truncated: run.truncated })
+  }
+}
 
 export const projectNotebookRunDetail = (
   projectId: string,

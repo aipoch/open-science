@@ -10,7 +10,10 @@ import {
   hasVerifiedRetainedInstaller,
   type NotebookOwnedResource
 } from './owned-resources'
-import { NotebookResourceReleaseOwner } from './resource-release'
+import {
+  NotebookResourceReleaseOwner,
+  type ExternalNotebookReleaseReview
+} from './resource-release'
 import type {
   NotebookProjectResources,
   NotebookProjectResourcesRequest,
@@ -1835,9 +1838,10 @@ class NotebookRuntimeService {
 
   async releaseSessionResources(
     request: ReleaseNotebookSessionResourcesRequest,
-    assertCurrent: () => void
+    assertCurrent: () => void,
+    externalReview?: ExternalNotebookReleaseReview
   ): Promise<NotebookResourceRelease> {
-    return this.resourceReleases.release(request, assertCurrent)
+    return this.resourceReleases.release(request, assertCurrent, externalReview)
   }
 
   getResourceRelease(request: NotebookResourceReleaseRequest): NotebookResourceRelease {

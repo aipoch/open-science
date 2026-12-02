@@ -116,6 +116,11 @@ describe('runtime ownership discovery', () => {
     expect(held).toBe(false)
     expect(stop).not.toHaveBeenCalled()
 
+    const staleForce = await request('/service/force-stop', 'POST', randomUUID())
+    expect(staleForce.status).toBe(409)
+    expect(await staleForce.json()).toMatchObject({ code: 'state_conflict' })
+    expect(stop).not.toHaveBeenCalled()
+
     const accepted = await request('/service/stop-if-idle', 'POST')
     expect(accepted.status).toBe(200)
     expect(await accepted.json()).toMatchObject({ lifetime: { generation, stopping: true } })

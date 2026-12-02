@@ -266,6 +266,9 @@ not application Quit. Closing a Web tab or SDK connection does not release an ex
 without stopping the service or its tasks. Once no App remains, the service stops. Use
 `open-science stop --force` to request a whole-service stop, including while Apps are connected;
 running tasks may be interrupted. Desktop windows and drafts remain available for explicit retry.
+When an Agent relays that choice, use the authenticated generation returned by
+`get_service_status` in Core `stop_service`, or pass it to `stop --force --generation`.
+Refresh status and request consent again when the instance changes.
 
 A modern stop records the intended generation and waits for verified process exit. Bounded desktop
 cleanup may escalate only after checking the process birth identity and stop authority. A state-file
@@ -407,6 +410,14 @@ scope. The service holds the pending review until the user decides or the review
 Both Notebook lookup forms cap the code and text previews and return image references. Lookup by
 `requestId` keeps the original `receipt` and puts preview text under `run.text`. Lookup by `runId`
 returns the run detail directly. Reading either form leaves the saved Notebook output intact.
+
+For an active Notebook release, first read `get_notebook_resources` and show the active
+work IDs to the user. Then pass the observed `revision`, `activityRevision`, and active
+resource IDs to `release_notebook_resources`. The CLI shortcut accepts
+`--confirm --activity-revision <observed>`. If the work changes, obtain confirmation again.
+An idle Session can still be released without an active-work confirmation. After a disconnect,
+query the original release operation ID. An `unconfirmed` receipt calls for a read-only resource
+check before deciding what to do next.
 
 These tools are also available from `open-science tools call <name> --json` with JSON on stdin.
 
@@ -1570,6 +1581,15 @@ To switch a branch, call `list_session_branches` first and pass its `activeFrame
 and `expectedRevision`. The operation only changes a writable idle Session; imported read-only
 Sessions, active work, stale revisions, and changed selections are rejected without a write.
 
+Use Research MCP `read_notebook_run_output` or CLI
+`open-science tools call read_notebook_run_output --json` to recover saved Notebook output.
+Pass the Project, Session, branch and run IDs. Select `field: "script"`, `"stdout"`, `"stderr"`,
+or `"traceback"`, or use `field: "output"` with an `outputIndex` from `get_notebook_run`.
+For display output, also pass one of its MIME types. Start without an offset and pass the
+returned `nextOffset` until it is absent. Pages contain at most 8,192 UTF-16 code units without
+splitting a Unicode character. Join the content before decoding a base64 image or parsing JSON.
+The returned data is limited to what Notebook retained and the call never starts a kernel.
+
 | Tool                                    | Purpose                                                                    |
 | --------------------------------------- | -------------------------------------------------------------------------- |
 | `get_service_status`                    | Read the selected Profile service without waking it                        |
@@ -1602,6 +1622,7 @@ Sessions, active work, stale revisions, and changed selections are rejected with
 | `enable_notebook_runtime`               | Enable a specific runnable interpreter                                     |
 | `execute_notebook`                      | Execute Python/R code with a durable request ID                            |
 | `get_notebook_run`                      | Read an exact Notebook execution by request ID                             |
+| `read_notebook_run_output`              | Read one bounded page of saved Notebook code, text, or rich output         |
 | `list_projects`                         | List projects and IDs                                                      |
 | `update_project_archive`                | Archive or restore a Project with `archiveRevision`                        |
 | `create_project`                        | Create a persistent project                                                |
@@ -1695,6 +1716,8 @@ Notebook permission and approval still apply.
 
 Keep the request ID before submission. After a timeout or disconnect, query the original operation
 before retrying. A completed request returns the original version even after a service restart.
+If the service confirms the upload failed before publishing, the original receipt reports
+`failed` with `project_file_upload_failed`. Correct the problem and supply a new request ID.
 An interrupted operation reports `unconfirmed` and cannot publish again under the same ID. Inspect
 Project files to determine whether it published before creating a new request. Source paths and
 optional display names are bound to the request ID. A repeat with different arguments is rejected.

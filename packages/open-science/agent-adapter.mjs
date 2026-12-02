@@ -72,7 +72,7 @@ If direct Notebook execution returns waiting_for_user, use the provided Project,
 
 When the user asks to use an existing interpreter, call list_notebook_runtimes for the chosen language. Its runnable and enabled fields describe the interpreter independently of app-managed setup. For an interpreter not listed, use register_notebook_interpreter only with the absolute path the user selected and trusts; this runs a readiness probe. Then enable only the chosen runnable environment with enable_notebook_runtime. Supply notebookLanguage and its exact notebookRuntimeId to start_run; do not put the interpreter path in the research prompt. The Run may still need the Notebook runtime review. Read execution.runtimeId and execution.runtimeSource to verify which runtime handled a Notebook cell. Registering, enabling and binding do not grant permission to install dependencies.
 
-To reclaim local Notebook memory for one Session, call get_notebook_resources with its Project and Session IDs. It returns the current resource revision, active resource IDs, release blockers, and prior operation results without starting a kernel. Ask the user before interrupting active resources; then call release_notebook_resources with the observed revision and confirmation resource IDs. Keep the returned operationId and query get_notebook_resources with that ID after a timeout or disconnect. A released operation reports only confirmed cleanup; partial or unavailable results must be reported and must not be repeated automatically. This does not cancel a research Run, shut down the backend, or affect other Sessions or remote Compute jobs.
+To reclaim local Notebook memory for one Session, call get_notebook_resources with its Project and Session IDs. It returns the current resource and activity revisions, active work IDs, release blockers, and prior operation results without starting a kernel. Show the observed active work to the user before interrupting it. Call release_notebook_resources with the observed revision, activityRevision, and active resource IDs, and request a fresh confirmation when work changes. Keep the returned operationId and query get_notebook_resources with that ID after a timeout or disconnect. A released operation reports only confirmed cleanup; partial or unavailable results must be reported and must not be repeated automatically. This does not cancel a research Run, shut down the backend, or affect other Sessions or remote Compute jobs.
 
 Use the user's research instructions and choose an explicit Project. Omit the working directory to use the Project default for a new Session, or the existing Session directory when continuing. The Agent delivery directory is for downloads and may not exist before the first delivery. Generate and keep a request ID before sending. If the response is lost, query the original receipt in the same profile. Waiting only observes work; it does not cancel it. Use a new ID only for a new research turn. The user owns provider consent, each decision to continue a stopped Notebook, and sensitive export confirmation.
 
@@ -141,6 +141,11 @@ const policies = {
     'This service cannot confirm a safe restart. Check the current instance. If Open-Science Desktop owns it, stop it from Desktop. For a standalone service, ask the user to separately authorize a normal stop of the observed instance, which may interrupt tasks. Start the same Profile only after its exit is confirmed.',
     { action: 'get_service_status' }
   ],
+  notebook_resource_confirmation_required: [
+    'user',
+    'Read the Session resources again and confirm the current active Notebook work before releasing.',
+    { action: 'get_notebook_resources' }
+  ],
   restart_startup_options_unavailable: [
     'service',
     'Cannot restore the observed service startup configuration. Check the running Profile and its startup settings.',
@@ -205,6 +210,11 @@ const policies = {
     'service',
     'The model connection handoff record could not be read safely. Inspect the selected Profile before retrying.',
     { action: 'list_model_connection_options' }
+  ],
+  compute_password_handoff_not_found: [
+    'agent',
+    'The SSH password handoff was not found. Check the original ID and Profile. Ask the user before starting a new handoff.',
+    { action: 'get_service_status' }
   ],
   bootstrap_failed: [
     'service',
@@ -321,6 +331,11 @@ const policies = {
     'Notebook Run was not found in the selected Project, Session, or branch.',
     { action: 'list_notebook_runs' }
   ],
+  notebook_output_not_found: [
+    'agent',
+    'Notebook output was not found. Read the run and choose an available output index and MIME type.',
+    { action: 'get_notebook_run' }
+  ],
   session_read_only: [
     'user',
     'Imported history is read-only. Review the Session and ask the user before creating a writable Fork.',
@@ -350,6 +365,11 @@ const policies = {
     'agent',
     'This request ID is already bound to different details. Check the existing receipt before making a new request.',
     { action: 'inspect_state' }
+  ],
+  project_file_upload_failed: [
+    'agent',
+    'The upload failed before publishing. Check the source file and writable Session. Use a new request ID after correcting the problem.',
+    { action: 'get_project_file_upload' }
   ],
   submission_conflict: [
     'agent',
@@ -1760,7 +1780,7 @@ const definitions = [
   localCapability(
     'stop_service',
     'setup',
-    'Stop the selected local Profile service after the external Agent has relayed the user choice. The mode and observed instance are required; normal and force have different impact and are never inferred.',
+    'Stop the selected local Profile service after the external Agent has relayed the user choice. The mode and observed instance are required. For force, use verifiedInstance from get_service_status, including its generation, and obtain fresh consent if it changes.',
     z.strictObject({
       mode: z.enum(['normal', 'force']),
       instance: z.strictObject({

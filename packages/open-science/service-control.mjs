@@ -183,8 +183,8 @@ export const stopService = async ({
     throw Object.assign(new Error('A current service instance (PID and port) is required.'), {
       code: 'invalid_request'
     })
-  if (requireIdle && mode === 'force' && !instance.generation)
-    throw Object.assign(new Error('Force restart requires the observed service generation.'), {
+  if (mode === 'force' && !instance.generation)
+    throw Object.assign(new Error('Force stop requires the observed service generation.'), {
       code: 'invalid_request'
     })
   const state = await findServiceState({ override: configRoot })
@@ -205,7 +205,7 @@ export const stopService = async ({
   return stop({
     mode,
     instance:
-      requireIdle && instance.generation
+      (requireIdle || mode === 'force') && instance.generation
         ? { ...current, generation: instance.generation }
         : current,
     requireIdle: requireIdle === true,

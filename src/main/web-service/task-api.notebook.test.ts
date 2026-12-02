@@ -84,6 +84,78 @@ vi.mock('@aipoch/compute/node', () => ({
 }))
 
 describe('HeadlessTaskApi Notebook execution', () => {
+  it('rechecks an accepted Notebook branch after the originating HTTP request closes', async () => {
+    const current = session()
+    const branchId = current.conversationGraph!.frames[0]!.activeBranchId
+    let authorized = true
+    const responseFinished = Promise.withResolvers<void>()
+    let recheck: Promise<void> | undefined
+    const api = new HeadlessTaskApi({
+      commands: commands(current),
+      agent: {} as never,
+      notebook: {
+        executeBackground: async () => {
+          const direct = directNotebookExecutionScope.getStore()!
+          recheck = responseFinished.promise.then(() => direct.assertActiveBranch())
+          return receipt
+        }
+      } as never
+    })
+    await api.runWithCallerContext(
+      createTaskCallerContext({
+        authenticatedLocalBearer: true,
+        isAuthorizationCurrent: () => authorized
+      }),
+      () =>
+        api.executeNotebook('accepted-notebook-request', {
+          projectId: current.projectId,
+          sessionId: current.id,
+          branchId,
+          language: 'python',
+          code: 'print(42)'
+        })
+    )
+    authorized = false
+    expect(recheck).toBeDefined()
+    responseFinished.resolve()
+    await expect(recheck).resolves.toBeUndefined()
+  })
+
+  it('reports a missing release receipt as unconfirmed and preserves other lookup errors', async () => {
+    const current = session()
+    const getResourceRelease = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error('Unknown release operation'), {
+          code: 'notebook_release_receipt_missing'
+        })
+      })
+      .mockImplementationOnce(() => {
+        throw new Error('The resource owner is unavailable')
+      })
+    const releaseSessionResources = vi.fn()
+    const api = new HeadlessTaskApi({
+      commands: commands(current),
+      agent: {} as never,
+      notebook: {
+        getProjectResources: vi.fn(),
+        getResourceRelease,
+        releaseSessionResources
+      } as never
+    })
+    const scope = { projectId: current.projectId, sessionId: current.id }
+    const operationId = '5c1000a6-e5a9-4978-a131-23ea29f53a48'
+    await expect(api.getNotebookResources({ ...scope, operationId })).resolves.toMatchObject({
+      operationId,
+      status: 'unconfirmed',
+      next: [{ action: 'get_notebook_resources', arguments: scope }]
+    })
+    await expect(api.getNotebookResources({ ...scope, operationId })).rejects.toMatchObject({
+      code: 'notebook_resource_release_unavailable'
+    })
+    expect(releaseSessionResources).not.toHaveBeenCalled()
+  })
+
   it('binds a direct execution to the writable active branch and durable request ID', async () => {
     const current = session()
     const branchId = current.conversationGraph!.frames[0]!.activeBranchId
@@ -347,6 +419,14 @@ describe('HeadlessTaskApi Notebook history scope', () => {
       await expect(
         api.getNotebookRunDetail({ ...scope, ...override, runId: completedRun.runId })
       ).rejects.toMatchObject({ code })
+      await expect(
+        api.readNotebookRunOutput({
+          ...scope,
+          ...override,
+          runId: completedRun.runId,
+          field: 'stdout'
+        })
+      ).rejects.toMatchObject({ code })
     }
     expect(readAgentRunIndex).not.toHaveBeenCalled()
     expect(readAgentRun).not.toHaveBeenCalled()
@@ -355,6 +435,17 @@ describe('HeadlessTaskApi Notebook history scope', () => {
     await expect(
       api.getNotebookRunDetail({ ...scope, runId: completedRun.runId })
     ).resolves.toMatchObject({ ...scope, stdout: '42' })
+    const output = { ...scope, runId: completedRun.runId, field: 'stdout' }
+    await expect(api.readNotebookRunOutput(output)).resolves.toMatchObject({
+      ...scope,
+      runId: completedRun.runId,
+      content: '42',
+      offset: 0
+    })
+    readAgentRun.mockResolvedValueOnce({ ...completedRun, messageBranchId: 'another-branch' })
+    await expect(api.readNotebookRunOutput(output)).rejects.toMatchObject({
+      code: 'notebook_run_not_found'
+    })
   })
 })
 

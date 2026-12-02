@@ -776,6 +776,22 @@ export type NotebookStopInteraction = TaskInteractionReference & {
   refusalId: string
   reason?: string
 }
+export type NotebookRunOutputSelection =
+  | { field: 'script' | 'stdout' | 'stderr' | 'traceback' }
+  | { field: 'output'; outputIndex: number; mimeType?: string }
+export type NotebookRunOutputPage = {
+  projectId: string
+  sessionId: string
+  branchId: string
+  runId: string
+  selection: NotebookRunOutputSelection
+  encoding: 'text' | 'json' | 'base64'
+  offset: number
+  totalCharacters: number
+  content: string
+  nextOffset?: number
+  truncated?: boolean
+}
 export type TaskInteraction =
   PlanInteraction | PermissionInteraction | QuestionInteraction | NotebookStopInteraction
 export type RunAttention =
@@ -1470,6 +1486,16 @@ export class OpenScienceClient {
     outputTruncated: boolean
     truncated?: boolean
   }>
+  readNotebookRunOutput(
+    request: {
+      projectId: string
+      sessionId: string
+      branchId: string
+      runId: string
+      offset?: number
+    } & NotebookRunOutputSelection,
+    options?: RequestOptions
+  ): Promise<NotebookRunOutputPage>
   getNotebookResources(
     request: { projectId: string; sessionId: string; operationId?: string },
     options?: RequestOptions
@@ -1477,8 +1503,10 @@ export class OpenScienceClient {
     projectId: string
     sessionId: string
     revision?: string
+    activityRevision?: string
     resources?: Array<{
       id: string
+      activeWorkId?: string
       group: string
       kind?: string
       phase: string
@@ -1488,6 +1516,11 @@ export class OpenScienceClient {
     pendingDecisions: Array<{ projectId: string; sessionId: string; refusalId: string }>
     releaseBlockedReason?: string
     operationId?: string
+    status?: 'unconfirmed'
+    next?: Array<{
+      action: 'get_notebook_resources'
+      arguments: { projectId: string; sessionId: string }
+    }>
     releases?: Array<{ operationId: string; status: 'releasing' | 'released' | 'partial' }>
     release?: {
       operationId: string
@@ -1502,7 +1535,7 @@ export class OpenScienceClient {
       projectId: string
       sessionId: string
       revision: string
-      confirmation?: { accepted: true; resourceIds: string[] }
+      confirmation?: { accepted: true; resourceIds: string[]; activityRevision?: string }
     },
     options?: RequestOptions
   ): ReturnType<OpenScienceClient['getNotebookResources']>

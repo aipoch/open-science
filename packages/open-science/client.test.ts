@@ -299,6 +299,7 @@ describe('OpenScienceClient', () => {
         'uploadProjectFile',
         'getProjectFileUpload',
         'getNotebookRunDetail',
+        'readNotebookRunOutput',
         'releaseNotebookResources',
         'removeComputeHost',
         'setComputeHostPassword',

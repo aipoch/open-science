@@ -36,6 +36,11 @@ const recordSchema = z.object({
 })
 type Record = ProjectFileUploadOperation & { fingerprint: string }
 
+const prePublicationFailure = {
+  code: 'project_file_upload_failed',
+  message: 'The upload failed before publishing. Check the source file and writable Session.'
+} as const
+
 export class ProjectFileUploadJournal {
   private readonly active = new Map<
     string,
@@ -99,7 +104,7 @@ export class ProjectFileUploadJournal {
 
   submit(
     request: UploadProjectFileRequest,
-    upload: () => Promise<UploadProjectFileResult>
+    upload: (startPublication: () => void) => Promise<UploadProjectFileResult>
   ): Promise<UploadProjectFileResult> {
     const fingerprint = createHash('sha256')
       .update(
@@ -135,7 +140,7 @@ export class ProjectFileUploadJournal {
   private async run(
     request: UploadProjectFileRequest,
     fingerprint: string,
-    upload: () => Promise<UploadProjectFileResult>
+    upload: (startPublication: () => void) => Promise<UploadProjectFileResult>
   ): Promise<UploadProjectFileResult> {
     const prior = await this.read(request.requestId)
     if (prior) {
@@ -145,9 +150,11 @@ export class ProjectFileUploadJournal {
           'The upload requestId has different file details.'
         )
       if (prior.status === 'completed' && prior.result) return prior.result
+      if (prior.status === 'failed')
+        throw new TaskRunnerError(prePublicationFailure.code, prePublicationFailure.message)
       throw new TaskRunnerError(
         'submission_unavailable',
-        'The original upload is failed or unconfirmed. Query it before starting a new request.'
+        'The original upload is unconfirmed. Query it before starting a new request.'
       )
     }
     const record: Record = {
@@ -159,20 +166,29 @@ export class ProjectFileUploadJournal {
       status: 'pending'
     }
     await this.write(record)
+    let publicationStarted = false
     try {
-      const result = await upload()
+      const result = await upload(() => {
+        publicationStarted = true
+      })
+      publicationStarted = true
       record.status = 'completed'
       record.result = result
       await this.write(record)
       return result
     } catch (error) {
-      record.status = 'unconfirmed'
-      record.error = {
-        code: 'upload_unconfirmed',
-        message:
-          'The upload did not return a confirmed result. Inspect the Project before starting a new request.'
-      }
+      record.status = publicationStarted ? 'unconfirmed' : 'failed'
+      delete record.result
+      record.error = publicationStarted
+        ? {
+            code: 'upload_unconfirmed',
+            message:
+              'The upload did not return a confirmed result. Inspect the Project before starting a new request.'
+          }
+        : prePublicationFailure
       await this.write(record).catch(() => undefined)
+      if (!publicationStarted)
+        throw new TaskRunnerError(prePublicationFailure.code, prePublicationFailure.message)
       throw error
     }
   }

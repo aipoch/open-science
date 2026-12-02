@@ -190,6 +190,60 @@ it('does not expose unexpected RPC body stream errors', async () => {
 const runWithCallerContext = <Result>(_context: CallerContext, operation: () => Result): Result =>
   operation()
 
+it('builds a Session URL from the local listener despite a different request authority', async () => {
+  const projectId = 'project & one'
+  const sessionId = 'session & one'
+  const getSession = vi.fn(async () => ({ id: sessionId }))
+  const server = await startTestWebHttpServer({
+    host: '127.0.0.1',
+    port: 0,
+    token: 'test-token',
+    staticRoot: '/unused',
+    rpc: { channels: () => [], invoke: vi.fn() },
+    tasks: {
+      runWithCallerContext,
+      subscribeProgress: () => () => undefined,
+      getSession
+    } as never,
+    bootstrap: {
+      appName: 'Open-Science',
+      appVersion: 'test',
+      configRoot: '/fake/root',
+      platform: 'test',
+      versions: { node: 'test' }
+    }
+  })
+  servers.push(server)
+  const response = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const request = httpRequest(
+      {
+        host: '127.0.0.1',
+        port: server.port,
+        path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/url?projectId=${encodeURIComponent(projectId)}`,
+        headers: { host: 'localhost:3210', authorization: 'Bearer test-token' }
+      },
+      async (incoming) => {
+        let body = ''
+        for await (const chunk of incoming) body += chunk
+        resolve({ status: incoming.statusCode!, body })
+      }
+    )
+    request.on('error', reject)
+    request.end()
+  })
+  expect(getSession).toHaveBeenCalledWith(sessionId, projectId)
+  expect(response.status).toBe(200)
+  expect(JSON.parse(response.body)).toEqual({
+    data: {
+      projectId,
+      sessionId,
+      url: `http://127.0.0.1:${server.port}/?project=project+%26+one&session=session+%26+one`,
+      access: 'local',
+      requiresLogin: true
+    }
+  })
+})
+
 it('preserves Project file exclusions through SDK and HTTP validation', async () => {
   const listFiles = vi.fn().mockResolvedValue({ items: [] })
   const tasks = new HeadlessTaskApi({
@@ -5522,6 +5576,67 @@ describe('Web preview reconnect owner contract', () => {
   })
 })
 
+it('reads Notebook output pages only for an authenticated local CLI or MCP connection', async () => {
+  const request = {
+    projectId: 'project-1',
+    sessionId: 'session-1',
+    branchId: 'branch-1',
+    runId: 'run-1',
+    field: 'output',
+    outputIndex: 0,
+    mimeType: 'image/png',
+    offset: 8192
+  } as const
+  const page = {
+    projectId: request.projectId,
+    sessionId: request.sessionId,
+    branchId: request.branchId,
+    runId: request.runId,
+    selection: { field: 'output', outputIndex: 0, mimeType: 'image/png' },
+    content: 'QQ==',
+    encoding: 'base64',
+    offset: 8192,
+    totalCharacters: 8196
+  } as const
+  const tasks = new HeadlessTaskApi({
+    commands: { commandNames: () => [], invoke: async () => undefined },
+    agent: {} as never
+  })
+  const readNotebookRunOutput = vi.spyOn(tasks, 'readNotebookRunOutput').mockResolvedValue(page)
+  const server = await startTestWebHttpServer({
+    host: '127.0.0.1',
+    port: 0,
+    token: 'test-token',
+    staticRoot: '/unused',
+    tasks,
+    rpc: { channels: () => [], invoke: async () => undefined },
+    bootstrap: {
+      appName: 'Open-Science',
+      appVersion: 'test',
+      configRoot: '/unused',
+      platform: 'test',
+      versions: { node: 'test' }
+    }
+  })
+  servers.push(server)
+  const baseUrl = `http://127.0.0.1:${server.port}`
+  const client = new OpenScienceClient({ baseUrl, token: 'test-token' })
+  try {
+    expect((await client.health()).taskCapabilities).toContain('notebook-run-output')
+    await expect(client.readNotebookRunOutput(request)).resolves.toEqual(page)
+    expect(readNotebookRunOutput).toHaveBeenCalledExactlyOnceWith(request)
+
+    const cookies = { cookie: 'open_science_web_token=test-token' }
+    const path =
+      '/api/v1/sessions/session-1/notebook-runs/run-1/output?projectId=project-1&branchId=branch-1&field=stdout'
+    const response = await fetch(`${baseUrl}${path}`, { headers: cookies })
+    expect(response.status).toBe(403)
+    expect(readNotebookRunOutput).toHaveBeenCalledTimes(1)
+  } finally {
+    await tasks.dispose()
+  }
+})
+
 it('advertises managed Notebook setup locally and returns the outcome for the original operation', async () => {
   const lifecycle = createNotebookEnvironmentLifecycle({
     root: '/unused',
@@ -5809,6 +5924,62 @@ describe('Agent runtime Task HTTP routes', () => {
 })
 
 describe('Compute Host Task HTTP routes', () => {
+  it('reports an unknown password handoff to both lookup and submission', async () => {
+    const profile = await mkdtemp(join(tmpdir(), 'open-science-missing-ssh-handoff-'))
+    roots.push(profile)
+    const compute = {
+      list: vi.fn(),
+      save: vi.fn(),
+      probe: vi.fn(),
+      delete: vi.fn(),
+      deletionStatus: vi.fn(),
+      createPassword: vi.fn(),
+      resetPassword: vi.fn(),
+      changeAuthentication: vi.fn()
+    }
+    const tasks = new HeadlessTaskApi(
+      {
+        commands: { commandNames: () => [], invoke: vi.fn() },
+        agent: {} as never,
+        compute
+      },
+      { submissionRoot: profile }
+    )
+    const server = await startTestWebHttpServer({
+      host: '127.0.0.1',
+      port: 0,
+      token: 'test-token',
+      staticRoot: '/unused',
+      tasks,
+      rpc: { channels: () => [], invoke: vi.fn() },
+      bootstrap: {
+        appName: 'Open-Science',
+        appVersion: 'test',
+        configRoot: profile,
+        platform: 'test',
+        versions: { node: 'test' }
+      }
+    })
+    servers.push(server)
+    const local = new OpenScienceClient({
+      baseUrl: `http://127.0.0.1:${server.port}`,
+      token: 'test-token'
+    })
+    const handoffId = '11111111-1111-4111-8111-111111111111'
+    const missing = { status: 404, code: 'compute_password_handoff_not_found' }
+    await expect(local.getComputeHostPasswordHandoff(handoffId)).rejects.toMatchObject(missing)
+    await expect(local.submitComputeHostPassword(handoffId, 'not-used')).rejects.toMatchObject(
+      missing
+    )
+    await expect(local.getComputeHostPasswordHandoff('malformed')).rejects.toMatchObject({
+      status: 400,
+      code: 'invalid_request'
+    })
+    expect(compute.createPassword).not.toHaveBeenCalled()
+    expect(compute.resetPassword).not.toHaveBeenCalled()
+    expect(compute.changeAuthentication).not.toHaveBeenCalled()
+  })
+
   it('serves the four local Compute Host operations and rejects remote callers', async () => {
     const host = {
       providerId: 'ssh:cluster/1',

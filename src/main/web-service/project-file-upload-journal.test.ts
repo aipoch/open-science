@@ -100,7 +100,8 @@ describe('ProjectFileUploadJournal', () => {
     const root = await mkdtemp(join(tmpdir(), 'project-upload-journal-failed-'))
     const journal = new ProjectFileUploadJournal(root)
     await expect(
-      journal.submit(request, async () => {
+      journal.submit(request, async (startPublication) => {
+        startPublication()
         throw new Error('lost publication response')
       })
     ).rejects.toThrow('lost publication response')
@@ -108,5 +109,31 @@ describe('ProjectFileUploadJournal', () => {
     await expect(
       journal.submit({ ...request, sourcePath: '/tmp/other.csv' }, async () => result)
     ).rejects.toMatchObject({ code: 'request_id_conflict' })
+  })
+
+  it('persists a confirmed failure before publication and does not repeat it after restart', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'project-upload-journal-pre-publish-'))
+    const journal = new ProjectFileUploadJournal(root)
+    const failed = { code: 'project_file_upload_failed' }
+    await expect(
+      journal.submit(request, async () => {
+        throw new Error('ENOENT: /private/path/input.csv')
+      })
+    ).rejects.toMatchObject(failed)
+
+    const reopened = new ProjectFileUploadJournal(root)
+    const receipt = await reopened.get(request.requestId)
+    expect(receipt).toMatchObject({
+      requestId: request.requestId,
+      operationId: request.requestId,
+      projectId: request.projectId,
+      sessionId: request.sessionId,
+      status: 'failed',
+      error: failed
+    })
+    expect(JSON.stringify(receipt)).not.toContain('/private/path')
+    const repeat = vi.fn(async () => result)
+    await expect(reopened.submit(request, repeat)).rejects.toMatchObject(receipt!.error!)
+    expect(repeat).not.toHaveBeenCalled()
   })
 })

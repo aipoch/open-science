@@ -1,7 +1,7 @@
 import { mkdtemp, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { uploadProjectFile, validateProjectUploadPath } from './project-file-upload'
 
@@ -172,8 +172,10 @@ describe('uploadProjectFile', () => {
     const sourcePath = join(root, 'input.csv')
     await writeFile(sourcePath, 'x\n')
     const repository = makeRepository()
+    const startPublication = vi.fn()
     let deleted = false
     repository.finalizePendingSessionUploads = async () => {
+      expect(startPublication).toHaveBeenCalledOnce()
       throw new Error('session mutation failed')
     }
     repository.deleteUpload = async () => {
@@ -189,6 +191,7 @@ describe('uploadProjectFile', () => {
         },
         {
           repository,
+          startPublication,
           withSessionMutation: async (_projectId, _sessionId, mutation) => mutation()
         }
       )
@@ -201,6 +204,7 @@ describe('uploadProjectFile', () => {
     const sourcePath = join(root, 'input.csv')
     await writeFile(sourcePath, 'x\n')
     const repository = makeRepository()
+    const startPublication = vi.fn()
     let deleted = false
     repository.deleteUpload = async () => {
       deleted = true
@@ -210,6 +214,7 @@ describe('uploadProjectFile', () => {
         { projectId: 'project-1', sessionId: 'session-1', sourcePath, requestId: 'rejected-1' },
         {
           repository,
+          startPublication,
           withSessionMutation: async () => {
             throw new Error('Session is archived')
           }
@@ -217,5 +222,6 @@ describe('uploadProjectFile', () => {
       )
     ).rejects.toThrow('Session is archived')
     expect(deleted).toBe(true)
+    expect(startPublication).not.toHaveBeenCalled()
   })
 })

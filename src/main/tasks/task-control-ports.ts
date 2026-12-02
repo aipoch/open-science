@@ -17,7 +17,10 @@ type TaskControlPorts = {
   projectFiles?: {
     listFiles(request: ListProjectFilesRequest): Promise<ProjectFilesPage>
     readFile(request: ReadProjectFileRequest): Promise<ReadProjectFileResult>
-    uploadFile?(request: UploadProjectFileRequest): Promise<UploadProjectFileResult>
+    uploadFile?(
+      request: UploadProjectFileRequest,
+      startPublication: () => void
+    ): Promise<UploadProjectFileResult>
     resolveUploadReference?(
       projectId: string,
       versionId: string

@@ -238,6 +238,7 @@ type WebServerOptions = {
         | 'listNotebookRuns'
         | 'getNotebookRun'
         | 'getNotebookRunDetail'
+        | 'readNotebookRunOutput'
         | 'getNotebookResources'
         | 'releaseNotebookResources'
         | 'updateSessionConfiguration'
@@ -696,6 +697,7 @@ const taskErrorStatus = (error: TaskApiError): number => {
   if (error.code === 'task_relay_required' || error.code === 'task_delegation_required') return 403
   if (error.code === 'notebook_setup_failed') return 503
   if (error.code === 'submission_unavailable') return 503
+  if (error.code === 'project_file_upload_failed') return 422
   if (
     error.code === 'submission_conflict' ||
     error.code === 'request_id_conflict' ||
@@ -1208,6 +1210,7 @@ const handleTaskApiRequest = async (
   request: IncomingMessage,
   response: ServerResponse,
   url: URL,
+  localOrigin: string,
   tasks: NonNullable<WebServerOptions['tasks']>,
   callerContext: CallerContext,
   idempotencyOwnerScope: string,
@@ -2098,7 +2101,7 @@ const handleTaskApiRequest = async (
         return true
       }
       const notebookRunsMatch = url.pathname.match(
-        /^\/api\/v1\/sessions\/([^/]+)\/notebook-runs(?:\/([^/]+))?$/
+        /^\/api\/v1\/sessions\/([^/]+)\/notebook-runs(?:\/([^/]+)(\/output)?)?$/
       )
       if (notebookRunsMatch && request.method === 'GET') {
         if (!localBearer) {
@@ -2116,7 +2119,29 @@ const handleTaskApiRequest = async (
         const branchId = url.searchParams.get('branchId')
         if (!projectId || !branchId)
           throw new TaskApiError('invalid_request', 'Project and branch are required.')
-        if (notebookRunsMatch[2]) {
+        if (notebookRunsMatch[3]) {
+          if (!tasks.readNotebookRunOutput) return false
+          const readIndex = (key: string): number | undefined => {
+            const value = url.searchParams.get(key)
+            if (value === null) return undefined
+            return /^\d+$/u.test(value) ? Number(value) : NaN
+          }
+          const mimeType = url.searchParams.get('mimeType')
+          reply(200, {
+            data: await tasks.readNotebookRunOutput({
+              projectId,
+              sessionId,
+              branchId,
+              runId: decodeURIComponent(notebookRunsMatch[2]),
+              field: url.searchParams.get('field'),
+              offset: readIndex('offset'),
+              ...(url.searchParams.has('outputIndex')
+                ? { outputIndex: readIndex('outputIndex') }
+                : {}),
+              ...(mimeType === null ? {} : { mimeType })
+            })
+          })
+        } else if (notebookRunsMatch[2]) {
           if (!tasks.getNotebookRunDetail) return false
           reply(200, {
             data: await tasks.getNotebookRunDetail({
@@ -2266,7 +2291,7 @@ const handleTaskApiRequest = async (
           throw new TaskApiError('invalid_request', 'Project ID is required for a Session URL.')
         const sessionId = decodeURIComponent(sessionUrlMatch[1])
         const session = await tasks.getSession(sessionId, projectId)
-        const target = new URL(`http://${request.headers.host ?? '127.0.0.1'}/`)
+        const target = new URL('/', localOrigin)
         target.searchParams.set('project', projectId)
         target.searchParams.set('session', session.id)
         reply(200, {
@@ -2611,6 +2636,9 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
                   options.tasks.getNotebookRunDetail
                     ? ['notebook-history']
                     : []),
+                  ...(auth.localBearer && options.tasks.readNotebookRunOutput
+                    ? ['notebook-run-output']
+                    : []),
                   ...(auth.localBearer &&
                   options.tasks.getNotebookResources &&
                   options.tasks.releaseNotebookResources
@@ -2800,6 +2828,7 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
                 request,
                 response,
                 url,
+                localOrigin,
                 options.tasks,
                 context,
                 clientPrincipalId,
@@ -3257,6 +3286,8 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
 
   const address = server.address()
   const port = typeof address === 'object' && address ? address.port : options.port
+  const localHost = typeof address === 'object' && address ? address.address : options.host
+  const localOrigin = `http://${localHost.includes(':') ? `[${localHost}]` : localHost}:${port}`
   const eventHeartbeatInterval = setInterval(() => {
     const publicHeartbeat = JSON.stringify({
       type: 'connection.heartbeat',

@@ -115,7 +115,7 @@ Commands:
   session fork <session-id> --project <id-or-name>
   session export <session-id> --project <id-or-name> --output <path>
   session import <path> [--project <id-or-name> | --new-project <name>] --non-interactive
-  notebook release --project <id-or-name> --session <session-id> [--confirm]
+  notebook release --project <id-or-name> --session <session-id> [--confirm --activity-revision <observed>]
   compute host list|add|update|set-password|test|remove|handoff
   settings agent-routing show
   settings agent-routing update [routing options]
@@ -222,6 +222,7 @@ const VALUE_OPTIONS = {
   '--project': 'project',
   '--session': 'session',
   '--generation': 'generation',
+  '--activity-revision': 'activityRevision',
   '--cwd': 'cwd',
   '--prompt': 'prompt',
   '--prompt-file': 'promptFile',
@@ -1400,16 +1401,15 @@ export const stopCommand = async (options, deps = DEFAULT_DEPS) => {
     })
   }
   const requestLifetime = deps.requestServiceLifetime ?? requestServiceLifetime
-  const status = options.requireIdle
-    ? await requestLifetime(state.configRoot, 'status', deps.fetch)
-    : undefined
+  const status =
+    options.requireIdle || options.force
+      ? await requestLifetime(state.configRoot, 'status', deps.fetch, options.signal)
+      : undefined
   if (
-    options.requireIdle &&
     status &&
-    options.instance &&
-    (status.pid !== options.instance.pid ||
-      (options.instance.generation &&
-        options.instance.generation !== status.lifetime?.generation) ||
+    (status.pid !== state.pid ||
+      ((options.instance?.generation ?? options.generation) &&
+        (options.instance?.generation ?? options.generation) !== status.lifetime?.generation) ||
       (options.ownerGeneration && options.ownerGeneration !== status.identity?.generation))
   )
     throw Object.assign(new Error('The observed service instance is no longer current.'), {
@@ -2754,10 +2754,15 @@ export const runTaskCommand = async (parsed, dependencies = {}) => {
     const activeResourceIds = resources
       .filter((resource) => resource.phase === 'starting' || resource.phase === 'running')
       .map((resource) => resource.id)
-    if (activeResourceIds.length && !options.confirm) {
-      throw new CliUsageError(
-        'Active Notebook work would be interrupted. Ask the user, then repeat with --confirm.'
+    if (activeResourceIds.length || options.confirm || options.activityRevision) {
+      if (
+        !options.confirm ||
+        !options.activityRevision ||
+        options.activityRevision !== current.activityRevision
       )
+        throw new CliUsageError(
+          'Read get_notebook_resources, ask the user about the observed Notebook work, then pass --confirm and its --activity-revision.'
+        )
     }
     if (!current.revision) {
       outputValue(current, options, deps)
@@ -2768,8 +2773,14 @@ export const runTaskCommand = async (parsed, dependencies = {}) => {
         projectId,
         sessionId: options.session,
         revision: current.revision,
-        ...(activeResourceIds.length
-          ? { confirmation: { accepted: true, resourceIds: activeResourceIds } }
+        ...(options.confirm
+          ? {
+              confirmation: {
+                accepted: true,
+                resourceIds: activeResourceIds,
+                activityRevision: options.activityRevision
+              }
+            }
           : {})
       }),
       options,

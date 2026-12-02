@@ -580,6 +580,17 @@ export class OpenScienceClient {
     )
   }
 
+  readNotebookRunOutput({ sessionId, runId, ...fields }, options) {
+    const query = new URLSearchParams()
+    for (const [key, value] of Object.entries(fields)) {
+      if (value !== undefined) query.set(key, value)
+    }
+    return this.request(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/notebook-runs/${encodeURIComponent(runId)}/output?${query}`,
+      options
+    )
+  }
+
   getNotebookResources({ projectId, sessionId, operationId }, options) {
     const query = operationId ? `?operationId=${encodeURIComponent(operationId)}` : ''
     return this.request(

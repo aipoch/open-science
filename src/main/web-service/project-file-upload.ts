@@ -19,6 +19,7 @@ type ProjectFileUploadDependencies = {
     | 'deleteUpload'
     | 'finalizePendingSessionUploads'
   >
+  startPublication?: () => void
   withSessionMutation: <Result>(
     projectId: string,
     sessionId: string,
@@ -121,6 +122,7 @@ export const uploadProjectFile = async (
       request.sessionId,
       () => {
         publicationStarted = true
+        dependencies.startPublication?.()
         return dependencies.repository.finalizePendingSessionUploads(
           request.sessionId,
           [attachment!],

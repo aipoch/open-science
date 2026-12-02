@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { NotebookRunRecord } from '../../shared/notebook'
 import type { ReplayRunIndex } from '../../shared/replay'
-import { listNotebookRuns, projectNotebookRunDetail } from './notebook-history'
+import type { TaskNotebookRunOutputPage } from '../../shared/task-api'
+import {
+  listNotebookRuns,
+  NOTEBOOK_AGENT_OUTPUT_PAGE_CHARACTERS,
+  projectNotebookRunDetail,
+  projectNotebookRunOutput
+} from './notebook-history'
 
 const index = (overrides: Partial<ReplayRunIndex> = {}): ReplayRunIndex => ({
   runId: 'run-1',
@@ -82,5 +88,47 @@ describe('agent Notebook history projections', () => {
     expect(
       projectNotebookRunDetail('project', 'session', 'branch', run({ messageBranchId: 'other' }))
     ).toBeUndefined()
+  })
+
+  it('pages saved stream text without splitting Unicode characters', () => {
+    const limit = NOTEBOOK_AGENT_OUTPUT_PAGE_CHARACTERS
+    const scope = { projectId: 'project', sessionId: 'session', branchId: 'branch', runId: 'run-1' }
+    const value = 'x'.repeat(limit - 1) + '🌱' + '\n'.repeat(limit)
+    const record = run({ text: { stdout: value, stderr: '', traceback: '', plain: [] } })
+    const selection = { field: 'stdout' } as const
+    let offset: number | undefined = 0
+    let stitched = ''
+    while (offset !== undefined) {
+      const page: TaskNotebookRunOutputPage = projectNotebookRunOutput(
+        scope,
+        record,
+        selection,
+        offset
+      )!
+      expect(page.content.length).toBeLessThanOrEqual(limit)
+      expect(page.content.slice(-1)).not.toMatch(/[\uD800-\uDBFF]/u)
+      stitched += page.content
+      offset = page.nextOffset
+    }
+    expect(stitched).toBe(value)
+  })
+
+  it('reads saved image parts by exact MIME and output index', () => {
+    const limit = NOTEBOOK_AGENT_OUTPUT_PAGE_CHARACTERS
+    const scope = { projectId: 'project', sessionId: 'session', branchId: 'branch', runId: 'run-1' }
+    const image = Buffer.alloc(limit + 7, 5).toString('base64')
+    const record = run({ outputs: [{ type: 'display', data: { 'image/png': image } }] })
+    const selection = { field: 'output', outputIndex: 0, mimeType: 'image/png' } as const
+    const first = projectNotebookRunOutput(scope, record, selection, 0)!
+    const last = projectNotebookRunOutput(scope, record, selection, first.nextOffset!)!
+    expect(first).toMatchObject({ encoding: 'base64', totalCharacters: image.length })
+    expect(first.content + last.content).toBe(image)
+    expect(last.nextOffset).toBeUndefined()
+    expect(
+      projectNotebookRunOutput(scope, record, { ...selection, mimeType: 'image/jpeg' }, 0)
+    ).toBeUndefined()
+    expect(() => projectNotebookRunOutput(scope, record, selection, image.length + 1)).toThrow(
+      'offset is invalid'
+    )
   })
 })

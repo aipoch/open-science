@@ -132,6 +132,24 @@ export type TaskNotebookOutputReference = Readonly<{
   truncated?: boolean
 }>
 
+export type TaskNotebookRunOutputSelection =
+  | { field: 'script' | 'stdout' | 'stderr' | 'traceback' }
+  | { field: 'output'; outputIndex: number; mimeType?: string }
+
+export type TaskNotebookRunOutputPage = Readonly<{
+  projectId: string
+  sessionId: string
+  branchId: string
+  runId: string
+  selection: TaskNotebookRunOutputSelection
+  encoding: 'text' | 'json' | 'base64'
+  offset: number
+  totalCharacters: number
+  content: string
+  nextOffset?: number
+  truncated?: boolean
+}>
+
 export type TaskNotebookRunDetail = Readonly<{
   projectId: string
   sessionId: string
@@ -167,12 +185,15 @@ export type TaskNotebookResources = Readonly<{
   projectId: string
   sessionId: string
   revision?: string
+  activityRevision?: string
   resources?: NotebookResource[]
   pendingDecisions: NotebookPendingDecision[]
   releases?: NotebookResourceRelease[]
   releaseBlockedReason?: string
   operationId?: string
   release?: NotebookResourceRelease
+  status?: 'unconfirmed'
+  next?: [{ action: 'get_notebook_resources'; arguments: { projectId: string; sessionId: string } }]
 }>
 
 export type TaskNotebookEnvironmentRequest = TaskNotebookEnvironmentTarget &
@@ -521,6 +542,8 @@ export type TaskApiErrorCode =
   | 'notebook_environment_operation_conflict'
   | 'submission_conflict'
   | 'request_id_conflict'
+  | 'project_file_upload_failed'
+  | 'compute_password_handoff_not_found'
   | 'submission_unavailable'
   | 'submission_not_found'
   | 'session_read_only'
@@ -534,6 +557,7 @@ export type TaskApiErrorCode =
   | 'session_history_cursor_stale'
   | 'notebook_run_cursor_stale'
   | 'notebook_run_not_found'
+  | 'notebook_output_not_found'
   | 'notebook_resource_confirmation_required'
   | 'notebook_resource_release_unavailable'
   | 'unsupported_capability'

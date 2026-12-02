@@ -83,7 +83,16 @@ export const readComputePasswordHandoffStatus = async (
   handoffId: string
 ): Promise<ComputePasswordHandoffStatus> => {
   const parsedId = computePasswordHandoffId.parse(handoffId)
-  const raw = JSON.parse(await readFile(statusPath(profile, parsedId), 'utf8'))
+  const contents = await readFile(statusPath(profile, parsedId), 'utf8').catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+      throw new TaskRunnerError(
+        'compute_password_handoff_not_found',
+        'The SSH password handoff was not found in this Profile.'
+      )
+    }
+  )
+  const raw = JSON.parse(contents)
   return computePasswordHandoffStatus.parse(raw)
 }
 
@@ -96,7 +105,11 @@ export const createComputePasswordHandoff = (
     try {
       current = await readComputePasswordHandoffStatus(profile, input.handoffId)
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      if (
+        !(error instanceof TaskRunnerError) ||
+        error.code !== 'compute_password_handoff_not_found'
+      )
+        throw error
       return writeComputePasswordHandoffStatus(profile, input)
     }
     const requestFields = [

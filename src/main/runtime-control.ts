@@ -138,6 +138,14 @@ export async function startRuntimeControl(
           )
         return
       }
+      if (url.pathname === '/service/force-stop') {
+        const expected = request.headers['x-open-science-service-generation']
+        if (expected !== service.lifetime.snapshot().generation) {
+          response.writeHead(409, { 'content-type': 'application/json' })
+          response.end(JSON.stringify({ generation, pid: process.pid, code: 'state_conflict' }))
+          return
+        }
+      }
       const operation =
         url.pathname === '/service/start'
           ? service.lifetime.start()

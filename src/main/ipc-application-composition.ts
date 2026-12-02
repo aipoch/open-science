@@ -1111,7 +1111,7 @@ export const createApplicationModules = async (
         },
         readFile: (request: ReadProjectFileRequest) =>
           readProjectFile(uploadStorage.managedFileVersionService, request),
-        uploadFile: async (request: UploadProjectFileRequest) => {
+        uploadFile: async (request: UploadProjectFileRequest, startPublication) => {
           const session = await sessionAuthority.sessionPersistenceCoordinator.readSessionSnapshot(
             request.projectId,
             request.sessionId
@@ -1126,6 +1126,7 @@ export const createApplicationModules = async (
               () =>
                 uploadProjectFile(request, {
                   repository: uploadStorage.uploadRepository,
+                  startPublication,
                   withSessionMutation: (projectId, sessionId, mutation) =>
                     sessionAuthority.sessionPersistenceCoordinator.runSessionMutation(
                       projectId,

@@ -95,6 +95,7 @@ import type {
   ComputeHostPasswordHandoffStatus,
   SaveComputeHostRequest
 } from '../../shared/compute'
+import type { NotebookRunRecord } from '../../shared/notebook'
 import type {
   CreateTaskProjectRequest,
   StartTaskRunRequest,
@@ -108,6 +109,7 @@ import type {
   TaskNotebookEnvironmentTarget,
   TaskNotebookResources,
   TaskNotebookRunDetail,
+  TaskNotebookRunOutputPage,
   TaskNotebookRunResult,
   TaskNotebookRunPage,
   TaskNotebookRuntime,
@@ -146,7 +148,8 @@ import {
 import type { NotebookRuntimeService } from '../notebook/runtime-service'
 import {
   listNotebookRuns as projectNotebookRuns,
-  projectNotebookRunDetail
+  projectNotebookRunDetail,
+  projectNotebookRunOutput
 } from '../tasks/notebook-history'
 import type { RuntimeWorkflows } from '../notebook/runtime-workflows'
 import { containsSecretBearingMaterial } from '../permission-grants/capability'
@@ -568,6 +571,17 @@ const notebookRunListRequest = notebookHistoryScope.extend({
 const notebookRunDetailRequest = notebookHistoryScope.extend({
   runId: z.string().trim().min(1).max(512)
 })
+const notebookRunOutputScope = notebookRunDetailRequest.extend({
+  offset: z.number().int().nonnegative().default(0)
+})
+const notebookRunOutputRequest = z.union([
+  notebookRunOutputScope.extend({ field: z.enum(['script', 'stdout', 'stderr', 'traceback']) }),
+  notebookRunOutputScope.extend({
+    field: z.literal('output'),
+    outputIndex: z.number().int().nonnegative(),
+    mimeType: z.string().trim().min(1).max(128).optional()
+  })
+])
 const notebookResourceScope = z.strictObject({
   projectId: z.string().trim().min(1).max(512),
   sessionId: z.string().trim().min(1).max(512)
@@ -580,7 +594,11 @@ const notebookResourceReleaseRequest = notebookResourceScope.extend({
   confirmation: z
     .strictObject({
       accepted: z.literal(true),
-      resourceIds: z.array(z.string().trim().min(1).max(128)).max(1000)
+      resourceIds: z.array(z.string().trim().min(1).max(128)).max(1000),
+      activityRevision: z
+        .string()
+        .regex(/^[a-f0-9]{64}$/u)
+        .optional()
     })
     .optional()
 })
@@ -1270,8 +1288,8 @@ class HeadlessTaskApi {
         'unsupported_capability',
         'Durable upload receipts are unavailable.'
       )
-    const uploaded = await this.projectFileUploads.submit(value, () =>
-      projectFiles.uploadFile!(value)
+    const uploaded = await this.projectFileUploads.submit(value, (startPublication) =>
+      projectFiles.uploadFile!(value, startPublication)
     )
     return this.withUploadInputNext(uploaded)
   }
@@ -1405,6 +1423,7 @@ class HeadlessTaskApi {
     const session = await this.writableNotebookSession(parsed.data)
     if (!this.ports.notebook?.executeBackground)
       throw new TaskRunnerError('notebook_setup_failed', 'Notebook execution is unavailable.')
+    this.requireTaskRelay()
     try {
       return await this.directNotebookExecutions.submit(
         {
@@ -1428,8 +1447,11 @@ class HeadlessTaskApi {
             },
             signal
           ),
+        // An admitted execution can reach dispatch after the submitting HTTP lease closes.
         async () => {
-          await this.writableNotebookSession(parsed.data)
+          await this.callerContexts.run(TASK_CALLER_CONTEXT, () =>
+            this.writableNotebookSession(parsed.data)
+          )
         },
         (request) => {
           const preview = notebookPermissionPreview(request)
@@ -1776,22 +1798,45 @@ class HeadlessTaskApi {
     const parsed = notebookRunDetailRequest.safeParse(request)
     if (!parsed.success)
       throw new TaskRunnerError('invalid_request', 'Specify Project, Session, branch and runId.')
+    const { projectId, sessionId, branchId } = parsed.data
+    const run = await this.readScopedNotebookRun(parsed.data)
+    const detail = projectNotebookRunDetail(projectId, sessionId, branchId, run)
+    if (!detail) throw new TaskRunnerError('notebook_run_not_found', 'Notebook Run was not found.')
+    return detail
+  }
+
+  async readNotebookRunOutput(request: unknown): Promise<TaskNotebookRunOutputPage> {
+    const parsed = notebookRunOutputRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError(
+        'invalid_request',
+        'Specify Project, Session, branch, runId and an output selection.'
+      )
+    const { projectId, sessionId, branchId, runId, offset, ...selection } = parsed.data
+    const scope = { projectId, sessionId, branchId, runId }
+    const run = await this.readScopedNotebookRun(scope)
+    const page = projectNotebookRunOutput(scope, run, selection, offset)
+    if (!page)
+      throw new TaskRunnerError('notebook_output_not_found', 'Notebook output was not found.')
+    return page
+  }
+
+  private async readScopedNotebookRun(
+    scope: z.infer<typeof notebookRunDetailRequest>
+  ): Promise<NotebookRunRecord> {
     const notebook = this.ports.notebook
     if (!notebook)
       throw new TaskRunnerError('unsupported_capability', 'Notebook history is unavailable.')
-    const session = await this.runner.findSession(parsed.data.sessionId, parsed.data.projectId)
-    requireSessionHistoryBranch(session, parsed.data.branchId)
-    const run = await notebook.readAgentRun(parsed.data)
-    const detail = run
-      ? projectNotebookRunDetail(
-          parsed.data.projectId,
-          parsed.data.sessionId,
-          parsed.data.branchId,
-          run
-        )
-      : undefined
-    if (!detail) throw new TaskRunnerError('notebook_run_not_found', 'Notebook Run was not found.')
-    return detail
+    const session = await this.runner.findSession(scope.sessionId, scope.projectId)
+    requireSessionHistoryBranch(session, scope.branchId)
+    const run = await notebook.readAgentRun({
+      projectId: session.projectId,
+      sessionId: session.id,
+      runId: scope.runId
+    })
+    if (!run || (run.messageBranchId !== undefined && run.messageBranchId !== scope.branchId))
+      throw new TaskRunnerError('notebook_run_not_found', 'Notebook Run was not found.')
+    return run
   }
 
   async getNotebookResources(request: unknown): Promise<TaskNotebookResources> {
@@ -1824,6 +1869,21 @@ class HeadlessTaskApi {
           release
         }
       } catch (error) {
+        if (
+          error instanceof Error &&
+          'code' in error &&
+          error.code === 'notebook_release_receipt_missing'
+        ) {
+          const { projectId, sessionId, operationId } = parsed.data
+          return {
+            projectId,
+            sessionId,
+            operationId,
+            status: 'unconfirmed',
+            pendingDecisions: [],
+            next: [{ action: 'get_notebook_resources', arguments: { projectId, sessionId } }]
+          }
+        }
         throw new TaskRunnerError(
           'notebook_resource_release_unavailable',
           error instanceof Error ? error.message : 'Notebook release operation is unavailable.'
@@ -1838,6 +1898,7 @@ class HeadlessTaskApi {
       ...(group
         ? {
             revision: group.revision,
+            activityRevision: group.activityRevision,
             resources: group.resources,
             ...(group.releaseBlockedReason
               ? { releaseBlockedReason: group.releaseBlockedReason }
@@ -1868,25 +1929,6 @@ class HeadlessTaskApi {
     const session = await this.runner.findSession(parsed.data.sessionId, parsed.data.projectId)
     if (session.packageOrigin)
       throw new TaskRunnerError('session_read_only', 'Imported Session resources are read-only.')
-    const current = await this.getNotebookResources({
-      projectId: parsed.data.projectId,
-      sessionId: parsed.data.sessionId
-    })
-    const activeIds = (current.resources ?? [])
-      .filter((resource) => resource.phase === 'starting' || resource.phase === 'running')
-      .map((resource) => resource.id)
-    if (activeIds.length) {
-      const confirmed = parsed.data.confirmation
-      if (
-        !confirmed ||
-        confirmed.resourceIds.length !== activeIds.length ||
-        confirmed.resourceIds.some((id) => !activeIds.includes(id))
-      )
-        throw new TaskRunnerError(
-          'notebook_resource_confirmation_required',
-          'Active Notebook work would be interrupted. Re-read resources and confirm the current resource IDs before releasing.'
-        )
-    }
     try {
       const release = await notebook.releaseSessionResources(
         {
@@ -1894,7 +1936,8 @@ class HeadlessTaskApi {
           sessionId: parsed.data.sessionId,
           revision: parsed.data.revision
         },
-        () => undefined
+        () => undefined,
+        { confirmation: parsed.data.confirmation }
       )
       return {
         projectId: parsed.data.projectId,
@@ -1906,6 +1949,12 @@ class HeadlessTaskApi {
       }
     } catch (error) {
       if (error instanceof TaskRunnerError) throw error
+      if (
+        error instanceof Error &&
+        'code' in error &&
+        error.code === 'notebook_resource_confirmation_required'
+      )
+        throw new TaskRunnerError(error.code, error.message)
       throw new TaskRunnerError(
         'notebook_resource_release_unavailable',
         error instanceof Error ? error.message : 'Notebook resources could not be released.'

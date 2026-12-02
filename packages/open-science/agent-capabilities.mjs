@@ -168,6 +168,12 @@ const notebookRunScope = {
   ...historyScope,
   branchId: id('Currently active Message Branch ID.').max(512)
 }
+const notebookOutputScope = {
+  ...notebookRunScope,
+  branchId: id('Message Branch ID returned by list_session_branches.').max(512),
+  runId: id('Notebook Run ID returned by list_notebook_runs.').max(512),
+  offset: z.number().int().nonnegative().optional().describe('Use nextOffset from the last page.')
+}
 const notebookRunLookup = z.union([
   z.strictObject({ ...notebookRunScope, requestId }),
   z.strictObject({
@@ -469,7 +475,7 @@ registerResource(
 registerResource(
   'get_notebook_run',
   'research',
-  'Read either the durable result of an execute_notebook request by its original requestId or one bounded historical Notebook Run by runId. Both forms use the same Project, Session and active Message Branch; do not submit a replacement when the result is pending or uncertain.',
+  'Read either the durable result of an execute_notebook request by its original requestId or one bounded historical Notebook Run by runId. Use read_notebook_run_output for omitted saved output. Both forms use the same Project and Session; a requestId lookup requires the active Message Branch. Do not submit a replacement when the result is pending or uncertain.',
   notebookRunLookup,
   read,
   async (client, args, options) =>
@@ -544,16 +550,41 @@ registerResource(
   { serviceCapability: 'notebook-resource-release' }
 )
 registerResource(
+  'read_notebook_run_output',
+  'research',
+  'Read one page of persisted Notebook code, stream, traceback, or structured output for the selected branch and run. Use the same selection and nextOffset to continue. For a display output use its index and MIME type from get_notebook_run. Images are base64. This never starts a kernel.',
+  z.union([
+    z.strictObject({
+      ...notebookOutputScope,
+      field: z.enum(['script', 'stdout', 'stderr', 'traceback'])
+    }),
+    z.strictObject({
+      ...notebookOutputScope,
+      field: z.literal('output'),
+      outputIndex: z.number().int().nonnegative(),
+      mimeType: z.string().trim().min(1).max(128).optional()
+    })
+  ]),
+  read,
+  (client, args, options) => client.readNotebookRunOutput(args, options),
+  undefined,
+  { serviceCapability: 'notebook-run-output' }
+)
+registerResource(
   'release_notebook_resources',
   'research',
-  'Release local Notebook resources for exactly one Session. Read get_notebook_resources first, ask the user before interrupting active work, and pass its current revision. Resource IDs in confirmation must match the current active resources; other Sessions and remote Compute jobs are not affected.',
+  'Release local Notebook resources for exactly one Session. Read get_notebook_resources first, ask the user before interrupting active work, and pass its current revision. Use the observed activityRevision and active resource IDs in confirmation; other Sessions and remote Compute jobs are not affected.',
   {
     ...historyScope,
     revision: z.string().trim().min(1).max(128),
     confirmation: z
       .strictObject({
         accepted: z.literal(true),
-        resourceIds: z.array(id('Active Notebook resource ID.')).max(1000)
+        resourceIds: z.array(id('Active Notebook resource ID.')).max(1000),
+        activityRevision: z
+          .string()
+          .regex(/^[a-f0-9]{64}$/u)
+          .optional()
       })
       .optional()
   },

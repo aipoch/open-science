@@ -294,6 +294,7 @@ export async function requestServiceLifetime(
     'x-open-science-runtime-generation': record.generation
   }
   const guarded = ['stop-if-idle', 'stop-for-restart'].includes(operation)
+  const generationBound = guarded || operation === 'force-stop'
   const invoke = async (path, method, serviceGeneration) => {
     const timeout = AbortSignal.timeout(5000)
     const response = await fetch(`http://127.0.0.1:${record.port}${path}`, {
@@ -304,7 +305,7 @@ export async function requestServiceLifetime(
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       redirect: 'error'
     })
-    if (guarded && serviceGeneration && response.status === 409) {
+    if (generationBound && serviceGeneration && response.status === 409) {
       const refusal = await response.json()
       if (
         refusal.generation === record.generation &&
@@ -317,7 +318,7 @@ export async function requestServiceLifetime(
           'state_conflict'
         ].includes(refusal.code)
       )
-        throw Object.assign(new Error('The local service refused guarded shutdown.'), {
+        throw Object.assign(new Error('The local service refused the bound shutdown request.'), {
           code: refusal.code,
           status: 409
         })
@@ -359,7 +360,7 @@ export async function requestServiceLifetime(
   if (!guarded && !['start', 'stop', 'force-stop'].includes(operation))
     throw new Error('Invalid service operation.')
   if (
-    guarded &&
+    generationBound &&
     (!expected ||
       expected.pid !== owner.pid ||
       expected.generation !== owner.lifetime.generation ||
@@ -375,11 +376,11 @@ export async function requestServiceLifetime(
     result = await invoke(
       `/service/${operation}`,
       'POST',
-      guarded ? owner.lifetime.generation : undefined
+      generationBound ? owner.lifetime.generation : undefined
     )
   } catch (error) {
-    if (!guarded || error?.status === 409) throw error
-    throw Object.assign(new Error('The guarded stop outcome could not be confirmed.'), {
+    if (!generationBound || error?.status === 409) throw error
+    throw Object.assign(new Error('The stop outcome could not be confirmed.'), {
       code: 'service_stop_unconfirmed',
       completionStatus: 'unconfirmed',
       cause: error
