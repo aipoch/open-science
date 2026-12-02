@@ -420,8 +420,16 @@ export class OrgSkillService {
           this.storageRoot,
           run.signal
         )
-        const personalUpdate =
+        let personalUpdate =
           snapshot.digest !== contentSha256 && remoteUpdatedAtMs > snapshot.latestMtimeMs
+        if (personalUpdate) {
+          const uploaded = await buildOrgSkillUpload(
+            local.skill,
+            this.storageRoot,
+            run.signal
+          ).catch(() => undefined)
+          if (uploaded?.contentSha256 === contentSha256) personalUpdate = false
+        }
         return {
           ...localOrgSkillStatus(local, remote, scope.accountId, false, personalUpdate),
           remoteId: id

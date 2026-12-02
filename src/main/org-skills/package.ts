@@ -433,6 +433,7 @@ export async function buildOrgSkillUpload(
   signal: AbortSignal
 ): Promise<{
   archive: SkillExportArchive
+  contentSha256: string
   fileCount: number
   unpackedBytes: number
   hasScripts: boolean
@@ -443,6 +444,7 @@ export async function buildOrgSkillUpload(
     const files = extractZip(Buffer.from(archive.archiveBytes))
     return {
       archive,
+      contentSha256: orgSkillContentDigest(files),
       fileCount: files.length,
       unpackedBytes: files.reduce((size, file) => size + file.content.length, 0),
       hasScripts: files.some(

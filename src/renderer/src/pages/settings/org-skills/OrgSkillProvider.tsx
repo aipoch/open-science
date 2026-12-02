@@ -15,6 +15,7 @@ import {
   orgSkillCategoryLabel,
   orgSkillPublishCategories,
   orgSkillPublishFields,
+  orgSkillVersion,
   type OrgSkillCategory,
   type OrgSkillLocal,
   type OrgSkillPrepared,
@@ -435,8 +436,23 @@ export function OrgSkillShareDialog({
     category,
     changelog
   })
-  const versionInvalid = Boolean(existing && !isNewerOrgSkillVersion(version, existing.version))
+  const displayNameError = !displayName.trim()
+    ? t('Enter a display name.')
+    : Array.from(displayName).length > 200
+      ? t('Display name must be 200 characters or fewer.')
+      : undefined
+  const versionFormatInvalid = !orgSkillVersion.safeParse(version).success
+  const versionNotNewer = Boolean(
+    !versionFormatInvalid && existing && !isNewerOrgSkillVersion(version, existing.version)
+  )
+  const versionError = versionFormatInvalid
+    ? t('Use a three-part version such as 1.0.0.')
+    : versionNotNewer
+      ? t('Enter a version higher than the current version.')
+      : undefined
+  const versionInvalid = Boolean(versionError)
   const descriptionTooLong = Array.from(description).length > 4000
+  const changelogTooLong = Array.from(changelog).length > 1000
   const progressPercent =
     progress && progress.total > 0
       ? Math.min(100, Math.round((progress.sent / progress.total) * 100))
@@ -578,7 +594,13 @@ export function OrgSkillShareDialog({
                         value={displayName}
                         onChange={(event) => setDisplayName(event.target.value)}
                         required
+                        aria-invalid={Boolean(displayNameError)}
                       />
+                      {displayNameError ? (
+                        <span role="alert" className="block text-xs text-status-failure">
+                          {displayNameError}
+                        </span>
+                      ) : null}
                     </label>
                     <label className="block space-y-1.5 text-sm">
                       <span className="text-xs font-medium text-foreground">
@@ -591,7 +613,7 @@ export function OrgSkillShareDialog({
                         aria-invalid={descriptionTooLong}
                       />
                       {descriptionTooLong ? (
-                        <span role="alert" className="text-xs text-status-failure">
+                        <span role="alert" className="block text-xs text-status-failure">
                           {t('Description must be 4,000 characters or fewer.')}
                         </span>
                       ) : null}
@@ -606,9 +628,9 @@ export function OrgSkillShareDialog({
                           required
                           aria-invalid={versionInvalid}
                         />
-                        {versionInvalid ? (
-                          <span className="text-xs text-status-failure">
-                            {t('Enter a version higher than the current version.')}
+                        {versionError ? (
+                          <span role="alert" className="block text-xs text-status-failure">
+                            {versionError}
                           </span>
                         ) : null}
                       </label>
@@ -665,7 +687,13 @@ export function OrgSkillShareDialog({
                           value={changelog}
                           onChange={(event) => setChangelog(event.target.value)}
                           rows={2}
+                          aria-invalid={changelogTooLong}
                         />
+                        {changelogTooLong ? (
+                          <span role="alert" className="block text-xs text-status-failure">
+                            {t('Changelog must be 1,000 characters or fewer.')}
+                          </span>
+                        ) : null}
                       </label>
                     ) : null}
                     <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border/80 bg-muted/25 p-3 text-xs leading-5 text-foreground transition-colors hover:bg-muted/40">

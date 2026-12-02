@@ -20,6 +20,7 @@ import type { OrgSkillApiRequest } from '../settings/lab-api'
 import { SettingsRepository } from '../settings/repository'
 import { SkillCatalogModule } from '../skills/catalog'
 import {
+  buildOrgSkillUpload,
   canShareLocalSkill,
   extractZip,
   localOrgSkillStatus,
@@ -610,8 +611,20 @@ describe('Organization Skill service', () => {
     const future = new Date(Date.now() + 60_000).toISOString()
     const past = new Date(Date.now() - 60_000).toISOString()
 
-    // 1. Matching content digest stays 'personal' even if updated_at is newer.
+    // 1. Matching raw or exported content digest stays 'personal' even if updated_at is newer.
     remoteSkill = { ...release('1.2.4', zip, localDigest!), updated_at: future }
+    expect(await api.value({ action: 'local' })).toMatchObject({
+      'personal-digest-study': {
+        share: 'update',
+        status: { kind: 'personal', localId: 'personal-digest-study', remoteId: origin.skillId }
+      }
+    })
+    const exportedDigest = await api.catalog.withHostSkillRead(
+      'personal-digest-study',
+      async (skill) => (await buildOrgSkillUpload(skill, api.root, signal)).contentSha256
+    )
+    expect(exportedDigest).not.toBe(localDigest)
+    remoteSkill = { ...release('0.0.1', zip, exportedDigest!), updated_at: future }
     expect(await api.value({ action: 'local' })).toMatchObject({
       'personal-digest-study': {
         share: 'update',
