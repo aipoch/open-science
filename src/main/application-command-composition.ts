@@ -213,6 +213,7 @@ const ELECTRON_NATIVE_COMMAND_NAMES = Object.freeze([
   'specialist:marketplace-source-add',
   'specialist:marketplace-source-remove',
   'settings:export-skill',
+  'settings:organization-skill',
   'settings:select-custom-server-template',
   'settings:export-custom-server-template',
 

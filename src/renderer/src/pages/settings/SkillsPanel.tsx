@@ -1,3 +1,6 @@
+import { useOrgSkillContext } from './org-skills/org-skill-api'
+import { OrgSkillStatusText } from './org-skills/OrgSkillProvider'
+import { Share2 } from 'lucide-react'
 import { ResourceGroupHeader, ResourceCatalogPending } from '../marketplace/ResourceCenterModeTabs'
 import {
   ResourceCardBody,
@@ -196,6 +199,12 @@ const SkillsPanel = ({
 }: SkillsPanelProps): React.JSX.Element => {
   const { t } = useTranslation()
   const skills = useSettingsStore((state) => state.skills)
+  const {
+    local: organizationSkills,
+    updateCount: orgUpdateCount = 0,
+    openShare,
+    openOrganizationMarket
+  } = useOrgSkillContext()
   const skillsLoaded = useSettingsStore((state) => state.skillsLoaded)
   const loadSkills = useSettingsStore((state) => state.loadSkills)
   const setSkillEnabled = useSettingsStore((state) => state.setSkillEnabled)
@@ -599,6 +608,31 @@ const SkillsPanel = ({
         />
       </ResourceCatalogHeader>
 
+      {orgUpdateCount > 0 ? (
+        <div
+          role="status"
+          className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/25 bg-primary/5 px-4 py-2.5 text-sm"
+        >
+          <span className="flex items-center gap-2 font-medium text-foreground">
+            <Download className="size-4 shrink-0 text-primary" aria-hidden="true" />
+            <span>{t('Updates available')}</span>
+            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary/15 px-1.5 text-xs font-semibold tabular-nums text-primary">
+              {orgUpdateCount}
+            </span>
+          </span>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              openOrganizationMarket?.()
+              onNavigate({ kind: 'marketplace' })
+            }}
+          >
+            {t('View updates')}
+          </Button>
+        </div>
+      ) : null}
+
       {accessError ? (
         <ErrorNotice
           inline
@@ -674,6 +708,7 @@ const SkillsPanel = ({
                   <ul className="resource-installed-grid">
                     {rows.map(({ skill, usages, owners }) => {
                       const available = skill.available !== false
+                      const organization = available ? organizationSkills?.[skill.id] : undefined
                       const selecting = available && selection.groups.has(skill.source)
                       const deleteBlockedReason =
                         owners.length === 1
@@ -757,6 +792,19 @@ const SkillsPanel = ({
                                     {t('Identity conflict')}
                                   </span>
                                 ) : null}
+                                {organization?.status &&
+                                organization.status.kind !== 'installed' &&
+                                organization.status.kind !== 'personal' ? (
+                                  <span
+                                    className={
+                                      organization.status.kind === 'update'
+                                        ? 'inline-flex items-center rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary'
+                                        : 'text-xs text-muted-foreground'
+                                    }
+                                  >
+                                    <OrgSkillStatusText status={organization.status} />
+                                  </span>
+                                ) : null}
                                 {available ? (
                                   <ResourceTagBadges
                                     reference={{
@@ -802,6 +850,22 @@ const SkillsPanel = ({
                                 name: skill.displayName
                               })}
                               disabled={!available}
+                              primaryAction={
+                                organization?.status?.kind === 'update' ? (
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    className="skill-marketplace-install-action shrink-0"
+                                    onClick={() => {
+                                      openOrganizationMarket?.(organization.status?.remoteId)
+                                      onNavigate({ kind: 'marketplace' })
+                                    }}
+                                  >
+                                    <Download className="size-4" aria-hidden="true" />
+                                    {t('Update')}
+                                  </Button>
+                                ) : undefined
+                              }
                             >
                               <ResourceAssignmentControls
                                 onOpenSpecialist={onOpenSpecialist}
@@ -850,6 +914,17 @@ const SkillsPanel = ({
                                       >
                                         <Download className="size-3.5" aria-hidden="true" />
                                         {t('Export')}
+                                      </DropdownMenuItem>
+                                    ) : null}
+                                    {organization?.share ? (
+                                      <DropdownMenuItem
+                                        className="gap-2 text-xs"
+                                        onSelect={() => openShare?.(skill.id)}
+                                      >
+                                        <Share2 className="size-3.5" aria-hidden="true" />
+                                        {organization.share === 'update'
+                                          ? t('Update in organization')
+                                          : t('Share to organization')}
                                       </DropdownMenuItem>
                                     ) : null}
                                     {available && skill.source === 'personal' ? (

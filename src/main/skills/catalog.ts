@@ -1,3 +1,4 @@
+import type { SkillReleasePackage, SkillReleasePolicy } from '@aipoch/skills/sources'
 import {
   AgentHomeSkillCatalog,
   mergeSkillCatalog,
@@ -259,13 +260,13 @@ class SkillCatalogModule {
     return (await this.catalog()).filter((skill) => skill.exposure !== 'internal')
   }
 
-  private async settingsCatalog(): Promise<
-    Array<{ skill: BundledSkill; available: boolean; catalogEntryKey: string }>
-  > {
+  private async settingsCatalog(
+    includeInternal = false
+  ): Promise<Array<{ skill: BundledSkill; available: boolean; catalogEntryKey: string }>> {
     const [featured, user] = await Promise.all([this.skillRegistry.list(), this.listUserSkills()])
     const available = new Set(mergeSkillCatalog(featured, user))
     return [...featured, ...user].flatMap((skill, index) =>
-      skill.exposure === 'internal'
+      !includeInternal && skill.exposure === 'internal'
         ? []
         : [
             {
@@ -776,6 +777,69 @@ class SkillCatalogModule {
     )
     if (!impact) throw new Error('Skill update impact was not inspected.')
     return { ...preview, ...impact }
+  }
+
+  async organizationLocalSkills(): Promise<
+    Array<{ skill: BundledSkill; available: boolean; enabled: boolean }>
+  > {
+    const [entries, settings] = await Promise.all([
+      this.settingsCatalog(true),
+      this.options.repository.getSettings()
+    ])
+    const disabled = new Set(settings.disabledSkillIds ?? [])
+    return entries.map(({ skill, available }) => ({
+      skill,
+      available,
+      enabled: isSkillEffectivelyEnabled(skill, disabled)
+    }))
+  }
+
+  async previewOrganizationSkill(
+    pkg: SkillReleasePackage,
+    policy: SkillReleasePolicy,
+    signal: AbortSignal
+  ): Promise<SkillMarketplaceUpdatePreview> {
+    let impact: SkillMarketplaceUpdateImpact | undefined
+    const preview = await this.userSkills.previewReleaseUpdate(
+      policy,
+      pkg,
+      await this.bundledSkillNames(),
+      async (id, owners) => {
+        signal.throwIfAborted()
+        impact = await this.marketplaceImpact(id, owners)
+        return JSON.stringify(impact)
+      }
+    )
+    if (!impact) throw new Error('Skill update impact was not inspected.')
+    return { ...preview, ...impact }
+  }
+
+  async installOrganizationSkill(
+    pkg: SkillReleasePackage,
+    policy: SkillReleasePolicy,
+    signal: AbortSignal,
+    token?: string
+  ): Promise<{ id: string; refreshFailed?: boolean }> {
+    const reserved = await this.bundledSkillNames()
+    signal.throwIfAborted()
+    const outcome = await this.userSkills.installRelease(
+      policy,
+      pkg,
+      null,
+      reserved,
+      token,
+      (id, owners) => {
+        signal.throwIfAborted()
+        return this.marketplaceUsageRevision(id, owners)
+      },
+      this.options.withMarketplaceImpactLock
+    )
+    try {
+      await this.refreshRegisteredHelpers()
+      return { id: outcome.id }
+    } catch {
+      return { id: outcome.id, refreshFailed: true }
+    }
   }
 
   async refreshMarketplace(): Promise<void> {
