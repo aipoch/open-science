@@ -19,6 +19,7 @@ import {
   DelegateMessagePreAcceptanceError
 } from '../delegation/execution-port'
 import { createProductionDelegatedWorkComposition } from '../delegation/production-composition'
+import type { DelegatedWorkRecordCommands } from '../delegation/session-records'
 import { createProductionDelegatedFrameworkRuntime } from '../delegation/production-framework-runtime'
 import { createDelegationSettlementContinuationDispatch } from '../delegation/settlement-continuation-dispatch'
 import { GrantedLocalRootsRepository } from '../local-fs/granted-roots-repository'
@@ -30,12 +31,7 @@ import type { NotebookRuntimeService } from '../notebook/runtime-service'
 import { createPermissionGrantRegistry } from '../permission-grants/registry'
 import { broadcastToRenderers } from '../renderer-broadcast'
 import { type ReviewerCommandOwner } from '../reviewer/ipc'
-import type {
-  SessionPersistenceCommands,
-  SessionCatalog,
-  SessionMutation,
-  SessionRuntimeContextCommands
-} from '../session-persistence/coordinator'
+import type { SessionPersistenceCommands } from '../session-persistence/coordinator'
 import { createDefaultSessionRepository } from '../session-persistence/ipc'
 import { createSessionRuntimeLookup } from '../session-persistence/runtime-lookup'
 import { SettingsService } from '../settings/service'
@@ -83,31 +79,8 @@ export function composeDelegation({
   artifactHandlersRef: { current: ArtifactHandlers | undefined }
   reviewerCommandOwnerRef: { current: ReviewerCommandOwner | undefined }
   permissionGrantRegistry: Awaited<ReturnType<typeof createPermissionGrantRegistry>>
-  sessionPersistenceCoordinator: SessionCatalog &
-    SessionMutation &
-    SessionRuntimeContextCommands &
-    Pick<
-      SessionPersistenceCommands,
-      | 'acknowledgeUncertainMessage'
-      | 'admitMessageCommand'
-      | 'admitQuestion'
-      | 'applyAgentEvent'
-      | 'attachDelegatedMessageArtifacts'
-      | 'cancelQuestions'
-      | 'completeChildTurn'
-      | 'confirmQuestion'
-      | 'createChildren'
-      | 'readChildren'
-      | 'saveSession'
-      | 'settleMessage'
-      | 'startAttemptRuntime'
-      | 'startContinuationAttempt'
-      | 'startMessageDispatch'
-      | 'startPendingMessageTurn'
-      | 'submitStructuredOutput'
-      | 'transitionAttempt'
-      | 'updateQuestionDraft'
-    >
+  sessionPersistenceCoordinator: DelegatedWorkRecordCommands &
+    Pick<SessionPersistenceCommands, 'saveSession'>
   archiveCoordinator: ArchiveCoordinator
   notebookService: NotebookRuntimeService
   specialistService: SpecialistService
@@ -151,7 +124,6 @@ export function composeDelegation({
       permissionGrantRegistry,
       grantedRootsRepository,
       specialistService,
-      sessionPersistenceCoordinator,
       getShellRuntimeBinding: getAvailableShellRuntimeBinding
     },
     notebookRpcServer: requireNotebookRpcServer,

@@ -61,7 +61,10 @@ type ProductionFrameworkRuntimeOptions = Readonly<{
     | 'spawnAgent'
     | 'delegatedWork'
     | 'preparedSkills'
-  >
+  > & {
+    // Provider Session IDs identify Attempts. Durable mutations belong to the parent Session.
+    sessionPersistenceCoordinator?: never
+  }
   notebookRpcServer(): NotebookLocalRpcServer
   readSession(key: SessionKey): Promise<PersistedChatSession | undefined>
   resolvePermissionProfile?(sessionId: string): PermissionProfileId | undefined
