@@ -614,6 +614,7 @@
         "e2e/network-destination-approval.spec.ts",
         "e2e/notebook-network-entry.spec.ts",
         "e2e/notebook-network-modes.spec.ts",
+        "e2e/notebook-network-logs.spec.ts",
         "e2e/notebook-run-list.spec.ts",
         "e2e/notebook-panel-performance.spec.ts",
         "e2e/fixtures/notebook-history.ts",
