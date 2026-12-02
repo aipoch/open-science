@@ -283,4 +283,76 @@ describe('Organization Skill marketplace', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Jump to update' }))
     expect(await screen.findByRole('dialog')).toBeTruthy()
   })
+
+  it('refreshes retained organization cards when installed skills change and locks Official switch during active batch', async () => {
+    let resolveInstall!: () => void
+    let listCalls = 0
+    organizationSkill.mockImplementation(async (request: OrgSkillsRequest) => {
+      if (request.action === 'categories') return ok(categories)
+      if (request.action === 'list') {
+        listCalls += 1
+        return ok({
+          items: [skill],
+          page: request.page,
+          page_size: 20,
+          total: 1,
+          statuses: {
+            [skill.id]:
+              listCalls === 1
+                ? { kind: 'installed', localId: 'imported-example-skill' }
+                : { kind: 'available' }
+          }
+        })
+      }
+      if (request.action === 'install') {
+        await new Promise<void>((resolve) => {
+          resolveInstall = resolve
+        })
+        return ok({ id: 'imported-example-skill' })
+      }
+      throw new Error('unexpected request')
+    })
+
+    useSettingsStore.setState({
+      lab: signedIn,
+      skills: [
+        {
+          id: 'imported-example-skill',
+          name: 'example-skill',
+          displayName: 'Shared Skill',
+          description: '',
+          source: 'imported',
+          enabled: true,
+          available: true
+        }
+      ] as ReturnType<typeof useSettingsStore.getState>['skills']
+    })
+
+    render(<SkillMarketplace view={{ kind: 'marketplace' }} onNavigate={() => undefined} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Organization' }))
+    expect(await screen.findByRole('button', { name: 'Installed / Personal' })).toBeTruthy()
+
+    // Uninstalling the skill updates the settings store and refreshes retained org cards.
+    await act(async () => {
+      useSettingsStore.setState({ skills: [] })
+    })
+    expect(await screen.findByRole('button', { name: 'Install' })).toBeTruthy()
+
+    // Starting a batch install disables switching to Official until the batch settles.
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'More actions' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Batch manage' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select Shared Skill' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Install selected' }))
+
+    await waitFor(() =>
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Official' }).disabled).toBe(
+        true
+      )
+    )
+    await act(async () => {
+      resolveInstall()
+    })
+    expect(await screen.findByText('Batch complete')).toBeTruthy()
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Official' }).disabled).toBe(false)
+  })
 })

@@ -65,7 +65,8 @@ export function OrgSkillMarket({
   onInstalled,
   onManageLocal,
   onInstalledTab,
-  localRevisionKey
+  localRevisionKey,
+  onBatchActiveChange
 }: {
   sourceSwitch: React.ReactNode
   addAction?: React.ReactNode
@@ -74,6 +75,7 @@ export function OrgSkillMarket({
   onManageLocal?: (id?: string) => void
   onInstalledTab: () => void
   localRevisionKey?: number
+  onBatchActiveChange?: (active: boolean) => void
 }): React.JSX.Element {
   const { t, i18n } = useTranslation()
   const skills = useSettingsStore((state) => state.skills)
@@ -81,6 +83,12 @@ export function OrgSkillMarket({
     state.lab?.state === 'authenticated' ? state.lab.accountId : undefined
   )
   const installedCount = skills.filter((skill) => skill.available !== false).length
+  const localSkillsKey = skills
+    .map(
+      (skill) =>
+        `${skill.id}:${skill.source}:${skill.available === false ? 0 : 1}:${skill.enabled ? 1 : 0}:${skill.updatedAt ?? ''}`
+    )
+    .join('|')
   const {
     refresh: refreshLocal,
     revision: publishedRevision,
@@ -93,7 +101,14 @@ export function OrgSkillMarket({
   const [categoryError, setCategoryError] = useState<Failure>()
   const [pagination, setPagination] = useState({ key: '', page: 1 })
   const [refresh, setRefresh] = useState(0)
-  const filterKey = JSON.stringify([query, category, refresh, localRevisionKey, publishedRevision])
+  const filterKey = JSON.stringify([
+    query,
+    category,
+    refresh,
+    localRevisionKey,
+    publishedRevision,
+    localSkillsKey
+  ])
   const page = pagination.key === filterKey ? pagination.page : 1
   const [result, setResult] = useState<{ key: string; data: OrgSkillsResponse['list'] }>()
   const [error, setError] = useState<{ key: string; failure: Failure }>()
@@ -116,6 +131,11 @@ export function OrgSkillMarket({
   useEffect(() => {
     if (marketIntent) clearMarketIntent?.()
   }, [marketIntent, clearMarketIntent])
+  const batchActive = batchRun?.status === 'running' || batchRun?.status === 'stopping'
+  useEffect(() => {
+    onBatchActiveChange?.(batchActive)
+    return () => onBatchActiveChange?.(false)
+  }, [batchActive, onBatchActiveChange])
   useEffect(() => {
     mountedRef.current = true
     return () => {
@@ -233,7 +253,6 @@ export function OrgSkillMarket({
           return entry ? orgSkillCategoryLabel(entry, i18n.language) : category
         })()
 
-  const batchActive = batchRun?.status === 'running' || batchRun?.status === 'stopping'
   const selectableItems = (data?.items ?? []).filter(
     (item) => data?.statuses[item.id]?.kind === 'available'
   )

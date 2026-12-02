@@ -489,3 +489,22 @@ export async function refreshOrgSkillReceipt(
     })
   )
 }
+
+export async function bindImportedOrgSkillReceipt(
+  skill: BundledSkill,
+  release: Omit<OrgSkillReceipt, 'installedContentSha256'>,
+  publishedDiskDigest: string,
+  signal: AbortSignal
+): Promise<void> {
+  if (skill.source !== 'imported') throw new OrgSkillFailure('source-conflict')
+  const marker = await readSkillSource(skill)
+  if (marker.lab !== undefined) throw new OrgSkillFailure('version-changed')
+  signal.throwIfAborted()
+  await writeDurableJsonFile(
+    join(skill.sourceDir, '.source.json'),
+    JSON.stringify({
+      ...marker,
+      lab: { ...release, installedContentSha256: publishedDiskDigest }
+    })
+  )
+}

@@ -547,8 +547,10 @@ export function SkillMarketplace(
   const connection = useOrgSkillConnection()
   const { marketIntent } = useOrgSkillContext()
   const [source, setSource] = useState({ connection, organization: false, intentKey: 0 })
+  const [orgBatchActive, setOrgBatchActive] = useState(false)
   if (source.connection !== connection) {
     setSource({ connection, organization: false, intentKey: marketIntent?.key ?? 0 })
+    if (orgBatchActive) setOrgBatchActive(false)
   } else if (marketIntent && marketIntent.key !== source.intentKey) {
     setSource({ connection, organization: true, intentKey: marketIntent.key })
   }
@@ -564,10 +566,11 @@ export function SkillMarketplace(
         <button
           type="button"
           aria-pressed={!showOrganization}
+          disabled={showOrganization && orgBatchActive}
           onClick={() =>
             setSource({ connection, organization: false, intentKey: source.intentKey })
           }
-          className={`inline-flex h-7 cursor-pointer items-center rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+          className={`inline-flex h-7 cursor-pointer items-center rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 ${
             !showOrganization
               ? 'bg-background text-foreground shadow-xs'
               : 'text-muted-foreground hover:text-foreground'
@@ -600,6 +603,7 @@ export function SkillMarketplace(
       localRevisionKey={props.localRevisionKey}
       onManageLocal={props.onManageLocal}
       onInstalledTab={() => props.onManageLocal?.()}
+      onBatchActiveChange={setOrgBatchActive}
     />
   ) : (
     <OfficialSkillMarketplace {...props} sourceSwitch={sourceSwitch} />

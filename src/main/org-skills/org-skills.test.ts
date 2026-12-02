@@ -727,4 +727,91 @@ describe('Organization Skill service', () => {
     ).toEqual({ ok: false, error: 'hidden-files', files: ['.env'] })
     expect(await readFile(api.localFile('personal', '.env'), 'utf8')).toBe('SECRET=2')
   })
+
+  it('rebinds a removed organization receipt on explicit republish and binds imported Skills while preserving provenance', async () => {
+    let publishedSkill: OrgSkillDetail | undefined
+    let publishCount = 0
+    const api = await setup((request) => {
+      if (request.kind === 'list')
+        return {
+          items: publishedSkill ? [publishedSkill] : [],
+          total: publishedSkill ? 1 : 0,
+          page: 1,
+          page_size: 20
+        }
+      if (request.kind === 'lookup')
+        return {
+          items:
+            publishedSkill && request.ids.includes(publishedSkill.id)
+              ? [
+                  {
+                    ...publishedSkill,
+                    owner_id: publishedSkill.owner.id
+                  }
+                ]
+              : []
+        }
+      if (request.kind === 'publish') {
+        publishCount += 1
+        const archive = Buffer.from(request.archive)
+        publishedSkill = {
+          ...release(request.fields.version, archive, orgSkillContentDigest(extractZip(archive))),
+          id: publishCount === 1 ? 'skl_first' : 'skl_rebound'
+        }
+        return { skill: publishedSkill }
+      }
+      throw new Error('unexpected request')
+    })
+
+    // Case A: Imported skill from GitHub preserves url/signature and binds lab receipt on share.
+    const importedDir = api.localFile('imported', '.')
+    await mkdir(importedDir, { recursive: true })
+    await writeFile(join(importedDir, 'SKILL.md'), manifest)
+    await writeFile(
+      join(importedDir, '.source.json'),
+      JSON.stringify({ url: 'https://github.com/example/repo', signature: 'sig_orig' })
+    )
+    const importedPrepared = await api.value({
+      action: 'prepare',
+      localId: 'imported-digest-study'
+    })
+    await api.value({
+      action: 'publish',
+      token: importedPrepared.token,
+      confirmed: true,
+      fields: { display_name: 'Digest', description: '', version: '1.0.0' }
+    })
+    const importedMarker = JSON.parse(await readFile(join(importedDir, '.source.json'), 'utf8'))
+    expect(importedMarker).toMatchObject({
+      url: 'https://github.com/example/repo',
+      signature: 'sig_orig',
+      lab: { skillId: 'skl_first', version: '1.0.0' }
+    })
+    expect(await api.value({ action: 'local' })).toMatchObject({
+      'imported-digest-study': {
+        share: 'update',
+        status: { kind: 'installed', remoteId: 'skl_first' }
+      }
+    })
+
+    // Case B: Removed release is explicitly republished and rebinds receipt to the new skillId.
+    publishedSkill = undefined
+    expect(await api.value({ action: 'local' })).toMatchObject({
+      'imported-digest-study': { share: 'share', status: { kind: 'removed' } }
+    })
+    const republishPrepared = await api.value({
+      action: 'prepare',
+      localId: 'imported-digest-study'
+    })
+    await api.value({
+      action: 'publish',
+      token: republishPrepared.token,
+      confirmed: true,
+      fields: { display_name: 'Digest', description: '', version: '1.0.1' }
+    })
+    const reboundMarker = JSON.parse(await readFile(join(importedDir, '.source.json'), 'utf8'))
+    expect(reboundMarker.lab).toMatchObject({ skillId: 'skl_rebound', version: '1.0.1' })
+    const listed = await api.value({ action: 'list', q: '', category: '', page: 1 })
+    expect(listed.statuses['skl_rebound']).toMatchObject({ kind: 'installed' })
+  })
 })

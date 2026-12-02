@@ -26,6 +26,7 @@ import { netFetchStandard } from '../network-fetch'
 import type { LabAccountOwner } from '../settings/lab-account-owner'
 import { OrgSkillHiddenFilesError, type SkillCatalogModule } from '../skills/catalog'
 import {
+  bindImportedOrgSkillReceipt,
   buildOrgSkillUpload,
   canShareLocalSkill,
   localOrgSkillStatus,
@@ -49,6 +50,8 @@ type Prepared = {
   view: OrgSkillPrepared
   archive: Uint8Array
   previous?: OrgSkillReceipt
+  rebindRemoved?: boolean
+  bindImported?: boolean
   publishedDiskDigest?: string
   expires: number
 }
@@ -568,20 +571,53 @@ export class OrgSkillService {
     const { signal } = run
     const { items } = await this.readList({ name: local.skill.name }, signal)
     const existing = items.find(({ skill_name }) => skill_name === local.skill.name)
+    let removedReceiptId: string | undefined
+    if (!existing) {
+      const parsed = orgSkillReceiptSchema.safeParse(local.marker.lab)
+      if (
+        parsed.success &&
+        parsed.data.id === local.skill.name &&
+        sameOrgSkillSource(parsed.data, {
+          serverUrl: run.scope.serverUrl,
+          orgId: run.scope.orgId,
+          skillId: parsed.data.skillId
+        })
+      ) {
+        const confirmed = await lookupOrgSkills(
+          [parsed.data.skillId],
+          async (batch) =>
+            (await this.read(orgSkillResponses.lookup, { kind: 'lookup', ids: batch }, signal))
+              .items
+        ).catch(() => undefined)
+        if (confirmed && !confirmed.has(parsed.data.skillId)) removedReceiptId = parsed.data.skillId
+      }
+    }
     const result = await this.catalog.withHostSkillRead(localId, async (skill) => {
       signal.throwIfAborted()
       const marker = await readSkillSource(skill)
       if (!canShareLocalSkill({ ...local, skill, marker }, run.scope))
         throw new OrgSkillFailure('source-conflict')
       const receipt = orgSkillReceiptSchema.safeParse(marker.lab)
+      const rebindRemoved = Boolean(
+        !existing &&
+        receipt.success &&
+        removedReceiptId &&
+        receipt.data.skillId === removedReceiptId
+      )
       const previous =
-        receipt.success && receipt.data.skillId === existing?.id ? receipt.data : undefined
-      const publishedDiskDigest = previous
-        ? await readInstalledOrgSkillDigest(skill, this.storageRoot, signal)
-        : undefined
+        receipt.success && (receipt.data.skillId === existing?.id || rebindRemoved)
+          ? receipt.data
+          : undefined
+      const bindImported = skill.source === 'imported' && marker.lab === undefined
+      const publishedDiskDigest =
+        previous || bindImported
+          ? await readInstalledOrgSkillDigest(skill, this.storageRoot, signal)
+          : undefined
       return {
         ...(await buildOrgSkillUpload(skill, this.storageRoot, signal)),
         previous,
+        rebindRemoved,
+        bindImported,
         publishedDiskDigest,
         skill
       }
@@ -604,6 +640,8 @@ export class OrgSkillService {
       view,
       archive: result.archive.archiveBytes,
       previous: result.previous,
+      rebindRemoved: result.rebindRemoved,
+      bindImported: result.bindImported,
       publishedDiskDigest: result.publishedDiskDigest,
       expires: Date.now() + cacheLifetime
     }
@@ -657,7 +695,8 @@ export class OrgSkillService {
       if (skill.skill_name !== prepared.view.skillName || (existing && skill.id !== existing.id))
         throw new OrgSkillFailure('integrity')
       this.prepared = undefined
-      if (!prepared.previous || !prepared.publishedDiskDigest) return { skill }
+      if ((!prepared.previous && !prepared.bindImported) || !prepared.publishedDiskDigest)
+        return { skill }
       const previous = prepared.previous
       const diskDigest = prepared.publishedDiskDigest
       const refreshed = await this.catalog
@@ -666,8 +705,15 @@ export class OrgSkillService {
             { serverUrl: run.scope.serverUrl, orgId: run.scope.orgId, skillId: skill.id },
             skill
           )
-          if (!sameOrgSkillSource(previous, release) || previous.id !== release.id) return false
-          await refreshOrgSkillReceipt(local, previous, release, diskDigest, signal)
+          if (previous) {
+            const sourceMatches = prepared.rebindRemoved
+              ? sameOrgSkillSource(previous, { ...release, skillId: previous.skillId })
+              : sameOrgSkillSource(previous, release)
+            if (!sourceMatches || previous.id !== release.id) return false
+            await refreshOrgSkillReceipt(local, previous, release, diskDigest, signal)
+            return true
+          }
+          await bindImportedOrgSkillReceipt(local, release, diskDigest, signal)
           return true
         })
         .catch(() => false)
