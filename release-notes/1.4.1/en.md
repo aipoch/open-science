@@ -31,6 +31,7 @@
 - **Magpie** model capabilities are now read from the catalog instead of assumed, so the context window, the maximum output size, the reasoning effort and image input support match what the model actually offers. (#4805)
 - The image model catalog includes **MiniMax H3 Image Highspeed** in the regional catalogs. (#4820)
 - The literature overview gains a **mind map** next to its text: article-specific topics are grouped into five research categories, picking one shows the topic detail with its verbatim quotation and source location, and the map can be zoomed and exported as a standalone SVG carrying the whole overview. Switching between the text and the map reuses the same overview and asks the model nothing extra. (#4840)
+- The StepFun and Step Plan model lists now offer the released **Step 5** model — with a 1M context window, a 64K output limit, image input and five reasoning efforts — and select it by default, while the Preview build stays available as a separate choice. (#4848)
 
 ## 🔧 Improvements
 
@@ -42,6 +43,7 @@
 - Sessions in a busy project start faster and recover on their own from transient metadata failures. (#4798)
 - The per-turn schedule prompt no longer repeats guidance that the agent already has, which shortens every scheduled run. (#4804)
 - Delegated runs that resolve to the same setup now **share one runtime**, so each additional run costs about 72 MiB instead of roughly 600 MiB. Runs that use a different specialist keep their own runtime, and a shared one is closed again after a few idle minutes. (#4838)
+- Global search counts and pages in the database instead of loading every match into the app, so a large library returns a total and a single page of results without holding up other work. (#4846)
 
 ## 🐛 Bug Fixes
 
@@ -52,13 +54,15 @@
 - The source preview and the Windows regression coverage are restored after the PDF reader was reorganized. (#4796)
 - Two CodeBuddy sessions opened in the same folder could stall: a tool call in the older one waited for an approval that never arrived, and it held up the next session. Each CodeBuddy session now runs on its own, so an approval always reaches the session that asked for it while the other session keeps working. (#4837)
 - Delegated runs set up through a local OpenCode installation could fail before the prompt ever reached the model, because the delegated run looked for a session record it never had. Delegated runs no longer read the parent session's records, so the prompt is delivered and the run answers. (#4843)
+- Typing with an input method no longer leaves the composer in a stuck state: Enter sends the message instead of inserting a newline, and text that was pasted and then extended is no longer cut off when it is sent. (#4844)
+- While the app waits for an answer, the composer no longer vanishes under an empty overlay or a stray resize handle. The request card appears as soon as it can be rendered, the draft stays visible in the meantime, and the handle disappears when there is nothing to resize. (#4847)
 
 ## 🙏 Acknowledgements
 
 - Thanks to everyone reporting research-film, Notebook, and PDF translation issues in [Discord](https://discord.gg/zxQAYjReRv), [X](https://x.com/aipoch_ai), and [Discussions](https://github.com/aipoch/open-science/discussions).
-- Thanks to [@BobbyLin7](https://github.com/BobbyLin7) for the per-session Artifacts workbench ([#4801](https://github.com/aipoch/open-science/pull/4801)).
+- Thanks to [@BobbyLin7](https://github.com/BobbyLin7) for the per-session Artifacts workbench and the faster global search ([#4801](https://github.com/aipoch/open-science/pull/4801), [#4846](https://github.com/aipoch/open-science/pull/4846)).
 - Thanks to [@roxi3906](https://github.com/roxi3906) for the virtualized Notebook run history and faster dependency analysis ([#4749](https://github.com/aipoch/open-science/pull/4749)).
-- Thanks to [@cyj1116](https://github.com/cyj1116) for templated quick-task prompts, the provenance hover tip, and the Windows find overlay ([#4824](https://github.com/aipoch/open-science/pull/4824), [#4803](https://github.com/aipoch/open-science/pull/4803), [#4806](https://github.com/aipoch/open-science/pull/4806)).
+- Thanks to [@cyj1116](https://github.com/cyj1116) for templated quick-task prompts, the provenance hover tip, the Windows find overlay, and the composer input-method fix ([#4824](https://github.com/aipoch/open-science/pull/4824), [#4803](https://github.com/aipoch/open-science/pull/4803), [#4806](https://github.com/aipoch/open-science/pull/4806), [#4844](https://github.com/aipoch/open-science/pull/4844)).
 - Thanks to [@wen2zhou](https://github.com/wen2zhou) for the Notebook resource grouping and stop controls, and the leaner per-turn schedule prompt ([#4752](https://github.com/aipoch/open-science/pull/4752), [#4804](https://github.com/aipoch/open-science/pull/4804)).
 - Thanks to [@liguohhh](https://github.com/liguohhh) for the Magpie model capability sync and the OpenCode metadata lookups ([#4805](https://github.com/aipoch/open-science/pull/4805), [#4798](https://github.com/aipoch/open-science/pull/4798)).
 - Thanks to [@ShuangChenyue](https://github.com/ShuangChenyue) for the Lab points billing display and agent-aware model routing ([#4750](https://github.com/aipoch/open-science/pull/4750)).

@@ -31,6 +31,7 @@
 - **Magpie** 的模型能力現在改從目錄讀取，不再以假設值為準，因此上下文視窗、最大輸出大小、推理強度與圖片輸入支援都與模型實際提供的功能相符。(#4805)
 - 圖片模型目錄的地區版本已加入 **MiniMax H3 Image Highspeed**。(#4820)
 - 文獻速覽現在在文字旁邊多了一張**心智圖**：文章特有的主題會歸入五個研究類別，點選其中一個會顯示該主題的詳細內容、逐字引文與出處位置，地圖還可以縮放，並匯出成帶有完整速覽的獨立 SVG。在文字與心智圖之間切換會沿用同一份速覽，不會額外詢問模型。(#4840)
+- StepFun 與 Step Plan 的模型清單現在提供已正式發布的 **Step 5** 模型——具備 1M 上下文視窗、64K 輸出上限、圖片輸入與五檔推理強度——並預設選用它，Preview 版本則仍作為單獨的選項保留。(#4848)
 
 ## 🔧 改進
 
@@ -42,6 +43,7 @@
 - 工作繁忙的專案中的工作階段啟動更快，遇到暫時性的中繼資料失敗也能自行恢復。(#4798)
 - 逐輪排程提示不再重複智能體已經知道的指引，讓每次排程執行都更精簡。(#4804)
 - 解析到相同設定的委派執行現在會**共用同一個執行環境**，因此每多一次執行只需約 72 MiB，而不是約 600 MiB。使用不同專家的執行仍保有自己的執行環境，而共用中的執行環境在閒置數分鐘後會重新關閉。(#4838)
+- 全域搜尋改為在資料庫中計數並分頁，而不是把每一筆符合的結果都載入應用程式，因此大型資料庫也能回傳總數與一頁結果，不會拖慢其他工作。(#4846)
 
 ## 🐛 錯誤修正
 
@@ -52,13 +54,15 @@
 - PDF 閱讀器重新整理後，來源預覽與 Windows 回歸測試的涵蓋範圍都已恢復。(#4796)
 - 在同一個資料夾開啟的兩個 CodeBuddy 工作階段可能會卡住：較早開啟的那個所提出的工具呼叫，一直等待著永遠不會到的核准，也因此拖住了下一個工作階段。現在每個 CodeBuddy 工作階段都各自執行，核准一律送達提出申請的工作階段，同時另一個工作階段也能繼續運作。(#4837)
 - 透過本機 OpenCode 安裝所建立的委派執行，可能在提示還沒送到模型之前就失敗，因為委派執行會去找它根本沒有的工作階段記錄。委派執行現在不再讀取父工作階段的記錄，因此提示能順利送達並得到回應。(#4843)
+- 使用輸入法輸入時，輸入框不再陷入卡住的狀態：按 Enter 鍵會傳送訊息而不是插入換行，貼上後再繼續輸入的文字在傳送時也不會被截斷。(#4844)
+- 應用程式等待回覆時，輸入框不再被空白浮層或多餘的縮放手柄蓋住而消失。請求卡片一旦能夠算繪就會立即顯示，在此之前草稿保持可見，沒有可縮放的內容時手柄也會消失。(#4847)
 
 ## 🙏 致謝
 
 - 感謝大家在 [Discord](https://discord.gg/zxQAYjReRv)、[X](https://x.com/aipoch_ai) 與 [Discussions](https://github.com/aipoch/open-science/discussions) 回報研究影片、Notebook 與 PDF 翻譯相關的問題。
-- 感謝 [@BobbyLin7](https://github.com/BobbyLin7) 貢獻逐工作階段的產物工作台 ([#4801](https://github.com/aipoch/open-science/pull/4801))。
+- 感謝 [@BobbyLin7](https://github.com/BobbyLin7) 貢獻逐工作階段的產物工作台與更快的全域搜尋 ([#4801](https://github.com/aipoch/open-science/pull/4801), [#4846](https://github.com/aipoch/open-science/pull/4846))。
 - 感謝 [@roxi3906](https://github.com/roxi3906) 貢獻虛擬化的 Notebook 執行歷程與更快的相依性分析 ([#4749](https://github.com/aipoch/open-science/pull/4749))。
-- 感謝 [@cyj1116](https://github.com/cyj1116) 貢獻樣板化快捷任務提示、溯源懸停提示與 Windows 尋找浮層 ([#4824](https://github.com/aipoch/open-science/pull/4824), [#4803](https://github.com/aipoch/open-science/pull/4803), [#4806](https://github.com/aipoch/open-science/pull/4806))。
+- 感謝 [@cyj1116](https://github.com/cyj1116) 貢獻樣板化快捷任務提示、溯源懸停提示、Windows 尋找浮層與輸入框的輸入法修正 ([#4824](https://github.com/aipoch/open-science/pull/4824), [#4803](https://github.com/aipoch/open-science/pull/4803), [#4806](https://github.com/aipoch/open-science/pull/4806), [#4844](https://github.com/aipoch/open-science/pull/4844))。
 - 感謝 [@wen2zhou](https://github.com/wen2zhou) 貢獻 Notebook 資源分組與停止控制，以及更精簡的逐輪排程提示 ([#4752](https://github.com/aipoch/open-science/pull/4752), [#4804](https://github.com/aipoch/open-science/pull/4804))。
 - 感謝 [@liguohhh](https://github.com/liguohhh) 貢獻 Magpie 模型能力同步與 OpenCode 中繼資料查詢 ([#4805](https://github.com/aipoch/open-science/pull/4805), [#4798](https://github.com/aipoch/open-science/pull/4798))。
 - 感謝 [@ShuangChenyue](https://github.com/ShuangChenyue) 貢獻 Lab 點數計費顯示與具備智能體感知能力的模型路由 ([#4750](https://github.com/aipoch/open-science/pull/4750))。

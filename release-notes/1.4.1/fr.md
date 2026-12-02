@@ -31,6 +31,7 @@
 - Les capacités des modèles **Magpie** sont désormais lues dans le catalogue au lieu d'être supposées, si bien que la fenêtre contextuelle, la taille maximale de sortie, l'effort de raisonnement et la prise en charge de la saisie d'images correspondent à ce que le modèle propose réellement. (#4805)
 - Le catalogue des modèles d'image inclut **MiniMax H3 Image Highspeed** dans les catalogues régionaux. (#4820)
 - L'aperçu de littérature gagne une **carte mentale** à côté de son texte : les sujets propres à l'article sont regroupés en cinq catégories de recherche, en sélectionner un affiche le détail du sujet avec sa citation mot pour mot et l'emplacement de sa source, et la carte peut être zoomée et exportée en SVG autonome contenant l'ensemble de l'aperçu. Basculer entre le texte et la carte réutilise le même aperçu et ne demande rien de plus au modèle. (#4840)
+- Les listes de modèles StepFun et Step Plan proposent désormais le modèle **Step 5** publié — avec une fenêtre contextuelle de 1M, une limite de sortie de 64K, la saisie d'images et cinq niveaux d'effort de raisonnement — et le sélectionnent par défaut, tandis que la version Preview reste disponible comme choix distinct. (#4848)
 
 ## 🔧 Améliorations
 
@@ -42,6 +43,7 @@
 - Les sessions d'un projet chargé démarrent plus vite et récupèrent d'elles-mêmes après des échecs de métadonnées temporaires. (#4798)
 - L'invite de planification par tour ne répète plus les consignes que l'agent possède déjà, ce qui raccourcit chaque exécution planifiée. (#4804)
 - Les exécutions déléguées qui aboutissent à la même configuration **partagent désormais un seul environnement d'exécution**, si bien que chaque exécution supplémentaire coûte environ 72 MiB au lieu d'environ 600 MiB. Les exécutions qui utilisent un autre spécialiste conservent leur propre environnement d'exécution, et un environnement partagé est de nouveau fermé après quelques minutes d'inactivité. (#4838)
+- La recherche globale compte et pagine dans la base de données au lieu de charger chaque correspondance dans l'application, si bien qu'une grande bibliothèque renvoie un total et une seule page de résultats sans bloquer le reste du travail. (#4846)
 
 ## 🐛 Corrections de bugs
 
@@ -52,13 +54,15 @@
 - L'aperçu de la source et la couverture de régression Windows sont restaurés après la réorganisation du lecteur PDF. (#4796)
 - Deux sessions CodeBuddy ouvertes dans le même dossier pouvaient se bloquer : un appel d'outil dans la plus ancienne attendait une approbation qui n'arrivait jamais, et il retenait la session suivante. Chaque session CodeBuddy s'exécute désormais de façon autonome, si bien qu'une approbation atteint toujours la session qui l'a demandée pendant que l'autre session continue de travailler. (#4837)
 - Les exécutions déléguées configurées via une installation locale d'OpenCode pouvaient échouer avant même que l'invite n'atteigne le modèle, car l'exécution déléguée cherchait un enregistrement de session qu'elle n'avait jamais eu. Les exécutions déléguées ne lisent plus les enregistrements de la session parente, si bien que l'invite est transmise et que l'exécution répond. (#4843)
+- La saisie au moyen d'une méthode d'entrée ne laisse plus le compositeur dans un état bloqué : Entrée envoie le message au lieu d'insérer un saut de ligne, et un texte collé puis complété n'est plus tronqué à l'envoi. (#4844)
+- Pendant que l'application attend une réponse, le compositeur ne disparaît plus sous une surcouche vide ni sous une poignée de redimensionnement égarée. La carte de requête apparaît dès qu'elle peut être affichée, le brouillon reste visible entre-temps, et la poignée disparaît lorsqu'il n'y a rien à redimensionner. (#4847)
 
 ## 🙏 Remerciements
 
 - Merci à tous ceux qui signalent des problèmes de films de recherche, de Notebook et de traduction PDF sur [Discord](https://discord.gg/zxQAYjReRv), [X](https://x.com/aipoch_ai) et [Discussions](https://github.com/aipoch/open-science/discussions).
-- Merci à [@BobbyLin7](https://github.com/BobbyLin7) pour l'atelier Artefacts par session ([#4801](https://github.com/aipoch/open-science/pull/4801)).
+- Merci à [@BobbyLin7](https://github.com/BobbyLin7) pour l'atelier Artefacts par session et la recherche globale accélérée ([#4801](https://github.com/aipoch/open-science/pull/4801), [#4846](https://github.com/aipoch/open-science/pull/4846)).
 - Merci à [@roxi3906](https://github.com/roxi3906) pour l'historique d'exécutions du Notebook virtualisé et l'analyse des dépendances accélérée ([#4749](https://github.com/aipoch/open-science/pull/4749)).
-- Merci à [@cyj1116](https://github.com/cyj1116) pour les invites modèles des tâches rapides, l'infobulle de provenance au survol et la surcouche de recherche Windows ([#4824](https://github.com/aipoch/open-science/pull/4824), [#4803](https://github.com/aipoch/open-science/pull/4803), [#4806](https://github.com/aipoch/open-science/pull/4806)).
+- Merci à [@cyj1116](https://github.com/cyj1116) pour les invites modèles des tâches rapides, l'infobulle de provenance au survol, la surcouche de recherche Windows et la correction du compositeur avec les méthodes d'entrée ([#4824](https://github.com/aipoch/open-science/pull/4824), [#4803](https://github.com/aipoch/open-science/pull/4803), [#4806](https://github.com/aipoch/open-science/pull/4806), [#4844](https://github.com/aipoch/open-science/pull/4844)).
 - Merci à [@wen2zhou](https://github.com/wen2zhou) pour le regroupement des ressources Notebook et les commandes d'arrêt, ainsi que pour l'invite de planification par tour allégée ([#4752](https://github.com/aipoch/open-science/pull/4752), [#4804](https://github.com/aipoch/open-science/pull/4804)).
 - Merci à [@liguohhh](https://github.com/liguohhh) pour la synchronisation des capacités des modèles Magpie et les recherches de métadonnées OpenCode ([#4805](https://github.com/aipoch/open-science/pull/4805), [#4798](https://github.com/aipoch/open-science/pull/4798)).
 - Merci à [@ShuangChenyue](https://github.com/ShuangChenyue) pour l'affichage de la facturation en points du Lab et le routage des modèles conscient de l'agent ([#4750](https://github.com/aipoch/open-science/pull/4750)).

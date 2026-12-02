@@ -31,6 +31,7 @@
 - Las capacidades del modelo **Magpie** ahora se leen del catálogo en lugar de asumirse, por lo que la ventana de contexto, el tamaño máximo de salida, el esfuerzo de razonamiento y la compatibilidad con la entrada de imagen coinciden con lo que el modelo ofrece realmente. (#4805)
 - El catálogo de modelos de imagen incluye **MiniMax H3 Image Highspeed** en los catálogos regionales. (#4820)
 - El resumen bibliográfico gana un **mapa mental** junto a su texto: los temas específicos del artículo se agrupan en cinco categorías de investigación, al elegir uno se muestra el detalle del tema con su cita textual y su ubicación en la fuente, y el mapa se puede ampliar y exportar como un SVG autónomo que incluye el resumen completo. Cambiar entre el texto y el mapa reutiliza el mismo resumen y no le pide nada extra al modelo. (#4840)
+- Las listas de modelos de StepFun y Step Plan ofrecen ahora el modelo **Step 5** ya publicado —con una ventana de contexto de 1M, un límite de salida de 64K, entrada de imagen y cinco niveles de razonamiento— y lo seleccionan por defecto, mientras que la variante Preview sigue disponible como una opción aparte. (#4848)
 
 ## 🔧 Mejoras
 
@@ -42,6 +43,7 @@
 - Las sesiones de un proyecto con mucha actividad arrancan más rápido y se recuperan por sí solas de los fallos transitorios de metadatos. (#4798)
 - El prompt de programación por turno ya no repite las indicaciones que el agente ya tiene, lo que acorta cada ejecución programada. (#4804)
 - Las ejecuciones delegadas que se resuelven a la misma configuración ahora **comparten un mismo entorno de ejecución**, de modo que cada ejecución adicional cuesta unos 72 MiB en lugar de unos 600 MiB. Las ejecuciones que usan un especialista distinto conservan su propio entorno de ejecución, y uno compartido se vuelve a cerrar tras unos minutos de inactividad. (#4838)
+- La búsqueda global cuenta y pagina en la base de datos en lugar de cargar cada coincidencia en la aplicación, de modo que una biblioteca grande devuelve un total y una sola página de resultados sin frenar el resto del trabajo. (#4846)
 
 ## 🐛 Correcciones de errores
 
@@ -52,13 +54,15 @@
 - La vista previa del origen y la cobertura de regresión de Windows se restauran tras reorganizar el lector de PDF. (#4796)
 - Dos sesiones de CodeBuddy abiertas en la misma carpeta podían quedar bloqueadas: una llamada de herramienta en la más antigua esperaba una aprobación que nunca llegaba, y retenía la sesión siguiente. Ahora cada sesión de CodeBuddy se ejecuta por separado, de modo que la aprobación siempre llega a la sesión que la pidió mientras la otra sesión sigue trabajando. (#4837)
 - Las ejecuciones delegadas configuradas mediante una instalación local de OpenCode podían fallar antes de que el prompt llegara siquiera al modelo, porque la ejecución delegada buscaba un registro de sesión que nunca tuvo. Las ejecuciones delegadas ya no leen los registros de la sesión principal, de modo que el prompt se entrega y la ejecución responde. (#4843)
+- Escribir con un método de entrada ya no deja el compositor en un estado bloqueado: Enter envía el mensaje en lugar de insertar un salto de línea, y el texto pegado y luego ampliado ya no se corta al enviarse. (#4844)
+- Mientras la aplicación espera una respuesta, el compositor ya no desaparece bajo una superposición vacía ni bajo un asa de redimensionamiento suelta. La tarjeta de la solicitud aparece en cuanto se puede renderizar, el borrador sigue visible mientras tanto y el asa desaparece cuando no hay nada que redimensionar. (#4847)
 
 ## 🙏 Agradecimientos
 
 - Gracias a todos los que reportan problemas con los vídeos de investigación, Notebook y la traducción de PDF en [Discord](https://discord.gg/zxQAYjReRv), [X](https://x.com/aipoch_ai) y [Discussions](https://github.com/aipoch/open-science/discussions).
-- Gracias a [@BobbyLin7](https://github.com/BobbyLin7) por el taller de artefactos por sesión ([#4801](https://github.com/aipoch/open-science/pull/4801)).
+- Gracias a [@BobbyLin7](https://github.com/BobbyLin7) por el taller de artefactos por sesión y la búsqueda global más rápida ([#4801](https://github.com/aipoch/open-science/pull/4801), [#4846](https://github.com/aipoch/open-science/pull/4846)).
 - Gracias a [@roxi3906](https://github.com/roxi3906) por el historial de ejecuciones de Notebook virtualizado y el análisis de dependencias más rápido ([#4749](https://github.com/aipoch/open-science/pull/4749)).
-- Gracias a [@cyj1116](https://github.com/cyj1116) por las plantillas de prompt de las tareas rápidas, la ayuda al pasar el cursor por la procedencia y la superposición de búsqueda de Windows ([#4824](https://github.com/aipoch/open-science/pull/4824), [#4803](https://github.com/aipoch/open-science/pull/4803), [#4806](https://github.com/aipoch/open-science/pull/4806)).
+- Gracias a [@cyj1116](https://github.com/cyj1116) por las plantillas de prompt de las tareas rápidas, la ayuda al pasar el cursor por la procedencia, la superposición de búsqueda de Windows y la corrección del método de entrada del compositor ([#4824](https://github.com/aipoch/open-science/pull/4824), [#4803](https://github.com/aipoch/open-science/pull/4803), [#4806](https://github.com/aipoch/open-science/pull/4806), [#4844](https://github.com/aipoch/open-science/pull/4844)).
 - Gracias a [@wen2zhou](https://github.com/wen2zhou) por la agrupación de recursos de Notebook y los controles de detención, y por el prompt de programación por turno más ligero ([#4752](https://github.com/aipoch/open-science/pull/4752), [#4804](https://github.com/aipoch/open-science/pull/4804)).
 - Gracias a [@liguohhh](https://github.com/liguohhh) por la sincronización de capacidades del modelo Magpie y las consultas de metadatos de OpenCode ([#4805](https://github.com/aipoch/open-science/pull/4805), [#4798](https://github.com/aipoch/open-science/pull/4798)).
 - Gracias a [@ShuangChenyue](https://github.com/ShuangChenyue) por la visualización de la facturación por puntos de Lab y el enrutamiento de modelos consciente del agente ([#4750](https://github.com/aipoch/open-science/pull/4750)).

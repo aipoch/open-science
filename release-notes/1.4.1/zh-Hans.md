@@ -31,6 +31,7 @@
 - **Magpie** 的模型能力现在改为从目录读取，而不是凭假设设定，因此上下文窗口、最大输出大小、推理强度与图像输入支持都与模型实际提供的能力一致。(#4805)
 - 图像模型的区域目录现已包含 **MiniMax H3 Image Highspeed**。(#4820)
 - 文献综述在正文旁新增**思维导图**：把文章特有的主题归入五个研究类别，选中其中一项会显示该主题的详情，包括逐字引文与出处位置；导图可以缩放，并可导出为携带完整综述的独立 SVG。在正文与导图之间切换会复用同一份综述，不会向模型额外提问。(#4840)
+- StepFun 与 Step Plan 的模型列表现在提供正式发布的 **Step 5** 模型——具备 1M 上下文窗口、64K 输出上限、图像输入与五档推理强度——并默认选中它，Preview 版本则仍作为单独的选项保留。(#4848)
 
 ## 🔧 改进
 
@@ -42,6 +43,7 @@
 - 繁忙项目中的会话启动更快，并且能在元数据出现临时故障时自行恢复。(#4798)
 - 每轮的计划提示不再重复智能体已经掌握的指导，从而缩短每次计划运行。(#4804)
 - 解析到相同设置的委派运行现在**共享同一个运行时**，因此每增加一个运行的内存成本约为 72 MiB，而不是约 600 MiB。使用不同专长智能体的运行仍各自保有自己的运行时，共享的运行时在空闲几分钟后会再次关闭。(#4838)
+- 全局搜索改为在数据库中统计并分页，而不是把每一项匹配结果都加载进应用，因此大型资料库也能返回总数与一页结果，不会拖慢其他工作。(#4846)
 
 ## 🐛 问题修复
 
@@ -52,13 +54,15 @@
 - PDF 阅读器重组后，来源预览与 Windows 回归测试覆盖已恢复。(#4796)
 - 在同一文件夹中打开的两个 CodeBuddy 会话可能卡住：较早那个会话中的工具调用在等待一个始终没有到达的审批，并拖住了随后的会话。现在每个 CodeBuddy 会话都独立运行，因此审批始终送达发起审批的会话，另一个会话则可以继续工作。(#4837)
 - 通过本地 OpenCode 安装建立的委派运行可能在提示词送达模型之前就失败，因为委派运行查找的是一份它根本没有的会话记录。委派运行不再读取父会话的记录，因此提示词能够送达，运行也会给出回应。(#4843)
+- 使用输入法输入时，输入框不再陷入卡住的状态：按 Enter 键会发送消息而不是插入换行，粘贴后再继续输入的文字在发送时也不会被截断。(#4844)
+- 应用等待回复时，输入框不会再被空白浮层或多余的缩放手柄盖住而消失。请求卡片一旦能够渲染就会立即显示，在此之前草稿保持可见，没有可缩放内容时手柄也会消失。(#4847)
 
 ## 🙏 致谢
 
 - 感谢所有在 [Discord](https://discord.gg/zxQAYjReRv)、[X](https://x.com/aipoch_ai) 和 [Discussions](https://github.com/aipoch/open-science/discussions) 中反馈研究影片、Notebook 与 PDF 翻译问题的用户。
-- 感谢 [@BobbyLin7](https://github.com/BobbyLin7) 贡献按会话划分的产物工作台（[#4801](https://github.com/aipoch/open-science/pull/4801)）。
+- 感谢 [@BobbyLin7](https://github.com/BobbyLin7) 贡献按会话划分的产物工作台与更快的全局搜索（[#4801](https://github.com/aipoch/open-science/pull/4801)、[#4846](https://github.com/aipoch/open-science/pull/4846)）。
 - 感谢 [@roxi3906](https://github.com/roxi3906) 贡献虚拟化的 Notebook 运行历史与更快的依赖分析（[#4749](https://github.com/aipoch/open-science/pull/4749)）。
-- 感谢 [@cyj1116](https://github.com/cyj1116) 贡献模板化快捷任务提示、溯源悬停提示与 Windows 查找浮层（[#4824](https://github.com/aipoch/open-science/pull/4824)、[#4803](https://github.com/aipoch/open-science/pull/4803)、[#4806](https://github.com/aipoch/open-science/pull/4806)）。
+- 感谢 [@cyj1116](https://github.com/cyj1116) 贡献模板化快捷任务提示、溯源悬停提示、Windows 查找浮层与输入框输入法修复（[#4824](https://github.com/aipoch/open-science/pull/4824)、[#4803](https://github.com/aipoch/open-science/pull/4803)、[#4806](https://github.com/aipoch/open-science/pull/4806)、[#4844](https://github.com/aipoch/open-science/pull/4844)）。
 - 感谢 [@wen2zhou](https://github.com/wen2zhou) 贡献 Notebook 资源分组与停止控制，以及更精简的每轮计划提示（[#4752](https://github.com/aipoch/open-science/pull/4752)、[#4804](https://github.com/aipoch/open-science/pull/4804)）。
 - 感谢 [@liguohhh](https://github.com/liguohhh) 贡献 Magpie 模型能力同步与 OpenCode 元数据查询（[#4805](https://github.com/aipoch/open-science/pull/4805)、[#4798](https://github.com/aipoch/open-science/pull/4798)）。
 - 感谢 [@ShuangChenyue](https://github.com/ShuangChenyue) 贡献 Lab 积分计费展示与感知智能体的模型路由（[#4750](https://github.com/aipoch/open-science/pull/4750)）。

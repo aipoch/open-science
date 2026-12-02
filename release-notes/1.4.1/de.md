@@ -31,6 +31,7 @@
 - Die **Magpie**-Modellfähigkeiten werden jetzt aus dem Katalog gelesen statt angenommen, sodass Kontextfenster, maximale Ausgabemenge, Reasoning-Aufwand und Unterstützung für Bildeingaben dem entsprechen, was das Modell tatsächlich bietet. (#4805)
 - Der Bildmodell-Katalog enthält **MiniMax H3 Image Highspeed** in den regionalen Katalogen. (#4820)
 - Die Literaturübersicht erhält neben ihrem Text eine **Mindmap**: artikelspezifische Themen werden in fünf Forschungskategorien gruppiert, die Auswahl eines Themas zeigt dessen Detail mit dem wörtlichen Zitat und der Fundstelle, und die Karte lässt sich zoomen und als eigenständige SVG exportieren, die die gesamte Übersicht enthält. Der Wechsel zwischen Text und Karte nutzt dieselbe Übersicht weiter und fragt das Modell nichts zusätzlich. (#4840)
+- Die Modelllisten von StepFun und Step Plan bieten nun das veröffentlichte **Step 5**-Modell — mit einem Kontextfenster von 1M, einer maximalen Ausgabemenge von 64K, Bildeingaben und fünf Reasoning-Aufwänden — und wählen es standardmäßig aus, während die Preview-Version als separate Auswahl verfügbar bleibt. (#4848)
 
 ## 🔧 Verbesserungen
 
@@ -42,6 +43,7 @@
 - Sitzungen in einem ausgelasteten Projekt starten schneller und erholen sich von vorübergehenden Metadatenfehlern von selbst. (#4798)
 - Der Planungs-Prompt pro Interaktion wiederholt keine Hinweise mehr, die der Agent bereits kennt, was jede geplante Ausführung verkürzt. (#4804)
 - Delegierte Läufe, die dieselbe Einrichtung ergeben, **teilen sich nun eine Laufzeitumgebung**, sodass jeder weitere Lauf etwa 72 MiB statt rund 600 MiB kostet. Läufe mit einem anderen Spezialisten behalten ihre eigene Laufzeitumgebung, und eine gemeinsam genutzte wird nach einigen Leerlaufminuten wieder geschlossen. (#4838)
+- Die globale Suche zählt und blättert in der Datenbank, statt jeden Treffer in die App zu laden, sodass eine große Bibliothek eine Gesamtzahl und eine einzige Ergebnisseite liefert, ohne andere Arbeit aufzuhalten. (#4846)
 
 ## 🐛 Fehlerbehebungen
 
@@ -52,13 +54,15 @@
 - Die Quellvorschau und die Windows-Regressionsabdeckung sind wiederhergestellt, nachdem der PDF-Reader neu organisiert wurde. (#4796)
 - Zwei CodeBuddy-Sitzungen, die im selben Ordner geöffnet wurden, konnten hängen bleiben: Ein Werkzeugaufruf in der älteren Sitzung wartete auf eine Freigabe, die nie eintraf, und blockierte dadurch die nächste Sitzung. Jede CodeBuddy-Sitzung läuft nun eigenständig, sodass eine Freigabe immer die Sitzung erreicht, die danach gefragt hat, während die andere Sitzung weiterarbeitet. (#4837)
 - Delegierte Läufe, die über eine lokale OpenCode-Installation eingerichtet wurden, konnten scheitern, bevor der Prompt das Modell erreichte, weil der delegierte Lauf nach einer Sitzungsaufzeichnung suchte, die er nie hatte. Delegierte Läufe lesen die Aufzeichnungen der übergeordneten Sitzung nicht mehr, sodass der Prompt zugestellt wird und der Lauf antwortet. (#4843)
+- Die Eingabe mit einer Eingabemethode lässt das Eingabefeld nicht mehr in einem festhängenden Zustand: Die Eingabetaste sendet die Nachricht, statt einen Zeilenumbruch einzufügen, und eingefügter und danach ergänzter Text wird beim Senden nicht mehr abgeschnitten. (#4844)
+- Während die App auf eine Antwort wartet, verschwindet das Eingabefeld nicht mehr unter einem leeren Overlay oder einem verrutschten Größenänderungsgriff. Die Anfragekarte erscheint, sobald sie dargestellt werden kann, der Entwurf bleibt bis dahin sichtbar, und der Griff verschwindet, wenn es nichts zu vergrößern gibt. (#4847)
 
 ## 🙏 Danksagungen
 
 - Danke an alle, die Probleme mit Forschungsfilmen, Notebooks und der PDF-Übersetzung in [Discord](https://discord.gg/zxQAYjReRv), auf [X](https://x.com/aipoch_ai) und in den [Discussions](https://github.com/aipoch/open-science/discussions) gemeldet haben.
-- Danke an [@BobbyLin7](https://github.com/BobbyLin7) für die sitzungsbezogene Artefakt-Werkbank ([#4801](https://github.com/aipoch/open-science/pull/4801)).
+- Danke an [@BobbyLin7](https://github.com/BobbyLin7) für die sitzungsbezogene Artefakt-Werkbank und die schnellere globale Suche ([#4801](https://github.com/aipoch/open-science/pull/4801), [#4846](https://github.com/aipoch/open-science/pull/4846)).
 - Danke an [@roxi3906](https://github.com/roxi3906) für den virtualisierten Notebook-Ausführungsverlauf und die schnellere Abhängigkeitsanalyse ([#4749](https://github.com/aipoch/open-science/pull/4749)).
-- Danke an [@cyj1116](https://github.com/cyj1116) für die Prompt-Vorlagen der Schnellaufgaben, den Provenienz-Hinweis per Hover und das Windows-Suchoverlay ([#4824](https://github.com/aipoch/open-science/pull/4824), [#4803](https://github.com/aipoch/open-science/pull/4803), [#4806](https://github.com/aipoch/open-science/pull/4806)).
+- Danke an [@cyj1116](https://github.com/cyj1116) für die Prompt-Vorlagen der Schnellaufgaben, den Provenienz-Hinweis per Hover, das Windows-Suchoverlay und die Korrektur der Eingabemethode im Eingabefeld ([#4824](https://github.com/aipoch/open-science/pull/4824), [#4803](https://github.com/aipoch/open-science/pull/4803), [#4806](https://github.com/aipoch/open-science/pull/4806), [#4844](https://github.com/aipoch/open-science/pull/4844)).
 - Danke an [@wen2zhou](https://github.com/wen2zhou) für die Gruppierung der Notebook-Ressourcen, die Stopp-Steuerelemente und den schlankeren Planungs-Prompt pro Interaktion ([#4752](https://github.com/aipoch/open-science/pull/4752), [#4804](https://github.com/aipoch/open-science/pull/4804)).
 - Danke an [@liguohhh](https://github.com/liguohhh) für die Synchronisierung der Magpie-Modellfähigkeiten und die OpenCode-Metadatenabrufe ([#4805](https://github.com/aipoch/open-science/pull/4805), [#4798](https://github.com/aipoch/open-science/pull/4798)).
 - Danke an [@ShuangChenyue](https://github.com/ShuangChenyue) für die Anzeige der Lab-Punkteabrechnung und das agentenbewusste Modell-Routing ([#4750](https://github.com/aipoch/open-science/pull/4750)).

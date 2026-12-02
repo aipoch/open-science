@@ -31,6 +31,7 @@
 - **Magpie** のモデル機能は推測ではなくカタログから読み込まれるようになり、コンテキストウィンドウ、最大出力サイズ、推論の強度、画像入力への対応が、モデルが実際に提供する内容と一致します。(#4805)
 - 画像モデルのカタログに、地域のカタログでも **MiniMax H3 Image Highspeed** が含まれます。(#4820)
 - 文献概要はテキストの隣に **マインドマップ** が加わりました。論文固有のトピックを 5 つの研究カテゴリにまとめ、1 つを選ぶと、その詳細と逐語の引用、引用元の位置が表示されます。マップは拡大・縮小でき、概要全体を含む単独の SVG として書き出せます。テキストとマップの切り替えは同じ概要を再利用するため、モデルへの追加の問い合わせは不要です。(#4840)
+- StepFun と Step Plan のモデル一覧に、リリース済みの **Step 5** モデルが加わりました。1M のコンテキストウィンドウ、64K の出力上限、画像入力、5 段階の推論の強度に対応し、標準ではこのモデルが選ばれます。Preview 版は別の選択肢として引き続き利用できます。(#4848)
 
 ## 🔧 改善
 
@@ -42,6 +43,7 @@
 - 混み合ったプロジェクトでもセッションの起動が速くなり、一時的なメタデータの障害にも自分自身で回復します。(#4798)
 - ターンごとのスケジュールプロンプトが、エージェントがすでに持っている指示を繰り返さなくなり、すべてのスケジュール実行が短くなります。(#4804)
 - 同じ構成に解決される委任実行は、**1 つのランタイムを共有** するようになりました。実行を 1 つ追加するたびに必要になるメモリは、およそ 600 MiB から約 72 MiB に減ります。別の専門エージェントを使う実行はそれぞれのランタイムを維持し、共有されたランタイムは数分間使われなければ再び閉じられます。(#4838)
+- 全体検索は、マッチした内容をアプリに読み込む代わりにデータベースで数えてページ送りするため、大きなライブラリでも全体の件数と 1 ページ分の結果が返り、他の処理を妨げません。(#4846)
 
 ## 🐛 不具合修正
 
@@ -52,13 +54,15 @@
 - PDF リーダーの再構成後、ソースプレビューと Windows の回帰テストが復活しました。(#4796)
 - 同じフォルダで開いた 2 つの CodeBuddy セッションが停止することがありました。古い側のセッションでのツール呼び出しが、届かぬはずの承認を待ち、次のセッションの進行も妨げました。各 CodeBuddy セッションはそれぞれ独立して動くようになり、承認は常に依頼したセッションに届き、もう一方のセッションは作業を続けられるようになりました。(#4837)
 - ローカルの OpenCode を使って構成された委任実行は、プロンプトがモデルに届く前に失敗することがありました。委任実行が、手元の記録にないセッション記録を探していたためです。委任実行は親セッションの記録を読み込まなくなったので、プロンプトが確実に届き、実行が応答します。(#4843)
+- 入力メソッドで入力している間、コンポーザーが固まったままの状態になることがなくなりました。Enter キーは改行の挿入ではなくメッセージの送信になり、貼り付けてから追記したテキストも、送信するときに途中で切れることがありません。(#4844)
+- 応答を待っている間、コンポーザーが空のオーバーレイや余計なリサイズハンドルに隠れて消えることがなくなりました。リクエストカードは描画できる状態になった時点で現れ、その間も下書きは表示されたままで、リサイズする対象がないときにはハンドルも消えます。(#4847)
 
 ## 🙏 謝辞
 
 - [Discord](https://discord.gg/zxQAYjReRv)、[X](https://x.com/aipoch_ai)、[Discussions](https://github.com/aipoch/open-science/discussions)で、研究フィルム、Notebook、PDF 翻訳に関する問題を報告してくださったすべての方に感謝します。
-- セッションごとのアーティファクトワークベンチの貢献（[#4801](https://github.com/aipoch/open-science/pull/4801)）について、[@BobbyLin7](https://github.com/BobbyLin7) に感謝します。
+- セッションごとのアーティファクトワークベンチと高速な全体検索の貢献（[#4801](https://github.com/aipoch/open-science/pull/4801), [#4846](https://github.com/aipoch/open-science/pull/4846)）について、[@BobbyLin7](https://github.com/BobbyLin7) に感謝します。
 - Notebook の実行履歴の仮想化と依存関係分析の高速化の貢献（[#4749](https://github.com/aipoch/open-science/pull/4749)）について、[@roxi3906](https://github.com/roxi3906) に感謝します。
-- テンプレート付きクイックタスクのプロンプト、来歴のホバーチップ、Windows の検索オーバーレイの貢献（[#4824](https://github.com/aipoch/open-science/pull/4824), [#4803](https://github.com/aipoch/open-science/pull/4803), [#4806](https://github.com/aipoch/open-science/pull/4806)）について、[@cyj1116](https://github.com/cyj1116) に感謝します。
+- テンプレート付きクイックタスクのプロンプト、来歴のホバーチップ、Windows の検索オーバーレイ、コンポーザーの入力メソッド修正の貢献（[#4824](https://github.com/aipoch/open-science/pull/4824), [#4803](https://github.com/aipoch/open-science/pull/4803), [#4806](https://github.com/aipoch/open-science/pull/4806), [#4844](https://github.com/aipoch/open-science/pull/4844)）について、[@cyj1116](https://github.com/cyj1116) に感謝します。
 - Notebook リソースのグループ化と停止操作、軽量になったターンごとのスケジュールプロンプトの貢献（[#4752](https://github.com/aipoch/open-science/pull/4752), [#4804](https://github.com/aipoch/open-science/pull/4804)）について、[@wen2zhou](https://github.com/wen2zhou) に感謝します。
 - Magpie のモデル機能の同期と OpenCode のメタデータ参照の貢献（[#4805](https://github.com/aipoch/open-science/pull/4805), [#4798](https://github.com/aipoch/open-science/pull/4798)）について、[@liguohhh](https://github.com/liguohhh) に感謝します。
 - Lab のポイント課金表示とエージェントを考慮したモデルルーティングの貢献（[#4750](https://github.com/aipoch/open-science/pull/4750)）について、[@ShuangChenyue](https://github.com/ShuangChenyue) に感謝します。
