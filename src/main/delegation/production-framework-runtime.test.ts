@@ -2687,3 +2687,93 @@ it('materializes a pooled Codex Specialist projection in the shared home', async
     await rm(dataRoot, { recursive: true, force: true })
   }
 })
+
+it('keeps Codex Attempts with extra Skill roots out of the shared runtime', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'delegated-codex-extra-roots-'))
+  const admitted = backend('codex')
+  admitted.sessionOptions = {
+    ...admitted.sessionOptions,
+    additionalDirectories: ['/workspace/shared-skill-root']
+  }
+  let runtimeCreations = 0
+  const spy = vi.spyOn(runtimeComposition, 'createAcpRuntime').mockImplementation((options) => {
+    runtimeCreations += 1
+    expect(options.delegateSessions).toBeUndefined()
+    return {
+      createSession: async () => ({ sessionId: `codex-extra-${runtimeCreations}` }),
+      sendAppContinuation: async (request: { sessionId: string }) => {
+        options.runtimeCallbacks!.onProviderPromptAccepted?.(request.sessionId)
+        return { stopReason: 'end_turn' }
+      },
+      deleteSession: async () => undefined,
+      cancelPrompt: async () => undefined,
+      setPermissionProfile: async () => undefined,
+      respondToPermission: async () => undefined,
+      respondTaskPermission: async () => false,
+      shutdownForQuit: async () => ({ reaped: true })
+    } as never
+  })
+  const spawnSpy = vi
+    .spyOn(codexFramework, 'spawn')
+    .mockImplementation(() => ({ kill: () => true }) as never)
+  try {
+    const frameworks = createProductionDelegatedFrameworkRuntime({
+      capacity: 2,
+      dataRoot,
+      shareDelegateRuntimes: true,
+      runtime: { settingsService: {} } as never,
+      notebookRpcServer: () =>
+        ({
+          issueDelegatedNotebookConnection: async () => ({
+            endpoint: 'http://127.0.0.1:1',
+            token: `codex-extra-notebook-${Math.random()}`,
+            release: () => undefined,
+            revoke: async () => undefined
+          })
+        }) as never,
+      readSession: async () => delegatedSession('codex')
+    })
+    const selected = await frameworks.forSession(session('codex'))
+    const reservation = await selected.execution.reserve(2)
+    const attempt = async (
+      attemptId: string,
+      slotId: string
+    ): Promise<RunningDelegateExecution> => {
+      const workspace = join(dataRoot, attemptId)
+      await mkdir(workspace, { recursive: true })
+      return selected.execution.run(
+        {
+          session: { projectId: 'project-1', sessionId: 'session-codex' },
+          frameId: 'child-frame',
+          attemptId,
+          runtimeSegmentId: `segment-${attemptId}`,
+          executionModel: {
+            frameworkId: 'codex',
+            providerId: 'provider',
+            backendId: 'codex:provider',
+            modelRoute: 'codex-responses',
+            model: 'admitted-model',
+            reasoningEffort: 'default'
+          },
+          executionBackend: admitted,
+          task: 'Investigate',
+          inputs: [],
+          workspaceCwd: workspace,
+          continuation: false
+        },
+        slotId
+      )
+    }
+    const first = await attempt('codex-extra-a', reservation.slotIds[0])
+    const second = await attempt('codex-extra-b', reservation.slotIds[1])
+    await expect(first.completion).resolves.toMatchObject({ status: 'completed' })
+    await expect(second.completion).resolves.toMatchObject({ status: 'completed' })
+    // A process-wide Skill root registry cannot serve two Sessions safely: keep one process each.
+    expect(runtimeCreations).toBe(2)
+    expect(spawnSpy).toHaveBeenCalledTimes(2)
+  } finally {
+    spy.mockRestore()
+    spawnSpy.mockRestore()
+    await rm(dataRoot, { recursive: true, force: true })
+  }
+})

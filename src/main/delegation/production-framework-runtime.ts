@@ -598,8 +598,14 @@ const createProductionDelegatedFrameworkRuntime = (
             : undefined
           const shareableFramework =
             frameworkId === 'opencode' || frameworkId === 'pi' || frameworkId === 'codex'
+          // Codex keeps Skill roots in one process-wide registry, so a Session that grants extra
+          // directories would race every other Session in the pool. Keep those Attempts separate.
+          const extraRootsBlockSharing =
+            frameworkId === 'codex' &&
+            Array.isArray(backend.sessionOptions?.additionalDirectories) &&
+            backend.sessionOptions.additionalDirectories.length > 0
           const sharedRuntimeKey =
-            shareableFramework && options.shareDelegateRuntimes === true
+            shareableFramework && options.shareDelegateRuntimes === true && !extraRootsBlockSharing
               ? sharedDelegateRuntimeKey(backend, input.session, specialistScope)
               : undefined
           const sharedConfig = sharedRuntimeKey
