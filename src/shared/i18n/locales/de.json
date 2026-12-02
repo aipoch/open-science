@@ -9210,6 +9210,7 @@
     "Description must be 4,000 characters or fewer.": "Die Beschreibung darf höchstens 4.000 Zeichen lang sein.",
     "Display name must be 200 characters or fewer.": "Der Anzeigename darf höchstens 200 Zeichen lang sein.",
     "Enter a display name.": "Geben Sie einen Anzeigenamen ein.",
+    "Move or remove hidden files before replacing this Skill: {{files}}.": "Verschieben oder entfernen Sie versteckte Dateien, bevor Sie diese Fähigkeit ersetzen: {{files}}.",
     "Use a three-part version such as 1.0.0.": "Verwenden Sie eine dreiteilige Version wie 1.0.0.",
     "Disable": "Deaktivieren",
     "Enter a version higher than the current version.": "Geben Sie eine höhere Versionsnummer als die aktuelle ein.",

@@ -88,6 +88,15 @@ export function OrgSkillErrorNotice({
     case 'review-required':
       title = t('Review the local changes before replacing this Skill.')
       break
+    case 'hidden-files': {
+      const files = error.files ?? []
+      const preview = files.slice(0, 5).join(', ')
+      const list = files.length > 5 ? `${preview}…` : preview
+      title = t('Move or remove hidden files before replacing this Skill: {{files}}.', {
+        files: list
+      })
+      break
+    }
     default:
       title = t('Could not complete the organization Skill request.')
   }
@@ -240,6 +249,7 @@ export function OrgSkillProvider({
   const [previousScope, setPreviousScope] = useState(scope)
   const [local, setLocal] = useState<Record<string, OrgSkillLocal>>()
   const [share, setShare] = useState<string>()
+  const nextMarketIntentKey = useRef(0)
   const [marketIntent, setMarketIntent] = useState<{ key: number; skillId?: string }>()
   if (scope !== previousScope) {
     setPreviousScope(scope)
@@ -267,7 +277,7 @@ export function OrgSkillProvider({
   )
   const openOrganizationMarket = useCallback(
     (skillId?: string) => {
-      if (scope) setMarketIntent((previous) => ({ key: (previous?.key ?? 0) + 1, skillId }))
+      if (scope) setMarketIntent({ key: ++nextMarketIntentKey.current, skillId })
     },
     [scope]
   )

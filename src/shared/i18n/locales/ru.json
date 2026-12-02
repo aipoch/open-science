@@ -9551,6 +9551,7 @@
     "Description must be 4,000 characters or fewer.": "Описание должно содержать не более 4000 символов.",
     "Display name must be 200 characters or fewer.": "Отображаемое имя должно содержать не более 200 символов.",
     "Enter a display name.": "Введите отображаемое имя.",
+    "Move or remove hidden files before replacing this Skill: {{files}}.": "Переместите или удалите скрытые файлы перед заменой этого навыка: {{files}}.",
     "Use a three-part version such as 1.0.0.": "Укажите версию из трёх чисел, например 1.0.0.",
     "Disable": "Отключить",
     "Enter a version higher than the current version.": "Введите номер версии выше текущего.",

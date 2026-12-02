@@ -187,6 +187,7 @@ export type OrgSkillError =
   | 'source-conflict'
   | 'builtin'
   | 'review-required'
+  | 'hidden-files'
   | 'version-changed'
   | 'name-taken'
   | 'version-not-newer'
@@ -207,7 +208,8 @@ export type OrgSkillsResponse = {
   install: { id: string; refreshFailed?: boolean }
 }
 export type OrgSkillsResult<T> =
-  { ok: true; value: T } | { ok: false; error: OrgSkillError; owner?: string; code?: string }
+  | { ok: true; value: T }
+  | { ok: false; error: OrgSkillError; owner?: string; code?: string; files?: string[] }
 
 export function isNewerOrgSkillVersion(offered: string, installed: string): boolean {
   if (!orgSkillVersion.safeParse(offered).success || !orgSkillVersion.safeParse(installed).success)

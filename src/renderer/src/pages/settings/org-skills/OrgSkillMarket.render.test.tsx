@@ -6,7 +6,8 @@ import { useSettingsStore } from '@/stores/settings-store'
 import { marketplaceCatalog } from '../../../../../shared/__fixtures__/skill-marketplace'
 import type { OrgSkill, OrgSkillCategory, OrgSkillsRequest } from '../../../../../shared/org-skills'
 import { SkillMarketplace } from '../SkillMarketplace'
-import { OrgSkillShareDialog } from './OrgSkillProvider'
+import { OrgSkillProvider, OrgSkillShareDialog } from './OrgSkillProvider'
+import { useOrgSkillContext } from './org-skill-api'
 
 const categories: OrgSkillCategory[] = [
   {
@@ -224,5 +225,62 @@ describe('Organization Skill marketplace', () => {
       )
     )
     expect(await screen.findByText('Batch complete')).toBeTruthy()
+  })
+
+  it('opens Skill details on two successive update clicks while marketplace stays mounted', async () => {
+    const detail = {
+      ...skill,
+      original_filename: 'example-skill.zip',
+      summary: {
+        ...skill.summary,
+        files: [{ path: 'SKILL.md', size_bytes: 12 }],
+        files_truncated: false,
+        skill_md_preview: '# Example Skill',
+        preview_truncated: false,
+        declared_version: '1.0.0'
+      }
+    }
+    organizationSkill.mockImplementation(async (request: OrgSkillsRequest) => {
+      if (request.action === 'local') return ok({})
+      if (request.action === 'categories') return ok(categories)
+      if (request.action === 'list')
+        return ok({
+          items: [skill],
+          page: request.page,
+          page_size: 20,
+          total: 1,
+          statuses: { [skill.id]: { kind: 'update', offeredVersion: '1.0.0', remoteId: skill.id } }
+        })
+      if (request.action === 'detail')
+        return ok({
+          skill: detail,
+          status: { kind: 'update', offeredVersion: '1.0.0', remoteId: skill.id }
+        })
+      throw new Error('unexpected request')
+    })
+
+    const Trigger = (): React.JSX.Element => {
+      const { openOrganizationMarket } = useOrgSkillContext()
+      return (
+        <button type="button" onClick={() => openOrganizationMarket?.(skill.id)}>
+          Jump to update
+        </button>
+      )
+    }
+
+    render(
+      <OrgSkillProvider active>
+        <Trigger />
+        <SkillMarketplace view={{ kind: 'marketplace' }} onNavigate={() => undefined} />
+      </OrgSkillProvider>
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Jump to update' }))
+    expect(await screen.findByRole('dialog')).toBeTruthy()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close' })[0])
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Jump to update' }))
+    expect(await screen.findByRole('dialog')).toBeTruthy()
   })
 })

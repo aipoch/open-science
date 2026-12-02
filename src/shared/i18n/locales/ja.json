@@ -9034,6 +9034,7 @@
     "Description must be 4,000 characters or fewer.": "説明は 4,000 文字以内にしてください。",
     "Display name must be 200 characters or fewer.": "表示名は 200 文字以内にしてください。",
     "Enter a display name.": "表示名を入力してください。",
+    "Move or remove hidden files before replacing this Skill: {{files}}.": "このスキルを置き換える前に、隠しファイルを移動または削除してください: {{files}}。",
     "Use a three-part version such as 1.0.0.": "1.0.0 のような 3 部構成のバージョンを入力してください。",
     "Disable": "無効にする",
     "Enter a version higher than the current version.": "現在より新しいバージョンを入力してください。",

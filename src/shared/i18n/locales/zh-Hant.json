@@ -9034,6 +9034,7 @@
     "Description must be 4,000 characters or fewer.": "說明最多可填寫 4000 個字元。",
     "Display name must be 200 characters or fewer.": "顯示名稱最多可填寫 200 個字元。",
     "Enter a display name.": "請輸入顯示名稱。",
+    "Move or remove hidden files before replacing this Skill: {{files}}.": "取代此技能前，請先移走或刪除隱藏檔案：{{files}}。",
     "Use a three-part version such as 1.0.0.": "請使用三段式版本號，例如 1.0.0。",
     "Disable": "停用",
     "Enter a version higher than the current version.": "請輸入高於目前版本的版本號碼。",

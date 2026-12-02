@@ -22,8 +22,9 @@ import {
   type OrgSkillsResponse,
   type OrgSkillsResult
 } from '../../shared/org-skills'
+import { netFetchStandard } from '../network-fetch'
 import type { LabAccountOwner } from '../settings/lab-account-owner'
-import type { SkillCatalogModule } from '../skills/catalog'
+import { OrgSkillHiddenFilesError, type SkillCatalogModule } from '../skills/catalog'
 import {
   buildOrgSkillUpload,
   canShareLocalSkill,
@@ -87,7 +88,7 @@ export async function downloadOrgSkill(
   skill: OrgSkill,
   ticketFor: () => Promise<OrgSkillTicket>,
   signal: AbortSignal,
-  baseFetch: typeof fetch = globalThis.fetch
+  baseFetch: typeof fetch = netFetchStandard
 ): Promise<ReturnType<typeof verifyOrgSkillPackage>> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const ticket = await ticketFor()
@@ -131,6 +132,12 @@ export async function downloadOrgSkill(
 
 const errorFor = (error: unknown): OrgSkillsResult<never> => {
   if (error instanceof OrgSkillFailure) return { ok: false, error: error.code, ...error.details }
+  if (error instanceof OrgSkillHiddenFilesError)
+    return {
+      ok: false,
+      error: 'hidden-files',
+      files: error.files.map((file) => file.slice(0, 200))
+    }
   if (error instanceof SkillReleaseInstallConflict) return { ok: false, error: 'version-changed' }
   if (error instanceof LabApiError) {
     if (error.code === 'network' || error.code === 'timeout' || error.code === 'cancelled') {
@@ -187,7 +194,8 @@ export class OrgSkillService {
       | 'previewOrganizationSkill'
       | 'installOrganizationSkill'
     >,
-    private readonly storageRoot: string
+    private readonly storageRoot: string,
+    private readonly downloadFetch: typeof fetch = netFetchStandard
   ) {}
 
   handleLabViewChanged(view: LabView = this.lab.getView()): void {
@@ -695,21 +703,27 @@ export class OrgSkillService {
         review.pkg.receipt.skillId !== skill.id
       )
         throw new OrgSkillFailure('version-changed')
-      const result = await this.catalog.installOrganizationSkill(
-        review.pkg,
-        policy,
-        signal,
-        request.token
-      )
-      this.reviewed = undefined
-      return result
+      try {
+        const result = await this.catalog.installOrganizationSkill(
+          review.pkg,
+          policy,
+          signal,
+          request.token
+        )
+        this.reviewed = undefined
+        return result
+      } catch (error) {
+        if (error instanceof OrgSkillHiddenFilesError) this.reviewed = undefined
+        throw error
+      }
     }
     if (request.action === 'install' && status.kind !== 'available')
       throw new OrgSkillFailure('review-required')
     const files = await downloadOrgSkill(
       skill,
       () => this.read(orgSkillResponses.ticket, { kind: 'ticket', id: skill.id }, signal),
-      signal
+      signal,
+      this.downloadFetch
     )
     const pkg = { files, receipt: orgSkillReceipt(source, skill) }
     signal.throwIfAborted()

@@ -5,7 +5,16 @@ import { tmpdir } from 'node:os'
 import { SkillRegistry, type BundledSkill } from '@aipoch/skills'
 import { zipSync, type Zippable } from 'fflate'
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest'
+import { netFetchStandard } from '../network-fetch'
 import type { LabView } from '../../shared/lab'
+
+vi.mock('../network-fetch', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../network-fetch')>()
+  return {
+    ...actual,
+    netFetchStandard: vi.fn((...args: Parameters<typeof fetch>) => globalThis.fetch(...args))
+  }
+})
 import { buildLabConnectionKey } from '../../shared/org-cases'
 import type {
   OrgSkillDetail,
@@ -666,5 +675,56 @@ describe('Organization Skill service', () => {
     await expect(readFile(api.localFile('personal', '.source.json'))).rejects.toMatchObject({
       code: 'ENOENT'
     })
+  })
+
+  it('uses the proxy-aware runtime fetch by default when downloading organization Skill archives', async () => {
+    vi.mocked(netFetchStandard).mockClear()
+    const current = release('1.2.3')
+    vi.stubGlobal('fetch', async () => new Response(zip))
+    await downloadOrgSkill(current, async () => ticket(current), signal)
+    expect(netFetchStandard).toHaveBeenCalledTimes(1)
+    expect(netFetchStandard).toHaveBeenCalledWith(
+      ticket(current).url,
+      expect.objectContaining({ credentials: 'omit', redirect: 'error' })
+    )
+  })
+
+  it('blocks reviewed updates when hidden local files exist before preview or before install', async () => {
+    const current = release('1.2.4')
+    vi.stubGlobal('fetch', async () => new Response(zip))
+    const api = await setup((request) => {
+      if (request.kind === 'detail') return { skill: current }
+      if (request.kind === 'ticket') return ticket(current)
+      throw new Error('unexpected request')
+    })
+    await api.catalog.createSkill({ name: 'digest-study', description: 'Local', body: '# local' })
+    await writeFile(api.localFile('personal', '.env'), 'SECRET=1')
+
+    expect(
+      await api.execute({
+        action: 'preview',
+        id: current.id,
+        descriptor: current.descriptor_sha256
+      })
+    ).toEqual({ ok: false, error: 'hidden-files', files: ['.env'] })
+    expect(await readFile(api.localFile('personal', '.env'), 'utf8')).toBe('SECRET=1')
+
+    await rm(api.localFile('personal', '.env'))
+    const preview = await api.value({
+      action: 'preview',
+      id: current.id,
+      descriptor: current.descriptor_sha256
+    })
+    await writeFile(api.localFile('personal', '.env'), 'SECRET=2')
+
+    expect(
+      await api.execute({
+        action: 'install',
+        id: current.id,
+        descriptor: current.descriptor_sha256,
+        token: preview.token
+      })
+    ).toEqual({ ok: false, error: 'hidden-files', files: ['.env'] })
+    expect(await readFile(api.localFile('personal', '.env'), 'utf8')).toBe('SECRET=2')
   })
 })
