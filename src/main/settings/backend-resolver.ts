@@ -303,7 +303,8 @@ export class AgentBackendResolver {
   async resolveValidationTarget(
     provider: ResolvedProvider,
     settings: StoredSettings,
-    storageRoot: string
+    storageRoot: string,
+    codexAuthenticationHome?: string
   ): Promise<ResolvedAgentBackend> {
     const codexSubscription =
       settings.agentFrameworkId === 'codex' && isCodexSubscriptionProvider(provider.type)
@@ -392,7 +393,12 @@ export class AgentBackendResolver {
     return {
       ...backend,
       ...(codexSubscription
-        ? { env: { ...backend.env, CODEX_HOME: codexSubscriptionStorageDir(this.storageRoot) } }
+        ? {
+            env: {
+              ...backend.env,
+              CODEX_HOME: codexAuthenticationHome ?? codexSubscriptionStorageDir(this.storageRoot)
+            }
+          }
         : {}),
       ...(backend.sessionModel ? { sessionModelRequired: true } : {})
     }

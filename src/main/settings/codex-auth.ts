@@ -883,6 +883,37 @@ export const importCodexAuthentication = async (
   await writeCodexAuthenticationSnapshot(snapshot, destinationHome, 'file')
 }
 
+// Keep the pre-existing account intact if publishing the validated Provider fails.
+export const publishCodexSubscription = async (
+  stagedHome: string,
+  destinationHome: string,
+  saveProvider: () => Promise<unknown>
+): Promise<void> => {
+  const prior = await Promise.all(
+    ['auth.json', 'config.toml'].map(async (filename) => {
+      const path = join(destinationHome, filename)
+      const content = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error
+        return undefined
+      })
+      return { path, content }
+    })
+  )
+  try {
+    await importCodexAuthentication(stagedHome, destinationHome, true)
+    await saveProvider()
+  } catch (error) {
+    await Promise.all(
+      prior.map(({ path, content }) =>
+        content === undefined
+          ? rm(path, { force: true })
+          : writePrivateFileAtomically(path, content)
+      )
+    )
+    throw error
+  }
+}
+
 // Runtime profiles start from a fresh app-owned home. Subscription backends receive one sanitized
 // authentication snapshot plus the transport already resolved by Settings; every other backend is
 // pinned to ephemeral ACP authentication and clears any stale file credential or imported route

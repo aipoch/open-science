@@ -3145,6 +3145,33 @@ describe('local service CLI status', () => {
     ).rejects.toMatchObject({ code: 'state_conflict', status: 409 })
   })
 
+  it('checks that the launch configuration can be restored before stopping a service', async () => {
+    const state = { pid: 22222, port: 12345, configRoot: '/private-fixture' }
+    const requestServiceLifetime = vi.fn().mockResolvedValue({
+      pid: state.pid,
+      lifetime: { generation: 'current-generation' },
+      identity: { generation: 'owner-generation' },
+      launch: 'cli',
+      restartAdmission: 'idle'
+    })
+    const locateBackend = vi.fn()
+    await expect(
+      restartCommand(
+        { open: false },
+        {
+          findServiceState: async () => state,
+          isAlive: () => true,
+          readWebToken: async () => 'fixture-token',
+          fetch: async () => ({ ok: true, json: async () => ({}) }),
+          requestServiceLifetime,
+          locateBackend
+        }
+      )
+    ).rejects.toMatchObject({ code: 'restart_startup_options_unavailable' })
+    expect(requestServiceLifetime.mock.calls.map(([, operation]) => operation)).toEqual(['status'])
+    expect(locateBackend).not.toHaveBeenCalled()
+  })
+
   it('reports a live but unreachable service as unknown rather than stopped', async () => {
     const state = { pid: 12345, port: 12345, configRoot: '/private-fixture' }
     const log = vi.fn(),

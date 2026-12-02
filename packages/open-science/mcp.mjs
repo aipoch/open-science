@@ -52,7 +52,8 @@ export const createResearchMcpServer = ({
   beforeCall,
   onToolsListed,
   startService,
-  stopService
+  stopService,
+  restartService
 }) => {
   const server = new McpServer({ name: mcpServerName(group), version })
   const lifetime = new AbortController()
@@ -105,7 +106,8 @@ export const createResearchMcpServer = ({
         mcpVersion: version,
         mcpCapabilityDigests: capabilityDigests,
         startService,
-        stopService
+        stopService,
+        restartService
       })
       return toolResult({ result: result ?? null })
     } catch (error) {
@@ -135,6 +137,7 @@ export const runResearchMcpServer = async ({
   version,
   startService,
   stopService,
+  restartService,
   group
 }) => {
   // The handshake and tool catalog stay responsive while the standalone backend starts.
@@ -208,6 +211,7 @@ export const runResearchMcpServer = async ({
       : undefined,
     startService,
     stopService,
+    restartService,
     probe: connectToOpenScience,
     connect: async ({ signal }) => {
       const attempt = serviceRoot()

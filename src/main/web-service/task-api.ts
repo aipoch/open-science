@@ -177,10 +177,11 @@ import { taskQuestionAnswer, taskQuestionRevision } from '../acp/elicitation-own
 import { MAX_PROJECT_FILE_READ_BYTES } from '../tasks/project-files'
 import { ProjectFileUploadJournal } from './project-file-upload-journal'
 import {
+  claimComputePasswordHandoff,
   computePasswordHandoffId,
-  readComputePasswordHandoffStatus,
-  updateComputePasswordHandoffStatus,
-  writeComputePasswordHandoffStatus
+  createComputePasswordHandoff,
+  finishComputePasswordHandoff,
+  readComputePasswordHandoffStatus
 } from './compute-password-handoff'
 
 const TASK_CALLER_CONTEXT = createTaskCallerContext()
@@ -1114,7 +1115,7 @@ class HeadlessTaskApi {
       createdAt: now,
       updatedAt: now
     }
-    return writeComputePasswordHandoffStatus(this.submissionRoot, status)
+    return createComputePasswordHandoff(this.submissionRoot, status)
   }
 
   async submitComputeHostPassword(request: unknown): Promise<ComputeHostPasswordHandoffStatus> {
@@ -1132,11 +1133,9 @@ class HeadlessTaskApi {
     if (!this.submissionRoot)
       throw new TaskRunnerError('unsupported_capability', 'Compute Host handoffs are unavailable.')
     const profile = this.submissionRoot
-    const status = await readComputePasswordHandoffStatus(profile, parsed.data.handoffId)
-    if (status.status === 'completed' || status.status === 'failed') return status
-    const processing = await updateComputePasswordHandoffStatus(profile, status, {
-      status: 'processing'
-    })
+    const { handoffId } = parsed.data
+    const { status: processing, claimed } = await claimComputePasswordHandoff(profile, handoffId)
+    if (!claimed) return processing
     try {
       const passwordRequired =
         processing.action !== 'change' || processing.authenticationMode === 'password'
@@ -1193,19 +1192,19 @@ class HeadlessTaskApi {
         })
       }
       if (!result.ok) {
-        return updateComputePasswordHandoffStatus(profile, processing, {
+        return finishComputePasswordHandoff(profile, handoffId, {
           status: 'failed',
           errorCode: result.errorCode
         })
       }
       const host = projectComputeHost(result.host)
-      return updateComputePasswordHandoffStatus(profile, processing, {
+      return finishComputePasswordHandoff(profile, handoffId, {
         status: 'completed',
         providerId: host.providerId,
         resultRevision: host.authentication?.revision
       })
     } catch (error) {
-      return updateComputePasswordHandoffStatus(profile, processing, {
+      return finishComputePasswordHandoff(profile, handoffId, {
         status: 'failed',
         errorCode:
           error instanceof TaskRunnerError && /^[a-z][a-z0-9_]{1,63}$/.test(error.code)

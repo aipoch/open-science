@@ -24,6 +24,7 @@ import {
   importCodexAuthentication,
   inspectAppOwnedCodexAuthentication,
   openCodexAuthSession,
+  publishCodexSubscription,
   resolveEffectiveCodexSubscriptionTransport,
   type CodexAuthControllerPort,
   type CodexAuthStatus
@@ -302,6 +303,20 @@ class ProviderAuthLifecycleOwner {
       this.claudeIsolatedAuth.cancelLogin()
       this.claudeSharedAuth.cancelLogin()
     }
+  }
+
+  async publishImportedCodexSubscription(
+    stagedHome: string,
+    saveProvider: () => Promise<unknown>
+  ): Promise<void> {
+    this.codexIsolatedLoginGeneration += 1
+    await this.codexAuth.cancelLogin()
+    await publishCodexSubscription(
+      stagedHome,
+      codexSubscriptionStorageDir(this.options.storageRoot),
+      saveProvider
+    )
+    this.revokeCodexHarnessCredentials()
   }
 
   cancelCodexLogin(): void {

@@ -549,7 +549,8 @@ describe('SettingsService provider facade', () => {
     })
     expect(subscriptionProbe).toHaveBeenCalledWith(
       expect.objectContaining({ model: 'gpt-5.4', type: 'codex-isolated' }),
-      expect.objectContaining({ agentFrameworkId: 'codex' })
+      expect.objectContaining({ agentFrameworkId: 'codex' }),
+      expect.any(String)
     )
     expect(await repository.getSettings()).toMatchObject({
       providers: [
@@ -719,6 +720,12 @@ describe('SettingsService provider facade', () => {
     })
     expect((await repository.getSettings()).providers).toEqual([])
     expect(JSON.stringify(result)).not.toContain('synthetic-access')
+    const stagedHome = subscriptionProbe.mock.calls.at(-1)?.[2]
+    expect(stagedHome).toEqual(expect.any(String))
+    await expect(readFile(join(stagedHome, 'auth.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(readFile(join(dir, 'codex-subscription', 'auth.json'))).rejects.toMatchObject({
+      code: 'ENOENT'
+    })
   })
 
   it('does not switch the active selection if it changes while subscription verification is running', async () => {

@@ -1,9 +1,12 @@
 import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { z } from 'zod'
+import { TaskRunnerError } from '../tasks/task-runner-error'
 
 const HANDOFF_DIRECTORY = '.open-science-agent/compute-password-handoffs'
 const HANDOFF_VERSION = 1 as const
+const handoffWrites = new Map<string, Promise<void>>()
 
 export const computePasswordHandoffId = z.string().uuid()
 
@@ -38,14 +41,14 @@ const statusPath = (profile: string, handoffId: string): string =>
   join(handoffDirectory(profile), `${handoffId}.status.json`)
 
 const writePrivateJson = async (path: string, value: unknown): Promise<void> => {
-  const temporary = `${path}.${process.pid}.${Date.now()}.tmp`
+  const temporary = `${path}.${randomUUID()}.tmp`
   await writeFile(temporary, `${JSON.stringify(value)}\n`, { encoding: 'utf8', mode: 0o600 })
   await chmod(temporary, 0o600)
   await rename(temporary, path)
   await chmod(path, 0o600)
 }
 
-export const writeComputePasswordHandoffStatus = async (
+const writeComputePasswordHandoffStatus = async (
   profile: string,
   status: ComputePasswordHandoffStatus
 ): Promise<ComputePasswordHandoffStatus> => {
@@ -57,6 +60,24 @@ export const writeComputePasswordHandoffStatus = async (
   return parsed
 }
 
+const serializeHandoff = <Result>(
+  profile: string,
+  handoffId: string,
+  operation: () => Promise<Result>
+): Promise<Result> => {
+  const path = statusPath(profile, handoffId)
+  const result = (handoffWrites.get(path) ?? Promise.resolve()).then(operation)
+  const settled = result.then(
+    () => undefined,
+    () => undefined
+  )
+  handoffWrites.set(path, settled)
+  void settled.then(() => {
+    if (handoffWrites.get(path) === settled) handoffWrites.delete(path)
+  })
+  return result
+}
+
 export const readComputePasswordHandoffStatus = async (
   profile: string,
   handoffId: string
@@ -66,16 +87,66 @@ export const readComputePasswordHandoffStatus = async (
   return computePasswordHandoffStatus.parse(raw)
 }
 
-export const updateComputePasswordHandoffStatus = async (
+export const createComputePasswordHandoff = (
   profile: string,
-  status: ComputePasswordHandoffStatus,
-  patch: Partial<
-    Pick<ComputePasswordHandoffStatus, 'status' | 'providerId' | 'resultRevision' | 'errorCode'>
-  >,
-  now = Date.now()
+  input: ComputePasswordHandoffStatus
 ): Promise<ComputePasswordHandoffStatus> =>
-  writeComputePasswordHandoffStatus(profile, {
-    ...status,
-    ...patch,
-    updatedAt: now
+  serializeHandoff(profile, input.handoffId, async () => {
+    let current: ComputePasswordHandoffStatus
+    try {
+      current = await readComputePasswordHandoffStatus(profile, input.handoffId)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      return writeComputePasswordHandoffStatus(profile, input)
+    }
+    const requestFields = [
+      'action',
+      'operationId',
+      'sshAlias',
+      'displayName',
+      'username',
+      'port',
+      'identityFile',
+      'executionMode',
+      'authenticationMode',
+      'expectedRevision'
+    ] as const
+    if (
+      !requestFields.every((field) => current[field] === input[field]) ||
+      (input.action !== 'create' && current.providerId !== input.providerId)
+    )
+      throw new TaskRunnerError('request_id_conflict', 'This SSH handoff ID has different details.')
+    return current
+  })
+
+export const claimComputePasswordHandoff = (
+  profile: string,
+  handoffId: string
+): Promise<{ status: ComputePasswordHandoffStatus; claimed: boolean }> =>
+  serializeHandoff(profile, handoffId, async () => {
+    const current = await readComputePasswordHandoffStatus(profile, handoffId)
+    if (current.status !== 'pending') return { status: current, claimed: false }
+    const status = await writeComputePasswordHandoffStatus(profile, {
+      ...current,
+      status: 'processing',
+      updatedAt: Date.now()
+    })
+    return { status, claimed: true }
+  })
+
+export const finishComputePasswordHandoff = (
+  profile: string,
+  handoffId: string,
+  patch: Pick<ComputePasswordHandoffStatus, 'providerId' | 'resultRevision' | 'errorCode'> & {
+    status: 'completed' | 'failed'
+  }
+): Promise<ComputePasswordHandoffStatus> =>
+  serializeHandoff(profile, handoffId, async () => {
+    const current = await readComputePasswordHandoffStatus(profile, handoffId)
+    if (current.status !== 'processing') return current
+    return writeComputePasswordHandoffStatus(profile, {
+      ...current,
+      ...patch,
+      updatedAt: Date.now()
+    })
   })

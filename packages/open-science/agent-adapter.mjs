@@ -51,7 +51,7 @@ For an authorized npm upgrade, use get_service_status and check_service_upgrade 
 
 After npm succeeds, reload Core, Research and Literature through the host's supported control. If it cannot reload them, ask the user to restart the host. Update paths pinned to the old version and keep the same Profile. Verify the replacement Core is loaded, then run start_service for the stopped Profile if the host can keep its backend running across task turns. For WorkBuddy, or if the backend stops at the end of an Agent turn, ask the user to run start --no-open --profile <path> from the selected installation in their own terminal. Do not launch or restart a persistent backend from an Agent's task shell.
 
-If the user already updated npm and the old backend is still running, reload the host's MCP servers and use the replacement Core restart_service with the observed instance and the user's authorization, provided the host keeps its backend running across turns. For WorkBuddy or when Core is unavailable, have the user run status --json and restart for that Profile from the replacement CLI in their own terminal. If the backend is newer, update the client to match. When host_service_start_requires_handoff is returned, follow the Core or user terminal handoff. If startup or shutdown is unconfirmed, query the same Profile before taking another action.
+If the user already updated npm and the old backend is still running, reload the host's MCP servers and use the replacement Core restart_service with verifiedInstance from get_service_status and the user's authorization, provided the host keeps its backend running across turns. For WorkBuddy or when Core is unavailable, have the user run status --json and restart for that Profile from the replacement CLI in their own terminal. If the backend is newer, update the client to match. When host_service_start_requires_handoff is returned, follow the Core or user terminal handoff. If startup or shutdown is unconfirmed, query the same Profile before taking another action.
 
 Check initialize and tools/list on the actual host's Core, Research and Literature connections. Recheck the authenticated backend version and instance, and use actual read-only calls in each group before reporting that the upgrade is complete. A handshake, heartbeat or toolsListed alone cannot prove the backend is usable. If work was interrupted, query the original request, Run, or operation ID before continuing.
 
@@ -139,6 +139,11 @@ const policies = {
   restart_admission_unavailable: [
     'service',
     'This service cannot confirm a safe restart. Check the current instance. If Open-Science Desktop owns it, stop it from Desktop. For a standalone service, ask the user to separately authorize a normal stop of the observed instance, which may interrupt tasks. Start the same Profile only after its exit is confirmed.',
+    { action: 'get_service_status' }
+  ],
+  restart_startup_options_unavailable: [
+    'service',
+    'Cannot restore the observed service startup configuration. Check the running Profile and its startup settings.',
     { action: 'get_service_status' }
   ],
   service_stop_unconfirmed: [
@@ -340,6 +345,11 @@ const policies = {
     'agent',
     'No receipt was found for this request ID. Check the original ID and profile before doing anything else.',
     { action: 'get_submission' }
+  ],
+  request_id_conflict: [
+    'agent',
+    'This request ID is already bound to different details. Check the existing receipt before making a new request.',
+    { action: 'inspect_state' }
   ],
   submission_conflict: [
     'agent',
@@ -569,6 +579,7 @@ export const agentErrorDetails = (
       'unsupported_capability',
       'legacy_force_stop_unsupported',
       'restart_admission_unavailable',
+      'restart_startup_options_unavailable',
       'runtime_unavailable',
       'configuration_conflict'
     ].includes(code)
@@ -1774,7 +1785,7 @@ const definitions = [
   localCapability(
     'restart_service',
     'setup',
-    'Restart the selected Profile service after the user authorizes the observed instance. Normal restart requires confirmed idle admission. Force restart is generation-bound and may interrupt work.',
+    'Restart the selected Profile service with verifiedInstance from get_service_status after user authorization. Normal restart requires confirmed idle admission. Force restart is generation-bound and may interrupt work.',
     z.strictObject({
       mode: z.enum(['normal', 'force']),
       instance: z.strictObject({
@@ -1787,21 +1798,12 @@ const definitions = [
     { ...setupWrite, destructiveHint: true },
     async (args, context) => {
       requireStandaloneStartupHandoff()
-      const stopped = await stopLocalService({
-        configRoot: context.configRoot,
-        mode: args.mode,
-        instance: args.instance,
-        requireIdle: true,
-        signal: context.signal,
-        stop: context.stopService
-      })
-      if (stopped.status !== 'stopped') return { stopped, restarted: false }
-      const started = await startLocalService({
-        configRoot: context.configRoot,
-        signal: context.signal,
-        start: context.startService
-      })
-      return { stopped, started, restarted: true, next: [{ action: 'get_service_status' }] }
+      if (args.mode === 'force' && !args.instance.generation)
+        throw new AgentError('invalid_request', {
+          message: 'Force restart requires the observed generation.'
+        })
+      if (!context.restartService) throw new AgentError('unsupported_capability')
+      return context.restartService({ ...args, signal: context.signal })
     }
   ),
   localDiscovery(
@@ -2171,6 +2173,7 @@ const definitions = [
         address === undefined ? handoff : { ...handoff, sshAlias: handoff.sshAlias ?? address },
         { signal: context.signal }
       )
+      if (status.status !== 'pending') return status
       const profile = client.configRoot ?? context.configRoot
       return {
         ...status,
@@ -2374,7 +2377,8 @@ export const invokeAgentCapability = async (
     mcpVersion,
     mcpCapabilityDigests,
     startService,
-    stopService
+    stopService,
+    restartService
   }
 ) => {
   const entry = getCapability(name, exposure, mcpGroup)
@@ -2403,6 +2407,7 @@ export const invokeAgentCapability = async (
     signal,
     startService,
     stopService,
+    restartService,
     hasCapability: (name) => isExposedHere(capabilities.get(name), exposure, mcpGroup),
     getClient: async (requestSignal = signal) => {
       requestSignal?.throwIfAborted()

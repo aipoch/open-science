@@ -698,6 +698,7 @@ const taskErrorStatus = (error: TaskApiError): number => {
   if (error.code === 'submission_unavailable') return 503
   if (
     error.code === 'submission_conflict' ||
+    error.code === 'request_id_conflict' ||
     error.code === 'interaction_revision_conflict' ||
     error.code === 'question_already_answered' ||
     error.code === 'notebook_environment_operation_conflict' ||

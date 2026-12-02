@@ -517,8 +517,11 @@ Core, Research, and Literature processes. Add `--check-updates` only when checki
 latest release. Local diagnostics still work when the registry is unavailable.
 
 If you already installed the update and the old backend is still running, reload the host's
-Core MCP and use `restart_service` with the observed instance. Without Core MCP, run the
-replacement CLI's `open-science restart --no-open --profile <path>` in your own terminal.
+Core MCP and use `restart_service` with `verifiedInstance` from `get_service_status`.
+Without Core MCP, run the replacement CLI's `open-science restart --no-open --profile <path>`
+in your own terminal. Restart preserves the Profile's port policy and credential storage
+settings. If the launcher cannot restore the configuration, it reports
+`restart_startup_options_unavailable` before stopping the service.
 If it reports active or unknown work or a pending shutdown, follow the return instructions.
 Force requires the user's explicit choice for the observed generation. If the older service
 returns `restart_admission_unavailable`, stop a Desktop-owned service from Desktop. For a
@@ -538,7 +541,8 @@ Profile or interrupting a task. Use `open-science stop --require-idle --profile 
 `stop_service` with normal mode and `requireIdle: true` to stop an idle Profile and leave it
 down during replacement. If the old service cannot verify activity, use its original App or
 resolve the reported blockage. Stop only the Profile whose identity and authorization you have
-verified. Resolve unconfirmed installation associations before updating.
+verified. On a compatible standalone service, guarded stop saves the launch settings for
+the next start. Resolve unconfirmed installation associations before updating.
 
 Recheck for live registrations immediately before replacing files, and keep other clients from
 starting the installation during the update. When the check returns `ready_for_npm`, use the
@@ -1361,7 +1365,8 @@ to prepare the hidden local handoff. Every action requires a `handoffId` and `op
 
 Run the returned `open-science compute host set-password --handoff-id <handoff-id>` command
 with its Profile in a TTY, then query the same handoff. Passwords are entered at the hidden
-TTY prompt.
+TTY prompt. Reusing a handoff ID with the same inputs returns its existing receipt.
+Reusing it with different inputs returns `request_id_conflict`.
 
 A failed handoff exits with code 1 and reports its error code. Use `--json` to read the same
 structured receipt. With `host_key_unknown`, get the SHA-256 fingerprint of the offered

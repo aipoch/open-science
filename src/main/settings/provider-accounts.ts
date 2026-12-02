@@ -1,4 +1,7 @@
-import { verifyCodexSubscriptionAuthentication } from './codex-auth'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { importCodexAuthentication, verifyCodexSubscriptionAuthentication } from './codex-auth'
 import { codexSubscriptionStorageDir } from './codex-paths'
 import { decodeLocalProviderModels } from '../../shared/local-provider-preset'
 import { decodeProviderModels } from '../../shared/configured-provider-model'
@@ -155,7 +158,8 @@ type ProviderAccountsModuleOptions = {
   ) => Promise<ValidateProviderResult>
   runAcpValidation?: (
     provider: ResolvedProvider,
-    settings: StoredSettings
+    settings: StoredSettings,
+    codexAuthenticationHome?: string
   ) => Promise<ValidateProviderResult>
   codexAuth?: CodexAuthControllerPort
   claudeIsolatedAuth?: ClaudeIsolatedAuthControllerPort
@@ -458,95 +462,108 @@ class ProviderAccountsModule {
               }
             : { model: request.model, apiEndpoints: ['messages'] as ModelProtocol[] })
       }
-      if (request.framework === 'codex') {
-        if (!settings.codex?.resolvedPath || !this.options.runAcpValidation)
-          throw new BootstrapError('runtime_unavailable')
-        // Validate the requested model before copying an account into this Profile.
-        this.taskModelTarget(provider, request.model, request.framework)
-        try {
-          if (!useSavedCodexAccount)
-            await this.auth.prepareCodexProviderUpsert(
-              { type: 'codex-shared' },
-              existing,
-              () => {},
-              true
+      let stagedCodexHome: string | undefined
+      try {
+        if (request.framework === 'codex') {
+          if (!settings.codex?.resolvedPath || !this.options.runAcpValidation)
+            throw new BootstrapError('runtime_unavailable')
+          // Validate the requested model before copying an account into this Profile.
+          this.taskModelTarget(provider, request.model, request.framework)
+          try {
+            if (!existing) {
+              stagedCodexHome = await mkdtemp(join(tmpdir(), 'open-science-codex-import-'))
+              await importCodexAuthentication(this.options.userCodexDir, stagedCodexHome, true)
+            } else if (!useSavedCodexAccount)
+              await this.auth.prepareCodexProviderUpsert(
+                { type: 'codex-shared' },
+                existing,
+                () => {},
+                true
+              )
+            await verifyCodexSubscriptionAuthentication(
+              stagedCodexHome ?? codexSubscriptionStorageDir(this.options.storageRoot)
             )
-          await verifyCodexSubscriptionAuthentication(
-            codexSubscriptionStorageDir(this.options.storageRoot)
+          } catch {
+            throw new BootstrapError('credential_invalid')
+          }
+        } else if (request.framework === 'codebuddy') {
+          if (!settings.codebuddyPath || !this.options.runAcpValidation)
+            throw new BootstrapError('runtime_unavailable')
+          const outcome = await this.withCodeBuddyOperation(request.site!, 'login', (signal) =>
+            this.runCodeBuddy(request.site!, 'login', signal, 'shared')
           )
-        } catch {
-          throw new BootstrapError('credential_invalid')
+          if (!outcome.authenticated) throw new BootstrapError('credential_invalid')
+          if (!outcome.models?.includes(request.model))
+            throw new BootstrapError('provider_validation_failed', 'model-not-found')
+          provider = {
+            ...provider,
+            fetchedModels: outcome.models,
+            model: existing?.model ?? request.model,
+            modelReasoningEfforts: outcome.modelReasoningEfforts
+          }
         }
-      } else if (request.framework === 'codebuddy') {
-        if (!settings.codebuddyPath || !this.options.runAcpValidation)
-          throw new BootstrapError('runtime_unavailable')
-        const outcome = await this.withCodeBuddyOperation(request.site!, 'login', (signal) =>
-          this.runCodeBuddy(request.site!, 'login', signal, 'shared')
-        )
-        if (!outcome.authenticated) throw new BootstrapError('credential_invalid')
-        if (!outcome.models?.includes(request.model))
-          throw new BootstrapError('provider_validation_failed', 'model-not-found')
-        provider = {
-          ...provider,
-          fetchedModels: outcome.models,
-          model: existing?.model ?? request.model,
-          modelReasoningEfforts: outcome.modelReasoningEfforts
+        const tested = this.taskModelTarget(provider, request.model, request.framework)
+        let validation: ValidateProviderResult
+        if (request.framework === 'codebuddy' || stagedCodexHome) {
+          validation = await this.options.runAcpValidation!(tested, settings, stagedCodexHome)
+        } else {
+          const auth = await this.auth.validateProviderAuth(tested, settings, existing, true)
+          if (!auth?.ok)
+            throw new BootstrapError(
+              auth?.category === 'auth' ? 'credential_invalid' : 'provider_validation_failed',
+              auth?.category
+            )
+          validation =
+            request.framework === 'codex'
+              ? await this.options.runAcpValidation!(tested, settings)
+              : auth
         }
-      }
-      const tested = this.taskModelTarget(provider, request.model, request.framework)
-      let validation: ValidateProviderResult
-      if (request.framework === 'codebuddy') {
-        validation = await this.options.runAcpValidation!(tested, settings)
-      } else {
-        const auth = await this.auth.validateProviderAuth(tested, settings, existing, true)
-        if (!auth?.ok)
+        if (!validation.ok || validation.frameworkIncompatible)
           throw new BootstrapError(
-            auth?.category === 'auth' ? 'credential_invalid' : 'provider_validation_failed',
-            auth?.category
+            'provider_validation_failed',
+            validation.frameworkIncompatible ? 'incompatible' : validation.category
           )
-        validation =
-          request.framework === 'codex'
-            ? await this.options.runAcpValidation!(tested, settings)
-            : auth
-      }
-      if (!validation.ok || validation.frameworkIncompatible)
-        throw new BootstrapError(
-          'provider_validation_failed',
-          validation.frameworkIncompatible ? 'incompatible' : validation.category
-        )
-      if (validation.applied === false) throw new BootstrapError('configuration_conflict')
-      if (validation.testedTarget?.model && validation.testedTarget.model !== request.model)
-        throw new BootstrapError('provider_validation_failed', 'model-not-found')
-      const target: ProviderValidationTarget = {
-        ...validation.testedTarget,
-        model: request.model,
-        endpoint:
-          request.framework === 'codex'
-            ? 'responses'
-            : request.framework === 'codebuddy'
-              ? 'chat-completions'
-              : 'messages'
-      }
-      await this.repository.upsertProvider(
-        { ...provider, ...buildProviderValidationPatch(provider, validation, target) },
-        existing?.id,
-        {
-          expectedFramework: request.framework,
-          createOnly: !existing,
-          ...(existing ? { expectedConfigRevision: existing.configRevision ?? 0 } : {})
-        }
-      )
-      const current = await this.repository.getSettings()
-      return {
-        ok: true,
-        providerSetup: {
-          providerId: provider.id,
+        if (validation.applied === false) throw new BootstrapError('configuration_conflict')
+        if (validation.testedTarget?.model && validation.testedTarget.model !== request.model)
+          throw new BootstrapError('provider_validation_failed', 'model-not-found')
+        const target: ProviderValidationTarget = {
+          ...validation.testedTarget,
           model: request.model,
-          framework: request.framework,
-          saved: true,
-          validation: 'passed',
-          active: current.activeProviderId === provider.id && current.activeModel === request.model
+          endpoint:
+            request.framework === 'codex'
+              ? 'responses'
+              : request.framework === 'codebuddy'
+                ? 'chat-completions'
+                : 'messages'
         }
+        const saveProvider = (): Promise<StoredSettings> =>
+          this.repository.upsertProvider(
+            { ...provider, ...buildProviderValidationPatch(provider, validation, target) },
+            existing?.id,
+            {
+              expectedFramework: request.framework,
+              createOnly: !existing,
+              ...(existing ? { expectedConfigRevision: existing.configRevision ?? 0 } : {})
+            }
+          )
+        if (stagedCodexHome)
+          await this.auth.publishImportedCodexSubscription(stagedCodexHome, saveProvider)
+        else await saveProvider()
+        const current = await this.repository.getSettings()
+        return {
+          ok: true,
+          providerSetup: {
+            providerId: provider.id,
+            model: request.model,
+            framework: request.framework,
+            saved: true,
+            validation: 'passed',
+            active:
+              current.activeProviderId === provider.id && current.activeModel === request.model
+          }
+        }
+      } finally {
+        if (stagedCodexHome) await rm(stagedCodexHome, { recursive: true, force: true })
       }
     })
   }

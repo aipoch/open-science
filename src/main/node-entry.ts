@@ -542,7 +542,10 @@ async function main(): Promise<void> {
     startupReporter.phase('storage')
     const { prepareApplicationLocations } = await import('./storage/initialize-location')
     abortStartupIfStopping()
-    const { settingsStore, repository } = await prepareApplicationLocations(configRoot)
+    const { settingsStore, repository } = await prepareApplicationLocations(
+      configRoot,
+      process.env.OPEN_SCIENCE_RESTART_DATA_ROOT
+    )
     const launchingDesktop = process.argv.includes('--desktop')
     const existingSettings = await settingsStore.readExisting()
     abortStartupIfStopping()

@@ -1639,6 +1639,30 @@ it('checks Compute Host handoff fields by action before forwarding to the servic
   expect(calls).toEqual([{ ...backendCreate, sshAlias: address }, reset, change])
 })
 
+it('returns a final SSH password handoff without inviting another password entry', async () => {
+  const handoffId = '2b0a9d61-67e1-4bfd-b5e1-5111d01f7115'
+  const completed = { handoffId, status: 'completed', resultRevision: 1 }
+  const input = {
+    action: 'create',
+    handoffId,
+    operationId: 'fixture',
+    address: 'compute.example.org',
+    username: 'ubuntu',
+    port: 22
+  }
+  const name = 'set_compute_host_password'
+  const agent = await resourceAgents(
+    (_request, response) => {
+      response.end(JSON.stringify({ data: completed }))
+    },
+    ['compute-hosts']
+  )
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  const replay = await core.callTool({ name, arguments: input })
+  expect(replay.structuredContent).toEqual({ result: completed })
+  expect(await agent.cli(name, input)).toEqual(replay.structuredContent)
+})
+
 it('routes Compute Host setup capabilities through CLI and MCP', async () => {
   const calls: Array<{ method: string; path: string; body?: unknown }> = []
   const host = {
