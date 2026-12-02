@@ -465,6 +465,12 @@ const createComputeHandlers = (
       return host ? projectComputeCredentialStatus(host, credentialVault) : null
     },
     create: (request) => createHostWithLifecycle(request, () => repository.create(request)),
+    save: (request) =>
+      request.providerId
+        ? runHostLifecycleMutation(() => service.save(request))
+        : request.sshAlias
+          ? createHostWithLifecycle(request as { sshAlias: string }, () => service.save(request))
+          : service.save(request),
     createPassword: async (request) => {
       try {
         return {

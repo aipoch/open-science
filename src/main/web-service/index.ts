@@ -8,7 +8,6 @@ import type { ApplicationCommandComposition } from '../application-command-compo
 import type { ApplicationEventSource } from '../application-events'
 import type { PermissionApprovalPresence } from '../permission-approval-presence'
 import type { ManagedNotebookSetup } from '../notebook/environment-lifecycle-workflows'
-import type { NotebookRuntimeService } from '../notebook/runtime-service'
 import { resolveConfigRoot } from '../storage-root'
 import type { TaskControlPorts } from '../tasks/task-control-ports'
 import { FileTaskRunJournal, type TaskRunJournal } from '../tasks/task-run-journal'
@@ -18,7 +17,7 @@ import { loadOrCreateWebToken } from './auth'
 import type { ExternalWebAccess } from './external-access-contract'
 import { startWebHttpServer, type RunningWebServer } from './http-server'
 import { removeWebServiceState, writeWebServiceState, type WebServiceState } from './state-file'
-import { HeadlessTaskApi } from './task-api'
+import { HeadlessTaskApi, type TaskApiPorts } from './task-api'
 
 const log = createLogger('web-service')
 
@@ -43,6 +42,8 @@ export type WebServiceController = {
   isRunning: () => boolean
   // The live port when serving, else undefined (used to build the tray's "Open Web" URL).
   runningPort: () => number | undefined
+  hasRestartBlockingWork?: () => boolean
+  holdRestartAdmission?: () => () => void
   listenExternal?: (host: string, port: number) => Promise<number>
   stopExternal?: () => Promise<void>
 }
@@ -83,6 +84,7 @@ const createWebServiceController = (
     applicationEvents,
     permissionApprovalPresence,
     taskAgent,
+    computeHosts,
     taskNotebook,
     taskNotebookEnvironment,
     taskNotebookRuntimes,
@@ -97,7 +99,8 @@ const createWebServiceController = (
     applicationEvents: ApplicationEventSource
     permissionApprovalPresence?: PermissionApprovalPresence
     taskAgent: TaskAgentPort
-    taskNotebook?: Pick<NotebookRuntimeService, 'inspectTaskExecution'>
+    computeHosts?: TaskApiPorts['compute']
+    taskNotebook?: TaskApiPorts['notebook']
     taskNotebookEnvironment?: ManagedNotebookSetup
     taskNotebookRuntimes?: import('./task-api').TaskNotebookRuntimes
     taskControls?: TaskControlPorts
@@ -129,6 +132,7 @@ const createWebServiceController = (
     {
       commands: applicationCommands.task,
       agent: taskAgent,
+      compute: computeHosts,
       notebook: taskNotebook,
       notebookEnvironment: taskNotebookEnvironment,
       notebookRuntimes: taskNotebookRuntimes,
@@ -159,6 +163,8 @@ const createWebServiceController = (
   let closing: Promise<void> | undefined
   let disposal: Promise<void> | undefined
   let disposed = false
+  let restartHolds = 0
+  let mutations = 0
   const stoppedListeners = new Set<() => void>()
 
   const closeRunning = async (): Promise<void> => {
@@ -216,6 +222,13 @@ const createWebServiceController = (
       applicationEvents,
       permissionApprovalPresence,
       externalAccess,
+      admitMutation: () => {
+        if (restartHolds > 0) return undefined
+        mutations++
+        return () => {
+          mutations--
+        }
+      },
       tasks,
       waitUntilTasksReady: () => tasks.initialize(),
       // Attached: a graceful shutdown request stops only the web service (the app keeps running). A
@@ -301,6 +314,13 @@ const createWebServiceController = (
     },
     isRunning: () => running !== undefined,
     runningPort: () => running?.port,
+    hasRestartBlockingWork: () => mutations > 0 || tasks.hasActiveWork(),
+    holdRestartAdmission: () => {
+      restartHolds++
+      return () => {
+        restartHolds--
+      }
+    },
     listenExternal: (host, port) => {
       if (!running?.listenExternal) throw new Error('Web service is not running.')
       return running.listenExternal(host, port)

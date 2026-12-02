@@ -46,6 +46,28 @@ const MAX_MANIFEST_BYTES = 8 * 1024 ** 2
 const MAX_ENTRIES = 10004
 const ENTRY_PATH =
   /^(manifest\.json|session\.json|records\.json|ro-crate-metadata\.json|README\.md|objects\/[a-f0-9]{64})$/
+const GZIP_HEADER_BYTES = 10
+const GZIP_COMMENT = Buffer.from('AIPOCH Open-Science session package.\0', 'latin1')
+
+async function* withPackageGzipComment(chunks: AsyncIterable<Buffer>): AsyncGenerator<Buffer> {
+  // Node's gzip stream emits a fixed header without optional fields. FCOMMENT is a
+  // null-terminated field after that header and leaves the compressed bytes and trailer intact.
+  const header = Buffer.alloc(GZIP_HEADER_BYTES + GZIP_COMMENT.length)
+  GZIP_COMMENT.copy(header, GZIP_HEADER_BYTES)
+  let headerBytes = 0
+  for await (const chunk of chunks) {
+    if (headerBytes < GZIP_HEADER_BYTES) {
+      const copied = chunk.copy(header, headerBytes, 0, GZIP_HEADER_BYTES - headerBytes)
+      headerBytes += copied
+      if (headerBytes < GZIP_HEADER_BYTES) continue
+      header[3] |= 0x10
+      yield header
+      if (copied < chunk.length) yield chunk.subarray(copied)
+    } else {
+      yield chunk
+    }
+  }
+}
 
 export { assertPackageSourcePath }
 
@@ -136,7 +158,8 @@ export const writePackageArchive = async (
     Math.floor(tarBytes / 4096) +
     Math.floor(tarBytes / 16384) +
     Math.floor(tarBytes / 33554432) +
-    25
+    25 +
+    GZIP_COMMENT.length
   await assertPackageCapacity(dirname(path), archiveBound)
   const totalBytes = entries.reduce((sum, entry) => sum + entry.sizeBytes, 0)
   let completedBytes = 0
@@ -190,6 +213,7 @@ export const writePackageArchive = async (
       pacedFileTransform(signal),
       // Asynchronous zlib work keeps compression off the main event loop.
       createGzip({ level: 1, windowBits: 15, memLevel: 8 }),
+      withPackageGzipComment,
       compressed,
       createWriteStream(path, { flags: 'wx' }),
       { signal }

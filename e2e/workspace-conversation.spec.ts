@@ -1,5 +1,8 @@
 import { expect } from '@playwright/test'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import type { AxeResults } from 'axe-core'
+import { randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { execFile } from 'node:child_process'
@@ -438,6 +441,136 @@ test('edits and navigates message revisions that persist after relaunch', async 
   await conversation.getByRole('button', { name: 'Next message revision' }).click()
   await expect(conversation.getByText(EDITED_USER_MESSAGE, { exact: true })).toBeVisible()
   await expect(conversation.getByLabel('Message revision', { exact: true })).toHaveText(['2/2'])
+})
+
+test('continues on the branch selected through Research MCP while Desktop is attached', async ({
+  app
+}, testInfo) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await createProject(page)
+  const original = 'Original branch acceptance prompt.'
+  const revised = 'Edited branch acceptance prompt.'
+  const followUp = 'Continue the newly selected branch.'
+  await submitPromptViaUi(page, original)
+  const conversation = page.getByRole('region', { name: 'Conversation' })
+  await expect(conversation.getByText(AGENT_REPLY, { exact: true })).toBeVisible()
+  await expect.poll(() => page.evaluate(() => window.api.storage.detectActive())).toEqual([])
+  await conversation.getByText(original, { exact: true }).hover()
+  await conversation.getByRole('button', { name: 'Edit message' }).click()
+  await conversation.getByRole('textbox', { name: 'Edit message' }).fill(revised)
+  await conversation.getByRole('button', { name: 'Send', exact: true }).click()
+  await expect(conversation.getByText(revised, { exact: true })).toBeVisible()
+  await expect(conversation.getByText(AGENT_REPLY, { exact: true })).toBeVisible()
+  await expect(conversation.getByRole('button', { name: 'Branch in new session' })).toBeEnabled()
+  await expect.poll(() => page.evaluate(() => window.api.storage.detectActive())).toEqual([])
+
+  const { scope, previousProviderSession } = await page.evaluate(async () => {
+    const session = (await window.api.sessions.loadAll()).sessions[0]
+    return {
+      scope: { projectId: session.projectId, sessionId: session.id },
+      previousProviderSession: session.providerSessionId
+    }
+  })
+  expect(previousProviderSession).toBeTruthy()
+  const profile = dirname(await app.isolatedDataRoot())
+  const cli = resolve('packages/open-science/cli.mjs')
+  const observed = await promisify(execFile)(process.execPath, [
+    cli,
+    'status',
+    '--profile',
+    profile,
+    '--json'
+  ])
+  expect(JSON.parse(observed.stdout)).toMatchObject({ running: true })
+  const core = new Client({ name: 'phase2-branch-core', version: '1' })
+  const research = new Client({ name: 'phase2-branch-research', version: '1' })
+  const call = async (
+    name: string,
+    args: Record<string, unknown>
+  ): Promise<Record<string, unknown>> => {
+    const reply = await research.callTool({ name, arguments: args })
+    expect(reply.isError, JSON.stringify(reply.structuredContent)).not.toBe(true)
+    return (reply.structuredContent as { result: Record<string, unknown> }).result
+  }
+  try {
+    for (const [group, client] of [
+      ['core', core],
+      ['research', research]
+    ] as const) {
+      await client.connect(
+        new StdioClientTransport({
+          command: process.execPath,
+          args: [cli, 'mcp', '--group', group, '--profile', profile]
+        })
+      )
+      await client.listTools()
+    }
+    const prior = await call('list_session_branches', scope)
+    const branches = prior.items as Array<{ branchId: string; active: boolean }>
+    expect(branches).toHaveLength(2)
+    const target = branches.find(({ active }) => !active)!.branchId
+    const previous = branches.find(({ active }) => active)!.branchId
+    const switched = await call('switch_session_branch', {
+      ...scope,
+      frameId: prior.activeFrameId,
+      branchId: target,
+      previousBranchId: previous,
+      expectedRevision: prior.revision
+    })
+    expect(switched).toMatchObject({ changed: true, branchId: target })
+    expect(await call('list_session_branches', scope)).toMatchObject({
+      activeBranchId: target,
+      revision: switched.revision
+    })
+
+    const requestId = randomUUID()
+    const started = await call('start_run', { ...scope, requestId, prompt: followUp })
+    const receipt = started.runId
+      ? started
+      : ((await call('wait_submission', { requestId, timeoutMs: 15000 })).receipt as Record<
+          string,
+          unknown
+        >)
+    const waited = await call('wait_run', { runId: receipt.runId, timeoutMs: 20000 })
+    expect(waited.run).toMatchObject({ status: 'completed' })
+    const targetHistory = await call('list_session_history', { ...scope, branchId: target })
+    const previousHistory = await call('list_session_history', { ...scope, branchId: previous })
+    const contents = (history: Record<string, unknown>): string[] =>
+      (history.items as Array<{ content: string }>).map(({ content }) => content)
+    expect(contents(targetHistory)).toEqual([
+      original,
+      AGENT_REPLY,
+      followUp,
+      'Branch replay: original=true edited=false'
+    ])
+    expect(contents(previousHistory)).toEqual([revised, AGENT_REPLY])
+    const restarted = await app.restart()
+    const saved = await restarted.evaluate(async () => {
+      const session = (await window.api.sessions.loadAll()).sessions[0]
+      const graph = session.conversationGraph!
+      return {
+        activeBranchId: graph.frames.find(({ id }) => id === graph.activeFrameId)?.activeBranchId,
+        providerSessionId: session.providerSessionId
+      }
+    })
+    expect(saved.activeBranchId).toBe(target)
+    expect(saved.providerSessionId).toBeTruthy()
+    expect(saved.providerSessionId).not.toBe(previousProviderSession)
+    await testInfo.attach('branch-continuation', {
+      contentType: 'application/json',
+      body: JSON.stringify({
+        switched,
+        requestId,
+        run: waited.run,
+        targetHistory,
+        previousHistory,
+        saved
+      })
+    })
+  } finally {
+    await Promise.allSettled([core.close(), research.close()])
+  }
 })
 
 test('persists Memory toggles after idle provider release and restart', async ({

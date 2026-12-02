@@ -25,6 +25,7 @@ const providerCredentialTarget = z.strictObject({
 
 export const isProviderSetupAction = (value: unknown): boolean =>
   value === 'provider-options' ||
+  value === 'provider-import-subscription' ||
   value === 'provider-save' ||
   value === 'provider-activate' ||
   value === 'provider-credential-target'
@@ -37,6 +38,12 @@ export const bootstrapRequestSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('codex-prepare') }).strict(),
   z.object({ action: z.literal('codex-complete') }).strict(),
   z.strictObject({ action: z.literal('provider-options'), framework: framework.optional() }),
+  z.strictObject({
+    action: z.literal('provider-import-subscription'),
+    framework: z.enum(['codex', 'claude-code', 'codebuddy']),
+    model,
+    site: z.enum(['internal', 'external']).optional()
+  }),
   providerCredentialTarget,
   z.strictObject({
     action: z.literal('provider-save'),

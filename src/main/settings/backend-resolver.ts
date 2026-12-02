@@ -1,3 +1,4 @@
+import { codeBuddyAccounts } from '../../shared/codebuddy-subscription'
 import { codeBuddyAccountEnvironment } from './codebuddy-profile'
 import { importCodeBuddyHistory, type CodeBuddySessionProfile } from './codebuddy-session-profile'
 import { ProviderRuntimeProjectionOwner } from './provider-runtime-projection'
@@ -306,15 +307,34 @@ export class AgentBackendResolver {
   async resolveValidationTarget(
     provider: ResolvedProvider,
     settings: StoredSettings,
-    storageRoot: string
+    storageRoot: string,
+    codexAuthenticationHome?: string
   ): Promise<ResolvedAgentBackend> {
-    if (provider.type !== 'custom' && provider.type !== 'official')
-      throw new Error('ACP provider validation requires an API-key provider.')
+    const codexSubscription =
+      settings.agentFrameworkId === 'codex' && isCodexSubscriptionProvider(provider.type)
+    const codeBuddySubscription =
+      settings.agentFrameworkId === 'codebuddy' &&
+      provider.type === 'codebuddy-subscription' &&
+      provider.codeBuddyAuthMode === 'shared' &&
+      provider.codeBuddySite !== undefined
+    if (
+      provider.type !== 'custom' &&
+      provider.type !== 'official' &&
+      !codexSubscription &&
+      !codeBuddySubscription
+    )
+      throw new Error(
+        'ACP provider validation requires an API-key provider or supported subscription.'
+      )
     const configuration = { ...provider }
     delete configuration.key
     const candidate: StoredProvider = {
       ...configuration,
-      id: 'validation',
+      id: codexSubscription
+        ? 'builtin-codex-subscription'
+        : codeBuddySubscription
+          ? codeBuddyAccounts[provider.codeBuddySite!].id
+          : 'validation',
       name: 'Validation',
       apiEndpoints: [...(provider.apiEndpoints ?? ['messages'])]
     }
@@ -374,7 +394,18 @@ export class AgentBackendResolver {
         systemPromptAppends: []
       }
     )
-    return { ...backend, ...(backend.sessionModel ? { sessionModelRequired: true } : {}) }
+    return {
+      ...backend,
+      ...(codexSubscription
+        ? {
+            env: {
+              ...backend.env,
+              CODEX_HOME: codexAuthenticationHome ?? codexSubscriptionStorageDir(this.storageRoot)
+            }
+          }
+        : {}),
+      ...(backend.sessionModel ? { sessionModelRequired: true } : {})
+    }
   }
 
   // Direct, tool-less features need the same admitted provider/model as an Agent session, but do

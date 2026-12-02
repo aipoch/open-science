@@ -2193,6 +2193,9 @@ if (process.argv.includes('--version')) {
       if (prompt.includes('Prompt optimization cancellation fixture.')) await delay(3000)
 
       let reply = 'Deterministic reply: Summarize the deterministic fixture.'
+      if (prompt.includes('Continue the newly selected branch.')) {
+        reply = `Branch replay: original=${prompt.includes('Original branch acceptance prompt.')} edited=${prompt.includes('Edited branch acceptance prompt.')}`
+      }
       try {
         const handoffReply = await permissionHandoffTask(context, prompt)
         if (

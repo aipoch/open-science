@@ -11,6 +11,7 @@ import { resourceActivity } from '../resource-diagnostics/activity'
 import { NotebookExecutionStopError } from '../../shared/notebook-execution-error'
 import { EnvironmentLeaseManager } from '@aipoch/environment'
 import { markTrustedNotebookBindingPermissionPrompts } from './runtime-binding-admission'
+import { directNotebookExecutionScope } from './direct-execution-approval'
 
 import type {
   NotebookExecutionRequest,
@@ -7840,6 +7841,84 @@ describe('notebook runtime service', () => {
       run: { status: 'completed', text: { stdout: 'finished\n' } }
     })
   })
+
+  it.each([false, true])(
+    'keeps direct Notebook Run history on its original branch (switch before dispatch=%s)',
+    async (switchBranch) => {
+      const root = await createStorageRoot()
+      const scope = {
+        projectId: 'default-project',
+        sessionId: 'session-branch',
+        workspaceCwd: root
+      }
+      const branchId = 'branch-original'
+      const otherBranchId = 'branch-other'
+      const submissionIdentity = 'direct-notebook-request'
+      let activeBranchId = branchId
+      const execute = vi.fn(
+        async (request: NotebookExecutionRequest): Promise<NotebookExecutionResult> => ({
+          status: 'completed',
+          stdout: '42\n',
+          stderr: '',
+          traceback: '',
+          cwdAfter: request.cwd,
+          outputs: []
+        })
+      )
+      const options = {
+        memoryPolicy: healthyNotebookMemoryPolicy(),
+        configRoot: root,
+        dataRoot: root,
+        projectId: scope.projectId,
+        backgroundExecutionEnabled: true
+      }
+      const service = new NotebookRuntimeService({
+        ...options,
+        repository: new NotebookRunRepository(root),
+        executorFactory: () => ({ execute, shutdown: async () => ({ reaped: true }) }),
+        onBackgroundRunAdmitted: async () => {
+          if (switchBranch) activeBranchId = otherBranchId
+        }
+      })
+      const receipt = await directNotebookExecutionScope.run(
+        {
+          branchId,
+          approve: async () => true,
+          assertActiveBranch: async () => {
+            if (activeBranchId !== branchId) throw new Error('Session branch changed.')
+          }
+        },
+        () =>
+          service.executeBackground({
+            ...scope,
+            branchId,
+            language: 'python',
+            code: 'print(42)',
+            background: true,
+            executionInvocationId: submissionIdentity
+          })
+      )
+      await service.waitForBackgroundRun(receipt.runId)
+      await service.shutdown(scope)
+      const reopened = new NotebookRuntimeService({
+        ...options,
+        repository: new NotebookRunRepository(root)
+      })
+      await expect(reopened.readAgentRunIndex(scope)).resolves.toEqual([
+        expect.objectContaining({ runId: receipt.runId, messageBranchId: branchId })
+      ])
+      await expect(
+        reopened.getBackgroundRun({ ...scope, branchId: otherBranchId, submissionIdentity })
+      ).rejects.toMatchObject({ detail: { code: 'BACKGROUND_RUN_NOT_FOUND' } })
+      await expect(
+        reopened.getBackgroundRun({ ...scope, branchId, submissionIdentity })
+      ).resolves.toMatchObject({
+        receipt: { runId: receipt.runId },
+        run: { status: switchBranch ? 'failed' : 'completed', messageBranchId: branchId }
+      })
+      expect(execute).toHaveBeenCalledTimes(switchBranch ? 0 : 1)
+    }
+  )
 
   it('returns a durable background receipt before REPL execution completes and preserves its lane result', async () => {
     const root = await createStorageRoot()
