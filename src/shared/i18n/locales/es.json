@@ -8078,6 +8078,7 @@
     "Steps": "Pasos",
     "Preparing download…": "Preparando la descarga…",
     "Verifying download…": "Verificando la descarga…",
+    "Importing another case": "Importando otro caso",
     "Example download progress": "Progreso de descarga del ejemplo",
     "Could not cancel download. Try again.": "No se pudo cancelar la descarga. Inténtelo de nuevo.",
     "Different Zotero collections would merge under the same name. Rename them in Zotero, then preview again.": "Se combinarían distintas colecciones de Zotero con el mismo nombre. Cámbieles el nombre en Zotero y vuelva a generar la vista previa.",

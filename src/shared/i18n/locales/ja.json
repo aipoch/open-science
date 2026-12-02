@@ -7742,6 +7742,7 @@
     "Steps": "ステップ",
     "Preparing download…": "ダウンロードを準備中…",
     "Verifying download…": "ダウンロードを検証中…",
+    "Importing another case": "別の事例をインポート中",
     "Example download progress": "事例のダウンロード進捗",
     "Could not cancel download. Try again.": "ダウンロードをキャンセルできませんでした。もう一度お試しください。",
     "Different Zotero collections would merge under the same name. Rename them in Zotero, then preview again.": "異なるZoteroコレクションが同じ名前にまとめられてしまいます。Zoteroで名前を変更してから、再度プレビューしてください。",
