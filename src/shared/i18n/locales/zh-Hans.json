@@ -7742,6 +7742,7 @@
     "Steps": "步骤",
     "Preparing download…": "正在准备下载…",
     "Verifying download…": "正在校验下载文件…",
+    "Importing another case": "其他用例正在导入",
     "Example download progress": "案例下载进度",
     "Could not cancel download. Try again.": "无法取消下载，请重试。",
     "Different Zotero collections would merge under the same name. Rename them in Zotero, then preview again.": "不同的 Zotero 集合将因名称相同而合并。请在 Zotero 中重命名后重新预览。",

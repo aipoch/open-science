@@ -8223,6 +8223,7 @@
     "Steps": "Шаги",
     "Preparing download…": "Подготовка загрузки…",
     "Verifying download…": "Проверка загрузки…",
+    "Importing another case": "Импорт другого примера",
     "Example download progress": "Ход загрузки примера",
     "Could not cancel download. Try again.": "Не удалось отменить загрузку. Повторите попытку.",
     "Different Zotero collections would merge under the same name. Rename them in Zotero, then preview again.": "Разные коллекции Zotero будут объединены под одним названием. Переименуйте их в Zotero и повторите предпросмотр.",
