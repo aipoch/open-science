@@ -99,6 +99,50 @@ describe('settings repository', () => {
     })
   })
 
+  it.each(['list refresh', 'editor save'])(
+    '%s selects a fresh synced model when an active model is retired and the manual default remains',
+    async (operation) => {
+      const dir = await createStorageRoot()
+      const repository = new SettingsRepository(dir)
+      const saved = provider({
+        localPresetId: 'magpie',
+        model: 'manual-default',
+        localModels: [{ id: 'manual-default' }, { id: 'retired' }],
+        fetchedModels: ['retired'],
+        modelCatalog: { fetchedAt: 1, models: [{ id: 'retired' }] }
+      })
+      await repository.upsertProvider(saved)
+      await repository.setActiveProvider(saved.id, 'retired')
+
+      const catalogUpdate = {
+        fetchedModels: ['new-model'],
+        modelCatalog: { fetchedAt: 2, models: [{ id: 'new-model' }] },
+        localModels: [{ id: 'manual-default' }, { id: 'new-model' }]
+      }
+      if (operation === 'editor save') {
+        await repository.upsertProvider({ ...saved, ...catalogUpdate }, saved.id, {
+          expectedConfigRevision: 0,
+          catalogBaseline: {
+            fetchedModels: saved.fetchedModels,
+            modelCatalog: saved.modelCatalog,
+            modelCatalogStatus: undefined
+          }
+        })
+      } else {
+        const { fetchedModels, ...patch } = catalogUpdate
+        await expect(
+          repository.updateProviderModelCatalogIfTargetMatches(saved, fetchedModels, patch)
+        ).resolves.toBe(true)
+      }
+
+      expect(await new SettingsRepository(dir).getSettings()).toMatchObject({
+        activeProviderId: saved.id,
+        activeModel: 'new-model',
+        providers: [{ model: 'manual-default' }]
+      })
+    }
+  )
+
   it('retires only health evidence for moved catalog routes, including on a later stale form save', async () => {
     const dir = await createStorageRoot()
     const repository = new SettingsRepository(dir)

@@ -8,6 +8,7 @@ import {
   type ReasoningEffortProfile
 } from './reasoning-effort'
 import {
+  resolveLocalModelCapabilities,
   type ModelProtocol,
   type ModelReasoningEffort,
   type OfficialVendorId
@@ -45,6 +46,7 @@ export const resolveProviderEffectiveModel = (
   requestedModel: string | undefined
 ): string | undefined => {
   if (!provider) return undefined
+  if (provider.type === 'custom' && provider.localModels?.length === 0) return undefined
 
   const availableModels = provider.models ?? []
   if (
@@ -135,11 +137,19 @@ export const resolveProviderReasoningEffortProfile = (
       })
     }
     case 'custom': {
-      const preset = provider.localModels
-        ? (provider.localModels.find(({ id }) => id === model)?.reasoningEffortPreset ??
-          'unsupported')
-        : provider.reasoningEffortPreset
-      return resolveReasoningEffortProfile(preset)
+      if (provider.localModels) {
+        const localModel = provider.localModels.find(({ id }) => id === model)
+        const synced = provider.modelCatalog?.models.find(({ id }) => id === model)
+        const effective = resolveLocalModelCapabilities(localModel, synced)
+        if (effective.reasoningEffortPreset !== undefined) {
+          return resolveReasoningEffortProfile(effective.reasoningEffortPreset)
+        }
+        if (effective.reasoningEffort) {
+          return reasoningProfileFromCapability(effective.reasoningEffort, { exact: true })
+        }
+        return { supported: false }
+      }
+      return resolveReasoningEffortProfile(provider.reasoningEffortPreset)
     }
   }
 

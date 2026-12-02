@@ -1,5 +1,6 @@
 /* Hallmark · component: translation controls · theme: existing Open-Science tokens */
 import { ErrorNotice } from '@/components/error-notice'
+import { DiagnosticDetails } from '@/components/diagnostic-details'
 import { Button } from '@/components/ui/button'
 import * as Dialog from '@/components/ui/dialog'
 import {
@@ -556,8 +557,7 @@ function TranslationSettingsFields({
                             options.agentModel.modelId ?? ''
                           )}
                         >
-                          {options.agentModel.modelId ?? options.agentModel.providerId} ·{' '}
-                          {t('Unavailable')}
+                          {options.agentModel.modelId ?? t('Model')} · {t('Unavailable')}
                         </SelectItem>
                       </TooltipTrigger>
                       <TooltipContent
@@ -1148,11 +1148,17 @@ export function PdfTranslationControls({
                 role={providerFailure ? 'status' : 'alert'}
                 tone={providerFailure ? 'teal' : 'amber'}
                 title={providerFailure ? undefined : t('Could not finish translation')}
-                errorCode={
-                  state.errorDetails ||
-                  (providerFailure?.status ? `HTTP ${providerFailure.status}` : undefined)
+                content={
+                  <DiagnosticDetails
+                    copyable
+                    detail={
+                      state.errorDetails?.trim() ||
+                      (providerFailure?.status
+                        ? `HTTP ${providerFailure.status}`
+                        : state.failure && `pdf-translation:${state.failure}`)
+                    }
+                  />
                 }
-                diagnosticsLabel={t('Details')}
                 description={
                   providerDescription ??
                   (state.failure === 'model-changed'

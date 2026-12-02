@@ -327,6 +327,78 @@ describe('ProviderAccountsModule', () => {
     }
   )
 
+  it.each([undefined, 'retired-model'])(
+    'does not probe an empty local catalog for model %s',
+    async (model) => {
+      await repository.setAgentFramework('open-science-agent')
+      const providerId = 'empty-magpie'
+      await repository.upsertProvider({
+        id: providerId,
+        type: 'custom',
+        name: 'Magpie',
+        baseUrl: 'http://127.0.0.1:3425/v1',
+        apiEndpoints: ['chat-completions'],
+        localPresetId: 'magpie',
+        localModels: [],
+        modelCatalog: { fetchedAt: 1, models: [] }
+      })
+      const http = vi.fn(async () => new Response(null, { status: 404 }))
+      vi.stubGlobal('fetch', http)
+      runAcpValidation = vi.fn(async () => ({ ok: false, category: 'network' as const }))
+      const before = await repository.getSettings()
+
+      await expect(module.validateProvider({ providerId, model })).resolves.toMatchObject({
+        ok: false,
+        category: 'model-not-found'
+      })
+      expect(http).not.toHaveBeenCalled()
+      expect(runAcpValidation).not.toHaveBeenCalled()
+      expect(await repository.getSettings()).toEqual(before)
+    }
+  )
+
+  it('clears a saved model-less failure on a successful local catalog model probe', async () => {
+    await repository.setAgentFramework('open-science-agent')
+    const providerId = 'recovered-magpie'
+    await repository.upsertProvider({
+      id: providerId,
+      type: 'custom',
+      name: 'Magpie',
+      baseUrl: 'http://127.0.0.1:3425/v1',
+      apiEndpoints: ['chat-completions'],
+      localPresetId: 'magpie',
+      model: 'available',
+      localModels: [{ id: 'available' }],
+      modelCatalog: { fetchedAt: 2, models: [{ id: 'available' }] },
+      lastValidationFailure: {
+        at: 1,
+        category: 'model-not-found',
+        target: { endpoint: 'chat-completions' }
+      }
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          id: 'probe',
+          object: 'chat.completion',
+          model: 'available',
+          choices: [
+            { index: 0, message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }
+          ]
+        })
+      )
+    )
+
+    await expect(module.validateProvider({ providerId })).resolves.toMatchObject({
+      ok: true,
+      applied: true
+    })
+    const [saved] = (await new SettingsRepository(dir).getSettings()).providers
+    expect(saved.lastValidatedTarget).toMatchObject({ model: 'available' })
+    expect(saved.lastValidationFailure).toBeUndefined()
+  })
+
   it.each(listAgentFrameworks())(
     'falls back once after arbitrary HTTP failure for $id',
     async (framework) => {

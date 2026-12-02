@@ -1,6 +1,10 @@
 import { expect, expectTypeOf, it, vi } from 'vitest'
 import { createProvider, type ClassificationModel, type ProviderConfiguration } from '../client'
-import { getProviderDefinition, getProviderModels } from '../providers'
+import {
+  getProviderDefinition,
+  getProviderModels,
+  resolveLocalModelCatalogOptions
+} from '../providers'
 import { getVendorModelIds } from './lookup'
 import type { ModelIdentity } from '../models/types'
 
@@ -588,6 +592,46 @@ it('snapshots an explicit discovery endpoint and retains per-call resource limit
     'https://first.test/models',
     'https://first.test/models'
   ])
+})
+
+it('forwards explicit discovery options alongside a custom discovery URL', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+    Response.json({
+      data: [
+        {
+          id: 'openai/gpt-5.4',
+          display_name: 'GPT-5.4',
+          context_window: 1_000_000,
+          max_output_tokens: 64_000,
+          reasoning: true,
+          reasoning_levels: ['low', 'medium', 'high'],
+          modalities: { input: ['text', 'image', 'video'] }
+        }
+      ]
+    })
+  )
+  const provider = createProvider({
+    id: 'custom',
+    fetch,
+    discovery: {
+      url: 'http://127.0.0.1:3425/v1/models',
+      options: resolveLocalModelCatalogOptions('magpie')
+    }
+  })
+  await expect(provider.listModels()).resolves.toMatchObject({
+    ok: true,
+    models: ['openai/gpt-5.4'],
+    catalog: [
+      {
+        id: 'openai/gpt-5.4',
+        name: 'GPT-5.4',
+        contextWindow: 1_000_000,
+        maxOutputTokens: 64_000,
+        supportsImageInput: true,
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'high'] }
+      }
+    ]
+  })
 })
 
 it.each(['custom', 'typesafe', 'local'])(

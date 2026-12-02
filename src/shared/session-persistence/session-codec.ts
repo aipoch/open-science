@@ -6,14 +6,11 @@ import {
   projectConversationMessage,
   resolveActiveConversationMessages
 } from '../conversation-graph'
+import { isReasoningEffort } from '../model-preference-contract'
 import { DEFAULT_PERMISSION_PROFILE, normalizePermissionProfile } from '../permission-profiles'
 import { projectActiveNestedDelegateActivities } from '../session-conversation-graph-materialization'
 import { packageOriginSchema } from '../session-package'
-import {
-  type AgentFrameworkId,
-  type SessionAgentConfiguration,
-  isReasoningEffort
-} from '../settings'
+import type { AgentFrameworkId, SessionAgentConfiguration } from '../settings'
 import { sanitizeConversationGraph } from './conversation-graph'
 import { sanitizeSessionDetailsGeneration } from './details'
 import { isHiddenControlMessage, isHumanUserMessage } from './message'
@@ -92,7 +89,8 @@ const sanitizeSessionResumeRecovery = (
   if (
     recovery.cause !== 'app-restart' &&
     recovery.cause !== 'cancelled' &&
-    recovery.cause !== 'connection-lost'
+    recovery.cause !== 'connection-lost' &&
+    recovery.cause !== 'notebook-authority-lost'
   ) {
     return undefined
   }

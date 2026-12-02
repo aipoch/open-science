@@ -49,6 +49,22 @@ function fixture(): PdfTranslationExtraction {
   }
 }
 
+it.each([
+  ['type 2 diabetes was more common in the intervention group (p = 0.01).', false],
+  ['if the variance is high, use the alternative; otherwise continue.', false],
+  ['const variance = samples.length;', true]
+] as const)('requires declaration or statement syntax before excluding prose: %s', (text, code) => {
+  const { source } = fixture(),
+    f = source.units[0].fragments[0]
+  const result = applyPdfContentFirstPolicy(
+    createPdfTranslationSource({
+      ...source,
+      units: [{ id: 'paragraph', source: text, fragments: [{ ...f, items: [{ index: 0, text }] }] }]
+    })
+  )
+  expect(Boolean(result.units[0].sourceOnly)).toBe(code)
+})
+
 function historical(): {
   snapshot: PdfTranslationLayoutSnapshot
   extraction: PdfTranslationExtraction

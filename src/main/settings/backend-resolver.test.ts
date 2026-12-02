@@ -162,6 +162,7 @@ const makeProtocolForwardingBridgeDouble = (index: number): ProtocolForwardingBr
 
 type HarnessOptions = {
   storageRoot?: string
+  skillRuntimeMcpEntryPath?: string
   settings?: StoredSettings
   frameworkOverride?: string
   connectorIds?: string[]
@@ -340,7 +341,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
     connectors,
     storageRoot: options.storageRoot ?? '/storage',
     userClaudeDir: '/user/.claude',
-    skillRuntimeMcpEntryPath: '/app/main.js',
+    skillRuntimeMcpEntryPath: options.skillRuntimeMcpEntryPath ?? '/app/main.js',
     readFrameworkOverride,
     createResponsesToChatCompletionsBridge,
     createNativeResponsesProxy,
@@ -2562,5 +2563,20 @@ describe('independent built-in harness route', () => {
     expectRuntimeNotStarted(h.runtime)
     await backend.providerTransportLease?.release()
     expect(h.protocolForwardingBridges[0].close).toHaveBeenCalledOnce()
+  })
+
+  it('launches the bundled Agent from its own entry while Skills keep the backend entry', async () => {
+    const backendEntry = join('/app', 'out', 'backend', 'index.cjs')
+    const h = makeHarness({
+      settings: makeSettings({ agentFrameworkId: 'open-science-agent' }),
+      skillRuntimeMcpEntryPath: backendEntry,
+      targetOverride: () => ({ configRevision: 1 })
+    })
+    const backend = await h.resolver.resolveActiveBackend()
+    expect(backend.executablePath).toBe(join('/app', 'out', 'backend', 'internal-agent.cjs'))
+    expect(backend.sessionOptions?.[OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]).toMatchObject({
+      entryPath: backendEntry
+    })
+    await backend.providerTransportLease?.release()
   })
 })

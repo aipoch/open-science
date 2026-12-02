@@ -188,7 +188,9 @@ type WorkspaceAgentRuntime = {
       expectedFrameworkId?: AgentFrameworkId
     }
   ) => Promise<AcpSteerFollowUpResult>
-  resumeInterruptedSession: (sessionId: string) => Promise<void>
+  resumeInterruptedSession: (
+    sessionId: string
+  ) => Promise<{ continued: boolean; resumeRecovery: ChatSession['resumeRecovery'] }>
   recoverCodexSession: (
     sessionId: string,
     action: 'restore-transport' | 'continue-with-current-setup'
@@ -484,7 +486,9 @@ const useOwnedWorkspaceAgentRuntime = (
     drainRuntimeEvents
   })
   const resumeInterruptedSession = useCallback(
-    (sessionId: string): Promise<void> => {
+    async (
+      sessionId: string
+    ): Promise<{ continued: boolean; resumeRecovery: ChatSession['resumeRecovery'] }> => {
       const selected = getSessionRuntimeSelection(sessionId)
       return lifecycleOwner.resume(runtime, sessionId, drainRuntimeEvents, {
         historyReplayDescriptor: getSessionHistoryReplayDescriptor(sessionId),
@@ -508,7 +512,9 @@ const useOwnedWorkspaceAgentRuntime = (
         sessionId,
         action,
         getSessionAgentTarget(sessionId),
-        () => resumeInterruptedSession(sessionId),
+        async () => {
+          await resumeInterruptedSession(sessionId)
+        },
         handleSendPreparationStateChange
       ),
     [getSessionAgentTarget, handleSendPreparationStateChange, resumeInterruptedSession, runtime]

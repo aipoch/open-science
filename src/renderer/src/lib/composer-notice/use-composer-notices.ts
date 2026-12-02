@@ -40,7 +40,7 @@ export const useComposerNotices = (input: {
       source: 'session',
       recoveryCause: recovery.cause,
       occurredAt: turn?.outcome.settledAt ?? 0,
-      blocksSend: true,
+      blocksSend: recovery.cause !== 'notebook-authority-lost',
       failure:
         !cancelled &&
         turn?.outcome.kind === 'interrupted' &&

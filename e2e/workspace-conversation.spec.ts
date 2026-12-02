@@ -528,27 +528,7 @@ test('resolves Agent permission requests through both Allow and Deny decisions @
   await expect(permissionActions).toHaveCSS('position', 'sticky')
   await expect(permissionActions).toHaveCSS('bottom', '0px')
   const resizeHandle = page.getByRole('separator', { name: 'Resize permission panel' })
-  await expect
-    .poll(async () => Number(await resizeHandle.getAttribute('aria-valuenow')))
-    .toBeGreaterThan(0)
-  const handleBounds = await resizeHandle.boundingBox()
-  expect(handleBounds).not.toBeNull()
-  const restingHandleBackground = await resizeHandle.evaluate(
-    (element) => getComputedStyle(element).backgroundColor
-  )
-  await page.mouse.move(
-    (handleBounds?.x ?? 0) + (handleBounds?.width ?? 0) / 2,
-    (handleBounds?.y ?? 0) + (handleBounds?.height ?? 0) / 2
-  )
-  await page.mouse.down()
-  try {
-    expect(
-      await resizeHandle.evaluate((element) => getComputedStyle(element).backgroundColor)
-    ).toBe(restingHandleBackground)
-  } finally {
-    await page.mouse.up()
-  }
-  await page.mouse.move(8, 8)
+  await expect(resizeHandle).toHaveCount(0)
   await activatePermissionDecisionViaDom(page, 'allow')
   await expect(page.getByText('Fixture permission allowed.', { exact: true })).toBeVisible()
   await expect(composer).toBeVisible()

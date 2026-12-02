@@ -420,7 +420,8 @@ type AcpRuntimeEventBase = {
   handoffFailure?: AcpHandoffFailure
   planProjection?: import('./session-plan/contract').ActivePlanProjection
   // Main-owned terminal classification, independent of provider error wording.
-  interruptionCause?: 'app-restart' | 'connection-lost' | 'terminal-commit-failed'
+  interruptionCause?:
+    'app-restart' | 'connection-lost' | 'notebook-authority-lost' | 'terminal-commit-failed'
   // Live-only release after bounded terminal persistence retries. Never written to Session JSON.
   terminalCommitFailure?: 'missing-record' | 'storage'
   terminalCommitError?: string

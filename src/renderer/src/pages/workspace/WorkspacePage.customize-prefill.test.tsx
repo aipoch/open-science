@@ -28,7 +28,7 @@ const panelSpecialistId = (): string | undefined =>
 const runtime = vi.hoisted(() => ({
   sendMessage: vi.fn(),
   cancelRun: vi.fn(),
-  resumeInterruptedSession: vi.fn(),
+  resumeInterruptedSession: vi.fn(async () => ({ continued: true, resumeRecovery: undefined })),
   deleteRuntimeSession: vi.fn(),
   respondToPermission: vi.fn()
 }))

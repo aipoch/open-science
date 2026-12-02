@@ -1,9 +1,10 @@
+import { isReasoningEffort } from '../model-preference-contract'
 import type {
   PersistedSideChat,
   PersistedSideChatLifecycle,
   PersistedSideChatRelay
 } from '../session-runtime-context'
-import { type AgentFrameworkId, isReasoningEffort } from '../settings'
+import type { AgentFrameworkId } from '../settings'
 import { SIDE_CHAT_MESSAGE_LIMIT } from '../side-chat'
 import type { SideChatEntry } from '../side-chat-entry-contract'
 import {

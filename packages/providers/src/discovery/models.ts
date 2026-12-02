@@ -50,6 +50,13 @@ const at = (value: unknown, path: string): unknown =>
     )
 const fieldValue = (item: unknown, rule: CatalogField): unknown => {
   if (typeof rule === 'string') return at(item, rule)
+  if ('anyOf' in rule) {
+    for (const candidate of rule.anyOf) {
+      const value = fieldValue(item, candidate)
+      if (value !== undefined && value !== null) return value
+    }
+    return undefined
+  }
   const value = at(item, rule.path)
   if (value === undefined || value === null) return undefined
   if ('supportedKeys' in rule)
@@ -58,6 +65,7 @@ const fieldValue = (item: unknown, rule: CatalogField): unknown => {
           .filter(([, v]) => at(v, 'supported') === true)
           .map(([k]) => k)
       : undefined
+  if (!Array.isArray(value) && typeof value !== 'string') return undefined
   const values = Array.isArray(value) ? value : [value]
   return values.some(
     (entry) =>
@@ -65,6 +73,8 @@ const fieldValue = (item: unknown, rule: CatalogField): unknown => {
       (entry === rule.includes || (rule.includes === 'image' && entry.startsWith('image/')))
   )
 }
+const rawEffort = (entry: unknown): unknown =>
+  typeof entry === 'string' ? entry : at(entry, 'effort')
 const PROTOCOL_PATHS: Record<ModelProtocol, string> = {
   'chat-completions': '/chat/completions',
   responses: '/responses',
@@ -81,10 +91,12 @@ const describe = (item: unknown, id: string, fields: CatalogMapping = {}): Catal
       if (Array.isArray(value)) {
         const values = [
           ...new Set(
-            value.filter(
-              (v): v is ModelReasoningEffort =>
-                typeof v === 'string' && CATALOG_EFFORTS.includes(v as ModelReasoningEffort)
-            )
+            value
+              .map(rawEffort)
+              .filter(
+                (v): v is ModelReasoningEffort =>
+                  typeof v === 'string' && CATALOG_EFFORTS.includes(v as ModelReasoningEffort)
+              )
           )
         ]
         model.reasoningEffort = values.length ? { supported: true, values } : { supported: false }
@@ -384,7 +396,7 @@ export const listProviderModels = async (
       }
     }
     if (
-      !catalog.size ||
+      (!catalog.size && (!options.allowEmpty || rawCount !== 0)) ||
       (options.knownModelsOnly && !target.knownModelIds?.some((id) => catalog.has(id))) ||
       (options.routes &&
         ![...catalog.values()].some((model) => Object.keys(model.routes ?? {}).length))

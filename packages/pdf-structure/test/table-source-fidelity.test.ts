@@ -16,6 +16,68 @@ const { populateTableCellText } = await import(
 const { refineMeasuredAssignedNumericSegments } = await import(
   pathToFileURL(resolve('resources/table/source-segments.mjs')).href
 )
+const { attachExactTableSourceItems } = await import(
+  pathToFileURL(resolve('resources/table/source-segments.mjs')).href
+)
+
+it('publishes whole source items when table cell rectangles and text match uniquely', () => {
+  const tokens = [
+    {
+      text: 'Age',
+      rect: [10, 10, 30, 20],
+      sourceItem: { pageNumber: 1, index: 4, text: 'Age' }
+    },
+    {
+      text: '42',
+      rect: [40, 10, 55, 20],
+      sourceItem: { pageNumber: 1, index: 5, text: '42' }
+    }
+  ]
+  const table = {
+    cells: [
+      { row: 0, column: 0, rowSpan: 1, colSpan: 1, text: 'Age', sourceRects: [[10, 10, 30, 20]] },
+      { row: 0, column: 1, rowSpan: 1, colSpan: 1, text: '42', sourceRects: [[40, 10, 55, 20]] }
+    ]
+  }
+  attachExactTableSourceItems(table, tokens)
+  expect(table.cells.map((cell) => cell.sourceItems)).toEqual([
+    [{ pageNumber: 1, index: 4, text: 'Age' }],
+    [{ pageNumber: 1, index: 5, text: '42' }]
+  ])
+})
+
+it('does not publish source items when a rectangle has duplicate or mismatched owners', () => {
+  const token = {
+    text: 'Value',
+    rect: [10, 10, 30, 20],
+    sourceItem: { pageNumber: 1, index: 4, text: 'Value' }
+  }
+  const table = {
+    cells: [
+      { row: 0, column: 0, rowSpan: 1, colSpan: 1, text: 'Value', sourceRects: [[10, 10, 30, 20]] },
+      { row: 0, column: 1, rowSpan: 1, colSpan: 1, text: 'Other', sourceRects: [[10, 10, 30, 20]] }
+    ]
+  }
+  attachExactTableSourceItems(table, [token])
+  expect(table.cells.every((cell) => cell.sourceItems === undefined)).toBe(true)
+})
+
+it.each(['sourceItems', 'sourceSegments'] as const)(
+  'respects an existing %s claim in another cell',
+  (field) => {
+    const origin = { pageNumber: 1, index: 17, text: 'Total' },
+      box = [0, 0, 10, 10],
+      fresh = { text: 'Total', sourceRects: [box] }
+    const table = {
+      cells: [
+        fresh,
+        { ...fresh, [field]: [field === 'sourceItems' ? origin : { ...origin, start: 0, end: 5 }] }
+      ]
+    }
+    attachExactTableSourceItems(table, [{ text: 'Total', rect: box, sourceItem: origin }])
+    expect(fresh).not.toHaveProperty('sourceItems')
+  }
+)
 
 it.each([
   'valid',

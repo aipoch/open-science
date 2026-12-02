@@ -3,7 +3,7 @@ import type { ChatSession } from '@/stores/session-store-contract'
 import { resolvePreparationNoticeBaseline } from '../../../../shared/session-persistence'
 
 type SessionRecoveryPresentation = {
-  cause: 'cancelled' | 'connection-lost' | 'app-restart'
+  cause: 'cancelled' | 'connection-lost' | 'app-restart' | 'notebook-authority-lost'
   error?: string
 }
 

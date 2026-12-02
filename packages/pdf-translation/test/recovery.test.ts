@@ -438,6 +438,9 @@ it.each([
 })
 
 it('rejects a translated standalone proper name', () => {
+  expect(
+    pdfTranslationDropsStandaloneProperName('Statistical Analysis Institute', '统计分析研究所')
+  ).toBe(true)
   expect(pdfTranslationDropsStandaloneProperName('Hugging Face', '抱抱脸')).toBe(true)
   expect(pdfTranslationDropsStandaloneProperName('Hugging Face', 'Hugging Face')).toBe(false)
   expect(

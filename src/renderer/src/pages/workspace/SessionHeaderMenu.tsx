@@ -33,6 +33,7 @@ const recipe = [
   { kind: 'action', action: 'new-side-chat' },
   { kind: 'action', action: 'fork' },
   { kind: 'action', action: 'research-explanation' },
+  { kind: 'action', action: 'view-artifacts' },
   { kind: 'separator' },
   {
     kind: 'submenu',

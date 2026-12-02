@@ -2,7 +2,11 @@ import { useEffect, useRef, useState } from 'react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import { LoaderCircle, Settings2, X, Zap } from 'lucide-react'
-import { OFFICIAL_VENDORS, type OfficialVendorId } from '@aipoch/providers'
+import {
+  OFFICIAL_VENDORS,
+  sameProviderCredentialScope,
+  type OfficialVendorId
+} from '@aipoch/providers'
 
 import { isSupportedClaudeCliVersion } from '../../../../shared/claude-runtime'
 import { describeInstallProgress } from '../settings/claude-install-progress'
@@ -14,6 +18,8 @@ import { CardContent, CardDescription, CardFooter, CardHeader } from '@/componen
 import { Separator } from '@/components/ui/separator'
 import type {
   ClaudeInstallResult,
+  ProviderView,
+  RefreshProviderModelsResult,
   UpsertProviderRequest,
   ValidateProviderResult,
   XaiOAuthDeviceAuthorization
@@ -111,6 +117,7 @@ type ProviderStepProps = {
   formValue: ProviderFormValue
   setFormValue: React.Dispatch<React.SetStateAction<ProviderFormValue>>
   providerId?: string
+  savedLocalProvider?: ProviderView
   onProviderSaved?: (id: string | undefined) => void
   onBack: () => void
   onAdvance: () => void
@@ -220,6 +227,7 @@ const ProviderStep = ({
   formValue,
   setFormValue,
   providerId: savedProviderId,
+  savedLocalProvider,
   onProviderSaved,
   onBack,
   onAdvance,
@@ -317,6 +325,10 @@ const ProviderStep = ({
   const [isContinuing, setIsContinuing] = useState(false)
   const [isRefreshingModels, setIsRefreshingModels] = useState(false)
   const [catalogError, setCatalogError] = useState<string>()
+  const [catalogPreview, setCatalogPreview] = useState<{
+    signature: string
+    result: RefreshProviderModelsResult
+  }>()
   const busy = operation.pending
   const quickBusy = busy || isSaving
   const mounted = useRef(false)
@@ -448,23 +460,59 @@ const ProviderStep = ({
     })
   }, [agentFrameworkId, customApiEndpoint, setFormValue])
 
-  // Required fields must be filled before the draft can be tested.
-  const formErrors = getProviderFormErrors(formValue)
+  const credentialSource =
+    savedLocalProvider && sameProviderCredentialScope(savedLocalProvider, formValue)
+      ? savedLocalProvider
+      : undefined
+  const catalogSource =
+    !formValue.key &&
+    credentialSource?.localPresetId === formValue.localPresetId &&
+    credentialSource?.baseUrl?.trim() === formValue.baseUrl.trim()
+      ? credentialSource
+      : undefined
+  const localCatalogSignature = JSON.stringify([
+    savedProviderId,
+    formValue.localPresetId,
+    formValue.baseUrl,
+    formValue.key
+  ])
+  const visibleCatalogPreview =
+    catalogPreview?.signature === localCatalogSignature ? catalogPreview.result : undefined
+  const visibleCatalog = visibleCatalogPreview?.catalog ?? catalogSource?.modelCatalog
+  const formErrors = getProviderFormErrors(formValue, {
+    hasStoredKey: credentialSource?.hasKey,
+    modelCatalog: visibleCatalog
+  })
 
   const handleRefreshModels = async (): Promise<void> => {
     if (!operation.begin()) return
     setIsRefreshingModels(true)
     setCatalogError(undefined)
+    const signature = localCatalogSignature
     try {
-      const result = await refreshProviderModels({ draft: toUpsertRequest(formValue) })
+      const result = await refreshProviderModels({
+        providerId: savedProviderId,
+        draft: {
+          ...toUpsertRequest(formValue),
+          catalogDraftToken: visibleCatalogPreview?.draftToken
+        }
+      })
       if (!mounted.current) return
       if (!result.ok) {
         setCatalogError(modelCatalogErrorMessage(result.code, t))
         return
       }
+      setCatalogPreview({ signature, result })
       setFormValue((current) => ({
         ...current,
-        localModels: mergeLocalModels(current.localModels ?? [], result.models ?? [])
+        localModels: mergeLocalModels(
+          current.localModels ?? [],
+          result.catalog?.models ?? result.models ?? [],
+          current.syncedLocalModels ??
+            savedLocalProvider?.modelCatalog?.models ??
+            savedLocalProvider?.syncedLocalModelIds?.map((id) => ({ id }))
+        ),
+        syncedLocalModels: result.catalog?.models
       }))
     } catch {
       if (mounted.current) setCatalogError(modelCatalogErrorMessage(undefined, t))
@@ -550,7 +598,7 @@ const ProviderStep = ({
   ): Promise<void> => {
     if (!canContinue) return
     const value = valueOverride ?? formValue
-    const valueFormErrors = getProviderFormErrors(value)
+    const valueFormErrors = valueOverride ? getProviderFormErrors(valueOverride) : formErrors
     // First submit attempt surfaces any missing required fields instead of testing an incomplete draft.
     if (hasProviderFormErrors(valueFormErrors)) {
       setShowProviderErrors(true)
@@ -782,10 +830,18 @@ const ProviderStep = ({
       }
 
       const isKilo = providerValue.type === 'official' && providerValue.vendorId === 'kilo'
-      const request = toUpsertRequest(
-        providerValue,
-        (isKilo ? existingKiloId : undefined) ?? savedProviderId
-      )
+      const catalogDraftToken = providerValue.localPresetId
+        ? visibleCatalogPreview?.draftToken
+        : undefined
+      const request = {
+        ...toUpsertRequest(providerValue, (isKilo ? existingKiloId : undefined) ?? savedProviderId),
+        // A catalog preview is bound to the revision it refreshed; direct saves reuse the onboarding draft baseline.
+        expectedConfigRevision:
+          providerValue.localPresetId && savedLocalProvider && !catalogDraftToken
+            ? (savedLocalProvider.configRevision ?? 0)
+            : undefined,
+        catalogDraftToken
+      }
       const quickKey = variant === 'quick' && value.type === 'official'
       const explicitImport = variant === 'quick' && value.type === 'codex-shared'
       const { providerId, validation } = quickKey
@@ -797,6 +853,10 @@ const ProviderStep = ({
       // Persistence survives Back even though this page's permission to navigate does not.
       if (providerId) onProviderSaved?.(providerId)
       if (!mounted.current) return
+      if (providerId && providerValue.localPresetId) {
+        setCatalogPreview(undefined)
+        if (providerValue.key) setFormValue((current) => ({ ...current, key: '' }))
+      }
 
       // A validation superseded by a newer test (or a provider removed/edited mid-test) reports its
       // outcome but was not recorded; do not finish onboarding on a result the stored provider never
@@ -1581,13 +1641,20 @@ const ProviderStep = ({
                 key={savedProviderId ?? 'new-provider'}
                 value={formValue}
                 onChange={(patch) => {
-                  if ('baseUrl' in patch || 'localPresetId' in patch || 'key' in patch)
+                  if ('baseUrl' in patch || 'localPresetId' in patch || 'key' in patch) {
                     setCatalogError(undefined)
+                    setCatalogPreview(undefined)
+                  }
                   setFormValue((current) => ({ ...current, ...patch, providerFormTouched: true }))
                 }}
                 errors={showProviderErrors ? formErrors : undefined}
                 disabled={isSaving || isContinuing || isRefreshingModels}
                 onRefreshModels={formValue.localPresetId ? handleRefreshModels : undefined}
+                hasStoredKey={credentialSource?.hasKey}
+                modelCatalog={visibleCatalog}
+                modelCatalogStatus={
+                  visibleCatalogPreview?.catalogStatus ?? catalogSource?.modelCatalogStatus
+                }
                 isRefreshingModels={isRefreshingModels}
                 catalogError={catalogError}
                 encryptionAvailable={encryptionAvailable}

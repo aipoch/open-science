@@ -16,6 +16,7 @@ import {
   getOfficialVendor,
   configuredProviderConnectionKind,
   isVendorModelMultimodal,
+  resolveLocalModelCapabilities,
   resolveVendorBaseUrl,
   resolveVendorChatCompletionsBaseUrl,
   resolveVendorResponsesBaseUrl,
@@ -153,6 +154,9 @@ class ProviderRuntimeProjectionOwner {
       ...(provider.manualConnection && { manualConnection: provider.manualConnection }),
       ...(provider.localPresetId && { localPresetId: provider.localPresetId }),
       ...(provider.localModels && { localModels: provider.localModels }),
+      ...(provider.localPresetId &&
+        !provider.modelCatalog &&
+        provider.fetchedModels && { syncedLocalModelIds: provider.fetchedModels }),
       ...(provider.manualModels && { manualModels: provider.manualModels }),
       models: this.availableModels(
         needsKey && provider.vendorId === 'kilo' ? { ...provider, keyRef: undefined } : provider
@@ -269,6 +273,7 @@ class ProviderRuntimeProjectionOwner {
           : undefined
     if (
       (storedProvider.modelCatalog && pinned && !availableModels.includes(pinned)) ||
+      (storedProvider.type === 'custom' && storedProvider.localModels?.length === 0) ||
       (storedProvider.type === 'lab' && availableModels.length === 0)
     ) {
       throw new Error(
@@ -416,12 +421,13 @@ class ProviderRuntimeProjectionOwner {
         throw new Error(error)
       }
     }
-    const key =
+    const storedKey =
       provider.type === 'xai-subscription'
         ? undefined
         : provider.keyRef
           ? tryDecryptKey(provider.keyRef)
           : undefined
+    const key = provider.localPresetId ? storedKey?.trim() || undefined : storedKey
     if (isXaiSubscriptionProvider(provider.type)) {
       const model = modelOverride ?? provider.model ?? defaultVendorModel('xai')
       return {
@@ -468,13 +474,18 @@ class ProviderRuntimeProjectionOwner {
     }
 
     const model = modelOverride ?? provider.model
+    const localCapabilities =
+      provider.type === 'custom' && provider.localModels
+        ? resolveLocalModelCapabilities(
+            provider.localModels.find(({ id }) => id === model),
+            provider.modelCatalog?.models.find(({ id }) => id === model)
+          )
+        : undefined
     // Hand-entered Claude subscription overrides retain their engine-specific context syntax.
     const contextWindow =
       provider.type === 'custom'
         ? resolveCustomModelContextWindow(
-            provider.localModels
-              ? provider.localModels.find(({ id }) => id === model)?.contextWindow
-              : provider.contextWindow
+            localCapabilities ? localCapabilities.contextWindow : provider.contextWindow
           )
         : isClaudeSubscriptionProvider(provider.type)
           ? /\[1m\]$/i.test(model ?? '')
@@ -483,6 +494,14 @@ class ProviderRuntimeProjectionOwner {
           : isCodexSubscriptionProvider(provider.type)
             ? getOfficialVendor('openai')?.models.find((entry) => entry.id === model)?.contextWindow
             : undefined
+    const maxInputTokens =
+      provider.type === 'custom'
+        ? (localCapabilities?.maxInputTokens ?? provider.maxInputTokens)
+        : undefined
+    const maxOutputTokens =
+      provider.type === 'custom'
+        ? (localCapabilities?.maxOutputTokens ?? provider.maxOutputTokens)
+        : undefined
     return {
       type: provider.type,
       ...(provider.codexAuthMode === undefined ? {} : { codexAuthMode: provider.codexAuthMode }),
@@ -494,15 +513,11 @@ class ProviderRuntimeProjectionOwner {
       ...(allowInsecureHttp ? { allowInsecureHttp: true } : {}),
       model,
       ...(contextWindow === undefined ? {} : { contextWindow }),
-      ...(provider.type === 'custom' && provider.maxInputTokens !== undefined
-        ? { maxInputTokens: provider.maxInputTokens }
-        : {}),
-      ...(provider.type === 'custom' && provider.maxOutputTokens !== undefined
-        ? { maxOutputTokens: provider.maxOutputTokens }
-        : {}),
+      ...(maxInputTokens === undefined ? {} : { maxInputTokens }),
+      ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
       key,
       apiEndpoints: this.resolveProviderApiEndpoints(provider, model),
-      supportsImageInput: this.providerSupportsImageInput(provider, modelOverride),
+      supportsImageInput: this.providerSupportsImageInput(provider, model),
       ...(provider.type === 'custom'
         ? { reasoningEffortTransport: provider.reasoningEffortTransport }
         : {})
@@ -574,7 +589,19 @@ class ProviderRuntimeProjectionOwner {
     if (isCodexSubscriptionProvider(provider.type)) return true
     if (isClaudeSubscriptionProvider(provider.type)) return true
     if (isXaiSubscriptionProvider(provider.type)) return true
-    if (provider.type === 'custom') return provider.supportsImageInput === true
+    if (provider.type === 'custom') {
+      if (provider.localModels) {
+        const selectedModel = activeModel ?? provider.model
+        if (!selectedModel) return false
+        return (
+          resolveLocalModelCapabilities(
+            provider.localModels.find(({ id }) => id === selectedModel),
+            provider.modelCatalog?.models.find(({ id }) => id === selectedModel)
+          ).supportsImageInput === true
+        )
+      }
+      return provider.supportsImageInput === true
+    }
     if (provider.type === 'official' && provider.vendorId) {
       const catalog = resolveOfficialModelCatalog(provider)
       const model =

@@ -91,8 +91,10 @@ const composeAcpRuntimeBaseOwners = (options: AcpRuntimeOptions) => {
   const artifactRunRegistry = options.artifacts
     ? (options.artifacts.runRegistry ?? new ArtifactRunRegistry())
     : undefined
+  // Shared delegate runtimes receive an Artifact handoff per Attempt. Only root runtimes open turns.
   const artifactTurns =
     options.artifacts &&
+    !options.delegateSessions &&
     !options.artifacts.currentRunFile &&
     artifactRepository &&
     artifactRunRegistry

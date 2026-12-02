@@ -51,7 +51,9 @@
     "src/renderer/src/components/ui/zoom-controls.tsx",
     "src/renderer/src/components/image-error-notice.tsx",
     "src/renderer/src/components/notices/ComposerNoticeSlot.tsx",
-    "src/renderer/src/components/notices/composer-notice-catalog.ts"
+    "src/renderer/src/components/notices/composer-notice-catalog.ts",
+    "src/renderer/src/lib/global-observer-skip.ts",
+    "src/renderer/src/lib/global-observer-skip.test.ts"
   ],
   "interfacePaths": [
     "src/renderer/src/components/ui/badge.tsx",
@@ -131,7 +133,8 @@
     "src/renderer/src/components/react-bits/ProviderSilkBackground.tsx",
     "src/renderer/src/components/image-error-notice.tsx",
     "src/renderer/src/components/notices/ComposerNoticeSlot.tsx",
-    "src/renderer/src/components/notices/composer-notice-catalog.ts"
+    "src/renderer/src/components/notices/composer-notice-catalog.ts",
+    "src/renderer/src/lib/global-observer-skip.ts"
   ],
   "consumerModules": [],
   "testFiles": {
@@ -146,7 +149,8 @@
       "src/renderer/src/components/ui/resizable.test.tsx",
       "src/renderer/src/components/ui/use-retained-dialog-value.test.tsx",
       "src/renderer/src/components/ui/split-button.test.tsx",
-      "src/renderer/src/components/react-bits/ProviderSilkBackground.render.test.tsx"
+      "src/renderer/src/components/react-bits/ProviderSilkBackground.render.test.tsx",
+      "src/renderer/src/lib/global-observer-skip.test.ts"
     ],
     "contract": ["src/main/host-layer-dependencies.architecture.test.ts"],
     "consumer": [

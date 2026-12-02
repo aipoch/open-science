@@ -75,6 +75,7 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import { PdfTranslationEditions } from './PdfTranslationEditions'
+import { DiagnosticDetails } from '@/components/diagnostic-details'
 
 import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
@@ -4441,6 +4442,11 @@ const PdfReaderContent = ({
       }}
     />
   )
+  const canRetryFixedPdfLayout =
+    !switchingEdition &&
+    translationStatus !== 'running' &&
+    translatedDocument.state.status === 'ready' &&
+    translatedDocument.unfilledUnitIds.length > 0
   const pdfRefreshControl =
     supportsTranslatedPdf &&
     (outputLayout === 'reflow'
@@ -4448,7 +4454,9 @@ const PdfReaderContent = ({
         Boolean(currentTranslation?.units.length || translation?.failedUnitIds?.length) &&
         (translatedDocument.state.status !== 'error' || canRetryPdfGeneration)
       : pairedDocument &&
-        (translatedDocument.updateAvailable || translatedDocument.state.status === 'loading')) ? (
+        (translatedDocument.updateAvailable ||
+          translatedDocument.state.status === 'loading' ||
+          canRetryFixedPdfLayout)) ? (
       <TooltipProvider delayDuration={100}>
         <Tooltip>
           <TooltipTrigger asChild>
@@ -4508,14 +4516,6 @@ const PdfReaderContent = ({
       role="alert"
       className="m-4"
       title={t('Could not prepare translated PDF')}
-      diagnosticsLabel={t('Details')}
-      errorCode={[
-        `[pdf-generation:${translatedDocument.state.failure.code}]`,
-        translatedDocument.state.details,
-        translatedDocument.state.unitId ? `unit=${translatedDocument.state.unitId}` : undefined
-      ]
-        .filter(Boolean)
-        .join('\n')}
       secondaryButton={
         translatedDocument.state.failure.pageNumber
           ? {
@@ -4592,6 +4592,19 @@ const PdfReaderContent = ({
                 ? t('Text translations are kept. Retrying PDF generation does not call the model.')
                 : t('Text translations remain available.')}
           </p>
+          <DiagnosticDetails
+            copyable
+            displayCode={`pdf-generation:${translatedDocument.state.failure.code}`}
+            detail={[
+              `pdf-generation:${translatedDocument.state.failure.code}`,
+              translatedDocument.state.details,
+              translatedDocument.state.unitId
+                ? `unit=${translatedDocument.state.unitId}`
+                : undefined
+            ]
+              .filter(Boolean)
+              .join('\n')}
+          />
         </div>
       }
       primaryButton={

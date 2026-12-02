@@ -497,6 +497,13 @@ const composeAcpRuntimePromptOwners = (
       },
       commitNotebookDispatch: (appSessionId) =>
         base.sessionCapabilities.commitNotebookDispatch(appSessionId),
+      notebookInterruptionCause: (request, outcome) =>
+        notebookExecutionIntent(request)?.refusalReason ===
+          'originating-execution-context-unavailable' &&
+        (outcome.kind === 'not-dispatched' ||
+          (outcome.kind === 'stopped' && outcome.response.stopReason === 'cancelled'))
+          ? 'notebook-authority-lost'
+          : undefined,
       prepareNotebookIntent: (request, mode, signal) => {
         const notebook = options.notebook
         if (!notebook) return
@@ -749,7 +756,12 @@ const composeAcpRuntimePromptOwners = (
                 level: event.level ?? 'info'
               } as AcpRuntimeEvent
               await options.runtimeSessions!.commitTerminal(durableEvent, (published) =>
-                session.publication.pushEvent(published)
+                session.publication.pushEvent({
+                  ...published,
+                  ...(durableEvent.interruptionCause === 'notebook-authority-lost'
+                    ? { interruptionCause: 'notebook-authority-lost' as const }
+                    : {})
+                })
               )
             },
             retryTerminalCommits: (sessionId: string) =>

@@ -1288,69 +1288,78 @@ describe('workspace runtime events', () => {
     expect(useSessionStore.getState().sessions[0].failure?.category).toBe('internal')
   })
 
-  it('retains a cancelled prompt as an interrupted turn instead of completing it', async () => {
-    const promptMessageId = useSessionStore.getState().sessions[0].activeRun?.promptMessageId
-    await applyWorkspaceRuntimeEvent(
-      createEvent({
-        id: 'event-1',
-        role: 'assistant',
-        messageId: 'assistant-message-1',
-        text: 'I will search PubMed now.'
-      })
-    )
+  it.each([undefined, 'notebook-authority-lost'] as const)(
+    'retains a cancelled prompt and its interruption cause (%s) instead of completing it',
+    async (interruptionCause) => {
+      const promptMessageId = useSessionStore.getState().sessions[0].activeRun?.promptMessageId
+      await applyWorkspaceRuntimeEvent(
+        createEvent({
+          id: 'event-1',
+          role: 'assistant',
+          messageId: 'assistant-message-1',
+          text: 'I will search PubMed now.'
+        })
+      )
 
-    await applyWorkspaceRuntimeEvent(
-      createEvent({
-        id: 'event-2',
-        kind: 'stop',
-        text: 'cancelled',
+      await applyWorkspaceRuntimeEvent(
+        createEvent({
+          id: 'event-2',
+          kind: 'stop',
+          text: 'cancelled',
+          interruptionCause,
+          turnUsage: { inputTokens: 31, cacheTokens: 15, outputTokens: 14, turnCount: 2 },
+          modelCallUsage: [
+            {
+              id: 'prompt-message:model-call:0',
+              index: 0,
+              inputTokens: 19,
+              cacheTokens: 8,
+              outputTokens: 5
+            },
+            {
+              id: 'prompt-message:model-call:1',
+              index: 1,
+              inputTokens: 12,
+              cacheTokens: 7,
+              outputTokens: 9
+            }
+          ]
+        })
+      )
+
+      const session = useSessionStore.getState().sessions[0]
+      expect(session.status).toBe('error')
+      expect(session.activeRun).toBeUndefined()
+      expect(session.resumeRecovery).toMatchObject({
+        kind: 'resume-required',
+        cause: interruptionCause ?? 'cancelled',
+        promptMessageId
+      })
+      expect(toPersistedSession(session).resumeRecovery).toMatchObject({
+        kind: 'resume-required',
+        cause: interruptionCause ?? 'cancelled',
+        promptMessageId
+      })
+      expect(session.messages[0]).toMatchObject({ id: promptMessageId, interrupted: true })
+      expect(session.messages[1]).toMatchObject({
+        content: 'I will search PubMed now.',
+        status: 'error',
         turnUsage: { inputTokens: 31, cacheTokens: 15, outputTokens: 14, turnCount: 2 },
         modelCallUsage: [
-          {
-            id: 'prompt-message:model-call:0',
-            index: 0,
-            inputTokens: 19,
-            cacheTokens: 8,
-            outputTokens: 5
-          },
-          {
-            id: 'prompt-message:model-call:1',
-            index: 1,
-            inputTokens: 12,
-            cacheTokens: 7,
-            outputTokens: 9
-          }
+          expect.objectContaining({ id: 'prompt-message:model-call:0', index: 0 }),
+          expect.objectContaining({ id: 'prompt-message:model-call:1', index: 1 })
         ]
       })
-    )
-
-    const session = useSessionStore.getState().sessions[0]
-    expect(session.status).toBe('error')
-    expect(session.activeRun).toBeUndefined()
-    expect(session.resumeRecovery).toMatchObject({
-      kind: 'resume-required',
-      cause: 'cancelled',
-      promptMessageId
-    })
-    expect(session.messages[0]).toMatchObject({ id: promptMessageId, interrupted: true })
-    expect(session.messages[1]).toMatchObject({
-      content: 'I will search PubMed now.',
-      status: 'error',
-      turnUsage: { inputTokens: 31, cacheTokens: 15, outputTokens: 14, turnCount: 2 },
-      modelCallUsage: [
-        expect.objectContaining({ id: 'prompt-message:model-call:0', index: 0 }),
-        expect.objectContaining({ id: 'prompt-message:model-call:1', index: 1 })
-      ]
-    })
-    expect(toPersistedSession(session).messages[1]).toMatchObject({
-      turnUsage: { inputTokens: 31, cacheTokens: 15, outputTokens: 14, turnCount: 2 },
-      modelCallUsage: [
-        expect.objectContaining({ id: 'prompt-message:model-call:0', index: 0 }),
-        expect.objectContaining({ id: 'prompt-message:model-call:1', index: 1 })
-      ]
-    })
-    expect(session.messages[1].completedAt).toBeUndefined()
-  })
+      expect(toPersistedSession(session).messages[1]).toMatchObject({
+        turnUsage: { inputTokens: 31, cacheTokens: 15, outputTokens: 14, turnCount: 2 },
+        modelCallUsage: [
+          expect.objectContaining({ id: 'prompt-message:model-call:0', index: 0 }),
+          expect.objectContaining({ id: 'prompt-message:model-call:1', index: 1 })
+        ]
+      })
+      expect(session.messages[1].completedAt).toBeUndefined()
+    }
+  )
 
   it('keeps both cancelled and resumed-completed context points on the owning prompt', async () => {
     const promptMessageId = useSessionStore.getState().sessions[0].activeRun?.promptMessageId

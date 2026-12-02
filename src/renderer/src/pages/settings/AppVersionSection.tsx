@@ -365,7 +365,9 @@ const AppVersionSection = ({
                     <span className="relative z-10">
                       {status.state === 'ready'
                         ? status.applyKind === 'restart'
-                          ? t('Restart to update')
+                          ? status.retryInstallation
+                            ? t('Retry')
+                            : t('Restart to update')
                           : t('Open installer')
                         : isDownloading
                           ? t('View details')
