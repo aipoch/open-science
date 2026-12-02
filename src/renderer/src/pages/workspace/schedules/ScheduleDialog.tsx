@@ -1,6 +1,6 @@
 import { parseApplicationCommandError } from '../../../../../shared/application-command-contract'
 import { scheduleErrorText, scheduleReasonText } from './schedule-reason'
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
@@ -122,13 +122,82 @@ function ScheduleSelect({
   )
 }
 
+function ScheduleTimePickerColumns({
+  hour,
+  minute,
+  onValueChange
+}: {
+  hour: string
+  minute: string
+  onValueChange: (value: string) => void
+}): React.JSX.Element {
+  const { t } = useTranslation()
+  const listRefs = useRef<Array<HTMLDivElement | null>>([])
+
+  useLayoutEffect(() => {
+    for (const list of listRefs.current) {
+      const checked = list?.querySelector<HTMLElement>('[data-state="checked"]')
+      if (list && checked) {
+        list.scrollTop = Math.max(0, checked.offsetTop - list.offsetTop - 64)
+      }
+    }
+  }, [])
+
+  return (
+    <div className="grid min-h-0 flex-1 grid-cols-2 gap-2">
+      {[
+        { label: t('Hours'), count: 24, value: hour },
+        { label: t('Minutes'), count: 60, value: minute }
+      ].map((column, index) => (
+        <div key={column.label} className="flex min-h-0 min-w-0 flex-col">
+          <div className="shrink-0 pb-2 text-center text-xs text-muted-foreground">
+            {column.label}
+          </div>
+          <RadioGroup.Root
+            ref={(node) => {
+              listRefs.current[index] = node
+            }}
+            aria-label={column.label}
+            orientation="vertical"
+            value={column.value}
+            onValueChange={(part) =>
+              onValueChange(index === 0 ? `${part}:${minute || '00'}` : `${hour || '00'}:${part}`)
+            }
+            className="scrollbar-auto-hide min-h-0 max-h-44 flex-1 space-y-1 overflow-y-auto overscroll-contain"
+          >
+            {Array.from({ length: column.count }, (_, number) => {
+              const part = String(number).padStart(2, '0')
+              return (
+                <RadioGroup.Item
+                  key={part}
+                  value={part}
+                  onFocus={() =>
+                    onValueChange(
+                      index === 0 ? `${part}:${minute || '00'}` : `${hour || '00'}:${part}`
+                    )
+                  }
+                  className="relative flex h-8 w-full shrink-0 items-center justify-center rounded-md text-sm tabular-nums hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-[state=checked]:bg-primary/10 data-[state=checked]:font-semibold data-[state=checked]:text-primary"
+                >
+                  {part}
+                </RadioGroup.Item>
+              )
+            })}
+          </RadioGroup.Root>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function ScheduleTimeInput({
   value,
   onValueChange,
+  portalContainer,
   ...props
 }: Omit<React.ComponentProps<typeof Input>, 'value' | 'onChange'> & {
   value: string
   onValueChange: (value: string) => void
+  portalContainer?: HTMLElement | null
 }): React.JSX.Element {
   const { t } = useTranslation()
   const [hour = '00', minute = '00'] = value.split(':')
@@ -153,51 +222,14 @@ function ScheduleTimeInput({
             <Clock3 className="size-3.5" />
           </Button>
         </PopoverTrigger>
-        <PopoverContent align="end" className="w-40 rounded-xl p-2" aria-label={t('Choose time')}>
-          <div className="grid grid-cols-2 gap-2">
-            {[
-              { label: t('Hours'), count: 24, value: hour },
-              { label: t('Minutes'), count: 60, value: minute }
-            ].map((column, index) => (
-              <div key={column.label} className="min-w-0">
-                <div className="pb-2 text-center text-xs text-muted-foreground">{column.label}</div>
-                <RadioGroup.Root
-                  aria-label={column.label}
-                  orientation="vertical"
-                  value={column.value}
-                  onValueChange={(part) =>
-                    onValueChange(
-                      index === 0 ? `${part}:${minute || '00'}` : `${hour || '00'}:${part}`
-                    )
-                  }
-                  className="scrollbar-auto-hide max-h-44 space-y-1 overflow-y-auto overscroll-contain"
-                >
-                  {Array.from({ length: column.count }, (_, number) => {
-                    const part = String(number).padStart(2, '0')
-                    return (
-                      <RadioGroup.Item
-                        key={part}
-                        value={part}
-                        onFocus={() =>
-                          onValueChange(
-                            index === 0 ? `${part}:${minute || '00'}` : `${hour || '00'}:${part}`
-                          )
-                        }
-                        ref={(node) => {
-                          if (node && part === column.value)
-                            node.parentElement!.scrollTop =
-                              node.offsetTop - node.parentElement!.offsetTop - 64
-                        }}
-                        className="relative flex h-8 w-full shrink-0 items-center justify-center rounded-md text-sm tabular-nums hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-[state=checked]:bg-primary/10 data-[state=checked]:font-semibold data-[state=checked]:text-primary"
-                      >
-                        {part}
-                      </RadioGroup.Item>
-                    )
-                  })}
-                </RadioGroup.Root>
-              </div>
-            ))}
-          </div>
+        <PopoverContent
+          container={portalContainer}
+          collisionBoundary={portalContainer ?? undefined}
+          align="end"
+          className="flex max-h-[var(--radix-popover-content-available-height)] w-40 flex-col overflow-hidden rounded-xl p-2"
+          aria-label={t('Choose time')}
+        >
+          <ScheduleTimePickerColumns hour={hour} minute={minute} onValueChange={onValueChange} />
         </PopoverContent>
       </Popover>
     </div>
@@ -316,6 +348,7 @@ function ScheduleEditor({
       s.projectId === projectId && !s.packageOrigin && !s.isPending && s.archivedAt === undefined
   )
   const [conversationPickerOpen, setConversationPickerOpen] = useState(false)
+  const [dialogContent, setDialogContent] = useState<HTMLDivElement | null>(null)
   const [sessionId, setSession] = useState<string | null>(
     task ? task.target.sessionId : (initialSessionId ?? null)
   )
@@ -724,6 +757,7 @@ function ScheduleEditor({
       <Dialog.Portal>
         <Dialog.Overlay className={dialogOverlayClassName} />
         <Dialog.Content
+          ref={setDialogContent}
           aria-describedby={undefined}
           className={dialogPanelClassName(
             'flex w-[min(620px,calc(100vw-2rem))] flex-col overflow-hidden p-0'
@@ -1038,6 +1072,8 @@ function ScheduleEditor({
                                 </Button>
                               </PopoverTrigger>
                               <PopoverContent
+                                container={dialogContent}
+                                collisionBoundary={dialogContent ?? undefined}
                                 align="start"
                                 className="flex max-h-[var(--radix-popover-content-available-height)] w-[var(--radix-popover-trigger-width)] flex-col overflow-hidden p-1"
                               >
@@ -1131,6 +1167,7 @@ function ScheduleEditor({
                               aria-label={t('Time')}
                               value={time}
                               onValueChange={setTime}
+                              portalContainer={dialogContent}
                             />
                           ) : (
                             <Input

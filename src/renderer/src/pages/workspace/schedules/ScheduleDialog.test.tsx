@@ -287,3 +287,78 @@ it('saves a name-only edit while the final dated run waits for admission', async
     else Reflect.deleteProperty(window, 'api')
   }
 })
+
+it('mounts the time picker inside the dialog scroll boundary and keeps wheel scrolling enabled', async () => {
+  const task: ScheduleView = {
+    id: 'scroll-picker',
+    revision: 1,
+    target: { projectId: 'p', sessionId: null, agentFrameId: null, messageBranchId: null },
+    originPromptId: null,
+    pausedAt: null,
+    finishedAt: null,
+    pauseReason: null,
+    nextDueAt: Date.now() + 86400000,
+    draft: {
+      name: 'Scroll test',
+      rule: { kind: 'daily', time: '09:00', timeZone: 'UTC' },
+      action: { kind: 'send_session_message', message: 'Check' }
+    }
+  }
+  render(<ScheduleDialog projectId="p" task={task} onClose={() => {}} onSaved={() => {}} />)
+  const editor = screen.getByRole('dialog', { name: 'Edit task' })
+  fireEvent.click(screen.getByRole('button', { name: 'Choose time' }))
+  const picker = await screen.findByRole('dialog', { name: 'Choose time' })
+  expect(editor.contains(picker)).toBe(true)
+
+  const hours = screen.getByRole('radiogroup', { name: 'Hours' })
+  hours.style.overflowY = 'auto'
+  Object.defineProperties(hours, {
+    scrollHeight: { configurable: true, value: 800 },
+    clientHeight: { configurable: true, value: 176 },
+    scrollTop: { configurable: true, writable: true, value: 100 }
+  })
+
+  const hourOption = hours.querySelector('[role="radio"]')!
+  const insideWheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 120 })
+  hourOption.dispatchEvent(insideWheel)
+  expect(insideWheel.defaultPrevented).toBe(false)
+
+  const outsideWheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 120 })
+  document.body.dispatchEvent(outsideWheel)
+  expect(outsideWheel.defaultPrevented).toBe(true)
+})
+
+it('preserves user scroll position in time picker columns across hour selection and rerenders', async () => {
+  const task: ScheduleView = {
+    id: 'preserve-scroll',
+    revision: 1,
+    target: { projectId: 'p', sessionId: null, agentFrameId: null, messageBranchId: null },
+    originPromptId: null,
+    pausedAt: null,
+    finishedAt: null,
+    pauseReason: null,
+    nextDueAt: Date.now() + 86400000,
+    draft: {
+      name: 'Scroll preserve',
+      rule: { kind: 'daily', time: '09:00', timeZone: 'UTC' },
+      action: { kind: 'send_session_message', message: 'Check' }
+    }
+  }
+  const props = { projectId: 'p', onClose: () => {}, onSaved: () => {} }
+  const view = render(<ScheduleDialog {...props} task={task} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Choose time' }))
+  await screen.findByRole('dialog', { name: 'Choose time' })
+
+  const hours = screen.getByRole('radiogroup', { name: 'Hours' })
+  const minutes = screen.getByRole('radiogroup', { name: 'Minutes' })
+  minutes.scrollTop = 180
+
+  const hour14 = Array.from(hours.querySelectorAll<HTMLElement>('[role="radio"]')).find(
+    (item) => item.textContent === '14'
+  )!
+  fireEvent.click(hour14)
+  expect(minutes.scrollTop).toBe(180)
+
+  view.rerender(<ScheduleDialog {...props} task={{ ...task, nextDueAt: task.nextDueAt! + 1000 }} />)
+  expect(minutes.scrollTop).toBe(180)
+})

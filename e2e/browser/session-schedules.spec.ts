@@ -799,19 +799,44 @@ test('chooses an exact time without a native popup or submitting the editor', as
   await choose.click()
   const picker = page.getByRole('dialog', { name: 'Choose time', exact: true })
   await expect(picker).toBeInViewport()
-  await expect(
-    picker
-      .getByRole('radiogroup', { name: 'Hours', exact: true })
-      .getByRole('radio', { checked: true })
-  ).toHaveText('09')
-  await picker
-    .getByRole('radiogroup', { name: 'Hours', exact: true })
-    .getByRole('radio', { name: '23', exact: true })
-    .click()
-  await picker
-    .getByRole('radiogroup', { name: 'Minutes', exact: true })
-    .getByRole('radio', { name: '37', exact: true })
-    .click()
+  const editorBounds = await editor.boundingBox()
+  const pickerBounds = await picker.boundingBox()
+  expect(editorBounds).not.toBeNull()
+  expect(pickerBounds).not.toBeNull()
+  expect(pickerBounds!.y).toBeGreaterThanOrEqual(editorBounds!.y)
+  expect(pickerBounds!.y + pickerBounds!.height).toBeLessThanOrEqual(
+    editorBounds!.y + editorBounds!.height
+  )
+  const hours = picker.getByRole('radiogroup', { name: 'Hours', exact: true })
+  const minutes = picker.getByRole('radiogroup', { name: 'Minutes', exact: true })
+  await expect(hours.getByRole('radio', { checked: true })).toHaveText('09')
+
+  const hoursBox = await hours.boundingBox()
+  const minutesBox = await minutes.boundingBox()
+  expect(hoursBox).not.toBeNull()
+  expect(minutesBox).not.toBeNull()
+
+  const hoursScrollBefore = await hours.evaluate((node) => node.scrollTop)
+  await page.mouse.move(hoursBox!.x + hoursBox!.width / 2, hoursBox!.y + hoursBox!.height / 2)
+  await page.mouse.wheel(0, 240)
+  await expect
+    .poll(() => hours.evaluate((node) => node.scrollTop))
+    .toBeGreaterThan(hoursScrollBefore)
+
+  const minutesScrollBefore = await minutes.evaluate((node) => node.scrollTop)
+  await page.mouse.move(
+    minutesBox!.x + minutesBox!.width / 2,
+    minutesBox!.y + minutesBox!.height / 2
+  )
+  await page.mouse.wheel(0, 240)
+  await expect
+    .poll(() => minutes.evaluate((node) => node.scrollTop))
+    .toBeGreaterThan(minutesScrollBefore)
+  const scrolledMinutesTop = await minutes.evaluate((node) => node.scrollTop)
+
+  await hours.getByRole('radio', { name: '23', exact: true }).click()
+  expect(await minutes.evaluate((node) => node.scrollTop)).toBe(scrolledMinutesTop)
+  await minutes.getByRole('radio', { name: '37', exact: true }).click()
   await expect(editor.locator('input[type=time]')).toHaveValue('23:37')
   await page.keyboard.press('ArrowDown')
   await expect(editor.locator('input[type=time]')).toHaveValue('23:38')
