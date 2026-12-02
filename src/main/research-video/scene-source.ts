@@ -26,13 +26,15 @@ export type SceneFile = {
   size: number
 }
 
+export type SceneFileRef = Pick<SceneFile, 'source' | 'id'> & { versionId?: string }
+
 export async function stageSceneVideoSource(
   source: ResearchVideoSessionSource,
   session: PersistedChatSession,
   dataRoot: string,
   job: string | undefined,
   signal: AbortSignal,
-  loadFiles?: (session: PersistedChatSession) => Promise<SceneFile[]>
+  loadFiles?: (session: PersistedChatSession, refs: SceneFileRef[]) => Promise<SceneFile[]>
 ): Promise<ResearchVideoSessionSource> {
   if (![session.projectId, session.id].every((id) => SAFE_SEGMENT_PATTERN.test(id)))
     throw new Error('Invalid research session')
@@ -42,13 +44,17 @@ export async function stageSceneVideoSource(
       : session.messages
   const sourceMessageIds = new Set(source.messages.map((m) => m.id))
   const artifacts = new Map(session.artifacts?.map((a) => [a.id, a]))
-  const linked = new Set<string>()
+  const linked = new Map<string, SceneFileRef>()
+  const link = (ref: SceneFileRef): void => {
+    const key = ref.source + ':' + ref.id
+    if (!linked.has(key)) linked.set(key, ref)
+  }
   const legacy: SceneFile[] = []
   for (const message of branchMessages.filter((m) => sourceMessageIds.has(m.id)).reverse()) {
     for (const id of [...(message.artifactIds ?? [])].reverse()) {
       const a = artifacts.get(id)
       if (a?.kind !== 'managed-file' || !a.name) continue
-      linked.add(a.artifactId ?? id)
+      link({ source: 'artifact', id: a.artifactId ?? id, versionId: a.versionId })
       if (!loadFiles || !a.artifactId)
         legacy.push({
           id: a.artifactId ?? id,
@@ -61,19 +67,22 @@ export async function stageSceneVideoSource(
           storageKey: relative(dataRoot, a.path).split(sep).join('/')
         })
     }
-    for (const upload of message.uploads ?? []) linked.add(upload.id)
+    for (const upload of message.uploads ?? [])
+      link({ source: 'upload', id: upload.id, versionId: upload.versionId })
   }
 
-  const files = loadFiles
-    ? (await loadFiles(session)).filter(
-        (f) => linked.has(f.id) && (!f.messageId || sourceMessageIds.has(f.messageId))
-      )
-    : []
-  const current = new Set(files.map((f) => f.id))
-  files.push(...legacy.filter((f) => !current.has(f.id)))
-  // The branch traversal above visits the most recent scene attachment first.
-  const rank = new Map(Array.from(linked, (id, index) => [id, index]))
-  files.sort((a, b) => rank.get(a.id)! - rank.get(b.id)!)
+  const refs = [...linked.values()]
+  const rows = loadFiles ? await loadFiles(session, refs) : []
+  const filesByKey = new Map<string, SceneFile>()
+  for (const file of [...rows, ...legacy]) {
+    const key = file.source + ':' + file.id
+    const ref = linked.get(key)
+    if (!ref || (ref.versionId && ref.versionId !== file.versionId)) continue
+    if (file.messageId && !sourceMessageIds.has(file.messageId)) continue
+    if (!filesByKey.has(key)) filesByKey.set(key, file)
+  }
+  // Map insertion order follows the most recent attachment on the selected branch.
+  const files = [...linked.keys()].flatMap((key) => filesByKey.get(key) ?? [])
   const material: NonNullable<ResearchVideoSessionSource['materials']> = []
   let scene: ResearchVideoSessionSource['scene']
   for (const f of files) {

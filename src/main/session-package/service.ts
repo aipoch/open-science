@@ -1,7 +1,7 @@
 import { pendingDirectoryIdentity } from '../notebook/pending-run-files'
 import { readStoredImageTasks, withImageTaskSnapshot } from '../image-model/stored-tasks'
 import { imageTaskIsActive, type ImageTaskScope, type ImageTask } from '../../shared/image-task'
-import type { SceneFile } from '../research-video/scene-source'
+import type { SceneFile, SceneFileRef } from '../research-video/scene-source'
 import { queryAuthoritativeFiles } from '../project-files/query-support'
 import { readResearchFilmCard } from '../research-video/stored-presentation'
 import { ReviewRepository } from '../reviewer/repository'
@@ -3149,46 +3149,75 @@ export class SessionPackageService {
     }
   }
 
-  async readSceneFiles(session: PersistedChatSession): Promise<SceneFile[]> {
+  async readSceneFiles(
+    session: Pick<PersistedChatSession, 'id' | 'projectId'>,
+    refs: SceneFileRef[]
+  ): Promise<SceneFile[]> {
+    if (!refs.length) return []
     const client = await this.options.getClient()
     const rows = await queryAuthoritativeFiles(client, {
       projectIds: [session.projectId],
       sessionId: session.id
     })
-    const ids = rows.flatMap((row) => (row.sourceVersionId ? [row.sourceVersionId] : []))
+    // The catalog controls visibility of the logical file. A message may pin an older version.
+    const visible = new Map(rows.map((row) => [row.source + ':' + row.sourceFileId, row]))
+    const versions = { artifact: new Map<string, string>(), upload: new Map<string, string>() }
+    for (const ref of refs) {
+      const row = visible.get(ref.source + ':' + ref.id)
+      if (!row) continue
+      const version = ref.versionId ?? row.sourceVersionId
+      if (version) versions[ref.source].set(version, ref.id)
+    }
+    const select = {
+      id: true,
+      versionNumber: true,
+      filename: true,
+      contentStorageKey: true,
+      checksum: true,
+      sizeBytes: true
+    } as const
     const [artifacts, uploads] = await Promise.all([
       client.artifactVersion.findMany({
-        where: { id: { in: ids }, state: 'finalized' },
-        select: { id: true, versionNumber: true }
+        where: {
+          id: { in: [...versions.artifact.keys()] },
+          state: 'finalized',
+          OR: [{ originKind: { not: 'agent_generated' } }, { managedVisibleAt: { not: null } }]
+        },
+        select: { ...select, artifactId: true, messageId: true }
       }),
       client.uploadVersion.findMany({
-        where: { id: { in: ids }, state: 'ready' },
-        select: { id: true, versionNumber: true }
+        where: { id: { in: [...versions.upload.keys()] }, state: 'ready' },
+        select: { ...select, uploadFileId: true, originalFilename: true }
       })
     ])
-    const versions = new Map([...artifacts, ...uploads].map((v) => [v.id, v.versionNumber]))
-    return rows.flatMap((row) => {
-      const versionId = row.sourceVersionId
-      if (
-        !versionId ||
-        !versions.has(versionId) ||
-        (row.source !== 'artifact' && row.source !== 'upload')
-      )
-        return []
-      return [
-        {
-          id: row.sourceFileId,
-          versionId,
-          versionNumber: versions.get(versionId),
-          name: row.displayName,
-          source: row.source,
-          storageKey: row.storageKey,
-          checksum: row.checksum ?? undefined,
-          messageId: row.messageId,
-          size: Number(row.sizeBytes)
-        }
-      ]
-    })
+    return [
+      ...artifacts
+        .filter((v) => versions.artifact.get(v.id) === v.artifactId)
+        .map((v) => ({
+          ...v,
+          source: 'artifact' as const,
+          fileId: v.artifactId,
+          name: v.filename
+        })),
+      ...uploads
+        .filter((v) => versions.upload.get(v.id) === v.uploadFileId)
+        .map((v) => ({
+          ...v,
+          source: 'upload' as const,
+          fileId: v.uploadFileId,
+          name: v.originalFilename || v.filename
+        }))
+    ].map((v) => ({
+      source: v.source,
+      id: v.fileId,
+      versionId: v.id,
+      versionNumber: v.versionNumber,
+      name: v.name,
+      storageKey: v.contentStorageKey,
+      checksum: v.checksum,
+      messageId: v.source === 'artifact' ? v.messageId : undefined,
+      size: Number(v.sizeBytes)
+    }))
   }
 
   /** Read-only film evidence; imported jobs remain history and acquire no execution authority. */

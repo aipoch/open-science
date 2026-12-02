@@ -33,11 +33,8 @@ if (rendering) {
         workspace?.contentDocument?.querySelector('[data-film-role]')
       ) {
         await window.__seek(convertTime(shot.at, 0))
-        if (
-          !openingChat ||
-          chatReadingBounds(openingChat).end - openingChat.scrollTop < openingChat.clientHeight - 2
-        )
-          throw Error('The opening session chat does not fill its reading pane.')
+        if (!openingChat?.querySelector('[data-film-role="assistant"]'))
+          throw Error('The opening session chat is missing its selected answer.')
         const start = openingChat.scrollTop
         const availableTravel = Math.min(
           45 * (end - shot.at),
@@ -965,7 +962,7 @@ function dispatch() {
   }
   ;(workspace ?? frame).contentWindow.postMessage(
     {
-      kind: 'tour-frame',
+      kind: assets.native ? 'native-tour-frame' : 'tour-frame',
       seq,
       time: state.time,
       pose,
@@ -1029,6 +1026,7 @@ function enable() {
 window.addEventListener('message', (event) => {
   if (failed || !frame || event.source !== (workspace ?? frame).contentWindow || !event.data) return
   const msg = event.data
+  if (assets.native && !msg.nativeTour) return
   if (msg.kind === 'tour-ready' && !ready) {
     roomOverview = msg.roomOverview === true
     ready = true

@@ -559,6 +559,36 @@ it.each([undefined, 'scene-video'] as const)(
   }
 )
 
+it('offers to resume an interrupted scene video after reopening with replay evidence enabled', async () => {
+  const { options } = await fixture()
+  const scope = { ...request, mode: 'scene-video' as const }
+  const directory = join(options.dataRoot(), 'artifacts', request.projectId, request.sessionId)
+  await mkdir(directory, { recursive: true })
+  const path = join(directory, 'scene.html')
+  await writeFile(path, '<meta name="open-science-film" content="scene-v1">')
+  options.loadSession = async () => ({
+    ...session,
+    artifacts: [{ id: 'scene', name: 'scene.html', kind: 'managed-file', path }],
+    messages: session.messages.map((m) => ({
+      ...m,
+      artifactIds: m.id === 'result' ? ['scene'] : []
+    }))
+  })
+  options.loadReplayRecords = async () => ({ reviews: [], jobs: [] })
+  options.writeSceneTour = async () => {
+    throw new Error('Model interrupted')
+  }
+  const owner = createResearchVideoPresentationOwner(options)
+  await owner.start(scope)
+  await vi.waitFor(async () =>
+    expect((await owner.status(scope)).error).toContain('Model interrupted')
+  )
+  await owner.close()
+  const reopened = createResearchVideoPresentationOwner(options)
+  expect((await reopened.status(scope)).canResume).toBe(true)
+  await reopened.close()
+})
+
 it('requires a Film scene only when starting scene generation', async () => {
   const f = await fixture()
   const owner = createResearchVideoPresentationOwner(f.options)

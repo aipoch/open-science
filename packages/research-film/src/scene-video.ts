@@ -4,7 +4,7 @@ import { readFile, mkdir, writeFile, rm } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { zipSync } from 'fflate'
 import { z } from 'zod'
-import { sceneSessionExchange } from './scene-session.js'
+import { SCENE_EXCERPT_PROMPT, sceneSessionExchange, sceneExcerptSchema } from './scene-session.js'
 import { encodeVideoWav, type SpeechSynthesizer } from './narration.js'
 import { decodeWav } from './remote-speech.js'
 import { researchFilmResources } from './resources.js'
@@ -20,7 +20,7 @@ Each shot has an absolute at, title and treatment (open, middle, close). Use pos
 
 Treat source.scene.layers as a list of opaque control identifiers. Use those exact identifiers as keys. Derive the intended actions from the Session request and scene handoff. For an action, animate the relevant control in shot.layers with [fromSecond,toSecond,fromValue,toValue] and carry its end value into subsequent shots as needed. A layer supports one ramp per shot. If a controllable overlay would hide a camera move, close it before moving and reopen it after arrival when needed. Keep the subject and its changes visible long enough to follow the explanation.
 
-Write for the viewer. Use the supplied scene name for the cover. Start with the visible subject. Use the rendered scene color for the opening. Compose the closing overview independently and center it in the workspace preview. Give each narration cue an absolute at and text. Use short body cues under 12 words for observations, actions and scientific limits. Leave enough time for the words and let movement speak for itself. Omit implementation notes, HTML metadata, camera instructions and debugging history from viewer-facing prose. End with a close shot containing the final cue with role signoff and text "Science, Open to All". ${SCENE_EDITORIAL_PROMPT}`
+Write for the viewer. Use the supplied scene name for the cover. Start with the visible subject. Use the rendered scene color for the opening. When including session chat, supply excerpt. ${SCENE_EXCERPT_PROMPT} Compose the closing overview independently and center it in the workspace preview. Give each narration cue an absolute at and text. Use short body cues under 12 words for observations, actions and scientific limits. Leave enough time for the words and let movement speak for itself. Omit implementation notes, HTML metadata, camera instructions and debugging history from viewer-facing prose. End with a close shot containing the final cue with role signoff and text "Science, Open to All". ${SCENE_EDITORIAL_PROMPT}`
 
 export const SCENE_WORLD_PROMPT = `Build a scientific schematic of the findings in the supplied Session. Return strict JSON with a single world array of 3D primitives. Each primitive has kind (sphere, ring, disc, or line), center [x,y,z], radius, axis [x,y,z], color (six-digit hex), and optional short label. For a line, axis is the offset from center to its endpoint. For a ring or disc it is the plane normal. Translate each distinct subject in the research into its own appropriately sized primitive. Honor positions, plane normals, relative sizes, quantities and colors explicitly given in the messages. Use small spheres for small markers. A disc represents a filled plane and a ring represents a circular path. Compose distinct elements around the origin within two units, use camera distances of 4 to 8 units and 38-degree fov. Show relationships described in the research. Mark schematic geometry as illustrative where appropriate. Never invent measured results. Use the colors and proportions of real evidence. Use the supplied tour as the timeline. For a change of position supported by the research, add motion: {from, to, offset:[dx,dy,dz]} to the affected primitive. Times are absolute seconds on the tour. The primitive starts at center, moves during that interval, and stays at center + offset. Line up the movement with the corresponding spoken action. Explicitly set motion to null for a stationary object. For an action such as lifting, translating or approaching, identify which subject changes position, and give that subject a nonzero offset in the direction described by the evidence. A label alone cannot show the action. Check every named feature against the Session before returning the scene.`
 export const sceneWorldSchema = z.object({
@@ -78,7 +78,7 @@ export const sceneVideoTourSchema = z
     series: z.string().min(1).max(100),
     duration: z.number().positive().max(600),
     extensionReason: z.string().trim().min(12).max(400).nullish(),
-    excerpt: z.object({ messageId: z.string(), text: z.string().max(650) }).optional(),
+    excerpt: sceneExcerptSchema.optional(),
     soundCues: z.array(sceneSoundCue).max(128).optional(),
     backgroundMusic: z.enum(['Umbra', 'Phase Relay']).optional(),
     theme: z
@@ -432,10 +432,27 @@ function escapeHtml(value: string): string {
   })
 }
 
-async function injectSceneBridge(scene: string): Promise<string> {
-  if (['tour-frame', 'tour-ready', 'tour-painted'].every((message) => scene.includes(message)))
-    return scene
-  if (/\battachSceneTour\s*\(\s*\{/u.test(scene)) {
+async function prepareScene(
+  scene: string,
+  exhibits: boolean
+): Promise<{ html: string; native: boolean }> {
+  const hasController = ['tour-frame', 'tour-ready', 'tour-painted'].every((message) =>
+    scene.includes(message)
+  )
+  const attachesTour = /\battachSceneTour\s*\(\s*\{/u.test(scene)
+  // An exhibit tour needs observed actions; camera/layer tours keep their producer's controller.
+  if (exhibits || (!hasController && !attachesTour)) {
+    const adapted = await adaptNativeScene(scene)
+    if (adapted) return { html: adapted, native: true }
+  }
+  return {
+    html: hasController ? scene : await injectSceneBridge(scene, attachesTour),
+    native: false
+  }
+}
+
+async function injectSceneBridge(scene: string, attachesTour: boolean): Promise<string> {
+  if (attachesTour) {
     const directory = researchFilmResources().sceneDirectory
     const runtime = await Promise.all(
       ['canvas-size.js', 'scene_bridge.js'].map((name) => readFile(join(directory, name), 'utf8'))
@@ -445,8 +462,6 @@ async function injectSceneBridge(scene: string): Promise<string> {
       ? scene.replace(/<head(?:\s[^>]*)?>/iu, (head) => head + script)
       : script + scene
   }
-  const nativeScene = await adaptNativeScene(scene)
-  if (nativeScene) return nativeScene
   const layers = Array.from(
     scene.matchAll(/^let\s+([A-Za-z_$][\w$]*)\s*=\s*[01]\s*;/gmu),
     ([, name]) =>
@@ -483,8 +498,7 @@ async function injectSceneBridge(scene: string): Promise<string> {
 
 /** Inspect a disposable copy in the same offline, isolated renderer used for film verification. */
 export async function sceneStudyPlayer(raw: string, layers: string[]): Promise<string> {
-  const native = await adaptNativeScene(raw)
-  const adapted = native ?? (await injectSceneBridge(raw))
+  const { html: adapted, native } = await prepareScene(raw, true)
   // Read the running scene's own heading before touring its stations. Keep this probe
   // inside the disposable inspection iframe, including for scenes that set their name in JS.
   const probe = `<script>
@@ -515,6 +529,7 @@ window.addEventListener('message',e=>{
  if(e.source!==child.contentWindow) return;
  const m=e.data;
  if(m?.kind==='scene-title') nameResult.resolve(typeof m.title==='string' && m.title.trim().length<=4096 ? m.title.trim() || undefined : undefined);
+ if(native && !m?.nativeTour) return;
  if(m?.kind==='tour-ready') child.contentWindow.postMessage({kind:'read-scene-title'},'*');
  if(m?.kind==='tour-error') result.reject(Error(String(m.text)));
  if(m?.kind==='tour-study') result.resolve(m.exhibits);
@@ -592,7 +607,10 @@ export async function buildSceneVideoPlayer(options: {
     readFile(join(resources, 'player/native/workspace.css'), 'utf8'),
     readFile(join(resources, 'player/session.html'), 'utf8')
   ])
-  const scene = await injectSceneBridge(rawScene)
+  const { html: scene, native } = await prepareScene(
+    rawScene,
+    tour.shots.some((shot) => !!shot.exhibit)
+  )
   options.signal?.throwIfAborted()
   if (!tour.theme && options.session?.scene?.sceneColor)
     tour.theme = { sceneColor: options.session.scene.sceneColor }
@@ -644,6 +662,7 @@ export async function buildSceneVideoPlayer(options: {
     .replace('__OPENING_PARTNER_LOGO__', dataUrl('AIPOCH.svg', partnerLogo))
     .replace('<!-- CLOSING SIGNATURE -->', closingLogo)
   const payload = {
+    native,
     tour,
     duration,
     clock,

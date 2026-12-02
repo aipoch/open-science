@@ -293,14 +293,17 @@ it.each(['flat', 'branched'])(
       sessionId: 's',
       mode: 'scene-video'
     })
-    const file = { ...upload, source: 'upload' as const, storageKey, messageId: message.id }
+    const file = { ...upload, source: 'upload' as const, storageKey, messageId: null }
     const result = await stageSceneVideoSource(
       source,
       session,
       root,
       root,
       new AbortController().signal,
-      async () => [{ ...file, versionId: 'off-branch', messageId: 'unselected-message' }, file]
+      async (_session, refs) => {
+        expect(refs).toContainEqual({ source: 'upload', id: 'lab', versionId: 'lab-v1' })
+        return [{ ...file, versionId: 'off-branch' }, file]
+      }
     )
     expect(result.scene).toMatchObject({ artifactId: upload.versionId, filename: upload.name })
     expect(await readFile(join(root, 'scene.html'), 'utf8')).toBe(html)

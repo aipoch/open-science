@@ -324,6 +324,22 @@ parent.postMessage({ kind: 'tour-ready' }, '*');
   expect(player.match(/<path [^>]+data-phase="/gu)).toHaveLength(84)
   const sources = unzipSync(await readFile(result.sourcePath))
   expect(strFromU8(sources['scene.html']!)).toBe(scene)
+  await writeFile(
+    join(root, 'tour.json'),
+    JSON.stringify({
+      ...brandedTour,
+      shots: brandedTour.shots.map((shot) => ({ ...shot, exhibit: 'viewer' }))
+    })
+  )
+  const exhibitFilm = await buildSceneVideoPlayer({
+    tourPath: join(root, 'tour.json'),
+    scenePath: join(root, 'scene.html'),
+    mix: Buffer.alloc(48),
+    captions: [],
+    outputDirectory: join(root, 'exhibit')
+  })
+  const adapted = unzipSync(await readFile(exhibitFilm.sourcePath))
+  expect(strFromU8(adapted['scene.html']!)).toBe(await adaptNativeScene(scene))
 })
 
 it('binds the native viewer after its assets load and keeps embedded source text intact', async () => {
@@ -526,17 +542,33 @@ const glacierSession = {
 it('shows the actual question paired with the selected answer, with inert formatted excerpts', () => {
   const html = sceneSessionExchange(glacierSession, {
     messageId: 'm4',
-    text: 'The two fronts retreat together.'
+    text: 'The two fronts retreat together.',
+    questionText: '**melt fronts**'
   })
   expect(html).toMatch(
     /data-film-role="user" data-message-id="m2".*<strong>melt fronts<\/strong>.*data-film-role="assistant" data-message-id="m4"/s
   )
   expect(html).toContain('The two fronts retreat together.')
-  expect(html).toContain('&lt;img src=x&gt;')
   expect(html).not.toMatch(
-    /Internal application event|Unrelated follow-up|Discarded estimate|file:\/\/\/private|<img/
+    /How do the|compare\?|See |img src|Internal application event|Unrelated follow-up|Discarded estimate|file:\/\/\/private/
   )
-  expect(sceneSessionExchange(glacierSession)).toEqual(html)
+  expect(sceneSessionExchange(glacierSession)).toBe('')
+  expect(() =>
+    sceneSessionExchange(glacierSession, { messageId: 'm4', text: 'Discarded estimate' })
+  ).toThrow(/verbatim/)
+  expect(() =>
+    sceneSessionExchange(glacierSession, {
+      messageId: 'm4',
+      text: 'The two fronts retreat together.',
+      questionText: 'First question'
+    })
+  ).toThrow(/paired/)
+  const markup = sceneSessionExchange(glacierSession, {
+    messageId: 'm4',
+    text: 'See [map](file:///private/source). <img src=x>'
+  })
+  expect(markup).toContain('&lt;img src=x&gt;')
+  expect(markup).not.toMatch(/file:\/\/\/private|<img|data-film-role="user"/)
 })
 
 it('distinguishes scene actions, native panel controls, and evidence that needs a reading panel', () => {
@@ -587,6 +619,20 @@ it('distinguishes scene actions, native panel controls, and evidence that needs 
   }
   const build = (p: unknown): ReturnType<typeof buildExhibitTour> =>
     buildExhibitTour(p, ['front'], undefined, source)
+  const short = {
+    ...source,
+    messages: source.messages.map((m) =>
+      m.id === excerpt.messageId ? { ...m, md: '已生成。' } : m
+    )
+  }
+  expect(
+    buildExhibitTour(
+      { ...plan, excerpt: { messageId: excerpt.messageId, text: '已生成。' } },
+      ['front'],
+      undefined,
+      short
+    ).excerpt?.text
+  ).toBe('已生成。')
   const result = build(plan)
   expect(result.shots[1]).not.toHaveProperty('panelExcerpt')
   expect(result.shots[2]).toMatchObject({ actionSurface: 'scene', demonstrate: true })
@@ -744,43 +790,45 @@ it.each([
   }
 )
 
-it('preserves the reading section around a late selection, including its nested findings', () => {
-  const quote = 'Both glaciers exposed the same bedrock.'
-  const reply = [
-    '# Superseded interpretation',
-    'Earlier speculation. '.repeat(420),
-    '# Accepted measurements',
-    'The measured ice fronts retreated together.',
-    quote,
-    '## Observed change',
-    ...Array.from({ length: 35 }, (_, i) => '- Station ' + i + ' measured the exposed ridge.'),
-    '# Unrelated notes',
-    'Unrelated appendix'
-  ].join('\n\n')
-  const source = {
+it('exports only the selected exchange in the player and source archive', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'scene-shared-excerpt-'))
+  roots.push(root)
+  const text = 'Both glaciers exposed the same bedrock.'
+  const questionText = 'What changed?'
+  const session = {
     ...glacierSession,
-    messages: glacierSession.messages.map((m) => (m.id === 'm4' ? { ...m, md: reply } : m))
+    messages: glacierSession.messages.map((m) => {
+      if (m.id === 'm4')
+        return { ...m, md: 'PRIVATE_BEFORE '.repeat(900) + text + ' PRIVATE_AFTER' }
+      if (m.id === 'm2') return { ...m, md: 'PRIVATE_QUESTION ' + questionText }
+      return m
+    })
   }
-  const html = sceneSessionExchange(source, { messageId: 'm4', text: quote })
-  expect(html).toContain('<h1>Accepted measurements</h1>')
-  expect(html).toContain(quote)
-  expect(html).toContain('Station 34')
-  expect(html).not.toMatch(/Earlier speculation|Unrelated appendix/)
-})
-
-it('keeps a deep quotation inside the bounded passage of a long unheaded reply', () => {
-  const quote = 'The final station confirms bedrock exposure.'
-  const reply =
-    ('Measured a regional ice front. '.repeat(90) + '\n\n').repeat(10) +
-    quote +
-    ' The ice retreated.'
-  const source = {
-    ...glacierSession,
-    messages: glacierSession.messages.map((m) => (m.id === 'm4' ? { ...m, md: reply } : m))
-  }
-  const html = sceneSessionExchange(source, { messageId: 'm4', text: quote })
-  expect(html).toContain(quote)
-  expect(html.length).toBeLessThan(8000)
+  await writeFile(join(root, 'scene.html'), '<canvas></canvas>')
+  await writeFile(
+    join(root, 'tour.json'),
+    JSON.stringify({ ...tour, excerpt: { messageId: 'm4', text, questionText } })
+  )
+  const film = await buildSceneVideoPlayer({
+    tourPath: join(root, 'tour.json'),
+    scenePath: join(root, 'scene.html'),
+    session,
+    mix: Buffer.alloc(48),
+    captions: [],
+    outputDirectory: join(root, 'output')
+  })
+  const player = await readFile(film.playerPath, 'utf8')
+  const archive = unzipSync(await readFile(film.sourcePath))
+  expect(player).toContain(text)
+  expect(player).toContain(questionText)
+  expect(strFromU8(archive['tour.json']!)).toContain(text)
+  for (const content of [
+    player,
+    ...Object.values(archive).map((bytes) => Buffer.from(bytes).toString())
+  ])
+    expect(content).not.toMatch(
+      /PRIVATE_(BEFORE|AFTER|QUESTION)|Discarded estimate|Unrelated follow-up/
+    )
 })
 
 it.each([

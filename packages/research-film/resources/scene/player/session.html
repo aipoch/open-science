@@ -1648,7 +1648,7 @@
       window.addEventListener('message', (event) => {
         const message = event.data
         if (!message || !scene) return
-        if (event.source === parent && message.kind === 'tour-frame')
+        if (event.source === parent && ['tour-frame', 'native-tour-frame'].includes(message.kind))
           scene.contentWindow.postMessage(message, '*')
         if (
           event.source === scene.contentWindow &&

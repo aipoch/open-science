@@ -472,7 +472,7 @@ export async function composeResearchFilm({
       ),
     loadImportedFilm: (request, options) =>
       sessionPackageService.readResearchFilm(request, options),
-    loadSceneFiles: (session) => sessionPackageService.readSceneFiles(session),
+    loadSceneFiles: (session, refs) => sessionPackageService.readSceneFiles(session, refs),
     loadReplayRecords: async (session) => {
       const root = resolveDataRoot()
       if (!replayNotebook || replayNotebookRoot !== root) {

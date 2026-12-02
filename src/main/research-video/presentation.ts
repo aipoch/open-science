@@ -571,6 +571,7 @@ export function createResearchVideoPresentationOwner(options: {
               )
             )
           : researchVideoSessionSource(session, request)
+      const conversation = filmConversationDigest(source)
       if (request.mode === 'scene-video' && options.loadReplayRecords) {
         const records = await checkFilmReadiness(() => options.loadReplayRecords!(session), signal)
         const history = operationReplaySource(
@@ -593,7 +594,6 @@ export function createResearchVideoPresentationOwner(options: {
           }))
       }
       activeBranchId = source.provenance.branchId
-      const conversation = filmConversationDigest(source)
       const checksums: string[] = []
       measure('images')
       await checkFilmReadiness(async (preparation) => {
@@ -665,7 +665,13 @@ export function createResearchVideoPresentationOwner(options: {
           checksums,
           ...(request.mode === 'operation-replay' ? [REPLAY_RUNTIME_VERSION] : []),
           ...(request.mode === 'scene-video'
-            ? ['session-scene-v7', SCENE_VIDEO_ALIGNMENT_ENGINE, source.scene, source.materials]
+            ? [
+                'session-scene-v8',
+                SCENE_VIDEO_ALIGNMENT_ENGINE,
+                source.scene,
+                source.materials,
+                source.researchEvidence
+              ]
             : [])
         ])
       )

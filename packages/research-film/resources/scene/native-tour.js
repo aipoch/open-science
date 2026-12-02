@@ -14,7 +14,7 @@ window.attachNativeFilmTour = ({
   room: sourceRoom,
   displays
 }) => {
-  const send = (packet) => parent.postMessage(packet, '*')
+  const send = (packet) => parent.postMessage({ ...packet, nativeTour: true }, '*')
   if (!scene || !camera || !renderer) {
     send({ kind: 'tour-error', text: 'The source scene requires WebGL.' })
     return
@@ -496,9 +496,10 @@ window.attachNativeFilmTour = ({
   }
   window.addEventListener('message', async (event) => {
     const frame = event.data
-    if (event.source !== parent || !['inspect-exhibits', 'tour-frame'].includes(frame?.kind)) return
+    if (event.source !== parent || !['inspect-exhibits', 'native-tour-frame'].includes(frame?.kind))
+      return
     try {
-      const sized = waitForFilmCanvas(renderer.domElement, frame.seq)
+      const sized = waitForFilmCanvas(renderer.domElement, frame.seq, send)
       if (sized) await sized
       if (frame.kind === 'inspect-exhibits') return inspect()
       filmCamera.calibrate(() => {
