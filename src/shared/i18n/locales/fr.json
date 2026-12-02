@@ -9427,6 +9427,9 @@
     "Session ID": "ID de session",
     "Some records could not be written or read, or expired files could not be cleaned up.": "Certains enregistrements n’ont pas pu être écrits ou lus, ou des fichiers expirés n’ont pas pu être nettoyés.",
     "To": "Au",
-    "Includes redacted addresses, connector and tool names, project and session names, and execution identifiers within the selected scope.": "Inclut les adresses expurgées, les noms des connecteurs, outils, projets et sessions, ainsi que les identifiants d’exécution du périmètre sélectionné."
+    "Includes redacted addresses, connector and tool names, project and session names, and execution identifiers within the selected scope.": "Inclut les adresses expurgées, les noms des connecteurs, outils, projets et sessions, ainsi que les identifiants d’exécution du périmètre sélectionné.",
+    "{{count}} HTTP addresses omitted_one": "{{count}} adresse HTTP omise",
+    "{{count}} HTTP addresses omitted_many": "{{count}} adresses HTTP omises",
+    "{{count}} HTTP addresses omitted_other": "{{count}} adresses HTTP omises"
   }
 }

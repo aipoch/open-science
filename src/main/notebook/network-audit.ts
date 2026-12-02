@@ -2,7 +2,7 @@ import { constants } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, open, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { MAX_CONNECTOR_ADDRESSES, safeConnectorAddress } from '../connectors/request-audit'
+import { addConnectorAddress, type ConnectorRequestAudit } from '../connectors/request-audit'
 import { createLogger, redactRuntimeDiagnosticText } from '@aipoch/diagnostics/node'
 import type {
   NotebookNetworkAuditData,
@@ -10,6 +10,7 @@ import type {
   NotebookNetworkAuditQuery,
   NotebookNetworkAuditRecord
 } from '../../shared/notebook-network-audit'
+import { formatGatewayAuditAddress } from '../../shared/notebook-network-audit'
 
 const DAY = 86_400_000
 const INTERVAL = 3 * DAY
@@ -47,6 +48,15 @@ export function projectNetworkAuditData(value: NotebookNetworkAuditData): Notebo
     // Names can come from an invalid call. Do not persist URLs or free-form payloads as names.
     const name = (label: string): string =>
       /^[\p{L}\p{N}_. -]{1,128}$/u.test(label) ? text(label)! : '[redacted]'
+    const omitted = value.httpAddressesOmitted
+    const requests: ConnectorRequestAudit = {
+      addresses: [],
+      omitted:
+        typeof omitted === 'number' && Number.isSafeInteger(omitted) && omitted > 0 ? omitted : 0
+    }
+    if (Array.isArray(value.httpAddresses)) {
+      for (const address of value.httpAddresses) addConnectorAddress(requests, address)
+    }
     return {
       ...common,
       source: 'connector',
@@ -54,12 +64,8 @@ export function projectNetworkAuditData(value: NotebookNetworkAuditData): Notebo
       mode: value.mode,
       connector: name(value.connector),
       tool: name(value.tool),
-      httpAddresses: Array.isArray(value.httpAddresses)
-        ? value.httpAddresses
-            .slice(0, MAX_CONNECTOR_ADDRESSES)
-            .map(safeConnectorAddress)
-            .filter((url): url is string => !!url)
-        : undefined,
+      httpAddresses: requests.addresses.length ? requests.addresses : undefined,
+      httpAddressesOmitted: requests.omitted || undefined,
       outcome: value.outcome
     }
   }
@@ -217,6 +223,7 @@ export async function readNetworkAudit(
   query: NotebookNetworkAuditQuery
 ): Promise<Omit<NotebookNetworkAuditPage, 'retentionDays'>> {
   validate(query)
+  const address = query.address?.toLowerCase()
   let cursor: Cursor | undefined
   if (query.cursor) {
     try {
@@ -273,13 +280,11 @@ export async function readNetworkAudit(
               (!query.notebookRunId || d.notebookRunId === query.notebookRunId) &&
               (!query.decision || (d.source !== 'connector' && d.decision === query.decision)) &&
               (!query.outcome || d.outcome === query.outcome) &&
-              (!query.address ||
+              (!address ||
                 (d.source === 'connector'
-                  ? (d.httpAddresses ?? []).join(' ')
-                  : `${d.host} ${d.address ?? ''} ${d.port}`
-                )
-                  .toLowerCase()
-                  .includes(query.address.toLowerCase())) &&
+                  ? d.httpAddresses?.some((url) => url.toLowerCase().includes(address))
+                  : formatGatewayAuditAddress(d).toLowerCase().includes(address) ||
+                    d.address?.toLowerCase().includes(address))) &&
               (query.from === undefined || time >= query.from) &&
               (query.to === undefined || time <= query.to)
             )

@@ -4102,6 +4102,7 @@ describe('notebook runtime service', () => {
         controlInvocationGeneration: 1,
         toolInvocationId: 'notebook-run-42-1',
         executionMode: 'foreground',
+        networkMode: 'relaxed',
         attachmentIds: [],
         artifactIds: []
       },
@@ -4116,6 +4117,7 @@ describe('notebook runtime service', () => {
         controlInvocationGeneration: 2,
         toolInvocationId: 'notebook-run-42-2',
         executionMode: 'foreground',
+        networkMode: 'relaxed',
         attachmentIds: [],
         artifactIds: []
       },
@@ -4199,6 +4201,7 @@ describe('notebook runtime service', () => {
         controlInvocationGeneration: expect.any(Number),
         toolInvocationId: receipt.runId,
         executionMode: 'background',
+        networkMode: 'relaxed',
         originatingTurnId: 'prompt-child',
         originatingUserMessageId: 'prompt-child',
         attachmentIds: [],

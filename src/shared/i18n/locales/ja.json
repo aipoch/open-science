@@ -9067,6 +9067,7 @@
     "Session ID": "セッション ID",
     "Some records could not be written or read, or expired files could not be cleaned up.": "一部の記録を書き込みまたは読み込めなかったか、期限切れファイルを削除できませんでした。",
     "To": "終了日時",
-    "Includes redacted addresses, connector and tool names, project and session names, and execution identifiers within the selected scope.": "選択した範囲の機密情報を除いたアドレス、コネクタ名、ツール名、プロジェクト名、セッション名、実行 ID を含みます。"
+    "Includes redacted addresses, connector and tool names, project and session names, and execution identifiers within the selected scope.": "選択した範囲の機密情報を除いたアドレス、コネクタ名、ツール名、プロジェクト名、セッション名、実行 ID を含みます。",
+    "{{count}} HTTP addresses omitted_other": "HTTP アドレスを {{count}} 件省略"
   }
 }

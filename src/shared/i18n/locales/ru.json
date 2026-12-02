@@ -9584,6 +9584,10 @@
     "Session ID": "ID сеанса",
     "Some records could not be written or read, or expired files could not be cleaned up.": "Не удалось записать или прочитать некоторые записи либо удалить устаревшие файлы.",
     "To": "По",
-    "Includes redacted addresses, connector and tool names, project and session names, and execution identifiers within the selected scope.": "Включает обезличенные адреса, имена коннекторов и инструментов, названия проектов и сеансов, а также идентификаторы выполнения в выбранной области."
+    "Includes redacted addresses, connector and tool names, project and session names, and execution identifiers within the selected scope.": "Включает обезличенные адреса, имена коннекторов и инструментов, названия проектов и сеансов, а также идентификаторы выполнения в выбранной области.",
+    "{{count}} HTTP addresses omitted_one": "Пропущен {{count}} HTTP-адрес",
+    "{{count}} HTTP addresses omitted_few": "Пропущено {{count}} HTTP-адреса",
+    "{{count}} HTTP addresses omitted_many": "Пропущено {{count}} HTTP-адресов",
+    "{{count}} HTTP addresses omitted_other": "Пропущено {{count}} HTTP-адреса"
   }
 }

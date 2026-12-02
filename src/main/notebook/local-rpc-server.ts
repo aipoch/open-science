@@ -1,6 +1,6 @@
 import type { NotebookConnectorAuditData } from '../../shared/notebook-network-audit'
 import type { NotebookNetworkAudit } from './network-audit'
-import { captureConnectorRequests } from '../connectors/request-audit'
+import { captureConnectorRequests, type ConnectorRequestAudit } from '../connectors/request-audit'
 import { imageArtifactContent } from '../image-model/contract'
 import { isPixelLimitedRasterMimeType, readRasterImageDimensions } from '../raster-image-safety'
 import type { ArtifactProducerInputScope } from '../managed-file-versions/read-port'
@@ -3900,7 +3900,7 @@ class NotebookLocalRpcServer {
       const projectId = typeof params.projectId === 'string' ? params.projectId : undefined
       const startedAt = this.now()
       let outcome: NotebookConnectorAuditData['outcome'] = 'failed'
-      const httpAddresses: string[] = []
+      const requests: ConnectorRequestAudit = { addresses: [], omitted: 0 }
       const service = this.connectorService
       try {
         const call = (): Promise<unknown> =>
@@ -3919,14 +3919,19 @@ class NotebookLocalRpcServer {
             signal
           )
         const result = await (this.networkAudit && projectId && sessionId
-          ? captureConnectorRequests(httpAddresses, call)
+          ? captureConnectorRequests(requests, call)
           : call())
         // ConnectorService unwraps MCP errors before returning application data.
         outcome = 'completed'
         return result
       } catch (error) {
         if (signal.aborted) outcome = 'cancelled'
-        else if (error instanceof Error && error.name === 'TimeoutError') outcome = 'timeout'
+        else if (
+          error instanceof Error &&
+          (error.name === 'TimeoutError' || error.name === 'ConnectorRequestTimeoutError')
+        ) {
+          outcome = 'timeout'
+        }
         throw error
       } finally {
         if (this.networkAudit && projectId && sessionId) {
@@ -3935,7 +3940,8 @@ class NotebookLocalRpcServer {
               source: 'connector',
               connector: server,
               tool: toolMethod,
-              httpAddresses: httpAddresses.length ? httpAddresses : undefined,
+              httpAddresses: requests.addresses.length ? requests.addresses : undefined,
+              httpAddressesOmitted: requests.omitted || undefined,
               projectId,
               sessionId,
               runtime: params.auditRuntime === 'repl' ? 'repl' : undefined,

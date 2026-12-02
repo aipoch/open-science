@@ -1,3 +1,4 @@
+import { ParserEngine } from '@aipoch/connector-core'
 import { auditConnectorFetch } from '../connectors/request-audit'
 import type { ComputeHost } from '@aipoch/compute'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -116,6 +117,7 @@ describe('mcpCall RPC', () => {
         const send = auditConnectorFetch(async () => new Response())
         await send('https://first.test/private?q=private')
         await send(new Request('https://second.test/?token=private'))
+        for (let i = 0; i < 18; i++) await send(`https://repeat.test/private?id=${i}`)
         return { content: 'private' }
       })
       .mockResolvedValueOnce({ isError: true })
@@ -168,7 +170,12 @@ describe('mcpCall RPC', () => {
     expect(entries[1]).toMatchObject({ notebookRunId: 'next-run', mode: 'relaxed' })
     expect(entries[0]).toMatchObject({
       source: 'connector',
-      httpAddresses: ['https://first.test', 'https://second.test'],
+      httpAddresses: [
+        'https://first.test',
+        'https://second.test',
+        ...Array(14).fill('https://repeat.test')
+      ],
+      httpAddressesOmitted: 4,
       connector: 'pubmed',
       tool: 'search_articles',
       sessionId: 'session',
@@ -177,6 +184,7 @@ describe('mcpCall RPC', () => {
       mode: 'strict'
     })
     expect(entries[2].notebookRunId).toBeUndefined()
+    expect(entries[1].httpAddressesOmitted).toBeUndefined()
     expect(entries[2].mode).toBeUndefined()
     expect(JSON.stringify(entries)).not.toMatch(/private|forged/)
   })
@@ -246,32 +254,35 @@ describe('mcpCall RPC', () => {
     })
   })
 
-  it('aborts the connector call when the RPC client disconnects', async () => {
-    let observedSignal: AbortSignal | undefined
-    let markCallStarted!: () => void
-    let releaseCall!: (value: { ok: true }) => void
-    const callStarted = new Promise<void>((resolve) => {
-      markCallStarted = resolve
+  it.each([
+    { cause: 'request deadline', outcome: 'timeout', message: /request timed out/ },
+    { cause: 'total deadline', outcome: 'timeout', message: /exceeded the .* total deadline/ },
+    { cause: 'client disconnect', outcome: 'cancelled' },
+    { cause: 'HTTP failure', outcome: 'failed', message: /HTTP 404/ }
+  ])('audits a bundled connector $cause as $outcome', async ({ cause, outcome, message }) => {
+    const record = vi.fn()
+    const fetchImpl = vi.fn<typeof fetch>(async (_input, init) => {
+      if (cause === 'HTTP failure') return new Response(null, { status: 404 })
+      const signal = init!.signal!
+      return new Promise<Response>((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
     })
-    const callPending = new Promise<{ ok: true }>((resolve) => {
-      releaseCall = resolve
+    const connectorService = new ConnectorService({
+      registry: builtinConnectorRegistry,
+      getConnectors: () => ({ enabledIds: ['structures'], autoAllowIds: ['structures'] }),
+      resolveApiKey: () => undefined,
+      engine: new ParserEngine({
+        fetchImpl,
+        timeoutMs: cause === 'request deadline' ? 10 : 10_000,
+        totalTimeoutMs: cause === 'total deadline' ? 10 : 10_000,
+        retries: 0
+      })
     })
-    const connector = {
-      call: async (
-        _server: string,
-        _method: string,
-        _args: Record<string, unknown>,
-        _context?: Record<string, unknown>,
-        signal?: AbortSignal
-      ) => {
-        observedSignal = signal
-        markCallStarted()
-        return callPending
-      }
-    }
-    server = new NotebookLocalRpcServer({ execute: async () => ({}) } as never, {
+    server = new NotebookLocalRpcServer({} as never, {
       transport: 'tcp',
-      connectorService: connector
+      connectorService,
+      networkAudit: { record }
     })
     const { endpoint, token } = await sessionConnection(server)
     const disconnect = new AbortController()
@@ -280,20 +291,27 @@ describe('mcpCall RPC', () => {
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: JSON.stringify({
         method: 'mcpCall',
-        params: { server: 'chemistry', method: 'pubchem_get_properties', args: { cids: [1] } }
+        params: {
+          server: 'structures',
+          method: 'omnipath_query_regulation',
+          args: { accession: 'P00533', direction: 'upstream' }
+        }
       }),
       signal: disconnect.signal
     })
-
-    await callStarted
-    disconnect.abort()
-    try {
+    if (message) {
+      const response = await request
+      expect(response.ok).toBe(false)
+      expect((await response.json()).error).toMatch(message)
+    } else {
+      await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledOnce())
+      disconnect.abort()
       await expect(request).rejects.toThrow()
-      expect(observedSignal).toBeInstanceOf(AbortSignal)
-      await vi.waitFor(() => expect(observedSignal?.aborted).toBe(true))
-    } finally {
-      releaseCall({ ok: true })
+      await vi.waitFor(() => expect(fetchImpl.mock.calls[0][1]?.signal?.aborted).toBe(true))
     }
+    await vi.waitFor(() =>
+      expect(record).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ outcome }))
+    )
   })
 
   it('uses the session-bound owner and ignores forged RPC owner fields', async () => {

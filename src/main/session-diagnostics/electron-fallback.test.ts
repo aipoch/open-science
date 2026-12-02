@@ -6,7 +6,10 @@ const { createSessionDiagnosticsDesktop } = vi.hoisted(() => ({
 }))
 
 vi.mock('./desktop', () => ({ createSessionDiagnosticsDesktop }))
-vi.mock('@aipoch/diagnostics/node', () => ({ getLogFilePath: () => '/logs/main.log' }))
+vi.mock(import('@aipoch/diagnostics/node'), async (importOriginal) => ({
+  ...(await importOriginal()),
+  getLogFilePath: () => '/logs/main.log'
+}))
 vi.mock('../runtime-metadata', () => ({
   runtimeMetadata: () => ({
     version: 'test',

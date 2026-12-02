@@ -9067,6 +9067,7 @@
     "Session ID": "会话编号",
     "Some records could not be written or read, or expired files could not be cleaned up.": "部分记录无法写入或读取，或过期文件无法清理。",
     "To": "结束时间",
-    "Includes redacted addresses, connector and tool names, project and session names, and execution identifiers within the selected scope.": "包含所选范围内的脱敏地址、连接器和工具名称、项目和会话名称，以及执行编号。"
+    "Includes redacted addresses, connector and tool names, project and session names, and execution identifiers within the selected scope.": "包含所选范围内的脱敏地址、连接器和工具名称、项目和会话名称，以及执行编号。",
+    "{{count}} HTTP addresses omitted_other": "已省略 {{count}} 个 HTTP 地址"
   }
 }

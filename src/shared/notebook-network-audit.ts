@@ -24,6 +24,15 @@ type GatewayFields = {
   reason?: string
   statusCode?: number
 }
+export function formatGatewayAuditAddress({
+  protocol,
+  host,
+  port
+}: Pick<GatewayFields, 'protocol' | 'host' | 'port'>): string {
+  const hostname = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host
+  return `${protocol}://${hostname}:${port}`
+}
+
 export type NotebookConnectorAuditData = AuditContext & {
   source: 'connector'
   runtime?: 'repl'
@@ -31,6 +40,7 @@ export type NotebookConnectorAuditData = AuditContext & {
   connector: string
   tool: string
   httpAddresses?: readonly string[]
+  httpAddressesOmitted?: number
   outcome: 'completed' | 'failed' | 'cancelled' | 'timeout'
 }
 export type NotebookNetworkAuditData =

@@ -25,6 +25,7 @@ import {
 import { ErrorNotice } from '@/components/error-notice'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { readWithDeadline } from '@/lib/read-with-deadline'
+import { formatGatewayAuditAddress } from '../../../../shared/notebook-network-audit'
 import type {
   NotebookNetworkAuditPage,
   NotebookNetworkAuditQuery,
@@ -416,7 +417,7 @@ function NetworkLogContent(): React.JSX.Element {
                       )}
                       {(record.data.source === 'connector'
                         ? (record.data.httpAddresses ?? [])
-                        : [`${record.data.protocol}://${record.data.host}:${record.data.port}`]
+                        : [formatGatewayAuditAddress(record.data)]
                       ).map((address, i) => (
                         <Tooltip key={i}>
                           <TooltipTrigger asChild>
@@ -427,6 +428,14 @@ function NetworkLogContent(): React.JSX.Element {
                           <TooltipContent className="max-w-96 break-all">{address}</TooltipContent>
                         </Tooltip>
                       ))}
+                      {record.data.source === 'connector' && record.data.httpAddressesOmitted ? (
+                        <div className="text-muted-foreground">
+                          {t('{{count}} HTTP addresses omitted', {
+                            count: record.data.httpAddressesOmitted,
+                            defaultValue_one: '{{count}} HTTP address omitted'
+                          })}
+                        </div>
+                      ) : null}
                     </td>
                     <td className="max-w-40 p-2">
                       <div className="break-all">{record.data.projectId}</div>

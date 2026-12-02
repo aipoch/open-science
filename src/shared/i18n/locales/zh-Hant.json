@@ -9067,6 +9067,7 @@
     "Session ID": "工作階段編號",
     "Some records could not be written or read, or expired files could not be cleaned up.": "部分記錄無法寫入或讀取，或過期檔案無法清理。",
     "To": "結束時間",
-    "Includes redacted addresses, connector and tool names, project and session names, and execution identifiers within the selected scope.": "包含所選範圍內的脫敏位址、連接器和工具名稱、專案和工作階段名稱，以及執行編號。"
+    "Includes redacted addresses, connector and tool names, project and session names, and execution identifiers within the selected scope.": "包含所選範圍內的脫敏位址、連接器和工具名稱、專案和工作階段名稱，以及執行編號。",
+    "{{count}} HTTP addresses omitted_other": "已省略 {{count}} 個 HTTP 位址"
   }
 }

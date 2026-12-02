@@ -1,6 +1,6 @@
 import { lstat, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { notebookNetworkAudit } from '../notebook/network-audit'
+import { readNetworkAudit } from '../notebook/network-audit'
 import type { DiagnosticTarget } from '../../shared/session-diagnostics'
 import type { NotebookNetworkAuditRecord } from '../../shared/notebook-network-audit'
 
@@ -32,7 +32,7 @@ export async function collectNetworkJournal(
   let cursor: string | undefined,
     bytes = 0
   for (let pageIndex = 0; pageIndex < 50; pageIndex++) {
-    const page = await notebookNetworkAudit(configRoot).query({
+    const page = await readNetworkAudit(configRoot, {
       ...(target.scope === 'application'
         ? {}
         : { projectId: target.projectId, sessionId: target.sessionId }),

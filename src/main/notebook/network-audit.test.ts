@@ -58,6 +58,43 @@ describe('Notebook network audit', () => {
       (await store.query({ mode: 'relaxed' })).records.map((r) => r.data.notebookRunId)
     ).toEqual(['run-b'])
   })
+  it('keeps connector address omissions across writes and reads without labeling older records', async () => {
+    const { root, store } = await setup()
+    const call = {
+      source: 'connector' as const,
+      requestId: 'legacy',
+      projectId: 'project',
+      sessionId: 'session',
+      connector: 'pubmed',
+      tool: 'search_articles',
+      outcome: 'completed' as const
+    }
+    const repeated = Array<string>(16).fill('https://example.org')
+    const path = join(root, 'logs/network/notebook-2026-11-12.log')
+    await writeFile(
+      path,
+      JSON.stringify({
+        t: '2026-11-12T00:00:00Z',
+        scope: 'notebook:network',
+        data: { ...call, httpAddresses: repeated }
+      }) + '\n'
+    )
+    store.record({
+      ...call,
+      requestId: 'truncated',
+      httpAddresses: [...repeated, 'invalid', 'https://last.test/secret'],
+      httpAddressesOmitted: 2
+    })
+    const { records } = await store.query({ source: 'connector' })
+    expect(records).toHaveLength(2)
+    expect(records[0].data).toMatchObject({ httpAddresses: repeated, httpAddressesOmitted: 3 })
+    expect(records[1].data).toMatchObject({ httpAddresses: repeated })
+    expect(
+      records[1].data.source === 'connector' && records[1].data.httpAddressesOmitted
+    ).toBeUndefined()
+    expect(await readFile(path, 'utf8')).not.toContain('last.test')
+  })
+
   it('filters connector calls alongside legacy gateway records and projects only source-specific fields', async () => {
     const { root, store } = await setup()
     const path = join(root, 'logs/network/notebook-2026-11-12.log')
@@ -100,11 +137,21 @@ describe('Notebook network audit', () => {
     ).toHaveLength(1)
     await expect(store.query({ source: 'bogus' as never })).rejects.toThrow()
   })
+  it('matches pasted gateway URLs, host names, resolved IPs and ports', async () => {
+    const { store } = await setup()
+    store.record({ ...entry, address: '203.0.113.7' })
+    store.record({ ...entry, host: '2001:db8::2', port: 8080, protocol: 'http', requestId: 'v6' })
+    for (const address of ['https://EXAMPLE.org:443', 'example.org', '203.0.113.7', '443']) {
+      const page = await store.query({ address })
+      expect(page.records.map((r) => r.data.requestId)).toEqual(['request-a'])
+    }
+    expect((await store.query({ address: 'http://[2001:db8::2]:8080' })).records).toHaveLength(1)
+  })
   it('retains names at write time and still logs when a lookup fails', async () => {
     const root = await mkdtemp(join(tmpdir(), 'network-snapshot-'))
     let title = 'Original session'
     const store = new NotebookNetworkAudit(root, { schedule: false })
-    const resolveNames = async () => {
+    const resolveNames = async (): Promise<{ projectName: string; sessionName: string }> => {
       if (!title) throw new Error('Unavailable')
       return { projectName: 'Original project', sessionName: title }
     }

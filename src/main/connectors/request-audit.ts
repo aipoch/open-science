@@ -1,9 +1,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
-const requests = new AsyncLocalStorage<string[]>()
-export const MAX_CONNECTOR_ADDRESSES = 16
+export type ConnectorRequestAudit = { addresses: string[]; omitted: number }
+const requests = new AsyncLocalStorage<ConnectorRequestAudit>()
+const MAX_CONNECTOR_ADDRESSES = 16
 
-export function safeConnectorAddress(input: unknown): string | undefined {
+function safeConnectorAddress(input: unknown): string | undefined {
   if (typeof input !== 'string') return
   try {
     const url = new URL(input)
@@ -22,20 +23,26 @@ export function safeConnectorAddress(input: unknown): string | undefined {
   }
 }
 
+export function addConnectorAddress(audit: ConnectorRequestAudit, raw: unknown): void {
+  const address = safeConnectorAddress(raw)
+  if (!address) return
+  if (audit.addresses.length < MAX_CONNECTOR_ADDRESSES) audit.addresses.push(address)
+  else audit.omitted = Math.min(audit.omitted + 1, Number.MAX_SAFE_INTEGER)
+}
+
 export function captureConnectorRequests<T>(
-  addresses: string[],
+  audit: ConnectorRequestAudit,
   call: () => Promise<T>
 ): Promise<T> {
-  return requests.run(addresses, call)
+  return requests.run(audit, call)
 }
 
 export function auditConnectorFetch(fetchImpl: typeof fetch): typeof fetch {
   return (input, init) => {
-    const addresses = requests.getStore()
-    if (addresses && addresses.length < MAX_CONNECTOR_ADDRESSES) {
+    const audit = requests.getStore()
+    if (audit) {
       const raw = typeof input === 'string' ? input : 'url' in input ? input.url : input.href
-      const address = safeConnectorAddress(raw)
-      if (address) addresses.push(address)
+      addConnectorAddress(audit, raw)
     }
     return fetchImpl(input, init)
   }

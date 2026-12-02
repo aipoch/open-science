@@ -113,6 +113,7 @@ test('queries daily network logs on demand and confirms retention changes', asyn
         connector: 'pubmed',
         tool: 'search_articles',
         httpAddresses: ['https://first.test?q=secret', 'https://second.test'],
+        httpAddressesOmitted: 7,
         projectName: 'Captured project',
         sessionName: 'Captured session',
         outcome: 'completed' as const
@@ -156,6 +157,7 @@ test('queries daily network logs on demand and confirms retention changes', asyn
     'search_articles',
     'https://first.test',
     'https://second.test',
+    '7 HTTP addresses omitted',
     'Captured project',
     'Captured session'
   ])
@@ -254,6 +256,14 @@ test('queries daily network logs on demand and confirms retention changes', asyn
   }
   expect((await submit.boundingBox())!.height).toBeCloseTo(expandedActions.height, 0)
   await settings.screenshot({ path: testInfo.outputPath('advanced-options.png') })
+  const addressFilter = settings.getByRole('textbox', { name: 'Address', exact: true })
+  const gatewayRow = table.getByRole('row').filter({ hasText: 'run-strict' })
+  const displayedAddress = await gatewayRow.getByText(/^https:\/\//).innerText()
+  await addressFilter.fill(displayedAddress)
+  await submit.click()
+  await expect(gatewayRow).toBeVisible()
+  await expect(table.getByRole('cell', { name: 'connector-run', exact: true })).toHaveCount(0)
+  await addressFilter.clear()
   await settings
     .getByLabel('From', { exact: true })
     .fill(new Date(Date.parse(older) - 86_400_000).toISOString().slice(0, 10) + 'T00:00')
@@ -331,6 +341,7 @@ test('queries daily network logs on demand and confirms retention changes', asyn
         connector: 'pubmed',
         tool: 'search_articles',
         httpAddresses: ['https://first.test', 'https://second.test'],
+        httpAddressesOmitted: 7,
         projectName: 'Captured project',
         sessionName: 'Captured session'
       })

@@ -1289,22 +1289,22 @@ describe('session diagnostics isolated collector', () => {
   })
 })
 
-it('includes only the selected session network records and keeps them optional', async () => {
+it('exports scoped network records across pages without running overdue retention cleanup', async () => {
   const input = await fixture()
   const directory = join(input.configRoot, 'logs/network')
   await mkdir(directory, { recursive: true })
-  const record = (sessionId: string, mode: string): string =>
+  const record = (sessionId: string, eventId: string): string =>
     JSON.stringify({
-      t: '2026-11-12T00:00:00.000Z',
+      t: '2001-01-01T00:00:00.000Z',
       level: 'info',
       scope: 'notebook:network',
       msg: 'network access',
       data: {
-        eventId: sessionId + mode,
+        eventId,
         requestId: 'request',
         projectId: 'project',
         sessionId,
-        mode,
+        mode: 'strict',
         host: 'example.org',
         port: 443,
         protocol: 'https',
@@ -1313,10 +1313,14 @@ it('includes only the selected session network records and keeps them optional',
         authorization: 'secret'
       }
     }) + '\n'
-  await writeFile(
-    join(directory, 'notebook-2026-11-12.log'),
-    record('session', 'relaxed') + record('other', 'strict') + record('session', 'strict')
-  )
+  const eventIds = Array.from({ length: 201 }, (_, i) => String(i))
+  const journal = join(directory, 'notebook-2001-01-01.log')
+  const journalContents =
+    eventIds.map((id) => record('session', id)).join('') + record('other', 'other')
+  const retention = join(directory, 'retention.json')
+  const policy = JSON.stringify({ retentionDays: 7, lastCleanup: 0 })
+  await writeFile(journal, journalContents)
+  await writeFile(retention, policy)
   const inspection = await runSessionDiagnosticWorker({ ...input, action: 'inspect' })
   expect(inspection).toMatchObject({
     kind: 'inspection',
@@ -1328,13 +1332,17 @@ it('includes only the selected session network records and keeps them optional',
   })
   const result = await runSessionDiagnosticWorker({ ...input, selectedItems: ['network-logs'] })
   expect(result).toMatchObject({ kind: 'archive', partial: false })
+  expect(await readFile(retention, 'utf8')).toBe(policy)
+  expect(await readFile(journal, 'utf8')).toBe(journalContents)
   const extracted = join(input.directory!, 'network-extracted')
   await mkdir(extracted)
   await tar.extract({ file: join(input.directory!, 'archive.tar.gz'), cwd: extracted })
   const logs = await readFile(join(extracted, 'logs/network/notebook.json'), 'utf8')
   expect(logs).not.toMatch(/secret|"other"/)
   const records = JSON.parse(logs).records
-  expect(records.map((r: { data: { mode: string } }) => r.data.mode)).toEqual(['strict', 'relaxed'])
+  expect(records.map((r: { data: { eventId: string } }) => r.data.eventId)).toEqual(
+    eventIds.reverse()
+  )
 })
 
 it('marks a network diagnostic partial when the audit journal records a write gap', async () => {

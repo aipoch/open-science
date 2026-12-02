@@ -9065,6 +9065,7 @@
     "Session ID": "세션 ID",
     "Some records could not be written or read, or expired files could not be cleaned up.": "일부 기록을 쓰거나 읽지 못했거나 만료된 파일을 정리하지 못했습니다.",
     "To": "종료 시간",
-    "Includes redacted addresses, connector and tool names, project and session names, and execution identifiers within the selected scope.": "선택한 범위의 민감 정보가 제거된 주소, 커넥터 및 도구 이름, 프로젝트 및 세션 이름, 실행 ID를 포함합니다."
+    "Includes redacted addresses, connector and tool names, project and session names, and execution identifiers within the selected scope.": "선택한 범위의 민감 정보가 제거된 주소, 커넥터 및 도구 이름, 프로젝트 및 세션 이름, 실행 ID를 포함합니다.",
+    "{{count}} HTTP addresses omitted_other": "HTTP 주소 {{count}}개 생략됨"
   }
 }

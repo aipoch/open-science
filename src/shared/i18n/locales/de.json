@@ -9243,6 +9243,8 @@
     "Session ID": "Sitzungs-ID",
     "Some records could not be written or read, or expired files could not be cleaned up.": "Einige Einträge konnten nicht geschrieben oder gelesen oder abgelaufene Dateien nicht bereinigt werden.",
     "To": "Bis",
-    "Includes redacted addresses, connector and tool names, project and session names, and execution identifiers within the selected scope.": "Enthält bereinigte Adressen, Konnektor- und Toolnamen, Projekt- und Sitzungsnamen sowie Ausführungskennungen im ausgewählten Bereich."
+    "Includes redacted addresses, connector and tool names, project and session names, and execution identifiers within the selected scope.": "Enthält bereinigte Adressen, Konnektor- und Toolnamen, Projekt- und Sitzungsnamen sowie Ausführungskennungen im ausgewählten Bereich.",
+    "{{count}} HTTP addresses omitted_one": "{{count}} HTTP-Adresse ausgelassen",
+    "{{count}} HTTP addresses omitted_other": "{{count}} HTTP-Adressen ausgelassen"
   }
 }

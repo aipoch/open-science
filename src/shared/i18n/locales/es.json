@@ -9427,6 +9427,9 @@
     "Session ID": "ID de sesión",
     "Some records could not be written or read, or expired files could not be cleaned up.": "No se pudieron escribir o leer algunos registros, o limpiar los archivos caducados.",
     "To": "Hasta",
-    "Includes redacted addresses, connector and tool names, project and session names, and execution identifiers within the selected scope.": "Incluye direcciones con datos sensibles ocultos, nombres de conectores, herramientas, proyectos y sesiones, e identificadores de ejecución del ámbito seleccionado."
+    "Includes redacted addresses, connector and tool names, project and session names, and execution identifiers within the selected scope.": "Incluye direcciones con datos sensibles ocultos, nombres de conectores, herramientas, proyectos y sesiones, e identificadores de ejecución del ámbito seleccionado.",
+    "{{count}} HTTP addresses omitted_one": "Se omitió {{count}} dirección HTTP",
+    "{{count}} HTTP addresses omitted_many": "Se omitieron {{count}} direcciones HTTP",
+    "{{count}} HTTP addresses omitted_other": "Se omitieron {{count}} direcciones HTTP"
   }
 }
