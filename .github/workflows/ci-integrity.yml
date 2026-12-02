@@ -51,6 +51,9 @@ jobs:
             // Do this independently of resolution so an API failure cannot preserve an old green check.
             const { data: check } = await github.rest.checks.create({
               ...context.repo, name: 'CI Integrity', head_sha: run.head_sha, status: 'in_progress',
+              // Publish into the signal run's own suite. The default suite for a commit can belong to
+              // an unrelated dispatch run, whose checks the pull request never displays.
+              check_suite_id: run.check_suite_id,
               details_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
             });
             core.setOutput('id', String(check.id));

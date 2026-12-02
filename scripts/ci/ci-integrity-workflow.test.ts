@@ -201,7 +201,8 @@ describe('CI Integrity workflow', () => {
           repository: { id: 1 },
           event: 'pull_request',
           path: '.github/workflows/pr-automation-signal.yml',
-          head_sha: head
+          head_sha: head,
+          check_suite_id: 789
         }
       }
     }
@@ -217,7 +218,12 @@ describe('CI Integrity workflow', () => {
     }
     await execute('Start PR integrity check', { PR_NUMBER: '42', PR_HEAD_SHA: head })
     expect(create).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'CI Integrity', head_sha: head, status: 'in_progress' })
+      expect.objectContaining({
+        name: 'CI Integrity',
+        head_sha: head,
+        status: 'in_progress',
+        check_suite_id: 789
+      })
     )
     for (const result of ['success', 'failure', 'cancelled', 'skipped']) {
       await execute('Complete PR integrity check', {
