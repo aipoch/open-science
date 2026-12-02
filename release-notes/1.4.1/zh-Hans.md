@@ -47,6 +47,7 @@
 - 每轮的计划提示不再重复智能体已经掌握的指导，从而缩短每次计划运行。(#4804)
 - 解析到相同设置的委派运行现在**共享同一个运行时**，因此每增加一个运行的内存成本约为 72 MiB，而不是约 600 MiB。使用不同专长智能体的运行仍各自保有自己的运行时，共享的运行时在空闲几分钟后会再次关闭。(#4838)
 - 全局搜索改为在数据库中统计并分页，而不是把每一项匹配结果都加载进应用，因此大型资料库也能返回总数与一页结果，不会拖慢其他工作。(#4846)
+- **工作阶段不再各自启动一个 Skill 加载器。** 应用运行内置服务时，工作阶段的 Skill 加载器现在直接在应用内运行，不再单独启动辅助进程，因此没有额外工具的工作阶段也不再附带一个多余进程。(#4859)
 
 ## 🐛 问题修复
 
@@ -61,14 +62,18 @@
 - 应用等待回复时，输入框不会再被空白浮层或多余的缩放手柄盖住而消失。请求卡片一旦能够渲染就会立即显示，在此之前草稿保持可见，没有可缩放内容时手柄也会消失。(#4847)
 - 当智能体发布产物而请求被拒绝时，理由现在会指出产物的来源模式、文件名与可选的文献字段，因此智能体可以修正一次调用，而不是重复发送同样无效的请求。被拒绝的请求仍然不会进入写入流程。(#4856)
 - 在阅读文档时附加 PDF，不再会出现两个「阅读」标题：会话中已链接的文档与草稿自身建议的 PDF 现在共用一行可横向滚动的区域，并且有一个控制项可以把这些待发送的 PDF 仅保留为附件，而不建立链接。(#4858)
+- **自行送达的 Notebook 结果不再挡住下一条提示。** 当本地 Notebook 运行或远程计算任务在你离开期间结束时，自动投递可能无法认出该结果属于哪一轮；这一拒绝随后可能成为工作阶段的当前状态，使该工作阶段无法再执行任何事情。现在结果的去向可以被可靠地认出，无法证实来源的结果仍然可以查看，而不会挡住工作阶段。(#4853)
+- **定时任务的时间选择器重新可以滚动了。** 在定时任务编辑器中，「选择时间」浮层里的「小时」与「分钟」列表无法用鼠标滚轮、触控板或触摸滚动，而且在每次重绘后都会弹回顶部。现在它们可以在对话框内滚动，切换小时时列表也会保留当前位置。(#4857)
+- **无法点击的「导入」按钮现在会说明原因。** 在某个案例仍在下载时打开另一个案例，界面只会给出一个无法点击的「导入」按钮，却不说明原因。现在当另一个案例拥有这次导入时，按钮会显示「其他用例正在导入」，而发起下载的案例仍保留自己的进度和后续操作。(#4860)
+- **放错位置的图注不会再撑大 Notebook 图片。** 放在图形之外的注记曾可能把裁剪紧凑的 PNG 撑到数十亿像素，而 Notebook 会在任何尺寸限制生效之前就尝试分配这块画布。现在每次渲染前都会先检查像素尺寸，过大的图片会被拒绝并说明尺寸、所需内存与超出的上限，同一单元中的其他图形仍会保留。(#4863)
 
 ## 🙏 致谢
 
 - 感谢所有在 [Discord](https://discord.gg/zxQAYjReRv)、[X](https://x.com/aipoch_ai) 和 [Discussions](https://github.com/aipoch/open-science/discussions) 中反馈研究影片、Notebook 与 PDF 翻译问题的用户。
 - 感谢 [@BobbyLin7](https://github.com/BobbyLin7) 贡献按会话划分的产物工作台与更快的全局搜索（[#4801](https://github.com/aipoch/open-science/pull/4801)、[#4846](https://github.com/aipoch/open-science/pull/4846)）。
 - 感谢 [@roxi3906](https://github.com/roxi3906) 贡献虚拟化的 Notebook 运行历史与更快的依赖分析（[#4749](https://github.com/aipoch/open-science/pull/4749)）。
-- 感谢 [@cyj1116](https://github.com/cyj1116) 贡献模板化快捷任务提示、溯源悬停提示、Windows 查找浮层与输入框输入法修复（[#4824](https://github.com/aipoch/open-science/pull/4824)、[#4803](https://github.com/aipoch/open-science/pull/4803)、[#4806](https://github.com/aipoch/open-science/pull/4806)、[#4844](https://github.com/aipoch/open-science/pull/4844)）。
-- 感谢 [@wen2zhou](https://github.com/wen2zhou) 贡献 Notebook 资源分组与停止控制、更精简的每轮计划提示，以及可操作的工具参数恢复（[#4752](https://github.com/aipoch/open-science/pull/4752)、[#4804](https://github.com/aipoch/open-science/pull/4804)、[#4856](https://github.com/aipoch/open-science/pull/4856)）。
+- 感谢 [@cyj1116](https://github.com/cyj1116) 贡献模板化快捷任务提示、溯源悬停提示、Windows 查找浮层、输入框输入法修复与定时任务时间选择器的滚动（[#4824](https://github.com/aipoch/open-science/pull/4824)、[#4803](https://github.com/aipoch/open-science/pull/4803)、[#4806](https://github.com/aipoch/open-science/pull/4806)、[#4844](https://github.com/aipoch/open-science/pull/4844)、[#4857](https://github.com/aipoch/open-science/pull/4857)）。
+- 感谢 [@wen2zhou](https://github.com/wen2zhou) 贡献 Notebook 资源分组与停止控制、更精简的每轮计划提示、可操作的工具参数恢复，以及恢复执行的 Notebook 投递（[#4752](https://github.com/aipoch/open-science/pull/4752)、[#4804](https://github.com/aipoch/open-science/pull/4804)、[#4856](https://github.com/aipoch/open-science/pull/4856)、[#4853](https://github.com/aipoch/open-science/pull/4853)）。
 - 感谢 [@liguohhh](https://github.com/liguohhh) 贡献 Magpie 模型能力同步与 OpenCode 元数据查询（[#4805](https://github.com/aipoch/open-science/pull/4805)、[#4798](https://github.com/aipoch/open-science/pull/4798)）。
 - 感谢 [@ShuangChenyue](https://github.com/ShuangChenyue) 贡献 Lab 积分计费展示与感知智能体的模型路由（[#4750](https://github.com/aipoch/open-science/pull/4750)）。
 - 感谢 [@guch96](https://github.com/guch96) 贡献一键恢复已关闭的 Notebook 会话，以及智能体驱动的科学套件工作流（[#4808](https://github.com/aipoch/open-science/pull/4808)、[#4832](https://github.com/aipoch/open-science/pull/4832)）。

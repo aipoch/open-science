@@ -47,6 +47,7 @@
 - 逐輪排程提示不再重複智能體已經知道的指引，讓每次排程執行都更精簡。(#4804)
 - 解析到相同設定的委派執行現在會**共用同一個執行環境**，因此每多一次執行只需約 72 MiB，而不是約 600 MiB。使用不同專家的執行仍保有自己的執行環境，而共用中的執行環境在閒置數分鐘後會重新關閉。(#4838)
 - 全域搜尋改為在資料庫中計數並分頁，而不是把每一筆符合的結果都載入應用程式，因此大型資料庫也能回傳總數與一頁結果，不會拖慢其他工作。(#4846)
+- **工作階段不再各自啟動一個 Skill 載入器。** 應用程式執行內建服務時，工作階段的 Skill 載入器現在直接在應用程式內執行，不再單獨啟動輔助處理程序，因此沒有額外工具的工作階段也不再附帶一個多餘的處理程序。(#4859)
 
 ## 🐛 錯誤修正
 
@@ -61,14 +62,18 @@
 - 應用程式等待回覆時，輸入框不再被空白浮層或多餘的縮放手柄蓋住而消失。請求卡片一旦能夠算繪就會立即顯示，在此之前草稿保持可見，沒有可縮放的內容時手柄也會消失。(#4847)
 - 當智能體發布產物而請求遭到拒絕時，理由現在會指出產物的來源模式、檔案名稱與選填的文獻欄位，因此智能體可以修正一次呼叫，而不是重複送出同樣無效的請求。被拒絕的請求仍然不會進入寫入流程。(#4856)
 - 在閱讀文件時附加 PDF，不再會出現兩個「閱讀」標題：工作階段中已連結的文件與草稿本身建議的 PDF 現在共用一列可水平捲動的區域，並且有一個控制項可以把這些待寄送的 PDF 僅保留為附件，而不建立連結。(#4858)
+- **自行送達的 Notebook 結果不再擋住下一則提示。** 當本機 Notebook 執行或遠端計算任務在您離開期間結束時，自動投遞可能無法認出該結果屬於哪一輪；這項拒絕之後可能成為工作階段的目前狀態，使該工作階段無法再執行任何事情。現在結果的來源可以被可靠地認出，無法證實來源的結果仍然可以檢視，而不會擋住工作階段。(#4853)
+- **排程任務的時間選擇器重新可以捲動了。** 在排程任務編輯器中，「選擇時間」浮層裡的「小時」與「分鐘」清單無法用滑鼠滾輪、觸控板或觸控捲動，而且在每次重繪後都會彈回頂端。現在它們可以在對話方塊內捲動，切換小時時清單也會保留目前位置。(#4857)
+- **無法點擊的「匯入」按鈕現在會說明原因。** 在某個案例仍在下載時開啟另一個案例，介面只會給出一個無法點擊的「匯入」按鈕，卻不說明原因。現在當另一個案例擁有這次匯入時，按鈕會顯示「其他案例正在匯入」，而發起下載的案例仍保留自己的進度與後續操作。(#4860)
+- **放錯位置的圖註不會再撐大 Notebook 圖片。** 放在圖形之外的註記曾可能把裁剪緊湊的 PNG 撐到數十億像素，而 Notebook 會在任何尺寸限制生效之前就嘗試分配這塊畫布。現在每次算繪前都會先檢查像素尺寸，過大的圖片會被拒絕並說明尺寸、所需記憶體與超出的上限，同一儲存格中的其他圖形仍會保留。(#4863)
 
 ## 🙏 致謝
 
 - 感謝大家在 [Discord](https://discord.gg/zxQAYjReRv)、[X](https://x.com/aipoch_ai) 與 [Discussions](https://github.com/aipoch/open-science/discussions) 回報研究影片、Notebook 與 PDF 翻譯相關的問題。
 - 感謝 [@BobbyLin7](https://github.com/BobbyLin7) 貢獻逐工作階段的產物工作台與更快的全域搜尋 ([#4801](https://github.com/aipoch/open-science/pull/4801), [#4846](https://github.com/aipoch/open-science/pull/4846))。
 - 感謝 [@roxi3906](https://github.com/roxi3906) 貢獻虛擬化的 Notebook 執行歷程與更快的相依性分析 ([#4749](https://github.com/aipoch/open-science/pull/4749))。
-- 感謝 [@cyj1116](https://github.com/cyj1116) 貢獻樣板化快捷任務提示、溯源懸停提示、Windows 尋找浮層與輸入框的輸入法修正 ([#4824](https://github.com/aipoch/open-science/pull/4824), [#4803](https://github.com/aipoch/open-science/pull/4803), [#4806](https://github.com/aipoch/open-science/pull/4806), [#4844](https://github.com/aipoch/open-science/pull/4844))。
-- 感謝 [@wen2zhou](https://github.com/wen2zhou) 貢獻 Notebook 資源分組與停止控制、更精簡的逐輪排程提示，以及可據以採取行動的工具參數錯誤回復 ([#4752](https://github.com/aipoch/open-science/pull/4752), [#4804](https://github.com/aipoch/open-science/pull/4804), [#4856](https://github.com/aipoch/open-science/pull/4856))。
+- 感謝 [@cyj1116](https://github.com/cyj1116) 貢獻樣板化快捷任務提示、溯源懸停提示、Windows 尋找浮層、輸入框的輸入法修正與排程任務時間選擇器的捲動 ([#4824](https://github.com/aipoch/open-science/pull/4824), [#4803](https://github.com/aipoch/open-science/pull/4803), [#4806](https://github.com/aipoch/open-science/pull/4806), [#4844](https://github.com/aipoch/open-science/pull/4844), [#4857](https://github.com/aipoch/open-science/pull/4857))。
+- 感謝 [@wen2zhou](https://github.com/wen2zhou) 貢獻 Notebook 資源分組與停止控制、更精簡的逐輪排程提示、可據以採取行動的工具參數錯誤回復，以及恢復執行的 Notebook 投遞 ([#4752](https://github.com/aipoch/open-science/pull/4752), [#4804](https://github.com/aipoch/open-science/pull/4804), [#4856](https://github.com/aipoch/open-science/pull/4856), [#4853](https://github.com/aipoch/open-science/pull/4853))。
 - 感謝 [@liguohhh](https://github.com/liguohhh) 貢獻 Magpie 模型能力同步與 OpenCode 中繼資料查詢 ([#4805](https://github.com/aipoch/open-science/pull/4805), [#4798](https://github.com/aipoch/open-science/pull/4798))。
 - 感謝 [@ShuangChenyue](https://github.com/ShuangChenyue) 貢獻 Lab 點數計費顯示與具備智能體感知能力的模型路由 ([#4750](https://github.com/aipoch/open-science/pull/4750))。
 - 感謝 [@guch96](https://github.com/guch96) 貢獻一鍵恢復已關閉的 Notebook 工作階段與由智能體驅動的科學套件工作流程 ([#4808](https://github.com/aipoch/open-science/pull/4808), [#4832](https://github.com/aipoch/open-science/pull/4832))。

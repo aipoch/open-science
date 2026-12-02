@@ -47,6 +47,7 @@
 - 턴별 스케줄 프롬프트가 에이전트가 이미 가진 안내를 반복하지 않아, 예약된 실행이 짧아집니다. (#4804)
 - 같은 구성으로 해석되는 위임 실행은 이제 **하나의 런타임을 공유**하므로, 실행을 하나 추가할 때 필요한 메모리가 약 600 MiB에서 약 72 MiB로 줄어듭니다. 다른 스페셜리스트를 쓰는 실행은 각자 자신의 런타임을 그대로 유지하고, 공유된 런타임은 몇 분 동안 쓰이지 않으면 다시 닫힙니다. (#4838)
 - 전체 검색이 모든 일치 항목을 앱에 불러오는 대신 데이터베이스에서 개수를 세고 페이지를 나누므로, 큰 라이브러리에서도 전체 개수와 한 페이지의 결과가 반환되고 다른 작업을 지연시키지 않습니다. (#4846)
+- **세션이 더 이상 자체 Skill 로더를 시작하지 않습니다.** 앱이 내장 서비스를 실행할 때 세션의 Skill 로더는 별도의 헬퍼 프로세스를 시작하는 대신 앱 안에서 동작합니다. 따라서 추가 도구가 없는 세션이 추가 프로세스를 함께 들고 다니지 않습니다. (#4859)
 
 ## 🐛 버그 수정
 
@@ -61,14 +62,18 @@
 - 앱이 응답을 기다리는 동안 메시지 입력창이 빈 오버레이나 잘못 나타난 크기 조절 손잡이 뒤로 사라지지 않습니다. 요청 카드는 그릴 수 있게 되는 즉시 나타나고, 그동안 작성 중인 내용은 계속 보이며, 크기를 조절할 대상이 없으면 손잡이도 사라집니다. (#4847)
 - 에이전트가 아티팩트를 게시하는 요청이 거부되면, 이제 그 사유에 아티팩트의 소스 모드, 파일 이름, 선택 문헌 필드가 함께 명시되므로, 에이전트는 같은 잘못된 요청을 다시 보내는 대신 한 번에 바로잡을 수 있습니다. 거부된 요청은 여전히 쓰기에 도달하지 않습니다. (#4856)
 - 문서를 읽는 중에 PDF를 첨부해도 '읽기' 제목이 두 번 나타나지 않습니다. 세션에 연결된 문서와 작성 중인 글에서 제안한 PDF가 하나의 가로로 스크롤되는 줄에 모이고, 대기 중인 PDF를 연결하지 않고 첨부 파일로만 유지하는 버튼 하나가 함께 제공됩니다. (#4858)
+- **스스로 도착한 Notebook 결과가 다음 프롬프트를 막지 않습니다.** 로컬 Notebook 실행이나 원격 Compute Job이 사용자가 없는 동안 끝나면, 자동 전달이 결과가 어느 턴의 것인지 알아내지 못했고 그 결과 거부가 세션의 현재 상태가 되어 세션이 다른 일을 전혀 실행하지 못할 수 있었습니다. 이제 결과의 출처를 알아낼 수 있고, 출처를 입증할 수 없는 결과도 세션을 막지 않고 읽을 수 있습니다. (#4853)
+- **일정 시간 선택기가 다시 스크롤됩니다.** 예약 작업 편집기에서 '시간 선택' 팝오버 안의 '시'와 '분' 목록을 마우스 휠, 트랙패드, 터치로 스크롤할 수 없고 다시 그릴 때마다 위로 되돌아갔습니다. 이제 대화상자 안에서 스크롤되며, 시를 바꿔도 목록은 위치를 유지합니다. (#4857)
+- **비활성화된 Import 버튼이 이제 이유를 알려줍니다.** 어떤 사례를 아직 다운로드하는 동안 다른 사례를 열면, 누를 수 없는 Import 버튼만 나타나고 이유가 알려지지 않았습니다. 이제 다른 사례가 가져오기를 소유하는 동안 버튼은 '다른 사례 가져오는 중'이라고 표시하며, 다운로드를 시작한 사례는 진행 상황과 계속하기 작업을 그대로 유지합니다. (#4860)
+- **잘못 놓인 그래프 주석이 더 이상 Notebook 이미지를 키우지 않습니다.** 그림 밖에 놓인 주석 때문에 단단하게 잘라낸 PNG가 수십억 픽셀까지 커질 수 있었고, Notebook은 크기 제한이 적용되기 전에 그 캔버스를 할당하려고 했습니다. 지금은 렌더링할 때마다 픽셀 크기를 확인하고, 너무 큰 이미지는 크기와 필요한 메모리, 초과한 한계를 함께 알려주며 거부하고, 같은 셀의 다른 그래프는 그대로 남습니다. (#4863)
 
 ## 🙏 감사의 말
 
 - [Discord](https://discord.gg/zxQAYjReRv), [X](https://x.com/aipoch_ai), [Discussions](https://github.com/aipoch/open-science/discussions)에서 연구 영상, Notebook, PDF 번역 문제를 보고해 주신 모든 분께 감사드립니다.
 - [@BobbyLin7](https://github.com/BobbyLin7) 님께 감사드립니다. 세션별 아티팩트 워크벤치와 더 빨라진 전체 검색([#4801](https://github.com/aipoch/open-science/pull/4801), [#4846](https://github.com/aipoch/open-science/pull/4846))을 기여해 주셨습니다.
 - [@roxi3906](https://github.com/roxi3906) 님께 감사드립니다. 가상화된 Notebook 실행 기록과 더 빨라진 의존성 분석([#4749](https://github.com/aipoch/open-science/pull/4749))을 기여해 주셨습니다.
-- [@cyj1116](https://github.com/cyj1116) 님께 감사드립니다. 템플릿 기반 퀵 태스크 프롬프트, 마우스를 올리면 나타나는 출처 설명, Windows 찾기 오버레이, 메시지 입력창의 입력기 수정([#4824](https://github.com/aipoch/open-science/pull/4824), [#4803](https://github.com/aipoch/open-science/pull/4803), [#4806](https://github.com/aipoch/open-science/pull/4806), [#4844](https://github.com/aipoch/open-science/pull/4844))을 기여해 주셨습니다.
-- [@wen2zhou](https://github.com/wen2zhou) 님께 감사드립니다. Notebook 리소스 묶기와 중지 제어, 더 간결해진 턴별 스케줄 프롬프트, 그리고 바로잡을 수 있게 된 도구 인자 복구([#4752](https://github.com/aipoch/open-science/pull/4752), [#4804](https://github.com/aipoch/open-science/pull/4804), [#4856](https://github.com/aipoch/open-science/pull/4856))를 기여해 주셨습니다.
+- [@cyj1116](https://github.com/cyj1116) 님께 감사드립니다. 템플릿 기반 퀵 태스크 프롬프트, 마우스를 올리면 나타나는 출처 설명, Windows 찾기 오버레이, 메시지 입력창의 입력기 수정, 일정 시간 선택기의 스크롤([#4824](https://github.com/aipoch/open-science/pull/4824), [#4803](https://github.com/aipoch/open-science/pull/4803), [#4806](https://github.com/aipoch/open-science/pull/4806), [#4844](https://github.com/aipoch/open-science/pull/4844), [#4857](https://github.com/aipoch/open-science/pull/4857))을 기여해 주셨습니다.
+- [@wen2zhou](https://github.com/wen2zhou) 님께 감사드립니다. Notebook 리소스 묶기와 중지 제어, 더 간결해진 턴별 스케줄 프롬프트, 바로잡을 수 있게 된 도구 인자 복구, 실행을 복원하는 Notebook 자동 전달([#4752](https://github.com/aipoch/open-science/pull/4752), [#4804](https://github.com/aipoch/open-science/pull/4804), [#4856](https://github.com/aipoch/open-science/pull/4856), [#4853](https://github.com/aipoch/open-science/pull/4853))을 기여해 주셨습니다.
 - [@liguohhh](https://github.com/liguohhh) 님께 감사드립니다. Magpie 모델 기능 동기화와 OpenCode 메타데이터 조회([#4805](https://github.com/aipoch/open-science/pull/4805), [#4798](https://github.com/aipoch/open-science/pull/4798))를 기여해 주셨습니다.
 - [@ShuangChenyue](https://github.com/ShuangChenyue) 님께 감사드립니다. Lab 포인트 과금 표시와 에이전트를 고려한 모델 라우팅([#4750](https://github.com/aipoch/open-science/pull/4750))을 기여해 주셨습니다.
 - [@guch96](https://github.com/guch96) 님께 감사드립니다. 한 번의 클릭으로 Notebook 세션을 재개하는 기능, 그리고 에이전트가 주도하는 `.science` 패키지 워크플로([#4808](https://github.com/aipoch/open-science/pull/4808), [#4832](https://github.com/aipoch/open-science/pull/4832))을 기여해 주셨습니다.

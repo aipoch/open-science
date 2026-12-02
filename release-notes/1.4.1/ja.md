@@ -47,6 +47,7 @@
 - ターンごとのスケジュールプロンプトが、エージェントがすでに持っている指示を繰り返さなくなり、すべてのスケジュール実行が短くなります。(#4804)
 - 同じ構成に解決される委任実行は、**1 つのランタイムを共有** するようになりました。実行を 1 つ追加するたびに必要になるメモリは、およそ 600 MiB から約 72 MiB に減ります。別の専門エージェントを使う実行はそれぞれのランタイムを維持し、共有されたランタイムは数分間使われなければ再び閉じられます。(#4838)
 - 全体検索は、マッチした内容をアプリに読み込む代わりにデータベースで数えてページ送りするため、大きなライブラリでも全体の件数と 1 ページ分の結果が返り、他の処理を妨げません。(#4846)
+- **セッションが自分で Skill ローダーを起動しなくなりました。** アプリが組み込みのサービスを動かしているとき、セッションの Skill ローダーは独立したヘルパープロセスを起動するのではなく、アプリの中で動くようになりました。したがって追加のツールを持たないセッションが、余分なプロセスを抱え続ける必要はありません。 (#4859)
 
 ## 🐛 不具合修正
 
@@ -61,14 +62,18 @@
 - 応答を待っている間、コンポーザーが空のオーバーレイや余計なリサイズハンドルに隠れて消えることがなくなりました。リクエストカードは描画できる状態になった時点で現れ、その間も下書きは表示されたままで、リサイズする対象がないときにはハンドルも消えます。(#4847)
 - エージェントがアーティファクトを公開してリクエストが拒否されたとき、その理由にアーティファクトのソースモード、ファイル名、省略可能な文献フィールドが示されるようになり、エージェントは同じ不正なリクエストを再送するのではなく、呼び出しを 1 回で正しい形に直せます。拒否されたリクエストが書き込みに到達しないことは変わりません。(#4856)
 - ドキュメントを読んでいるときに PDF を添付しても、「閲覧」の見出しが 2 つ並ぶことはなくなりました。セッションでリンク済みのドキュメントと下書きが提案する PDF が 1 つの横スクロールできる行にまとめられ、保留中の PDF をリンクせずに添付ファイルのままにする操作が 1 つ用意されています。(#4858)
+- **自分で届いた Notebook の結果が次のプロンプトを妨げなくなりました。** ローカルの Notebook 実行やリモートの Compute Job が留守中に終わると、自動配信がその結果がどのターンのものかを識別できず、拒否がセッションの現在の状態になって、セッションがそれ以外の処理を実行できなくなることがありました。結果の出所は確実に見極められるようになり、由来を確かめられない結果もセッションを妨げずに読めるままになります。 (#4853)
+- **スケジュールの時刻選択がまたスクロールできるようになりました。** スケジュール編集画面では、「時刻を選択」ポップオーバ内の「時」と「分」のリストをマウスホイール、トラックパッド、タッチでスクロールできず、再描画のたびに先頭へ戻っていました。今はダイアログの中でスクロールでき、時が変わってもリストは位置を保ちます。 (#4857)
+- **押せない「インポート」ボタンが理由を示すようになりました。** ある事例のダウンロードの進行中に別の事例を開くと、押せない「インポート」ボタンが表示されるだけで、理由が示されませんでした。今は別の事例がインポートしている間「別の事例をインポート中」と表示され、ダウンロードを開始した事例は進捗と継続操作を保ったままになります。 (#4860)
+- **図の外に置いた注記が Notebook の画像を巨大化させなくなりました。** 図の外側に置かれた注記によって、切り詰めた PNG が数十億ピクセルまで膨らむことがあり、Notebook は大きさの制限が効く前にその描画領域を確保しようとしていました。今はレンダリングのたびにピクセル寸法を確認し、大きすぎる画像は寸法・必要メモリ・超過した上限を示して拒否され、同じセルの他の図は残ります。 (#4863)
 
 ## 🙏 謝辞
 
 - [Discord](https://discord.gg/zxQAYjReRv)、[X](https://x.com/aipoch_ai)、[Discussions](https://github.com/aipoch/open-science/discussions)で、研究フィルム、Notebook、PDF 翻訳に関する問題を報告してくださったすべての方に感謝します。
 - セッションごとのアーティファクトワークベンチと高速な全体検索の貢献（[#4801](https://github.com/aipoch/open-science/pull/4801), [#4846](https://github.com/aipoch/open-science/pull/4846)）について、[@BobbyLin7](https://github.com/BobbyLin7) に感謝します。
 - Notebook の実行履歴の仮想化と依存関係分析の高速化の貢献（[#4749](https://github.com/aipoch/open-science/pull/4749)）について、[@roxi3906](https://github.com/roxi3906) に感謝します。
-- テンプレート付きクイックタスクのプロンプト、来歴のホバーチップ、Windows の検索オーバーレイ、コンポーザーの入力メソッド修正の貢献（[#4824](https://github.com/aipoch/open-science/pull/4824), [#4803](https://github.com/aipoch/open-science/pull/4803), [#4806](https://github.com/aipoch/open-science/pull/4806), [#4844](https://github.com/aipoch/open-science/pull/4844)）について、[@cyj1116](https://github.com/cyj1116) に感謝します。
-- Notebook リソースのグループ化と停止操作、軽量になったターンごとのスケジュールプロンプト、対処方法が分かるツール引数の復旧の貢献（[#4752](https://github.com/aipoch/open-science/pull/4752), [#4804](https://github.com/aipoch/open-science/pull/4804), [#4856](https://github.com/aipoch/open-science/pull/4856)）について、[@wen2zhou](https://github.com/wen2zhou) に感謝します。
+- テンプレート付きクイックタスクのプロンプト、来歴のホバーチップ、Windows の検索オーバーレイ、コンポーザーの入力メソッド修正、スケジュールの時刻選択のスクロールの貢献（[#4824](https://github.com/aipoch/open-science/pull/4824), [#4803](https://github.com/aipoch/open-science/pull/4803), [#4806](https://github.com/aipoch/open-science/pull/4806), [#4844](https://github.com/aipoch/open-science/pull/4844), [#4857](https://github.com/aipoch/open-science/pull/4857)）について、[@cyj1116](https://github.com/cyj1116) に感謝します。
+- Notebook リソースのグループ化と停止操作、軽量になったターンごとのスケジュールプロンプト、対処方法が分かるツール引数の復旧、実行を回復させる Notebook の自動配信の貢献（[#4752](https://github.com/aipoch/open-science/pull/4752), [#4804](https://github.com/aipoch/open-science/pull/4804), [#4856](https://github.com/aipoch/open-science/pull/4856), [#4853](https://github.com/aipoch/open-science/pull/4853)）について、[@wen2zhou](https://github.com/wen2zhou) に感謝します。
 - Magpie のモデル機能の同期と OpenCode のメタデータ参照の貢献（[#4805](https://github.com/aipoch/open-science/pull/4805), [#4798](https://github.com/aipoch/open-science/pull/4798)）について、[@liguohhh](https://github.com/liguohhh) に感謝します。
 - Lab のポイント課金表示とエージェントを考慮したモデルルーティングの貢献（[#4750](https://github.com/aipoch/open-science/pull/4750)）について、[@ShuangChenyue](https://github.com/ShuangChenyue) に感謝します。
 - ワンクリックでの Notebook セッション再開と、エージェントが主導する科学パッケージのワークフローの貢献（[#4808](https://github.com/aipoch/open-science/pull/4808), [#4832](https://github.com/aipoch/open-science/pull/4832)）について、[@guch96](https://github.com/guch96) に感謝します。
