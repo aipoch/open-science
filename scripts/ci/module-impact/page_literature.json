@@ -184,7 +184,10 @@
     "src/renderer/src/pages/literature/detail/LiteratureCitationStatus.tsx",
     "src/renderer/src/pages/literature/detail/useCitationSource.ts",
     "src/renderer/src/pages/literature/detail/CitationLookupError.tsx",
-    "src/renderer/src/pages/literature/detail/CitationLookupLoading.tsx"
+    "src/renderer/src/pages/literature/detail/CitationLookupLoading.tsx",
+    "src/renderer/src/pages/literature/detail/LiteratureOverviewMindMap.tsx",
+    "src/renderer/src/pages/literature/detail/literature-overview-mind-map.ts",
+    "src/renderer/src/pages/literature/detail/literature-overview-mind-map.test.ts"
   ],
   "interfacePaths": [
     "src/renderer/src/pages/literature/workflows/LiteratureBatchLookupDialog.tsx",
@@ -247,7 +250,8 @@
       "src/renderer/src/pages/literature/detail/LiteratureOverview.test.tsx",
       "src/renderer/src/pages/literature/detail/LiteratureOverviewBatch.test.tsx",
       "src/renderer/src/pages/literature/detail/citation-graph.test.ts",
-      "src/renderer/src/pages/literature/detail/LiteratureCitationGraph.render.test.tsx"
+      "src/renderer/src/pages/literature/detail/LiteratureCitationGraph.render.test.tsx",
+      "src/renderer/src/pages/literature/detail/literature-overview-mind-map.test.ts"
     ],
     "contract": [
       "src/renderer/src/pages/literature/public-boundary.architecture.test.ts",

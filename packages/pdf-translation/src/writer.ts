@@ -436,7 +436,7 @@ export class PdfTranslationWriter {
         (typeof input.preserveUnmatched !== 'boolean' ||
           (input.preserveUnmatched && input.preserveUnsupported !== true))) ||
       (input.allowLinkOmission !== undefined && typeof input.allowLinkOmission !== 'boolean') ||
-      (input.allowLinkOmission && (input.layout === 'reflow' || !input.preserveUnsupported)) ||
+      (input.allowLinkOmission && input.layout !== 'reflow' && !input.preserveUnsupported) ||
       (input.dropLinks !== undefined &&
         (!input.allowLinkOmission ||
           !linkLocations.safeParse(input.dropLinks).success ||

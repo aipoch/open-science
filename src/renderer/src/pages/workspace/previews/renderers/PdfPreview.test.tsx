@@ -1780,14 +1780,19 @@ describe('PdfPreviewContent', () => {
 
   it.each([
     { layout: 'reflow', status: 'ready' },
+    { layout: 'reflow', status: 'current' },
+    { layout: 'reflow', status: 'preserved' },
     { layout: 'reflow', status: 'idle' },
     { layout: 'reflow', status: 'error' },
     { layout: 'reflow', status: 'unsupported' },
     { layout: 'reflow', status: 'loading' },
-    { layout: undefined, status: 'ready' }
+    { layout: undefined, status: 'ready' },
+    { layout: undefined, status: 'current' },
+    { layout: undefined, status: 'loading' }
   ] as const)(
     'offers whole-document refresh for $layout output in $status state',
     async ({ layout, status }) => {
+      const hasReadyPdf = status === 'ready' || status === 'current' || status === 'preserved'
       observe()
       vi.mocked(createManagedPdfLoadingTask).mockReturnValue({
         promise: Promise.resolve({
@@ -1851,27 +1856,26 @@ describe('PdfPreviewContent', () => {
         status: 'ready' as const,
         document: { numPages: 1, getPage },
         pages: [{ width: 600, height: 800, rotation: 0 }],
-        retainedUnitIds: ['a'],
-        originalUnitCount: 1
+        retainedUnitIds: status === 'current' ? [] : ['a'],
+        originalUnitCount: status === 'current' ? 0 : 1
       }
       const refresh = vi.fn(),
         retry = vi.fn()
       vi.spyOn(translationDocuments, 'usePdfTranslationDocument').mockReturnValue({
-        state:
-          status === 'ready'
-            ? ready
-            : status === 'error'
-              ? { status, failure: { code: 'worker-failed' } }
-              : status === 'unsupported'
-                ? { status: 'error', failure: { code: 'unsupported-layout' } }
-                : status === 'loading'
-                  ? { status, phase: 'generating' }
-                  : { status },
-        ready: status === 'ready' ? ready : undefined,
-        updateAvailable: false,
-        isCurrent: status === 'ready',
+        state: hasReadyPdf
+          ? ready
+          : status === 'error'
+            ? { status, failure: { code: 'worker-failed' } }
+            : status === 'unsupported'
+              ? { status: 'error', failure: { code: 'unsupported-layout' } }
+              : status === 'loading'
+                ? { status, phase: 'generating' }
+                : { status },
+        ready: hasReadyPdf || (layout === undefined && status === 'loading') ? ready : undefined,
+        updateAvailable: status === 'idle',
+        isCurrent: hasReadyPdf,
         unchangedLayoutUnitIds: [],
-        unfilledUnitIds: ['a'],
+        unfilledUnitIds: status === 'current' || status === 'preserved' ? [] : ['a'],
         layoutFailures: {},
         refresh,
         retry,
@@ -1901,6 +1905,7 @@ describe('PdfPreviewContent', () => {
       if (status !== 'loading') {
         await act(async () => retranslate.click())
         expect(retryUnit).toHaveBeenCalledWith('a')
+        retryUnit.mockClear()
       }
       if (status === 'unsupported') {
         expect(screen.queryByRole('button', { name: 'Update PDF preview' })).toBeNull()
@@ -1908,6 +1913,16 @@ describe('PdfPreviewContent', () => {
         expect(screen.queryByRole('button', { name: 'Retry PDF layout' })).toBeNull()
       } else if (layout === 'reflow') {
         expect(screen.queryByRole('button', { name: 'Retry PDF layout' })).toBeNull()
+        if (status === 'current' || status === 'preserved')
+          expect(screen.getByRole('button', { name: '0 Not in PDF' })).toBeTruthy()
+        if (hasReadyPdf) {
+          const sidebar = container.querySelector<HTMLElement>('[data-pdf-translation-sidebar]')!
+          expect(within(sidebar).getByRole('button', { name: 'Update PDF preview' })).toBeTruthy()
+          await act(async () => screen.getByRole('button', { name: 'Close translation' }).click())
+          expect(sidebar.contains(screen.getByRole('button', { name: 'Update PDF preview' }))).toBe(
+            false
+          )
+        }
         const update = screen.getByRole('button', { name: 'Update PDF preview' })
         await act(async () => update.click())
         if (status === 'loading') expect(refresh).not.toHaveBeenCalled()
@@ -1922,11 +1937,27 @@ describe('PdfPreviewContent', () => {
           )
           expect(retry).toHaveBeenCalledOnce()
         }
-      } else {
+      } else if (status === 'current') {
         expect(screen.queryByRole('button', { name: 'Update PDF preview' })).toBeNull()
-        await act(async () => screen.getByRole('button', { name: 'Retry PDF layout' }).click())
-        expect(refresh).toHaveBeenCalledWith('a')
+        expect(screen.queryByRole('button', { name: 'Retry PDF layout' })).toBeNull()
+      } else {
+        const sidebar = container.querySelector<HTMLElement>('[data-pdf-translation-sidebar]')!
+        const update = within(sidebar).getByRole('button', { name: 'Update PDF preview' })
+        const busy = status === 'loading'
+        expect(update.getAttribute('aria-busy')).toBe(String(busy))
+        await act(async () => update.click())
+        if (busy) expect(refresh).not.toHaveBeenCalled()
+        else {
+          expect(refresh).toHaveBeenCalledExactlyOnceWith(undefined)
+          await act(async () => screen.getByRole('button', { name: 'Retry PDF layout' }).click())
+          expect(refresh).toHaveBeenLastCalledWith('a')
+        }
+        await act(async () => screen.getByRole('button', { name: 'Close translation' }).click())
+        expect(sidebar.contains(screen.getByRole('button', { name: 'Update PDF preview' }))).toBe(
+          false
+        )
       }
+      expect(retryUnit).not.toHaveBeenCalled()
       expect(translate).not.toHaveBeenCalled()
     }
   )
@@ -2350,7 +2381,8 @@ describe('PdfPreviewContent', () => {
           expect(details.open).toBe(false)
           await act(async () => screen.getByText('Details').click())
           expect(details.open).toBe(true)
-          expect(details.textContent).toContain('Retained PDF source text or placement changed')
+          expect(details.textContent).not.toContain('Retained PDF source text or placement changed')
+          expect(details.textContent).toContain('pdf-generation:validation-failed')
           await act(async () => screen.getByRole('button', { name: 'Locate issue' }).click())
           await act(
             async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))

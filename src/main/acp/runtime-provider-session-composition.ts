@@ -75,6 +75,7 @@ const composeAcpRuntimeProviderSessionOwners = (
     assertCurrentConnection,
     currentBackend: () => base.backendGeneration.current,
     registry: session.sessionRegistry,
+    ...(options.delegateSessions ? { delegateSessions: options.delegateSessions } : {}),
     reserveIdentity: (sessionId, startupGeneration) =>
       reserveIdentity(undefined, [sessionId], undefined, startupGeneration),
     capabilities: base.sessionCapabilities,

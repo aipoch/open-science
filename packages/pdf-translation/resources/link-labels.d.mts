@@ -1,4 +1,10 @@
 export function pdfLinkLabelKey(text: string): string | null
+export function translatedFigurePanelPrefix(
+  source: string,
+  translation: string,
+  label: string,
+  offset: number
+): { start: number; text: string } | null | undefined
 export function pdfLinkAddressMatches(text: string): { text: string; index: number }[]
 export function translatedPdfLinkLabel(
   source: string,

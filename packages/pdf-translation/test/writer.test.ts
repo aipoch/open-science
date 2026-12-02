@@ -49,6 +49,53 @@ import { PdfTranslationWriter } from '../src/writer.js'
 import { readPdfTranslationCases } from './fixtures/read-cases.js'
 import { TestCallerRegistry } from './support/callers.js'
 
+it('round-trips modifier glyphs distinctly from ASCII comparisons in fixed-layout text', async () => {
+  const pdf = await PDFDocument.create(),
+    page = pdf.addPage([480, 400]),
+    caller = lease()
+  const source = 'A note about the two ranges in this chart.',
+    translation = '注：a˂3，b˃2；x<4，y>1。'
+  page.drawText(source, { x: 40, y: 300, size: 12 })
+  let task: ReturnType<typeof getDocument> | undefined
+  try {
+    const out = await new PdfTranslationWriter(entry).generateDetailed(
+      {
+        id: 'modifier-roundtrip',
+        data: await pdf.save(),
+        pages: [page.getSize()],
+        preserveUnsupported: true,
+        preserveUnmatched: true,
+        units: [
+          {
+            source,
+            translation,
+            fragments: [
+              {
+                pageNumber: 1,
+                rect: { x: 38 / 480, y: 83 / 400, width: 315 / 480, height: 22 / 400 },
+                items: [{ index: 0, text: source }]
+              }
+            ]
+          }
+        ]
+      },
+      caller.lease
+    )
+    expect(out!.layoutFailures).toEqual([])
+    task = getDocument({ data: out!.data.slice(), useSystemFonts: false })
+    const content = await (await (await task.promise).getPage(1)).getTextContent()
+    expect(
+      content.items
+        .map((i) => ('str' in i ? i.str : ''))
+        .join('')
+        .replace(/\s/gu, '')
+    ).toBe(translation)
+  } finally {
+    await task?.destroy()
+    caller.release()
+  }
+})
+
 it.each([false, true])(
   'checks the right ink overhang of an owned paragraph row (occupied strip: %s)',
   async (occupied): Promise<void> => {
@@ -5429,6 +5476,20 @@ describe('translated PDF writer', () => {
     } finally {
       caller.release()
     }
+  })
+
+  it('accepts link omission for content-first reflow requests', async () => {
+    const input = await fixture()
+    const writer = new PdfTranslationWriter(() => {
+      throw new Error('must not start')
+    })
+    expect(
+      writer.valid({
+        ...input,
+        layout: 'reflow',
+        allowLinkOmission: true
+      })
+    ).toBe(true)
   })
 
   it('writes a single-page translation after the optional form pass exhausts the worker heap', async () => {

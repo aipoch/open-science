@@ -182,7 +182,15 @@ export function fitTranslation({
 }
 
 function checkTranslationGlyphs({ unit, fontSet, accentSpelling, regions }) {
-  const { glyphTokens, doubleAcutePair, fontForCharacter, face, outline, latinGlyph } = fontSet
+  const {
+    glyphTokens,
+    doubleAcutePair,
+    fontForCharacter,
+    face,
+    outline,
+    latinGlyph,
+    modifierGlyph
+  } = fontSet
   const {
     provedAcute,
     carriedAcute,
@@ -225,7 +233,9 @@ function checkTranslationGlyphs({ unit, fontSet, accentSpelling, regions }) {
               doubleAcuteOffsets.has(offset) &&
               fontForCharacter.has(c)
             : (c !== '∼' || approximationOffsets.has(offset)) &&
-              (face.hasGlyphForCodePoint(outline(c).codePointAt(0)) || latinGlyph(c))) ||
+              (face.hasGlyphForCodePoint(outline(c).codePointAt(0)) ||
+                latinGlyph(c) ||
+                modifierGlyph(c))) ||
         regions.some((region) =>
           region.anchors.some(
             (anchor) =>
@@ -246,6 +256,9 @@ function createLineMetrics({ unit, regions, fontSet, planner }) {
     latinFace,
     latinFallback,
     fallbackScripts,
+    modifierFace,
+    modifierRange,
+    modifierFontIndex,
     fontRuns,
     fontCount,
     face,
@@ -276,7 +289,9 @@ function createLineMetrics({ unit, regions, fontSet, planner }) {
     let ink = measurements.get(text)
     if (!ink) {
       const runs =
-        (latinFace && latinFallback.test(text)) || fallbackScripts.test(text)
+        (latinFace && latinFallback.test(text)) ||
+        (modifierFace && modifierRange.test(text)) ||
+        fallbackScripts.test(text)
           ? fontRuns(text)
           : [{ text, fontIndex: 0, script: 0 }]
       let x = 0,
@@ -285,7 +300,12 @@ function createLineMetrics({ unit, regions, fontSet, planner }) {
         top = 0,
         bottom = 0
       for (const { text, fontIndex, script } of runs) {
-        const runFace = fontIndex < fontCount ? face : latinFace,
+        const runFace =
+            fontIndex < fontCount
+              ? face
+              : fontIndex === modifierFontIndex
+                ? modifierFace
+                : latinFace,
           run = runFace.layout(shapeText(text), { liga: false, kern: false }),
           ratio = (face.unitsPerEm / runFace.unitsPerEm) * (script ? scriptScale : 1),
           rise = script * face.unitsPerEm

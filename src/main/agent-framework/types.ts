@@ -1,3 +1,4 @@
+import type { CodeBuddySessionProfile } from '../settings/codebuddy-session-profile'
 import type { CodeBuddySite } from '../../shared/codebuddy-subscription'
 import type { AgentProcessSpawner } from '../node-process-host'
 import type { ClientConnection, McpServer, SessionModeState } from '@agentclientprotocol/sdk'
@@ -135,6 +136,7 @@ export type AgentModelChangeTarget = Readonly<{
 // Inputs for translating a provider; paths differ per framework (Claude wants its executable + config
 // dir root, opencode wants a location to write its generated config into).
 export type ModelConfigContext = {
+  codeBuddySession?: CodeBuddySessionProfile
   // App storage root; frameworks derive their config dir/location beneath it.
   storageRoot: string
   // Fixed per-backend discovery scope; source documents may be shared by parallel sessions.

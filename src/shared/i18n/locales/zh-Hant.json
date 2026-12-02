@@ -9034,6 +9034,13 @@
     "Draft a polite, clear point-by-point response based on [[reviewer comments, original manuscript, and revision notes]]. List each comment, response, and revision location separately; mark any unfinished experiments, analyses, or revisions as pending rather than stating them as completed.": "請根據[[審稿意見、原稿和修改說明]]，起草禮貌、清晰的逐條回覆。分別列出意見、回覆及修改位置；尚未完成的實驗、分析或修改標為待補充，不能寫成已完成。",
     "Draft a concise report for [[lab meeting or progress update]] based on [[research progress, experimental notes, or analysis materials]]. Summarize completed work, key results, current issues, and planned next steps, and mark any unsupported items as to be added.": "請根據[[研究進展、實驗記錄或分析材料]]，撰寫一份用於[[組會或階段匯報]]的簡短報告。梳理已完成工作、主要結果、目前問題及已有後續安排，缺少依據的內容標為待補充。",
     "Continue the current task.": "繼續目前任務。",
-    "Previous Notebook run ended after restart. Continue to start a new run.": "重新啟動後先前的 Notebook 執行已結束。繼續即可開始新的執行。"
+    "Previous Notebook run ended after restart. Continue to start a new run.": "重新啟動後先前的 Notebook 執行已結束。繼續即可開始新的執行。",
+    "Mind map": "心智圖",
+    "Overview view": "概覽檢視",
+    "Export full overview as SVG": "將完整概覽匯出為 SVG",
+    "Choose a branch to read its overview.": "選取一個分支以閱讀對應的概覽。",
+    "Regenerate the overview to add article-specific topics.": "重新產生概覽以新增文章特有的主題。",
+    "Choose a topic or category to read more.": "選擇主題或類別以閱讀更多內容。",
+    "Could not export the overview. Please try again.": "無法匯出概覽。請重試。"
   }
 }

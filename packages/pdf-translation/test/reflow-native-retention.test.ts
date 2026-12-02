@@ -13,6 +13,7 @@ import {
   concatTransformationMatrix
 } from 'pdf-lib'
 import { expect, it } from 'vitest'
+import { createCanvas } from '@napi-rs/canvas'
 import { engine } from '../resources/pdfium.mjs'
 import { readNativeReflowRetention } from '../resources/reflow-native-retention.mjs'
 
@@ -52,6 +53,8 @@ async function inspect(
     invalidGeometry?: boolean
     separateOwners?: boolean
     visualFirst?: boolean
+    unsafeOnly?: boolean
+    referenceIcon?: 'inside' | 'overhang'
   } = {}
 ): Promise<{ units: Set<number>; pages: Set<number> }> {
   const pdf = await PDFDocument.create(),
@@ -78,6 +81,16 @@ async function inspect(
   if (options.visual)
     page.drawText('=', { font, x: x + font.widthOfTextAtSize(script, 8) + 2, y: 400, size: 12 })
   if (options.foreignText) page.drawText('Q', { font, x: 42, y: 400, size: 12 })
+  if (options.referenceIcon) {
+    const canvas = createCanvas(2, 2)
+    canvas.getContext('2d').fillRect(0, 0, 2, 2)
+    page.drawImage(await pdf.embedPng(canvas.toBuffer('image/png')), {
+      x: 41,
+      y: 400,
+      width: options.referenceIcon === 'inside' ? 1 : 100,
+      height: 1
+    })
+  }
   if (options.paint) page.drawRectangle({ x: 40, y: 398, width: 5, height: 2, color: rgb(0, 0, 0) })
   if (options.foreignForm) {
     const graphic = await PDFDocument.create()
@@ -144,7 +157,7 @@ async function inspect(
         {
           source: words,
           translation: options.identity ? words : 'Localized.',
-          kind: 'text',
+          kind: options.referenceIcon ? 'reference' : 'text',
           fragments: [
             {
               pageNumber: 1,
@@ -195,9 +208,14 @@ async function inspect(
       ]
     }
     const before = JSON.stringify(units),
-      result = readNativeReflowRetention(n, source, { units }, [
-        { left: 0, top: 500, width: options.invalidGeometry ? NaN : 400, height: 500 }
-      ])
+      result = readNativeReflowRetention(
+        n,
+        source,
+        { units },
+        [{ left: 0, top: 500, width: options.invalidGeometry ? NaN : 400, height: 500 }],
+        false,
+        options.unsafeOnly ? 'unsafe-only' : 'all'
+      )
     expect(JSON.stringify(units)).toBe(before)
     return result
   } finally {
@@ -262,6 +280,20 @@ it.each([
 ])('promotes unclosed native ownership to source-page retention: %j', async (options) => {
   expect(await inspect(options)).toEqual({ units: new Set(), pages: new Set([1]) })
 })
+it('does not let unchanged source atoms retain a whole page in content-first mode', async () => {
+  expect(await inspect({ identity: true, paint: true, unsafeOnly: true })).toEqual({
+    units: new Set(),
+    pages: new Set()
+  })
+})
+it.each(['inside', 'overhang'] as const)(
+  'bounds a native icon in a retained reference row: %s',
+  async (referenceIcon) => {
+    const result = await inspect({ referenceIcon, unsafeOnly: true, identity: true })
+    expect(result.pages).toEqual(new Set(referenceIcon === 'inside' ? [] : [1]))
+    expect(result.units).toEqual(new Set(referenceIcon === 'inside' ? [0] : []))
+  }
+)
 it('supplies no new certificate for hierarchy hidden inside an opaque Form', async () => {
   expect(await inspect({ form: true })).toEqual({ units: new Set(), pages: new Set() })
 })

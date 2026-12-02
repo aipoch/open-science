@@ -9394,6 +9394,13 @@
     "Draft a polite, clear point-by-point response based on [[reviewer comments, original manuscript, and revision notes]]. List each comment, response, and revision location separately; mark any unfinished experiments, analyses, or revisions as pending rather than stating them as completed.": "Redacte una respuesta punto por punto cordial y clara a partir de [[comentarios de revisores, manuscrito original y notas de revisión]]. Liste por separado cada comentario, su respuesta y la ubicación del cambio; marque como pendientes los experimentos, análisis o revisiones aún no concluidos en lugar de darlos por completados.",
     "Draft a concise report for [[lab meeting or progress update]] based on [[research progress, experimental notes, or analysis materials]]. Summarize completed work, key results, current issues, and planned next steps, and mark any unsupported items as to be added.": "Redacte un informe breve para [[reunión de grupo o seguimiento de avance]] a partir de [[progreso, registros experimentales o material de análisis]]. Resuma el trabajo completado, los resultados clave, los problemas actuales y los siguientes pasos previstos, y marque como pendiente de añadir cualquier punto sin respaldo.",
     "Continue the current task.": "Continuar con la tarea actual.",
-    "Previous Notebook run ended after restart. Continue to start a new run.": "La ejecución anterior de Notebook terminó tras reiniciar. Continúe para iniciar una nueva ejecución."
+    "Previous Notebook run ended after restart. Continue to start a new run.": "La ejecución anterior de Notebook terminó tras reiniciar. Continúe para iniciar una nueva ejecución.",
+    "Mind map": "Mapa mental",
+    "Overview view": "Vista del resumen",
+    "Export full overview as SVG": "Exportar el resumen completo como SVG",
+    "Choose a branch to read its overview.": "Seleccione una rama para leer su resumen.",
+    "Regenerate the overview to add article-specific topics.": "Vuelva a generar la vista general para añadir temas específicos del artículo.",
+    "Choose a topic or category to read more.": "Seleccione un tema o una categoría para leer más.",
+    "Could not export the overview. Please try again.": "No se pudo exportar el resumen. Inténtelo de nuevo."
   }
 }

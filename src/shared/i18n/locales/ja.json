@@ -9034,6 +9034,13 @@
     "Draft a polite, clear point-by-point response based on [[reviewer comments, original manuscript, and revision notes]]. List each comment, response, and revision location separately; mark any unfinished experiments, analyses, or revisions as pending rather than stating them as completed.": "[[査読コメント・原稿・修正メモ]]に基づき、丁寧で明確な逐条返答を作成してください。コメント・返答・修正箇所を分けて記載し、未完了の実験・解析・修正は完了済みと書かず「要追記」と明記してください。",
     "Draft a concise report for [[lab meeting or progress update]] based on [[research progress, experimental notes, or analysis materials]]. Summarize completed work, key results, current issues, and planned next steps, and mark any unsupported items as to be added.": "[[研究進捗・実験記録・解析資料]]に基づき、[[研究室ミーティングまたは進捗報告]]向けの簡潔な報告書を作成してください。完了済みの作業、主な結果、現在の課題、今後の予定を整理し、根拠が不足する項目は「要追記」と明記してください。",
     "Continue the current task.": "現在のタスクを続行する。",
-    "Previous Notebook run ended after restart. Continue to start a new run.": "再起動後、以前の Notebook 実行は終了しました。続行すると新しい実行を開始します。"
+    "Previous Notebook run ended after restart. Continue to start a new run.": "再起動後、以前の Notebook 実行は終了しました。続行すると新しい実行を開始します。",
+    "Mind map": "マインドマップ",
+    "Overview view": "概要の表示形式",
+    "Export full overview as SVG": "概要全体を SVG としてエクスポート",
+    "Choose a branch to read its overview.": "枝を選択すると、対応する概要を読めます。",
+    "Regenerate the overview to add article-specific topics.": "論文固有のトピックを追加するには、概要を再生成してください。",
+    "Choose a topic or category to read more.": "トピックまたはカテゴリを選択して詳細を確認してください。",
+    "Could not export the overview. Please try again.": "概要をエクスポートできませんでした。もう一度お試しください。"
   }
 }

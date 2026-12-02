@@ -618,6 +618,94 @@ afterEach(async () => {
 })
 
 describe('production delegated-work composition', () => {
+  it.each(['shutdownForQuit', 'shutdownForUpdateGate'] as const)(
+    '%s drains scoped work before joining shared runtime cleanup, including a rejected cleanup',
+    async (operation) => {
+      root = await mkdtemp(join(tmpdir(), 'delegated-pool-shutdown-'))
+      const harness = await createCompositionHarness(root, 'opencode')
+      const stopping = Promise.withResolvers<void>()
+      const stopped = Promise.withResolvers<void>()
+      const cleanup = Promise.withResolvers<void>()
+      const recover = vi
+        .spyOn(DelegatedProcessOwnership.prototype, 'recover')
+        .mockImplementation(async () => {
+          stopping.resolve()
+          await stopped.promise
+        })
+      const shutdown = vi.fn(() => cleanup.promise)
+      try {
+        const composition = createProductionDelegatedWorkComposition({
+          dataRoot: root,
+          sessions: { commands: harness.commands, readSession: async () => harness.session },
+          resolveInput: vi.fn(),
+          resolveExecutionModel: vi.fn(),
+          frameworks: { forSession: vi.fn(), shutdown }
+        })
+        const finished = vi.fn()
+        const result = composition.root[operation]().then(finished)
+        await stopping.promise
+        expect(shutdown).not.toHaveBeenCalled()
+        stopped.resolve()
+        await vi.waitFor(() => expect(shutdown).toHaveBeenCalledOnce())
+        expect(finished).not.toHaveBeenCalled()
+        const error = new Error('test pool cleanup failed')
+        cleanup.reject(error)
+        await result
+        expect(finished).toHaveBeenCalledOnce()
+      } finally {
+        stopped.resolve()
+        cleanup.resolve()
+        recover.mockRestore()
+      }
+    }
+  )
+
+  it.each(['deleteSession', 'deleteProject'] as const)(
+    '%s preserves the workspace until scoped shared runtime cleanup succeeds',
+    async (operation) => {
+      root = await mkdtemp(join(tmpdir(), 'delegated-scoped-pool-delete-'))
+      const execution = createDeterministicDelegateExecution()
+      const shutdownScope = vi.fn().mockRejectedValueOnce(new Error('process still running'))
+      const harness = await createCompositionHarness(
+        root,
+        'opencode',
+        undefined,
+        undefined,
+        {},
+        [],
+        undefined,
+        {
+          forSession: async () => ({
+            frameworkId: 'opencode',
+            execution,
+            assertAvailable: () => undefined
+          }),
+          shutdownScope
+        }
+      )
+      const { session } = harness.caller
+      await harness.composition.host.delegate(
+        harness.caller,
+        { name: 'child', task: 'wait' },
+        { wait: false }
+      )
+      await expect.poll(() => execution.controls()).toHaveLength(1)
+      execution.controls()[0].accept()
+      const workspace = join(root, 'delegation', session.projectId, session.sessionId)
+      const id = operation === 'deleteSession' ? session.sessionId : session.projectId
+      await expect(harness.composition.root[operation](id)).rejects.toThrow(/cleanup failed/)
+      expect(harness.durable().runtimeContext?.delegatedWork?.records[0].attempts[0].status).toBe(
+        'cancelled'
+      )
+      expect(shutdownScope).toHaveBeenCalledWith(
+        operation === 'deleteSession' ? session : { projectId: session.projectId }
+      )
+      expect((await stat(workspace)).isDirectory()).toBe(true)
+      await harness.composition.root[operation](id)
+      await expect(stat(workspace)).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+  )
+
   it('resumes delegation with a fresh execution without restarting cancelled children', async () => {
     root = await mkdtemp(join(tmpdir(), 'delegated-resume-'))
     const harness = await createCompositionHarness(root, 'codex')
