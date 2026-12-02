@@ -2653,12 +2653,13 @@ const ConversationPanel = ({
                                 context={activeSession.runtimeContext}
                               />
                             ) : null}
-                            {pdfContext.bindings.length > 0 ? (
+                            {pdfContext.bindings.length > 0 ||
+                            pdfContext.automaticAttachmentCount > 0 ? (
                               <div
                                 data-testid="pdf-context-bar"
                                 className={composerContextRowClassName}
                               >
-                                {activeSession ? (
+                                {activeSession && pdfContext.bindings.length > 0 ? (
                                   <ReadingContextPicker
                                     projectId={activeSession.projectId}
                                     linkedSources={pdfContext.bindings.flatMap((binding) =>
@@ -2717,7 +2718,7 @@ const ConversationPanel = ({
                                       return (
                                         <span
                                           key={binding.bindingId}
-                                          className="flex min-w-0 max-w-56 shrink items-center rounded-lg bg-bg-200 text-text-100"
+                                          className="flex min-w-0 max-w-56 shrink-0 items-center rounded-lg bg-bg-200 text-text-100"
                                         >
                                           <Tooltip>
                                             <TooltipTrigger asChild>
@@ -2791,98 +2792,85 @@ const ConversationPanel = ({
                                         </span>
                                       )
                                     })}
+                                    {pdfContext.automaticAttachmentCount > 0 ? (
+                                      <div
+                                        data-testid="automatic-reading-suggestion"
+                                        className="flex shrink-0 items-center gap-1 rounded-lg border border-dashed border-primary/40 bg-primary/5 px-1 text-text-100"
+                                      >
+                                        {pdfContext.automaticAttachments.map((attachment) => (
+                                          <Tooltip key={attachment.id}>
+                                            <TooltipTrigger asChild>
+                                              <span
+                                                tabIndex={0}
+                                                className="flex min-w-0 max-w-56 shrink-0 items-center gap-1.5 rounded-md px-1 py-1 focus-visible:keyboard-focus focus-visible:-outline-offset-2"
+                                              >
+                                                <FileTypeIcon
+                                                  name={attachment.name}
+                                                  mimeType="application/pdf"
+                                                  className="size-4 rounded-none border-0 bg-transparent p-0"
+                                                />
+                                                <ExtensionPreservingFileName
+                                                  name={attachment.name}
+                                                  className="min-w-0 text-[12px] font-medium leading-4"
+                                                />
+                                              </span>
+                                            </TooltipTrigger>
+                                            <TooltipContent side="top">
+                                              {attachment.name}
+                                              <p>
+                                                {pdfContext.isPending
+                                                  ? t('Linking PDFs…')
+                                                  : t('{{count}} PDFs will be linked when sent', {
+                                                      count: pdfContext.automaticAttachmentCount,
+                                                      defaultValue_one:
+                                                        '{{count}} PDF will be linked when sent'
+                                                    })}
+                                              </p>
+                                            </TooltipContent>
+                                          </Tooltip>
+                                        ))}
+                                        <span
+                                          role="status"
+                                          className="flex shrink-0 items-center gap-1.5 px-1 text-[11px] leading-4 text-text-300"
+                                        >
+                                          {pdfContext.isPending ? (
+                                            <Loader2
+                                              className="size-3 animate-spin motion-reduce:animate-none"
+                                              aria-hidden="true"
+                                            />
+                                          ) : null}
+                                          {pdfContext.isPending
+                                            ? t('Linking PDFs…')
+                                            : t('Link on send')}
+                                        </span>
+
+                                        <Tooltip>
+                                          <TooltipTrigger asChild>
+                                            <button
+                                              type="button"
+                                              aria-label={t('Keep as attachments')}
+                                              disabled={pdfContext.isPending}
+                                              onClick={dismissAutomaticReading}
+                                              className={cn(
+                                                'flex size-6 shrink-0 items-center justify-center rounded-md text-text-300 hover:bg-bg-200 hover:text-text-000 active:translate-y-px focus-visible:keyboard-focus motion-reduce:active:translate-y-0',
+                                                composerInteractiveTransitionClassName
+                                              )}
+                                            >
+                                              <X
+                                                className="size-3.5"
+                                                strokeWidth={2.2}
+                                                aria-hidden="true"
+                                              />
+                                            </button>
+                                          </TooltipTrigger>
+                                          <TooltipContent side="top">
+                                            {t('Keep as attachments')}
+                                          </TooltipContent>
+                                        </Tooltip>
+                                      </div>
+                                    ) : null}
                                   </TooltipProvider>
                                 </div>
-                              </div>
-                            ) : null}
-                            {pdfContext.automaticAttachmentCount > 0 ? (
-                              <div
-                                data-testid="automatic-reading-suggestion"
-                                className={composerContextRowClassName}
-                              >
-                                <div className="flex h-7 shrink-0 items-center gap-1 px-1.5">
-                                  <BookOpen
-                                    className="size-4 shrink-0 text-primary"
-                                    strokeWidth={2}
-                                    aria-hidden="true"
-                                  />
-                                  <span className="text-[12px] font-medium leading-4 text-text-000">
-                                    {t('Reading')}
-                                  </span>
-                                </div>
-                                <TooltipProvider>
-                                  <div className="flex min-w-0 flex-1 gap-1 overflow-x-auto">
-                                    {pdfContext.automaticAttachments.map((attachment) => (
-                                      <Tooltip key={attachment.id}>
-                                        <TooltipTrigger asChild>
-                                          <span
-                                            tabIndex={0}
-                                            className="flex min-w-0 max-w-56 shrink-0 items-center gap-1.5 rounded-lg bg-bg-200 px-2 py-1 text-text-300 focus-visible:keyboard-focus"
-                                          >
-                                            <FileTypeIcon
-                                              name={attachment.name}
-                                              mimeType="application/pdf"
-                                              className="size-4 rounded-none border-0 bg-transparent p-0"
-                                            />
-                                            <ExtensionPreservingFileName
-                                              name={attachment.name}
-                                              className="min-w-0 text-[12px] font-medium leading-4"
-                                            />
-                                          </span>
-                                        </TooltipTrigger>
-                                        <TooltipContent side="top">
-                                          {attachment.name}
-                                          <p>
-                                            {pdfContext.isPending
-                                              ? t('Linking PDFs…')
-                                              : t('{{count}} PDFs will be linked when sent', {
-                                                  count: pdfContext.automaticAttachmentCount,
-                                                  defaultValue_one:
-                                                    '{{count}} PDF will be linked when sent'
-                                                })}
-                                          </p>
-                                        </TooltipContent>
-                                      </Tooltip>
-                                    ))}
-                                  </div>
-                                </TooltipProvider>
-                                <span
-                                  role="status"
-                                  className="flex shrink-0 items-center gap-1.5 px-1 text-[11px] leading-4 text-text-300"
-                                >
-                                  {pdfContext.isPending ? (
-                                    <Loader2
-                                      className="size-3 animate-spin motion-reduce:animate-none"
-                                      aria-hidden="true"
-                                    />
-                                  ) : null}
-                                  {pdfContext.isPending ? t('Linking PDFs…') : t('Link on send')}
-                                </span>
-                                <TooltipProvider>
-                                  <Tooltip>
-                                    <TooltipTrigger asChild>
-                                      <button
-                                        type="button"
-                                        aria-label={t('Keep as attachments')}
-                                        disabled={pdfContext.isPending}
-                                        onClick={dismissAutomaticReading}
-                                        className={cn(
-                                          'relative flex size-7 shrink-0 items-center justify-center rounded-lg text-text-300 before:absolute before:-inset-2 hover:bg-bg-200 hover:text-text-000 active:translate-y-px focus-visible:keyboard-focus motion-reduce:active:translate-y-0',
-                                          composerInteractiveTransitionClassName
-                                        )}
-                                      >
-                                        <X
-                                          className="size-3.5"
-                                          strokeWidth={2.2}
-                                          aria-hidden="true"
-                                        />
-                                      </button>
-                                    </TooltipTrigger>
-                                    <TooltipContent side="top">
-                                      {t('Keep as attachments')}
-                                    </TooltipContent>
-                                  </Tooltip>
-                                </TooltipProvider>
                               </div>
                             ) : null}
                           </div>
