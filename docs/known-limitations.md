@@ -139,6 +139,23 @@ this review. Release-specific changes belong in the [release notes](../release-n
   [data recipients](security.md#data-recipients), and the
   [v1.4.1 release notes](../release-notes/1.4.1/en.md).
 
+## An imported session package is material, not authority
+
+- **Scope / status:** Agent-driven `.science` package import, fork and export through the command
+  line and MCP, reviewed against the **v1.4.1** sources on **2026-12-02**; documented boundary.
+- **Trigger and impact:** An agent can now import a package into a profile on your request. The
+  package text is research material: receiving it does not authorize installing software, signing
+  in, forking, running code, exporting data, or uploading files. The imported session is read-only,
+  and continuing the work needs a fork you approve. The import copies no provider, model, API key,
+  or OAuth session into the receiving profile, and an installation that predates a package feature
+  may not read it.
+- **Precautions:** Check a package's origin before handing it to an agent, keep the sending
+  installation's provider and credentials out of the receiving profile, approve a fork before the
+  agent continues the work, and check the compatibility policy when a package is meant for an older
+  installation.
+- **Details:** [Public interfaces](compatibility.md#public-interfaces) and the
+  [v1.4.1 release notes](../release-notes/1.4.1/en.md).
+
 ## Extensions and remote work retain their granted authority
 
 - **Scope / status:** Skills, Specialist packages, MCP servers, environment installers, SSH/Slurm jobs,

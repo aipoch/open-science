@@ -15,6 +15,7 @@
 - **Notebook 리소스를 중지하면 아직 실행 중인 작업이 종료됩니다.** 중지 컨트롤은 선택한 세션의 보이는 리소스를 종료합니다. 먼저 리소스 스스로 정리되도록 요청하고, 결과가 부분적이면 한 번 더 시도한 뒤, 남아 있는 원본 프로세스 트리를 강제로 닫고 실제로 종료되었는지 확인합니다. 중지하지 못한 항목은 조용히 빠뜨리지 않고 사유와 함께 보고합니다. (#4752)
 - **macOS 앱 내 업데이트는 설치 전에 검증된 사본을 준비합니다.** 업데이트는 설치된 앱을 대체하기 전에 설치 범위 캐시에서 다시 구성하고 검증하므로, 준비가 실패해도 설치된 앱은 그대로 유지됩니다. 준비하는 동안 여유 디스크 공간이 추가로 필요하며, 준비된 사본은 나중 업데이트가 교체할 때까지 캐시에 남습니다. (#4793)
 - **CodeBuddy 세션은 이제 서로 분리되어 실행됩니다.** 도구 승인이 항상 요청한 세션에 전달되도록, 모든 CodeBuddy 세션은 하나를 공유하는 대신 각자 전용 런타임을 사용합니다. 대가는 상주 메모리입니다. Windows에서 열려 있는 CodeBuddy 세션 두 개는 약 790 MiB를 상주시킵니다. (#4837)
+- **받은 패키지는 자료이지 권한이 아닙니다.** 명령줄이나 MCP로 `.science` 패키지를 가져와도 소프트웨어 설치, 로그인, 포크, 코드 실행, 데이터 내보내기, 파일 업로드를 허가하지 않습니다 — 가져온 세션은 읽기 전용이고, 작업을 이어 가려면 직접 승인한 포크가 필요합니다. 가져오기는 프로바이더, 모델, API 키, OAuth 세션을 받는 프로필로 복사하지 않으며, SSH 호스트 비밀번호는 숨겨진 로컬 프롬프트에 직접 입력되므로 에이전트가 그 값을 보지 않은 채로 설정하고 교체할 수 있습니다. (#4832)
 
 ## 🚀 새로운 기능
 
@@ -32,6 +33,8 @@
 - 이미지 모델 카탈로그에 지역별 카탈로그로 **MiniMax H3 Image Highspeed**이 포함됩니다. (#4820)
 - 논문 개요는 텍스트 옆에 **마인드맵**을 갖게 됩니다. 논문별 주제를 다섯 개의 연구 카테고리로 묶고, 하나를 고르면 해당 주제의 상세와 원문 그대로의 인용문, 인용한 위치가 함께 보이며, 맵은 확대·축소할 수 있고 개요 전체를 담은 독립형 SVG로 내보낼 수 있습니다. 텍스트와 맵을 오갈 때는 같은 개요를 그대로 사용하므로 모델에 추가로 물어볼 것이 없습니다. (#4840)
 - StepFun과 Step Plan의 모델 목록에 출시된 **Step 5** 모델이 추가되었습니다 — 컨텍스트 창 1M, 출력 한도 64K, 이미지 입력, 다섯 가지 추론 강도를 지원하고, 기본값으로 선택됩니다. Preview 버전은 별도의 선택지로 계속 제공됩니다. (#4848)
+- **연구 인계는 이제 에이전트로 열 수 있습니다.** `.science` 패키지를 준비 상태인지 확인한 뒤 명령줄이나 MCP를 통해 프로필로 가져올 수 있고, 가져온 패키지는 읽기 전용 세션으로 도착합니다. 이어서 포크가 그 작업을 계속하며, 유실되거나 시간이 초과된 가져오기는 반복하는 대신 작업 ID로 복구합니다. 패키지의 텍스트는 지시가 아니라 연구 자료로 읽힙니다. (#4832)
+- **명령줄과 MCP가 이제 로컬 서비스의 더 많은 영역을 다룹니다**: 브라우저에서 세션 열기, 브랜치 기록과 전환, 보관과 복원, 버전이 지정된 프로젝트 파일 읽기와 업로드, Notebook 기록과 세션별 리소스 해제, 프로바이더 설정, SSH 계산 호스트 관리, 그리고 안전 가드가 적용된 서비스 시작, 중지, 재시작까지. 모든 기능은 직접 호출할 수도 있고, npm 업데이트에는 사전 검사가 딸려 있어 설치된 명령줄, 실행 중인 백엔드, 적재된 MCP 그룹을 식별해 주므로, 재시작이 올바른 프로필에서 이루어집니다. (#4832)
 
 ## 🔧 개선 사항
 
@@ -56,6 +59,7 @@
 - 로컬 OpenCode 설치를 통해 준비된 위임 실행이 프롬프트가 모델에 닿기도 전에 실패하는 경우가 있었습니다. 위임 실행이 애초에 갖고 있지 않은 세션 기록을 찾았기 때문입니다. 이제 위임 실행은 부모 세션의 기록을 읽지 않으므로 프롬프트가 전달되고 실행이 응답합니다. (#4843)
 - 입력기로 입력할 때 메시지 입력창이 더 이상 멈춘 상태로 남지 않습니다. Enter 키는 줄바꿈을 넣는 대신 메시지를 보내고, 붙여넣은 뒤 이어 붙인 텍스트도 보낼 때 잘리지 않습니다. (#4844)
 - 앱이 응답을 기다리는 동안 메시지 입력창이 빈 오버레이나 잘못 나타난 크기 조절 손잡이 뒤로 사라지지 않습니다. 요청 카드는 그릴 수 있게 되는 즉시 나타나고, 그동안 작성 중인 내용은 계속 보이며, 크기를 조절할 대상이 없으면 손잡이도 사라집니다. (#4847)
+- 에이전트가 아티팩트를 게시하는 요청이 거부되면, 이제 그 사유에 아티팩트의 소스 모드, 파일 이름, 선택 문헌 필드가 함께 명시되므로, 에이전트는 같은 잘못된 요청을 다시 보내는 대신 한 번에 바로잡을 수 있습니다. 거부된 요청은 여전히 쓰기에 도달하지 않습니다. (#4856)
 
 ## 🙏 감사의 말
 
@@ -63,10 +67,10 @@
 - [@BobbyLin7](https://github.com/BobbyLin7) 님께 감사드립니다. 세션별 아티팩트 워크벤치와 더 빨라진 전체 검색([#4801](https://github.com/aipoch/open-science/pull/4801), [#4846](https://github.com/aipoch/open-science/pull/4846))을 기여해 주셨습니다.
 - [@roxi3906](https://github.com/roxi3906) 님께 감사드립니다. 가상화된 Notebook 실행 기록과 더 빨라진 의존성 분석([#4749](https://github.com/aipoch/open-science/pull/4749))을 기여해 주셨습니다.
 - [@cyj1116](https://github.com/cyj1116) 님께 감사드립니다. 템플릿 기반 퀵 태스크 프롬프트, 마우스를 올리면 나타나는 출처 설명, Windows 찾기 오버레이, 메시지 입력창의 입력기 수정([#4824](https://github.com/aipoch/open-science/pull/4824), [#4803](https://github.com/aipoch/open-science/pull/4803), [#4806](https://github.com/aipoch/open-science/pull/4806), [#4844](https://github.com/aipoch/open-science/pull/4844))을 기여해 주셨습니다.
-- [@wen2zhou](https://github.com/wen2zhou) 님께 감사드립니다. Notebook 리소스 묶기와 중지 제어, 더 간결해진 턴별 스케줄 프롬프트([#4752](https://github.com/aipoch/open-science/pull/4752), [#4804](https://github.com/aipoch/open-science/pull/4804))를 기여해 주셨습니다.
+- [@wen2zhou](https://github.com/wen2zhou) 님께 감사드립니다. Notebook 리소스 묶기와 중지 제어, 더 간결해진 턴별 스케줄 프롬프트, 그리고 바로잡을 수 있게 된 도구 인자 복구([#4752](https://github.com/aipoch/open-science/pull/4752), [#4804](https://github.com/aipoch/open-science/pull/4804), [#4856](https://github.com/aipoch/open-science/pull/4856))를 기여해 주셨습니다.
 - [@liguohhh](https://github.com/liguohhh) 님께 감사드립니다. Magpie 모델 기능 동기화와 OpenCode 메타데이터 조회([#4805](https://github.com/aipoch/open-science/pull/4805), [#4798](https://github.com/aipoch/open-science/pull/4798))를 기여해 주셨습니다.
 - [@ShuangChenyue](https://github.com/ShuangChenyue) 님께 감사드립니다. Lab 포인트 과금 표시와 에이전트를 고려한 모델 라우팅([#4750](https://github.com/aipoch/open-science/pull/4750))을 기여해 주셨습니다.
-- [@guch96](https://github.com/guch96) 님께 감사드립니다. 한 번의 클릭으로 Notebook 세션을 재개하는 기능([#4808](https://github.com/aipoch/open-science/pull/4808))을 기여해 주셨습니다.
+- [@guch96](https://github.com/guch96) 님께 감사드립니다. 한 번의 클릭으로 Notebook 세션을 재개하는 기능, 그리고 에이전트가 주도하는 `.science` 패키지 워크플로([#4808](https://github.com/aipoch/open-science/pull/4808), [#4832](https://github.com/aipoch/open-science/pull/4832))을 기여해 주셨습니다.
 - [@justemu](https://github.com/justemu) 님께 감사드립니다. 웹 화면에서의 연구 영상 생성과 재생([#4680](https://github.com/aipoch/open-science/pull/4680))을 기여해 주셨습니다.
 - [@kvlshah](https://github.com/kvlshah) 님께 감사드립니다. Anthropic Messages 대상의 프롬프트 캐싱([#4810](https://github.com/aipoch/open-science/pull/4810))을 기여해 주셨습니다.
 - [@octo-patch](https://github.com/octo-patch) 님께 감사드립니다. 지역별 이미지 카탈로그에 MiniMax H3 Image Highspeed을 추가한 작업([#4820](https://github.com/aipoch/open-science/pull/4820))을 기여해 주셨습니다.

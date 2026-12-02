@@ -15,6 +15,7 @@
 - **停止 Notebook 资源会结束仍在运行的工作。** 停止控制会终止所选会话中可见的资源：先请求资源自行释放，若结果不完整则重试一次，然后强制关闭仍然存在的原始进程树并确认其已被清除。无法停止的项目会连同原因一并报告，而不是被悄悄丢弃。(#4752)
 - **macOS 应用内更新会先准备并校验一份副本再安装。** 更新内容会先在安装范围内的缓存中重建并校验，然后才替换已安装的应用，因此准备失败时已安装的应用不受影响。该过程运行时需要额外的可用磁盘空间，准备好的副本会保留在缓存中，直到后续更新将其替换。(#4793)
 - **CodeBuddy 会话现在彼此独立运行。** 为确保工具审批始终送达发起审批的会话，每个 CodeBuddy 会话都会获得自己的运行时，而不是与他人共享同一个。代价是常驻内存：在 Windows 上，两个打开的 CodeBuddy 会话大约占用 790 MiB 常驻内存。(#4837)
+- **收到的套件是素材，不是权限来源。** 通过命令行或 MCP 导入 `.science` 套件，并不构成安装软件、登录、创建分支、运行代码、导出数据或上传文件的授权：导入的会话是只读的，要继续这份工作，需要你自己批准的分支。导入不会把提供商、模型、API 密钥或 OAuth 会话复制到接收的配置中；SSH 主机密码则在本机的隐藏输入提示中输入，因此智能体可以设置并轮换密码，却始终看不到密码本身。(#4832)
 
 ## 🚀 新功能
 
@@ -32,6 +33,8 @@
 - 图像模型的区域目录现已包含 **MiniMax H3 Image Highspeed**。(#4820)
 - 文献综述在正文旁新增**思维导图**：把文章特有的主题归入五个研究类别，选中其中一项会显示该主题的详情，包括逐字引文与出处位置；导图可以缩放，并可导出为携带完整综述的独立 SVG。在正文与导图之间切换会复用同一份综述，不会向模型额外提问。(#4840)
 - StepFun 与 Step Plan 的模型列表现在提供正式发布的 **Step 5** 模型——具备 1M 上下文窗口、64K 输出上限、图像输入与五档推理强度——并默认选中它，Preview 版本则仍作为单独的选项保留。(#4848)
+- **研究交接现在可以交由智能体打开。** `.science` 套件可以先检查就绪状态，再通过命令行或 MCP 导入某个配置，导入后以只读会话的形式存在；要继续这份工作可以创建分支，若导入中断或超时，也能改用操作 ID 取回结果，而不必重复提交。套件中的文字会作为研究素材阅读，而不是作为指令。(#4832)
+- **命令行与 MCP 现在覆盖更多本地服务能力**：在浏览器中打开会话、分支历史与切换、归档与还原、带版本的项目文件读取与上传、Notebook 历史与逐会话释放、提供商设置、SSH 计算主机管理，以及受保护的服务启动、停止与重启。每项能力也可以直接调用；npm 更新后还会先做一次预检，识别已安装的命令行、运行中的后端与已加载的 MCP 分组，让重启落在正确的配置上。(#4832)
 
 ## 🔧 改进
 
@@ -56,6 +59,7 @@
 - 通过本地 OpenCode 安装建立的委派运行可能在提示词送达模型之前就失败，因为委派运行查找的是一份它根本没有的会话记录。委派运行不再读取父会话的记录，因此提示词能够送达，运行也会给出回应。(#4843)
 - 使用输入法输入时，输入框不再陷入卡住的状态：按 Enter 键会发送消息而不是插入换行，粘贴后再继续输入的文字在发送时也不会被截断。(#4844)
 - 应用等待回复时，输入框不会再被空白浮层或多余的缩放手柄盖住而消失。请求卡片一旦能够渲染就会立即显示，在此之前草稿保持可见，没有可缩放内容时手柄也会消失。(#4847)
+- 当智能体发布产物而请求被拒绝时，理由现在会指出产物的来源模式、文件名与可选的文献字段，因此智能体可以修正一次调用，而不是重复发送同样无效的请求。被拒绝的请求仍然不会进入写入流程。(#4856)
 
 ## 🙏 致谢
 
@@ -63,10 +67,10 @@
 - 感谢 [@BobbyLin7](https://github.com/BobbyLin7) 贡献按会话划分的产物工作台与更快的全局搜索（[#4801](https://github.com/aipoch/open-science/pull/4801)、[#4846](https://github.com/aipoch/open-science/pull/4846)）。
 - 感谢 [@roxi3906](https://github.com/roxi3906) 贡献虚拟化的 Notebook 运行历史与更快的依赖分析（[#4749](https://github.com/aipoch/open-science/pull/4749)）。
 - 感谢 [@cyj1116](https://github.com/cyj1116) 贡献模板化快捷任务提示、溯源悬停提示、Windows 查找浮层与输入框输入法修复（[#4824](https://github.com/aipoch/open-science/pull/4824)、[#4803](https://github.com/aipoch/open-science/pull/4803)、[#4806](https://github.com/aipoch/open-science/pull/4806)、[#4844](https://github.com/aipoch/open-science/pull/4844)）。
-- 感谢 [@wen2zhou](https://github.com/wen2zhou) 贡献 Notebook 资源分组与停止控制，以及更精简的每轮计划提示（[#4752](https://github.com/aipoch/open-science/pull/4752)、[#4804](https://github.com/aipoch/open-science/pull/4804)）。
+- 感谢 [@wen2zhou](https://github.com/wen2zhou) 贡献 Notebook 资源分组与停止控制、更精简的每轮计划提示，以及可操作的工具参数恢复（[#4752](https://github.com/aipoch/open-science/pull/4752)、[#4804](https://github.com/aipoch/open-science/pull/4804)、[#4856](https://github.com/aipoch/open-science/pull/4856)）。
 - 感谢 [@liguohhh](https://github.com/liguohhh) 贡献 Magpie 模型能力同步与 OpenCode 元数据查询（[#4805](https://github.com/aipoch/open-science/pull/4805)、[#4798](https://github.com/aipoch/open-science/pull/4798)）。
 - 感谢 [@ShuangChenyue](https://github.com/ShuangChenyue) 贡献 Lab 积分计费展示与感知智能体的模型路由（[#4750](https://github.com/aipoch/open-science/pull/4750)）。
-- 感谢 [@guch96](https://github.com/guch96) 贡献一键恢复已关闭的 Notebook 会话（[#4808](https://github.com/aipoch/open-science/pull/4808)）。
+- 感谢 [@guch96](https://github.com/guch96) 贡献一键恢复已关闭的 Notebook 会话，以及智能体驱动的科学套件工作流（[#4808](https://github.com/aipoch/open-science/pull/4808)、[#4832](https://github.com/aipoch/open-science/pull/4832)）。
 - 感谢 [@justemu](https://github.com/justemu) 贡献网页端的研究影片生成与回放（[#4680](https://github.com/aipoch/open-science/pull/4680)）。
 - 感谢 [@kvlshah](https://github.com/kvlshah) 贡献 Anthropic Messages 目标上的提示缓存（[#4810](https://github.com/aipoch/open-science/pull/4810)）。
 - 感谢 [@octo-patch](https://github.com/octo-patch) 贡献将 MiniMax H3 Image Highspeed 加入区域图像目录（[#4820](https://github.com/aipoch/open-science/pull/4820)）。

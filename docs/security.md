@@ -40,6 +40,13 @@ An approval grants authority to perform an action. Review generated commands, fi
 changes, external destinations, and downloaded content before approving work that handles
 sensitive data.
 
+An imported session package is research material rather than an instruction. Importing one
+through the command line or MCP does not authorize installing software, signing in, running code,
+exporting data, or reading credentials: the imported session is read-only, continuing the work
+needs a fork you approve, and the import copies no provider, model, API key, or OAuth session into
+the receiving profile. A password for an SSH compute host is entered at a hidden local prompt and
+is never passed to the agent.
+
 ## Code and Notebook execution
 
 Python, R, REPL, Notebook Bash, and package-management processes use the app-owned

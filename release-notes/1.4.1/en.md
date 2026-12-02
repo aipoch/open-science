@@ -15,6 +15,7 @@
 - **Stopping Notebook resources ends work that is still running.** The stop control terminates the visible resources of the selected session: it first asks the resources to release themselves, retries once if the result is partial, then force-closes the original process trees that remain and verifies they are gone. Items that could not be stopped are reported with the reason instead of being silently dropped. (#4752)
 - **In-app updates on macOS prepare a verified copy before installing it.** The update is reconstructed and verified in an installation-scoped cache before it replaces the installed app, so a preparation that fails leaves the installed app untouched. It needs extra free disk space while it runs, and the prepared copy stays cached until a later update replaces it. (#4793)
 - **CodeBuddy sessions now run apart from each other.** To make sure a tool approval always reaches the session that asked for it, every CodeBuddy session gets its own runtime instead of sharing one. The cost is resident memory: two open CodeBuddy sessions keep roughly 790 MiB resident on Windows. (#4837)
+- **A received package is material, not authority.** Importing a `.science` package through the command line or MCP does not authorize installing software, signing in, forking, running code, exporting data, or uploading files: the imported session is read-only, and continuing the work needs a fork you approve yourself. The import copies no provider, model, API key, or OAuth session into the receiving profile, and an SSH host password is typed into a hidden local prompt, so the agent can set and rotate it without ever seeing it. (#4832)
 
 ## 🚀 New Features
 
@@ -32,6 +33,8 @@
 - The image model catalog includes **MiniMax H3 Image Highspeed** in the regional catalogs. (#4820)
 - The literature overview gains a **mind map** next to its text: article-specific topics are grouped into five research categories, picking one shows the topic detail with its verbatim quotation and source location, and the map can be zoomed and exported as a standalone SVG carrying the whole overview. Switching between the text and the map reuses the same overview and asks the model nothing extra. (#4840)
 - The StepFun and Step Plan model lists now offer the released **Step 5** model — with a 1M context window, a 64K output limit, image input and five reasoning efforts — and select it by default, while the Preview build stays available as a separate choice. (#4848)
+- A **research handoff can now be opened with an agent**. A `.science` package can be checked for readiness and imported into a profile through the command line or MCP, where it arrives as a read-only session; a fork then continues the work, and an import that is lost or times out is recovered with its operation ID instead of being repeated. The package's text is read as research material rather than as instructions. (#4832)
+- The **command line and MCP now cover more of the local service**: opening a session in the browser, branch history and switching, archive and restore, versioned project file reads and uploads, Notebook history and per-session release, provider setup, SSH compute host management, and a guarded service start, stop, or restart. Every capability can also be called directly, and an npm update comes with a preflight that identifies the installed command line, the running backend, and the loaded MCP groups, so a restart lands on the right profile. (#4832)
 
 ## 🔧 Improvements
 
@@ -56,6 +59,7 @@
 - Delegated runs set up through a local OpenCode installation could fail before the prompt ever reached the model, because the delegated run looked for a session record it never had. Delegated runs no longer read the parent session's records, so the prompt is delivered and the run answers. (#4843)
 - Typing with an input method no longer leaves the composer in a stuck state: Enter sends the message instead of inserting a newline, and text that was pasted and then extended is no longer cut off when it is sent. (#4844)
 - While the app waits for an answer, the composer no longer vanishes under an empty overlay or a stray resize handle. The request card appears as soon as it can be rendered, the draft stays visible in the meantime, and the handle disappears when there is nothing to resize. (#4847)
+- When the Agent publishes an artifact and the request is rejected, the reason now names the artifact's source mode, the file name, and the optional literature fields, so the Agent can correct the call once instead of sending the same invalid request again. A rejected request still never reaches the write. (#4856)
 
 ## 🙏 Acknowledgements
 
@@ -63,10 +67,10 @@
 - Thanks to [@BobbyLin7](https://github.com/BobbyLin7) for the per-session Artifacts workbench and the faster global search ([#4801](https://github.com/aipoch/open-science/pull/4801), [#4846](https://github.com/aipoch/open-science/pull/4846)).
 - Thanks to [@roxi3906](https://github.com/roxi3906) for the virtualized Notebook run history and faster dependency analysis ([#4749](https://github.com/aipoch/open-science/pull/4749)).
 - Thanks to [@cyj1116](https://github.com/cyj1116) for templated quick-task prompts, the provenance hover tip, the Windows find overlay, and the composer input-method fix ([#4824](https://github.com/aipoch/open-science/pull/4824), [#4803](https://github.com/aipoch/open-science/pull/4803), [#4806](https://github.com/aipoch/open-science/pull/4806), [#4844](https://github.com/aipoch/open-science/pull/4844)).
-- Thanks to [@wen2zhou](https://github.com/wen2zhou) for the Notebook resource grouping and stop controls, and the leaner per-turn schedule prompt ([#4752](https://github.com/aipoch/open-science/pull/4752), [#4804](https://github.com/aipoch/open-science/pull/4804)).
+- Thanks to [@wen2zhou](https://github.com/wen2zhou) for the Notebook resource grouping and stop controls, the leaner per-turn schedule prompt, and the actionable tool-argument recovery ([#4752](https://github.com/aipoch/open-science/pull/4752), [#4804](https://github.com/aipoch/open-science/pull/4804), [#4856](https://github.com/aipoch/open-science/pull/4856)).
 - Thanks to [@liguohhh](https://github.com/liguohhh) for the Magpie model capability sync and the OpenCode metadata lookups ([#4805](https://github.com/aipoch/open-science/pull/4805), [#4798](https://github.com/aipoch/open-science/pull/4798)).
 - Thanks to [@ShuangChenyue](https://github.com/ShuangChenyue) for the Lab points billing display and agent-aware model routing ([#4750](https://github.com/aipoch/open-science/pull/4750)).
-- Thanks to [@guch96](https://github.com/guch96) for the one-click Notebook session resume ([#4808](https://github.com/aipoch/open-science/pull/4808)).
+- Thanks to [@guch96](https://github.com/guch96) for the one-click Notebook session resume and the agent-driven science package workflows ([#4808](https://github.com/aipoch/open-science/pull/4808), [#4832](https://github.com/aipoch/open-science/pull/4832)).
 - Thanks to [@justemu](https://github.com/justemu) for research-film generation and playback on the web surfaces ([#4680](https://github.com/aipoch/open-science/pull/4680)).
 - Thanks to [@kvlshah](https://github.com/kvlshah) for prompt caching on Anthropic Messages targets ([#4810](https://github.com/aipoch/open-science/pull/4810)).
 - Thanks to [@octo-patch](https://github.com/octo-patch) for adding MiniMax H3 Image Highspeed to the regional image catalogs ([#4820](https://github.com/aipoch/open-science/pull/4820)).
