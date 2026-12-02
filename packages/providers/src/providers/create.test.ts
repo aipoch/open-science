@@ -550,6 +550,41 @@ it.each(['opencode', 'opencode-go'])('discovers a new routable chat model on %s'
   })
 })
 
+it('discovers text models on OpenDesign Go and filters out non-text outputs', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+    Response.json({
+      data: [
+        {
+          id: 'deepseek-v4.1-flash',
+          architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] },
+          metadata: { context_limit: 1048000, output_budget: 128000 }
+        },
+        {
+          id: 'magi-2',
+          architecture: { input_modalities: ['text', 'image'], output_modalities: ['video'] },
+          metadata: {}
+        }
+      ]
+    })
+  )
+  const provider = createProvider({ id: 'opendesign-go', key: 'secret', fetch })
+  expect(provider.supportsModelDiscovery).toBe(true)
+  await expect(provider.listModels()).resolves.toMatchObject({
+    ok: true,
+    models: ['deepseek-v4.1-flash'],
+    catalog: [
+      {
+        id: 'deepseek-v4.1-flash',
+        contextWindow: 1048000,
+        maxOutputTokens: 128000,
+        supportsImageInput: true
+      }
+    ]
+  })
+  expect(String(fetch.mock.calls[0][0])).toBe('https://amr-link.open-design.ai/v1/models')
+  expect(new Headers(fetch.mock.calls[0][1]?.headers).get('authorization')).toBe('Bearer secret')
+})
+
 it('enriches only listed xAI language models with their reported context windows', async () => {
   const fetch = vi
     .fn<typeof globalThis.fetch>()

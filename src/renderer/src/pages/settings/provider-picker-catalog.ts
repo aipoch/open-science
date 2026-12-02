@@ -56,7 +56,8 @@ const VENDOR_CATEGORY: Record<
   openrouter: 'gateway',
   requesty: 'gateway',
   kilo: 'gateway',
-  vectrust: 'gateway'
+  vectrust: 'gateway',
+  'opendesign-go': 'gateway'
 }
 
 // Unlisted sign-ins keep their relative order before xAI. The picker pins Custom separately.

@@ -2218,6 +2218,40 @@ const definitions: readonly OfficialVendor[] = [
         'openrouter/free'
       ]
     }
+  },
+  {
+    id: 'opendesign-go',
+    modelsListUrl: 'https://amr-link.open-design.ai/v1/models',
+    modelsList: {
+      ...bearerCatalog,
+      filter: { path: 'architecture.output_modalities', includes: 'text' },
+      fields: {
+        contextWindow: 'metadata.context_limit',
+        maxOutputTokens: 'metadata.output_budget',
+        supportsImageInput: { path: 'architecture.input_modalities', includes: 'image' }
+      }
+    },
+    label: 'OpenDesign Go',
+    reasoningEffort: { supported: false },
+    apiEndpoints: ['chat-completions'],
+    baseUrl: 'https://amr-link.open-design.ai/v1',
+    apiKeyUrl: 'https://open-design.ai/cloud/dashboard',
+    // Offline defaults verified against https://amr-link.open-design.ai/v1/models.
+    models: [
+      { id: 'deepseek-v4.1-flash', contextWindow: 1_048_000, maxOutputTokens: 128_000 },
+      { id: 'deepseek-v4-pro', contextWindow: 1_048_000, maxOutputTokens: 128_000 },
+      { id: 'glm-5.3-flash', contextWindow: 1_048_000, maxOutputTokens: 32_000 },
+      { id: 'kimi-k2.7-code', contextWindow: 262_000, maxOutputTokens: 32_000 },
+      { id: 'minimax-m3.1-flash', contextWindow: 1_000_000 }
+    ],
+    multimodal: {
+      multimodalModels: [
+        'deepseek-v4.1-flash',
+        'glm-5.3-flash',
+        'kimi-k2.7-code',
+        'minimax-m3.1-flash'
+      ]
+    }
   }
 ]
 

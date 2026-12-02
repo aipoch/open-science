@@ -34,6 +34,10 @@ describe('providerPickerEntries', () => {
       category: 'gateway',
       host: 'openrouter.ai'
     })
+    expect(entries.get('official:opendesign-go')).toMatchObject({
+      category: 'gateway',
+      host: 'open-design.ai'
+    })
     expect(entries.get('custom')?.category).toBe('custom')
     expect(entries.get('local:ollama')).toMatchObject({
       category: 'local',

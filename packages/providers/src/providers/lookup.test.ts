@@ -167,8 +167,22 @@ describe('provider registry', () => {
     expect(isOfficialVendorId('tencenttokenplan')).toBe(true)
     expect(isOfficialVendorId('nvidia')).toBe(true)
     expect(isOfficialVendorId('requesty')).toBe(true)
+    expect(isOfficialVendorId('opendesign-go')).toBe(true)
     expect(isOfficialVendorId(undefined)).toBe(false)
     expect(isOfficialVendorId(42)).toBe(false)
+  })
+
+  it('routes OpenDesign Go through OpenAI-compatible chat completions with live model discovery', () => {
+    expect(resolveVendorApiEndpoints('opendesign-go')).toEqual(['chat-completions'])
+    expect(resolveVendorBaseUrl('opendesign-go')).toBe('https://amr-link.open-design.ai/v1')
+    expect(resolveVendorApiKeyUrl('opendesign-go')).toBe('https://open-design.ai/cloud/dashboard')
+    expect(resolveVendorModelsUrl('opendesign-go')).toBe(
+      'https://amr-link.open-design.ai/v1/models'
+    )
+    expect(getVendorModelIds('opendesign-go')[0]).toBe('deepseek-v4.1-flash')
+    expect(getVendorModelContextWindow('opendesign-go', 'deepseek-v4.1-flash')).toBe(1_048_000)
+    expect(isVendorModelMultimodal('opendesign-go', 'deepseek-v4.1-flash')).toBe(true)
+    expect(isVendorModelMultimodal('opendesign-go', 'deepseek-v4-pro')).toBe(false)
   })
 
   it('places Grok immediately after Anthropic in the official provider picker', () => {
