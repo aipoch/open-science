@@ -7,7 +7,7 @@ import { configureTestElectronHost } from '../../../test/runtime-host'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import type {
   AcpCompactSessionRequest,
@@ -16,6 +16,7 @@ import type {
   AcpSteerFollowUpRequest
 } from '../../shared/acp'
 import type { AcpRuntimeOptions } from './runtime'
+import type { SessionPersistenceCoordinator } from '../session-persistence/coordinator'
 import { DelegateSessionRegistry } from './delegate-session-context'
 import { notebookUserOperation } from '../notebook/execution-intent'
 import { materializeSessionConversationGraph } from '../../shared/session-persistence'
@@ -325,17 +326,25 @@ afterEach(() => {
   AcpRuntimeMock.mockClear()
 })
 
-it('reserves Session Plans and root Artifact turns for the durable Session', () => {
-  const sessionPersistenceCoordinator = {} as NonNullable<
-    AcpTestOptions['sessionPersistenceCoordinator']
-  >
+it('reserves Session Plans and root Artifact turns for the durable Session', async () => {
+  const sessionPersistenceCoordinator = {} as SessionPersistenceCoordinator
   registerWithFakes({ sessionPersistenceCoordinator })
   const [rootOptions, rootOwners] = AcpRuntimeMock.mock.calls.at(-1)!
   expect(rootOptions.plan.sessions).toBe(sessionPersistenceCoordinator)
   expect(rootOwners.artifactTurns).toBeDefined()
 
+  const frameworks = await import('../delegation/production-framework-runtime')
+  const { composeDelegation } = await import('../composition/delegation')
+  const createFrameworks = vi.spyOn(frameworks, 'createProductionDelegatedFrameworkRuntime')
+  onTestFinished(() => createFrameworks.mockRestore())
+  composeDelegation({
+    dataRoot: '/tmp/data',
+    sessionPersistenceCoordinator
+  } as unknown as Parameters<typeof composeDelegation>[0])
+  const childRuntime = createFrameworks.mock.calls[0][0].runtime
+  expect(childRuntime.sessionPersistenceCoordinator).toBeUndefined()
   registerWithFakes({
-    sessionPersistenceCoordinator,
+    sessionPersistenceCoordinator: childRuntime.sessionPersistenceCoordinator,
     delegateSessions: new DelegateSessionRegistry()
   })
   const [childOptions, childOwners] = AcpRuntimeMock.mock.calls.at(-1)!
@@ -344,7 +353,7 @@ it('reserves Session Plans and root Artifact turns for the durable Session', () 
   expect(childOptions.artifacts).toBeDefined()
 
   registerWithFakes({
-    sessionPersistenceCoordinator,
+    sessionPersistenceCoordinator: childRuntime.sessionPersistenceCoordinator,
     delegatedNotebookConnection: { endpoint: 'unused', token: 'unused' }
   })
   expect(AcpRuntimeMock.mock.calls.at(-1)![0].plan).toBeUndefined()
