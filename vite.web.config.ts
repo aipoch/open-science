@@ -22,6 +22,7 @@ export default defineConfig({
   // Prebundle linked CommonJS leaves when serving the renderer in development.
   optimizeDeps: {
     include: [
+      '@aipoch/agent-harness/errors',
       '@aipoch/connector-mcp-client/oauth-redirect',
       '@aipoch/compute',
       '@aipoch/diagnostics',
@@ -44,7 +45,7 @@ export default defineConfig({
     commonjsOptions: {
       include: [
         /node_modules/,
-        /packages[\\/](?:connector-(?:core|mcp-client)|compute|diagnostics|providers|skills|specialists)[\\/]dist/,
+        /packages[\\/](?:agent-harness|connector-(?:core|mcp-client)|compute|diagnostics|providers|skills|specialists)[\\/]dist/,
         /packages[\\/](?:notebook-analysis|environment|reproducibility)[\\/]dist/
       ]
     },

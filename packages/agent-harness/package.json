@@ -10,6 +10,10 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./errors": {
+      "types": "./dist/errors/normalize-upstream-error.d.ts",
+      "default": "./dist/errors/normalize-upstream-error.js"
+    },
     "./chat-completions": {
       "types": "./dist/chat-completions.d.ts",
       "default": "./dist/chat-completions.js"

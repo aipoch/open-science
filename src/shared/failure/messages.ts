@@ -75,9 +75,27 @@ export const PROVIDER_RESOURCE_NOT_FOUND_PREFIX =
   'The model provider could not find the requested resource'
 
 export const PROVIDER_CONNECTION_FAILED_PREFIX = 'Could not connect to the model provider'
+export const PROVIDER_RESPONSE_INTERRUPTED_MESSAGE = 'API Error: Connection closed mid-response'
+export const PROVIDER_RESPONSE_TIMEOUT_MESSAGE = 'Model response timed out'
 
 // Codex retains only the message of a retried bridge 5xx. Tag completed upstream HTTP responses.
 export const upstreamHttpErrorPrefix = (status: number): string => `Upstream HTTP ${status}: `
+
+/** Preserve the HTTP origin when external SDKs flatten an error envelope to its message. */
+export const upstreamHttpErrorBody = (
+  status: number,
+  code = 'provider_error',
+  excerpt?: string
+): {
+  error: { type: 'upstream_error'; status: number; code: string; message: string }
+} => ({
+  error: {
+    type: 'upstream_error',
+    status,
+    code,
+    message: excerpt && status < 500 ? excerpt : upstreamHttpErrorPrefix(status) + (excerpt ?? code)
+  }
+})
 
 export const unwrapIpcErrorDetail = (message: string): string =>
   message

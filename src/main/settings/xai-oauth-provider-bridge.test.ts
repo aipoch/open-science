@@ -1,3 +1,5 @@
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -20,7 +22,151 @@ const responsesPayload = {
   usage: { input_tokens: 8, output_tokens: 4 }
 }
 
+async function sendModelRequest(
+  fetchImpl: typeof fetch,
+  getAccessToken: (forceRefresh?: boolean) => Promise<string> = async () => 'fixture-token',
+  wire: 'responses' | 'chat-completions' = 'responses',
+  stream = false
+): Promise<Response> {
+  const bridge = createXaiOAuthProviderBridge(
+    [{ id: 'active', model: 'grok-4.7' }],
+    'active',
+    wire,
+    getAccessToken,
+    fetchImpl
+  )
+  bridges.push(bridge)
+  const connection = await bridge.start()
+  const chat = wire === 'chat-completions'
+  return fetch(connection.baseUrl + (chat ? '/v1/chat/completions' : '/v1/responses'), {
+    method: 'POST',
+    headers: { authorization: 'Bearer ' + connection.token },
+    body: JSON.stringify(
+      chat ? { messages: [{ role: 'user', content: 'hello' }], stream } : { input: 'hello', stream }
+    )
+  })
+}
+
 describe('xAI OAuth provider bridge', () => {
+  it.each([
+    [502, 'server_error'],
+    [503, 'server_error'],
+    [524, 'request_timeout'],
+    [403, 'permission_denied'],
+    [429, 'rate_limit_exceeded']
+  ] as const)(
+    'preserves a non-JSON gateway HTTP %i and its validated request ID',
+    async (status, reason) => {
+      const gateway = createServer((_request, response) => {
+        response.writeHead(status, {
+          'content-type': 'text/html',
+          'request-id': 'invalid private value',
+          'x-request-id': 'gw-request:1',
+          'set-cookie': 'private-cookie'
+        })
+        response.end('<html>private gateway page</html>')
+      })
+      await new Promise<void>((resolve) => gateway.listen(0, '127.0.0.1', resolve))
+      try {
+        const gatewayUrl = `http://127.0.0.1:${(gateway.address() as AddressInfo).port}`
+        const response = await sendModelRequest(
+          (_url, init) => fetch(gatewayUrl, init),
+          undefined,
+          'chat-completions'
+        )
+        expect(response.status).toBe(status)
+        expect(response.headers.get('x-request-id')).toBe('gw-request:1')
+        expect(response.headers.has('request-id')).toBe(false)
+        expect(response.headers.has('set-cookie')).toBe(false)
+        const body = await response.json()
+        expect(body.error).toMatchObject({ code: reason, status })
+        expect(JSON.stringify(body)).not.toMatch(/private|SyntaxError|Unexpected token/)
+      } finally {
+        await new Promise<void>((resolve) => gateway.close(() => resolve()))
+      }
+    }
+  )
+
+  it.each(['credential refresh fails', 'second request is unauthorized'])(
+    'retains the final 401 when %s',
+    async (scenario) => {
+      const refreshFails = scenario === 'credential refresh fails'
+      const token = vi.fn(async (refresh?: boolean) => {
+        if (refresh && refreshFails) throw new Error('private refresh error')
+        return 'fixture-token'
+      })
+      let attempts = 0
+      const upstream = vi.fn<typeof fetch>(async () =>
+        Response.json(
+          { error: { message: 'private token' } },
+          { status: 401, headers: { 'request-id': 'attempt-' + ++attempts } }
+        )
+      )
+      const response = await sendModelRequest(upstream, token)
+      expect(response.status).toBe(401)
+      expect(response.headers.get('request-id')).toBe(refreshFails ? 'attempt-1' : 'attempt-2')
+      expect(await response.text()).not.toContain('private')
+      expect(token.mock.calls).toEqual([[false], [true]])
+      expect(upstream).toHaveBeenCalledTimes(refreshFails ? 1 : 2)
+    }
+  )
+
+  it('distinguishes a response timeout from a connection failure before headers', async () => {
+    const response = await sendModelRequest(async () => {
+      throw new TypeError('fetch failed', {
+        cause: Object.assign(new Error('private'), { code: 'UND_ERR_HEADERS_TIMEOUT' })
+      })
+    })
+    expect(response.status).toBe(504)
+    expect(response.headers.has('x-open-science-provider-failure')).toBe(false)
+    expect(await response.json()).toMatchObject({
+      error: { status: 504, message: 'Model response timed out' }
+    })
+  })
+
+  it.each(['responses', 'chat-completions'] as const)(
+    'preserves an upstream disconnect after headers on %s',
+    async (wire) => {
+      let disconnect!: () => void
+      const gateway = createServer((_req, res) => {
+        res.writeHead(200, {
+          'x-request-id': 'partial-response',
+          'content-type': wire === 'responses' ? 'text/event-stream' : 'application/json'
+        })
+        res.write(wire === 'responses' ? 'data: first\n\n' : '{"output":')
+        disconnect = () => res.destroy()
+        if (wire !== 'responses') setTimeout(disconnect, 50)
+      })
+      await new Promise<void>((resolve) => gateway.listen(0, '127.0.0.1', resolve))
+      try {
+        const url = 'http://127.0.0.1:' + (gateway.address() as AddressInfo).port
+        const response = await sendModelRequest(
+          (_url, init) => fetch(url, init),
+          undefined,
+          wire,
+          true
+        )
+        expect(response.headers.get('x-request-id')).toBe('partial-response')
+        if (wire === 'responses') {
+          expect(response.status).toBe(200)
+          const reader = response.body!.getReader()
+          expect(new TextDecoder().decode((await reader.read()).value)).toContain('first')
+          disconnect()
+          await expect(reader.read()).rejects.toThrow()
+        } else {
+          expect(response.status).toBe(502)
+          expect(response.headers.has('x-open-science-provider-failure')).toBe(false)
+          expect(await response.json()).toMatchObject({
+            error: { message: 'API Error: Connection closed mid-response' }
+          })
+        }
+      } finally {
+        gateway.closeAllConnections()
+        await new Promise<void>((resolve) => gateway.close(() => resolve()))
+      }
+    }
+  )
+
   it.each(['disconnect', 'close'])(
     'does not dispatch after %s while another session waits for the shared credential',
     async (action) => {

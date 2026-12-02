@@ -54,7 +54,7 @@ export default defineConfig(({ command }) => ({
       commonjsOptions: {
         include: [
           /node_modules/,
-          /packages[\\/](?:connector-(?:core|mcp-client)|compute|diagnostics|providers|durable-files|resilient-download|skills|specialists)[\\/]dist/,
+          /packages[\\/](?:agent-harness|connector-(?:core|mcp-client)|compute|diagnostics|providers|durable-files|resilient-download|skills|specialists)[\\/]dist/,
           /packages[\\/](?:notebook-analysis|environment|reproducibility)[\\/]dist/
         ]
       },
@@ -77,6 +77,7 @@ export default defineConfig(({ command }) => ({
             force: true,
             // file: links resolve outside node_modules and need explicit CJS prebundling.
             include: [
+              '@aipoch/agent-harness/errors',
               '@aipoch/connector-mcp-client/oauth-redirect',
               '@aipoch/compute',
               '@aipoch/diagnostics',
@@ -140,7 +141,7 @@ export default defineConfig(({ command }) => ({
       commonjsOptions: {
         include: [
           /node_modules/,
-          /packages[\\/](?:connector-(?:core|mcp-client)|compute|diagnostics|providers|durable-files|resilient-download|skills|specialists)[\\/]dist/,
+          /packages[\\/](?:agent-harness|connector-(?:core|mcp-client)|compute|diagnostics|providers|durable-files|resilient-download|skills|specialists)[\\/]dist/,
           /packages[\\/](?:notebook-analysis|environment|reproducibility)[\\/]dist/
         ]
       },

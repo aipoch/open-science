@@ -1,5 +1,6 @@
 import { mediaCapabilities, nativeMedia, requestBody, type InputCapabilities } from './media'
 import {
+  isProviderResponseTimeout,
   normalizeProviderError,
   type SummarizeProviderError,
   normalizeUpstreamError,
@@ -29,7 +30,7 @@ export type ChatCompletionsOptions = {
 
 /** Parse bounded status and allowed error fields without retaining content, tool arguments, or requests. */
 export type ChatCompletionsDiagnostics = Readonly<{
-  httpStatus: number
+  httpStatus?: number
   phase:
     | 'response'
     | 'stream'
@@ -155,13 +156,14 @@ export async function* dataEvents(
       let chunk: Awaited<ReturnType<typeof reader.read>>
       try {
         chunk = await reader.read()
-      } catch {
+      } catch (error) {
         signal.throwIfAborted()
-        throw new ChatCompletionsError('network', undefined, {
+        throw new ChatCompletionsError('network', response.status, {
           httpStatus: response.status,
           phase: 'stream',
           eventCount: 0,
-          receivedDone: false
+          receivedDone: false,
+          ...(isProviderResponseTimeout(error) && { reason: 'request_timeout' })
         })
       }
       signal.throwIfAborted()
@@ -366,9 +368,20 @@ export function createChatCompletionsModel(input: ChatCompletionsOptions): Agent
           },
           body
         })
-      } catch {
+      } catch (error) {
         signal.throwIfAborted()
-        throw new ChatCompletionsError('network')
+        throw new ChatCompletionsError(
+          'network',
+          undefined,
+          isProviderResponseTimeout(error)
+            ? {
+                phase: 'response',
+                eventCount: 0,
+                receivedDone: false,
+                reason: 'request_timeout'
+              }
+            : undefined
+        )
       }
       if (
         !response.ok ||
@@ -526,6 +539,16 @@ export function createChatCompletionsModel(input: ChatCompletionsOptions): Agent
             }
             phase = 'choice'
             if (choice.finish_reason != null) {
+              if (choice.finish_reason === 'content_filter') {
+                phase = 'provider'
+                throw new ChatCompletionsError('protocol', response.status, {
+                  httpStatus: response.status,
+                  phase,
+                  eventCount,
+                  receivedDone: ended,
+                  reason: 'content_filtered'
+                })
+              }
               if (!['stop', 'tool_calls', 'length'].includes(choice.finish_reason as string))
                 return protocol()
               finish = choice.finish_reason as ChatCompletionsDiagnostics['finishReason']
@@ -583,7 +606,8 @@ export function createChatCompletionsModel(input: ChatCompletionsOptions): Agent
           error instanceof ChatCompletionsError ? error.status : undefined,
           {
             httpStatus: response.status,
-            phase,
+            phase:
+              error instanceof ChatCompletionsError ? (error.diagnostics?.phase ?? phase) : phase,
             eventCount,
             receivedDone: ended,
             ...(error instanceof ChatCompletionsError

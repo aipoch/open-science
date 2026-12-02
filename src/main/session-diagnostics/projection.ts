@@ -1,4 +1,6 @@
 import { providerErrorExcerpt } from '@aipoch/providers/errors'
+import { isProviderRequestId } from '@aipoch/agent-harness/errors'
+import { safeNetworkErrorCode } from '../settings/provider-failure-observation'
 import { readHarnessErrorDiagnostics } from '../../shared/failure/contract'
 import { diagnosticText, projectDiagnosticError, type DiagnosticTextOptions } from './detail'
 import { AGENT_FRAMEWORK_ID_VALUES, isAgentFrameworkId } from '../../shared/agent-framework-id'
@@ -408,6 +410,23 @@ export function projectDiagnosticLog(
     if (identifier(source[key])) result[key] = diagnosticText(source[key], options, 200)
   if (typeof source.msg === 'string') result.event = diagnosticText(source.msg, options, 2_000)
   const data = object(source.data)
+  if (source.scope === 'xai-oauth-bridge' && source.msg === 'loopback request failed') {
+    const diagnostics: ObjectValue = {}
+    if (identifier(data.operationId)) diagnostics.operationId = data.operationId
+    if (isProviderRequestId(data.requestId)) diagnostics.requestId = data.requestId
+    if (['credential', 'refresh', 'request', 'response', 'stream'].includes(data.phase as string))
+      diagnostics.phase = data.phase
+    for (const key of ['status', 'upstreamStatus']) {
+      const status = data[key]
+      if (typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599)
+        diagnostics[key] = status
+    }
+    if (typeof data.connectionFailure === 'boolean')
+      diagnostics.connectionFailure = data.connectionFailure
+    const errorCode = safeNetworkErrorCode({ code: data.errorCode })
+    if (errorCode) diagnostics.errorCode = errorCode
+    return { ...result, diagnostics }
+  }
   if (source.scope === 'acp-connection' && source.msg === OPENCODE_CLASSIFICATION_FAILURE_EVENT) {
     const event = openCodeClassificationDiagnosticSchema.safeParse(data)
     if (event.success) result.diagnostics = event.data

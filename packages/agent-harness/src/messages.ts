@@ -1,6 +1,7 @@
 import { mediaCapabilities, nativeMedia, requestBody, type InputCapabilities } from './media'
 import { ChatCompletionsError, dataEvents } from './chat-completions'
 import {
+  isProviderResponseTimeout,
   normalizeProviderError,
   type SummarizeProviderError,
   normalizeUpstreamError,
@@ -211,9 +212,13 @@ export function createMessagesModel(input: MessagesModelOptions): AgentModel {
           },
           body
         })
-      } catch {
+      } catch (error) {
         signal.throwIfAborted()
-        throw new MessagesError('network')
+        throw new MessagesError(
+          'network',
+          undefined,
+          isProviderResponseTimeout(error) ? { reason: 'request_timeout' } : {}
+        )
       }
       if (
         !response.ok ||
@@ -341,6 +346,10 @@ export function createMessagesModel(input: MessagesModelOptions): AgentModel {
           }
           if (type === 'message_delta') {
             const delta = object(event.delta)
+            if (delta.stop_reason === 'refusal') {
+              phase = 'provider'
+              throw new MessagesError('protocol', response.status, { reason: 'content_filtered' })
+            }
             if (typeof delta.stop_reason === 'string') stop = delta.stop_reason
             if (event.usage) updateUsage(event.usage)
             continue
@@ -386,6 +395,7 @@ export function createMessagesModel(input: MessagesModelOptions): AgentModel {
         if (error instanceof ChatCompletionsError)
           throw new MessagesError(error.code, error.status, {
             ...responseErrorDiagnostics(response),
+            reason: error.diagnostics?.reason,
             phase: error.diagnostics?.phase ?? phase
           })
         throw new MessagesError('protocol', undefined, {

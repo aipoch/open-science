@@ -1,8 +1,23 @@
+import { randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { createLogger } from '@aipoch/diagnostics/node'
+import {
+  isProviderResponseTimeout,
+  normalizeUpstreamError,
+  providerRequestIdHeaders
+} from '@aipoch/agent-harness/errors'
+import { providerErrorExcerpt } from '@aipoch/providers/errors'
+import { ApplicationCommandError } from '../../shared/application-command-contract'
+import {
+  PROVIDER_CONNECTION_FAILED_PREFIX,
+  PROVIDER_RESPONSE_INTERRUPTED_MESSAGE,
+  PROVIDER_RESPONSE_TIMEOUT_MESSAGE,
+  upstreamHttpErrorBody
+} from '../../shared/failure/messages'
 import { netFetchStandard } from '../network-fetch'
+import { safeNetworkErrorCode } from './provider-failure-observation'
 
 import {
   DEFAULT_MAX_PROVIDER_RESPONSE_BYTES,
@@ -13,7 +28,6 @@ import {
   ProviderLoopbackHttpHost,
   ProviderLoopbackRequestError,
   writeProviderLoopbackJson as json,
-  withProviderConnectionMarker,
   type ProviderLoopbackHttpRequest
 } from './provider-loopback-http-host'
 
@@ -26,6 +40,7 @@ import {
 } from '@aipoch/providers/protocol'
 
 type Wire = 'messages' | 'chat-completions' | 'responses'
+type FailurePhase = 'credential' | 'refresh' | 'request' | 'response' | 'stream'
 export type XaiOAuthBridgeTarget = Readonly<{ id: string; model: string }>
 export type XaiOAuthBridgeConnection = Readonly<{ baseUrl: string; token: string }>
 type XaiOAuthProviderBridgeOptions = Readonly<{
@@ -35,6 +50,43 @@ type XaiOAuthProviderBridgeOptions = Readonly<{
 }>
 
 const log = createLogger('xai-oauth-bridge')
+
+function bridgeFailure(
+  phase: FailurePhase,
+  error: unknown,
+  networkCode?: string
+): {
+  status: number
+  message: string
+  type?: 'invalid_upstream_response'
+  connectionFailure?: boolean
+} {
+  if (
+    phase === 'refresh' ||
+    (phase === 'credential' &&
+      error instanceof Error &&
+      (error.message === 'Sign in to xAI (Grok) OAuth to continue.' ||
+        error.message === 'Your xAI sign-in expired. Sign in again.'))
+  )
+    return { status: 401, message: 'Authentication required' }
+  if (phase === 'credential')
+    return { status: 502, message: 'Could not obtain the xAI OAuth credential.' }
+  if (isProviderResponseTimeout(error))
+    return { status: 504, message: PROVIDER_RESPONSE_TIMEOUT_MESSAGE }
+  if (phase === 'request')
+    return { status: 502, message: PROVIDER_CONNECTION_FAILED_PREFIX, connectionFailure: true }
+  if (networkCode)
+    return {
+      status: 502,
+      message: PROVIDER_RESPONSE_INTERRUPTED_MESSAGE,
+      connectionFailure: true
+    }
+  return {
+    status: 502,
+    message: 'The model service returned an invalid response.',
+    type: 'invalid_upstream_response'
+  }
+}
 
 // Stable Claude Code aliases. These names do not change when Anthropic ships a new default Sonnet.
 const CLAUDE_CODE_STABLE_ALIASES = Object.freeze([
@@ -101,7 +153,10 @@ export class XaiOAuthProviderBridge {
       onUnauthorized: (response) => json(response, 401, { error: { message: 'Unauthorized' } }),
       onError: (error, response) =>
         json(response, error instanceof ProviderLoopbackRequestError ? 400 : 502, {
-          error: { message: error instanceof Error ? error.message : 'xAI request failed.' }
+          error: {
+            message:
+              error instanceof ProviderLoopbackRequestError ? error.message : 'xAI request failed.'
+          }
         }),
       handle: (request, response) => this.handle(request, response)
     })
@@ -155,7 +210,9 @@ export class XaiOAuthProviderBridge {
     const requestModel =
       typeof body.model === 'string' && body.model ? body.model : this.target.model
     this.advertise(requestModel)
+    const operationId = randomUUID()
     log.info('loopback request', {
+      operationId,
       wire: this.wire,
       path: pathname,
       requestModel,
@@ -168,55 +225,117 @@ export class XaiOAuthProviderBridge {
         : this.wire === 'messages'
           ? messagesToResponses(body, this.target.model)
           : chatCompletionsToResponses(body, this.target.model)
-    const fetchUpstream = withProviderConnectionMarker(this.fetchImpl, response)
-    let upstream = await this.request(upstreamBody, request, false, fetchUpstream)
-    if (upstream.status === 401) {
-      await upstream.body?.cancel()
-      upstream = await this.request(upstreamBody, request, true, fetchUpstream)
+    let phase: FailurePhase = 'credential'
+    let upstream: Response | undefined
+    const requestIds = (): Record<string, string> =>
+      upstream ? providerRequestIdHeaders(upstream.headers) : {}
+    const forwardRequestIds = (): void => {
+      for (const [name, id] of Object.entries(requestIds())) response.setHeader(name, id)
     }
-    if (this.wire === 'responses' && upstream.ok && wantsStream) {
-      response.writeHead(upstream.status, {
-        'content-type': upstream.headers.get('content-type') ?? 'text/event-stream',
-        'cache-control': 'no-cache'
+    const send = async (refresh: boolean): Promise<Response> => {
+      phase = refresh ? 'refresh' : 'credential'
+      const token = await this.accessToken(request.signal, refresh)
+      request.signal.throwIfAborted()
+      phase = 'request'
+      upstream = undefined
+      return fetchProviderRequest(this.fetchImpl, 'https://api.x.ai/v1/responses', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify(upstreamBody),
+        signal: request.signal
       })
-      if (!upstream.body) return void response.end()
-      await pipeline(Readable.from(upstream.body as AsyncIterable<Uint8Array>), response)
-      return
     }
-    const payload = JSON.parse(
-      await readBoundedResponseText(
-        upstream,
-        DEFAULT_MAX_PROVIDER_RESPONSE_BYTES,
-        'xAI Responses upstream response'
-      )
-    ) as Record<string, unknown>
-    if (!upstream.ok) {
-      log.info('loopback upstream error', {
-        wire: this.wire,
-        path: pathname,
-        status: upstream.status,
-        requestModel,
-        upstreamModel: this.target.model
+    const logFailure = (status: number, connectionFailure: boolean, errorCode?: string): void =>
+      log.warn('loopback request failed', {
+        operationId,
+        phase,
+        status,
+        upstreamStatus: upstream?.status,
+        requestId: Object.values(requestIds())[0],
+        connectionFailure,
+        errorCode
       })
-      return json(response, upstream.status, payload)
+    try {
+      upstream = await send(false)
+      if (upstream.status === 401) {
+        void upstream.body?.cancel().catch(() => undefined)
+        upstream = await send(true)
+      }
+      forwardRequestIds()
+      phase = 'response'
+      if (!upstream.ok) {
+        const { reason, providerExcerpt } = await normalizeUpstreamError(
+          upstream,
+          request.signal,
+          providerErrorExcerpt
+        )
+        logFailure(upstream.status, false)
+        return json(
+          response,
+          upstream.status,
+          upstreamHttpErrorBody(upstream.status, reason, providerExcerpt)
+        )
+      }
+      if (this.wire === 'responses' && wantsStream) {
+        response.writeHead(upstream.status, {
+          'content-type': upstream.headers.get('content-type') ?? 'text/event-stream',
+          'cache-control': 'no-cache'
+        })
+        if (!upstream.body) return void response.end()
+        phase = 'stream'
+        response.flushHeaders()
+        const source = Readable.from(upstream.body as AsyncIterable<Uint8Array>)
+        // pipeline destroys the client socket on upstream failure, which also aborts request.signal.
+        const status = upstream.status
+        source.once('error', (error) => {
+          if (!request.signal.aborted)
+            logFailure(status, !isProviderResponseTimeout(error), safeNetworkErrorCode(error))
+        })
+        await pipeline(source, response)
+        return
+      }
+      const payload = JSON.parse(
+        await readBoundedResponseText(
+          upstream,
+          DEFAULT_MAX_PROVIDER_RESPONSE_BYTES,
+          'xAI Responses upstream response',
+          undefined,
+          request.signal
+        )
+      ) as Record<string, unknown>
+      if (this.wire === 'responses') return json(response, upstream.status, payload)
+      const translated =
+        this.wire === 'messages'
+          ? responsesToMessages(payload, requestModel)
+          : responsesToChatCompletions(payload, requestModel)
+      if (!wantsStream) return json(response, 200, translated)
+      response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
+      if (this.wire === 'messages') this.writeMessagesStream(response, translated)
+      else
+        this.writeChatStream(
+          response,
+          translated,
+          typeof body.stream_options === 'object' &&
+            body.stream_options !== null &&
+            'include_usage' in body.stream_options &&
+            body.stream_options.include_usage === true
+        )
+    } catch (error) {
+      if (request.signal.aborted || response.headersSent) throw error
+      if (error instanceof ApplicationCommandError) throw error
+      const networkCode = safeNetworkErrorCode(error)
+      const {
+        status,
+        message,
+        type = 'upstream_error',
+        connectionFailure = false
+      } = bridgeFailure(phase, error, networkCode)
+      logFailure(status, connectionFailure, networkCode)
+      forwardRequestIds()
+      if (connectionFailure && !upstream)
+        response.setHeader('x-open-science-provider-failure', 'connection')
+      return json(response, status, { error: { type, status, message } })
     }
-    if (this.wire === 'responses') return json(response, upstream.status, payload)
-    const translated =
-      this.wire === 'messages'
-        ? responsesToMessages(payload, requestModel)
-        : responsesToChatCompletions(payload, requestModel)
-    if (!wantsStream) return json(response, 200, translated)
-    response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
-    if (this.wire === 'messages') this.writeMessagesStream(response, translated)
-    else
-      this.writeChatStream(
-        response,
-        translated,
-        typeof body.stream_options === 'object' &&
-          body.stream_options !== null &&
-          'include_usage' in body.stream_options &&
-          body.stream_options.include_usage === true
-      )
   }
 
   private advertise(id: string): void {
@@ -255,32 +374,21 @@ export class XaiOAuthProviderBridge {
     })
   }
 
-  private async request(
-    body: Record<string, unknown>,
-    request: ProviderLoopbackHttpRequest,
-    forceRefresh: boolean,
-    fetchUpstream: typeof fetch
-  ): Promise<Response> {
-    request.signal.throwIfAborted()
+  private async accessToken(signal: AbortSignal, forceRefresh: boolean): Promise<string> {
+    signal.throwIfAborted()
     let abort: () => void
     const cancelled = new Promise<never>((_resolve, reject) => {
-      abort = () => reject(request.signal.reason)
-      request.signal.addEventListener('abort', abort, { once: true })
+      abort = () => reject(signal.reason)
+      signal.addEventListener('abort', abort, { once: true })
     })
-    let token: string
     try {
       // Stop this caller's wait, not the shared refresh that may need to save a rotated token.
-      token = await Promise.race([this.getAccessToken(forceRefresh), cancelled])
-      request.signal.throwIfAborted()
+      const token = await Promise.race([this.getAccessToken(forceRefresh), cancelled])
+      signal.throwIfAborted()
+      return token
     } finally {
-      request.signal.removeEventListener('abort', abort!)
+      signal.removeEventListener('abort', abort!)
     }
-    return fetchProviderRequest(fetchUpstream, 'https://api.x.ai/v1/responses', {
-      method: 'POST',
-      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: request.signal
-    })
   }
 
   private writeMessagesStream(response: ServerResponse, message: Record<string, unknown>): void {

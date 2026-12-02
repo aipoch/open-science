@@ -1,6 +1,7 @@
 import { mediaCapabilities, nativeMedia, requestBody, type InputCapabilities } from './media'
 import { ChatCompletionsError, dataEvents } from './chat-completions'
 import {
+  isProviderResponseTimeout,
   normalizeProviderError,
   type SummarizeProviderError,
   normalizeUpstreamError,
@@ -205,9 +206,13 @@ export function createResponsesModel(input: ResponsesModelOptions): AgentModel {
           },
           body
         })
-      } catch {
+      } catch (error) {
         signal.throwIfAborted()
-        throw new ResponsesError('network')
+        throw new ResponsesError(
+          'network',
+          undefined,
+          isProviderResponseTimeout(error) ? { reason: 'request_timeout' } : {}
+        )
       }
       if (
         !response.ok ||
@@ -305,17 +310,20 @@ export function createResponsesModel(input: ResponsesModelOptions): AgentModel {
             continue
           }
           if (type === 'response.completed' || type === 'response.incomplete') {
-            const response = object(event.response)
+            const completed = object(event.response)
             const status =
               type === 'response.completed'
                 ? 'completed'
-                : object(response.incomplete_details).reason
-            if (status === 'content_filter') throw new ResponsesError('limit')
+                : object(completed.incomplete_details).reason
+            if (status === 'content_filter') {
+              phase = 'provider'
+              throw new ResponsesError('limit', response.status, { reason: 'content_filtered' })
+            }
             finish = true
             finishReason =
               status === 'max_output_tokens' ? 'length' : calls.size ? 'tools' : 'complete'
             phase = 'usage'
-            const value = response.usage
+            const value = completed.usage
             if (value) {
               const u = object(value)
               const details = u.input_tokens_details
@@ -391,6 +399,7 @@ export function createResponsesModel(input: ResponsesModelOptions): AgentModel {
         if (error instanceof ChatCompletionsError)
           throw new ResponsesError(error.code, error.status, {
             ...responseErrorDiagnostics(response),
+            reason: error.diagnostics?.reason,
             phase: error.diagnostics?.phase ?? phase
           })
         throw new ResponsesError('protocol', undefined, {
