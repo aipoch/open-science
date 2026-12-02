@@ -1,8 +1,21 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
 
 import type { AcpPromptRequest, AgentTurnProvenanceContext } from '../../shared/acp'
-import type { TaskAgentPort } from '../tasks/task-runner'
+import { createUploadVersionReference } from '../../shared/uploads'
+import { ImmutableInputAuthority } from '../immutable-input-authority'
+import { ManagedFileVersionService } from '../managed-file-versions/service'
 import { NotebookExecutionIntent, withNotebookExecutionIntent } from '../notebook/execution-intent'
+import { NotebookInputRegistry } from '../notebook/input-registry'
+import { getNotebookDataRoot } from '../notebook/repository'
+import { createProjectDbClient, migrateApplicationDatabase } from '../projects/prisma-client'
+import type { TaskAgentPort } from '../tasks/task-runner'
+import { UploadRepository } from '../uploads/repository'
+import { stageUploadFixtures } from '../uploads/repository.test-utils'
+import { createManagedFileReferenceResolver } from './file-reference-resolver'
+import { AcpPromptContentOwner } from './prompt-content-owner'
 import {
   materializeSessionAgentConfiguration,
   toAcpSessionAgentTarget,
@@ -22,6 +35,129 @@ const taskProvenanceContext = (promptMessageId: string): AgentTurnProvenanceCont
 })
 
 describe('ACP Task Agent port', () => {
+  it('keeps the requested historical Upload bytes in the prompt and Notebook inputs', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'osci-task-upload-version-'))
+    const db = createProjectDbClient(root)
+    try {
+      await migrateApplicationDatabase(db)
+      const projectId = 'project-1'
+      const sessionId = 'session-1'
+      await db.project.create({ data: { id: projectId, name: 'Study' } })
+      const getClient = async (): Promise<typeof db> => db
+      const uploads = new UploadRepository(root, { getClient })
+      const oldText = 'row,value\n1,17\n'
+      const newText = 'row,value\n1,103\n'
+      const [pending] = await stageUploadFixtures(uploads, {
+        files: [
+          {
+            name: 'study.txt',
+            mimeType: 'text/plain',
+            content: Buffer.from(oldText).toString('base64')
+          }
+        ]
+      })
+      const [upload] = await uploads.finalizePendingSessionUploads(sessionId, [pending], projectId)
+      const versionId = upload.versionId!
+      const managedFileVersions = new ManagedFileVersionService({ storageRoot: root, getClient })
+      const identity = { source: 'upload', projectId, fileId: upload.id } as const
+      const update = await managedFileVersions.saveTextEdit({
+        ...identity,
+        basedOnVersionId: versionId,
+        expectedHeadVersionId: versionId,
+        operationId: 'edit-for-historical-input',
+        content: newText
+      })
+      expect(update.kind).toBe('created')
+      const head = await managedFileVersions.openLatest(identity)
+      try {
+        expect(Buffer.from(await head.readRange(0, head.size)).toString()).toBe(newText)
+      } finally {
+        await head.close()
+      }
+      const owner = new AcpPromptContentOwner({
+        fileReferenceResolver: createManagedFileReferenceResolver({ managedFileVersions })
+      })
+      const inputRegistry = new NotebookInputRegistry({
+        storageRoot: root,
+        inputAuthority: new ImmutableInputAuthority({ storageRoot: root, managedFileVersions })
+      })
+      const sendPrompt = vi.fn(async (request: AcpPromptRequest) => {
+        const prepared = await owner.prepare({
+          appSessionId: request.sessionId,
+          projectId,
+          text: request.text,
+          historyImages: [],
+          historyUploads: [],
+          currentUploads: [],
+          references: request.referencedArtifacts ?? [],
+          codexSkillInputs: [],
+          skillImportEnabled: false
+        })
+        try {
+          expect(prepared.content).toContainEqual({
+            type: 'resource',
+            resource: expect.objectContaining({ text: oldText })
+          })
+          const turnInputs = prepared.turnInputs!
+          expect(turnInputs.references).toEqual([
+            expect.objectContaining({ versionId, checksum: upload.checksum })
+          ])
+          const [input] = await inputRegistry.registerTurn({
+            projectId,
+            appSessionId: request.sessionId,
+            promptMessageId: request.provenanceContext!.promptMessageId,
+            ...turnInputs
+          })
+          const stagedPath = join(
+            getNotebookDataRoot(root, projectId, sessionId),
+            input.notebookPath
+          )
+          expect(await readFile(stagedPath, 'utf8')).toBe(oldText)
+        } finally {
+          prepared.close()
+        }
+      })
+      const port = createAcpTaskAgentPort(
+        {
+          getSnapshot: () => ({ sessionIds: [] }),
+          resumeSession: vi.fn(),
+          resetSessionContext: vi.fn(),
+          setPermissionProfile: vi.fn(),
+          setMemoryEnabled: vi.fn(),
+          sendPrompt,
+          sendPromptObserved: vi.fn(),
+          cancelPrompt: vi.fn()
+        },
+        { create: vi.fn() }
+      )
+      await port.prompt({
+        sessionId,
+        text: 'Analyze the selected upload.',
+        promptMessageId: 'prompt-1',
+        provenanceContext: taskProvenanceContext('prompt-1'),
+        uploadReferences: [
+          {
+            id: `upload:${upload.id}`,
+            source: 'upload',
+            sourceFileId: upload.id,
+            versionId,
+            name: upload.name,
+            mimeType: upload.mimeType,
+            path: createUploadVersionReference(versionId, {
+              projectId,
+              sessionId,
+              fileId: upload.id
+            })
+          }
+        ]
+      })
+      expect(sendPrompt).toHaveBeenCalledOnce()
+    } finally {
+      await db.$disconnect()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('exposes only the Task execution capabilities', () => {
     expectTypeOf<keyof TaskAgentPort>().toEqualTypeOf<
       | 'delegateInteractions'
@@ -57,6 +193,11 @@ describe('ACP Task Agent port', () => {
         cwd: '/workspace/resumed',
         frameworkId: 'opencode' as const,
         backendId: 'opencode:shared',
+        contextReset: true
+      })),
+      resetSessionContext: vi.fn(async () => ({
+        sessionId: 'session-stable',
+        providerSessionId: 'new-provider-session',
         contextReset: true
       })),
       setPermissionProfile: vi.fn(async () => undefined),
@@ -136,6 +277,28 @@ describe('ACP Task Agent port', () => {
       sessionId: 'session-resumed',
       contextReset: true
     })
+    await expect(
+      port.resumeSession({
+        sessionId: 'session-stable',
+        cwd: '/workspace/stable',
+        projectId: 'project-1',
+        permissionProfile: 'ask',
+        providerSessionId: 'previous-provider-session',
+        providerContinuityToken: 'previous-provider-continuity',
+        resetContext: true
+      })
+    ).resolves.toMatchObject({
+      sessionId: 'session-stable',
+      providerSessionId: 'new-provider-session',
+      contextReset: true
+    })
+    expect(runtime.resetSessionContext).toHaveBeenCalledWith({
+      sessionId: 'session-stable',
+      cwd: '/workspace/stable',
+      projectId: 'project-1',
+      permissionProfile: 'ask',
+      memoryEnabled: true
+    })
     await port.setPermissionProfile('session-stable', 'full')
     await port.setMemoryEnabled('session-stable', false)
     await port.prompt({
@@ -207,6 +370,7 @@ describe('ACP Task Agent port', () => {
     const runtime = {
       getSnapshot: vi.fn(() => ({ sessionIds: [] })),
       resumeSession: vi.fn(async () => ({ sessionId: 'session-legacy' })),
+      resetSessionContext: vi.fn(),
       setPermissionProfile: vi.fn(async () => undefined),
       setMemoryEnabled: vi.fn(),
       sendPrompt: vi.fn(async () => undefined),
@@ -269,6 +433,7 @@ describe('ACP Task Agent port', () => {
       {
         getSnapshot: () => ({ sessionIds: [] }),
         resumeSession: vi.fn(),
+        resetSessionContext: vi.fn(),
         setPermissionProfile: vi.fn(),
         setMemoryEnabled: vi.fn(),
         sendPrompt,
@@ -314,6 +479,7 @@ describe('ACP Task Agent port', () => {
           captureNotebookTaskIntent: (request) => withNotebookExecutionIntent(request, intent),
           getSnapshot: () => ({ sessionIds: ['session'] }),
           resumeSession: vi.fn(),
+          resetSessionContext: vi.fn(),
           setPermissionProfile: vi.fn(),
           setMemoryEnabled: vi.fn(),
           sendPrompt,
@@ -362,6 +528,7 @@ describe('ACP Task Agent port', () => {
       {
         getSnapshot: () => ({ sessionIds: [] }),
         resumeSession: vi.fn(),
+        resetSessionContext: vi.fn(),
         setPermissionProfile: vi.fn(),
         setMemoryEnabled: vi.fn(),
         sendPrompt,

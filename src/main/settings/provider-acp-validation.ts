@@ -21,7 +21,8 @@ export class ProviderAcpValidator {
 
   async validate(
     provider: ResolvedProvider,
-    settings: StoredSettings
+    settings: StoredSettings,
+    codexAuthenticationHome?: string
   ): Promise<ValidateProviderResult> {
     if (this.disposed) return { ok: false, category: 'unknown', message: 'ACP: shutting down' }
     const frameworkId = settings.agentFrameworkId ?? DEFAULT_AGENT_FRAMEWORK_ID
@@ -33,7 +34,15 @@ export class ProviderAcpValidator {
       taskOnly: true,
       preserveModelRoute: true,
       resolveTarget: async (_target, context) => {
-        const backend = await this.resolveBackend(provider, settings, context.storageRoot)
+        const backend =
+          codexAuthenticationHome === undefined
+            ? await this.resolveBackend(provider, settings, context.storageRoot)
+            : await this.resolveBackend(
+                provider,
+                settings,
+                context.storageRoot,
+                codexAuthenticationHome
+              )
         testedTarget = { model: provider.model, frameworkId, route: backend.modelRoute }
         return backend
       }

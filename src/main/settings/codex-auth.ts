@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { isIP } from 'node:net'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 
@@ -756,6 +757,7 @@ export const createCodexAuthEnvironment = (
 type CodexAuthenticationSnapshot = Readonly<{
   content: string
   providerRoute?: ImportedCodexProviderRoute
+  customProviderSelected?: boolean
 }>
 
 export type CodexStoredAuthInspection =
@@ -897,13 +899,21 @@ const readCodexAuthenticationSnapshot = async (
   }
 
   let providerRoute: ImportedCodexProviderRoute | undefined
+  let customProviderSelected = false
   try {
-    providerRoute = extractCodexProviderRoute(await readFile(sourceConfigPath, 'utf8'))
+    const config = await readFile(sourceConfigPath, 'utf8')
+    providerRoute = extractCodexProviderRoute(config)
+    for (const line of removeCodexTransportRoute(config).split(/\r?\n/)) {
+      if (/^\s*\[/.test(line)) break
+      const assignment = parseTomlScalarAssignment(line)
+      if (assignment?.key === 'model_provider')
+        customProviderSelected = assignment.value !== 'openai'
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
 
-  return { content, ...(providerRoute ? { providerRoute } : {}) }
+  return { content, customProviderSelected, ...(providerRoute ? { providerRoute } : {}) }
 }
 
 const writeCodexAuthenticationSnapshot = async (
@@ -946,12 +956,81 @@ const writeCodexAuthenticationSnapshot = async (
 // Provider setup imports an existing login plus the safe, non-secret subset of its active provider
 // route. Global model defaults, MCP servers, Skills, sessions, memories, hooks, and tokens embedded in
 // provider config remain outside Open-Science.
+const assertCodexSubscriptionSnapshot = (
+  snapshot: CodexAuthenticationSnapshot | undefined
+): void => {
+  const parsed: unknown = snapshot ? JSON.parse(snapshot.content) : undefined
+  if (
+    !isJsonObject(parsed) ||
+    !['chatgpt', 'chatgptAuthTokens'].includes(String(resolveCodexStoredAuthMode(parsed))) ||
+    !hasCodexCredentialMaterial(parsed) ||
+    snapshot?.providerRoute ||
+    snapshot?.customProviderSelected
+  ) {
+    throw new Error(
+      'A file-backed ChatGPT subscription login without a custom provider route is required.'
+    )
+  }
+}
+
+// Subscription bootstrap must not mislabel imported API/gateway authentication as a subscription.
+export const verifyCodexSubscriptionAuthentication = async (home: string): Promise<void> => {
+  assertCodexSubscriptionSnapshot(await readCodexAuthenticationSnapshot(home, true))
+}
+
 export const importCodexAuthentication = async (
   sourceHome: string,
-  destinationHome: string
+  destinationHome: string,
+  subscriptionOnly = false
 ): Promise<void> => {
   const snapshot = await readCodexAuthenticationSnapshot(sourceHome, true)
+  if (subscriptionOnly) assertCodexSubscriptionSnapshot(snapshot)
   await writeCodexAuthenticationSnapshot(snapshot, destinationHome, 'file')
+}
+
+export const stageCodexSubscription = async (
+  sourceHome: string
+): Promise<{ home: string; dispose: () => Promise<void> }> => {
+  const home = await mkdtemp(join(tmpdir(), 'open-science-codex-import-'))
+  const dispose = (): Promise<void> => rm(home, { recursive: true, force: true, maxRetries: 3 })
+  try {
+    await importCodexAuthentication(sourceHome, home, true)
+    return { home, dispose }
+  } catch (error) {
+    await dispose()
+    throw error
+  }
+}
+
+// Keep the pre-existing account intact if publishing the validated Provider fails.
+export const publishCodexSubscription = async (
+  stagedHome: string,
+  destinationHome: string,
+  saveProvider: () => Promise<unknown>
+): Promise<void> => {
+  const prior = await Promise.all(
+    ['auth.json', 'config.toml'].map(async (filename) => {
+      const path = join(destinationHome, filename)
+      const content = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error
+        return undefined
+      })
+      return { path, content }
+    })
+  )
+  try {
+    await importCodexAuthentication(stagedHome, destinationHome, true)
+    await saveProvider()
+  } catch (error) {
+    await Promise.all(
+      prior.map(({ path, content }) =>
+        content === undefined
+          ? rm(path, { force: true })
+          : writePrivateFileAtomically(path, content)
+      )
+    )
+    throw error
+  }
 }
 
 // Runtime profiles start from a fresh app-owned home. Subscription backends receive one sanitized

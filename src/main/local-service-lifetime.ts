@@ -24,6 +24,18 @@ export type ServiceStopOptions = { deadlineAt?: number; requireCleanExit?: boole
 export type AppLeaveAttempt = { attemptId: string; deadlineAt: number }
 export type AppLeaveOptions = Partial<AppLeaveAttempt> & { detachOnDisconnect?: boolean }
 export type AppLeaveResult = ServiceLifetimeSnapshot & { scopeChanged?: true }
+export type ServiceRestartAdmission =
+  'idle' | 'active' | 'unknown' | 'desktop_owned' | 'installation_busy'
+type GuardedStopResult =
+  | { lifetime: ServiceLifetimeSnapshot }
+  | {
+      code:
+        | 'service_busy'
+        | 'service_activity_unknown'
+        | 'service_desktop_owned'
+        | 'service_installation_busy'
+        | 'state_conflict'
+    }
 export class LocalServiceStopIntentError extends Error {
   readonly code = 'service-stop-intent-timeout'
   constructor() {
@@ -65,6 +77,14 @@ export type LocalServiceLifetime = {
   abortLeave(appId: string, connectionId: string, attemptId: string): Promise<void>
   leave(appId: string, connectionId: string, attempt?: AppLeaveOptions): Promise<AppLeaveResult>
   retireIfUnused(): Promise<ServiceLifetimeSnapshot>
+  restartAdmission?(inspect: () => ServiceRestartAdmission): ServiceRestartAdmission
+  stopForRestart?(options: {
+    force: boolean
+    reason?: 'restart' | 'update'
+    generation: string
+    inspect: () => ServiceRestartAdmission
+    holdAdmission: () => () => void
+  }): Promise<GuardedStopResult>
   start(): Promise<ServiceLifetimeSnapshot>
   stop(
     force?: boolean,
@@ -217,6 +237,8 @@ export async function createLocalServiceLifetime(options: {
     stopping: record.stopping || stopAdmissionRetired,
     apps: apps.size
   })
+  const restartAdmission = (inspect: () => ServiceRestartAdmission): ServiceRestartAdmission =>
+    apps.size || reservation ? 'desktop_owned' : inspect()
   const commit = async (
     reason: NonNullable<ServiceLifetimeRecord['reason']>,
     force = false,
@@ -404,6 +426,27 @@ export async function createLocalServiceLifetime(options: {
         await commit('disconnect', true)
         return snapshot()
       }),
+    restartAdmission,
+    stopForRestart: ({ force, reason = 'restart', generation, inspect, holdAdmission }) => {
+      const deadline = serviceStopDeadline()
+      return serialize(async () => {
+        if (generation !== record.generation || snapshot().stopping)
+          return { code: 'state_conflict' }
+        assertCertain()
+        const release = holdAdmission()
+        try {
+          const admission = restartAdmission(inspect)
+          if (admission === 'desktop_owned') return { code: 'service_desktop_owned' }
+          if (admission === 'installation_busy') return { code: 'service_installation_busy' }
+          if (!force && admission === 'active') return { code: 'service_busy' }
+          if (!force && admission === 'unknown') return { code: 'service_activity_unknown' }
+          await commit(reason, true, deadline)
+          return { lifetime: snapshot() }
+        } finally {
+          if (!snapshot().stopping) release()
+        }
+      }, deadline)
+    },
     start: (): Promise<ServiceLifetimeSnapshot> =>
       serialize(async () => {
         assertCertain()

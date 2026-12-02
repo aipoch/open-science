@@ -18,6 +18,7 @@ import type {
 } from '@aipoch/compute'
 import { createJobCancellation } from '@aipoch/compute/node'
 import type { ComputeJob, ExecResult, JobResult } from '../../shared/compute'
+import type { SaveComputeHostRequest } from '../../shared/compute'
 
 import type { ConcurrencyManager, ScpRunner, SessionStatus, SshRunner } from '@aipoch/compute/node'
 import {
@@ -227,6 +228,27 @@ export class ComputeService {
     const credentialVault = this.credentialVault
     if (!credentialVault) return hosts
     return Promise.all(hosts.map((host) => projectComputeCredentialStatus(host, credentialVault)))
+  }
+
+  async save(request: SaveComputeHostRequest): Promise<ComputeHost> {
+    if (request.providerId) {
+      const host = await this.repository.updateProfile(request.providerId, request)
+      return this.credentialVault
+        ? projectComputeCredentialStatus(host, this.credentialVault)
+        : host
+    }
+    if (!request.sshAlias) throw new Error('SSH alias is required when creating a Compute Host.')
+    const host = await this.repository.create({
+      sshAlias: request.sshAlias,
+      displayName: request.displayName,
+      executionMode: request.executionMode,
+      sshOverrides: {
+        ...(request.user === undefined ? {} : { user: request.user }),
+        ...(request.port === undefined ? {} : { port: request.port }),
+        ...(request.identityFile === undefined ? {} : { identityFile: request.identityFile })
+      }
+    })
+    return this.credentialVault ? projectComputeCredentialStatus(host, this.credentialVault) : host
   }
 
   async getDetails(providerId: string): Promise<ComputeHostDetails> {

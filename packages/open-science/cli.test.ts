@@ -21,11 +21,14 @@ import {
   parseCliArgs,
   reportCliError,
   repairMcpCommand,
+  restartCommand,
   runCli,
   runTaskCommand as dispatchTaskCommand,
   startCommand,
   stopCommand,
-  statusCommand
+  statusCommand,
+  toAgentStopServiceResult,
+  urlCommand
 } from './cli.mjs'
 
 const runTaskCommand = (
@@ -44,6 +47,107 @@ const acceptedSubmission = (runId = 'run-1'): ReturnType<typeof vi.fn> =>
 const running = { id: 'run-1', sessionId: 'session-1', status: 'running' }
 const artifactList = (): Promise<Array<{ id: string; name: string }>> =>
   Promise.resolve([{ id: 'artifact-1', name: 'report.md' }])
+
+it.each([
+  { stage: 'recorded', code: 'host_key_unknown', json: false },
+  { stage: 'submitted', code: 'host_key_unknown', json: false },
+  { stage: 'submitted', code: 'host_key_changed', json: false },
+  { stage: 'recorded', code: 'host_key_unknown', json: true },
+  { stage: 'submitted', code: 'host_key_changed', json: true }
+])(
+  'reports the password handoff failure after $stage ($code, json=$json)',
+  async ({ stage, code, json }) => {
+    const failure = {
+      handoffId: 'handoff-1',
+      action: 'create',
+      status: 'failed',
+      errorCode: code,
+      sshAlias: 'cluster',
+      username: 'ubuntu',
+      port: 2222
+    }
+    const getComputeHostPasswordHandoff = vi.fn(async () =>
+      stage === 'recorded' ? failure : { ...failure, status: 'pending', errorCode: undefined }
+    )
+    const submitComputeHostPassword = vi.fn(async () => failure)
+    const readComputePassword = vi.fn(async () => 'synthetic test password')
+    const log = vi.fn()
+    const warn = vi.fn()
+    const setExitCode = vi.fn()
+    await runTaskCommand(
+      parseCliArgs([
+        'compute',
+        'host',
+        'set-password',
+        '--handoff-id',
+        failure.handoffId,
+        ...(json ? ['--json'] : [])
+      ]),
+      {
+        connect: vi.fn(async () => ({ getComputeHostPasswordHandoff, submitComputeHostPassword })),
+        stdinIsTTY: stage === 'submitted',
+        stderrIsTTY: stage === 'submitted',
+        readComputePassword,
+        log,
+        warn,
+        setExitCode
+      }
+    )
+    expect(setExitCode).toHaveBeenCalledWith(1)
+    expect(getComputeHostPasswordHandoff).toHaveBeenCalledOnce()
+    expect(submitComputeHostPassword).toHaveBeenCalledTimes(stage === 'submitted' ? 1 : 0)
+    expect(readComputePassword).toHaveBeenCalledTimes(stage === 'submitted' ? 1 : 0)
+    if (json) {
+      expect(JSON.parse(log.mock.calls[0][0])).toEqual(failure)
+      expect(warn).not.toHaveBeenCalled()
+    } else {
+      const message = warn.mock.calls.flat().join(' ')
+      expect(message).toContain(code)
+      expect(message).toContain('SHA-256 fingerprint')
+      expect(message).toContain('trusted')
+      expect(message).toContain('new handoff')
+      expect(message).toContain(
+        'ssh -o StrictHostKeyChecking=ask -o PreferredAuthentications=none -o ControlMaster=no -o ControlPath=none -p 2222 -l ubuntu cluster'
+      )
+      if (code === 'host_key_changed') expect(message).toContain('key rotation')
+      expect(message).not.toContain('synthetic test password')
+    }
+  }
+)
+
+it('uploads a file with an explicit Session and retained request ID', async () => {
+  const uploadProjectFile = vi.fn(async () => ({
+    status: 'completed',
+    sourceFileId: 'file-1',
+    sourceVersionId: 'version-1'
+  }))
+  const log = vi.fn()
+  await runTaskCommand(
+    parseCliArgs([
+      'project',
+      'file',
+      'upload',
+      '/selected/input.csv',
+      '--project',
+      'Research',
+      '--session',
+      'session-1',
+      '--request-id',
+      'upload-1',
+      '--json'
+    ]),
+    { connect: async () => ({ listProjects, uploadProjectFile }), log }
+  )
+  expect(uploadProjectFile).toHaveBeenCalledWith(
+    'project-1',
+    { sessionId: 'session-1', sourcePath: '/selected/input.csv', requestId: 'upload-1' },
+    expect.any(Object)
+  )
+  expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({
+    status: 'completed',
+    sourceVersionId: 'version-1'
+  })
+})
 
 describe('CLI help', () => {
   it.each([undefined, 'run', 'project', 'version', 'paths', 'mcp', 'repair'])(
@@ -382,6 +486,54 @@ describe('task CLI', () => {
     })
   })
 
+  it('parses Compute Host password handoff without accepting a password flag', () => {
+    expect(
+      parseCliArgs(['compute', 'host', 'set-password', '--handoff-id', 'handoff-1'])
+    ).toMatchObject({
+      command: 'compute',
+      subcommand: 'host',
+      positionals: ['set-password'],
+      options: { handoffId: 'handoff-1' }
+    })
+    expect(() =>
+      parseCliArgs([
+        'compute',
+        'host',
+        'set-password',
+        '--handoff-id',
+        'handoff-1',
+        '--password',
+        'x'
+      ])
+    ).toThrow()
+  })
+
+  it('keeps the web service port separate from the SSH host port', () => {
+    expect(
+      parseCliArgs([
+        'compute',
+        'host',
+        'add',
+        '--address',
+        '122.51.204.160',
+        '--user',
+        'ubuntu',
+        '--host-port',
+        '22',
+        '--port',
+        '53333'
+      ])
+    ).toMatchObject({
+      options: { address: '122.51.204.160', user: 'ubuntu', hostPort: 22, port: 53333 }
+    })
+    expect(() => parseCliArgs(['compute', 'host', 'add', '--host-port', '0'])).toThrow(
+      'Invalid host port: 0'
+    )
+    expect(() => parseCliArgs(['compute', 'host', 'add', '--host-port', '22xyz'])).toThrow(
+      'Invalid port: 22xyz'
+    )
+  })
+
   it('prints runtime list in human-readable and JSON forms', async () => {
     const runtimes = [
       { framework: 'claude-code', status: 'ready', version: '2.1.0', source: 'managed' },
@@ -414,6 +566,19 @@ describe('task CLI', () => {
     expect(() => parseCliArgs(['start', '--port', '44100xyz'])).toThrow('Invalid port: 44100xyz')
     expect(parseCliArgs(['start', '--port', '0']).options.port).toBe(0)
     expect(() => parseCliArgs(['start', '--port', '-1'])).toThrow('Invalid port: -1')
+  })
+
+  it('parses guarded restart and idle-only stop options', () => {
+    expect(
+      parseCliArgs(['restart', '--force', '--generation', 'generation-1', '--profile', '/tmp/p'])
+    ).toMatchObject({
+      command: 'restart',
+      options: { force: true, generation: 'generation-1', configRoot: '/tmp/p' }
+    })
+    expect(parseCliArgs(['stop', '--require-idle', '--profile', '/tmp/p']).options).toMatchObject({
+      requireIdle: true,
+      configRoot: '/tmp/p'
+    })
   })
 
   it.each([
@@ -2408,14 +2573,7 @@ describe('task CLI', () => {
   })
 
   it('keeps capability management surfaces outside the CLI', async () => {
-    for (const command of [
-      'permission',
-      'specialist',
-      'compute',
-      'notebook',
-      'notebook-env',
-      'reviewer'
-    ]) {
+    for (const command of ['permission', 'specialist', 'notebook-env', 'reviewer']) {
       await expect(runCli([command])).rejects.toThrow(`Unknown command: ${command}`)
     }
   })
@@ -2712,6 +2870,66 @@ describe('service interruption results', () => {
 })
 
 describe('local service CLI status', () => {
+  it('prints an authenticated URL for a validated target Session', async () => {
+    const log = vi.fn()
+    await urlCommand(
+      { project: 'project-1', session: 'session-1' },
+      {
+        findServiceState: async () => ({
+          pid: 12345,
+          port: 44100,
+          configRoot: tmpdir()
+        }),
+        isAlive: () => true,
+        readWebToken: async () => 'fixture-token',
+        fetch: async () => ({
+          ok: true,
+          json: async () => ({ configRoot: tmpdir() })
+        }),
+        connect: async () => ({
+          configRoot: tmpdir(),
+          baseUrl: 'http://127.0.0.1:44100',
+          token: 'fixture-token',
+          health: async () => ({ configRoot: tmpdir() }),
+          getSessionUrl: async () => ({
+            projectId: 'project-1',
+            sessionId: 'session-1',
+            url: 'http://127.0.0.1:44100/?project=project-1&session=session-1',
+            access: 'local',
+            requiresLogin: true
+          })
+        }),
+        log
+      }
+    )
+    expect(log).toHaveBeenCalledWith(
+      'http://127.0.0.1:44100/?token=fixture-token&project=project-1&session=session-1'
+    )
+  })
+
+  it('identifies unsupported legacy force-stop without falling back to shutdown', async () => {
+    const fetch = vi.fn()
+    await expect(
+      stopCommand(
+        { force: true },
+        {
+          findServiceState: async () => ({
+            pid: 12345,
+            port: 12345,
+            configRoot: '/private-fixture'
+          }),
+          isAlive: () => true,
+          requestServiceLifetime: async () => undefined,
+          fetch
+        }
+      )
+    ).rejects.toMatchObject({
+      code: 'legacy_force_stop_unsupported',
+      message: expect.stringContaining('Stop it from its App or update it first.')
+    })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   it('does not send a legacy shutdown request when the authenticated bootstrap belongs to another root', async () => {
     const root = await mkdtemp(join(tmpdir(), 'cli-legacy-root-unit-'))
     const copy = await mkdtemp(join(tmpdir(), 'cli-legacy-copy-unit-'))
@@ -2823,8 +3041,11 @@ describe('local service CLI status', () => {
         }
       )
       if (exitAfter === undefined)
-        await expect(stopping).rejects.toMatchObject({ code: 'service_stop_unconfirmed' })
-      else await expect(stopping).resolves.toBeUndefined()
+        await expect(stopping).rejects.toMatchObject({
+          code: 'service_stop_unconfirmed',
+          completionStatus: 'unconfirmed'
+        })
+      else await expect(stopping).resolves.toMatchObject({ result: 'stopped' })
       expect(isAlive).toHaveBeenCalledWith(service.pid)
       if (exitAfter === undefined) expect(log).not.toHaveBeenCalled()
       else
@@ -2835,6 +3056,121 @@ describe('local service CLI status', () => {
       expect(clock).toBe(exitAfter ?? 42_000)
     }
   )
+
+  it('returns keep-alive revocation and binds agent stop to the observed instance', async () => {
+    const state = {
+      pid: 22222,
+      port: 12345,
+      generation: 'generation-1',
+      configRoot: '/private-fixture'
+    }
+    const service = {
+      pid: state.pid,
+      port: state.port,
+      generation: state.generation,
+      lifetime: { stopping: false }
+    }
+    const result = await stopCommand(
+      {
+        json: true,
+        instance: { pid: state.pid, port: state.port, generation: state.generation }
+      },
+      {
+        findServiceState: async () => state,
+        isAlive: () => true,
+        requestServiceLifetime: async () => service,
+        log: vi.fn()
+      }
+    )
+    expect(result).toMatchObject({ result: 'keep-alive-revoked' })
+    expect(toAgentStopServiceResult(result, { mode: 'normal', instance: state })).toEqual({
+      status: 'keep-alive-revoked',
+      mode: 'normal',
+      instance: state
+    })
+    await expect(
+      stopCommand(
+        {
+          json: true,
+          instance: { pid: state.pid, port: state.port + 1, generation: state.generation }
+        },
+        {
+          findServiceState: async () => state,
+          isAlive: () => true,
+          requestServiceLifetime: async () => service,
+          log: vi.fn()
+        }
+      )
+    ).rejects.toMatchObject({ code: 'state_conflict', status: 409 })
+  })
+
+  it.each([
+    ['start', startCommand],
+    ['restart', restartCommand]
+  ] as const)(
+    'asks for a host handoff before %s can touch a service from a WorkBuddy shell',
+    async (_command, run) => {
+      vi.stubEnv('CODEBUDDY_SANDBOX_BROKER_TOOL_CALL_ID', 'sandboxed-terminal-fixture')
+      const findServiceState = vi.fn(async () => {
+        throw new Error('Service discovery must not run from the sandboxed terminal.')
+      })
+      try {
+        await expect(run({ configRoot: '/fixture' }, { findServiceState })).rejects.toMatchObject({
+          code: 'host_service_start_requires_handoff'
+        })
+        expect(findServiceState).not.toHaveBeenCalled()
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    }
+  )
+
+  it('rejects force restart when the authenticated service generation changed', async () => {
+    const state = { pid: 22222, port: 12345, configRoot: '/private-fixture' }
+    await expect(
+      restartCommand(
+        { force: true, generation: 'stale-generation', open: false, json: true },
+        {
+          findServiceState: async () => state,
+          isAlive: () => true,
+          readWebToken: async () => 'fixture-token',
+          fetch: async () => ({ ok: true, json: async () => ({}) }),
+          requestServiceLifetime: async () => ({
+            pid: state.pid,
+            lifetime: { generation: 'current-generation' },
+            identity: { generation: 'owner-generation' }
+          })
+        }
+      )
+    ).rejects.toMatchObject({ code: 'state_conflict', status: 409 })
+  })
+
+  it('checks that the launch configuration can be restored before stopping a service', async () => {
+    const state = { pid: 22222, port: 12345, configRoot: '/private-fixture' }
+    const requestServiceLifetime = vi.fn().mockResolvedValue({
+      pid: state.pid,
+      lifetime: { generation: 'current-generation' },
+      identity: { generation: 'owner-generation' },
+      launch: 'cli',
+      restartAdmission: 'idle'
+    })
+    const locateBackend = vi.fn()
+    await expect(
+      restartCommand(
+        { open: false },
+        {
+          findServiceState: async () => state,
+          isAlive: () => true,
+          readWebToken: async () => 'fixture-token',
+          fetch: async () => ({ ok: true, json: async () => ({}) }),
+          requestServiceLifetime,
+          locateBackend
+        }
+      )
+    ).rejects.toMatchObject({ code: 'restart_startup_options_unavailable' })
+    expect(requestServiceLifetime.mock.calls.map(([, operation]) => operation)).toEqual(['status'])
+    expect(locateBackend).not.toHaveBeenCalled()
+  })
 
   it('reports a live but unreachable service as unknown rather than stopped', async () => {
     const state = { pid: 12345, port: 12345, configRoot: '/private-fixture' }
@@ -2853,7 +3189,7 @@ describe('local service CLI status', () => {
         requestServiceLifetime
       }
     )
-    expect(JSON.parse(log.mock.calls[0][0])).toEqual({
+    expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({
       ...state,
       running: null,
       status: 'unreachable',

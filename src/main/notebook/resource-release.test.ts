@@ -79,6 +79,37 @@ const originalOwner = (hooks?: {
   return { owner, resources, add, settle, release }
 }
 
+describe('External Notebook release confirmation', () => {
+  it('requires a new confirmation when work changes on the same kernel while taking the hold', async () => {
+    const originalWork = {}
+    const newWork = {}
+    const afterHold = vi.fn()
+    const { owner, add } = originalOwner({
+      hold: () => {
+        kernel.activeWorkIdentity = newWork
+        return afterHold
+      }
+    })
+    const kernel = add('project', 'session')
+    kernel.phase = 'running'
+    kernel.activeWorkIdentity = originalWork
+    const [group] = (await owner.project('project')).groups
+    expect(() =>
+      owner.release(
+        { projectId: 'project', sessionId: 'session', revision: group.revision },
+        () => undefined,
+        {
+          confirmation: {
+            activityRevision: group.activityRevision!,
+            resourceIds: [group.resources[0].id]
+          }
+        }
+      )
+    ).toThrow(/confirm.*current.*work/i)
+    expect(afterHold).toHaveBeenCalledOnce()
+  })
+})
+
 describe('Notebook resource memory sampling', () => {
   it('rotates through large inventories, samples other projects and drops failed measurements', async () => {
     vi.useFakeTimers()

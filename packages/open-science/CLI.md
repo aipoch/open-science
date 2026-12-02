@@ -233,8 +233,21 @@ To open the Web UI later, request its authenticated URL explicitly:
 open-science url
 ```
 
-`open-science url` is the only command that intentionally prints an authenticated browser URL. Normal
-human-readable, JSON, and JSONL output never includes the local token.
+`open-science url` is the only command that intentionally prints an authenticated browser URL. Add
+`--project <project-id> --session <session-id>` to target a validated Session. Normal human-readable,
+JSON, and JSONL output never includes the local token.
+
+To open a Session directly without printing its private URL, use:
+
+```bash
+open-science session open --project <project-id-or-name> --session <session-id> --json
+```
+
+Core MCP exposes the same action as `open_session({projectId, sessionId})`. Use it when the user
+requests opening the page, including after an unauthenticated Session link displays `Unauthorized`.
+It validates the Session's Project before launching the local browser. The result `launch_requested`
+confirms that the operating system accepted the launch, not that the page finished loading.
+`get_session_url` remains a token-free lookup for browsers with an existing local login cookie.
 
 Use `--port <port>` to override `OPEN_SCIENCE_WEB_PORT`, or the default port of `44100` when neither is set. `start` discovers the matching npm platform package, the standalone
 Node entry bundled beside the CLI, or `out/backend/index.cjs` in a source checkout. Build the
@@ -253,6 +266,9 @@ not application Quit. Closing a Web tab or SDK connection does not release an ex
 without stopping the service or its tasks. Once no App remains, the service stops. Use
 `open-science stop --force` to request a whole-service stop, including while Apps are connected;
 running tasks may be interrupted. Desktop windows and drafts remain available for explicit retry.
+When an Agent relays that choice, use the authenticated generation returned by
+`get_service_status` in Core `stop_service`, or pass it to `stop --force --generation`.
+Refresh status and request consent again when the instance changes.
 
 A modern stop records the intended generation and waits for verified process exit. Bounded desktop
 cleanup may escalate only after checking the process birth identity and stop authority. A state-file
@@ -276,7 +292,13 @@ unhealthy records are retained; failed authentication never authorizes signallin
 The former `daemon-stopped` and `web-service-stopped` success values are no longer emitted. Modern
 results also include the authenticated service information and `lifetime` snapshot; scripts should
 branch on `result`, not infer that every zero exit code means the service stopped. `--force` requires
-the modern lifetime protocol and fails explicitly for an older service.
+the modern lifetime protocol. For an older service, `stop --force --json` and Core MCP
+`stop_service` return `legacy_force_stop_unsupported`. Stop the service from its original App or
+update it before requesting a force-stop again.
+
+If the modern service accepted the stop request and exit could not be confirmed, the CLI and
+Core MCP return `service_stop_unconfirmed` with `completionStatus: unconfirmed`. Check the same
+Profile with `open-science status --json` or `get_service_status`.
 
 `start`, `status`, and `stop` support `--json`; `url` rejects it. `start --no-open --json` reports
 `started` or `already-running`, service information, and `lifetime` (or `unknown` for an older
@@ -327,6 +349,13 @@ Use `list_runtimes` to see the installed version's choices. After the user choos
 API options, and which models are compatible. Pass `framework` to check another runtime without
 selecting it. Discovery does not select or prepare anything.
 
+For `reuse_agent_api_configuration`, start `begin_model_connection_handoff` with the selected
+framework, exact model, and one user-selected `credentialRef` or `apiKeyEnv` if available. Pass
+the returned handoff ID and the confirmed provider metadata to `save_api_provider`. This works
+with an empty Profile. When there is no accessible credential reference, use the hidden-input
+terminal command returned by `save_api_provider`. After an authorized activation, check the
+original handoff for `completed`.
+
 For a new API provider, call `save_api_provider` with the chosen `framework` and exact `model`.
 Choose `providerType: "official"` and a `vendorId` (and `region` if needed), or choose
 `providerType: "custom"` and the `baseUrl` and exact `protocol`: `messages`, `chat-completions`, or
@@ -346,6 +375,10 @@ After the user finishes, follow `verify` and check the exact `target.providerId`
 requested activation, call `activate_provider` with the active provider and model observed before
 setup, including `null` for either absent value. Recheck after a timeout or conflict before
 repeating a write. A changed active selection requires a fresh decision.
+
+Use `get_model_connection_handoff` with the original ID to check for terminal-input cancellation
+or validation failure. While the terminal command is still awaiting user action, the handoff
+remains pending. A failed or cancelled handoff needs a fresh user decision and a new command.
 
 `configure_provider` also offers the Kilo Gateway free route where supported. Use the installed
 CLI or MCP capabilities for requested setup. Call `open_setup` only when the user explicitly asks
@@ -369,6 +402,33 @@ managed default environment. The service applies its existing recovery checks. O
 started preparing to replace the environment, it must finish. After completion, use
 `get_setup_status` to verify language readiness. Setup, binding approval, and actual Notebook execution
 are separate checks.
+
+Both `execute_notebook` and `get_notebook_run` can return `waiting_for_user`. A first runtime
+review can appear before a Run exists. A code-risk review can appear after the Run is admitted.
+Read the review with `get_interaction` using the same Project and Session. Show the selected
+runtime or the code risks to the user. Relay their choice with `respond_permission` using
+`source: "user_relay"`, the review's option ID, revision, branch, and language. Then call
+`get_notebook_run` with the original `requestId` and scope.
+
+After a service restart, the original ID returns the saved Run, a terminal admission failure, or
+`unconfirmed` if the request was recorded before a Run or final decision existed. Resubmitting the
+same request ID and arguments returns the existing result. A changed payload or scope conflicts.
+Keep the original ID while an outcome is unconfirmed.
+
+Both Notebook lookup forms cap the code and text previews and return image references. Lookup by
+`requestId` keeps the original `receipt` and puts preview text under `run.text`. Lookup by `runId`
+returns the run detail directly. Reading either form leaves the saved Notebook output intact.
+
+For an active Notebook release, first read `get_notebook_resources` and show the active
+work IDs to the user. Then pass the observed `revision`, `activityRevision`, and active
+resource IDs to `release_notebook_resources`. The CLI shortcut accepts
+`--confirm --activity-revision <observed>`. If the work changes, obtain confirmation again.
+An idle Session can be released without an active-work confirmation. An empty Session returns an
+empty resource list and a revision. Releasing that revision returns a completed zero-resource
+operation if the Session remains empty. After a disconnect, query the operation ID in its original
+Project and Session. If the receipt is `unconfirmed`, read the current resources before deciding
+what to do next.
+
 These tools are also available from `open-science tools call <name> --json` with JSON on stdin.
 
 ## First-run setup
@@ -472,17 +532,62 @@ open-science runtime list --json
 
 ## Upgrading installations
 
-Stop the backend before upgrading an installation, then restart it with the same profile.
-For a global npm installation:
+Use the Open-Science CLI configured in your MCP host. Run `open-science status --json`
+on the same Profile to compare the on-disk installation, running backend, and the observed
+Core, Research, and Literature processes. Add `--check-updates` only when checking npm's
+latest release. Local diagnostics still work when the registry is unavailable.
+
+If you already installed the update and the old backend is still running, reload the host's
+Core MCP and use `restart_service` with `verifiedInstance` from `get_service_status`.
+Without Core MCP, run the replacement CLI's `open-science restart --no-open --profile <path>`
+in your own terminal. Restart preserves the Profile's port policy and credential storage
+settings. If the launcher cannot restore the configuration, it reports
+`restart_startup_options_unavailable` before stopping the service.
+If it reports active or unknown work or a pending shutdown, follow the return instructions.
+Force requires the user's explicit choice for the observed generation. If the older service
+returns `restart_admission_unavailable`, stop a Desktop-owned service from Desktop. For a
+standalone service, a normal stop can interrupt tasks and needs separate authorization. Confirm
+the old instance exited before starting the same Profile. If the backend is newer, update the
+CLI and MCP to match.
+
+For an authorized npm update, first run the read-only check for the actual installation:
 
 ```bash
-open-science stop
-npm install --global @aipoch/open-science@latest
-open-science start --no-open
+open-science tools call check_service_upgrade --profile <path> --json
 ```
 
-Stop every profile started by that installation before updating it; use `--config-root` for
-custom profiles. To uninstall, stop those services and run
+Core MCP exposes the same check. It lists Profiles with live runtime registrations for this
+installation. Wait for active work, and get separate authorization before stopping any other
+Profile or interrupting a task. Use `open-science stop --require-idle --profile <path>` or
+`stop_service` with normal mode and `requireIdle: true` to stop an idle Profile and leave it
+down during replacement. If the old service cannot verify activity, use its original App or
+resolve the reported blockage. Stop only the Profile whose identity and authorization you have
+verified. On a compatible standalone service, guarded stop saves the launch settings for
+the next start. Resolve unconfirmed installation associations before updating.
+
+Recheck for live registrations immediately before replacing files, and keep other clients from
+starting the installation during the update. When the check returns `ready_for_npm`, use the
+same npm install scope and prefix that own this CLI. For example, for a confirmed global install:
+
+```bash
+npm install --global @aipoch/open-science@latest
+```
+
+Reload Core, Research, and Literature through the host's MCP controls or restart the host.
+Update MCP configuration pinned to an earlier version or obsolete executable path. Once the new
+Core is loaded, call `start_service` for the original Profile if the host keeps the backend running
+across task turns. For WorkBuddy, or if the backend exits at the end of a turn, run
+`open-science start --no-open --profile <path>` with the replacement CLI in your own terminal.
+WorkBuddy and CodeBuddy task shells return `host_service_start_requires_handoff`
+for `start`, `stop`, and `restart`. Run these operations through the host-managed Core MCP or
+from your own terminal for the same Profile.
+
+Verify the authenticated backend version and instance, each server's initialize version and
+`tools/list`, and an actual read-only call in each group. A successful MCP handshake alone cannot
+confirm an upgrade. If work was interrupted, query its original request, Run, or operation ID
+before continuing.
+
+To uninstall, stop the services using that installation and run
 `npm uninstall --global @aipoch/open-science`. Research data and credentials are retained.
 See [release compatibility](https://github.com/aipoch/open-science/blob/main/docs/compatibility.md)
 before downgrading; reinstalling an older package does not undo data migrations.
@@ -500,6 +605,37 @@ all connected clients will disconnect, and future Desktop Quit stops the replace
 Cancel keeps the service running. The switch preserves supported configuration and refuses
 unsupported credential/profile settings before stopping. It does not upgrade standalone files.
 Installation recovery may require the original installer when file integrity cannot be verified.
+
+## Reuse a local Agent subscription through MCP
+
+On a fresh Profile, `reuse_agent_subscription` does not require a previously saved Provider.
+First call `list_model_connection_options` for `codex`, `claude-code`, or `codebuddy` and ask
+which exact model the user wants. Codex and Claude Code use their fixed local subscription
+target; CodeBuddy requires the user to choose the China or International `providerId` from
+`targets`. Targets are setup choices, not evidence of a validated login. API vendor IDs such
+as `openai` are not saved subscription Provider IDs.
+
+After the user explicitly authorizes reuse of their local sign-in, call
+`begin_model_connection_handoff` with `method: "reuse_agent_subscription"`, the framework,
+and exact model (plus the selected CodeBuddy target). Pass the returned `handoffId` to
+`import_agent_subscription`. Core MCP and `open-science tools call import_agent_subscription
+--json` share this capability. Neither accepts a password, token, auth-file path, or account
+contents. The service reuses the existing authentication owner and probes the exact model;
+an API/gateway login or WorkBuddy Desktop profile is not subscription evidence.
+
+A saved and validated Provider is not automatically activated. Follow the returned
+`activate_provider` action only when the user requests that selection, using the observed
+active Provider/model for conflict checking. Query `get_model_connection_handoff` afterward;
+only `completed` confirms the same target is validated and active. Cancelling or expiry
+prevents a later import through that handoff; cancellation does not log out the native CLI.
+
+Missing runtime or local subscription login returns a setup action for the same Profile.
+The user can install the selected runtime or complete its supported sign-in flow; do not
+silently use an API provider, change CodeBuddy sites, or replace an isolated account.
+
+OpenCode Go continues to use the existing official API-key Provider workflow. This version
+does not import native OpenCode or Pi OAuth state; subscription reuse discovery reports
+that boundary instead of creating an unfinishable handoff.
 
 ## Codex subscription sign-in
 
@@ -520,8 +656,12 @@ Direct clears inherited proxy variables, and System uses the environment that la
 
 When that profile already contains credentials, the command validates and registers them without
 replacing them. Successful validation activates the initial provider; a different active provider is
-never replaced. Start a
-new device-code flow explicitly with:
+never replaced. To choose a specific model after sign-in, check the current selection with
+`list_providers`, then call `activate_provider` with the desired model and the observed provider
+and model. This validates the model using this Profile's signed-in account. Recheck the original
+handoff with `get_model_connection_handoff` if one was started.
+
+Start a new device-code flow explicitly with:
 
 ```bash
 open-science codex login --force
@@ -947,10 +1087,13 @@ printf '%s\n' '{"correlationId":"ORIGINAL_CORRELATION_UUID","kind":"export"}' \
 ```
 
 The lookup is read-only. It can report pending or verify the package actually delivered at the
-local path, including its size and SHA-256. If the service has restarted, a newer snapshot
-replaced the original, or the file cannot be verified, expect `completionStatus: "unconfirmed"`.
-Keep the original references and check the destination; do not repeat the export automatically.
-Package operations do not offer the durable receipts that research submissions provide.
+local path, including its size and SHA-256. A completed export has a durable receipt in its Profile.
+It remains queryable by its original ID
+after another package operation or a backend restart. The CLI/MCP rechecks the destination file
+against the receipt before returning `delivery.status: "verified"`.
+Keep the original references and check the destination if the result is unconfirmed.
+Do not repeat the export automatically. Pending exports, imports, and Forks still rely on live
+operation state for this lookup.
 If the package contains flagged content, the CLI/MCP export reports `package_sensitive_content`,
 `requiresUser: true` and `completionStatus: "pending"`. Nothing has been published. Read
 `sensitiveExportReview` from the original operation and present the redacted findings, file
@@ -969,6 +1112,23 @@ a lost response. The same decision can be queried or repeated without publishing
 decision conflicts. Rejection or expiration (after ten minutes) cancels the export and removes the
 candidate. Restart invalidates an outstanding review. If the staged bytes change, Open-Science
 refuses publication even when the size is unchanged.
+
+Before automatic import, use Core MCP `check_session_import` or its CLI equivalent:
+
+```bash
+printf '%s\n' '{"sourcePath":"/absolute/path/attached.science"}' \
+  | open-science tools call check_session_import --profile /absolute/path/profile --json
+```
+
+The check verifies the import capability, selected Profile, backend support, and file access from
+both the adapter and backend. Pass
+`expectedProfile` when the destination is already known. Check `automaticImportReady`; a
+blocked check returns a reason and next steps. The check does not import or validate the archive.
+
+When the user has authorized import and the check passes for their intended Profile, include
+`automatic: { "profile": "…" }` in `import_session` with the returned `profile`. The import
+rechecks readiness before submission. For an explicitly chosen import using the original
+workflow, omit `automatic` or use the CLI shortcut below.
 
 Import an attached `.science` package with the shared `import_session` capability. Pass the
 absolute `sourcePath` on the local shared filesystem and optionally `targetProjectId` for an
@@ -1204,6 +1364,47 @@ New Sessions accept provider/model selection; resumed Sessions use `session conf
 The help listing still includes `cli install`, but the Node host cannot perform this desktop-only
 operation. Use Settings in the desktop application to install a desktop launcher.
 
+### SSH Compute Host administration
+
+Core MCP and the CLI share the Desktop Compute Host data source. Use `--host-port` for the remote
+SSH port; `--port` remains the local Open-Science service port.
+
+```bash
+open-science compute host list --json
+open-science compute host add --address 122.51.204.160 --user ubuntu --host-port 22 --json
+open-science compute host test --provider-id <provider-id> --json
+open-science compute host remove --provider-id <provider-id> --json
+```
+
+Use Core MCP `set_compute_host_password` or `open-science tools call set_compute_host_password --json`
+to prepare the hidden local handoff. Every action requires a `handoffId` and `operationId`.
+
+| Action   | Fields                                                                                |
+| -------- | ------------------------------------------------------------------------------------- |
+| `create` | `address` or `sshAlias`, `username`, and `port`. Password authentication is implicit. |
+| `reset`  | Existing `providerId` and its current `expectedRevision`.                             |
+| `change` | Existing `providerId`, current `expectedRevision`, and target `authenticationMode`.   |
+
+Run the returned `open-science compute host set-password --handoff-id <handoff-id>` command
+with its Profile in a TTY, then query the same handoff. Passwords are entered at the hidden
+TTY prompt. Reusing a handoff ID with the same inputs returns its existing receipt.
+Reusing it with different inputs returns `request_id_conflict`.
+
+A failed handoff exits with code 1 and reports its error code. Use `--json` to read the same
+structured receipt. With `host_key_unknown`, get the SHA-256 fingerprint of the offered
+key type from a trusted server console or administrator. Compare it against the fingerprint
+shown by interactive SSH using the same address or alias and port. Confirm it only if it matches.
+With `host_key_changed`, verify the rotation before updating the saved host key. When the handoff
+has the target alias and port, CLI prints a terminal command that checks the key without attempting
+password login. Request a new handoff after resolving the cause. A previous failed handoff returns
+its recorded failure.
+
+For either host-key error, MCP `get_compute_host_password_handoff` and `test_compute_host` return
+`next` with a user-owned `verify_ssh_host_key` action, fingerprint instructions, and the follow-up
+tool. If the target is not available in the result, find it with `list_compute_hosts`. Present the
+instructions and wait for the user to confirm the fingerprint and trust before following
+`afterVerification`. Preserve the server's host-key checking and the user's trusted keys.
+
 ## Connector management
 
 Connector commands use the running backend and the same saved Settings as the desktop and web UI.
@@ -1346,19 +1547,21 @@ Use the absolute CLI path if the client cannot find the installed command.
 `OPEN_SCIENCE_CONFIG_ROOT`, then `OPEN_SCIENCE_STORAGE_ROOT`. With neither set, it checks
 `~/.open-science-project` (development) before `~/.open-science` (production).
 For a source checkout, use `node` as the command and put the absolute path to
-`packages/open-science/cli.mjs` before `mcp` in `args`, followed by `--group` and one of the three group IDs. When a client initializes the MCP connection, the adapter starts or reuses the
-standalone service with the same persistent lifetime as `start --no-open`. A new service started
-by MCP uses an OS-assigned local port. Existing services for the selected profile keep their port;
-the `start` command retains its own port options and default. Discovery and the local guide are
-available during startup. MCP `doctor`, `get_setup_status`, and calls that need startup observe the
-same startup attempt. The optional discovery probe checks only the service already available at
-that moment. CLI `doctor` and `tools call get_setup_status` still check the existing service only.
-Listing projects works before model setup. A later desktop launch can attach to a compatible
-backend. Closing the MCP connection leaves the service running; use `open-science stop` to
-release the persistent hold. `open-science mcp --help` only prints help.
+`packages/open-science/cli.mjs` before `mcp` in `args`, followed by `--group` and one of the three group IDs. Initializing the MCP connection registers the selected Profile without starting the backend. Call `get_service_status` to inspect it and call `start_service` only after the user explicitly requests startup. A new service started by `start_service` uses an OS-assigned local port; existing services keep their port. The local guide and capability catalog remain available while the service is stopped. Closing the MCP connection leaves an explicitly started service running; use `stop_service` or `open-science stop` after relaying the user's normal/force choice. `open-science mcp --help` only prints help.
+
+Some Agent hosts terminate processes started during a task. WorkBuddy Desktop can reclaim its
+worker when a turn ends, stopping a backend started inside that worker. To keep the service
+available between turns, start it from the local terminal with
+`open-science start --no-open --profile <path>`. Use `get_service_status` in WorkBuddy to confirm
+that MCP connects to the same Profile and instance.
 
 If startup fails, check the selected profile's status and startup log. Tool names use lowercase
 `snake_case`; argument names use `camelCase`. Choose explicit resource IDs returned by Open-Science.
+
+On a running instance, `get_service_status` reports the verified `lifetime` when available.
+`apps` counts connected Open-Science App sessions, `explicit` indicates persistent running, and
+`stopping` indicates shutdown in progress. A `lifetime` of `"unknown"` leaves those facts
+unconfirmed. Check active work separately before relaying a stop request.
 
 ### Discover capabilities
 
@@ -1384,65 +1587,153 @@ Read the Markdown resource `openscience://agent/guide` or call `get_agent_guide`
 does not expose resources. The full local workflow requires the external Agent, MCP process, and
 service on the same machine with access to the input and delivery files.
 
-| Tool                                    | Purpose                                                   |
-| --------------------------------------- | --------------------------------------------------------- |
-| `doctor`                                | Check Agent and Python/R Notebook readiness               |
-| `list_runtimes`                         | List available and detected Agent runtimes                |
-| `select_runtime`, `prepare_runtime`     | Select or prepare an explicitly chosen runtime            |
-| `list_providers`                        | Inspect compatible Providers and their models             |
-| `save_api_provider`                     | Validate and save an API Provider connection              |
-| `activate_provider`                     | Select a saved API Provider and model                     |
-| `configure_provider`, `open_setup`      | Set up the keyless provider or open same-profile Web      |
-| `prepare_notebook_environment`          | Start installation of the selected managed environment    |
-| `get_notebook_environment_operation`    | Read original setup or repair progress by ID              |
-| `cancel_notebook_environment_operation` | Request cancellation of the exact operation               |
-| `repair_notebook_environment`           | Request a repair of the selected managed default          |
-| `list_notebook_runtimes`                | List interpreter IDs, sources, and readiness by language  |
-| `register_notebook_interpreter`         | Probe an existing interpreter selected by the user        |
-| `enable_notebook_runtime`               | Enable a specific runnable interpreter                    |
-| `list_projects`                         | List projects and IDs                                     |
-| `create_project`                        | Create a persistent project                               |
-| `update_project`                        | Update project metadata and Agent Context                 |
-| `get_project_session_defaults`          | Read defaults for new Sessions and the Project revision   |
-| `update_project_session_defaults`       | Update defaults for new Sessions                          |
-| `list_sessions`                         | List sessions, optionally by project                      |
-| `get_session`                           | Read Session status and import or Fork provenance         |
-| `get_session_configuration`             | Read session configuration and revision                   |
-| `update_session_configuration`          | Update settings with `expectedRevision`                   |
-| `start_run`                             | Submit research under a caller-supplied request ID        |
-| `get_submission`                        | Read the original durable receipt                         |
-| `wait_submission`                       | Wait until the original receipt leaves `pending`          |
-| `get_run`                               | Read progress, output and attention state                 |
-| `wait_run`                              | Wait until a Run finishes or needs attention              |
-| `cancel_run`                            | Explicitly cancel a run without undoing previous effects  |
-| `get_plan`                              | Read the plan and its version/revision                    |
-| `respond_plan`                          | Approve/reject a reviewed version or request changes      |
-| `list_interactions`                     | Find pending decisions in a Run or Project and Session    |
-| `get_interaction`                       | Read a scoped decision, Plan or continuation receipt      |
-| `respond_permission`                    | Relay or decide one scoped permission or Notebook review  |
-| `answer_question`                       | Answer AskUser using user input or known context          |
-| `set_run_interaction_mode`              | Add or withdraw routine delegation for one task           |
-| `continue_notebook`                     | Relay a user's decision to continue a specific stop       |
-| `list_artifacts`                        | List published Artifact versions and download IDs         |
-| `download_artifact`                     | Deliver one listed version to a new local file            |
-| `get_delivery_status`                   | Check report and result table delivery for one Run        |
-| `export_session`                        | Export one Session to a local `.science` file             |
-| `respond_export_review`                 | Relay a user's decision about a specific sensitive export |
-| `import_session`                        | Import a local `.science` file as a read-only Session     |
-| `fork_session`                          | Create a writable copy after the user agrees              |
-| `get_package_operation`                 | Check the outcome of a specific package operation         |
-| `search_literature`                     | Search or browse Literature library records               |
-| `get_literature_item`                   | Read one Literature record                                |
-| `list_citation_styles`                  | List citation styles available for formatting             |
-| `format_references`                     | Format records as citations with BibTeX/RIS exports       |
-| `get_reference_metadata`                | Resolve DOI/PMID/PMCID/arXiv metadata without saving it   |
-| `import_literature`                     | Preview, then commit a BibTeX/RIS/NBIB or item import     |
-| `create_literature_item`                | Add one record from a DOI/PMID/PMCID/arXiv identifier     |
-| `update_project_literature`             | Link or unlink records and a project                      |
-| `create_literature_collection`          | Create a collection                                       |
-| `update_collection_items`               | Add or remove records in a collection                     |
-| `set_reading_status`                    | Set unread, reading, or read                              |
-| `set_literature_lifecycle`              | Move records to the trash or restore them                 |
+To switch a branch, call `list_session_branches` first and pass its `activeFrameId`,
+`activeBranchId`, and `revision` to `switch_session_branch` as `frameId`, `previousBranchId`,
+and `expectedRevision`. The operation only changes a writable idle Session; imported read-only
+Sessions, active work, stale revisions, and changed selections are rejected without a write.
+
+Use Research MCP `read_notebook_run_output` or CLI
+`open-science tools call read_notebook_run_output --json` to recover saved Notebook output.
+Pass the Project, Session, branch and run IDs. Select `field: "script"`, `"stdout"`, `"stderr"`,
+or `"traceback"`, or use `field: "output"` with an `outputIndex` from `get_notebook_run`.
+For display output, also pass one of its MIME types. Start without an offset and pass the
+returned `nextOffset` until it is absent. Pages contain at most 8,192 UTF-16 code units without
+splitting a Unicode character. Join the content before decoding a base64 image or parsing JSON.
+The returned data is limited to what Notebook retained and the call never starts a kernel.
+
+| Tool                                    | Purpose                                                                    |
+| --------------------------------------- | -------------------------------------------------------------------------- |
+| `get_service_status`                    | Read the selected Profile service without waking it                        |
+| `start_service`                         | Explicitly start or reuse the selected Profile service                     |
+| `stop_service`                          | Stop the selected Profile after relaying normal/force choice               |
+| `doctor`                                | Check Agent and Python/R Notebook readiness                                |
+| `list_runtimes`                         | List available and detected Agent runtimes                                 |
+| `select_runtime`, `prepare_runtime`     | Select or prepare an explicitly chosen runtime                             |
+| `list_providers`                        | Inspect compatible Providers and their models                              |
+| `list_model_connection_options`         | List verified non-secret model connection methods                          |
+| `begin_model_connection_handoff`        | Start a Profile-bound user model connection handoff                        |
+| `import_agent_subscription`             | Reuse an explicitly chosen local Agent subscription and validate the model |
+| `get_model_connection_handoff`          | Recheck a model handoff by its ID                                          |
+| `cancel_model_connection_handoff`       | Cancel a pending model connection handoff                                  |
+| `save_api_provider`                     | Validate and save an API Provider connection                               |
+| `activate_provider`                     | Select a saved API Provider and model                                      |
+| `configure_provider`, `open_setup`      | Set up the keyless provider or open same-profile Web                       |
+| `list_compute_hosts`                    | List paged non-secret SSH Compute Host profiles and probes                 |
+| `save_compute_host`                     | Create or update a host from an SSH alias and overrides                    |
+| `set_compute_host_password`             | Create a hidden local password handoff without a password field            |
+| `get_compute_host_password_handoff`     | Read a password handoff status without exposing its secret                 |
+| `test_compute_host`                     | Probe one host through the local authentication service                    |
+| `remove_compute_host`                   | Remove an unused host or report blocking jobs                              |
+| `prepare_notebook_environment`          | Start installation of the selected managed environment                     |
+| `get_notebook_environment_operation`    | Read original setup or repair progress by ID                               |
+| `cancel_notebook_environment_operation` | Request cancellation of the exact operation                                |
+| `repair_notebook_environment`           | Request a repair of the selected managed default                           |
+| `list_notebook_runtimes`                | List interpreter IDs, sources, and readiness by language                   |
+| `register_notebook_interpreter`         | Probe an existing interpreter selected by the user                         |
+| `enable_notebook_runtime`               | Enable a specific runnable interpreter                                     |
+| `execute_notebook`                      | Execute Python/R code with a durable request ID                            |
+| `get_notebook_run`                      | Read an exact Notebook execution by request ID                             |
+| `read_notebook_run_output`              | Read one bounded page of saved Notebook code, text, or rich output         |
+| `list_projects`                         | List projects and IDs                                                      |
+| `update_project_archive`                | Archive or restore a Project with `archiveRevision`                        |
+| `create_project`                        | Create a persistent project                                                |
+| `update_project`                        | Update project metadata and Agent Context                                  |
+| `get_project_session_defaults`          | Read defaults for new Sessions and the Project revision                    |
+| `update_project_session_defaults`       | Update defaults for new Sessions                                           |
+| `list_sessions`                         | List sessions, optionally by project                                       |
+| `update_session_archive`                | Archive or restore a Session with `revision`                               |
+| `get_session`                           | Read Session status and import or Fork provenance                          |
+| `list_project_files`                    | List Project uploads and published Artifacts                               |
+| `read_project_file`                     | Read a bounded range of one exact file Version                             |
+| `upload_project_file`                   | Upload a selected local file into a writable Project Session               |
+| `get_project_file_upload`               | Query the durable receipt of an upload by its original request ID          |
+| `open_session`                          | Open a validated Session in the authenticated local browser                |
+| `list_session_branches`                 | List Frame and Message Branch selections for a Session                     |
+| `list_session_history`                  | Read a bounded page of one Message Branch history                          |
+| `list_notebook_runs`                    | List bounded Notebook Run metadata for one branch                          |
+| `get_notebook_run`                      | Read capped code/text and deferred output references                       |
+| `switch_session_branch`                 | Persistently select a branch in a writable Session                         |
+| `get_session_configuration`             | Read session configuration and revision                                    |
+| `update_session_configuration`          | Update settings with `expectedRevision`                                    |
+| `start_run`                             | Submit research under a caller-supplied request ID                         |
+| `get_submission`                        | Read the original durable receipt                                          |
+| `wait_submission`                       | Wait until the original receipt leaves `pending`                           |
+| `get_run`                               | Read progress, output and attention state                                  |
+| `wait_run`                              | Wait until a Run finishes or needs attention                               |
+| `cancel_run`                            | Explicitly cancel a run without undoing previous effects                   |
+| `get_plan`                              | Read the plan and its version/revision                                     |
+| `respond_plan`                          | Approve/reject a reviewed version or request changes                       |
+| `list_interactions`                     | Find pending decisions in a Run or Project and Session                     |
+| `get_interaction`                       | Read a scoped decision, Plan or continuation receipt                       |
+| `respond_permission`                    | Relay or decide one scoped permission or Notebook review                   |
+| `answer_question`                       | Answer AskUser using user input or known context                           |
+| `set_run_interaction_mode`              | Add or withdraw routine delegation for one task                            |
+| `continue_notebook`                     | Relay a user's decision to continue a specific stop                        |
+| `list_artifacts`                        | List published Artifact versions and download IDs                          |
+| `download_artifact`                     | Deliver one listed version to a new local file                             |
+| `get_delivery_status`                   | Check report and result table delivery for one Run                         |
+| `export_session`                        | Export one Session to a local `.science` file                              |
+| `respond_export_review`                 | Relay a user's decision about a specific sensitive export                  |
+| `check_session_import`                  | Check automatic import readiness                                           |
+| `import_session`                        | Import a local `.science` file as a read-only Session                      |
+| `fork_session`                          | Create a writable copy after the user agrees                               |
+| `get_package_operation`                 | Check the outcome of a specific package operation                          |
+| `search_literature`                     | Search or browse Literature library records                                |
+| `get_literature_item`                   | Read one Literature record                                                 |
+| `list_citation_styles`                  | List citation styles available for formatting                              |
+| `format_references`                     | Format records as citations with BibTeX/RIS exports                        |
+| `get_reference_metadata`                | Resolve DOI/PMID/PMCID/arXiv metadata without saving it                    |
+| `preview_literature_import`             | Preview a BibTeX/RIS/NBIB or item import without saving                    |
+| `import_literature`                     | Commit confirmed records and optionally link them to a Project             |
+| `create_literature_item`                | Add one record from a DOI/PMID/PMCID/arXiv identifier                      |
+| `update_project_literature`             | Link or unlink records and a project                                       |
+| `create_literature_collection`          | Create a collection                                                        |
+| `update_collection_items`               | Add or remove records in a collection                                      |
+| `set_reading_status`                    | Set unread, reading, or read                                               |
+| `set_literature_lifecycle`              | Move records to the trash or restore them                                  |
+
+`list_projects` and `list_sessions` hide archived objects by default. Pass
+`{"includeArchived": true}` when locating a Project or Session to restore. Archive and restore
+operations require the revision returned by the corresponding read: use
+`update_project_archive` with `projectId`, `archived`, and `expectedArchiveRevision`, or
+`update_session_archive` with `projectId`, `sessionId`, `archived`, and `expectedRevision`.
+Stale revisions, active work, pending authorization, and imported read-only Sessions are rejected;
+read the latest object before retrying.
+
+To use a local dataset in a writable Session, upload the user-selected file first:
+
+```bash
+open-science project file upload /absolute/path/observations.csv \
+  --project <project-id-or-name> --session <session-id> --request-id input-001 --json
+open-science project file status --request-id input-001 --json
+```
+
+Research MCP provides `upload_project_file` with `projectId`, `sessionId`, `sourcePath`, and
+`requestId`, and `get_project_file_upload` with `requestId`. The local bearer-authenticated service
+streams the selected regular file into its existing upload store. The completed receipt includes
+`sourceFileId`, `sourceVersionId`, `name`, `sizeBytes`, and SHA-256 `checksum`. Use
+`list_project_files` and `read_project_file` to check that exact version. Submit it in
+`start_run.uploadVersionIds` to attach it to the research turn. The CLI equivalent is:
+
+```bash
+open-science run --project <project-id> --session <session-id> \
+  --upload-version <source-version-id> --prompt "Analyze the uploaded CSV"
+```
+
+Repeat `--upload-version` for multiple inputs. Supply 1–16 unique upload version IDs.
+The local service validates each version in the selected Project, stages it for the Notebook and
+provides the prepared input path. An older service rejects this option before submitting.
+Notebook permission and approval still apply.
+
+Keep the request ID before submission. After a timeout or disconnect, query the original operation
+before retrying. A completed request returns the original version even after a service restart.
+If the service confirms the upload failed before publishing, the original receipt reports
+`failed` with `project_file_upload_failed`. Correct the problem and supply a new request ID.
+An interrupted operation reports `unconfirmed` and cannot publish again under the same ID. Inspect
+Project files to determine whether it published before creating a new request. Source paths and
+optional display names are bound to the request ID. A repeat with different arguments is rejected.
+Uploads require a writable Session in the selected Project and explicit user authorization for the
+local input. A successful upload does not start research or approve Notebook execution.
 
 Generate and retain a `requestId` before calling `start_run` over MCP or `tools call`. Send
 `{ "requestId": "analysis-001", "projectId": "…", "prompt": "…" }`. The result is a durable
@@ -1517,8 +1808,11 @@ version and revision. Notebook continuation and sensitive export each need a spe
 
 `search_literature` defaults to 20 records per page and accepts a `limit` from 1 to 100.
 `format_references` defaults to `en-US`. `get_reference_metadata` and `create_literature_item` contact external registries
-through the service, so they are marked open-world. `import_literature` takes reference text or
-item objects in the call, not a file path; call it with `mode: "preview"` before `"commit"`. If
+through the service, so they are marked open-world. Use `preview_literature_import` (or
+`open-science tools call preview_literature_import --json`) with reference text or item objects.
+After the user confirms, send the same source with `mode: "commit"` to `import_literature` and
+include `projectId` if they requested a Project link. Legacy `mode: "preview"` is also supported
+without destination fields. If
 its Project link fails after commit, the error includes `itemIds`; link them with
 `update_project_literature` rather than repeating the import. Literature writes never delete
 records permanently: `set_literature_lifecycle` with `deleted` moves them to the trash.

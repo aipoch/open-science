@@ -801,8 +801,8 @@ describe('Settings backend ownership architecture', () => {
     const handoff = readSource(resolve(projectRoot, 'src/main/composition/handoff.ts'))
     const compute = readSource(resolve(projectRoot, 'src/main/composition/compute.ts'))
     const nodeEntry = readSource(resolve(projectRoot, 'src/main/node-entry.ts'))
-    expect(nodeEntry).toContain(
-      'const { settingsStore, repository } = await prepareApplicationLocations(configRoot)'
+    expect(nodeEntry).toMatch(
+      /const \{ settingsStore, repository \} = await prepareApplicationLocations\(\s*configRoot,\s*process\.env\.OPEN_SCIENCE_RESTART_DATA_ROOT\s*\)/u
     )
     expect(nodeEntry).toContain('const existingSettings = await settingsStore.readExisting()')
     expect(nodeEntry).toContain(

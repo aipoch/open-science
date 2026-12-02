@@ -697,8 +697,10 @@ class SettingsService {
         return this.runtimeManager.resolveCodexExecutable(adapterPath, nativePath)
       },
       resolveCodexProxyEnvironment: () => this.runtimeManager.resolveCodexProxyEnvironment(),
-      runAcpValidation: (provider, settings) =>
-        this.providerAcpValidator.validate(provider, settings),
+      runAcpValidation: (provider, settings, codexAuthenticationHome) =>
+        codexAuthenticationHome === undefined
+          ? this.providerAcpValidator.validate(provider, settings)
+          : this.providerAcpValidator.validate(provider, settings, codexAuthenticationHome),
       runClaudeSubscriptionProbe: (provider, settings) =>
         this.runtimeManager.runClaudeSubscriptionProbe(provider, settings),
       codexAuth: options.codexAuth,
@@ -744,8 +746,13 @@ class SettingsService {
     })
     this.providerAcpValidator = new ProviderAcpValidator(
       this.configRoot,
-      (provider, settings, storageRoot) =>
-        this.backendResolver.resolveValidationTarget(provider, settings, storageRoot)
+      (provider, settings, storageRoot, codexAuthenticationHome) =>
+        this.backendResolver.resolveValidationTarget(
+          provider,
+          settings,
+          storageRoot,
+          codexAuthenticationHome
+        )
     )
     this.detachSkillDiagnostics = attachSkillDiagnostics()
     this.scenarioModels = createScenarioModels(
@@ -1690,6 +1697,7 @@ class SettingsService {
       }
       if (
         request.action === 'provider-options' ||
+        request.action === 'provider-import-subscription' ||
         request.action === 'provider-credential-target' ||
         request.action === 'provider-save' ||
         request.action === 'provider-activate'

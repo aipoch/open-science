@@ -3,9 +3,10 @@ import { RUNTIME_PAYLOAD_CAPABILITY } from '../../shared/runtime-payload-transfe
 import { isProviderSetupAction } from '../../shared/bootstrap'
 import { runtimePayloadTransfers } from '../runtime-payload-transfers'
 import { createHash } from 'node:crypto'
-import { readFile, stat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { open, readFile, stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { extname, resolve, sep } from 'node:path'
+import { extname, isAbsolute, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import type { Duplex } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -44,6 +45,7 @@ import type {
   UpdateProjectSessionDefaultsRequest,
   UpdateSessionConfigurationRequest
 } from '../../shared/session-configuration'
+import { PACKAGE_MAX_BYTES } from '../../shared/session-package'
 import { PlanCommandError } from '../../shared/session-plan/contract'
 import type {
   TaskInteractionScope,
@@ -57,6 +59,8 @@ import type {
   UpdateTaskAgentRoutingRequest,
   UpdateTaskProjectRequest
 } from '../../shared/task-api'
+import type { ListProjectFilesRequest, ReadProjectFileRequest } from '../../shared/project-files'
+import type { SwitchSessionBranchRequest } from '../tasks/session-branch'
 import { TASK_EVENT_STREAM_PROTOCOL_VERSION } from '../../shared/task-api'
 import type { WebRpcErrorCode } from '../../shared/web-rpc-contract'
 import {
@@ -119,6 +123,30 @@ const STATIC_RESPONSE_SECURITY_HEADERS = {
   'referrer-policy': 'no-referrer'
 } as const
 
+const importReadinessRequest = z.strictObject({
+  sourcePath: z
+    .string()
+    .min(1)
+    .max(32768)
+    .regex(/\.science$/i)
+    .refine((path) => isAbsolute(path) && !path.includes('\0'))
+})
+
+async function isReadableSessionPackage(path: string): Promise<boolean> {
+  try {
+    if (!(await stat(path)).isFile()) return false
+    const file = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
+    try {
+      const metadata = await file.stat()
+      return metadata.isFile() && metadata.size <= PACKAGE_MAX_BYTES
+    } finally {
+      await file.close()
+    }
+  } catch {
+    return false
+  }
+}
+
 // Remote Browser access is an application session, not authority over native host lifecycle and
 // shell integration. The catalog keeps that authority decision aligned with renderer installation.
 export const REMOTE_LOCAL_ONLY_RPC_CHANNELS = new Set(
@@ -162,6 +190,7 @@ type WebServerOptions = {
     httpIdleTtlMs?: number
   }>
   externalAccess?: ExternalWebAccess
+  admitMutation?: () => (() => void) | undefined
   tasks?: Pick<
     HeadlessTaskApi,
     | 'listProjects'
@@ -182,6 +211,7 @@ type WebServerOptions = {
         HeadlessTaskApi,
         | 'releaseRemoteClient'
         | 'supportsSubmissions'
+        | 'supportsRunUploadInputs'
         | 'submitRun'
         | 'getSubmission'
         | 'supportsNotebookContinuation'
@@ -198,6 +228,19 @@ type WebServerOptions = {
         | 'getProjectSessionDefaults'
         | 'updateProjectSessionDefaults'
         | 'getSessionConfiguration'
+        | 'listSessionBranches'
+        | 'listSessionHistory'
+        | 'listProjectFiles'
+        | 'readProjectFile'
+        | 'uploadProjectFile'
+        | 'getProjectFileUpload'
+        | 'switchSessionBranch'
+        | 'listNotebookRuns'
+        | 'getNotebookRun'
+        | 'getNotebookRunDetail'
+        | 'readNotebookRunOutput'
+        | 'getNotebookResources'
+        | 'releaseNotebookResources'
         | 'updateSessionConfiguration'
         | 'listConnectors'
         | 'getConnector'
@@ -221,8 +264,19 @@ type WebServerOptions = {
         | 'startNotebookEnvironmentOperation'
         | 'getNotebookEnvironmentOperation'
         | 'cancelNotebookEnvironmentOperation'
+        | 'executeNotebook'
+        | 'getNotebookRun'
         | 'installCli'
         | 'listRuntimes'
+        | 'listComputeHosts'
+        | 'saveComputeHost'
+        | 'testComputeHost'
+        | 'removeComputeHost'
+        | 'setComputeHostPassword'
+        | 'submitComputeHostPassword'
+        | 'getComputeHostPasswordHandoff'
+        | 'updateProjectArchive'
+        | 'updateSessionArchive'
       >
     >
   waitUntilTasksReady?: () => Promise<void>
@@ -643,15 +697,22 @@ const taskErrorStatus = (error: TaskApiError): number => {
   if (error.code === 'task_relay_required' || error.code === 'task_delegation_required') return 403
   if (error.code === 'notebook_setup_failed') return 503
   if (error.code === 'submission_unavailable') return 503
+  if (error.code === 'project_file_upload_failed') return 422
   if (
     error.code === 'submission_conflict' ||
+    error.code === 'request_id_conflict' ||
     error.code === 'interaction_revision_conflict' ||
     error.code === 'question_already_answered' ||
     error.code === 'notebook_environment_operation_conflict' ||
     error.code === 'notebook_runtime_unavailable' ||
     error.code === 'notebook_continuation_expired' ||
     error.code === 'session_read_only' ||
-    error.code === 'session_project_mismatch'
+    error.code === 'session_branch_conflict' ||
+    error.code === 'session_history_cursor_stale' ||
+    error.code === 'notebook_run_cursor_stale' ||
+    error.code === 'session_project_mismatch' ||
+    error.code === 'notebook_resource_confirmation_required' ||
+    error.code === 'notebook_resource_release_unavailable'
   )
     return 409
   if (error.code === 'invalid_request') return 400
@@ -1151,6 +1212,7 @@ const handleTaskApiRequest = async (
   request: IncomingMessage,
   response: ServerResponse,
   url: URL,
+  localOrigin: string,
   tasks: NonNullable<WebServerOptions['tasks']>,
   callerContext: CallerContext,
   idempotencyOwnerScope: string,
@@ -1169,6 +1231,104 @@ const handleTaskApiRequest = async (
     }
     try {
       await waitUntilTasksReady?.()
+      const computeHostMatch = url.pathname.match(
+        /^\/api\/v1\/compute\/hosts(?:\/([^/]+)\/test|\/([^/]+))?$/
+      )
+      if (computeHostMatch) {
+        if (!localBearer) {
+          reply(403, {
+            error: {
+              code: 'forbidden',
+              message: 'Compute Host management requires a local CLI or MCP connection.'
+            }
+          })
+          return true
+        }
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        const testProviderId = computeHostMatch[1]
+          ? decodeURIComponent(computeHostMatch[1])
+          : undefined
+        const providerId = computeHostMatch[2] ? decodeURIComponent(computeHostMatch[2]) : undefined
+        if (testProviderId && request.method === 'POST' && tasks.testComputeHost) {
+          reply(200, { data: await tasks.testComputeHost({ providerId: testProviderId }) })
+          return true
+        }
+        if (providerId && request.method === 'DELETE' && tasks.removeComputeHost) {
+          reply(200, { data: await tasks.removeComputeHost({ providerId }) })
+          return true
+        }
+        if (!testProviderId && !providerId && request.method === 'GET' && tasks.listComputeHosts) {
+          const cursor = url.searchParams.get('cursor') ?? undefined
+          const rawLimit = url.searchParams.get('limit')
+          const limit = rawLimit === null ? undefined : Number(rawLimit)
+          reply(200, { data: await tasks.listComputeHosts({ cursor, limit }) })
+          return true
+        }
+        if (!testProviderId && !providerId && request.method === 'PUT' && tasks.saveComputeHost) {
+          const body = await readJsonBody(
+            request,
+            response,
+            requestBodyBudgetRegistry,
+            requestBodyClientId
+          )
+          reply(200, { data: await tasks.saveComputeHost(body) })
+          return true
+        }
+      }
+      const computePasswordHandoffMatch = url.pathname.match(
+        /^\/api\/v1\/compute\/hosts\/password-handoff(?:\/([^/]+)(\/password)?)?$/
+      )
+      if (computePasswordHandoffMatch) {
+        if (!localBearer) {
+          reply(403, {
+            error: {
+              code: 'forbidden',
+              message: 'Compute Host management requires a local CLI or MCP connection.'
+            }
+          })
+          return true
+        }
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        const handoffId = computePasswordHandoffMatch[1]
+          ? decodeURIComponent(computePasswordHandoffMatch[1])
+          : undefined
+        const submittingPassword = computePasswordHandoffMatch[2] === '/password'
+        if (handoffId && request.method === 'GET' && tasks.getComputeHostPasswordHandoff) {
+          reply(200, { data: await tasks.getComputeHostPasswordHandoff({ handoffId }) })
+          return true
+        }
+        if (
+          handoffId &&
+          submittingPassword &&
+          request.method === 'POST' &&
+          url.pathname.endsWith('/password') &&
+          tasks.submitComputeHostPassword
+        ) {
+          const body = await readJsonBody(
+            request,
+            response,
+            requestBodyBudgetRegistry,
+            requestBodyClientId
+          )
+          reply(200, {
+            data: await tasks.submitComputeHostPassword({
+              ...(body as Record<string, unknown>),
+              handoffId
+            })
+          })
+          return true
+        }
+        if (!handoffId && request.method === 'POST' && tasks.setComputeHostPassword) {
+          const body = await readJsonBody(
+            request,
+            response,
+            requestBodyBudgetRegistry,
+            requestBodyClientId
+          )
+          reply(200, { data: await tasks.setComputeHostPassword(body) })
+          return true
+        }
+      }
       if (url.pathname === '/api/v1/doctor' && request.method === 'GET' && tasks.doctor) {
         assertExternalAuthorizationCurrent(externalAuthorization)
         const data = await tasks.doctor()
@@ -1240,6 +1400,41 @@ const handleTaskApiRequest = async (
           reply(200, { data: await tasks.configureNotebookRuntime(body) })
           return true
         }
+      }
+      const notebookExecutionMatch = url.pathname.match(/^\/api\/v1\/notebook-executions\/([^/]+)$/)
+      if (notebookExecutionMatch && request.method === 'PUT' && tasks.executeNotebook) {
+        const body = await readJsonBody(
+          request,
+          response,
+          requestBodyBudgetRegistry,
+          requestBodyClientId
+        )
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        reply(202, {
+          data: await tasks.executeNotebook(decodeURIComponent(notebookExecutionMatch[1]), body)
+        })
+        return true
+      }
+      const notebookRunMatch = url.pathname.match(/^\/api\/v1\/notebook-runs\/([^/]+)$/)
+      if (notebookRunMatch && request.method === 'GET' && tasks.getNotebookRun) {
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        const projectId = url.searchParams.get('projectId')
+        const sessionId = url.searchParams.get('sessionId')
+        const branchId = url.searchParams.get('branchId')
+        if (!projectId || !sessionId || !branchId)
+          throw new TaskApiError(
+            'invalid_request',
+            'Notebook run lookup requires projectId, sessionId and branchId.'
+          )
+        reply(200, {
+          data: await tasks.getNotebookRun({
+            projectId,
+            sessionId,
+            branchId,
+            requestId: decodeURIComponent(notebookRunMatch[1])
+          })
+        })
+        return true
       }
       const environmentOperation = url.pathname.match(
         /^\/api\/v1\/notebook-environment\/operations\/([A-Za-z0-9_-]{1,128})$/
@@ -1360,7 +1555,11 @@ const handleTaskApiRequest = async (
       }
       if (url.pathname === '/api/v1/projects' && request.method === 'GET') {
         assertExternalAuthorizationCurrent(externalAuthorization)
-        reply(200, { data: await tasks.listProjects() })
+        reply(200, {
+          data: await tasks.listProjects({
+            includeArchived: url.searchParams.get('includeArchived') === 'true'
+          })
+        })
         return true
       }
       if (url.pathname === '/api/v1/projects' && request.method === 'POST') {
@@ -1420,6 +1619,111 @@ const handleTaskApiRequest = async (
         })
         return true
       }
+      const projectFilesMatch = url.pathname.match(/^\/api\/v1\/projects\/([^/]+)\/files$/)
+      if (projectFilesMatch && request.method === 'POST' && tasks.listProjectFiles) {
+        const body = (await readJsonBody(
+          request,
+          response,
+          requestBodyBudgetRegistry,
+          requestBodyClientId
+        )) as Record<string, unknown>
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        reply(200, {
+          data: await tasks.listProjectFiles({
+            ...body,
+            projectId: decodeURIComponent(projectFilesMatch[1])
+          })
+        })
+        return true
+      }
+      if (projectFilesMatch && request.method === 'GET' && tasks.listProjectFiles) {
+        const projectId = decodeURIComponent(projectFilesMatch[1])
+        const collectionKind = url.searchParams.get('collection') ?? 'all'
+        const sessionId = url.searchParams.get('sessionId') ?? undefined
+        const collection =
+          collectionKind === 'all'
+            ? { kind: 'all' as const }
+            : collectionKind === 'uploads'
+              ? { kind: 'uploads' as const }
+              : collectionKind === 'sessionArtifacts' && sessionId
+                ? { kind: 'sessionArtifacts' as const, sessionId }
+                : ({ kind: collectionKind } as ListProjectFilesRequest['collection'])
+        const limitValue = url.searchParams.get('limit')
+        const limit =
+          limitValue === null ? 20 : /^\d+$/u.test(limitValue) ? Number(limitValue) : NaN
+        const cursor = url.searchParams.get('cursor') ?? undefined
+        const filenameContains = url.searchParams.get('filenameContains') ?? undefined
+        const search = filenameContains === undefined ? undefined : { filenameContains }
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        reply(200, {
+          data: await tasks.listProjectFiles({
+            projectId,
+            collection,
+            ...(search ? { search } : {}),
+            ...(cursor ? { cursor } : {}),
+            limit
+          } satisfies ListProjectFilesRequest)
+        })
+        return true
+      }
+      const projectFileReadMatch = url.pathname.match(/^\/api\/v1\/projects\/([^/]+)\/files\/read$/)
+      const projectFileUploadStatusMatch = url.pathname.match(
+        /^\/api\/v1\/project-file-uploads\/([^/]+)$/
+      )
+      if (projectFileUploadStatusMatch && request.method === 'GET' && tasks.getProjectFileUpload) {
+        if (!canRelayTaskInteraction(callerContext))
+          throw new TaskApiError(
+            'task_relay_required',
+            'Upload status requires a local authenticated Task connection.'
+          )
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        reply(200, {
+          data: await tasks.getProjectFileUpload(
+            decodeURIComponent(projectFileUploadStatusMatch[1])
+          )
+        })
+        return true
+      }
+      const projectFileUploadMatch = url.pathname.match(
+        /^\/api\/v1\/projects\/([^/]+)\/files\/upload$/
+      )
+      if (projectFileUploadMatch && request.method === 'POST' && tasks.uploadProjectFile) {
+        if (!canRelayTaskInteraction(callerContext))
+          throw new TaskApiError(
+            'task_relay_required',
+            'Project file uploads require a local authenticated Task connection.'
+          )
+        const body = (await readJsonBody(
+          request,
+          response,
+          requestBodyBudgetRegistry,
+          requestBodyClientId
+        )) as Record<string, unknown>
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        reply(200, {
+          data: await tasks.uploadProjectFile({
+            ...body,
+            projectId: decodeURIComponent(projectFileUploadMatch[1])
+          })
+        })
+        return true
+      }
+      if (projectFileReadMatch && request.method === 'POST' && tasks.readProjectFile) {
+        const body = (await readJsonBody(
+          request,
+          response,
+          requestBodyBudgetRegistry,
+          requestBodyClientId
+        )) as Omit<ReadProjectFileRequest, 'projectId'>
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        reply(200, {
+          data: await tasks.readProjectFile({
+            ...body,
+            projectId: decodeURIComponent(projectFileReadMatch[1])
+          } satisfies ReadProjectFileRequest)
+        })
+        return true
+      }
       const projectMatch = url.pathname.match(/^\/api\/v1\/projects\/([^/]+)$/)
       if (projectMatch && request.method === 'PATCH') {
         const body = (await readJsonBody(
@@ -1434,10 +1738,32 @@ const handleTaskApiRequest = async (
         })
         return true
       }
-      if (url.pathname === '/api/v1/sessions' && request.method === 'GET') {
+      const projectArchiveMatch = url.pathname.match(/^\/api\/v1\/projects\/([^/]+)\/archive$/)
+      if (projectArchiveMatch && request.method === 'PATCH' && tasks.updateProjectArchive) {
+        const body = (await readJsonBody(
+          request,
+          response,
+          requestBodyBudgetRegistry,
+          requestBodyClientId
+        )) as Record<string, unknown>
         assertExternalAuthorizationCurrent(externalAuthorization)
         reply(200, {
-          data: await tasks.listSessions(url.searchParams.get('project') ?? undefined)
+          data: await tasks.updateProjectArchive({
+            id: decodeURIComponent(projectArchiveMatch[1]),
+            archived: body.archived as boolean,
+            expectedArchiveRevision: body.expectedArchiveRevision as number
+          })
+        })
+        return true
+      }
+      if (url.pathname === '/api/v1/sessions' && request.method === 'GET') {
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        const projectId = url.searchParams.get('project') ?? undefined
+        const includeArchived = url.searchParams.get('includeArchived') === 'true'
+        reply(200, {
+          data: includeArchived
+            ? await tasks.listSessions(projectId, { includeArchived: true })
+            : await tasks.listSessions(projectId)
         })
         return true
       }
@@ -1733,11 +2059,202 @@ const handleTaskApiRequest = async (
         })
         return true
       }
+      const historyMatch = url.pathname.match(/^\/api\/v1\/sessions\/([^/]+)\/(branches|history)$/)
+      if (historyMatch && request.method === 'GET') {
+        const readRequest = {
+          ...Object.fromEntries(url.searchParams),
+          sessionId: decodeURIComponent(historyMatch[1]),
+          ...(url.searchParams.get('limit') === null
+            ? {}
+            : {
+                limit: /^\d+$/u.test(url.searchParams.get('limit')!)
+                  ? Number(url.searchParams.get('limit'))
+                  : NaN
+              })
+        }
+        if (!localBearer) {
+          reply(403, {
+            error: {
+              code: 'forbidden',
+              message: 'Session history requires a local CLI or MCP connection.'
+            }
+          })
+          return true
+        }
+        const query = Object.fromEntries(url.searchParams)
+        if ('sessionId' in query || Object.keys(query).length !== url.searchParams.size) {
+          throw new TaskApiError(
+            'invalid_request',
+            'Session history query parameters must be unique.'
+          )
+        }
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        let data
+        if (historyMatch[2] === 'branches') {
+          if (!tasks.listSessionBranches) return false
+          data = await tasks.listSessionBranches(readRequest)
+        } else {
+          if (!tasks.listSessionHistory) return false
+          data = await tasks.listSessionHistory(readRequest)
+        }
+        reply(200, {
+          data
+        })
+        return true
+      }
+      const notebookRunsMatch = url.pathname.match(
+        /^\/api\/v1\/sessions\/([^/]+)\/notebook-runs(?:\/([^/]+)(\/output)?)?$/
+      )
+      if (notebookRunsMatch && request.method === 'GET') {
+        if (!localBearer) {
+          reply(403, {
+            error: {
+              code: 'forbidden',
+              message: 'Notebook history requires a local CLI or MCP connection.'
+            }
+          })
+          return true
+        }
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        const sessionId = decodeURIComponent(notebookRunsMatch[1])
+        const projectId = url.searchParams.get('projectId')
+        const branchId = url.searchParams.get('branchId')
+        if (!projectId || !branchId)
+          throw new TaskApiError('invalid_request', 'Project and branch are required.')
+        if (notebookRunsMatch[3]) {
+          if (!tasks.readNotebookRunOutput) return false
+          const readIndex = (key: string): number | undefined => {
+            const value = url.searchParams.get(key)
+            if (value === null) return undefined
+            return /^\d+$/u.test(value) ? Number(value) : NaN
+          }
+          const mimeType = url.searchParams.get('mimeType')
+          reply(200, {
+            data: await tasks.readNotebookRunOutput({
+              projectId,
+              sessionId,
+              branchId,
+              runId: decodeURIComponent(notebookRunsMatch[2]),
+              field: url.searchParams.get('field'),
+              offset: readIndex('offset'),
+              ...(url.searchParams.has('outputIndex')
+                ? { outputIndex: readIndex('outputIndex') }
+                : {}),
+              ...(mimeType === null ? {} : { mimeType })
+            })
+          })
+        } else if (notebookRunsMatch[2]) {
+          if (!tasks.getNotebookRunDetail) return false
+          reply(200, {
+            data: await tasks.getNotebookRunDetail({
+              projectId,
+              sessionId,
+              branchId,
+              runId: decodeURIComponent(notebookRunsMatch[2])
+            })
+          })
+        } else {
+          if (!tasks.listNotebookRuns) return false
+          const limitValue = url.searchParams.get('limit')
+          const limit =
+            limitValue === null ? undefined : /^\d+$/u.test(limitValue) ? Number(limitValue) : NaN
+          reply(200, {
+            data: await tasks.listNotebookRuns({
+              projectId,
+              sessionId,
+              branchId,
+              ...(url.searchParams.get('cursor')
+                ? { cursor: url.searchParams.get('cursor')! }
+                : {}),
+              ...(limit === undefined ? {} : { limit })
+            })
+          })
+        }
+        return true
+      }
+      const notebookResourcesMatch = url.pathname.match(
+        /^\/api\/v1\/projects\/([^/]+)\/sessions\/([^/]+)\/notebook-resources$/
+      )
+      if (notebookResourcesMatch && request.method === 'GET' && tasks.getNotebookResources) {
+        if (!localBearer) {
+          reply(403, {
+            error: {
+              code: 'forbidden',
+              message: 'Notebook resource management requires a local CLI or MCP connection.'
+            }
+          })
+          return true
+        }
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        const operationId = url.searchParams.get('operationId')
+        reply(200, {
+          data: await tasks.getNotebookResources({
+            projectId: decodeURIComponent(notebookResourcesMatch[1]),
+            sessionId: decodeURIComponent(notebookResourcesMatch[2]),
+            ...(operationId ? { operationId } : {})
+          })
+        })
+        return true
+      }
+      if (notebookResourcesMatch && request.method === 'POST' && tasks.releaseNotebookResources) {
+        if (!localBearer) {
+          reply(403, {
+            error: {
+              code: 'forbidden',
+              message: 'Notebook resource management requires a local CLI or MCP connection.'
+            }
+          })
+          return true
+        }
+        const body = (await readJsonBody(
+          request,
+          response,
+          requestBodyBudgetRegistry,
+          requestBodyClientId
+        )) as Record<string, unknown>
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        reply(200, {
+          data: await tasks.releaseNotebookResources({
+            projectId: decodeURIComponent(notebookResourcesMatch[1]),
+            sessionId: decodeURIComponent(notebookResourcesMatch[2]),
+            revision: body.revision,
+            confirmation: body.confirmation
+          })
+        })
+        return true
+      }
       const sessionArtifactsMatch = url.pathname.match(/^\/api\/v1\/sessions\/([^/]+)\/artifacts$/)
       if (sessionArtifactsMatch && request.method === 'GET') {
         assertExternalAuthorizationCurrent(externalAuthorization)
         reply(200, {
           data: await tasks.listArtifacts(decodeURIComponent(sessionArtifactsMatch[1]))
+        })
+        return true
+      }
+      const sessionBranchMatch = url.pathname.match(/^\/api\/v1\/sessions\/([^/]+)\/branch$/)
+      if (sessionBranchMatch && request.method === 'PATCH' && tasks.switchSessionBranch) {
+        if (!localBearer) {
+          reply(403, {
+            error: {
+              code: 'forbidden',
+              message: 'Session branch switching requires a local CLI or MCP connection.'
+            }
+          })
+          return true
+        }
+        const body = (await readJsonBody(
+          request,
+          response,
+          requestBodyBudgetRegistry,
+          requestBodyClientId
+        )) as Omit<SwitchSessionBranchRequest, 'sessionId'> & { sessionId?: string }
+        const sessionId = decodeURIComponent(sessionBranchMatch[1])
+        if (body.sessionId !== undefined && body.sessionId !== sessionId) {
+          throw new TaskApiError('invalid_request', 'Session ID does not match the URL.')
+        }
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        reply(200, {
+          data: await tasks.switchSessionBranch({ ...body, sessionId })
         })
         return true
       }
@@ -1768,6 +2285,28 @@ const handleTaskApiRequest = async (
         })
         return true
       }
+      const sessionUrlMatch = url.pathname.match(/^\/api\/v1\/sessions\/([^/]+)\/url$/)
+      if (sessionUrlMatch && request.method === 'GET' && tasks.getSession) {
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        const projectId = url.searchParams.get('projectId')
+        if (!projectId)
+          throw new TaskApiError('invalid_request', 'Project ID is required for a Session URL.')
+        const sessionId = decodeURIComponent(sessionUrlMatch[1])
+        const session = await tasks.getSession(sessionId, projectId)
+        const target = new URL('/', localOrigin)
+        target.searchParams.set('project', projectId)
+        target.searchParams.set('session', session.id)
+        reply(200, {
+          data: {
+            projectId,
+            sessionId: session.id,
+            url: target.toString(),
+            access: 'local',
+            requiresLogin: true
+          }
+        })
+        return true
+      }
       const sessionMatch = url.pathname.match(/^\/api\/v1\/sessions\/([^/]+)$/)
       if (sessionMatch && request.method === 'GET') {
         assertExternalAuthorizationCurrent(externalAuthorization)
@@ -1776,6 +2315,25 @@ const handleTaskApiRequest = async (
             decodeURIComponent(sessionMatch[1]),
             url.searchParams.get('project') ?? undefined
           )
+        })
+        return true
+      }
+      const sessionArchiveMatch = url.pathname.match(/^\/api\/v1\/sessions\/([^/]+)\/archive$/)
+      if (sessionArchiveMatch && request.method === 'PATCH' && tasks.updateSessionArchive) {
+        const body = (await readJsonBody(
+          request,
+          response,
+          requestBodyBudgetRegistry,
+          requestBodyClientId
+        )) as Record<string, unknown>
+        assertExternalAuthorizationCurrent(externalAuthorization)
+        reply(200, {
+          data: await tasks.updateSessionArchive({
+            projectId: body.projectId as string,
+            sessionId: decodeURIComponent(sessionArchiveMatch[1]),
+            archived: body.archived as boolean,
+            expectedRevision: body.expectedRevision as number
+          })
         })
         return true
       }
@@ -1970,7 +2528,15 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
     request: IncomingMessage,
     response: ServerResponse
   ): Promise<void> => {
+    let releaseAdmission: (() => void) | undefined
     try {
+      if (options.admitMutation && !['GET', 'HEAD', 'OPTIONS'].includes(request.method ?? '')) {
+        releaseAdmission = options.admitMutation()
+        if (!releaseAdmission) {
+          json(response, 503, { error: 'The local service is stopping.' })
+          return
+        }
+      }
       const url = new URL(request.url ?? '/', `http://${request.headers.host ?? '127.0.0.1'}`)
       const auth =
         request.socket.localAddress === options.host
@@ -2062,6 +2628,24 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
                   ...(auth.localBearer && options.tasks.setRunInteractionMode
                     ? ['task-delegation']
                     : []),
+                  ...(auth.localBearer &&
+                  options.tasks.listSessionBranches &&
+                  options.tasks.listSessionHistory
+                    ? ['session-history']
+                    : []),
+                  ...(auth.localBearer &&
+                  options.tasks.listNotebookRuns &&
+                  options.tasks.getNotebookRunDetail
+                    ? ['notebook-history']
+                    : []),
+                  ...(auth.localBearer && options.tasks.readNotebookRunOutput
+                    ? ['notebook-run-output']
+                    : []),
+                  ...(auth.localBearer &&
+                  options.tasks.getNotebookResources &&
+                  options.tasks.releaseNotebookResources
+                    ? ['notebook-resource-release']
+                    : []),
                   ...(auth.localBearer && options.tasks.respondPermission
                     ? ['task-permissions']
                     : []),
@@ -2070,6 +2654,11 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
                     : []),
                   ...(auth.localBearer && options.tasks.supportsNotebookContinuation?.()
                     ? ['notebook-continuation']
+                    : []),
+                  ...(auth.localBearer &&
+                  options.tasks.executeNotebook &&
+                  options.tasks.getNotebookRun
+                    ? ['notebook-execution']
                     : []),
                   ...(options.tasks.doctor ? ['doctor'] : []),
                   ...(!externalAuthorization && options.tasks.bootstrap
@@ -2081,6 +2670,9 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
                   ...(!externalAuthorization && options.tasks.prepareNotebookEnvironment
                     ? ['notebook-setup']
                     : []),
+                  ...(auth.localBearer && options.tasks.supportsRunUploadInputs?.()
+                    ? ['run-upload-inputs']
+                    : []),
                   ...(auth.localBearer && options.tasks.supportsNotebookRuntimeSelection?.()
                     ? ['notebook-runtime-selection']
                     : []),
@@ -2089,6 +2681,13 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
                     ? ['notebook-setup-operations']
                     : []),
                   ...(options.tasks.listRuntimes ? ['list-runtimes'] : []),
+                  ...(auth.localBearer &&
+                  options.tasks.listComputeHosts &&
+                  options.tasks.saveComputeHost &&
+                  options.tasks.testComputeHost &&
+                  options.tasks.removeComputeHost
+                    ? ['compute-hosts']
+                    : []),
                   ...(!externalAuthorization && options.tasks.supportsSubmissions?.()
                     ? ['durable-submissions', 'run-otel-traces']
                     : [])
@@ -2098,7 +2697,11 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
               ? ['agent-package-operations', 'agent-package-fork']
               : []),
             ...(auth.localBearer && rpcChannels.includes('sessions:package-operation')
-              ? ['agent-package-import', 'agent-sensitive-export-review']
+              ? [
+                  'agent-package-import',
+                  'agent-package-import-readiness',
+                  'agent-sensitive-export-review'
+                ]
               : [])
           ],
           rpcProtocolVersion: WEB_RPC_PROTOCOL_VERSION,
@@ -2129,6 +2732,59 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
         response.once('finish', scheduleShutdown)
         response.once('close', scheduleShutdown)
         json(response, 202, { ok: true })
+        return
+      }
+
+      if (
+        url.pathname === '/api/v1/session-package/import-readiness' &&
+        request.method === 'POST'
+      ) {
+        if (!auth.localBearer) {
+          json(response, 403, {
+            error: {
+              code: 'forbidden',
+              message: 'Checking a local package path requires local CLI or MCP access.'
+            }
+          })
+          return
+        }
+        if (
+          !options.applicationCommands.localWeb
+            .commandNames()
+            .includes('sessions:package-operation')
+        ) {
+          json(response, 404, {
+            error: { code: 'not_found', message: 'Package import is unavailable.' }
+          })
+          return
+        }
+        let body: unknown
+        try {
+          body = await readJsonBody(
+            request,
+            response,
+            requestBodyBudgetRegistry,
+            requestBodyClientId
+          )
+        } catch (error) {
+          const exceeded = error instanceof RequestBodyBudgetExceededError
+          json(response, exceeded ? (error.dimension === 'request' ? 413 : 429) : 400, {
+            error: {
+              code: 'invalid_request',
+              message: exceeded ? error.message : 'Expected an absolute .science path.'
+            }
+          })
+          return
+        }
+        const requestBody = importReadinessRequest.safeParse(body)
+        if (!requestBody.success) {
+          json(response, 400, {
+            error: { code: 'invalid_request', message: 'Expected an absolute .science path.' }
+          })
+          return
+        }
+        const sourceReadable = await isReadableSessionPackage(requestBody.data.sourcePath)
+        json(response, 200, { data: { profile: options.bootstrap.configRoot, sourceReadable } })
         return
       }
 
@@ -2174,6 +2830,7 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
                 request,
                 response,
                 url,
+                localOrigin,
                 options.tasks,
                 context,
                 clientPrincipalId,
@@ -2281,7 +2938,9 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
         response.once('close', releaseDisconnectedClient)
         const operation = parsed.data.args[0] as { action?: unknown } | null | undefined
         const callerContext =
-          channel === 'sessions:package-operation' && operation?.action === 'respond-export-review'
+          channel === 'sessions:package-operation' &&
+          (operation?.action === 'respond-export-review' ||
+            operation?.action === 'lookup-agent-operation')
             ? createTaskCallerContext({
                 clientId,
                 location: externalAuthorization ? 'remote' : 'local',
@@ -2395,6 +3054,7 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
         error: INTERNAL_SERVER_ERROR_MESSAGE
       })
     } finally {
+      releaseAdmission?.()
       requestBodyBudgetRegistry.release(request)
     }
   }
@@ -2628,6 +3288,8 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
 
   const address = server.address()
   const port = typeof address === 'object' && address ? address.port : options.port
+  const localHost = typeof address === 'object' && address ? address.address : options.host
+  const localOrigin = `http://${localHost.includes(':') ? `[${localHost}]` : localHost}:${port}`
   const eventHeartbeatInterval = setInterval(() => {
     const publicHeartbeat = JSON.stringify({
       type: 'connection.heartbeat',
