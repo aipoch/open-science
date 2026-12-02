@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DesktopRuntimeDisconnectedError } from '../../../../shared/desktop-runtime-recovery'
 import { sanitizeSessionConversationCommands } from '../../../../shared/session-conversation-command'
 import { parseUploadVersionReference } from '../../../../shared/uploads'
 import { SessionPromptPreparationOwner } from '../../../../main/session-persistence/prompt-preparation-owner'
@@ -15,6 +16,7 @@ import type {
   AcpRuntimeState
 } from '../../../../shared/acp'
 import { resetSessionConversationIntentsForTests } from '../../stores/session-conversation-intents'
+import { useDesktopRuntimeRecoveryStore } from '../../stores/desktop-runtime-recovery-store'
 import { projectSessionActionability } from '../../stores/session-actionability'
 import {
   createInitialSessionState,
@@ -24,6 +26,7 @@ import {
   retainSessionRecoveryDrafts
 } from '../../stores/session-store'
 import {
+  flushSessionPersistence,
   resetSessionPersistenceWriteFailuresForTests,
   saveSessionInOrder,
   type SessionPersistenceApi
@@ -153,6 +156,7 @@ beforeEach(() => {
   useSessionStore.setState(createInitialSessionState())
   useWorkspaceOperationErrors.setState({ errors: {} })
   useWorkspaceSessionCleanups.setState({ cleanups: {} })
+  useDesktopRuntimeRecoveryStore.setState({ phase: 'connected', epoch: 0, closing: false })
 })
 afterEach(() => {
   revokeComposerDraftStorage()
@@ -165,6 +169,54 @@ const flush = async (): Promise<void> => {
 const input = { text: 'First message', projectId: 'project', cwd: '/workspace' }
 
 describe('first prompt preparation boundaries', () => {
+  it.each(['committed', 'not committed'] as const)(
+    'cleans up an unbound Session after reconnect when the unconfirmed seed was %s',
+    async (outcome) => {
+      const main = mainBoundary()
+      const save = main.saveSession.getMockImplementation()!
+      main.saveSession.mockImplementationOnce(async (candidate, options) => {
+        if (outcome === 'committed') await save(candidate, options)
+        useDesktopRuntimeRecoveryStore.setState({ phase: 'disconnected', epoch: 0 })
+        throw new DesktopRuntimeDisconnectedError()
+      })
+      const agent = runtime()
+      await expect(
+        sendWorkspaceMessage(agent, input, { awaitPendingPreparation: true })
+      ).resolves.toBeUndefined()
+      await flush()
+      const pending = useSessionStore.getState().sessions.find(({ isPending }) => isPending)!
+      expect(pending).toMatchObject({
+        pendingBindingSessionId: 'bound-session',
+        pendingRetryable: true
+      })
+      expect(Object.values(useWorkspaceSessionCleanups.getState().cleanups)).toMatchObject([
+        { projectId: 'project', sessionId: 'bound-session' }
+      ])
+      expect(Boolean(main.read())).toBe(outcome === 'committed')
+      expect(main.deleteSession).not.toHaveBeenCalled()
+
+      useDesktopRuntimeRecoveryStore.setState({ phase: 'reconciling', epoch: 1 })
+      await flush()
+      expect(main.deleteSession).not.toHaveBeenCalled()
+      useDesktopRuntimeRecoveryStore.setState({ phase: 'connected', epoch: 1 })
+      await vi.waitFor(() => {
+        expect(main.deleteSession).toHaveBeenCalledExactlyOnceWith({
+          projectId: 'project',
+          sessionId: 'bound-session'
+        })
+        expect(useWorkspaceSessionCleanups.getState().cleanups).toEqual({})
+      })
+      expect(main.read()).toBeUndefined()
+      expect(agent.sendPrompt).not.toHaveBeenCalled()
+      expect(main.saveSession).toHaveBeenCalledOnce()
+      await expect(flushSessionPersistence('session:bound-session')).resolves.toBeUndefined()
+      const sessions = useSessionStore.getState().sessions
+      expect(sessions.map(({ id }) => id)).toEqual([pending.id])
+      expect(sessions[0].pendingBindingSessionId).toBeUndefined()
+      expect(projectSessionActionability(sessions[0]).actions.startTurn.allowed).toBe(true)
+    }
+  )
+
   it.each(['cancel', 'create-failure'] as const)(
     'publishes retryability after %s and admits a follow-up before an old create returns',
     async (outcome) => {

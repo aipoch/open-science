@@ -241,11 +241,21 @@ const hydratePersistedSessionIfPresent = (
     )
 }
 
-const deleteSession = (request: DeleteSessionRequest): Promise<SessionDeletionResult> => {
+const deleteSession = async (request: DeleteSessionRequest): Promise<SessionDeletionResult> => {
   sessionContentCache.delete(
     sessionContentCacheKey({ projectId: request.projectId, sessionId: request.sessionId })
   )
-  return window.api.sessions.deleteSession(request)
+  const result = await window.api.sessions.deleteSession(request)
+  if (result.status === 'deleted') {
+    // An unconfirmed seed may never have appeared in the store for the deletion observer to see.
+    const target = `session:${request.sessionId}`
+    const write = liveSessionPersistence.recovery.get(target)
+    if (write?.intent?.session.projectId === request.projectId) {
+      liveSessionPersistence.recovery.forget(target)
+      liveSessionPersistence.clearWriteFailure(target)
+    }
+  }
+  return result
 }
 
 const MAX_HISTORY_BODY_BYTES = 64 * 1024 * 1024

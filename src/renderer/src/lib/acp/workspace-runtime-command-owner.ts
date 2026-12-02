@@ -777,14 +777,15 @@ const startPendingPrompt = (
       }
       return undefined
     }
-    const discardCreated = (): void => {
+    const discardCreated = (recoverUnconfirmedSeed = false): void => {
       if (!created?.sessionId) return
       const cleanup = cleanupUnsentWorkspaceSession(
         {
           projectId: request.projectId ?? DEFAULT_UPLOAD_PROJECT_ID,
           sessionId: created.sessionId
         },
-        runtime.deleteSession ? () => runtime.deleteSession!(created.sessionId) : undefined
+        runtime.deleteSession ? () => runtime.deleteSession!(created.sessionId) : undefined,
+        recoverUnconfirmedSeed
       )
       if (attempt) attempt.cleanup = cleanup
     }
@@ -876,8 +877,10 @@ const startPendingPrompt = (
           : session
       )
     }))
+    let seedAcknowledged = false
     try {
       const durableSeed = await saveSessionInOrder(seed)
+      seedAcknowledged = true
       if (attempt?.cancelled || !ownsPrompt(pending.sessionId, pending.messageId)) {
         discardCreated()
         return undefined
@@ -995,6 +998,9 @@ const startPendingPrompt = (
       const code = parseApplicationCommandError(error)?.code
       const preparationUnconfirmed =
         code === 'payload-write-unconfirmed' || code === 'desktop-runtime-disconnected'
+      // The initial seed has no submitted prompt. Main serializes terminal deletion with its
+      // write and fences late saves. Keep the exact identity if Runtime is still reconnecting.
+      if (preparationUnconfirmed && !seedAcknowledged) discardCreated(true)
       if (attempt?.cancelled || !ownsPrompt(pending.sessionId, pending.messageId)) {
         if (!preparationUnconfirmed) discardCreated()
         return undefined
