@@ -77,7 +77,7 @@ it('initializes only canonical table names and reopens without another migration
   client = createProjectDbClient(root)
   expect(await migrateApplicationDatabase(client)).toMatchObject({
     applied: [],
-    to: '0060_image_models'
+    to: '0061_pdf_annotation_note_search'
   })
   await expect(verifyCurrentApplicationSchema(client)).resolves.toBeUndefined()
 })
@@ -111,13 +111,27 @@ it('preserves every value, ID, relationship, receipt and unrelated trigger acros
       '0057_project_optimization_prompt',
       '0058_session_schedules',
       '0059_session_history',
-      '0060_image_models'
+      '0060_image_models',
+      '0061_pdf_annotation_note_search'
     ]
   })
-  for (const [index, [, table]] of names.entries())
-    expect(await client.$queryRawUnsafe(`SELECT * FROM "${table}" ORDER BY id`)).toEqual(
-      before[index]
+  for (const [index, [, table]] of names.entries()) {
+    const after = await client.$queryRawUnsafe<Array<Record<string, unknown>>>(
+      `SELECT * FROM "${table}" ORDER BY id`
     )
+    if (table === 'PdfAnnotation') {
+      // 0061 derives a search projection from the preserved note and selector.
+      expect(after).toEqual(
+        (before[index] as Array<Record<string, unknown>>).map((row) => ({
+          ...row,
+          normalizedNote: 'edited note',
+          normalizedQuote: 'evidence'
+        }))
+      )
+      continue
+    }
+    expect(after).toEqual(before[index])
+  }
   expect(await client.contentBlob.findMany()).toEqual(blob)
   expect(
     await client.$queryRaw`SELECT name, sql FROM sqlite_schema WHERE type = 'trigger' ORDER BY name`
@@ -185,7 +199,8 @@ it('rolls back names, records and the ledger on failure and restores FK enforcem
       '0057_project_optimization_prompt',
       '0058_session_schedules',
       '0059_session_history',
-      '0060_image_models'
+      '0060_image_models',
+      '0061_pdf_annotation_note_search'
     ]
   })
 })

@@ -4,6 +4,7 @@ import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PdfAnnotationRepository } from '../pdf-annotations/repository'
+import type { PdfAnnotationSelector } from '../../shared/pdf-annotations'
 
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -916,6 +917,106 @@ describe('LiteratureCatalog', () => {
     expect((await catalog.search({ ...request, entryKind: 'note' })).totalCount).toBe(2)
     await client!.literatureItem.update({ where: { id: item.id }, data: { deletedAt: new Date() } })
     expect((await catalog.search({ ...request, entryKind: 'note' })).totalCount).toBe(0)
+  })
+
+  it('normalizes PDF annotation notes and quotes with Unicode case folding before searching', async () => {
+    const catalog = await setup()
+    const item = await catalog.transact({
+      kind: 'create-item',
+      item: { ...candidate().item, title: 'Cyrillic evidence' }
+    })
+    const checksum = 'c'.repeat(64)
+    await client!.contentBlob.create({
+      data: {
+        id: 'cyrillic-note-blob',
+        checksum,
+        storageKey: 'content/cyrillic-note-blob',
+        sizeBytes: 128n,
+        contentType: 'application/pdf',
+        state: 'available'
+      }
+    })
+    const attachment = await catalog.attachContent({
+      itemId: item.id,
+      contentBlobId: 'cyrillic-note-blob',
+      filename: 'paper.pdf',
+      contentType: 'application/pdf',
+      sizeBytes: 128,
+      checksum
+    })
+    const repository = new PdfAnnotationRepository(async () => client!)
+    const source = {
+      kind: 'literature-attachment-version' as const,
+      sourceFileId: attachment.attachmentId,
+      versionId: attachment.versionId,
+      checksum,
+      name: 'paper.pdf',
+      path: `literature-attachment-version:${attachment.versionId}`
+    }
+    const textSelector = (exact: string): PdfAnnotationSelector => ({
+      kind: 'text' as const,
+      exact,
+      pageNumber: 1,
+      pageRotation: 0 as const,
+      coordinateVersion: 1 as const,
+      extractorVersion: 'pdfjs-test',
+      position: { start: 0, end: exact.length },
+      quads: [{ x: 0.1, y: 0.1, width: 0.2, height: 0.1 }]
+    })
+    for (const [id, note] of [
+      ['normalized-exact', 'Метод'],
+      ['normalized-prefix', 'Метод анализа']
+    ])
+      await repository.create({
+        id,
+        literatureVersionId: attachment.versionId,
+        kind: 'document-note',
+        tagIds: [],
+        note,
+        target: { source, selector: { kind: 'document-note', coordinateVersion: 1 } }
+      })
+    for (const [id, exact] of [
+      ['normalized-quote', 'Метод'],
+      ['normalized-quote-only', 'Цитата']
+    ])
+      await repository.create({
+        id,
+        literatureVersionId: attachment.versionId,
+        kind: 'highlight',
+        tagIds: [],
+        note: '',
+        target: { source, selector: textSelector(exact) }
+      })
+    const request = { scope: 'global-search' as const, entryKind: 'note' as const }
+    expect((await catalog.search({ ...request, query: '' })).totalCount).toBe(4)
+    for (const query of ['Метод', 'метод', 'МЕТОД']) {
+      const result = await catalog.search({ ...request, query })
+      expect(result.totalCount).toBe(3)
+      expect(result.entries.map((entry) => ('id' in entry ? entry.id : ''))).toEqual(
+        expect.arrayContaining(['normalized-exact', 'normalized-prefix', 'normalized-quote'])
+      )
+      // Exact note and quote matches rank above the note that only starts with the query.
+      expect(result.entries.at(-1)).toMatchObject({ annotation: { id: 'normalized-prefix' } })
+    }
+    expect(await catalog.search({ ...request, query: 'етод', countOnly: true })).toEqual({
+      entries: [],
+      totalCount: 3
+    })
+    expect(await catalog.search({ ...request, query: 'цитата' })).toMatchObject({
+      totalCount: 1,
+      entries: [{ annotation: { id: 'normalized-quote-only', note: '' } }]
+    })
+    expect((await catalog.search({ ...request, query: '50X_' })).totalCount).toBe(0)
+    await repository.update({
+      id: 'normalized-exact',
+      literatureVersionId: attachment.versionId,
+      note: 'Другой'
+    })
+    expect(await catalog.search({ ...request, query: 'другой', countOnly: true })).toEqual({
+      entries: [],
+      totalCount: 1
+    })
+    expect((await catalog.search({ ...request, query: 'метод' })).totalCount).toBe(2)
   })
 
   it('keeps project PDF notes searchable after their creator Session is archived or deleted', async () => {

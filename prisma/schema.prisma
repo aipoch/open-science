@@ -146,6 +146,8 @@ model PdfAnnotation {
   origin             String                @default("user")
   externalSubtype    String?
   note               String                @default("")
+  normalizedNote     String                @default("")
+  normalizedQuote    String                @default("")
   createdAt          DateTime              @default(now())
   updatedAt          DateTime              @updatedAt
 

@@ -3,6 +3,10 @@ import { registerVerifiedPdfContent } from '../pdf-documents/identity'
 import type { PdfNativeAnnotationDraft } from '../../shared/pdf-annotations'
 import type { PdfSharingPreview, PdfSharingDecision } from '../../shared/pdf-annotations'
 import {
+  normalizePdfAnnotationSearchText,
+  pdfAnnotationSearchProjection
+} from '../../shared/pdf-annotations'
+import {
   bindingId,
   bindingSource,
   bindingWhere,
@@ -671,6 +675,7 @@ class PdfAnnotationRepository {
       throw new Error('PDF annotation source project does not match.')
     const client = await this.getClient()
     const { source, selector } = request.target
+    const search = pdfAnnotationSearchProjection(request.note, selector)
     const existing = await this.recoverCreate(request)
     if (existing) return existing
     try {
@@ -709,6 +714,8 @@ class PdfAnnotationRepository {
             origin: request.origin ?? 'user',
             externalSubtype: request.externalSubtype,
             note: request.note,
+            normalizedNote: search.normalizedNote,
+            normalizedQuote: search.normalizedQuote,
             createdAt: request.createdAt ? new Date(request.createdAt) : undefined
           }
         })
@@ -850,6 +857,7 @@ class PdfAnnotationRepository {
             origin: request.origin ?? 'user',
             externalSubtype: request.externalSubtype,
             note: request.note,
+            ...pdfAnnotationSearchProjection(request.note, request.target.selector),
             createdAt: request.createdAt ? new Date(request.createdAt) : undefined
           }))
         })
@@ -877,7 +885,12 @@ class PdfAnnotationRepository {
         where: scope,
         data: {
           updatedAt: new Date(Math.max(Date.now(), current.updatedAt.getTime() + 1)),
-          ...(request.note === undefined ? {} : { note: request.note }),
+          ...(request.note === undefined
+            ? {}
+            : {
+                note: request.note,
+                normalizedNote: normalizePdfAnnotationSearchText(request.note)
+              }),
           ...(request.color === undefined ? {} : { color: request.color })
         }
       })

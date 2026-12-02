@@ -1159,10 +1159,9 @@ class LiteratureCatalog {
         ? Prisma.join(collectionPredicates, ' AND ')
         : Prisma.sql`1 = 1`
       // Search stored annotation text only; PDF bytes/rendering are never needed here.
-      const quote = Prisma.sql`COALESCE(json_extract(a."selectorJson", '$.selector.exact'), json_extract(a."selectorJson", '$.selector.text'), '')`
-      const needle = query.toLowerCase()
+      const needle = normalizeSearchText(query)
       const notePredicates = [
-        Prisma.sql`(a.note <> '' OR ${quote} <> '')`,
+        Prisma.sql`(a.note <> '' OR a."normalizedQuote" <> '')`,
         Prisma.sql`EXISTS (SELECT 1 FROM "PdfAnnotationSourceBinding" annotationSource WHERE annotationSource."documentId" = a."documentId" AND (
         (annotationSource."sourceKind" = 'literature-attachment-version' AND EXISTS (
           SELECT 1 FROM "LiteratureAttachmentVersion" v
@@ -1188,7 +1187,7 @@ class LiteratureCatalog {
       ]
       if (needle)
         notePredicates.push(
-          Prisma.sql`(instr(lower(a.note), ${needle}) > 0 OR instr(lower(${quote}), ${needle}) > 0)`
+          Prisma.sql`(instr(a."normalizedNote", ${needle}) > 0 OR instr(a."normalizedQuote", ${needle}) > 0)`
         )
       if (request.updatedAfter !== undefined)
         notePredicates.push(Prisma.sql`a."updatedAt" >= ${new Date(request.updatedAfter)}`)
@@ -1197,8 +1196,8 @@ class LiteratureCatalog {
         !needle || request.searchSort === 'recent'
           ? Prisma.sql`0`
           : Prisma.sql`CASE
-        WHEN lower(a.note) = ${needle} OR lower(${quote}) = ${needle} THEN 3
-        WHEN instr(lower(a.note), ${needle}) = 1 OR instr(lower(${quote}), ${needle}) = 1 THEN 2 ELSE 1 END`
+        WHEN a."normalizedNote" = ${needle} OR a."normalizedQuote" = ${needle} THEN 3
+        WHEN instr(a."normalizedNote", ${needle}) = 1 OR instr(a."normalizedQuote", ${needle}) = 1 THEN 2 ELSE 1 END`
       const [paperCount, papers, collectionCount, collections, noteCount, notes] =
         await Promise.all([
           includePapers

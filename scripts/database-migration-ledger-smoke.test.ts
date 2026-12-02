@@ -274,6 +274,10 @@ describe('packaged database migration ledger smoke', () => {
       {
         id: '0060_image_models',
         checksum: '549a15be3440345a2278522be0928cf3d0652e1e0eacb5c373ac32b91421a035'
+      },
+      {
+        id: '0061_pdf_annotation_note_search',
+        checksum: '795bff34c9d28312ec14b0219062272296eee4283944a10bcd32ba00adcd75e3'
       }
     ])
     expect(() => assertApplicationMigrationLedger(MIGRATION_MANIFEST)).not.toThrow()

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { normalizeLiteratureSearchTextV1 } from './literature-search-text'
 import { TAG_RESOURCE_ID_MAX_LENGTH, tagViewSchema } from './tags'
 import { defineApplicationCommandContract, validationCodec } from './application-command-contract'
 import {
@@ -15,6 +16,27 @@ import {
 import { sanitizePdfDocumentSource, type PdfDocumentSource } from './pdf-document-source'
 
 export type PdfAnnotationKind = PdfMarkKind | 'page-note' | 'document-note'
+
+const pdfAnnotationQuoteText = (selector: unknown): string => {
+  if (typeof selector !== 'object' || selector === null) return ''
+  const { exact, text } = selector as { exact?: unknown; text?: unknown }
+  if (typeof exact === 'string') return exact
+  return typeof text === 'string' ? text : ''
+}
+
+export const normalizePdfAnnotationSearchText = (value: string): string =>
+  normalizeLiteratureSearchTextV1(value)
+
+// Persisted search projection for annotation text. The normalization is part of the stored
+// contract, so changing it requires a new database migration and backfill.
+export const pdfAnnotationSearchProjection = (
+  note: string,
+  selector: unknown
+): { normalizedNote: string; normalizedQuote: string } => ({
+  normalizedNote: normalizePdfAnnotationSearchText(note),
+  normalizedQuote: normalizePdfAnnotationSearchText(pdfAnnotationQuoteText(selector))
+})
+
 export const PDF_ANNOTATION_ORIGINS = ['user', 'imported'] as const
 export type PdfAnnotationOrigin = (typeof PDF_ANNOTATION_ORIGINS)[number]
 export const PDF_NATIVE_ANNOTATION_SOURCE_KINDS = ['artifact-version', 'upload-version'] as const

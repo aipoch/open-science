@@ -87,6 +87,8 @@ const RUNTIME_SCHEMA_TABLE_DDLS = [
     "origin" TEXT NOT NULL DEFAULT 'user',
     "externalSubtype" TEXT,
     "note" TEXT NOT NULL DEFAULT '',
+    "normalizedNote" TEXT NOT NULL DEFAULT '',
+    "normalizedQuote" TEXT NOT NULL DEFAULT '',
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" DATETIME NOT NULL,
     CONSTRAINT "PdfAnnotation_documentId_fkey" FOREIGN KEY ("documentId") REFERENCES "PdfAnnotationDocument" ("id") ON DELETE CASCADE ON UPDATE CASCADE,

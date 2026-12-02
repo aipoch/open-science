@@ -111,7 +111,9 @@
     "src/main/database/migrations/0059-session-history.ts",
     "src/main/database/image-generation-usage.test.ts",
     "src/main/database/migrations/0060-image-models.ts",
-    "src/main/database/image-task-provenance.test.ts"
+    "src/main/database/image-task-provenance.test.ts",
+    "src/main/database/migrations/0061-pdf-annotation-note-search.ts",
+    "src/main/database/pdf-annotation-note-search-migration.test.ts"
   ],
   "interfacePaths": [
     "src/main/database/database-startup-ipc.ts",
@@ -165,7 +167,8 @@
       "src/main/database/slurm-job-reliability-migration.test.ts",
       "src/main/database/session-history-migration.test.ts",
       "src/main/database/image-generation-usage.test.ts",
-      "src/main/database/image-task-provenance.test.ts"
+      "src/main/database/image-task-provenance.test.ts",
+      "src/main/database/pdf-annotation-note-search-migration.test.ts"
     ],
     "contract": [
       "src/preload/index.test.ts",

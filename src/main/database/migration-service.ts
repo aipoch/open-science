@@ -1,5 +1,9 @@
 import { sessionSchedulesMigration } from './migrations/0058-session-schedules'
 import {
+  pdfAnnotationNoteSearchMigration,
+  backfillPdfAnnotationNoteSearch
+} from './migrations/0061-pdf-annotation-note-search'
+import {
   imageModelsMigration,
   IMAGE_MODELS_ALLOWED_SUFFIX_CHECKS
 } from './migrations/0060-image-models'
@@ -1083,6 +1087,17 @@ const MIGRATION_MANIFEST = [
       imageModelsMigration.statements,
       imageModelsMigration.verifiers,
       imageModelsMigration.operations
+    ),
+    backupOnApply: 'required',
+    backupRetention: 'retain'
+  },
+  {
+    ...pdfAnnotationNoteSearchMigration,
+    checksum: checksumMigrationPayload(
+      pdfAnnotationNoteSearchMigration.id,
+      pdfAnnotationNoteSearchMigration.statements,
+      pdfAnnotationNoteSearchMigration.verifiers,
+      pdfAnnotationNoteSearchMigration.operations
     ),
     backupOnApply: 'required',
     backupRetention: 'retain'
@@ -2272,6 +2287,9 @@ const applyManifestMigration = async (
           migration.checksum === LITERATURE_DOI_IDENTITY_CHECKSUM
         ) {
           await backfillLiteratureDoiIdentity(transaction)
+        }
+        if (migration.id === pdfAnnotationNoteSearchMigration.id) {
+          await backfillPdfAnnotationNoteSearch(transaction)
         }
         if (options.repairVisionEvidenceReference && !contractAlreadySatisfied) {
           // The upstream history created VisionEvidence before this immutable migration. Rebuild it
