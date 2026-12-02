@@ -345,11 +345,11 @@ describe('TaskNotificationService', () => {
     const target = { projectId: 'project-1', sessionId: 'session-1' }
     await service.handleResearchFilmOutcome({
       ...target,
-      invocationId: 'run-1',
+      originId: 'film-1',
       outcome: 'completed'
     })
     focused = true
-    await service.handleResearchFilmOutcome({ ...target, invocationId: 'run-2', outcome: 'failed' })
+    await service.handleResearchFilmOutcome({ ...target, originId: 'run-2', outcome: 'failed' })
 
     expect(shown).toHaveLength(1)
     expect(shown[0]).toMatchObject({ title: '研究短片已就绪', body: '打开应用查看详细信息。' })
@@ -358,7 +358,7 @@ describe('TaskNotificationService', () => {
       expect.objectContaining({
         ...target,
         title: 'Research film ready',
-        dedupeKey: 'research-film:run-1',
+        dedupeKey: 'research-film:["project-1","session-1","film-1"]',
         kind: 'task.completed'
       })
     )
