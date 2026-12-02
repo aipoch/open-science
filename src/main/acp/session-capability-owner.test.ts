@@ -719,6 +719,32 @@ describe('ACP session capability owner', () => {
     }
   )
 
+  it('rejects a stdio Skill loader when the framework cannot spawn stdio MCP and no host exists', async () => {
+    const owner = createOwner({
+      artifacts: undefined,
+      notebook: undefined,
+      skillImport: undefined,
+      mcpHttpHost: undefined
+    })
+    const provision = await owner.provision({
+      framework: { ...opencodeFramework, acceptsStdioMcp: false },
+      nativeMcpEnabled: true,
+      bridgeMcpAliasesEnabled: false,
+      policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
+      sessionCwd: '/workspace',
+      projectId: 'project-1'
+    })
+    expect(() =>
+      provision.includeFrameworkMcpServers([
+        createSkillRuntimeAcpServerConfig({
+          command: process.execPath,
+          entryPath: resolve('entry.js'),
+          root: resolve('skills')
+        })
+      ])
+    ).toThrow('Skill HTTP host is unavailable')
+  })
+
   it.each([
     [claudeCodeFramework, 'open-science-library'],
     [codexFramework, 'open-science-library'],
