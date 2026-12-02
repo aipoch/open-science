@@ -1039,14 +1039,6 @@ class ProviderAccountsModule {
       catalogBaseline,
       expectedConfigRevision: request.expectedConfigRevision
     })
-    if (isCodexSubscriptionProvider(provider.type) && request.codexTransport !== undefined) {
-      await ensureCodexAuthHome(
-        'isolated',
-        this.options.storageRoot,
-        request.codexTransport,
-        'user-setting'
-      )
-    }
   }
 
   private async prepareProviderEdit(request: UpsertProviderRequest): Promise<

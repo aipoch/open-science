@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { isIP } from 'node:net'
 import { join } from 'node:path'
@@ -673,18 +673,32 @@ const codexConfigHasExternalRoute = (configToml: string): boolean => {
 }
 
 export const readCodexSubscriptionRoute = async (
-  storageRoot: string
+  storageRoot: string,
+  includeReplayDestination = false
 ): Promise<{
   effectiveProviderId?: string
   hasExternalRoute: boolean
+  replayDestination?: string
 }> => {
   const configToml = await readCodexConfig(
     join(codexSubscriptionStorageDir(storageRoot), 'config.toml')
   )
   const id = readCodexModelProvider(configToml) ?? CODEX_SUBSCRIPTION_MODEL_PROVIDERS.auto
+  const hasExternalRoute = codexConfigHasExternalRoute(configToml)
+  const replayDestination = includeReplayDestination
+    ? createHash('sha256')
+        .update(
+          JSON.stringify([
+            hasExternalRoute ? (extractCodexProviderRoute(configToml) ?? configToml) : id,
+            await readCodexReplayAccount(storageRoot)
+          ])
+        )
+        .digest('hex')
+    : undefined
   return {
     ...(isCodexModelProviderId(id) ? { effectiveProviderId: id } : {}),
-    hasExternalRoute: codexConfigHasExternalRoute(configToml)
+    hasExternalRoute,
+    ...(replayDestination ? { replayDestination } : {})
   }
 }
 
@@ -813,6 +827,33 @@ const hasCodexCredentialMaterial = (value: unknown): boolean => {
     isNonEmptyString(auth.tokens.refresh_token) &&
     isRfc3339(auth.last_refresh)
   )
+}
+
+// Prefer the stable account and user over renewable tokens. For credentials that do not
+// expose an identity, require fresh approval if the credential file changes.
+const readCodexReplayAccount = async (storageRoot: string): Promise<string> => {
+  const content = await readCodexConfig(join(codexSubscriptionStorageDir(storageRoot), 'auth.json'))
+  if (!content) return ''
+  try {
+    const auth: unknown = JSON.parse(content)
+    if (isJsonObject(auth) && isJsonObject(auth.tokens) && isJwt(auth.tokens.id_token)) {
+      const claims: unknown = JSON.parse(
+        Buffer.from(auth.tokens.id_token.split('.')[1], 'base64url').toString('utf8')
+      )
+      if (isJsonObject(claims)) {
+        const details = claims['https://api.openai.com/auth']
+        const account =
+          auth.tokens.account_id ?? (isJsonObject(details) ? details.chatgpt_account_id : undefined)
+        const user = (isJsonObject(details) ? details.chatgpt_user_id : undefined) ?? claims.sub
+        if (isNonEmptyString(account) && isNonEmptyString(user)) {
+          return JSON.stringify([resolveCodexStoredAuthMode(auth), account, user])
+        }
+      }
+    }
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+  }
+  return createHash('sha256').update(content).digest('hex')
 }
 
 export const inspectAppOwnedCodexAuthentication = async (

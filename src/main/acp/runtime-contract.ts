@@ -66,6 +66,11 @@ import type { AcpSpecialistResolutionContext, AcpTurnSkillHooks } from './turn-s
 export type { AcpSpecialistResolutionContext } from './turn-skill-owner'
 
 export type AcpRuntimeCallbacks = {
+  assertHistoryReplayDestination?: (
+    sessionId: string,
+    projectId: string,
+    destination: string | undefined
+  ) => Promise<void>
   onStateChanged?: (state: AcpStateUpdate) => void
   onEvent?: (event: AcpRuntimeEvent) => void
   onPermissionRequest?: (request: AcpPermissionRequest) => void

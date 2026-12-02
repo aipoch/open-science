@@ -1123,7 +1123,8 @@ describe('installAcpIpcHandlers — reset-session-context bridge', () => {
         expect(completeRuntimeAttachment).toHaveBeenCalledExactlyOnceWith(
           'project-1',
           sessionId,
-          attached
+          attached,
+          true
         )
       } else {
         await expect(result).rejects.toBe(failure)

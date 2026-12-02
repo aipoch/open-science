@@ -771,6 +771,7 @@ const composeAcpRuntimePromptOwners = (
     resolveProjectId: projectId,
     resolveProjectTracing: options.resolveProjectTracing,
     prepareContinuationReplay: host.reload.prepareContinuationReplay,
+    assertHistoryReplayDestination: callbacks.assertHistoryReplayDestination,
     disconnectForReload: host.reload.disconnect,
     resumeAfterReload: host.reload.resume,
     recordAdmittedPrompt: (request) => base.handoffContinuity.recordAdmittedPrompt(request),

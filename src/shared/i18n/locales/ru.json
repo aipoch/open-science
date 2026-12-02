@@ -2730,6 +2730,7 @@
     "Restoring…": "Восстановление...",
     "Result": "Результат",
     "This conversation uses a different connection mode": "Для этого диалога нужен прежний способ подключения",
+    "Open this conversation on the computer running Open-Science to restore its original connection. Your chat history and draft will be kept.": "Откройте этот диалог на компьютере, на котором запущен Open-Science, чтобы восстановить прежнее подключение. История чата и черновик сохранятся.",
     "Restore the original connection to continue. Your chat history and draft will be kept.": "Восстановите прежнее подключение, чтобы продолжить. История чата и черновик сохранятся.",
     "This conversation uses a different setup": "Этот диалог был создан с другими настройками",
     "Continuing will send your chat history to the model service in your current setup. You can also start a new conversation.": "Если продолжить, история чата будет отправлена сервису модели из текущих настроек. Также можно начать новый диалог.",

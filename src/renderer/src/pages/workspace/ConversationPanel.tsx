@@ -1,3 +1,4 @@
+import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { useImageComposerHost } from './image-edit/image-composer-bridge'
 import { imageEditorScope } from './image-edit/image-editor-state'
 import { usePromptOptimization } from './composer/use-prompt-optimization'
@@ -1537,6 +1538,7 @@ const ConversationPanel = ({
 
   const noticeHandlers: NoticeActionHandlers = {
     'restore-codex-transport': {
+      available: () => !isRemoteWebSurface(),
       run: () => handleCodexRecovery('restore-transport'),
       disabled: () => codexRecoveryBlocked
     },

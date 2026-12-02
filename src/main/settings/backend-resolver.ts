@@ -1,6 +1,6 @@
 import { ProviderRuntimeProjectionOwner } from './provider-runtime-projection'
 import type { StoredProvider } from './types'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 
 import type { GrantedLocalRoot } from '../../shared/local-fs'
@@ -695,9 +695,22 @@ export class AgentBackendResolver {
     if (codexSubscriptionTransport) {
       await this.ensureCodexSubscriptionHome(codexSubscriptionTransport)
     }
-    const codexRoute = codexSubscriptionTransport
-      ? await readCodexSubscriptionRoute(this.storageRoot).catch(() => undefined)
-      : undefined
+    const { replayDestination: subscriptionDestination, ...codexRoute } =
+      (codexSubscriptionTransport
+        ? await readCodexSubscriptionRoute(this.storageRoot, true).catch(() => undefined)
+        : undefined) ?? {}
+    const codexHistoryReplayDestination =
+      framework.id === 'codex' && (!codexSubscriptionTransport || subscriptionDestination)
+        ? createHash('sha256')
+            .update(
+              JSON.stringify([
+                target.providerId,
+                modelRoute,
+                subscriptionDestination ?? target.configRevision
+              ])
+            )
+            .digest('hex')
+        : undefined
     const backendProviderId = plan.backendProviderId
     let skillDiscovery: Awaited<ReturnType<AgentRuntimeManager['prepareAgentSkillDiscovery']>> = {
       connectorSkillNames: [],
@@ -806,6 +819,7 @@ export class AgentBackendResolver {
           : {}),
         backendId: `${framework.id}:${backendProviderId}`,
         modelRoute,
+        ...(codexHistoryReplayDestination ? { codexHistoryReplayDestination } : {}),
         ...(modelRoute === 'codex-bridge' && responsesConnection?.continuityToken
           ? { providerContinuityToken: responsesConnection.continuityToken }
           : {}),

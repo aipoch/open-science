@@ -344,6 +344,7 @@ export type ResolvedAgentBackend = {
   // instead of re-reading or guessing it from a sanitized config snapshot.
   codexSubscriptionTransport?: CodexSubscriptionTransport
   codexConnection?: CodexConnectionFacts
+  codexHistoryReplayDestination?: string
   // Stable identity of the framework/provider storage boundary. Two providers can use the same
   // framework while keeping incompatible session stores (for example Codex shared vs isolated login).
   backendId?: string

@@ -2725,6 +2725,7 @@
     "Restoring…": "正在恢復…",
     "Result": "結果",
     "This conversation uses a different connection mode": "這段對話需要恢復原有的連線方式",
+    "Open this conversation on the computer running Open-Science to restore its original connection. Your chat history and draft will be kept.": "請在執行 Open-Science 的電腦上開啟這個對話，以恢復原有的連線。聊天記錄和草稿都會保留。",
     "Restore the original connection to continue. Your chat history and draft will be kept.": "恢復原有的連線後即可繼續。聊天記錄和草稿都會保留。",
     "This conversation uses a different setup": "這段對話是使用其他設定建立的",
     "Continuing will send your chat history to the model service in your current setup. You can also start a new conversation.": "繼續後，你的聊天記錄將傳送給目前設定的模型服務。你也可以開啟新對話。",

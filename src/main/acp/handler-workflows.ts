@@ -92,7 +92,8 @@ type InterruptedTurnSessionSource = {
   completeRuntimeAttachment?(
     projectId: string,
     sessionId: string,
-    attached: AcpCreateSessionResponse
+    attached: AcpCreateSessionResponse,
+    confirmHistoryReplay?: true
   ): Promise<void>
 }
 
@@ -377,7 +378,7 @@ const createAcpHandlerWorkflows = (
     const complete = interruptedTurnSessions?.completeRuntimeAttachment
     if (!projectId || !complete) throw new Error('Session attachment persistence is unavailable.')
     const attached = await runtime.resetSessionContext(reset)
-    await complete(projectId, sessionId, attached)
+    await complete(projectId, sessionId, attached, true)
     return attached
   },
 

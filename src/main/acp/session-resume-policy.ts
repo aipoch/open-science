@@ -1,7 +1,7 @@
 import {
   ApplicationCommandError,
   CODEX_SESSION_PROVIDER_MISMATCH,
-  parseCodexSessionProviderMismatchParameters,
+  isCodexModelProviderId,
   type CodexSessionProviderMismatchParameters
 } from '../../shared/application-command-contract'
 import type { AgentFrameworkId } from '../../shared/settings'
@@ -24,6 +24,7 @@ type AcpSessionResumeFailureContext = Readonly<{
   currentFrameworkId: AgentFrameworkId
   currentModelRoute?: AgentModelRoute
   providerSessionIdPersisted: boolean
+  effectiveCodexProviderId?: string
 }>
 
 type AcpSessionResumeAdoptionReason =
@@ -106,17 +107,41 @@ const readProperty = (value: unknown, property: string): SafePropertyRead => {
 const codexProviderMismatch = (
   code: unknown,
   message: unknown,
-  data: unknown
+  data: unknown,
+  effectiveProviderId = 'current-configured-provider'
 ): CodexSessionProviderMismatchParameters | undefined => {
   const read = (field: string): unknown => {
     const result = readProperty(data, field)
     return result.readable ? result.value : undefined
   }
+  const mismatch = (
+    saved: unknown,
+    current: unknown
+  ): CodexSessionProviderMismatchParameters | undefined => {
+    if (
+      typeof saved !== 'string' ||
+      saved.length < 1 ||
+      saved.length > 128 ||
+      typeof current !== 'string' ||
+      current.length < 1 ||
+      current.length > 128 ||
+      saved === current
+    )
+      return undefined
+
+    const savedProvider = isCodexModelProviderId(saved) ? saved : 'saved-custom-provider'
+    const currentProvider = isCodexModelProviderId(current) ? current : 'current-custom-provider'
+    return {
+      savedProvider,
+      currentProvider:
+        savedProvider === currentProvider ? 'redacted-current-provider' : currentProvider
+    }
+  }
   if (code === -32600 && read('type') === 'modelProviderMismatch') {
-    return parseCodexSessionProviderMismatchParameters({
-      savedProvider: read('modelProvider'),
-      currentProvider: read('currentModelProvider')
-    })
+    return mismatch(read('modelProvider'), read('currentModelProvider'))
+  }
+  if (code === -32600 && read('type') === 'modelProviderNotConfigured') {
+    return mismatch(read('modelProvider'), effectiveProviderId)
   }
 
   const detail =
@@ -128,18 +153,18 @@ const codexProviderMismatch = (
   if (typeof detail !== 'string' || detail.length > 1024) return undefined
   const text = detail.trim()
   const match =
-    /^This chat uses ([^ ]+), but your current provider is ([^ ]+)\.(?: Switch to \1 to continue\.)?$/.exec(
+    /^This chat uses (.{1,128}?), but your current provider is (.{1,128}?)\.(?: Switch to \1 to continue\.)?$/.exec(
       text
     ) ??
     /^(?:failed to load configuration: )?Cannot change this thread's model provider from `([^`]+)` to `([^`]+)` on resume\.$/.exec(
       text
     )
-  return match
-    ? parseCodexSessionProviderMismatchParameters({
-        savedProvider: match[1],
-        currentProvider: match[2]
-      })
-    : undefined
+  if (match) return mismatch(match[1], match[2])
+  const unconfigured =
+    /^This chat uses model provider “(.{1,128}?)”, which is no longer configured\. Restore this provider’s configuration to continue\.$/.exec(
+      text
+    )
+  return unconfigured ? mismatch(unconfigured[1], effectiveProviderId) : undefined
 }
 
 export class CodexSessionProviderMismatchError extends ApplicationCommandError {
@@ -344,7 +369,12 @@ class AcpSessionResumePolicy {
     ) {
       const data = readProperty(error, 'data')
       if (!data.readable) return authoritativeFailure('uninspectable-error')
-      const providers = codexProviderMismatch(code.value, message.value, data.value)
+      const providers = codexProviderMismatch(
+        code.value,
+        message.value,
+        data.value,
+        context.effectiveCodexProviderId
+      )
       if (providers) {
         return { disposition: 'authoritative', reason: 'codex-provider-mismatch', providers }
       }

@@ -359,6 +359,11 @@ export const sanitizeSession = (
     if (forkHeadMessageId) sanitized.forkHeadMessageId = forkHeadMessageId
   }
   if (pendingHistoryReplay) sanitized.pendingHistoryReplay = pendingHistoryReplay
+  if (
+    typeof session.codexHistoryReplayDestination === 'string' &&
+    /^[a-f0-9]{64}$/.test(session.codexHistoryReplayDestination)
+  )
+    sanitized.codexHistoryReplayDestination = session.codexHistoryReplayDestination
   if (session.branchContextResetRequired === true) sanitized.branchContextResetRequired = true
   if (error) sanitized.error = error
   if (error)

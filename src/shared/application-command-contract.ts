@@ -3,6 +3,7 @@ import type { CodexSubscriptionTransport } from './settings-types'
 export const MODEL_HTTP_DESTINATION_NOT_ALLOWED = 'MODEL_HTTP_DESTINATION_NOT_ALLOWED'
 
 export const CODEX_SESSION_PROVIDER_MISMATCH = 'CODEX_SESSION_PROVIDER_MISMATCH'
+export const CODEX_HISTORY_REPLAY_DESTINATION_CHANGED = 'CODEX_HISTORY_REPLAY_DESTINATION_CHANGED'
 export type CodexSessionProviderMismatchParameters = Readonly<{
   savedProvider: string
   currentProvider: string
@@ -17,6 +18,7 @@ type CommandErrorParameters = Readonly<{ macro: string }> | CodexSessionProvider
 export const APPLICATION_COMMAND_ERROR_CODES = [
   MODEL_HTTP_DESTINATION_NOT_ALLOWED,
   CODEX_SESSION_PROVIDER_MISMATCH,
+  CODEX_HISTORY_REPLAY_DESTINATION_CHANGED,
   'invalid-command-arguments',
   'invalid-command-result',
   'command-unavailable',
@@ -63,7 +65,9 @@ export const APPLICATION_COMMAND_ERROR_CODES = [
 ] as const
 
 export const isAcpSessionAdmissionChannel = (channel: string): boolean =>
-  channel === 'acp:create-session' || channel === 'acp:resume-session'
+  channel === 'acp:create-session' ||
+  channel === 'acp:resume-session' ||
+  channel === 'acp:send-prompt'
 
 export const isSessionReadChannel = (channel: string): boolean =>
   channel === 'sessions:load-one' || channel === 'sessions:load-history-page'
@@ -160,7 +164,8 @@ export const acpSessionAdmissionIpcResult = async <T>(
     if (
       error instanceof ApplicationCommandError &&
       (error.code === MODEL_HTTP_DESTINATION_NOT_ALLOWED ||
-        error.code === CODEX_SESSION_PROVIDER_MISMATCH)
+        error.code === CODEX_SESSION_PROVIDER_MISMATCH ||
+        error.code === CODEX_HISTORY_REPLAY_DESTINATION_CHANGED)
     )
       return { ok: false, error: toApplicationCommandErrorEnvelope(error) }
     throw error

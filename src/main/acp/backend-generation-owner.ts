@@ -19,6 +19,7 @@ export type AcpBackendGenerationView = Readonly<{
   modelRoute?: AgentModelRoute
   providerContinuityToken?: string
   codexConnection?: ResolvedAgentBackend['codexConnection']
+  codexHistoryReplayDestination?: string
   session: Readonly<{
     model?: string
     modelRequired: boolean
@@ -91,6 +92,9 @@ const generationView = (backend: ResolvedAgentBackend): AcpBackendGenerationView
     ...(backend.modelRoute ? { modelRoute: backend.modelRoute } : {}),
     ...(backend.codexConnection
       ? { codexConnection: Object.freeze({ ...backend.codexConnection }) }
+      : {}),
+    ...(backend.codexHistoryReplayDestination
+      ? { codexHistoryReplayDestination: backend.codexHistoryReplayDestination }
       : {}),
     ...(backend.providerContinuityToken
       ? { providerContinuityToken: backend.providerContinuityToken }

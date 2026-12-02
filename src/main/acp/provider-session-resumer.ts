@@ -962,7 +962,8 @@ export class AcpProviderSessionResumer {
         const failure = this.policy.classifyFailure(error, {
           currentFrameworkId: backend.framework.id,
           currentModelRoute: backend.modelRoute,
-          providerSessionIdPersisted
+          providerSessionIdPersisted,
+          effectiveCodexProviderId: backend.codexConnection?.effectiveProviderId
         })
         const codex = backend.codexConnection
         const mismatch =

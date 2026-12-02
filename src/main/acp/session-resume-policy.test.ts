@@ -672,4 +672,51 @@ describe('Codex provider match admission', () => {
       'codex-provider-mismatch'
     )
   })
+
+  it.each([
+    {
+      code: -32603,
+      message: 'Internal error',
+      data: {
+        details:
+          'This chat uses openai, but your current provider is Local Proxy. Switch to openai to continue.'
+      },
+      savedProvider: 'openai',
+      currentProvider: 'current-custom-provider'
+    },
+    {
+      code: -32603,
+      message: 'Internal error',
+      data: {
+        details:
+          'This chat uses model provider “Local Proxy”, which is no longer configured. Restore this provider’s configuration to continue.'
+      },
+      savedProvider: 'saved-custom-provider',
+      currentProvider: 'openai'
+    },
+    {
+      code: -32600,
+      message: 'Model provider is no longer configured',
+      data: { type: 'modelProviderNotConfigured', modelProvider: 'open-science-chatgpt-https' },
+      savedProvider: 'open-science-chatgpt-https',
+      currentProvider: 'openai'
+    }
+  ])(
+    'recognizes quoted or removed provider identities without exposing raw values',
+    ({ code, message, data, savedProvider, currentProvider }) => {
+      expect(
+        policy.classifyFailure(
+          { code, message, data },
+          {
+            ...context,
+            effectiveCodexProviderId: 'openai'
+          }
+        )
+      ).toEqual({
+        disposition: 'authoritative',
+        reason: 'codex-provider-mismatch',
+        providers: { savedProvider, currentProvider }
+      })
+    }
+  )
 })

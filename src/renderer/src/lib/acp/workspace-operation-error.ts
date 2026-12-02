@@ -1,4 +1,5 @@
 import {
+  CODEX_HISTORY_REPLAY_DESTINATION_CHANGED,
   CODEX_SESSION_PROVIDER_MISMATCH,
   MODEL_HTTP_DESTINATION_NOT_ALLOWED,
   parseApplicationCommandError,
@@ -28,6 +29,11 @@ const capturedErrorDetail = (raw: unknown): string => {
 }
 
 type ProviderTarget = { providerId: string; model?: string }
+type CodexResumeRecovery =
+  | CodexSessionProviderMismatchParameters
+  | {
+      recoverableTransport?: never
+    }
 
 type OperationDiagnostic = {
   occurredAt: number
@@ -56,7 +62,7 @@ const reportWorkspaceElicitationFailure = (
 // Keep the Session identity so an asynchronous rejection cannot appear in another conversation.
 const useWorkspaceOperationErrors = create<{
   contextResets: Record<string, boolean>
-  codexResumeRecoveries: Record<string, CodexSessionProviderMismatchParameters>
+  codexResumeRecoveries: Record<string, CodexResumeRecovery>
   failures: Record<string, ClassifiedFailure>
   errors: Record<string, string>
   providerValidations: Record<string, ProviderValidationSnapshot>
@@ -72,10 +78,9 @@ const useWorkspaceOperationErrors = create<{
   diagnostics: {}
 }))
 
-const readCodexResumeRecovery = (
-  error: unknown
-): CodexSessionProviderMismatchParameters | undefined => {
+const readCodexResumeRecovery = (error: unknown): CodexResumeRecovery | undefined => {
   const command = parseApplicationCommandError(error)
+  if (command?.code === CODEX_HISTORY_REPLAY_DESTINATION_CHANGED) return {}
   return command?.code === CODEX_SESSION_PROVIDER_MISMATCH
     ? parseCodexSessionProviderMismatchParameters(command.parameters)
     : undefined

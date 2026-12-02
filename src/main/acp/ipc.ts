@@ -130,16 +130,18 @@ const registerAcpIpcHandlerSet = (
       continuation: undefined,
       suppressUserMessage: undefined
     }
-    return stateCommand(
-      workflows.sendPrompt(
-        canSatisfyHumanApproval(callerContextForEvent(_event))
-          ? withNotebookUserOperation(rendererRequest, {
-              assertCurrent: () => {
-                if (lease.signal.aborted || !lease.isCurrent() || _event.sender?.isDestroyed())
-                  throw new Error('Notebook user operation expired.')
-              }
-            })
-          : rendererRequest
+    return acpSessionAdmissionIpcResult(() =>
+      stateCommand(
+        workflows.sendPrompt(
+          canSatisfyHumanApproval(callerContextForEvent(_event))
+            ? withNotebookUserOperation(rendererRequest, {
+                assertCurrent: () => {
+                  if (lease.signal.aborted || !lease.isCurrent() || _event.sender?.isDestroyed())
+                    throw new Error('Notebook user operation expired.')
+                }
+              })
+            : rendererRequest
+        )
       )
     )
   })

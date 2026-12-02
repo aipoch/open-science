@@ -31,6 +31,10 @@ import type {
   AcpSteerFollowUpResult,
   ElicitationResponse
 } from '../../shared/acp'
+import {
+  ApplicationCommandError,
+  CODEX_HISTORY_REPLAY_DESTINATION_CHANGED
+} from '../../shared/application-command-contract'
 import { MAX_ACP_RUNTIME_EVENTS } from '../../shared/acp'
 import type { AgentUserChoiceRequest, AgentUserChoiceResult } from '../../shared/elicitation'
 import type { ResolvedReasoningEffort } from '@aipoch/providers'
@@ -232,6 +236,7 @@ class AcpRuntimeCoordinator {
   private readonly activeRootAdmissions = new Map<string, RootAdmissionLease>()
   private promptAdmissionGuard?: (sessionId: string) => Promise<void>
   private promptDispatchAdmissionGuard?: PromptAdmissionGuard
+  private historyReplayDestinationGuard?: AcpRuntimeCallbacks['assertHistoryReplayDestination']
   private sessionResumeObserver?: (
     request: AcpResumeSessionRequest,
     response: AcpCreateSessionResponse
@@ -1323,6 +1328,12 @@ class AcpRuntimeCoordinator {
     this.promptDispatchAdmissionGuard = guard
   }
 
+  setHistoryReplayDestinationGuard(
+    guard: NonNullable<AcpRuntimeCallbacks['assertHistoryReplayDestination']>
+  ): void {
+    this.historyReplayDestinationGuard = guard
+  }
+
   setSessionResumeObserver(
     observer: (
       request: AcpResumeSessionRequest,
@@ -1826,7 +1837,9 @@ class AcpRuntimeCoordinator {
       }
       if (
         error instanceof SessionPromptAdmissionError ||
-        error instanceof DelegateMessagePreAcceptanceError
+        error instanceof DelegateMessagePreAcceptanceError ||
+        (error instanceof ApplicationCommandError &&
+          error.code === CODEX_HISTORY_REPLAY_DESTINATION_CHANGED)
       )
         throw error
       throw new DelegateMessagePreAcceptanceError(
@@ -2825,6 +2838,8 @@ class AcpRuntimeCoordinator {
     const runtime = this.createRuntime(
       {
         onStateChanged: (snapshot) => this.handleRuntimeState(runtime, snapshot),
+        assertHistoryReplayDestination: async (sessionId, projectId, destination) =>
+          this.historyReplayDestinationGuard?.(sessionId, projectId, destination),
         ...(this.callbacks.onEvent
           ? {
               onEvent: (event: AcpRuntimeEvent) => {

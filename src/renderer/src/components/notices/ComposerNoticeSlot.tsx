@@ -1,3 +1,4 @@
+import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { providerErrorExcerpt } from '@aipoch/providers/errors'
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -113,7 +114,12 @@ const ComposerFailureNoticeSlot = ({
           current.source === 'session' &&
           current.failure.diagnostics.protocol
         ? t('This turn was interrupted. Resume to continue.')
-        : t(presentation.descriptionKey)
+        : current.failure.reason === 'configuration/codex-session-transport-mismatch' &&
+            isRemoteWebSurface()
+          ? t(
+              'Open this conversation on the computer running Open-Science to restore its original connection. Your chat history and draft will be kept.'
+            )
+          : t(presentation.descriptionKey)
   const diagnostics = formatNoticeDiagnostics(current, title, description)
   const diagnosticFields = Object.entries(current.failure.diagnostics).filter(
     ([key, value]) =>

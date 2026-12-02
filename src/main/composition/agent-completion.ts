@@ -39,7 +39,10 @@ import { type SessionAuxiliaryTurnUsageRecord } from '../session-persistence/aux
 import { createPersistedClaudeReplayPreparer } from '../session-persistence/claude-replay'
 import type { SessionPersistenceCommands } from '../session-persistence/coordinator'
 import { createDefaultSessionRepository } from '../session-persistence/ipc'
-import { completeRuntimeAttachmentRecovery } from '../session-persistence/runtime-attachment-recovery'
+import {
+  assertCodexHistoryReplayDestination,
+  completeRuntimeAttachmentRecovery
+} from '../session-persistence/runtime-attachment-recovery'
 import { SettingsService } from '../settings/service'
 import { SideChatRuntimeOwner } from '../side-chat/runtime-owner'
 import { SpecialistService } from '../specialist/service'
@@ -172,6 +175,12 @@ export async function composeAgentWorkflows({
   runtime.setPromptDispatchAdmissionGuard((sessionId, dispatch, requireAvailable) =>
     archiveCoordinator.withSessionDeletionAdmissionById(sessionId, dispatch, requireAvailable)
   )
+  runtime.setHistoryReplayDestinationGuard(async (sessionId, projectId, destination) => {
+    assertCodexHistoryReplayDestination(
+      await sessionRepository.loadSession(projectId, sessionId, true),
+      destination
+    )
+  })
   const codeReconstructionLog = createLogger('artifacts:code-reconstruction')
   const codeReconstructionRunner = await modules.add(
     {
@@ -216,10 +225,22 @@ export async function composeAgentWorkflows({
       loadSession: (projectId, sessionId) => sessionRepository.loadSession(projectId, sessionId),
       prepareRuntimeResume: (projectId, sessionId) =>
         sessionPersistenceCoordinator.prepareRuntimeResume(projectId, sessionId),
-      completeRuntimeAttachment: async (projectId, sessionId, attached) => {
+      completeRuntimeAttachment: async (projectId, sessionId, attached, confirmHistoryReplay) => {
+        const destination = runtime.captureSessionBackend(sessionId)?.codexHistoryReplayDestination
+        if (confirmHistoryReplay && !destination)
+          throw new Error(
+            'The model service for conversation history replay could not be verified.'
+          )
         await sessionPersistenceCoordinator.mutateRuntimeSession(
           { projectId, sessionId },
-          (current) => completeRuntimeAttachmentRecovery(current, attached)
+          (current) => {
+            if (!confirmHistoryReplay) assertCodexHistoryReplayDestination(current, destination)
+            return completeRuntimeAttachmentRecovery(
+              current,
+              attached,
+              confirmHistoryReplay ? destination : undefined
+            )
+          }
         )
       }
     },
