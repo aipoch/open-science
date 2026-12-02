@@ -7227,6 +7227,7 @@
     "Arabic": "阿拉伯文",
     "Hindi": "印地文",
     "Annotations stay in the original PDF. Links are retained in the translated PDF.": "批註保留在原版 PDF 中，連結保留在譯版 PDF 中。",
+    "Some links or bookmarks are unavailable in the translated PDF. They remain in the original.": "譯文 PDF 中的部分連結或書籤無法使用，可在原文中查看。",
     "Paragraph markers": "段落標記",
     "Text translation complete": "文字翻譯完成",
     "Some passages retain the original text. View their translations in the sidebar.": "部分段落保留原文，譯文可在側欄查看。",

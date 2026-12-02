@@ -7557,6 +7557,7 @@
     "Arabic": "Árabe",
     "Hindi": "Hindi",
     "Annotations stay in the original PDF. Links are retained in the translated PDF.": "Las anotaciones permanecen en el PDF original. Los enlaces se conservan en el PDF traducido.",
+    "Some links or bookmarks are unavailable in the translated PDF. They remain in the original.": "Algunos enlaces o marcadores no están disponibles en el PDF traducido. Se conservan en el original.",
     "Paragraph markers": "Marcadores de párrafo",
     "Text translation complete": "Traducción del texto completada",
     "Some passages retain the original text. View their translations in the sidebar.": "Algunos pasajes conservan el texto original. Sus traducciones están disponibles en la barra lateral.",

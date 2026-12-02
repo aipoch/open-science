@@ -7225,6 +7225,7 @@
     "Arabic": "아랍어",
     "Hindi": "힌디어",
     "Annotations stay in the original PDF. Links are retained in the translated PDF.": "주석은 원본 PDF에 유지됩니다. 링크는 번역된 PDF에도 유지됩니다.",
+    "Some links or bookmarks are unavailable in the translated PDF. They remain in the original.": "번역된 PDF에서는 일부 링크나 북마크를 사용할 수 없습니다. 원본 PDF에는 그대로 남아 있습니다.",
     "Paragraph markers": "문단 표시",
     "Text translation complete": "텍스트 번역 완료",
     "Some passages retain the original text. View their translations in the sidebar.": "일부 문단은 원문으로 유지됩니다. 번역은 사이드바에서 확인할 수 있습니다.",
