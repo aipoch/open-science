@@ -60,6 +60,7 @@
 - Die Eingabe mit einer Eingabemethode lässt das Eingabefeld nicht mehr in einem festhängenden Zustand: Die Eingabetaste sendet die Nachricht, statt einen Zeilenumbruch einzufügen, und eingefügter und danach ergänzter Text wird beim Senden nicht mehr abgeschnitten. (#4844)
 - Während die App auf eine Antwort wartet, verschwindet das Eingabefeld nicht mehr unter einem leeren Overlay oder einem verrutschten Größenänderungsgriff. Die Anfragekarte erscheint, sobald sie dargestellt werden kann, der Entwurf bleibt bis dahin sichtbar, und der Griff verschwindet, wenn es nichts zu vergrößern gibt. (#4847)
 - Wenn der Agent ein Artefakt veröffentlicht und die Anfrage abgelehnt wird, nennt der Grund nun den Quellmodus des Artefakts, den Dateinamen und die optionalen Literaturfelder, sodass der Agent den Aufruf einmal korrigieren kann, statt dieselbe ungültige Anfrage erneut zu senden. Eine abgelehnte Anfrage erreicht den Schreibvorgang dennoch nie. (#4856)
+- Wird ein PDF angehängt, während bereits ein Dokument gelesen wird, erscheinen nicht mehr zwei Überschriften „Lesen“: Die mit der Sitzung verknüpften Dokumente und der vom Entwurf vorgeschlagene PDF teilen sich nun eine horizontal scrollbare Zeile, und eine Bedienung behält die wartenden PDFs als Anhänge bei, statt sie zu verknüpfen. (#4858)
 
 ## 🙏 Danksagungen
 

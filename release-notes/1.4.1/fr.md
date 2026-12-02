@@ -60,6 +60,7 @@
 - La saisie au moyen d'une méthode d'entrée ne laisse plus le compositeur dans un état bloqué : Entrée envoie le message au lieu d'insérer un saut de ligne, et un texte collé puis complété n'est plus tronqué à l'envoi. (#4844)
 - Pendant que l'application attend une réponse, le compositeur ne disparaît plus sous une surcouche vide ni sous une poignée de redimensionnement égarée. La carte de requête apparaît dès qu'elle peut être affichée, le brouillon reste visible entre-temps, et la poignée disparaît lorsqu'il n'y a rien à redimensionner. (#4847)
 - Lorsque l'Agent publie un artefact et que la requête est rejetée, le motif nomme désormais le mode de source de l'artefact, le nom du fichier et les champs de littérature facultatifs, si bien que l'Agent peut corriger l'appel une seule fois au lieu d'envoyer de nouveau la même requête invalide. Une requête rejetée n'atteint toujours pas l'écriture. (#4856)
+- Joindre un PDF alors qu'un document est déjà en cours de lecture n'affiche plus deux en-têtes « Lecture » : les documents liés à la session et le PDF suggéré par le brouillon partagent désormais une seule ligne défilable horizontalement, et une commande conserve les PDF en attente comme pièces jointes au lieu de les lier. (#4858)
 
 ## 🙏 Remerciements
 

@@ -60,6 +60,7 @@
 - Escribir con un método de entrada ya no deja el compositor en un estado bloqueado: Enter envía el mensaje en lugar de insertar un salto de línea, y el texto pegado y luego ampliado ya no se corta al enviarse. (#4844)
 - Mientras la aplicación espera una respuesta, el compositor ya no desaparece bajo una superposición vacía ni bajo un asa de redimensionamiento suelta. La tarjeta de la solicitud aparece en cuanto se puede renderizar, el borrador sigue visible mientras tanto y el asa desaparece cuando no hay nada que redimensionar. (#4847)
 - Cuando el agente publica un artefacto y la solicitud se rechaza, el motivo ahora nombra el modo de origen del artefacto, el nombre del archivo y los campos opcionales del resumen bibliográfico, de modo que el agente pueda corregir la llamada una vez en lugar de enviar otra vez la misma solicitud no válida. Una solicitud rechazada sigue sin llegar nunca a la escritura. (#4856)
+- Adjuntar un PDF mientras ya se está leyendo un documento ya no muestra dos encabezados "Lectura": los documentos vinculados a la sesión y el PDF que sugiere el borrador comparten ahora una sola fila con desplazamiento horizontal, y un control mantiene los PDF pendientes como archivos adjuntos en lugar de vincularlos. (#4858)
 
 ## 🙏 Agradecimientos
 

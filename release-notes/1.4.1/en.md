@@ -60,6 +60,7 @@
 - Typing with an input method no longer leaves the composer in a stuck state: Enter sends the message instead of inserting a newline, and text that was pasted and then extended is no longer cut off when it is sent. (#4844)
 - While the app waits for an answer, the composer no longer vanishes under an empty overlay or a stray resize handle. The request card appears as soon as it can be rendered, the draft stays visible in the meantime, and the handle disappears when there is nothing to resize. (#4847)
 - When the Agent publishes an artifact and the request is rejected, the reason now names the artifact's source mode, the file name, and the optional literature fields, so the Agent can correct the call once instead of sending the same invalid request again. A rejected request still never reaches the write. (#4856)
+- Attaching a PDF while you are already reading a document no longer shows two Reading headers: the conversation's linked documents and the draft's own PDF suggestion now share one scrollable row, and one control keeps the pending PDFs as attachments instead of linking them. (#4858)
 
 ## 🙏 Acknowledgements
 
