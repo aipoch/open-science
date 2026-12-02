@@ -1123,44 +1123,13 @@ export async function generateReflow(
         p.FPDF_ClosePage(nativePage)
       }
     }
-    const isolateJoined =
-      cropPass > 0 &&
-      localLinkRetry &&
-      retainedPages.size &&
-      [...retainedPages].every((n) => retainedLinkPages.has(n)) &&
-      !sourceLinks.unsafePages.size &&
-      !nativeRetention.pages.size
-    if (isolateJoined) {
-      input = {
-        ...input,
-        units: input.units.map((u, i) => {
-          if (
-            !u.fragments.some((f) => retainedPages.has(f.pageNumber)) ||
-            !u.fragments.some((f) => !retainedPages.has(f.pageNumber))
-          )
-            return u
-          if (u.source !== u.translation)
-            layoutFailures.push({
-              unitIndex: i,
-              code: 'annotations',
-              phase: 'planning',
-              pageNumbers: [...new Set(u.fragments.map((f) => f.pageNumber))],
-              fragmentCount: u.fragments.length
-            })
-          return { ...u, translation: u.source, kind: 'visual' }
-        })
-      }
-    }
     // Copy unsafe pages intact. Extend the fallback across joined paragraphs so
     // their source text cannot also be emitted on a neighboring reflowed page.
     let previousSize
     do {
       previousSize = retainedPages.size
       for (const unit of input.units)
-        if (
-          !(isolateJoined && unit.source === unit.translation) &&
-          unit.fragments.some((fragment) => retainedPages.has(fragment.pageNumber))
-        )
+        if (unit.fragments.some((fragment) => retainedPages.has(fragment.pageNumber)))
           for (const fragment of unit.fragments) retainedPages.add(fragment.pageNumber)
     } while (retainedPages.size !== previousSize)
     for (const number of retainedPages) changedPages.delete(number)

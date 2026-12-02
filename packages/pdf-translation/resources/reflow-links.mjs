@@ -1148,12 +1148,13 @@ export function mapReflowLinks(
   // surviving child. Recompute indices and visible-descendant counts after pruning.
   if (optionalTargets && mappedOutlines.some((o) => o.destination && !o.target)) {
     const kept = new Set(),
+      originalParents = new Set(mappedOutlines.map((o) => o.parent)),
       visible = new Map(),
       indices = new Map()
     for (let i = mappedOutlines.length - 1; i >= 0; i--) {
       const o = mappedOutlines[i],
         children = visible.get(i) ?? 0
-      if (!o.target && !children) continue
+      if (!o.target && !children && (o.destination || originalParents.has(i))) continue
       kept.add(i)
       const closed = o.style.Count?.asNumber() < 0
       o.style = { ...o.style }

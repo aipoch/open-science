@@ -1060,7 +1060,7 @@ it('drops only unresolved navigation on copied pages and prunes dangling named d
   pdf.catalog.set(PDFName.of('OpenAction'), pdf.context.obj(lost))
   link(pdf, 2, [40, 435, 70, 455], { Dest: lostName })
   link(pdf, 2, [72, 435, 100, 455], { Dest: good })
-  const root = pdf.context.obj({ Type: 'Outlines', Count: 4 }),
+  const root = pdf.context.obj({ Type: 'Outlines', Count: 5 }),
     rootRef = pdf.context.register(root)
   const parent = pdf.context.obj({
       Title: PDFString.of('Group'),
@@ -1070,7 +1070,11 @@ it('drops only unresolved navigation on copied pages and prunes dangling named d
     }),
     pr = pdf.context.register(parent)
   root.set(PDFName.of('First'), pr)
-  root.set(PDFName.of('Last'), pr)
+  const label = pdf.context.register(
+    pdf.context.obj({ Title: PDFString.of('Standalone label'), Parent: rootRef, Prev: pr })
+  )
+  parent.set(PDFName.of('Next'), label)
+  root.set(PDFName.of('Last'), label)
   const group = pdf.context.obj({ Title: PDFString.of('Becomes empty'), Parent: pr, Count: 1 }),
     groupRef = pdf.context.register(group),
     a = pdf.context.obj({ Title: PDFString.of('Old leaf'), Parent: groupRef, Dest: lost }),
@@ -1098,7 +1102,7 @@ it('drops only unresolved navigation on copied pages and prunes dangling named d
     expect(await doc.getDestination('unmappable-view')).toBeNull()
     expect(await doc.getOpenAction()).toBeNull()
     const outline = await doc.getOutline()
-    expect(outline?.map((o) => o.title)).toEqual(['Group'])
+    expect(outline?.map((o) => o.title)).toEqual(['Group', 'Standalone label'])
     expect(outline![0].dest).toBeNull()
     expect(outline![0].items.map((o) => o.title)).toEqual(['Good leaf'])
     const annotations = await (await doc.getPage(2)).getAnnotations()
