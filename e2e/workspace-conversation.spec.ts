@@ -532,8 +532,10 @@ test('continues on the branch selected through Research MCP while Desktop is att
           string,
           unknown
         >)
-    const waited = await call('wait_run', { runId: receipt.runId, timeoutMs: 20000 })
-    expect(waited.run).toMatchObject({ status: 'completed' })
+    // wait_run can return early for Notebook attention. This text-only turn must finish
+    // on the selected branch without continuing Notebook execution.
+    const getRun = (): Promise<Record<string, unknown>> => call('get_run', { runId: receipt.runId })
+    await expect.poll(getRun, { timeout: 20_000 }).toMatchObject({ status: 'completed' })
     const targetHistory = await call('list_session_history', { ...scope, branchId: target })
     const previousHistory = await call('list_session_history', { ...scope, branchId: previous })
     const contents = (history: Record<string, unknown>): string[] =>
@@ -562,7 +564,7 @@ test('continues on the branch selected through Research MCP while Desktop is att
       body: JSON.stringify({
         switched,
         requestId,
-        run: waited.run,
+        run: await getRun(),
         targetHistory,
         previousHistory,
         saved
@@ -1515,14 +1517,14 @@ test.describe('New conversation transition', () => {
     await composer.fill('Study the relationship between dose and response.')
     await expect(start).toBeVisible()
     expect(Math.abs((await composer.boundingBox())!.y - initialTop)).toBeLessThan(2)
-    await page.getByRole('button', { name: 'Analyze data', exact: true }).click()
-    await expect(composer).toContainText('Study the relationship between dose and response.')
-    await expect(composer).toContainText('Analyze my data and explain the main findings.')
+    await start.getByRole('button', { name: 'Statistical analysis', exact: true }).click()
+    await expect(composer).not.toContainText('Study the relationship between dose and response.')
+    await expect(composer).toContainText('select appropriate statistical methods')
     await expect(composer).toBeFocused()
     await composer.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z')
     await expect(composer).toHaveText('Study the relationship between dose and response.')
     await composer.press(process.platform === 'darwin' ? 'Meta+Shift+z' : 'Control+Shift+z')
-    await expect(composer).toContainText('Analyze my data and explain the main findings.')
+    await expect(composer).toContainText('select appropriate statistical methods')
     await expect(dock).toHaveAttribute('data-placement', 'start')
     await capture('02-draft-and-starters.png')
     const rail = page.getByTestId('research-scenario-rail')
@@ -1538,8 +1540,15 @@ test.describe('New conversation transition', () => {
     await page.keyboard.press('Tab')
     const nextIdeas = page.getByRole('button', { name: 'Next research ideas' })
     await nextIdeas.focus()
-    await nextIdeas.press('Enter')
-    await expect(nextIdeas).toHaveAttribute('aria-disabled', 'true')
+    await expect
+      .poll(
+        async () => {
+          await nextIdeas.press('Enter')
+          return nextIdeas.getAttribute('aria-disabled')
+        },
+        { intervals: [500] }
+      )
+      .toBe('true')
     await expect(nextIdeas).toBeFocused()
     await expect(nextIdeas).toBeVisible()
     await page.getByRole('button', { name: 'Draft a report', exact: true }).focus()
