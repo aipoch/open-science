@@ -27,8 +27,12 @@ const MAX_WAITING_READS = 32
 const MAX_TEMP_BYTES = 1024 * 1024 * 1024
 const IDLE_MS = 60_000
 const LIFETIME_MS = 300_000
-const EXECUTION_DEADLINE_MS = 15 * 60_000
+const LOCAL_EXECUTION_DEADLINE_MS = 60_000
+// Allow two minutes for the writer and one more for cleanup and result publication.
+const PDF_EXECUTION_DEADLINE_MS = 3 * 60_000
 const SHUTDOWN_CLEANUP_MS = 1_000
+
+type Dispatch = (args: readonly unknown[], executionSignal?: AbortSignal) => Promise<unknown>
 
 type Transfer = {
   id: string
@@ -75,7 +79,7 @@ export class RuntimePayloadTransfers {
     caller: CallerContext,
     lease: ApplicationCallerLease,
     options: RuntimePayloadOptions,
-    dispatch: (args: readonly unknown[]) => Promise<unknown>
+    dispatch: Dispatch
   ): Promise<unknown> {
     const read = !options.transfer && RUNTIME_PAYLOAD_READ_CHANNELS.has(channel)
     this.authorize(caller, lease)
@@ -124,7 +128,7 @@ export class RuntimePayloadTransfers {
     caller: CallerContext,
     lease: ApplicationCallerLease,
     options: RuntimePayloadOptions,
-    dispatch: (args: readonly unknown[]) => Promise<unknown>
+    dispatch: Dispatch
   ): Promise<unknown> {
     this.authorize(caller, lease)
     if (!RUNTIME_PAYLOAD_CHANNELS.has(channel)) {
@@ -198,6 +202,7 @@ export class RuntimePayloadTransfers {
           this.reserve(entry, MAX_RUNTIME_PAYLOAD_BYTES)
           const uploaded = await this.readUploadedArguments(entry, caller, byteLength)
           if (!Array.isArray(uploaded)) throw new Error('Invalid uploaded command arguments.')
+          await this.removeFile(entry)
           return this.execute(entry, caller, uploaded, dispatch)
         })
       } catch (error) {
@@ -423,20 +428,26 @@ export class RuntimePayloadTransfers {
     entry: Transfer,
     caller: CallerContext,
     args: readonly unknown[],
-    dispatch: (args: readonly unknown[]) => Promise<unknown>
+    dispatch: Dispatch
   ): Promise<unknown> {
     this.authorize(caller, entry.lease, entry)
     clearTimeout(entry.lifetimeTimer)
     entry.mode = 'executing'
     entry.dispatched = true
+    const execution = new AbortController()
     const cancellation = Promise.withResolvers<never>()
     const cancelled = this.writeUnconfirmed()
     entry.cancelExecution = () => cancellation.reject(cancelled)
+    const deadlineMs =
+      entry.channel === 'pdf-translation:generate-pdf'
+        ? PDF_EXECUTION_DEADLINE_MS
+        : LOCAL_EXECUTION_DEADLINE_MS
     const deadline = setTimeout(() => {
       void this.release(entry, 'execution-deadline').catch(() =>
         logger.warn('temporary payload cleanup failed')
       )
-    }, EXECUTION_DEADLINE_MS)
+      execution.abort()
+    }, deadlineMs)
     deadline.unref()
 
     let result: unknown
@@ -445,7 +456,7 @@ export class RuntimePayloadTransfers {
       // longer needs the transfer file, so cancellation can free capacity without awaiting it.
       const operation = (async () => {
         try {
-          return await dispatch(args)
+          return await dispatch(args, execution.signal)
         } catch (error) {
           if (!entry.closed && entry.lease.isCurrent() && caller.isAuthorizationCurrent())
             throw error
@@ -524,6 +535,14 @@ export class RuntimePayloadTransfers {
     const root = await (this.root ??= this.createRoot())
     entry.path = join(root, entry.id)
     entry.file = await open(entry.path, 'wx+', 0o600)
+  }
+
+  private async removeFile(entry: Transfer): Promise<void> {
+    await entry.file?.close()
+    entry.file = undefined
+    if (!entry.path) return
+    await rm(entry.path, { force: true })
+    entry.path = undefined
   }
 
   private async createRoot(): Promise<string> {
@@ -614,8 +633,7 @@ export class RuntimePayloadTransfers {
     entry.lease.signal.removeEventListener('abort', entry.abort)
     entry.releasing = (async () => {
       await entry.pending.catch(() => undefined)
-      await entry.file?.close()
-      if (entry.path) await rm(entry.path, { force: true })
+      await this.removeFile(entry)
       this.reservedBytes -= entry.bytes
       this.entries.delete(entry.id)
       if (this.documents.get(entry.lease) === entry) this.documents.delete(entry.lease)
