@@ -111,6 +111,7 @@
     "src/main/database/migrations/0059-session-history.ts",
     "src/main/database/image-generation-usage.test.ts",
     "src/main/database/migrations/0060-image-models.ts",
+    "src/main/database/migrations/0061-background-result-continuation-origin.ts",
     "src/main/database/image-task-provenance.test.ts"
   ],
   "interfacePaths": [

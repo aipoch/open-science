@@ -2,7 +2,6 @@ import type {
   BackgroundResultDelivery,
   ProjectBackgroundActivityChangedEvent
 } from '../../shared/background-result-delivery'
-import type { JobSummary } from '../../shared/compute'
 import { createAcpRuntime } from '../acp/runtime-composition'
 import {
   shouldPersistSessionAgentConfiguration,
@@ -21,6 +20,7 @@ import { BackgroundResultDeliveryOwner } from '../background-result-delivery/own
 import { BackgroundResultDeliveryRepository } from '../background-result-delivery/repository'
 import {
   resolveBackgroundResultSources,
+  type BackgroundResultOrigin,
   type ResolvedBackgroundResultSource
 } from '../background-result-delivery/source-resolver'
 import { toJobSummary } from '../compute/ipc'
@@ -86,7 +86,8 @@ export async function composeBackgroundResults({
           projectId: group.projectId,
           sessionId: group.sessionId,
           workspaceCwd: '',
-          runIds: group.sources.map(({ sourceId }) => sourceId)
+          runIds: [...group.runIds],
+          deferImages: true
         })
         return state.runs
       },
@@ -105,11 +106,18 @@ export async function composeBackgroundResults({
                   .catch(() => null)
                 return [
                   sourceId,
-                  await toJobSummary(job, host?.displayName ?? job.provider_id, resolveDataRoot())
+                  {
+                    ...(await toJobSummary(
+                      job,
+                      host?.displayName ?? job.provider_id,
+                      resolveDataRoot()
+                    )),
+                    producerRunId: job.producer_run_id
+                  }
                 ] as const
               })
             )
-          ).filter((entry): entry is readonly [string, JobSummary] => entry !== undefined)
+          ).filter((entry) => entry !== undefined)
         )
     })
   const backgroundResultDelivery: BackgroundResultDeliveryOwner = await modules.add(
@@ -135,6 +143,7 @@ export async function composeBackgroundResults({
         text: string
         deliveryIds: readonly string[]
         continuationMessageId: string
+        origin?: BackgroundResultOrigin
       }) => {
         let settleAdmitted!: () => void
         let rejectAdmission!: (error: unknown) => void
@@ -200,11 +209,7 @@ export async function composeBackgroundResults({
               })
             }
             const response = await runtime.sendApplicationPrompt(
-              buildAgentResultContinuationPrompt(session, {
-                sessionId: request.sessionId,
-                text: request.text,
-                continuationMessageId: request.continuationMessageId
-              }),
+              buildAgentResultContinuationPrompt(session, request),
               {
                 kind: 'application',
                 feature: 'background-results',
@@ -234,6 +239,7 @@ export async function composeBackgroundResults({
         sessionId: string
         continuationMessageId: string
         deliveryIds: readonly string[]
+        match?: 'covering'
       }) => {
         const projectId = await getSessionPersistenceCoordinator().sessionProjectId(
           request.sessionId

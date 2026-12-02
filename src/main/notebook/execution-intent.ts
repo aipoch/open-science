@@ -46,8 +46,13 @@ export class NotebookExecutionIntent {
 
   constructor(
     readonly scope: NotebookExecutionIntentScope,
-    private readonly onRefused?: (intent: NotebookExecutionIntent) => void
+    private readonly onRefused?: (intent: NotebookExecutionIntent) => void,
+    readonly refusalScope: 'session' | 'turn' = 'session'
   ) {}
+
+  get canInheritForBackgroundResult(): boolean {
+    return !this.refusal && !this.userPreparationPending && !this.hasPendingUserMemoryRecheck
+  }
 
   get refusalId(): string | undefined {
     return this.refusal?.id
@@ -347,6 +352,9 @@ export class NotebookExecutionIntentOwner {
   }
 
   bind(scope: NotebookExecutionIntentScope, intent: NotebookExecutionIntent): void {
+    // A result delivery without live authority still needs a concrete denied credential.
+    // Binding that credential must not replace the user's Session execution state.
+    if (intent.refusalScope === 'turn') return
     this.register(scope, intent)
     const key = JSON.stringify([scope.projectId, scope.sessionId])
     const previous = this.currentIntents.get(key)

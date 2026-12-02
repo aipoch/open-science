@@ -48,7 +48,9 @@ describe('BackgroundResultDelivery migration', () => {
       'claimExpiresAt',
       'continuationMessageId',
       'createdAt',
-      'updatedAt'
+      'updatedAt',
+      'continuationOriginKey',
+      'continuationBatchSize'
     ])
 
     const indexes = await client.$queryRawUnsafe<Array<{ name: string }>>(`

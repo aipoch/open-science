@@ -35,6 +35,8 @@ export type BackgroundResultDelivery = BackgroundResultSourceRef &
     claimToken?: string
     claimExpiresAt?: number
     continuationMessageId?: string
+    continuationOriginKey?: string
+    continuationBatchSize?: number
     createdAt: number
     updatedAt: number
     // Immutable cancellation failure facts, captured in the operation settlement transaction.

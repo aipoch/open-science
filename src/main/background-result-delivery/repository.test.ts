@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import type { PrismaClient } from '@prisma/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { BackgroundResultDeliveryOwner } from './owner'
+import { BackgroundResultDeliveryOwner, type BackgroundResultDeliveryOwnerOptions } from './owner'
+import { hasSavedAgentResultContinuation } from './continuation'
 
 import type {
   BackgroundResultDelivery,
@@ -132,6 +133,163 @@ describe('BackgroundResultDeliveryRepository', () => {
       vi.restoreAllMocks()
     }
   })
+
+  it.each([
+    { sameOrigin: false, promptWritten: false },
+    { sameOrigin: true, promptWritten: false },
+    { sameOrigin: false, promptWritten: true }
+  ])(
+    'recovers after direct observation removes a batch member (same origin: $sameOrigin, prompt written: $promptWritten)',
+    async ({ sameOrigin, promptWritten }) => {
+      const remaining = localRun('run-remaining')
+      const observed = localRun('run-observed')
+      await repository.enqueue(remaining)
+      await repository.enqueue(observed)
+      const origin = {
+        projectId: remaining.projectId,
+        sessionId: remaining.sessionId,
+        agentFrameId: 'frame-1',
+        messageBranchId: 'branch-1',
+        promptMessageId: 'user-prompt'
+      }
+      let writtenMessageId: string | undefined
+      const sendContinuation = vi.fn<BackgroundResultDeliveryOwnerOptions['sendContinuation']>(
+        (request) => ({
+          admitted: Promise.resolve(),
+          // The runtime rejects a different payload for an already saved application message.
+          result:
+            request.continuationMessageId === writtenMessageId
+              ? Promise.reject(new Error('Application prompt conflicts with its durable message'))
+              : Promise.resolve({
+                  stopReason: 'end_turn',
+                  continuationMessageId: request.continuationMessageId
+                })
+        })
+      )
+      sendContinuation.mockImplementationOnce((request) => {
+        if (promptWritten) writtenMessageId = request.continuationMessageId
+        return {
+          admitted: Promise.resolve(),
+          result: Promise.reject(
+            new Error(
+              promptWritten ? 'Provider stopped before replying' : 'Could not save the message'
+            )
+          )
+        }
+      })
+      const owner = new BackgroundResultDeliveryOwner({
+        repository,
+        resolveSources: async (rows) =>
+          rows.map((row) => ({
+            delivery: row,
+            availability: 'terminal',
+            activity: { ...row, active: false, needsAttention: false },
+            outcome: { runId: row.sourceId },
+            ...(row.sourceId === remaining.sourceId || sameOrigin ? { origin } : {})
+          })),
+        waitForAuthoritiesReady: async () => undefined,
+        sendContinuation,
+        isContinuationSaved: async () => sendContinuation.mock.calls.length === 2,
+        canStartSessionTurn: () => true
+      })
+      try {
+        await expect(owner.drainSession(remaining.sessionId)).resolves.toBe('queued')
+        expect(sendContinuation.mock.calls[0][0].origin).toEqual(sameOrigin ? origin : undefined)
+        await expect(owner.acknowledgeObserved(observed)).resolves.toBe('suppressed')
+        await expect(owner.acknowledgeObserved(observed)).resolves.toBe('suppressed')
+        await expect(owner.drainSession(remaining.sessionId)).resolves.toBe('consumed')
+        const retry = sendContinuation.mock.calls[1][0]
+        expect(retry.deliveryIds).toEqual(['local-run:run-remaining'])
+        expect(retry.origin).toEqual(sameOrigin ? origin : undefined)
+      } finally {
+        owner.dispose()
+      }
+    }
+  )
+
+  it.each(['before recovery', 'during source resolution'] as const)(
+    'settles the surviving batch member when the original reply was saved %s',
+    async (savedAt) => {
+      const observed = localRun('observed')
+      const remaining = localRun('remaining')
+      await repository.enqueue(observed)
+      await repository.enqueue(remaining)
+      let now = Date.now()
+      let replySaved = false
+      let finishFirst!: () => void
+      const firstResult = new Promise<void>((resolve) => {
+        finishFirst = resolve
+      })
+      const sendContinuation = vi.fn<BackgroundResultDeliveryOwnerOptions['sendContinuation']>(
+        ({ continuationMessageId }) => ({
+          admitted: Promise.resolve(),
+          result: Promise.resolve({ continuationMessageId, stopReason: 'end_turn' })
+        })
+      )
+      sendContinuation.mockImplementationOnce(({ continuationMessageId }) => ({
+        admitted: Promise.resolve(),
+        result: firstResult.then(() => ({ continuationMessageId, stopReason: 'end_turn' }))
+      }))
+      const owner = new BackgroundResultDeliveryOwner({
+        repository,
+        now: () => now,
+        claimLeaseMs: 1000,
+        resolveSources: async (rows) => {
+          if (rows.length === 1 && savedAt === 'during source resolution') replySaved = true
+          return rows.map((row) => ({
+            delivery: row,
+            availability: 'terminal',
+            activity: { ...row, active: false, needsAttention: false },
+            outcome: { runId: row.sourceId }
+          }))
+        },
+        sendContinuation,
+        waitForAuthoritiesReady: async () => undefined,
+        canStartSessionTurn: () => true,
+        isContinuationSaved: async (request) => {
+          if (!replySaved) return false
+          const original = sendContinuation.mock.calls[0][0]
+          return hasSavedAgentResultContinuation(
+            [
+              {
+                id: original.continuationMessageId,
+                role: 'user',
+                status: 'complete',
+                attribution: {
+                  kind: 'application',
+                  feature: 'background-results',
+                  purpose: 'agent-result-delivery',
+                  deliveryKey: `agent-result-delivery:${original.continuationMessageId}`,
+                  deliveryIds: original.deliveryIds
+                }
+              },
+              {
+                id: 'reply',
+                role: 'agent',
+                status: 'complete',
+                responseToMessageId: original.continuationMessageId
+              }
+            ],
+            request
+          )
+        }
+      })
+      const first = owner.drainSession(observed.sessionId)
+      try {
+        await vi.waitFor(() => expect(sendContinuation).toHaveBeenCalledTimes(1))
+        now += 1001
+        await expect(repository.recoverExpiredClaims(now)).resolves.toBe(2)
+        await expect(owner.acknowledgeObserved(observed)).resolves.toBe('suppressed')
+        if (savedAt === 'before recovery') replySaved = true
+        await expect(owner.drainSession(remaining.sessionId)).resolves.toBe('consumed')
+        expect(sendContinuation).toHaveBeenCalledTimes(1)
+      } finally {
+        finishFirst()
+        await first
+        owner.dispose()
+      }
+    }
+  )
 
   it('settles a local admission and terminal enqueue race as one pending fact', async () => {
     const source = localRun('run-race')

@@ -113,6 +113,7 @@ import { numericAndNullConstraintsMigration } from './migrations/0028-database-n
 import { computeHostExecutionModeMigration } from './migrations/0029-compute-host-execution-mode'
 import { contentVerificationObservationMigration } from './migrations/0036-content-verification-observation'
 import { backgroundResultDeliveryMigration } from './migrations/0034-background-result-delivery'
+import { backgroundResultContinuationOriginMigration } from './migrations/0061-background-result-continuation-origin'
 import {
   applySqliteMigrationOperations,
   type SqliteMigrationOperation
@@ -1083,6 +1084,16 @@ const MIGRATION_MANIFEST = [
       imageModelsMigration.statements,
       imageModelsMigration.verifiers,
       imageModelsMigration.operations
+    ),
+    backupOnApply: 'required',
+    backupRetention: 'retain'
+  },
+  {
+    ...backgroundResultContinuationOriginMigration,
+    checksum: checksumMigrationPayload(
+      backgroundResultContinuationOriginMigration.id,
+      backgroundResultContinuationOriginMigration.statements,
+      backgroundResultContinuationOriginMigration.verifiers
     ),
     backupOnApply: 'required',
     backupRetention: 'retain'

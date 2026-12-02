@@ -6,6 +6,7 @@ import type {
   BackgroundResultSourceRef
 } from '../../shared/background-result-delivery'
 import { BackgroundResultDeliveryOwner } from './owner'
+import type { ResolvedBackgroundResultSource } from './source-resolver'
 import { composeApplicationRuntime } from '../application-runtime'
 
 const delivery = (
@@ -75,7 +76,7 @@ const harness = (resolved: 'terminal' | 'not-ready' | 'missing' = 'terminal') =>
       sessions: { projectId: string; sessionId: string }[]
     }> => ({ complete: false, sessions: [] })
   )
-  const resolveSources = vi.fn(async () =>
+  const resolveSources = vi.fn(async (): Promise<ResolvedBackgroundResultSource[]> =>
     rows.map((row) => ({
       delivery: row,
       availability: resolved,
@@ -440,7 +441,8 @@ describe('BackgroundResultDeliveryOwner', () => {
     expect(isContinuationSaved).toHaveBeenCalledWith({
       sessionId: 'session-1',
       continuationMessageId: 'continuation-existing',
-      deliveryIds: ['local-run:run-1', 'local-run:run-2']
+      deliveryIds: ['local-run:run-1', 'local-run:run-2'],
+      match: 'covering'
     })
     expect(repository.consumeContinuation).toHaveBeenCalledWith(
       'session-1',
@@ -480,6 +482,39 @@ describe('BackgroundResultDeliveryOwner', () => {
       'continuation-existing'
     )
     owner.dispose()
+  })
+
+  it('keeps a retry readable when a legacy batch has no recorded authorization', async () => {
+    const { owner, repository, resolveSources, sendContinuation, isContinuationSaved } = harness()
+    const first = delivery('with-origin', { continuationMessageId: 'retry' })
+    repository.claimPending.mockResolvedValueOnce([first])
+    isContinuationSaved.mockResolvedValueOnce(false)
+    resolveSources.mockResolvedValueOnce([
+      {
+        delivery: first,
+        availability: 'terminal',
+        activity: { ...first, active: false, needsAttention: false },
+        outcome: { runId: first.sourceId, resultSummary: '42' },
+        origin: {
+          projectId: first.projectId,
+          sessionId: first.sessionId,
+          agentFrameId: 'root',
+          messageBranchId: 'branch',
+          promptMessageId: 'user-prompt'
+        }
+      }
+    ])
+    try {
+      await expect(owner.drainSession(first.sessionId)).resolves.toBe('consumed')
+      expect(sendContinuation).toHaveBeenCalledWith({
+        sessionId: first.sessionId,
+        text: expect.stringContaining('"resultSummary":"42"'),
+        deliveryIds: [first.id],
+        continuationMessageId: 'retry'
+      })
+    } finally {
+      owner.dispose()
+    }
   })
 
   it('builds the continuation only from transient resolved outcomes', async () => {

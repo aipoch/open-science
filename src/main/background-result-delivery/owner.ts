@@ -8,9 +8,11 @@ import type {
 } from '../../shared/background-result-delivery'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import type {
+  BackgroundResultOrigin,
   BackgroundResultPromptOutcome,
   ResolvedBackgroundResultSource
 } from './source-resolver'
+import type { ContinuationPreparation } from './repository'
 
 const log = createLogger('background-result-delivery')
 const reportRecoveryFailure = (error: unknown): void =>
@@ -42,7 +44,8 @@ type DeliveryRepository = {
   prepareContinuation(
     ids: readonly string[],
     claimToken: string,
-    continuationMessageId: string
+    continuationMessageId: string,
+    preparation?: ContinuationPreparation
   ): Promise<number>
   beginDispatch(
     ids: readonly string[],
@@ -86,11 +89,13 @@ type BackgroundResultDeliveryOwnerOptions = Readonly<{
     text: string
     deliveryIds: readonly string[]
     continuationMessageId: string
+    origin?: BackgroundResultOrigin
   }): ContinuationDispatch
   isContinuationSaved(request: {
     sessionId: string
     continuationMessageId: string
     deliveryIds: readonly string[]
+    match?: 'covering'
   }): Promise<boolean>
   canStartSessionTurn(sessionId: string): boolean | Promise<boolean>
   createId?: () => string
@@ -102,6 +107,15 @@ type BackgroundResultDeliveryOwnerOptions = Readonly<{
   maxDeliveryAttempts?: number
   onChanged?: (event: ProjectBackgroundActivityChangedEvent) => void
 }>
+
+const backgroundResultOriginKey = (origin: BackgroundResultOrigin): string =>
+  JSON.stringify([
+    origin.projectId,
+    origin.sessionId,
+    origin.agentFrameId,
+    origin.messageBranchId,
+    origin.promptMessageId
+  ])
 
 const buildDeliveryPrompt = (outcomes: readonly BackgroundResultPromptOutcome[]): string =>
   [
@@ -239,7 +253,8 @@ class BackgroundResultDeliveryOwner {
           (await this.options.isContinuationSaved({
             sessionId: source.sessionId,
             continuationMessageId: existing.continuationMessageId,
-            deliveryIds: members.map(({ id }) => id)
+            deliveryIds: members.map(({ id }) => id),
+            match: 'covering'
           }))
         ) {
           await this.options.repository.consumeContinuation(
@@ -354,38 +369,40 @@ class BackgroundResultDeliveryOwner {
 
     const allIds = deliveries.map(({ id }) => id)
     const priorCorrelation = deliveries[0]?.continuationMessageId
+    const reconcileSaved = async (
+      rows: readonly BackgroundResultDelivery[],
+      continuationMessageId: string
+    ): Promise<'consumed' | 'queued' | 'needs-attention' | undefined> => {
+      const ids = rows.map(({ id }) => id)
+      if (
+        !(await this.options.isContinuationSaved({
+          sessionId,
+          continuationMessageId,
+          deliveryIds: ids,
+          match: 'covering'
+        }))
+      )
+        return undefined
+      const consumed = await this.options.repository.markConsumed(
+        ids,
+        claimToken,
+        continuationMessageId
+      )
+      const state =
+        consumed === ids.length || (await this.options.repository.areConsumed(ids, sessionId))
+          ? 'consumed'
+          : await this.options.repository.failClaim(ids, claimToken, this.maxDeliveryAttempts)
+      this.publishDeliveryChanges(rows)
+      return state === 'pending' ? 'queued' : state
+    }
     let continuationStarted = false
     try {
       if (
         priorCorrelation &&
-        deliveries.every(
-          ({ continuationMessageId }) => continuationMessageId === priorCorrelation
-        ) &&
-        (await this.options.isContinuationSaved({
-          sessionId,
-          continuationMessageId: priorCorrelation,
-          deliveryIds: allIds
-        }))
+        deliveries.every(({ continuationMessageId }) => continuationMessageId === priorCorrelation)
       ) {
-        const consumed = await this.options.repository.markConsumed(
-          allIds,
-          claimToken,
-          priorCorrelation
-        )
-        if (
-          consumed === allIds.length ||
-          (await this.options.repository.areConsumed(allIds, sessionId))
-        ) {
-          this.publishDeliveryChanges(deliveries)
-          return 'consumed'
-        }
-        const state = await this.options.repository.failClaim(
-          allIds,
-          claimToken,
-          this.maxDeliveryAttempts
-        )
-        this.publishDeliveryChanges(deliveries)
-        return state === 'pending' ? 'queued' : state
+        const recovered = await reconcileSaved(deliveries, priorCorrelation)
+        if (recovered) return recovered
       }
 
       const resolved = await this.options.resolveSources(deliveries)
@@ -427,18 +444,47 @@ class BackgroundResultDeliveryOwner {
 
       const dispatchDeliveries = terminal.map(({ delivery }) => delivery)
       const ids = dispatchDeliveries.map(({ id }) => id)
-      const continuationMessageId = priorCorrelation ?? this.createId()
-      const prepared = await this.options.repository.prepareContinuation(
-        ids,
-        claimToken,
-        continuationMessageId
-      )
-      if (prepared !== ids.length) {
-        if (await this.options.repository.areConsumed(ids, sessionId)) return 'consumed'
-        await this.options.repository.releaseClaim(ids, claimToken)
-        return 'queued'
-      }
+      const firstOrigin = terminal[0]?.origin
+      const originKey = firstOrigin && backgroundResultOriginKey(firstOrigin)
+      const sharedOrigin =
+        originKey !== undefined &&
+        terminal.every(({ origin }) => origin && backgroundResultOriginKey(origin) === originKey)
+      // Direct observations can remove members between attempts. A surviving result still
+      // needs the origin recorded for the first batch, even when its prompt ID changes.
+      const recordedKey = dispatchDeliveries[0]?.continuationOriginKey
+      const recordedSize = dispatchDeliveries[0]?.continuationBatchSize
+      const batchOriginKey = priorCorrelation
+        ? dispatchDeliveries.every(
+            ({ continuationOriginKey }) => continuationOriginKey === recordedKey
+          )
+          ? recordedKey
+          : undefined
+        : sharedOrigin
+          ? originKey
+          : undefined
+      const canInherit = sharedOrigin && originKey === batchOriginKey
+      const sameBatch = ids.length === (recordedSize ?? deliveries.length)
       const admission = await this.serializeSource(dispatchDeliveries[0]!, async () => {
+        if (dispatchDeliveries.some((delivery) => this.isFenced(delivery))) return undefined
+        if (priorCorrelation && !sameBatch) {
+          // A reply can become durable while resolving sources. Check the original ID
+          // again before replacing it and losing the link to that reply.
+          const recovered = await reconcileSaved(dispatchDeliveries, priorCorrelation)
+          if (recovered) return { kind: 'recovered', state: recovered } as const
+        }
+        // The Session rejects a different delivery payload under an already saved prompt ID.
+        const continuationMessageId = (sameBatch ? priorCorrelation : undefined) ?? this.createId()
+        const prepared = await this.options.repository.prepareContinuation(
+          ids,
+          claimToken,
+          continuationMessageId,
+          { previousContinuationMessageId: priorCorrelation, originKey: batchOriginKey }
+        )
+        if (prepared !== ids.length) {
+          if (await this.options.repository.areConsumed(ids, sessionId))
+            return { kind: 'recovered', state: 'consumed' } as const
+          return undefined
+        }
         if (dispatchDeliveries.some((delivery) => this.isFenced(delivery))) return undefined
         const dispatchable = await this.options.repository.beginDispatch(
           ids,
@@ -452,19 +498,22 @@ class BackgroundResultDeliveryOwner {
           sessionId,
           text: buildDeliveryPrompt(terminal.map(({ outcome }) => outcome!)),
           deliveryIds: ids,
-          continuationMessageId
+          continuationMessageId,
+          ...(canInherit ? { origin: firstOrigin } : {})
         })
         const settlement = continuation.result.then(
           (result) => ({ status: 'fulfilled', result }) as const,
           (error: unknown) => ({ status: 'rejected', error }) as const
         )
         await continuation.admitted
-        return { settlement }
+        return { kind: 'dispatched', settlement, continuationMessageId } as const
       })
       if (!admission) {
         await this.options.repository.releaseClaim(ids, claimToken)
         return 'queued'
       }
+      if (admission.kind === 'recovered') return admission.state
+      const { continuationMessageId } = admission
       const settlement = await admission.settlement
       if (settlement.status === 'rejected') throw settlement.error
       const saved = await this.options.isContinuationSaved({
