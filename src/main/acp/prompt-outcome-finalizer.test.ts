@@ -191,6 +191,7 @@ describe('AcpPromptOutcomeFinalizer', () => {
     async (clean) => {
       const h = createHarness()
       const cleanup = Promise.withResolvers<void>()
+      h.handles.interruptionCause = 'notebook-authority-lost'
       h.handles.disposeArtifact = vi.fn(() => cleanup.promise)
       h.handles.commitTerminal = vi.fn(async (event) => {
         h.events.push(event)
@@ -221,6 +222,7 @@ describe('AcpPromptOutcomeFinalizer', () => {
         await expect(final).rejects.toBe(failure)
       }
       expect(h.events.map((event) => event.kind)).toEqual([clean ? 'stop' : 'error'])
+      expect(h.events[0].interruptionCause).toBeUndefined()
       expect(h.handles.disposeArtifact).toHaveBeenCalledOnce()
     }
   )
