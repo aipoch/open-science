@@ -7,6 +7,8 @@ import { InlineNotice } from './ui/inline-notice'
 import { AgentMarkdown } from './streamdown/AgentMarkdown'
 import { stageUploadFile } from '@/lib/upload-transfer'
 import {
+  PACKAGE_NOTE_INLINE_BYTES,
+  type PackageNotePage,
   packageAttachmentKey,
   safePackageAttachmentName,
   type PackageAttachmentDraft
@@ -107,6 +109,8 @@ export function PackageAttachmentSelection({
 }): React.JSX.Element {
   const { t } = useTranslation()
   const [draft, setDraft] = useState(() => saved ?? initial(selection))
+  const [positions, setPositions] = useState([0])
+  const [loadedPage, setPage] = useState<{ pendingId?: string; page: PackageNotePage }>()
   const [category, setCategory] = useState('')
   const [preview, setPreview] = useState(false)
   const [error, setError] = useState('')
@@ -229,8 +233,11 @@ export function PackageAttachmentSelection({
           size: pending.size
         })
         if (name === 'attachment.md') {
+          delete next.markdownPages
+          setPositions([0])
           delete next.markdown
-          next.uploadedMarkdown = file.size <= 16 * 1024 * 1024 ? await file.text() : undefined
+          next.uploadedMarkdown =
+            file.size <= PACKAGE_NOTE_INLINE_BYTES ? await file.text() : undefined
         }
         update(next)
         next = structuredClone(next)
@@ -243,13 +250,44 @@ export function PackageAttachmentSelection({
       onBusy(saveFailed.current || pendingWrites.current > 0)
     }
   }
-  const markdown = draft.markdown ?? draft.uploadedMarkdown ?? selection.markdown ?? ''
+  const note = draft.files.find((f) => !f.deleted && key(f) === 'attachment.md')
+  const large = !!note && note.size > PACKAGE_NOTE_INLINE_BYTES && draft.markdown === undefined
+  const offset = positions[positions.length - 1]
+  const pendingId = note?.pendingId
+  const page =
+    loadedPage && loadedPage.pendingId === pendingId && loadedPage.page.offset === offset
+      ? loadedPage.page
+      : undefined
+  useEffect(() => {
+    if (!large) return
+    let live = true
+    void window.api.sessions
+      .packageOperation({ action: 'read-attachment-note-page', operationId, pendingId, offset })
+      .then(
+        (result) => {
+          if (live && result?.packageNotePage) setPage({ pendingId, page: result.packageNotePage })
+        },
+        (reason) => {
+          if (live) setError(String(reason))
+        }
+      )
+    return () => {
+      live = false
+    }
+  }, [large, operationId, pendingId, offset])
+  const markdown = large
+    ? (draft.markdownPages?.find((p) => p.offset === offset)?.text ?? page?.text ?? '')
+    : (draft.markdown ?? draft.uploadedMarkdown ?? selection.markdown ?? '')
   const files = draft.files.filter(
     (f) => !f.deleted && (key(f) !== 'attachment.md' || draft.markdown === undefined)
   )
   const size =
     files.reduce((sum, f) => sum + f.size, 0) +
-    new TextEncoder().encode(draft.markdown ?? '').length
+    new TextEncoder().encode(draft.markdown ?? '').length +
+    (draft.markdownPages ?? []).reduce(
+      (sum, p) => sum + new TextEncoder().encode(p.text).length - (p.end - p.offset),
+      0
+    )
   useEffect(() => onSize(size), [onSize, size])
   const move = (row: Row, categoryId: string | null): void =>
     update({ ...draft, files: draft.files.map((f) => (f === row ? { ...f, categoryId } : f)) })
@@ -300,11 +338,37 @@ export function PackageAttachmentSelection({
           <textarea
             className="block w-full rounded border p-2"
             value={markdown}
-            readOnly={selection.readOnly || progress !== null}
-            onChange={(e) => update({ ...draft, markdown: e.target.value })}
+            readOnly={selection.readOnly || progress !== null || (large && !page)}
+            onChange={(e) => {
+              if (large && page) {
+                const pages = (draft.markdownPages ?? []).filter((p) => p.offset !== offset)
+                if (e.target.value !== page.text) pages.push({ ...page, text: e.target.value })
+                update({ ...draft, markdownPages: pages })
+              } else update({ ...draft, markdown: e.target.value })
+            }}
           />
         )}
       </label>
+      {large && (
+        <div className="flex items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={positions.length === 1}
+            onClick={() => setPositions(positions.slice(0, -1))}
+          >
+            {t('Previous page')}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!page || page.end >= note.size}
+            onClick={() => page && setPositions([...positions, page.end])}
+          >
+            {t('Next page')}
+          </Button>
+        </div>
+      )}
       <fieldset disabled={selection.readOnly || progress !== null} className="space-y-2">
         <div className="flex gap-2">
           <input
@@ -505,7 +569,7 @@ export function PackageAttachmentSelection({
               className="fixed left-1/2 top-1/2 max-h-[80vh] w-96 max-w-[90vw] -translate-x-1/2 -translate-y-1/2 space-y-3 overflow-auto rounded-lg border bg-background p-4 shadow-lg"
             >
               <Dialog.Title className="font-medium">{t('These files already exist')}</Dialog.Title>
-              {draft.markdown !== undefined &&
+              {(draft.markdown !== undefined || !!draft.markdownPages?.length) &&
                 conflicts.names.some((n) => packageAttachmentKey(n) === 'attachment.md') && (
                   <InlineNotice>
                     {t('Replacing attachment.md discards your edits to the description.')}

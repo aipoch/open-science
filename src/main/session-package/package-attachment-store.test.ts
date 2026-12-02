@@ -82,7 +82,11 @@ it('discards precommit bytes and rolls a durable replacement journal forward aft
     files: [{ ...file, size: 5, sha256: createHash('sha256').update('after').digest('hex') }]
   }
   await writeFile(join(dir, '.commit.json'), JSON.stringify(changed))
-  expect(await new PackageAttachmentStore(root).read(identity)).toEqual(changed)
+  const headless = new PackageAttachmentStore(root)
+  await headless.lockExport(identity)
+  expect(JSON.parse(await readFile(join(dir, 'attachment.json'), 'utf8'))).toEqual(changed)
+  headless.releaseExport(identity)
+  expect(await headless.read(identity)).toEqual(changed)
   expect(await readFile(join(dir, file.name), 'utf8')).toBe('after')
 })
 it.skipIf(process.platform === 'win32')(
@@ -101,3 +105,34 @@ it.skipIf(process.platform === 'win32')(
     await expect(store.selection(identity, false)).rejects.toThrow(/link/)
   }
 )
+
+it('streams edited Markdown pages while retaining untouched bytes and the original revision on invalid edits', async () => {
+  const { dir, store } = await fixture()
+  const original = 'A'.repeat(600_000) + '尾页'
+  await store.commit(identity, 'op', {
+    baseRevision: 0,
+    files: [],
+    categories: [],
+    markdown: original
+  })
+  const selection = await store.selection(identity, false)
+  expect(selection.markdown).toBeUndefined()
+  const note = selection.index!.files[0]
+  const draft = {
+    baseRevision: 1,
+    files: [note],
+    categories: [],
+    markdownPages: [{ offset: 65536, end: 131072, text: '修改' }]
+  }
+  await expect(
+    store.commit(identity, 'op', {
+      ...draft,
+      markdownPages: [{ offset: 1, end: note.size + 1, text: 'invalid' }]
+    })
+  ).rejects.toThrow(/edit range/)
+  expect(await readFile(join(dir, note.name), 'utf8')).toBe(original)
+  await store.commit(identity, 'op', draft)
+  expect(await readFile(join(dir, note.name), 'utf8')).toBe(
+    original.slice(0, 65536) + '修改' + original.slice(131072)
+  )
+})

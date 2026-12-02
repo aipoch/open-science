@@ -1,5 +1,7 @@
 import {
   packageAttachmentDraftSchema,
+  packageNotePageSchema,
+  type PackageNotePage,
   packageAttachmentSelectionSchema,
   type PackageAttachmentDraft
 } from './package-attachment'
@@ -249,6 +251,7 @@ const sensitiveExportReviewSchema = z
 export type PackageOperationSnapshot = {
   id: string
   kind: 'export' | 'import' | 'fork'
+  packageNotePage?: PackageNotePage
   packageAttachmentDraft?: PackageAttachmentDraft
   session?: SessionPackageRequest
   sessionTitle?: string
@@ -289,6 +292,12 @@ export type PackageOperationSnapshot = {
 
 export const packageOperationRequestSchema = z
   .discriminatedUnion('action', [
+    z.strictObject({
+      action: z.literal('read-attachment-note-page'),
+      operationId: identity,
+      offset: z.number().int().nonnegative(),
+      pendingId: z.uuid().optional()
+    }),
     z.strictObject({
       action: z.literal('update-attachment-draft'),
       operationId: identity,
@@ -531,6 +540,7 @@ const packageOperationSnapshotSchema: z.ZodType<PackageOperationSnapshot> = z
   .object({
     id: identity,
     kind: z.enum(['export', 'import', 'fork']),
+    packageNotePage: packageNotePageSchema.optional(),
     packageAttachmentDraft: packageAttachmentDraftSchema.optional(),
     session: sessionPackageRequestSchema.optional(),
     sessionTitle: z.string().max(1000).optional(),

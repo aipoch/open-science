@@ -1,4 +1,7 @@
 import { linkOrCopyPackageAttachment } from './package-attachment-snapshot'
+import { createReadStream } from 'node:fs'
+import { open, stat } from 'node:fs/promises'
+import { pipeline } from 'node:stream/promises'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises'
@@ -8,6 +11,8 @@ import {
   writeDurableJsonFile
 } from '@aipoch/durable-files'
 import {
+  PACKAGE_NOTE_INLINE_BYTES,
+  type PackageNotePage,
   packageAttachmentIndexSchema,
   packageAttachmentKey,
   safePackageAttachmentName,
@@ -34,11 +39,38 @@ const readIndex = async (dir: string, name: string): Promise<PackageAttachmentIn
     JSON.parse(await readFileWithinLimit(join(dir, name), PACKAGE_MAX_JSON_BYTES))
   )
 }
+async function writeEditedNote(
+  source: string,
+  destination: string,
+  size: number,
+  pages: PackageNotePage[]
+): Promise<number> {
+  const output = await open(destination, 'wx', 0o600)
+  async function* contents(): AsyncGenerator<Buffer> {
+    let offset = 0
+    for (const page of [...pages].sort((a, b) => a.offset - b.offset)) {
+      if (page.offset < offset || page.end > size)
+        throw new Error('Invalid package description edit range.')
+      if (offset < page.offset)
+        yield* createReadStream(source, { start: offset, end: page.offset - 1 })
+      yield Buffer.from(page.text)
+      offset = page.end
+    }
+    if (offset < size) yield* createReadStream(source, { start: offset, end: size - 1 })
+  }
+  try {
+    await pipeline(contents(), output.createWriteStream())
+    return (await stat(destination)).size
+  } finally {
+    await output.close()
+  }
+}
 export class PackageAttachmentStore {
   private readonly exports = new Set<string>()
   async lockExport(identity: SessionPackageRequest): Promise<void> {
     const dir = this.directory(identity)
     await this.serial(dir, async () => {
+      await this.recover(identity, dir)
       this.exports.add(dir)
     })
   }
@@ -157,11 +189,8 @@ export class PackageAttachmentStore {
     const note = index?.files.find((f) => f.name === 'attachment.md')
     // Large or binary notes stay byte-preserving staged files until explicitly edited.
     const markdown =
-      note && note.size <= 16 * 1024 * 1024
-        ? await readFileWithinLimit(
-            (await this.locate(identity, note.id)).path,
-            Math.min(note.size, 16 * 1024 * 1024)
-          )
+      note && note.size <= PACKAGE_NOTE_INLINE_BYTES
+        ? await readFileWithinLimit((await this.locate(identity, note.id)).path, note.size)
         : undefined
     return { index, readOnly, markdown }
   }
@@ -237,6 +266,28 @@ export class PackageAttachmentStore {
             addedAt: existing?.addedAt ?? now,
             ...(existing ? { updatedAt: now } : {})
           })
+        }
+        if (draft.markdownPages?.length && draft.markdown === undefined) {
+          const note = files.find((f) => f.name === 'attachment.md')
+          if (!note) throw new Error('Unknown package description.')
+          const staged = join(incoming, note.id)
+          const row = draft.files.find(
+            (f) =>
+              !f.deleted &&
+              packageAttachmentKey(safePackageAttachmentName(f.originalName)) === 'attachment.md'
+          )
+          if (!row?.pendingId) await assertRegularStoragePath(dir, note.name)
+          const source = row?.pendingId ? staged : join(dir, note.name)
+          const edited = join(incoming, '.edited-note')
+          if ((await fileChecksum(source)) !== note.sha256)
+            throw new Error('Package description changed.')
+          note.size = await writeEditedNote(source, edited, note.size, draft.markdownPages)
+          if (note.size) {
+            await defaultFileDurability.syncFile(edited)
+            note.sha256 = await fileChecksum(edited)
+            note.updatedAt = now
+            await rename(edited, staged)
+          } else files.splice(files.indexOf(note), 1)
         }
         if (draft.markdown !== undefined) {
           const at = files.findIndex((f) => f.name === 'attachment.md')

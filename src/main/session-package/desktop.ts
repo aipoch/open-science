@@ -1,4 +1,5 @@
 import {
+  pendingPackageAttachment,
   beginPackageAttachmentTransfers,
   discardPackageAttachmentTransfers
 } from '../uploads/package-attachment-pending'
@@ -7,6 +8,12 @@ import {
   SessionExportBlockedError,
   sessionExportBlockerMessage
 } from '../archive/availability-error'
+import { readBoundedManagedFilePreview } from '../managed-file-preview'
+import {
+  PACKAGE_NOTE_PAGE_BYTES,
+  packageAttachmentKey,
+  safePackageAttachmentName
+} from '../../shared/package-attachment'
 import { downloadUseCase, UseCaseDownloadError } from './use-case-download'
 import type { UseCaseSource } from '../../shared/use-cases'
 import { desktopShellInteraction, desktopFileInteraction } from '../desktop-interaction'
@@ -581,6 +588,53 @@ export class SessionPackageDesktop {
               this.options.translate('Temporary files could not be removed. Try cleanup again.')
             )
         })
+      })
+    }
+    if (request.action === 'read-attachment-note-page') {
+      const snapshot = this.operations.snapshot
+      if (
+        snapshot?.id !== request.operationId ||
+        snapshot.kind !== 'export' ||
+        snapshot.state !== 'awaiting-selection' ||
+        !snapshot.summary?.packageAttachments ||
+        !snapshot.session
+      )
+        throw new Error('Package attachment selection is unavailable.')
+      const session = snapshot.session
+      const note = snapshot.summary.packageAttachments.index?.files.find(
+        (f) => f.name === 'attachment.md'
+      )
+      const source = request.pendingId
+        ? pendingPackageAttachment(request.operationId, request.pendingId).then((upload) => {
+            if (
+              packageAttachmentKey(safePackageAttachmentName(upload.originalName)) !==
+              'attachment.md'
+            )
+              throw new Error('Invalid package description.')
+            return upload.path
+          })
+        : note
+          ? this.options.service.packageAttachments
+              .locate(session, note.id)
+              .then((file) => file.path)
+          : Promise.reject(new Error('Unknown package description.'))
+      return source.then(async (path) => {
+        const page = await readBoundedManagedFilePreview(
+          path,
+          { path, offset: request.offset, maxBytes: PACKAGE_NOTE_PAGE_BYTES, encoding: 'utf8' },
+          'Invalid preview encoding.'
+        )
+        return {
+          ...snapshot,
+          summary: undefined,
+          files: undefined,
+          packageAttachmentDraft: undefined,
+          packageNotePage: {
+            offset: request.offset,
+            end: page.nextOffset ?? page.size,
+            text: page.content
+          }
+        }
       })
     }
     if (request.action === 'update-attachment-draft') {

@@ -1,6 +1,16 @@
 import { z } from 'zod'
 import { MAX_UPLOAD_FILE_BYTES } from './uploads'
 
+export const PACKAGE_NOTE_PAGE_BYTES = 64 * 1024
+export const PACKAGE_NOTE_INLINE_BYTES = 512 * 1024
+export const packageNotePageSchema = z
+  .strictObject({
+    offset: z.number().int().nonnegative(),
+    end: z.number().int().positive(),
+    text: z.string()
+  })
+  .refine((page) => page.end > page.offset)
+export type PackageNotePage = z.infer<typeof packageNotePageSchema>
 export const PACKAGE_ATTACHMENT_LIMIT = 50
 export const packageAttachmentKey = (name: string): string => name.normalize('NFC').toLowerCase()
 const forbidden = /[<>:"/\\|?*\u0000-\u001f\u007f-\u009f]/gu // eslint-disable-line no-control-regex
@@ -104,6 +114,7 @@ export const packageAttachmentDraftSchema = z.strictObject({
         .refine((f) => !!(f.id || f.pendingId))
     )
     .max(100),
+  markdownPages: z.array(packageNotePageSchema).optional(),
   uploadedMarkdown: z.string().optional(),
   markdown: z.string().optional()
 })

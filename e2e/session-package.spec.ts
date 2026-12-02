@@ -964,3 +964,63 @@ test('commits supplemental files and Markdown only after confirming the package 
   })
   expect(data.content).toBe('value\n43')
 })
+
+test('pages through a large pending Markdown attachment and preserves the bytes around an edit', async ({
+  app
+}) => {
+  const first = await app.completeOnboarding()
+  await createProjectViaUi(first, 'Paged package notes')
+  const projectId = await first.evaluate(
+    async () => (await window.api.projects.list()).find((p) => p.name === 'Paged package notes')!.id
+  )
+  const sessionId = 'paged-note'
+  const page = await app.restartWithSessionFixture({
+    id: sessionId,
+    projectId,
+    title: 'Paged package notes',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1
+  })
+  await app.configureSessionPackageDialogs()
+  await page.evaluate(
+    (identity) => {
+      void window.api.sessions.exportPackage(identity)
+    },
+    { projectId, sessionId }
+  )
+  const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
+  const pageBytes = 64 * 1024
+  const original = 'a'.repeat(pageBytes - 1) + '界' + 'b'.repeat(600000)
+  await dialog.locator('input[type=file]').setInputFiles({
+    name: 'attachment.md',
+    mimeType: 'text/markdown',
+    buffer: Buffer.from(original)
+  })
+  const editor = dialog.locator('textarea').first()
+  await expect(editor).toHaveValue('a'.repeat(pageBytes - 1) + '界')
+  await dialog.getByRole('button', { name: 'Next page' }).click()
+  await expect(editor).toHaveValue('b'.repeat(pageBytes))
+  await editor.fill('edited')
+  await dialog.getByRole('button', { name: 'Choose save location…' }).click()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible({
+    timeout: 30000
+  })
+  const result = await page.evaluate(
+    async ({ projectId, sessionId }) => {
+      const [{ index }] = await window.api.packageAttachments.list({ projectId })
+      return window.api.packageAttachments.read({
+        projectId,
+        sessionId,
+        attachmentId: index.files[0].id,
+        maxBytes: 1024 * 1024
+      })
+    },
+    { projectId, sessionId }
+  )
+  expect(result.content).toBe(
+    'a'.repeat(pageBytes - 1) + '界edited' + 'b'.repeat(600000 - pageBytes)
+  )
+})
