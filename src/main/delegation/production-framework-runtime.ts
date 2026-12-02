@@ -237,6 +237,7 @@ const createProductionDelegatedFrameworkRuntime = (
           preparedSkills?: AcpRuntimeCompositionOptions['preparedSkills']
           assertProcessAdmission(): void
           registerOpenCodeStoreRelease(release: () => void): void
+          sharedCleanup: { retry?: () => Promise<void> }
         }>
       >()
       // Delegated Attempts that resolve the same OpenCode process configuration share one process.
@@ -293,7 +294,7 @@ const createProductionDelegatedFrameworkRuntime = (
                 // A lost connection makes the process unusable for later Attempts; never hand it out
                 // again. Attempts still attached fail through their own runtime callbacks.
                 onDisconnected: () => {
-                  void sharedRuntimes.evict(key)
+                  void sharedRuntimes.evict(key, value)
                   options.runtime.onDisconnected?.()
                 },
                 notebookRpcServer: options.notebookRpcServer(),
@@ -312,17 +313,26 @@ const createProductionDelegatedFrameworkRuntime = (
                   })
               })
               const value: SharedOpenCodeRuntime = { runtime, sessions, home: config.home }
+              let shutdown: Promise<boolean> | undefined
+              let recordedOwnership = false
               return {
                 value,
                 async dispose() {
-                  try {
-                    await runtime.shutdownForQuit()
-                  } finally {
-                    await ownership.recover(processScope, true)
-                    ownership.assertClear(processScope)
-                    for (const release of storeReleases) release()
-                    await releasePreparation()
-                  }
+                  recordedOwnership ||= ownership.receipts(processScope).length > 0
+                  // A second shutdown on a detached coordinator cannot prove the old tree exited.
+                  shutdown ??= runtime.shutdownForQuit().then(
+                    ({ reaped }) => reaped,
+                    () => false
+                  )
+                  const reaped = await shutdown
+                  await ownership.recover(processScope, true)
+                  ownership.assertClear(processScope)
+                  if (!reaped && !recordedOwnership)
+                    throw new Error(
+                      'Shared delegate runtime process cleanup could not be confirmed.'
+                    )
+                  for (const release of storeReleases) release()
+                  await releasePreparation()
                 }
               }
             } catch (error) {
@@ -650,7 +660,9 @@ const createProductionDelegatedFrameworkRuntime = (
               return attempt?.id === input.attemptId && attempt.status === 'running'
             }
           })
+          const sharedCleanup: { retry?: () => Promise<void> } = {}
           preparedAttempts.set(input.attemptId, {
+            sharedCleanup,
             backend: runtimeBackend,
             preparedSkills,
             connection: capability,
@@ -685,6 +697,8 @@ const createProductionDelegatedFrameworkRuntime = (
               : {}),
             async confirmProcessCleanup() {
               processCleanupStarted = true
+              const retryRetirement = sharedCleanup.retry
+              await retryRetirement?.()
               const selection = { ...input.session, attemptId: input.attemptId }
               const hadOwnership = ownership.receipts(selection).length > 0
               await ownership.recover(selection, true)
@@ -694,7 +708,7 @@ const createProductionDelegatedFrameworkRuntime = (
               openCodeStoreReleases.clear()
               // Empty receipts alone are not evidence: a runtime can fail before registering
               // a process. Only successful recovery of recorded ownership supersedes its failure.
-              return hadOwnership ? true : undefined
+              return hadOwnership || retryRetirement ? true : undefined
             },
             async releaseResources() {
               preparedAttempts.delete(input.attemptId)
@@ -793,7 +807,7 @@ const createProductionDelegatedFrameworkRuntime = (
           const releaseLease = (): void => {
             if (leaseReleased) return
             leaseReleased = true
-            pool?.release(key)
+            if (shared) pool?.release(key, shared)
           }
           return {
             async createSession(request) {
@@ -831,17 +845,29 @@ const createProductionDelegatedFrameworkRuntime = (
               ),
             async deleteSession(request) {
               const attachedRuntime = attached()
+              const attachedPool = pool!
+              let deletionFailed = false
               try {
                 return await attachedRuntime.runtime.deleteSession(request)
+              } catch (error) {
+                deletionFailed = true
+                throw error
               } finally {
                 attachedRuntime.sessions.release(request.sessionId)
                 releaseLease()
+                if (deletionFailed) {
+                  const retire = (): Promise<void> => attachedPool.retire(key, attachedRuntime)
+                  await retire().catch(() => {
+                    // Retain the exact generation's cleanup proof for Attempt recovery.
+                    owned.sharedCleanup.retry = retire
+                  })
+                }
               }
             },
             async shutdownForQuit() {
               // The Attempt never owned this process; the pool closes it after the idle window.
               releaseLease()
-              return { reaped: true }
+              return { reaped: !owned.sharedCleanup.retry }
             }
           }
         }

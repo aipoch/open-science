@@ -5,6 +5,8 @@ type PoolEntryState<Value> = {
   active: number
   lastUsedAt: number
   idleTimer?: ReturnType<typeof setTimeout>
+  drained?: PromiseWithResolvers<void>
+  closing?: Promise<void>
 }
 
 type DelegateRuntimePoolOptions<Value> = Readonly<{
@@ -29,7 +31,6 @@ type DelegateRuntimePoolOptions<Value> = Readonly<{
 export class DelegateRuntimePool<Value> {
   private readonly entries = new Map<string, PoolEntryState<Value>>()
   private readonly creating = new Map<string, Promise<PoolEntryState<Value>>>()
-  private readonly closing = new Map<string, Promise<void>>()
   private readonly now: () => number
   private readonly setTimer: NonNullable<DelegateRuntimePoolOptions<Value>['setTimer']>
   private readonly clearTimer: NonNullable<DelegateRuntimePoolOptions<Value>['clearTimer']>
@@ -47,7 +48,7 @@ export class DelegateRuntimePool<Value> {
   async acquire(key: string): Promise<Value> {
     if (this.closed) throw new Error('Delegate runtime pool is closed.')
     let state = this.entries.get(key)
-    if (!state) {
+    if (!state || state.drained) {
       let creating = this.creating.get(key)
       if (!creating) {
         creating = this.createEntry(key).finally(() => {
@@ -58,6 +59,7 @@ export class DelegateRuntimePool<Value> {
       }
       state = await creating
       if (this.closed) throw new Error('Delegate runtime pool is closed.')
+      if (state.drained) return this.acquire(key)
     }
     state.active += 1
     state.lastUsedAt = this.now()
@@ -69,39 +71,37 @@ export class DelegateRuntimePool<Value> {
   }
 
   private async createEntry(key: string): Promise<PoolEntryState<Value>> {
-    const previous = this.closing.get(key)
+    const previous = this.entries.get(key)
     if (previous) {
-      await previous
+      await this.closeEntry(key, previous)
       if (this.closed) throw new Error('Delegate runtime pool is closed.')
     }
     const entry = await this.options.create(key)
-    if (this.closed) {
-      await this.disposeEntry(key, entry)
-      throw new Error('Delegate runtime pool is closed.')
-    }
     const state = { entry, active: 0, lastUsedAt: this.now() }
     this.entries.set(key, state)
+    if (this.closed) {
+      await this.closeEntry(key, state)
+      throw new Error('Delegate runtime pool is closed.')
+    }
     return state
   }
 
   /** Called once per successful `acquire`, after the Attempt's provider Session is gone. */
-  release(key: string): void {
+  release(key: string, value?: Value): void {
     const state = this.entries.get(key)
-    if (!state) return
+    if (!state || (value !== undefined && state.entry.value !== value)) return
     state.active = Math.max(0, state.active - 1)
     state.lastUsedAt = this.now()
-    if (state.active === 0) this.armIdleTimer(key, state)
+    if (state.active === 0) {
+      if (state.drained) state.drained.resolve()
+      else this.armIdleTimer(key, state)
+    }
   }
 
-  /** Drops a key so the next Attempt with that configuration starts a fresh process. */
-  async retire(key: string): Promise<void> {
+  /** Stop admission immediately, then wait for the last lease and confirmed disposal. */
+  async retire(key: string, value?: Value): Promise<void> {
     const state = this.entries.get(key)
-    if (!state) return
-    if (state.active > 0) {
-      // In-flight Attempts keep their process; close it once they release it.
-      state.lastUsedAt = 0
-      return
-    }
+    if (!state || (value !== undefined && state.entry.value !== value)) return
     await this.closeEntry(key, state)
   }
 
@@ -109,20 +109,22 @@ export class DelegateRuntimePool<Value> {
    * Drops a key after its process proved unusable (crash or lost connection). In-flight Attempts
    * fail on their own; later Attempts must never attach to the dead runtime.
    */
-  async evict(key: string): Promise<void> {
+  async evict(key: string, value?: Value): Promise<void> {
     const state = this.entries.get(key)
-    if (!state) return
-    await this.closeEntry(key, state)
+    if (!state || (value !== undefined && state.entry.value !== value)) return
+    await this.closeEntry(key, state, true).catch(() => undefined)
   }
 
   async dispose(): Promise<void> {
     this.closed = true
-    for (const [key, state] of this.entries) void this.closeEntry(key, state)
-    await Promise.allSettled([...this.creating.values(), ...this.closing.values()])
+    await Promise.allSettled([
+      ...this.creating.values(),
+      ...Array.from(this.entries, ([key, state]) => this.closeEntry(key, state, true))
+    ])
   }
 
   private notifyIfEmpty(): void {
-    if (!this.entries.size && !this.creating.size && !this.closing.size) this.options.onEmpty?.()
+    if (!this.entries.size && !this.creating.size) this.options.onEmpty?.()
   }
 
   private armIdleTimer(key: string, state: PoolEntryState<Value>): void {
@@ -135,34 +137,31 @@ export class DelegateRuntimePool<Value> {
         this.armIdleTimer(key, state)
         return
       }
-      void this.closeEntry(key, state)
+      void this.closeEntry(key, state).catch(() => undefined)
     }, this.options.idleMs)
     // Do not keep the app alive only to close an idle runtime.
     state.idleTimer.unref?.()
   }
 
-  private async closeEntry(key: string, state: PoolEntryState<Value>): Promise<void> {
-    if (this.entries.get(key) !== state) return
+  private closeEntry(key: string, state: PoolEntryState<Value>, force = false): Promise<void> {
     if (state.idleTimer) {
       this.clearTimer(state.idleTimer)
       state.idleTimer = undefined
     }
-    this.entries.delete(key)
-    const closing = Promise.resolve()
-      .then(() => this.disposeEntry(key, state.entry))
-      .finally(() => {
-        this.closing.delete(key)
+    state.drained ??= Promise.withResolvers<void>()
+    if (force || state.active === 0) state.drained.resolve()
+    state.closing ??= state.drained.promise
+      .then(() => state.entry.dispose())
+      .then(() => {
+        this.entries.delete(key)
         this.notifyIfEmpty()
       })
-    this.closing.set(key, closing)
-    await closing
-  }
-
-  private async disposeEntry(key: string, entry: PoolEntry<Value>): Promise<void> {
-    try {
-      await entry.dispose()
-    } catch (error) {
-      this.options.onDisposeError?.(key, error)
-    }
+      .catch((error: unknown) => {
+        // Keep the retired generation in the pool. Reusing the key requires a successful retry.
+        state.closing = undefined
+        this.options.onDisposeError?.(key, error)
+        throw error
+      })
+    return state.closing
   }
 }

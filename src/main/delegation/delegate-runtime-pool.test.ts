@@ -102,15 +102,47 @@ describe('DelegateRuntimePool', () => {
     expect(disposed).toEqual(['a'])
   })
 
-  it('keeps a busy key alive when retired and closes it after release', async () => {
-    const { pool, disposed } = createHarness()
+  it('waits for siblings and confirmed disposal before admitting same-key waiters', async () => {
+    const { pool, create } = createHarness()
+    const reaped = Promise.withResolvers<void>()
+    const dispose = vi.fn(() => reaped.promise)
+    const old = { key: 'a' }
+    create.mockResolvedValueOnce({ value: old, dispose })
     await pool.acquire('a')
-    await pool.retire('a')
-    expect(disposed).toEqual([])
-    pool.release('a')
-    expect(disposed).toEqual([])
-    await pool.retire('a')
-    expect(disposed).toEqual(['a'])
+    await pool.acquire('a')
+    const retirement = pool.retire('a', old)
+    pool.release('a', old)
+    const next = Promise.all([pool.acquire('a'), pool.acquire('a')])
+    await pool.acquire('other')
+    expect(dispose).not.toHaveBeenCalled()
+    pool.release('a', old)
+    await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce())
+    expect(create.mock.calls).toEqual([['a'], ['other']])
+    reaped.resolve()
+    await retirement
+    const [first, second] = await next
+    expect(first).toBe(second)
+    expect(first).not.toBe(old)
+    await pool.evict('a', old)
+    expect(await pool.acquire('a')).toBe(first)
+    expect(create.mock.calls).toEqual([['a'], ['other'], ['a']])
+  })
+
+  it('retains failed cleanup for retry and never starts a replacement without proof', async () => {
+    const { pool, create } = createHarness()
+    const old = { key: 'a' }
+    const error = new Error('process still running')
+    const dispose = vi.fn<() => Promise<void>>().mockRejectedValue(error)
+    create.mockResolvedValueOnce({ value: old, dispose })
+    await pool.acquire('a')
+    pool.release('a', old)
+    await expect(pool.retire('a', old)).rejects.toBe(error)
+    await expect(pool.acquire('a')).rejects.toBe(error)
+    expect(create).toHaveBeenCalledOnce()
+    dispose.mockResolvedValue(undefined)
+    await pool.retire('a', old)
+    expect(await pool.acquire('a')).not.toBe(old)
+    expect(dispose).toHaveBeenCalledTimes(3)
   })
 
   it('closes every entry on dispose and rejects later acquisition', async () => {

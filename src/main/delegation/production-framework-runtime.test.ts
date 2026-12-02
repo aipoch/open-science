@@ -1863,151 +1863,184 @@ it.each([true, false])(
   }
 )
 
-it('shares one OpenCode runtime between Attempts that resolve the same configuration', async () => {
-  const dataRoot = await mkdtemp(join(tmpdir(), 'delegated-opencode-shared-'))
-  const admitted = backend('opencode')
-  admitted.env = { ...admitted.env, OPENCODE_APP_API_KEY: 'synthetic-provider-key' }
-  const delegateBySession = new Map<
-    string,
-    {
-      notebook: { token: string }
-      callbacks?: { onProviderPromptAccepted?(sessionId: string): void }
-    }
-  >()
-  const deleted: string[] = []
-  const secondPrompt = Promise.withResolvers<void>()
-  const finishSecond = Promise.withResolvers<void>()
-  const provider = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'])
-  const providerExited = new Promise<void>((resolve) => provider.once('exit', () => resolve()))
-  const shutdownProvider = vi.fn(async () => {
-    provider.kill()
-    await providerExited
-    return { reaped: true }
-  })
-  let runtimeCreations = 0
-  let sessionCount = 0
-  const spy = vi.spyOn(runtimeComposition, 'createAcpRuntime').mockImplementation((options) => {
-    runtimeCreations += 1
-    expect(options.fixedBackend?.framework.id).toBe('opencode')
-    expect(options.delegateSessions).toBeDefined()
-    return {
-      createSession: async (
-        _request: unknown,
-        delegate:
-          | {
-              notebook: { token: string }
-              callbacks?: { onProviderPromptAccepted?(sessionId: string): void }
-            }
-          | undefined
-      ) => {
-        expect(delegate).toBeDefined()
-        sessionCount += 1
-        const sessionId = `shared-session-${sessionCount}`
-        delegateBySession.set(sessionId, delegate!)
-        return { sessionId }
-      },
-      sendAppContinuation: async (request: { sessionId: string }) => {
-        delegateBySession
-          .get(request.sessionId)
-          ?.callbacks?.onProviderPromptAccepted?.(request.sessionId)
-        if (request.sessionId === 'shared-session-1') await secondPrompt.promise
-        if (request.sessionId === 'shared-session-2') {
-          secondPrompt.resolve()
-          await finishSecond.promise
-        }
-        return { stopReason: 'end_turn' }
-      },
-      deleteSession: async (request: { sessionId: string }) => {
-        deleted.push(request.sessionId)
-        return undefined
-      },
-      cancelPrompt: async () => undefined,
-      setPermissionProfile: async () => undefined,
-      respondToPermission: async () => undefined,
-      respondTaskPermission: async () => false,
-      shutdownForQuit: shutdownProvider
-    } as never
-  })
-  const tokens: string[] = []
-  try {
-    const frameworks = createProductionDelegatedFrameworkRuntime({
-      capacity: 2,
-      dataRoot,
-      shareDelegateRuntimes: true,
-      runtime: { settingsService: {} } as never,
-      notebookRpcServer: () =>
-        ({
-          issueDelegatedNotebookConnection: async () => {
-            const token = `attempt-token-${tokens.length + 1}`
-            tokens.push(token)
-            return {
-              endpoint: 'http://127.0.0.1:1',
-              token,
-              release: () => undefined,
-              revoke: async () => undefined
-            }
-          }
-        }) as never,
-      readSession: async () => delegatedSession('opencode')
+it.each(['normal', 'delete failed', 'recovery pending'] as const)(
+  'shares an OpenCode runtime until its leases drain (%s)',
+  async (scenario) => {
+    const dataRoot = await mkdtemp(join(tmpdir(), 'delegated-opencode-shared-'))
+    const failDelete = scenario !== 'normal'
+    let recoveryPending = scenario === 'recovery pending'
+    const ownership = new DelegatedProcessOwnership(dataRoot)
+    const recover = ownership.recover.bind(ownership)
+    vi.spyOn(ownership, 'recover').mockImplementation(async (scope, stopLive) => {
+      if (recoveryPending && scope?.attemptId?.startsWith('shared-runtime-'))
+        throw new Error('shared process recovery unconfirmed')
+      return recover(scope, stopLive)
     })
-    const selected = await frameworks.forSession(session('opencode'))
-    const reservation = await selected.execution.reserve(2)
-    const attempt = async (
-      attemptId: string,
-      slotId: string
-    ): Promise<RunningDelegateExecution> => {
-      const workspace = join(dataRoot, attemptId)
-      await mkdir(workspace, { recursive: true })
-      return selected.execution.run(
-        {
-          session: { projectId: 'project-1', sessionId: 'session-opencode' },
-          frameId: 'child-frame',
-          attemptId,
-          runtimeSegmentId: `segment-${attemptId}`,
-          executionModel: {
-            frameworkId: 'opencode',
-            providerId: 'provider',
-            backendId: 'opencode:provider',
-            modelRoute: 'opencode-openai',
-            model: 'admitted-model',
-            reasoningEffort: 'default'
-          },
-          executionBackend: admitted,
-          task: 'Investigate',
-          inputs: [],
-          workspaceCwd: workspace,
-          continuation: false
+    const admitted = backend('opencode')
+    admitted.env = { ...admitted.env, OPENCODE_APP_API_KEY: 'synthetic-provider-key' }
+    const delegateBySession = new Map<
+      string,
+      {
+        notebook: { token: string }
+        callbacks?: { onProviderPromptAccepted?(sessionId: string): void }
+      }
+    >()
+    const deleted: string[] = []
+    const firstDeletion = Promise.withResolvers<void>()
+    const deleteError = new Error('provider session deletion failed')
+    const secondPrompt = Promise.withResolvers<void>()
+    const finishSecond = Promise.withResolvers<void>()
+    const provider = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'])
+    const providerExited = new Promise<void>((resolve) => provider.once('exit', () => resolve()))
+    const shutdownProvider = vi.fn(async () => {
+      provider.kill()
+      await providerExited
+      return { reaped: true }
+    })
+    let runtimeCreations = 0
+    let sessionCount = 0
+    const spy = vi.spyOn(runtimeComposition, 'createAcpRuntime').mockImplementation((options) => {
+      runtimeCreations += 1
+      expect(options.fixedBackend?.framework.id).toBe('opencode')
+      expect(options.delegateSessions).toBeDefined()
+      return {
+        createSession: async (
+          _request: unknown,
+          delegate:
+            | {
+                notebook: { token: string }
+                callbacks?: { onProviderPromptAccepted?(sessionId: string): void }
+              }
+            | undefined
+        ) => {
+          expect(delegate).toBeDefined()
+          sessionCount += 1
+          const sessionId = `shared-session-${sessionCount}`
+          delegateBySession.set(sessionId, delegate!)
+          return { sessionId }
         },
-        slotId
-      )
+        sendAppContinuation: async (request: { sessionId: string }) => {
+          delegateBySession
+            .get(request.sessionId)
+            ?.callbacks?.onProviderPromptAccepted?.(request.sessionId)
+          if (request.sessionId === 'shared-session-1') await secondPrompt.promise
+          if (request.sessionId === 'shared-session-2') {
+            secondPrompt.resolve()
+            await finishSecond.promise
+          }
+          return { stopReason: 'end_turn' }
+        },
+        deleteSession: async (request: { sessionId: string }) => {
+          deleted.push(request.sessionId)
+          if (request.sessionId === 'shared-session-1') {
+            firstDeletion.resolve()
+            if (failDelete) throw deleteError
+          }
+          return undefined
+        },
+        cancelPrompt: async () => undefined,
+        setPermissionProfile: async () => undefined,
+        respondToPermission: async () => undefined,
+        respondTaskPermission: async () => false,
+        shutdownForQuit: shutdownProvider
+      } as never
+    })
+    const tokens: string[] = []
+    try {
+      const frameworks = createProductionDelegatedFrameworkRuntime({
+        capacity: 2,
+        dataRoot,
+        shareDelegateRuntimes: true,
+        runtime: { settingsService: {} } as never,
+        notebookRpcServer: () =>
+          ({
+            issueDelegatedNotebookConnection: async () => {
+              const token = `attempt-token-${tokens.length + 1}`
+              tokens.push(token)
+              return {
+                endpoint: 'http://127.0.0.1:1',
+                token,
+                release: () => undefined,
+                revoke: async () => undefined
+              }
+            }
+          }) as never,
+        readSession: async () => delegatedSession('opencode')
+      })
+      const selected = await frameworks.forSession(session('opencode'), ownership)
+      const reservation = await selected.execution.reserve(2)
+      const attempt = async (
+        attemptId: string,
+        slotId: string
+      ): Promise<RunningDelegateExecution> => {
+        const workspace = join(dataRoot, attemptId)
+        await mkdir(workspace, { recursive: true })
+        return selected.execution.run(
+          {
+            session: { projectId: 'project-1', sessionId: 'session-opencode' },
+            frameId: 'child-frame',
+            attemptId,
+            runtimeSegmentId: `segment-${attemptId}`,
+            executionModel: {
+              frameworkId: 'opencode',
+              providerId: 'provider',
+              backendId: 'opencode:provider',
+              modelRoute: 'opencode-openai',
+              model: 'admitted-model',
+              reasoningEffort: 'default'
+            },
+            executionBackend: admitted,
+            task: 'Investigate',
+            inputs: [],
+            workspaceCwd: workspace,
+            continuation: false
+          },
+          slotId
+        )
+      }
+      const first = await attempt('shared-attempt-a', reservation.slotIds[0])
+      const second = await attempt('shared-attempt-b', reservation.slotIds[1])
+      await firstDeletion.promise
+      if (!failDelete)
+        await expect(first.completion).resolves.toMatchObject({ status: 'completed' })
+      expect(shutdownProvider).not.toHaveBeenCalled()
+      expect(provider.exitCode).toBeNull()
+      finishSecond.resolve()
+      await expect(second.completion).resolves.toMatchObject({ status: 'completed' })
+      const firstOutcome = await first.completion
+      expect(firstOutcome.status).toBe('completed')
+      if (recoveryPending) {
+        expect(firstOutcome.cleanupError?.message).toContain('cleanup could not be confirmed')
+        await expect(selected.execution.reserve(2)).rejects.toThrow()
+        await expect(selected.execution.recoverCleanup!()).rejects.toThrow()
+        recoveryPending = false
+        await selected.execution.recoverCleanup!()
+        await (await selected.execution.reserve(2)).releaseAll()
+      } else {
+        expect(firstOutcome.cleanupError).toBe(failDelete ? deleteError : undefined)
+      }
+      expect(runtimeCreations).toBe(1)
+      expect(tokens).toHaveLength(2)
+      expect(deleted.sort()).toEqual(['shared-session-1', 'shared-session-2'])
+      expect(
+        new Set([...delegateBySession.values()].map((value) => value.notebook.token)).size
+      ).toBe(2)
+      const homes = join(dataRoot, 'delegation', 'project-1', 'session-opencode', 'shared-runtimes')
+      expect(await readdir(homes)).toHaveLength(failDelete ? 0 : 1)
+      expect(shutdownProvider).toHaveBeenCalledTimes(failDelete ? 1 : 0)
+      await frameworks.shutdown()
+      expect(shutdownProvider).toHaveBeenCalledOnce()
+      expect(provider.exitCode !== null || provider.signalCode !== null).toBe(true)
+      expect(await readdir(homes)).toEqual([])
+    } finally {
+      finishSecond.resolve()
+      secondPrompt.resolve()
+      provider.kill()
+      spy.mockRestore()
+      await rm(dataRoot, { recursive: true, force: true })
     }
-    const first = await attempt('shared-attempt-a', reservation.slotIds[0])
-    const second = await attempt('shared-attempt-b', reservation.slotIds[1])
-    await expect(first.completion).resolves.toMatchObject({ status: 'completed' })
-    expect(shutdownProvider).not.toHaveBeenCalled()
-    expect(provider.exitCode).toBeNull()
-    finishSecond.resolve()
-    await expect(second.completion).resolves.toMatchObject({ status: 'completed' })
-    expect(runtimeCreations).toBe(1)
-    expect(tokens).toHaveLength(2)
-    expect(deleted.sort()).toEqual(['shared-session-1', 'shared-session-2'])
-    expect(new Set([...delegateBySession.values()].map((value) => value.notebook.token)).size).toBe(
-      2
-    )
-    const homes = join(dataRoot, 'delegation', 'project-1', 'session-opencode', 'shared-runtimes')
-    expect(await readdir(homes)).toHaveLength(1)
-    await frameworks.shutdown()
-    expect(shutdownProvider).toHaveBeenCalledOnce()
-    expect(provider.exitCode !== null || provider.signalCode !== null).toBe(true)
-    expect(await readdir(homes)).toEqual([])
-  } finally {
-    finishSecond.resolve()
-    secondPrompt.resolve()
-    provider.kill()
-    spy.mockRestore()
-    await rm(dataRoot, { recursive: true, force: true })
   }
-})
+)
 
 it('shares one pooled OpenCode runtime for Attempts with the same Specialist Skill scope', async () => {
   const dataRoot = await mkdtemp(join(tmpdir(), 'delegated-opencode-pooled-specialist-'))
