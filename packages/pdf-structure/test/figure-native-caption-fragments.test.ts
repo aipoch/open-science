@@ -3,7 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 const { findCaptionCandidates } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
 const input = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/native-caption-centered-tail-and-font-switch.jsonl'))

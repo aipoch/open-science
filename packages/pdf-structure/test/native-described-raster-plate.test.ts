@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { nativeCaptionedRaster, nativeCaptionedRasterFullWidth } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-captioned-illustration.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/captioned-illustration.mjs')).href
 )
 
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type -- synthetic geometry

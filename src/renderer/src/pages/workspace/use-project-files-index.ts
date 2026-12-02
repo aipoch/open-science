@@ -327,6 +327,32 @@ const useProjectFilesIndex = (
 
     if (!projectId) return
 
+    if (scopeKind === 'sessionArtifacts') {
+      // Session-scoped reads still need the overview's index-completeness verdict: an
+      // incomplete index can return zero or partial rows, which must never read as an
+      // empty Session. The Files surface owns the same check for its own scope.
+      void window.api.projectFiles
+        .getOverview({ projectId, ...withProjectFilesSearch(filenameContains, excludedSessionIds) })
+        .then((nextOverview) => {
+          if (
+            generation !== generationRef.current ||
+            overviewRequest !== overviewRequestRef.current
+          )
+            return
+          setOverview(nextOverview)
+          setIsOverviewLoaded(true)
+        })
+        .catch((error: unknown) => {
+          if (
+            generation !== generationRef.current ||
+            overviewRequest !== overviewRequestRef.current
+          )
+            return
+          setOverviewError(projectFilesError(error))
+          setIsOverviewLoaded(true)
+        })
+    }
+
     if (scopeKind === 'all') {
       startInitialProjectFilesLoad({
         projectId,
@@ -483,7 +509,12 @@ const useProjectFilesIndex = (
         event.kind === 'reset' || (event.sources.includes('artifact') && !event.sessionId)
 
       const generation = generationRef.current
-      if (scopeKind === 'all') void reloadOverview()
+      // Every scope trusts its overview: a reset rebuilds the whole index, so a scoped hook
+      // must re-fetch its status or the incomplete-index warning and empty state go stale
+      // after a repair.
+      if (scopeKind === 'all' || (refreshAll && scopeKind === 'sessionArtifacts')) {
+        void reloadOverview()
+      }
 
       if (
         (refreshAll || event.sources.includes('upload')) &&

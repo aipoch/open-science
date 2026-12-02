@@ -2,11 +2,14 @@ import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
-const { captionKind, findCaptionCandidates } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+const { findCaptionCandidates } = await import(
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
+)
+const { captionKind } = await import(
+  pathToFileURL(resolve('resources/shared/caption-kind.mjs')).href
 )
 const { hasTableEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-evidence.mjs')).href
+  pathToFileURL(resolve('resources/table/evidence.mjs')).href
 )
 
 it.each([

@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
-import { applyPdfContentFirstPolicy } from '../../src/reader/content-policy.js'
-import type { PdfLayoutTextItem } from '../../src/reader/layout.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
+import { applyPdfContentFirstPolicy } from '../../src/reader/extraction/content-policy.js'
+import type { PdfLayoutTextItem } from '../../src/reader/layout/types.js'
 
 const text = (
   str: string,

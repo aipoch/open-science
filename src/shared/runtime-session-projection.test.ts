@@ -632,6 +632,58 @@ describe('runtime Session structural sharing', () => {
 })
 
 describe('runtime Session projection', () => {
+  it('requires a new message only after a lost Notebook authority cancels the resumed turn', () => {
+    const { session, scope } = fixture()
+    const result = applyRuntimeSessionEvents(session, scope, [
+      event('message', {
+        id: 'partial-cold-response',
+        timestamp: 2,
+        messageId: 'cold-response',
+        role: 'assistant',
+        text: 'Partial response'
+      }),
+      event('tool', {
+        id: 'cold-tool',
+        timestamp: 3,
+        toolCallId: 'cold-tool',
+        title: 'Notebook',
+        status: 'in_progress'
+      }),
+      event('stop', {
+        id: 'cold-notebook-resume',
+        timestamp: 4,
+        text: 'cancelled',
+        interruptionCause: 'notebook-authority-lost'
+      })
+    ])
+    expect(result.resumeRecovery).toEqual({
+      kind: 'resume-required',
+      cause: 'notebook-authority-lost',
+      promptMessageId: scope.promptMessageId
+    })
+    expect(result.messages[0].turnOutcome).toMatchObject({
+      kind: 'interrupted',
+      cause: 'notebook-authority-lost',
+      recovery: 'resume'
+    })
+    expect(result.messages[1]).toMatchObject({ status: 'error', failedAt: 4 })
+    expect(result.activities?.[0]).toMatchObject({ status: 'failed', updatedAt: 4 })
+
+    const late = applyRuntimeSessionEvents(result, scope, [
+      event('thought', { id: 'late-cold-thought', timestamp: 5, text: 'late thought' }),
+      event('message', {
+        id: 'late-cold-response',
+        timestamp: 6,
+        messageId: 'late-cold-response',
+        role: 'assistant',
+        text: 'must not revive the interrupted turn'
+      })
+    ])
+    expect(late.messages).toHaveLength(2)
+    expect(late.messages[1].content).toBe('Partial response')
+    expect(late.activities).toHaveLength(1)
+  })
+
   it('projects an unexpected ACP close as a resumable, non-reportable interruption without provider wording', () => {
     const { session, scope } = fixture()
     const result = applyRuntimeSessionEvents(session, scope, [

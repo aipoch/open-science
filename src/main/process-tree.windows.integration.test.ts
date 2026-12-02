@@ -11,7 +11,6 @@ import { DelegatedProcessOwnership } from './delegation/process-ownership'
 import { terminateProcessTree } from './process-tree'
 import {
   inspectOwnedWindowsProcessIds,
-  inspectRuntimeWindowsProcessIds,
   terminateWindowsProcessesByIdentity
 } from './process-tree-windows'
 import { windowsProcessStartTicks } from './windows-process-query'
@@ -153,41 +152,6 @@ windows('delegated Windows Job ownership (real processes)', () => {
       if (alive(workerPid)) process.kill(workerPid)
     }
   }, 45_000)
-
-  it('admits live Notebook-style child hosts and their workers before requiring cleanup', async () => {
-    root = await mkdtemp(join(tmpdir(), 'notebook-update-admission-'))
-    const installationRoot = join(root, 'app')
-    await mkdir(installationRoot)
-    const executable = join(installationRoot, 'node.exe')
-    await copyFile(process.execPath, executable)
-    // Notebook's kernel ownership host starts its supervisor/worker via ordinary child_process.
-    const child = spawn(
-      executable,
-      [
-        '-e',
-        `
-      const worker = require('node:child_process').spawn(process.execPath,
-        ['-e', 'setInterval(()=>{},1000)'], {stdio:'ignore',windowsHide:true});
-      process.stdout.write(String(worker.pid));setInterval(()=>{},1000);
-    `
-      ],
-      { stdio: 'pipe', windowsHide: true }
-    )
-    children.push(child)
-    const worker = Number((await once(child.stdout, 'data'))[0])
-    const location = { installationRoot, stateRoot: join(root, 'state') }
-    const owned = inspectRuntimeWindowsProcessIds()
-    expect(owned).toEqual(expect.arrayContaining([child.pid, worker]))
-    expect(owned).not.toContain(process.pid)
-    await expect(
-      inspectInstallationAvailability({ ...location, allowedProcessIds: owned })
-    ).resolves.toBeUndefined()
-    await expect(inspectInstallationAvailability(location)).rejects.toMatchObject({
-      reason: 'installation-busy'
-    })
-    expect(await terminateProcessTree(child)).toMatchObject({ reaped: true })
-    await expect(inspectInstallationAvailability(location)).resolves.toBeUndefined()
-  }, 30_000)
 
   it('queries a live owned Job without starting PowerShell', async () => {
     root = await mkdtemp(join(tmpdir(), 'owned-job-query-'))

@@ -3,17 +3,15 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 import { readPdfFixture } from './read-fixture'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { recoverNativeSparseComparisonGrid, reconcileNativeCenteredBodySpans } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-sparse-comparison-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-sparse-comparison-grid.mjs')).href
 )
 const { recoverNativeRepeatedMetricSourceGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-repeated-metric-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-repeated-metric-grid.mjs')).href
 )
 const { recoverNativeMathFieldRecords, recoverNativeMathSummaryRecords } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-math-field-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-math-field-record-grid.mjs')).href
 )
 type Fixture = ReturnType<typeof JSON.parse>
 const load = (name: string): Fixture =>

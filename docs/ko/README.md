@@ -127,24 +127,11 @@ Windows 재설치 시 연구 데이터는 유지됩니다. 완전히 초기화�
 
 ### 2. 최초 설정 완료
 
-설정 안내에 따라 **환경 → 데이터 위치 → 에이전트 런타임 → 모델 제공업체 → Notebook 런타임** 셜서로 진행하세요.
-
-필수 환경 및 에이전트 런타임 검사를 완료하고 모델 연결을 테스트하세요. Python/R Notebook 설정은 선택 사항이며, Notebook과 데이터 위치는 나중에 설정에서 변경할 수 있습니다.
+처음 실행하면 설정 안내에 따라 모델 제공업체에 연결하세요. 데이터 저장 위치를 변경하거나 에이전트 또는 Notebook을 설정하려면 고급 설정을 여세요. 마지막으로 설정을 확인하면 앱을 사용할 수 있습니다.
 
 초기 설정을 마친 뒤에는 시스템 설정에서 화면 모양과 알림을 조정할 수 있습니다. 일반 설정에서는 앱 정보, 진단 항목, 명령줄 도구를 확인하고 수동 설치 및 업데이트 안내서를 열 수 있습니다.
 
 기존 모델 설정 탭은 **로컬 기능**으로 바뀌어 PDF 추출, OCR 언어 팩, 연구 내레이션을 관리합니다. 로컬 내레이션에는 로컬에 설치된 음성 모델이 필요합니다.
-
-<table>
-  <tr>
-    <td width="50%"><img src="../images/readme/onboarding-environment.jpg" alt="AIPOCH Open-Science의 자동 최초 실행 환경 검사"></td>
-    <td width="50%"><img src="../images/readme/onboarding-model-provider.jpg" alt="AIPOCH Open-Science 최초 실행 모델 제공업체 구성"></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>호스트 호환성, 저장소 및 네트워크 검사</sub></td>
-    <td align="center"><sub>제공업체, API Key, 엔드포인트 및 모델 검증</sub></td>
-  </tr>
-</table>
 
 ### 3. 연구 프로젝트 시작
 

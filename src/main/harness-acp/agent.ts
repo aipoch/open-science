@@ -604,6 +604,7 @@ export function createHarnessAcpAgent(
           return response
         },
         inputCapabilities: target.inputCapabilities,
+        ...(target.promptCachePlacement && { promptCachePlacement: target.promptCachePlacement }),
         parameters: target.parameters as Record<string, Json>
       })
       const admit = (request: ModelRequest, message: string): void => {

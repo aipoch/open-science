@@ -1,14 +1,15 @@
-import { nativeStaggeredColumnBodyOrder } from '../src/reader/reference-columns.js'
+import { nativeStaggeredColumnBodyOrder } from '../src/reader/references/columns.js'
 import { resolve } from './paths.js'
 import { expect, it, onTestFinished } from 'vitest'
 import { PDFDocument, PDFName, StandardFonts } from 'pdf-lib'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { TestCallerRegistry } from './support/callers.js'
 import { PdfTranslationWriter } from '../src/writer.js'
-import { extractPdfTranslationSource } from '../src/reader/extraction.js'
+import { extractPdfTranslationSource } from '../src/reader/extraction/extraction.js'
 import { readPdfTranslationCases } from './fixtures/read-cases.js'
 import { verifyPdfPreservation } from './support/pdf-translation-preservation.js'
-import { groupPdfTranslationPages, type PdfLayoutTextItem } from '../src/reader/layout.js'
+import { groupPdfTranslationPages } from '../src/reader/layout/layout.js'
+import { type PdfLayoutTextItem } from '../src/reader/layout/types.js'
 
 function numberedReferenceColumns(fault = ''): PdfLayoutTextItem[] {
   const items = [40, 296].flatMap((x, lane) =>
@@ -371,9 +372,9 @@ it.each([false, true])(
   }
 )
 
-type ProvedColumnPage = import('../src/reader/layout.js').PdfLayoutPage & {
+type ProvedColumnPage = import('../src/reader/layout/layout.js').PdfLayoutPage & {
   nativeReferenceEvidence: Extract<
-    NonNullable<import('../src/reader/layout.js').PdfLayoutPage['nativeReferenceEvidence']>,
+    NonNullable<import('../src/reader/layout/layout.js').PdfLayoutPage['nativeReferenceEvidence']>,
     { complete: true }
   >
 }

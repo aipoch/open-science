@@ -2,8 +2,11 @@ import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
-const { captionKind, findCaptionCandidates } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+const { findCaptionCandidates } = await import(
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
+)
+const { captionKind } = await import(
+  pathToFileURL(resolve('resources/shared/caption-kind.mjs')).href
 )
 
 type NativeReferenceLine = {
@@ -927,7 +930,7 @@ it('requires unique full-font radical attachment and a distinct caption boundary
   }
 })
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const { OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs')
 

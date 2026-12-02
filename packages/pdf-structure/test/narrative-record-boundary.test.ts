@@ -3,9 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 import { resolve } from './paths'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const fixture = JSON.parse(
   await readFile(resolve('test/fixtures/narrative-record-boundary.json'), 'utf8')
 )

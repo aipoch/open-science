@@ -1,8 +1,11 @@
 import { expect, it } from 'vitest'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
-import { preservePdfFigureSources } from '../../src/reader/figure-source.js'
-import { createPdfTranslationSource, type PdfTranslationSource } from '../../src/reader/source.js'
+import { preservePdfFigureSources } from '../../src/reader/structure/figure-source.js'
+import {
+  createPdfTranslationSource,
+  type PdfTranslationSource
+} from '../../src/reader/extraction/source.js'
 
 it.each([0, 1])('keeps a ruled table value on its verified column rail (%s)', async (shift) => {
   const items = [

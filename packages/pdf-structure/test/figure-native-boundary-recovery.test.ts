@@ -4,10 +4,10 @@ import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
 const { associateFigures, resolveFigureCaption, deduplicateFigureCaptions } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const { findCaptionCandidates } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
 const load = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures', name + '.jsonl'))

@@ -4,10 +4,10 @@ import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
 const { hasTableEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-evidence.mjs')).href
+  pathToFileURL(resolve('resources/table/evidence.mjs')).href
 )
 const { associateTableNotes } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-notes.mjs')).href
+  pathToFileURL(resolve('resources/table/notes/associate.mjs')).href
 )
 const fixture = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve(`test/fixtures/source-grids/${name}.jsonl`))

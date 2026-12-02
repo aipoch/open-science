@@ -7,6 +7,7 @@ import { WorkflowDialogFrame } from '@/components/ui/workflow-dialog-frame'
 import { cn } from '@/lib/utils'
 import { DEFAULT_AGENT_FRAMEWORK_ID } from '../../../../shared/agent-framework-id'
 import { APP } from '../../../../shared/app-config'
+import type { ProviderView } from '../../../../shared/settings'
 import type { StorageInfo } from '../../../../shared/storage'
 import { useNotebookEnvStore } from '@/stores/notebook-env-store'
 import { useSettingsStore } from '@/stores/settings-store'
@@ -246,6 +247,7 @@ const OnboardingWizard = ({
   const [providerDraft, setProviderDraft] = useState<{
     value: ProviderFormValue
     providerId?: string
+    savedLocalProvider?: ProviderView
     generation: number
   }>(() => ({ value: createEmptyProviderFormValue(), generation: 0 }))
   const setFormValue = useCallback<React.Dispatch<React.SetStateAction<ProviderFormValue>>>(
@@ -262,9 +264,14 @@ const OnboardingWizard = ({
     []
   )
   const recordSavedProvider = (providerId: string | undefined): void => {
+    const savedLocalProvider = useSettingsStore
+      .getState()
+      .providers.find((provider) => provider.id === providerId && provider.localPresetId)
     // A response for an abandoned provider kind cannot attach its identity to the new draft.
     setProviderDraft((current) =>
-      current.generation === providerDraft.generation ? { ...current, providerId } : current
+      current.generation === providerDraft.generation
+        ? { ...current, providerId, savedLocalProvider }
+        : current
     )
   }
   // Fetched once, up front, so Location has the default to show and a post-selection relaunch can
@@ -549,6 +556,7 @@ const OnboardingWizard = ({
           formValue={providerDraft.value}
           setFormValue={setFormValue}
           providerId={providerDraft.providerId}
+          savedLocalProvider={providerDraft.savedLocalProvider}
           onProviderSaved={recordSavedProvider}
           picker={showWelcome ? { kind: advancedKind, select: setAdvancedKind } : undefined}
           onBack={() => setStep('agent')}
@@ -629,6 +637,7 @@ const OnboardingWizard = ({
               formValue={providerDraft.value}
               setFormValue={setFormValue}
               providerId={providerDraft.providerId}
+              savedLocalProvider={providerDraft.savedLocalProvider}
               onProviderSaved={recordSavedProvider}
               onBack={() => setEntryPhase('welcome')}
               onAdvance={openReadyEntry}

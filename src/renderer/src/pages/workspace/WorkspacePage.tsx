@@ -49,6 +49,7 @@ import {
   createProjectFilesPreviewItem,
   createProjectLibraryPreviewItem,
   createProjectMarketplacePreviewItem,
+  createSessionArtifactsPreviewItem,
   PROJECT_MARKETPLACE_PREVIEW_ID,
   PROJECT_COMPUTE_PREVIEW_ID,
   PROJECT_FILES_PREVIEW_ID,
@@ -1601,6 +1602,15 @@ const WorkspacePage = ({
     usePreviewWorkbenchStore.getState().upsertAndActivateItem(createProjectFilesPreviewItem())
   }
 
+  // Opens one Session's generated Artifacts as a stable session-scoped workbench tool tab.
+  const openSessionArtifactsPreview = (session: ChatSession): void => {
+    usePreviewWorkbenchStore
+      .getState()
+      .upsertAndActivateItem(
+        createSessionArtifactsPreviewItem(session.id, session.projectId ?? scopedProjectId)
+      )
+  }
+
   const openLibraryPreview = (): boolean => {
     if (!isSessionPersistenceReady) {
       return useNavigationStore.getState().openProjectLiterature(scopedProjectId, 'user')
@@ -1662,12 +1672,7 @@ const WorkspacePage = ({
         <NotebookMemoryNoticeBridge
           projectId={activeProjectId}
           canManage={isSessionPersistenceReady && canOpenProjectCompute}
-          sendMessage={
-            typeof window.api.acp?.continueNotebookExecution === 'function'
-              ? runtime.sendMessage
-              : undefined
-          }
-          onContinue={(event) => {
+          onContinue={async (event) => {
             const session = useSessionStore
               .getState()
               .sessions.find(
@@ -1775,6 +1780,9 @@ const WorkspacePage = ({
                 onRenameSessionTitle={sessionController.actions.renameTitle}
                 canDownloadArtifacts={typeof window.api?.saveSessionArtifacts === 'function'}
                 onDownloadArtifacts={sessionController.actions.openDownloadArtifacts}
+                onOpenArtifacts={
+                  isSessionPersistenceReady ? openSessionArtifactsPreview : undefined
+                }
                 onCheckArtifacts={
                   window.api.artifacts?.sessionReproducibility ? setCheckSession : undefined
                 }
@@ -1875,6 +1883,14 @@ const WorkspacePage = ({
                   close()
                   sessionController.actions.openDownloadArtifacts(session)
                 }}
+                onOpenArtifacts={
+                  isSessionPersistenceReady
+                    ? (session) => {
+                        close()
+                        openSessionArtifactsPreview(session)
+                      }
+                    : undefined
+                }
                 onCheckArtifacts={
                   window.api.artifacts?.sessionReproducibility
                     ? (session) => {
@@ -2110,6 +2126,9 @@ const WorkspacePage = ({
                         sessionController.actions.openEdit(session)
                       },
                       onForkSession: sessionForkAvailable() ? forkSession : undefined,
+                      onOpenArtifacts: isSessionPersistenceReady
+                        ? openSessionArtifactsPreview
+                        : undefined,
                       onExportSession:
                         typeof window.api.sessions?.exportConversation === 'function'
                           ? sessionController.actions.openExportConversation

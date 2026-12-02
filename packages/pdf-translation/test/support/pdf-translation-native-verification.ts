@@ -1,5 +1,5 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import type { PdfTranslationPdfRequest } from '../../src/contracts.js'
+import type { PdfTranslationPdfRequest } from '../../src/contracts/contracts.js'
 import { resolve } from '../paths.js'
 import { pathToFileURL } from 'node:url'
 

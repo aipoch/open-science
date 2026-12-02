@@ -26,9 +26,12 @@ import {
   ChevronLeft,
   ChevronRight,
   Circle,
+  CircleAlert,
   Download,
+  Info,
   LoaderCircle,
   PackagePlus,
+  TriangleAlert,
   X
 } from 'lucide-react'
 import type { TFunction } from 'i18next'
@@ -36,6 +39,12 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { Trans, useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import {
+  noticeIconClassNames,
+  noticeToneClassNames,
+  type NoticeLevel
+} from '@/components/ui/notice-chrome'
+import { cn } from '@/lib/utils'
 import { EnvironmentPackageSearch } from './EnvironmentPackageSearch'
 import {
   MessageScroller,
@@ -96,7 +105,7 @@ import { WorkspaceContextCompactionActivityRow } from './WorkspaceContextCompact
 import { WorkspacePlanActivityRecord } from './WorkspacePlanActivityRecord'
 import { WorkspaceElicitationCard } from './WorkspaceElicitationCard'
 import { WorkspaceAssistantTurnCompletion, WorkspaceMessageItem } from './WorkspaceMessageItem'
-import { TooltipProvider } from '@/components/ui/tooltip'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { createWorkspaceConversationTimeline } from './workspace-conversation-timeline'
 import { useHorizontalScrollFade } from './use-horizontal-scroll-fade'
 import { ArtifactSourcesPanel } from './ArtifactSourcesPanel'
@@ -327,58 +336,60 @@ const codeReconstructionUnavailableLabel = (
   }
 }
 
+type CodeReconstructionUnavailableReason = Extract<
+  ArtifactCodeReconstructionState,
+  { state: 'unavailable' }
+>['reason']
+
+const executionEvidenceScenarios = (
+  reason: CodeReconstructionUnavailableReason | 'legacy',
+  t: TFunction
+): string[] => {
+  switch (reason) {
+    case 'execution-unavailable':
+      return [
+        t('The file content was published directly, without a Notebook execution.'),
+        t('An existing file was republished without linking the run that originally created it.'),
+        t(
+          'The file came from an older version or an import that did not include execution evidence.'
+        )
+      ]
+    case 'producer-unavailable':
+      return [
+        t('An existing file was republished without linking the run that originally created it.')
+      ]
+    case 'producer-script-missing':
+      return [t('A result was published from a run whose script text was empty or unavailable.')]
+    case 'helper-evidence-incomplete':
+      return [
+        t('The producing code imported helper files whose source could not be captured completely.')
+      ]
+    case 'supporting-code-incomplete':
+      return [
+        t(
+          'A cell failed or was interrupted after changing Notebook state, or the retained code was truncated.'
+        )
+      ]
+    case 'legacy':
+      return [
+        t(
+          'The file came from an older version or an import that did not include execution evidence.'
+        )
+      ]
+    default:
+      return []
+  }
+}
+
 // Keep plausible usage scenarios separate from the exact evidence failure for this version.
 const ExecutionEvidenceDetails = ({
   reason
 }: {
-  reason: Extract<ArtifactCodeReconstructionState, { state: 'unavailable' }>['reason'] | 'legacy'
+  reason: CodeReconstructionUnavailableReason | 'legacy'
 }): React.JSX.Element | null => {
   const { t } = useTranslation()
-  const scenarios: string[] = []
-  switch (reason) {
-    case 'execution-unavailable':
-      scenarios.push(t('The file content was published directly, without a Notebook execution.'))
-      scenarios.push(
-        t('An existing file was republished without linking the run that originally created it.')
-      )
-      scenarios.push(
-        t(
-          'The file came from an older version or an import that did not include execution evidence.'
-        )
-      )
-      break
-    case 'producer-unavailable':
-      scenarios.push(
-        t('An existing file was republished without linking the run that originally created it.')
-      )
-      break
-    case 'producer-script-missing':
-      scenarios.push(
-        t('A result was published from a run whose script text was empty or unavailable.')
-      )
-      break
-    case 'helper-evidence-incomplete':
-      scenarios.push(
-        t('The producing code imported helper files whose source could not be captured completely.')
-      )
-      break
-    case 'supporting-code-incomplete':
-      scenarios.push(
-        t(
-          'A cell failed or was interrupted after changing Notebook state, or the retained code was truncated.'
-        )
-      )
-      break
-    case 'legacy':
-      scenarios.push(
-        t(
-          'The file came from an older version or an import that did not include execution evidence.'
-        )
-      )
-      break
-    default:
-      return null
-  }
+  const scenarios = executionEvidenceScenarios(reason, t)
+  if (scenarios.length === 0) return null
   return (
     <details className="group/evidence min-w-0 text-sm">
       <summary className="flex w-fit max-w-full cursor-pointer list-none items-center gap-1 rounded-sm text-text-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
@@ -420,6 +431,125 @@ const ExecutionEvidenceDetails = ({
         </div>
       </div>
     </details>
+  )
+}
+
+const CodeReconstructionUnavailableTip = ({
+  reason,
+  versionNumber,
+  tooltipClassName
+}: {
+  reason: CodeReconstructionUnavailableReason
+  versionNumber?: number
+  tooltipClassName?: string
+}): React.JSX.Element => {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+
+  const level: NoticeLevel =
+    reason === 'record-invalid' ? 'error' : reason === 'script-not-applicable' ? 'info' : 'warning'
+
+  const title =
+    reason === 'artifact-content-unavailable'
+      ? t('Artifact content is unavailable for v{{version}}', { version: versionNumber })
+      : reason === 'record-invalid'
+        ? t('Record validation failed for v{{version}}', { version: versionNumber })
+        : reason === 'script-not-applicable'
+          ? t('Script reconstruction is not applicable to v{{version}}', { version: versionNumber })
+          : t('Execution evidence is incomplete for v{{version}}', { version: versionNumber })
+
+  const description = codeReconstructionUnavailableLabel(reason, t)
+  const scenarios = executionEvidenceScenarios(reason, t)
+  const StatusIcon = level === 'error' ? CircleAlert : level === 'info' ? Info : TriangleAlert
+  const liveRole = reason === 'record-invalid' ? 'alert' : 'status'
+
+  return (
+    <TooltipProvider delayDuration={150}>
+      <span className="sr-only" role={liveRole}>
+        {title} {description}
+      </span>
+      <Tooltip open={open} onOpenChange={setOpen}>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            data-notice-level={level}
+            aria-label={title}
+            className={cn(
+              'inline-flex size-5 shrink-0 cursor-help items-center justify-center rounded-full transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              noticeToneClassNames[level]
+            )}
+            onClick={(event) => {
+              event.stopPropagation()
+              if ('pointerType' in event.nativeEvent && event.nativeEvent.pointerType === 'touch') {
+                event.preventDefault()
+                setOpen((prev) => !prev)
+              }
+            }}
+          >
+            <StatusIcon className="size-3.5 shrink-0" aria-hidden="true" />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent
+          side="bottom"
+          align="start"
+          sideOffset={6}
+          className={cn(
+            'max-h-[min(24rem,calc(100vh-2rem))] w-[340px] max-w-[calc(100vw-1rem)] overflow-auto overflow-x-hidden rounded-[10px] border border-border bg-bg-000 p-3 text-left text-xs text-text-000 shadow-menu',
+            tooltipClassName
+          )}
+        >
+          <div className="space-y-2.5 whitespace-normal [overflow-wrap:anywhere]">
+            <div className="flex items-start gap-2">
+              <StatusIcon
+                className={cn('mt-0.5 size-3.5 shrink-0', noticeIconClassNames[level])}
+                aria-hidden="true"
+              />
+              <div className="min-w-0 flex-1 space-y-1">
+                <p className="text-[12.5px] font-semibold leading-snug text-text-000">{title}</p>
+                <p className="leading-normal text-text-100">{description}</p>
+              </div>
+            </div>
+            {scenarios.length > 0 ? (
+              <div className="space-y-2 border-t border-border-300/60 pt-2 text-text-100">
+                <p className="leading-normal">
+                  {t(
+                    'Script reconstruction requires execution evidence linked to this exact version. Matching content in another version is not a substitute.'
+                  )}
+                </p>
+                <div>
+                  <p className="font-medium text-text-000">
+                    {t('Possible scenarios (not confirmed for this version)')}
+                  </p>
+                  <ul className="mt-1 list-disc space-y-1 pl-4 leading-normal">
+                    {scenarios.map((scenario) => (
+                      <li key={scenario}>{scenario}</li>
+                    ))}
+                  </ul>
+                </div>
+                <div>
+                  <p className="font-medium text-text-000">{t('What to do')}</p>
+                  <p className="mt-0.5 leading-normal">
+                    {t(
+                      'Run the producing task again to capture complete evidence for a new version. Historical records remain unchanged.'
+                    )}
+                  </p>
+                </div>
+              </div>
+            ) : reason === 'record-invalid' ? (
+              <p className="border-t border-border-300/60 pt-2 leading-normal text-text-100">
+                {t(
+                  'Keep this version and its diagnostics for investigation. Do not use its records to generate a script.'
+                )}
+              </p>
+            ) : reason === 'script-not-applicable' ? (
+              <p className="border-t border-border-300/60 pt-2 leading-normal text-text-100">
+                {t('Review the connector execution details for this version.')}
+              </p>
+            ) : null}
+          </div>
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
   )
 }
 
@@ -2062,58 +2192,6 @@ const ArtifactProvenancePanel = ({
                 className="border-b border-border-300/50 px-4 py-2"
               />
             ) : null}
-            {codeReconstructionState?.state === 'unavailable' &&
-            (codeReconstructionState.reason !== 'artifact-content-unavailable' ||
-              provenance.contentStatus.state === 'available') ? (
-              <ErrorNotice
-                className="w-full min-w-0 rounded-none whitespace-normal [overflow-wrap:anywhere]"
-                role={codeReconstructionState.reason === 'record-invalid' ? 'alert' : 'status'}
-                level={
-                  codeReconstructionState.reason === 'record-invalid'
-                    ? 'error'
-                    : codeReconstructionState.reason === 'script-not-applicable'
-                      ? 'info'
-                      : 'warning'
-                }
-                title={
-                  codeReconstructionState.reason === 'artifact-content-unavailable'
-                    ? t('Artifact content is unavailable for v{{version}}', {
-                        version: selectedVersionDescriptor?.versionNumber
-                      })
-                    : codeReconstructionState.reason === 'record-invalid'
-                      ? t('Record validation failed for v{{version}}', {
-                          version: selectedVersionDescriptor?.versionNumber
-                        })
-                      : codeReconstructionState.reason === 'script-not-applicable'
-                        ? t('Script reconstruction is not applicable to v{{version}}', {
-                            version: selectedVersionDescriptor?.versionNumber
-                          })
-                        : t('Execution evidence is incomplete for v{{version}}', {
-                            version: selectedVersionDescriptor?.versionNumber
-                          })
-                }
-                description={codeReconstructionUnavailableLabel(codeReconstructionState.reason, t)}
-                content={
-                  codeReconstructionState.reason ===
-                  'artifact-content-unavailable' ? undefined : codeReconstructionState.reason !==
-                      'record-invalid' &&
-                    codeReconstructionState.reason !== 'script-not-applicable' ? (
-                    <ExecutionEvidenceDetails
-                      key={provenanceKey + ':' + codeReconstructionState.reason}
-                      reason={codeReconstructionState.reason}
-                    />
-                  ) : (
-                    <p>
-                      {codeReconstructionState.reason === 'record-invalid'
-                        ? t(
-                            'Keep this version and its diagnostics for investigation. Do not use its records to generate a script.'
-                          )
-                        : t('Review the connector execution details for this version.')}
-                    </p>
-                  )
-                }
-              />
-            ) : null}
             {generatedCode?.sourceTruncated ||
             (codeReconstructionState?.state === 'ready' &&
               codeReconstructionState.sourceTruncated) ? (
@@ -2141,9 +2219,21 @@ const ArtifactProvenancePanel = ({
             ) : (
               <div className="space-y-3 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-sm font-semibold text-text-000">
-                    {t('Captured producer block')}
-                  </h3>
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-semibold text-text-000">
+                      {t('Captured producer block')}
+                    </h3>
+                    {codeReconstructionState?.state === 'unavailable' &&
+                    (codeReconstructionState.reason !== 'artifact-content-unavailable' ||
+                      provenance.contentStatus.state === 'available') ? (
+                      <CodeReconstructionUnavailableTip
+                        key={provenanceKey + ':' + codeReconstructionState.reason}
+                        reason={codeReconstructionState.reason}
+                        versionNumber={selectedVersionDescriptor?.versionNumber}
+                        tooltipClassName={tooltipClassName}
+                      />
+                    ) : null}
+                  </div>
                   {reproductionCode ? (
                     <div className="flex items-center gap-1">
                       <Button

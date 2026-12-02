@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 
 const { groupTableParts, matchesGroupedTableCropPng } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-group.mjs')).href
+  pathToFileURL(resolve('resources/table/group.mjs')).href
 )
 const line = (
   text: string,
@@ -67,16 +67,14 @@ it('keeps complete native note descenders and refuses a foreign glyph in their r
     captureNativeFigureRenderContext,
     matchNativeFigureRenderContext,
     recordPaintedOperationBounds
-  } = await import(pathToFileURL(resolve('resources/literature-pdf-render-bounds.mjs')).href)
+  } = await import(pathToFileURL(resolve('resources/paint/render-bounds.mjs')).href)
   const { collectGraphicsBounds } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+    pathToFileURL(resolve('resources/paint/graphics.mjs')).href
   )
   const { tableTextToken } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+    pathToFileURL(resolve('resources/shared/orientation.mjs')).href
   )
-  const { renderPdfCrop } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-crop.mjs')).href
-  )
+  const { renderPdfCrop } = await import(pathToFileURL(resolve('resources/shared/crop.mjs')).href)
   const pdfjsRoot = dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'))
   for (const foreign of [false, true]) {
     const stream =

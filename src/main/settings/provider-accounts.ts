@@ -32,6 +32,8 @@ import {
   configuredProviderConnectionKind,
   isLocalProviderPresetId,
   isOfficialVendorId,
+  normalizeLocalModelReasoningOverrides,
+  resolveLocalModelCatalogOptions,
   sameConfiguredProviderConnection,
   sameProviderCredentialScope,
   selectConfiguredModelId,
@@ -708,9 +710,9 @@ class ProviderAccountsModule {
         (request.name?.trim() || existing?.name || 'Untitled provider')
     }
 
-    const carryKey = (): boolean => {
+    const carryKey = (requestedKey = request.key): boolean => {
       const key =
-        provider.cloudflare || provider.manualConnection ? request.key?.trim() : request.key
+        provider.cloudflare || provider.manualConnection ? requestedKey?.trim() : requestedKey
       if (key) {
         provider.keyRef = encryptKey(key)
         provider.keyMask = maskKey(key)
@@ -722,6 +724,7 @@ class ProviderAccountsModule {
     }
 
     let credentialsChanged = false
+    let catalogBaseline: ProviderCatalogState | undefined
     if (isCodexSubscriptionProvider(request.type)) {
       provider.apiEndpoints = ['responses']
       provider.codexAuthMode = request.type === 'codex-shared' ? 'imported' : 'isolated'
@@ -851,27 +854,53 @@ class ProviderAccountsModule {
       if (baseUrlError) throw new Error(baseUrlError)
       const localPresetId =
         request.localPresetId === undefined ? existing?.localPresetId : request.localPresetId
+      if (isLocalProviderPresetId(localPresetId)) provider.localPresetId = localPresetId
+      provider.baseUrl = baseUrl
+
+      const requestedKey = provider.localPresetId ? request.key?.trim() : request.key
+      if (
+        existing &&
+        existing.type === 'custom' &&
+        provider.localPresetId &&
+        provider.localPresetId === existing.localPresetId
+      ) {
+        if (baseUrl === existing.baseUrl?.trim() && !requestedKey) {
+          Object.assign(provider, providerCatalogState(existing))
+        } else {
+          // Keep synced provenance across endpoint or credential changes; capabilities must be re-fetched.
+          provider.fetchedModels =
+            existing.modelCatalog?.models.map(({ id }) => id) ?? existing.fetchedModels
+        }
+      }
+      const hasKey = carryKey(requestedKey)
+      // An empty model list is valid only when the active connection's catalog confirms zero models.
+      catalogBaseline = this.modelCatalog.applyDraft(request.catalogDraftToken, provider, existing)
+      const allowEmptyLocalModels =
+        resolveLocalModelCatalogOptions(provider.localPresetId)?.allowEmpty === true &&
+        provider.modelCatalog?.models.length === 0
       let model = request.model?.trim() || existing?.model
-      if (isLocalProviderPresetId(localPresetId)) {
-        provider.localPresetId = localPresetId
+      if (provider.localPresetId) {
         const models =
           request.localModels === undefined
             ? existing?.localModels
-            : decodeLocalProviderModels(request.localModels)
+            : decodeLocalProviderModels(request.localModels, allowEmptyLocalModels)
         if (request.localModels !== undefined && !models)
           throw new Error('Enter a valid local model list.')
         if (models) {
-          provider.localModels = models
+          provider.localModels =
+            request.localModels === undefined
+              ? models
+              : normalizeLocalModelReasoningOverrides(provider.localPresetId, models, true)
           model = selectConfiguredModelId(
             model,
             models.map(({ id }) => id)
           )
         }
       }
-      if (!model) throw new Error('Model is required for a custom provider.')
-      provider.baseUrl = baseUrl
+      if (!model && !(allowEmptyLocalModels && provider.localModels?.length === 0))
+        throw new Error('Model is required for a custom provider.')
       // Local services may allow anonymous access. Remote gateways require credentials.
-      if (!carryKey() && customProviderRequiresKey(baseUrl)) {
+      if (!hasKey && customProviderRequiresKey(baseUrl)) {
         throw new Error('API key is required for a custom provider.')
       }
       provider.model = model
@@ -885,7 +914,7 @@ class ProviderAccountsModule {
         request.reasoningEffortTransport ?? existing?.reasoningEffortTransport ?? 'reasoning-effort'
       provider.apiEndpoints = request.apiEndpoints ?? existing?.apiEndpoints ?? ['messages']
       credentialsChanged =
-        Boolean(request.key) ||
+        Boolean(requestedKey) ||
         provider.baseUrl !== existing?.baseUrl ||
         provider.model !== existing?.model ||
         provider.apiEndpoints.join(',') !== (existing?.apiEndpoints ?? []).join(',')
@@ -901,11 +930,8 @@ class ProviderAccountsModule {
     if (existing?.lastValidationFailure !== undefined && preserveValidationFailure)
       provider.lastValidationFailure = existing.lastValidationFailure
 
-    const catalogBaseline = this.modelCatalog.applyDraft(
-      request.catalogDraftToken,
-      provider,
-      existing
-    )
+    if (request.type !== 'custom')
+      catalogBaseline = this.modelCatalog.applyDraft(request.catalogDraftToken, provider, existing)
     if (
       provider.type === 'official' &&
       !provider.keyRef &&
@@ -936,10 +962,23 @@ class ProviderAccountsModule {
       return
     }
 
+    const savedLocalProvider = provider.localPresetId
+      ? settings.providers.find(({ id }) => id === provider.id)
+      : undefined
     await this.repository.upsertProvider(provider, editId, {
       catalogBaseline,
-      expectedConfigRevision: request.expectedConfigRevision
+      expectedConfigRevision:
+        request.expectedConfigRevision ??
+        (savedLocalProvider ? (savedLocalProvider.configRevision ?? 0) : undefined)
     })
+    if (provider.localPresetId) {
+      log.info('Local provider configuration saved', {
+        providerId: provider.id,
+        localPresetId: provider.localPresetId,
+        localModelCount: provider.localModels?.length ?? 0,
+        updated: Boolean(editId || savedLocalProvider)
+      })
+    }
   }
 
   private async prepareProviderEdit(request: UpsertProviderRequest): Promise<
@@ -1421,10 +1460,23 @@ class ProviderAccountsModule {
     },
     healthPolicy: 'all' | 'definitive-failures' = 'all'
   ): Promise<ValidateProviderResult> {
-    const startedAt = performance.now()
     const storedValidationTarget = resolved.storedId
       ? settings.providers.find((provider) => provider.id === resolved.storedId)
       : undefined
+    // Return the check result without recording connection failure when there is no model to probe.
+    if (
+      resolved.provider.type === 'custom' &&
+      (!resolved.provider.model || storedValidationTarget?.localModels?.length === 0)
+    ) {
+      log.debug('Skipped provider connection probe without a selectable model', {
+        providerId: resolved.storedId,
+        localPresetId: resolved.localPresetId,
+        localModelCount: storedValidationTarget?.localModels?.length
+      })
+      return { ok: false, category: 'model-not-found' }
+    }
+
+    const startedAt = performance.now()
     const validationGeneration = resolved.storedId
       ? this.advanceProviderValidationGeneration(resolved.storedId)
       : undefined
@@ -1458,7 +1510,7 @@ class ProviderAccountsModule {
         }
       }
     }
-    // A model without a route fails locally, but its validation still has to reach the saved card.
+    // Fail locally when the selected model has no route, while still updating its connection status.
     const localResult: ValidateProviderResult | undefined =
       resolved.provider.vendorId && resolved.provider.apiEndpoints?.length === 0
         ? { ok: false, category: 'model-not-found' }

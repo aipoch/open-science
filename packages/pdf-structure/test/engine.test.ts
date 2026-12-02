@@ -562,20 +562,18 @@ it.each([
     { dirname, resolve } = await import('node:path'),
     { pathToFileURL } = await import('node:url'),
     { createOnnxSessionLifecycle } = await import(
-      new URL('../resources/literature-pdf-onnx-sessions.mjs', import.meta.url).href
+      new URL('../resources/runtime/onnx-sessions.mjs', import.meta.url).href
     ),
     { installPdfCanvasReset: installCanvasReset } = await import(
-      new URL('../resources/literature-pdf-canvas-reset.mjs', import.meta.url).href
+      new URL('../resources/runtime/canvas-reset.mjs', import.meta.url).href
     )
-  const source = (
-    await readFile(new URL('../resources/literature-pdf-onnx.mjs', import.meta.url), 'utf8')
-  )
+  const source = (await readFile(new URL('../resources/runtime/onnx.mjs', import.meta.url), 'utf8'))
     .replace(/^import\b[\s\S]*?from ['"][^'"]+['"]\n/gm, '')
     .replace(
       'await import(pathToFileURL(runtimeEntry).href)',
       '({ ...runtime, InferenceSession: { create: async (...args) => { const session = await runtime.InferenceSession.create(...args); return { ...session, inputNames: Array.from(session.inputNames) } } } })'
     )
-    .replaceAll('import.meta.url', "'file:///resources/literature-pdf-onnx.mjs'")
+    .replaceAll('import.meta.url', "'file:///resources/runtime/onnx.mjs'")
   const factory = { reset: vi.fn() },
     installPdfCanvasReset = vi.fn((value: typeof factory) => {
       expect(value).toBe(factory)

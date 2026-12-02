@@ -14,7 +14,7 @@ import { OPS, getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import {
   completeNativeUnstructuredTableCrop,
   validateNativeGraphicalTableCropPng
-} from '../resources/literature-pdf-native-graphical-table-crop.mjs'
+} from '../resources/table/crop/native-graphical-table-crop.mjs'
 
 function setup() {
   const width = 200,
@@ -133,10 +133,7 @@ it.each(['raster-only', 'mixed-raster'])(
 it('publishes the completed PNG through the real extractor context and graphical-table branch', async () => {
   const f = await realPublicationSetup(),
     output = await mkdtemp(join(tmpdir(), 'native-table-publication-')),
-    source = await readFile(
-      new URL('../resources/literature-pdf-extract.mjs', import.meta.url),
-      'utf8'
-    ),
+    source = await readFile(new URL('../resources/runtime/extract.mjs', import.meta.url), 'utf8'),
     contextStart = source.indexOf('        const nativeRecordContext = {'),
     contextEnd = source.indexOf('        const hasNativeBoundaryMarker', contextStart),
     branchStart = source.indexOf('          const completeCrop ='),
@@ -278,9 +275,9 @@ async function realPublicationSetup(filledHeader = false) {
       recordPaintedOperationBounds,
       captureNativeFigureRenderContext,
       matchNativeFigureRenderContext
-    } = await import('../resources/literature-pdf-render-bounds.mjs'),
-    { collectGraphicsBounds } = await import('../resources/literature-pdf-graphics.mjs'),
-    { renderPdfCrop } = await import('../resources/literature-pdf-crop.mjs'),
+    } = await import('../resources/paint/render-bounds.mjs'),
+    { collectGraphicsBounds } = await import('../resources/paint/graphics.mjs'),
+    { renderPdfCrop } = await import('../resources/shared/crop.mjs'),
     rendering = nativePage.render({
       canvas: canvas as never,
       canvasContext: canvas.getContext('2d') as never,

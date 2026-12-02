@@ -23,9 +23,10 @@ import { getJobHarvestDir } from '../compute/workspace-path'
 import { createNodeSecureStorageCipher } from '../credential-identity/node-cipher'
 import { configureSecureStorageCipher } from '../secure-storage'
 import { createProjectDbClient, migrateApplicationDatabase } from '../projects/prisma-client'
+import { healthyNotebookMemoryPolicy } from '../notebook/memory-policy.test-support'
 import { NotebookRunRepository } from '../notebook/repository'
 import { NotebookIdleReclamation, NOTEBOOK_SESSION_IDLE_MS } from '../notebook/idle-reclamation'
-import type { NotebookRuntimeService } from '../notebook/runtime-service'
+import { NotebookRuntimeService } from '../notebook/runtime-service'
 import * as windowsNotebookRuntime from '../notebook/windows-notebook-runtime'
 import { composeApplicationRuntime } from '../application-runtime'
 import { initDataRoot } from '../storage-root'
@@ -269,6 +270,17 @@ it.each([
     let now = Date.now()
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
     const check = vi.spyOn(NotebookIdleReclamation.prototype, 'check')
+    // Keep host memory pressure from triggering reclamation before the idle deadline.
+    const healthyMemory = {
+      status: 'healthy',
+      reason: { code: 'healthy' },
+      source: 'test',
+      executionScope: 'test:host'
+    } as const
+    vi.spyOn(NotebookRuntimeService.prototype, 'getMemoryPolicy').mockResolvedValue({
+      getState: async () => healthyMemory,
+      currentState: () => healthyMemory
+    })
     // As in kernel-executor.test.ts, use the test host Node for real REPL children on Windows.
     // These cases exercise process ownership/reclamation, without preparing the protected runtime
     // or running PowerShell; retain the real executor and process-tree cleanup.
@@ -295,6 +307,8 @@ it.each([
       })
       composition = await notebookComposition(root, jobs)
       const { notebook, archive } = composition
+      // Keep expiry and capacity assertions independent of host memory pressure.
+      vi.spyOn(notebook, 'getMemoryPolicy').mockResolvedValue(healthyNotebookMemoryPolicy())
       const sweep = async (): Promise<void> => {
         const before = check.mock.calls.length
         notebook.noteSessionActivity('unrelated-session')
@@ -393,7 +407,7 @@ it.each([
         expect(notebook.getProjectActivity(scope).kernels).toHaveLength(2)
         now++
         await sweep()
-        // Before this fix only the ordinary session reaches terminated here.
+        // Idle retirement removes kernels from activity before process cleanup finishes.
         const kernels = notebook.getProjectActivity(scope).kernels
         expect(kernels.some((kernel) => kernel.sessionId === 'ordinary')).toBe(false)
         expect(kernels).toHaveLength(0)
@@ -512,7 +526,7 @@ it.each([
         await sweep()
         now += NOTEBOOK_SESSION_IDLE_MS
         await sweep()
-        expect(() => process.kill(livePid, 0)).toThrow()
+        await expectInterpreterExit(livePid)
         expect((await execute(scope.sessionId, 'console.log(42)')).stdout.trim()).toBe('42')
         expect((await jobs.get(jobId))?.status).toBe('running')
       }

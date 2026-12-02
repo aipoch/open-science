@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
-import { groupPdfTranslationPages, type PdfLayoutTextItem } from '../../src/reader/layout.js'
+import { groupPdfTranslationPages } from '../../src/reader/layout/layout.js'
+import { type PdfLayoutTextItem } from '../../src/reader/layout/types.js'
 
 const run = (
   str: string,

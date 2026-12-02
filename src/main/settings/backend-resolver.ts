@@ -1,3 +1,5 @@
+import { codeBuddyAccountEnvironment } from './codebuddy-profile'
+import { importCodeBuddyHistory, type CodeBuddySessionProfile } from './codebuddy-session-profile'
 import { ProviderRuntimeProjectionOwner } from './provider-runtime-projection'
 import type { StoredProvider } from './types'
 import { randomUUID } from 'node:crypto'
@@ -11,6 +13,7 @@ import type { ResolvedReasoningEffort } from '@aipoch/providers'
 import {
   buildActiveModelIncompatibleMessage,
   CODEX_BRIDGE_UNSUPPORTED_MESSAGE,
+  LAB_NO_COMPATIBLE_MODEL_MESSAGE,
   NO_ACTIVE_PROVIDER_MESSAGE
 } from '../../shared/failure/messages'
 import type { CodexSubscriptionTransport } from '../../shared/settings'
@@ -32,6 +35,7 @@ import { codeBuddyStorageDir } from '../agent-framework/codebuddy'
 import { codexStorageDir, codexSubscriptionStorageDir } from '../agent-framework/codex'
 import { opencodeConfigDir } from '../agent-framework/opencode'
 import { renderConnectorInstructions } from '../connectors/skill-document-renderer'
+import { harnessEntryPath } from '../harness-acp/config'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-constants'
 import type { AgentRuntimeManager } from './agent-runtime-manager'
 import { BackendRoutePlanner } from './backend-route-planner'
@@ -71,6 +75,7 @@ export type AdmittedAgentBackendTarget = ExplicitAgentBackendTarget &
   }>
 
 export type AgentBackendResolutionContext = {
+  codeBuddySession?: CodeBuddySessionProfile
   forcedSkillIds?: string[]
   skillWhitelist?: string[]
   systemPromptAppends?: string[]
@@ -249,13 +254,21 @@ export class AgentBackendResolver {
     const storedProvider = settings.providers.find((provider) => provider.id === providerId)
     if (!storedProvider) return undefined
 
-    const target = resolveRuntimeTargetForSettings(
-      this.providers,
-      settings,
-      storedProvider,
-      modelSelection,
-      framework
-    )
+    let target: ProviderRuntimeTarget
+    try {
+      target = resolveRuntimeTargetForSettings(
+        this.providers,
+        settings,
+        storedProvider,
+        modelSelection,
+        framework
+      )
+    } catch (error) {
+      if (error instanceof Error && error.message === LAB_NO_COMPATIBLE_MODEL_MESSAGE) {
+        return undefined
+      }
+      throw error
+    }
     if (!target.frameworkCompatible || (frameworkId === 'codex' && !target.modelBridgeSupported)) {
       return undefined
     }
@@ -498,7 +511,7 @@ export class AgentBackendResolver {
             lease.route.model
           ])
         }
-        const executablePath = this.skillRuntimeMcpEntryPath
+        const executablePath = harnessEntryPath(this.skillRuntimeMcpEntryPath)
         const effort =
           resolvedEffort ??
           this.planner.projectModelChange({ settings, frameworkId, target, effortIntent })
@@ -533,7 +546,7 @@ export class AgentBackendResolver {
                 sessionOptions: {
                   [OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]: {
                     command: process.execPath,
-                    entryPath: executablePath,
+                    entryPath: this.skillRuntimeMcpEntryPath,
                     root: skillRoot,
                     skillsDirectory: join(skillRoot, 'skills'),
                     mainAllowedNames: discovery.mainAllowedNames
@@ -732,8 +745,10 @@ export class AgentBackendResolver {
       if (framework.id === 'pi' && !transport.piModelBridge) {
         throw new Error('The Pi model bridge is unavailable.')
       }
+      const codeBuddySession = framework.id === 'codebuddy' ? context.codeBuddySession : undefined
       const modelConfig = framework.prepareModelConfig(provider, {
         storageRoot: this.storageRoot,
+        ...(codeBuddySession ? { codeBuddySession } : {}),
         executablePath,
         ...(skillDiscovery ? { skillDiscovery } : {}),
         ...(context.grantedLocalRoots?.length
@@ -752,6 +767,21 @@ export class AgentBackendResolver {
           ? { systemPromptAppends: persistentSystemPromptAppends }
           : {})
       })
+      if (codeBuddySession?.providerSessionId) {
+        const legacy =
+          provider.codeBuddySite && provider.type === 'codebuddy-subscription'
+            ? codeBuddyAccountEnvironment(
+                this.storageRoot,
+                provider.codeBuddySite,
+                provider.codeBuddyAuthMode
+              ).CODEBUDDY_CONFIG_DIR
+            : codeBuddyStorageDir(this.storageRoot)
+        await importCodeBuddyHistory(
+          legacy!,
+          modelConfig.env!.CODEBUDDY_CONFIG_DIR!,
+          codeBuddySession.providerSessionId
+        )
+      }
       await this.runtime.materializeAgentConfigFiles(modelConfig.configFiles)
       const opencodeUsagePort =
         framework.id === 'opencode' && opencodeMajorVersion === 1

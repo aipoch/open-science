@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { nativePrintedCaptionBodyReference } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-printed-caption-reference.mjs')).href
+  pathToFileURL(resolve('resources/caption/native-printed-caption-reference.mjs')).href
 )
 
 function fixture(): ReturnType<typeof JSON.parse> {

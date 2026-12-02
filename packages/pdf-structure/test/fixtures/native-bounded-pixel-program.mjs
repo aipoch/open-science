@@ -3,17 +3,14 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { createCanvas } from '@napi-rs/canvas'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { collectGraphicsBounds } from '../../resources/literature-pdf-graphics.mjs'
+import { collectGraphicsBounds } from '../../resources/paint/graphics.mjs'
 import {
   recordPaintedOperationBounds,
   captureNativeFigureRenderContext,
   matchNativeFigureRenderContext
-} from '../../resources/literature-pdf-render-bounds.mjs'
-import { tableTextToken } from '../../resources/literature-pdf-orientation.mjs'
-import {
-  projectPdfTextLines,
-  findCaptionCandidates
-} from '../../resources/literature-pdf-caption-group.mjs'
+} from '../../resources/paint/render-bounds.mjs'
+import { tableTextToken } from '../../resources/shared/orientation.mjs'
+import { projectPdfTextLines, findCaptionCandidates } from '../../resources/caption/group.mjs'
 
 export async function anonymousBoundedPixelProgram({ depth = 2, mode = '' } = {}) {
   const translated = ['touching-clip', 'tiny-gap-clip', 'far-disjoint-clip'].includes(mode),

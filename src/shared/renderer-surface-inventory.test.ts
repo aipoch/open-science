@@ -52,15 +52,7 @@ const INSTALLED_BUT_NOT_DELIVERED_EVENTS = {} as const satisfies Record<
 const GENERATED_SOURCE_OMISSIONS = [
   'acp.continueNotebookExecution',
   'update.openProcessManager',
-  'previewResources.cancelResearchVideoExport',
-  'previewResources.exportResearchVideo',
-  'previewResources.researchVideoExportProgress',
-  'researchVideo.activeSessions',
-  'researchVideo.cancel',
   'researchVideo.onActivityChanged',
-  'researchVideo.remove',
-  'researchVideo.start',
-  'researchVideo.status',
   'backgroundResultDelivery.getProjectActivity',
   'backgroundResultDelivery.getSessionActivity',
   'backgroundResultDelivery.onChanged',
@@ -286,7 +278,13 @@ const REMOTE_LOCAL_ONLY_CHANNELS: GroupedInventory = {
   logs: ['get-status', 'open-file', 'reveal-in-folder'],
   'notebook-env': ['cancel', 'provision', 'repair'],
   notebook: ['export-ipynb', 'export-ipynb-all', 'process-monitor', 'terminate-monitored-process'],
+  'preview-resources': [
+    'cancel-research-video-export',
+    'export-research-video',
+    'research-video-progress'
+  ],
   'remote-access': ['probe'],
+  'research-video': ['active-sessions', 'remove'],
   sessions: [
     'fork',
     'export-package',

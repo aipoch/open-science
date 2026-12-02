@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import type { PdfLayoutPage, PdfLayoutTextItem } from '../../src/reader/layout.js'
-import type { PdfTranslationSource } from '../../src/reader/source.js'
-import { unreliablyDecodedDisplayOwners } from '../../src/reader/native-unreliably-decoded-displays.js'
+import type { PdfLayoutPage, PdfLayoutTextItem } from '../../src/reader/layout/types.js'
+import type { PdfTranslationSource } from '../../src/reader/extraction/source.js'
+import { unreliablyDecodedDisplayOwners } from '../../src/reader/native/unreliably-decoded-displays.js'
 
 type Unit = PdfTranslationSource['units'][number]
 type Fixture = { page: PdfLayoutPage; units: Unit[]; unreliable: Set<string> }

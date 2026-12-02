@@ -2,14 +2,12 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 import { readPdfFixture } from './read-fixture'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { recoverNativeOrdinalWrappedRecordGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-bounded-text-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-bounded-text-record-grid.mjs')).href
 )
 const { hasTableEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-evidence.mjs')).href
+  pathToFileURL(resolve('resources/table/evidence.mjs')).href
 )
 const fixture = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids/native-ordinal-wrapped-records.jsonl'))

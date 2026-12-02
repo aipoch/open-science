@@ -117,7 +117,7 @@ process.stdin.on('data', (chunk) => {
   try {
     request = JSON.parse(input)
     startedAt = Date.now()
-    worker = new Worker(new URL('./literature-pdf-extract.mjs', import.meta.url), {
+    worker = new Worker(new URL('./runtime/extract.mjs', import.meta.url), {
       argv: [
         request.input,
         request.assets,

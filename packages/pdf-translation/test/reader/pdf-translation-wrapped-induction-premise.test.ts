@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
 
 it.each([false, true])(
   'joins a wrapped induction premise only on the same native body rail (%s)',

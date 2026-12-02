@@ -3,17 +3,18 @@ import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 import { readPdfFixture } from './read-fixture'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
+const { findCaptionCandidates } = await import(
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
-const { findCaptionCandidates, captionKind } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+const { captionKind } = await import(
+  pathToFileURL(resolve('resources/shared/caption-kind.mjs')).href
 )
 const { associateTableNotes } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-notes.mjs')).href
+  pathToFileURL(resolve('resources/table/notes/associate.mjs')).href
 )
 const { associateFigures, associateTableCaptions } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const fixture = (name: string): ReturnType<typeof readPdfFixture> =>
   readPdfFixture(resolve('test/fixtures/source-grids', `${name}.jsonl`))
@@ -256,7 +257,7 @@ it('does not attach an uncited single-acronym definition', () => {
 })
 it('matches repeated full captions to the explicit legend section only in order', async () => {
   const { matchFigureSequence } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-figure-sequence.mjs')).href
+    pathToFileURL(resolve('resources/figure/sequence.mjs')).href
   )
   const f = fixture('repeated-plate-legends')
   const pages = f.pages.map(
@@ -295,7 +296,7 @@ it.each([
   ['prose-overhang-fragment', 0]
 ])('rejects non-table source evidence in %s', async (name, index) => {
   const { hasTableEvidence } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-table-evidence.mjs')).href
+    pathToFileURL(resolve('resources/table/evidence.mjs')).href
   )
   const f = fixture(String(name)),
     t = refineTable(f.tables[Number(index)], f.tokens, [], [], f.rules)
@@ -303,7 +304,7 @@ it.each([
 })
 it('deduplicates a nested partial table only with a single shared caption and full source coverage', async () => {
   const { deduplicateTableRegions } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-table-regions.mjs')).href
+    pathToFileURL(resolve('resources/table/regions.mjs')).href
   )
   const f = fixture('nested-partial-table')
   const captions = f.captions.filter(

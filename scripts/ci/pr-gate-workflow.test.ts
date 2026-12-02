@@ -2311,7 +2311,11 @@ describe('PR Gate workflow', () => {
     const wheelEvidenceRun = workflow.jobs.windows_core.steps?.find(
       ({ name }) => name === 'Test Windows wheel evidence recovery'
     )
-    expect(runtime?.run).not.toContain('\n')
+    const commands = runtime?.run?.split('\n').filter((line) => line.startsWith('npx vitest run'))
+    expect(commands).toHaveLength(2)
+    expect(commands?.[0]).toBe('npx vitest run scripts/electron-app-fixture.test.ts')
+    expect(commands?.[1]).toContain('build/packaging.test.ts')
+    expect(commands?.[1]).not.toContain('scripts/electron-app-fixture.test.ts')
     expect(regressions?.run).toContain('npx vitest run')
     expect(wheelEvidenceRun?.run).toContain('npx vitest run')
     for (const testFile of [

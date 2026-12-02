@@ -127,24 +127,11 @@ Windows 重装会保留研究数据；如需彻底清理，请参阅[数据重�
 
 ### 2. 完成首次设置
 
-按向导依次完成：**环境 → 数据位置 → 智能体运行时 → 模型服务商 → Notebook 运行时**。
-
-完成必需的环境和智能体运行时检查，并测试模型连接。Python/R Notebook 配置可选；Notebook 和数据位置都可稍后在设置中调整。
+首次启动后，按向导连接模型服务商。需要调整数据位置、智能体或 Notebook 时，可进入高级设置。最后确认完成设置，即可开始使用。
 
 首次设置完成后，可在系统设置中调整外观和通知。在通用设置中可查看应用信息、诊断和命令行工具，也能打开手动安装与更新指南。
 
 原“模型”设置页现更名为**本地能力**，集中管理 PDF 提取、OCR 语言包和研究语音讲解；在本地生成旁白需要安装语音模型。
-
-<table>
-  <tr>
-    <td width="50%"><img src="../images/readme/onboarding-environment.jpg" alt="AIPOCH Open-Science 自动执行首次启动环境检查"></td>
-    <td width="50%"><img src="../images/readme/onboarding-model-provider.jpg" alt="AIPOCH Open-Science 首次启动模型服务商配置"></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>主机兼容性、存储和网络检查</sub></td>
-    <td align="center"><sub>服务商、API Key、端点和模型验证</sub></td>
-  </tr>
-</table>
 
 ### 3. 开始研究项目
 

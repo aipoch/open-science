@@ -5,14 +5,12 @@ const { anonymousUnresolvedNativeRasterSubcaptions } = await import(
   pathToFileURL(resolve('test/fixtures/unresolved-native-raster-subcaptions.mjs')).href
 )
 const { nativeCertifiedFigurePixelCrop, nativeCertifiedFigurePixelPngSafe } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-whole-paint-scope.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/whole-paint-scope.mjs')).href
 )
 const { createNativeFigurePaintCertificate } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
-const { renderPdfCrop } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-crop.mjs')).href
-)
+const { renderPdfCrop } = await import(pathToFileURL(resolve('resources/shared/crop.mjs')).href)
 const crop = (f): ReturnType<typeof nativeCertifiedFigurePixelCrop> =>
   nativeCertifiedFigurePixelCrop(f.page, f.figure, f.captions, [], f.tokens, f.context, [f.figure])
 it('proves a missing original two-image owner through the existing multipart pixel plan', async () => {

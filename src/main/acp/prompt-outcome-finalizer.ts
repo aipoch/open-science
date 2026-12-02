@@ -55,6 +55,7 @@ export type AcpPromptFinalizationHandles = Readonly<{
   errorKind: (error: unknown) => string | undefined
   pushEvent: (event: RuntimeEventInput) => void
   commitTerminal?: (event: RuntimeEventInput) => Promise<void>
+  interruptionCause?: 'notebook-authority-lost'
   retryTerminalCommits?: () => void
   emitState: () => void
   beforeInteractionRelease: () => void
@@ -254,6 +255,7 @@ export class AcpPromptOutcomeFinalizer {
         ...eventIdentity,
         timestamp: terminal.timestamp,
         title: failure === undefined ? 'Prompt stopped' : ACP_PROMPT_FAILED_EVENT_TITLE,
+        interruptionCause: handles.interruptionCause,
         text:
           failure === undefined
             ? observedStop.response.stopReason

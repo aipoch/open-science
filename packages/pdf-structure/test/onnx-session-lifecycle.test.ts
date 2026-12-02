@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest'
 import { resolve } from './paths'
 
 const { createOnnxSessionLifecycle } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-onnx-sessions.mjs')).href
+  pathToFileURL(resolve('resources/runtime/onnx-sessions.mjs')).href
 )
 
 it('does not load structure when a single page has no detected tables', async () => {

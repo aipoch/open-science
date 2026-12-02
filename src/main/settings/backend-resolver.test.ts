@@ -17,6 +17,7 @@ import type { AgentConfigFile, AgentFrameworkId } from '../agent-framework'
 import { opencodeTransportProviderId } from '../agent-framework/opencode'
 import { SKILL_IMPORT_SYSTEM_PROMPT_APPEND } from '../skills/mcp-server'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-server'
+import { buildLabProviderRecord } from './lab-provider'
 import type { ResolvedProvider } from './provider-env'
 import type { ProviderRuntimeTarget, RuntimeProviderModelSelection } from './provider-accounts'
 import type { StoredProvider, StoredSettings } from './types'
@@ -161,6 +162,7 @@ const makeProtocolForwardingBridgeDouble = (index: number): ProtocolForwardingBr
 
 type HarnessOptions = {
   storageRoot?: string
+  skillRuntimeMcpEntryPath?: string
   settings?: StoredSettings
   frameworkOverride?: string
   connectorIds?: string[]
@@ -339,7 +341,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
     connectors,
     storageRoot: options.storageRoot ?? '/storage',
     userClaudeDir: '/user/.claude',
-    skillRuntimeMcpEntryPath: '/app/main.js',
+    skillRuntimeMcpEntryPath: options.skillRuntimeMcpEntryPath ?? '/app/main.js',
     readFrameworkOverride,
     createResponsesToChatCompletionsBridge,
     createNativeResponsesProxy,
@@ -481,6 +483,35 @@ describe('AgentBackendResolver construction and selection', () => {
 })
 
 describe('AgentBackendResolver configured and explicit targets', () => {
+  it.each(['gemini', 'messages'] as const)(
+    'reports no compatible Lab model before starting Codex when Lab only advertises %s',
+    async (protocol) => {
+      const provider = buildLabProviderRecord('https://lab.example.com', {
+        user: { id: 'member' },
+        device: { id: 'desktop' },
+        models: [{ id: 'model-a', protocols: [protocol] }]
+      })
+      const projection = new ProviderRuntimeProjectionOwner()
+      const harness = makeHarness({
+        settings: makeSettings({
+          providers: [provider],
+          activeProviderId: provider.id,
+          activeModel: undefined,
+          agentFrameworkId: 'codex'
+        })
+      })
+      harness.resolveRuntimeTarget.mockImplementation((record, selection, framework) =>
+        projection.resolveRuntimeTarget(record, selection, framework)
+      )
+
+      await expect(harness.resolver.resolveActiveBackend()).rejects.toThrow(
+        'Lab has no models compatible with the current agent.'
+      )
+      await expect(harness.resolver.resolveActiveModelChangeTarget()).resolves.toBeUndefined()
+      expectRuntimeNotStarted(harness.runtime)
+    }
+  )
+
   it('fails closed instead of rerouting an admitted backend after endpoint compatibility changes', async () => {
     let apiEndpoints: ProviderRuntimeTarget['apiEndpoints'] = ['chat-completions']
     const harness = makeHarness({
@@ -2532,5 +2563,20 @@ describe('independent built-in harness route', () => {
     expectRuntimeNotStarted(h.runtime)
     await backend.providerTransportLease?.release()
     expect(h.protocolForwardingBridges[0].close).toHaveBeenCalledOnce()
+  })
+
+  it('launches the bundled Agent from its own entry while Skills keep the backend entry', async () => {
+    const backendEntry = join('/app', 'out', 'backend', 'index.cjs')
+    const h = makeHarness({
+      settings: makeSettings({ agentFrameworkId: 'open-science-agent' }),
+      skillRuntimeMcpEntryPath: backendEntry,
+      targetOverride: () => ({ configRevision: 1 })
+    })
+    const backend = await h.resolver.resolveActiveBackend()
+    expect(backend.executablePath).toBe(join('/app', 'out', 'backend', 'internal-agent.cjs'))
+    expect(backend.sessionOptions?.[OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]).toMatchObject({
+      entryPath: backendEntry
+    })
+    await backend.providerTransportLease?.release()
   })
 })

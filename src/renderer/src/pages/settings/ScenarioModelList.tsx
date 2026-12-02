@@ -148,6 +148,8 @@ const resolveInheritedEffortLabel = (
         return t('XHigh')
       case 'max':
         return t('Max')
+      default:
+        return t('Unavailable')
     }
   }
   const profile = resolveProviderReasoningEffortProfile(provider, model)

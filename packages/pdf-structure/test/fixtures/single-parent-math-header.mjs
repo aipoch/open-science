@@ -3,20 +3,14 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { createCanvas } from '@napi-rs/canvas'
-import {
-  collectGraphicsBounds,
-  collectTableRules
-} from '../../resources/literature-pdf-graphics.mjs'
+import { collectGraphicsBounds, collectTableRules } from '../../resources/paint/graphics.mjs'
 import {
   recordPaintedOperationBounds,
   captureNativeFigureRenderContext,
   matchNativeFigureRenderContext
-} from '../../resources/literature-pdf-render-bounds.mjs'
-import {
-  projectPdfTextLines,
-  findCaptionCandidates
-} from '../../resources/literature-pdf-caption-group.mjs'
-import { tableTextToken } from '../../resources/literature-pdf-orientation.mjs'
+} from '../../resources/paint/render-bounds.mjs'
+import { projectPdfTextLines, findCaptionCandidates } from '../../resources/caption/group.mjs'
+import { tableTextToken } from '../../resources/shared/orientation.mjs'
 
 export async function anonymousSingleParentMathHeader(mode) {
   const text = (s, x, y, size = 10) => `BT /F ${size} Tf ${x} ${400 - y} Td (${s}) Tj ET`,

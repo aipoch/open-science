@@ -6,16 +6,14 @@ const { anonymousOrdinaryFormFigure } = await import(
   pathToFileURL(resolve('test/fixtures/ordinary-form-figure.mjs')).href
 )
 const { nativeRecoveryFigureCrop, nativeRecoveryFigurePngSafe } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-whole-paint-scope.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/whole-paint-scope.mjs')).href
 )
 const { nativePageTextPacketInventory } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
-const { renderPdfCrop } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-crop.mjs')).href
-)
+const { renderPdfCrop } = await import(pathToFileURL(resolve('resources/shared/crop.mjs')).href)
 const { tableTextToken, nativeFigureLabelBounds } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const productionTokens = (f): typeof f.tokens => {
   const viewport = f.nativePage.getViewport({ scale: 1.5 })

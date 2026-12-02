@@ -3,7 +3,7 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 const { findCaptionCandidates } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
 const fixture = readPdfFixture(resolve('test/fixtures/panel-column-caption.jsonl'))
 it('completes a split panel legend using consecutive panel labels across columns', () => {

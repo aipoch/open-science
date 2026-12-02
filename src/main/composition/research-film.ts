@@ -520,6 +520,17 @@ export async function composeResearchFilm({
       )
       return result.response === 1
     },
+    webPlayer: {
+      prepare: async () => (await import('@aipoch/research-film/chromium')).prepareFilmBrowser(),
+      review: async (_source, htmlPath, _spec, signal) =>
+        (await import('@aipoch/research-film/chromium')).checkFilmInChromium(htmlPath, signal),
+      verifyScene: async (htmlPath, signal) => {
+        const issues = await (
+          await import('@aipoch/research-film/chromium')
+        ).checkFilmInChromium(htmlPath, signal, true)
+        if (issues.length) throw new Error(issues[0].message)
+      }
+    },
     verifyScenePlayer: async (htmlPath, signal) => {
       const check = desktopFileInteraction().checkResearchVideoHtml
       if (!check) throw new Error('The desktop HTML film checker is unavailable.')

@@ -6,6 +6,7 @@ import type { ResearchVideoProgress } from '@aipoch/research-film/contracts'
 export const RESEARCH_VIDEO_STATUS_TIMEOUT_MS = 30_000
 export const RESEARCH_VIDEO_STATUS_TIMEOUT_MESSAGE = 'Research film status timed out. Try again.'
 export const RESEARCH_FILM_BUSY_MESSAGE = 'Another film is being generated. Wait for it to finish.'
+export const RESEARCH_FILM_SCENE_REQUIRED = 'This branch needs a film-ready 3D scene.'
 export const RESEARCH_FILM_MODEL_TIMEOUT_MINUTES = 10
 export const RESEARCH_FILM_MODEL_TIMEOUT_MESSAGE = `Research film model request timed out after ${RESEARCH_FILM_MODEL_TIMEOUT_MINUTES} minutes. Try again.`
 
@@ -56,6 +57,17 @@ export type ResearchVideoPresentationStatus = {
   error?: string
   preflightError?: string
 }
+
+// Browser clients receive only display metadata when the host filesystem is remote.
+export type FilmClientResult = Omit<ResearchVideoPresentation, 'playerPath' | 'sourcePath'> &
+  Partial<Pick<ResearchVideoPresentation, 'playerPath' | 'sourcePath'>>
+export type FilmClientStatus = Omit<ResearchVideoPresentationStatus, 'result'> & {
+  result?: FilmClientResult
+}
+export const filmPreviewRequestSchema = researchVideoPresentationRequestSchema.extend({
+  filmId: z.string().min(1).max(512)
+})
+export type FilmPreviewRequest = z.infer<typeof filmPreviewRequestSchema>
 
 /** Read-only projection of admitted Film work for sidebar activity, independent of Session status. */
 export type ResearchVideoActiveSession = {

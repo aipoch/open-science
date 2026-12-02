@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { basename, join, relative, sep } from 'node:path'
-import {
-  inspectSceneAdapter,
-  readVideoSourceFile,
-  type ResearchVideoSessionSource
-} from '@aipoch/research-film'
+import { parse } from 'parse5'
+import { readVideoSourceFile, type ResearchVideoSessionSource } from '@aipoch/research-film'
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import { SAFE_SEGMENT_PATTERN } from '../artifacts/storage-layout'
+
+const MAX_SCENE_LAYERS = 32
+const SCENE_LAYER_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/u
 
 /** A playable HTML Artifact on the selected branch may supply the scene geometry. */
 export async function stageSceneVideoSource(
@@ -34,16 +34,25 @@ export async function stageSceneVideoSource(
       return undefined
     })
     if (!bytes) continue
-    const html = bytes.toString('utf8')
-    const hasBridge =
-      html.includes('tour-frame') && html.includes('tour-ready') && html.includes('tour-painted')
-    const native = inspectSceneAdapter(html)
-    if (
-      !native &&
-      !hasBridge &&
-      !/\battachSceneTour\s*\(\s*\{/u.test(html) &&
-      !(/<canvas\b/iu.test(html) && /\bfunction\s+draw\s*\(\s*\w+\s*,/u.test(html))
-    )
+    // The producer places its declaration in the first 8 KiB, before embedded scene assets.
+    const document = parse(bytes.subarray(0, 8192).toString('utf8'))
+    const html = document.childNodes.find((node) => 'tagName' in node && node.tagName === 'html')
+    const head =
+      html && 'childNodes' in html && html.childNodes.find((node) => node.nodeName === 'head')
+    const declaration =
+      head &&
+      'childNodes' in head &&
+      head.childNodes.find(
+        (node) =>
+          'attrs' in node &&
+          node.nodeName === 'meta' &&
+          node.attrs.some(({ name, value }) => name === 'name' && value === 'open-science-film') &&
+          node.attrs.some(({ name, value }) => name === 'content' && value === 'scene-v1')
+      )
+    if (!declaration || !('attrs' in declaration)) continue
+    const controls = declaration.attrs.find(({ name }) => name === 'data-layers')?.value
+    const layers = controls === undefined ? [] : controls.trim().split(/\s+/u)
+    if (layers.length > MAX_SCENE_LAYERS || layers.some((name) => !SCENE_LAYER_NAME.test(name)))
       continue
     const sha256 = createHash('sha256').update(bytes).digest('hex')
     if (artifact.sha256 && artifact.sha256 !== sha256)
@@ -52,19 +61,12 @@ export async function stageSceneVideoSource(
     return {
       ...source,
       scene: {
-        exhibits: native?.exhibits,
-        interaction: native?.interaction,
         artifactId: id,
         filename: basename(artifact.name),
         versionNumber: artifact.versionNumber,
         sha256,
         size: bytes.length,
-        layers: native
-          ? []
-          : Array.from(
-              html.matchAll(/^let\s+([A-Za-z_$][\w$]*)\s*=\s*[01]\s*;/gmu),
-              (match) => match[1]!
-            )
+        layers
       }
     }
   }

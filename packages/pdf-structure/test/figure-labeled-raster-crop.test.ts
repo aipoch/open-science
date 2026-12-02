@@ -4,13 +4,13 @@ import { pathToFileURL } from 'node:url'
 import { createCanvas } from '@napi-rs/canvas'
 import { resolve } from './paths'
 const { nativeLabeledRasterCrop } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-labeled-raster.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/labeled-raster.mjs')).href
 )
 const { nativeCompleteFormCropPngSafe } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-complete-form.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/complete-form.mjs')).href
 )
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
 function fixture(omitLabel = false) {

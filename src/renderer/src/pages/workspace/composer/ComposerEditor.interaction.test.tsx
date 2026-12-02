@@ -3,7 +3,7 @@ import { createLiteratureTestRenderer } from '../../../../../../test/renderer/li
 import { act } from 'react'
 import { type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ComposerEditor } from './ComposerEditor'
+import { ComposerEditor, type ComposerEditorHandle } from './ComposerEditor'
 import {
   domToDoc,
   emptyDoc,
@@ -248,6 +248,7 @@ afterEach(() => {
 const noop = (): void => {}
 
 type Overrides = Partial<{
+  editorHandleRef: React.Ref<ComposerEditorHandle>
   doc: ComposerDoc
   onDocChange: (doc: ComposerDoc) => void
   onSubmit: () => void
@@ -271,6 +272,7 @@ const renderEditor = (overrides: Overrides = {}): void => {
   act(() => {
     root.render(
       <ComposerEditor
+        editorHandleRef={overrides.editorHandleRef}
         doc={overrides.doc ?? emptyDoc}
         onDocChange={overrides.onDocChange ?? noop}
         onSubmit={overrides.onSubmit ?? noop}
@@ -956,6 +958,95 @@ describe('ComposerEditor', () => {
       { nodes: [{ type: 'text', text: '你' }] },
       { nodeIndex: 0, offset: 0 }
     )
+  })
+
+  it('recovers Enter-to-send and full text sync when compositionstart is orphaned before paste, non-composing input, blur, or submit flush', () => {
+    let latestDoc: ComposerDoc = emptyDoc
+    const onDocChange = vi.fn((next: ComposerDoc) => {
+      latestDoc = next
+    })
+    const onSubmit = vi.fn()
+    const handleRef: { current: ComposerEditorHandle | null } = { current: null }
+    renderEditor({ editorHandleRef: handleRef, doc: latestDoc, onDocChange, onSubmit })
+    setCaret(editor(), 0)
+
+    // 1. Orphaned compositionstart followed by non-composing InputEvent heals composition state.
+    act(() => {
+      editor().dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+      editor().textContent = '“Notebook/连接器执行目前处于停止状态”是什么原因'
+      editor().dispatchEvent(
+        new InputEvent('input', {
+          bubbles: true,
+          inputType: 'insertText',
+          isComposing: false,
+          data: '是什么原因'
+        })
+      )
+    })
+    expect(latestDoc).toEqual({
+      nodes: [{ type: 'text', text: '“Notebook/连接器执行目前处于停止状态”是什么原因' }]
+    })
+    const enterAfterInput = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true
+    })
+    act(() => editor().dispatchEvent(enterAfterInput))
+    expect(enterAfterInput.defaultPrevented).toBe(true)
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+
+    // 2. Orphaned compositionstart healed by blur flushes DOM edits and restores placeholder when cleared.
+    onSubmit.mockClear()
+    renderEditor({ editorHandleRef: handleRef, doc: emptyDoc, onDocChange, onSubmit })
+    act(() => {
+      editor().focus()
+      editor().dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+      editor().textContent = '待发送内容'
+      editor().blur()
+    })
+    expect(latestDoc).toEqual({ nodes: [{ type: 'text', text: '待发送内容' }] })
+
+    // 3. Clicking Send before compositionend flushes live DOM through editorHandleRef without truncation.
+    renderEditor({
+      editorHandleRef: handleRef,
+      doc: { nodes: [{ type: 'text', text: '“Notebook/连接器执行目前处于停止状态' }] },
+      onDocChange,
+      onSubmit
+    })
+    act(() => {
+      editor().dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+      editor().textContent = '“Notebook/连接器执行目前处于停止状态”是什么原因'
+    })
+    let flushed: ComposerDoc | undefined
+    act(() => {
+      flushed = handleRef.current?.flush()
+    })
+    expect(flushed).toEqual({
+      nodes: [{ type: 'text', text: '“Notebook/连接器执行目前处于停止状态”是什么原因' }]
+    })
+    expect(latestDoc).toEqual(flushed)
+
+    // 4. Clearing doc or disabling resets orphaned composition so placeholder returns and Enter works.
+    act(() => {
+      editor().dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    })
+    renderEditor({
+      editorHandleRef: handleRef,
+      doc: emptyDoc,
+      disabled: true,
+      onDocChange,
+      onSubmit
+    })
+    renderEditor({
+      editorHandleRef: handleRef,
+      doc: emptyDoc,
+      disabled: false,
+      onDocChange,
+      onSubmit
+    })
+    expect(container.textContent).toContain('Ask anything')
+    dispatchKey(editor(), 'Enter')
+    expect(onSubmit).toHaveBeenCalledTimes(1)
   })
 
   it('enters history with ArrowUp only from a collapsed caret at the logical start', () => {

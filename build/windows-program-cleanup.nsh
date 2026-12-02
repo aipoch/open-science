@@ -18,6 +18,21 @@
 
 !include "${BUILD_RESOURCES_DIR}\windows-install-diagnostics.nsh"
 
+!macro returnIfProgramDataPath CANDIDATE ROOT DONE
+  ${if} "${ROOT}" != ""
+    StrLen $R4 "${ROOT}"
+    StrCpy $R3 "${CANDIDATE}" $R4
+    ${if} $R3 == "${ROOT}"
+      StrCpy $R3 "${CANDIDATE}" 1 $R4
+      ${if} $R3 == ""
+      ${orIf} $R3 == "\"
+        StrCpy $R3 0
+        Goto ${DONE}
+      ${endif}
+    ${endif}
+  ${endif}
+!macroend
+
 !ifdef BUILD_UNINSTALLER
 Var programSourceRoot
 Var programTargetRoot
@@ -105,21 +120,6 @@ Function un.loadProgramDataPaths
   StrCpy $programDataRoot $programDataRoot -2
   StrCpy $programDataTarget $programDataTarget -2
 FunctionEnd
-
-!macro returnIfProgramDataPath CANDIDATE ROOT DONE
-  ${if} "${ROOT}" != ""
-    StrLen $R4 "${ROOT}"
-    StrCpy $R3 "${CANDIDATE}" $R4
-    ${if} $R3 == "${ROOT}"
-      StrCpy $R3 "${CANDIDATE}" 1 $R4
-      ${if} $R3 == ""
-      ${orIf} $R3 == "\"
-        StrCpy $R3 0
-        Goto ${DONE}
-      ${endif}
-    ${endif}
-  ${endif}
-!macroend
 
 !macro returnIfProgramDataAncestor CANDIDATE ROOT
   StrLen $R4 "${CANDIDATE}"
@@ -300,6 +300,37 @@ Function un.removeEmptyProgramDirectories
 FunctionEnd
 !endif
 
+# An external reader can deny rename on the bundled runtime. Detect that before staging
+# thousands of files. Only a definite sharing conflict takes the normal uninstall retry.
+!macro probeBundledNodeSharing
+  StrCpy $R0 0
+  StrCpy $R2 "$INSTDIR\resources\node-runtime\node.exe"
+  !insertmacro returnIfProgramDataPath $R2 $programConfigRoot nodeSharing_done
+  !insertmacro returnIfProgramDataPath $R2 $programConfigTarget nodeSharing_done
+  !insertmacro returnIfProgramDataPath $R2 $programDataRoot nodeSharing_done
+  !insertmacro returnIfProgramDataPath $R2 $programDataTarget nodeSharing_done
+  # The mover treats junctions as entries. Never probe a child through one.
+  !define NODE_DIRECTORY_ATTRIBUTES 0x410 ; FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\resources") i.R1'
+  IntOp $R1 $R1 & ${NODE_DIRECTORY_ATTRIBUTES}
+  StrCmp $R1 16 0 nodeSharing_done
+  System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR\resources\node-runtime") i.R1'
+  IntOp $R1 $R1 & ${NODE_DIRECTORY_ATTRIBUTES}
+  StrCmp $R1 16 0 nodeSharing_done
+  !undef NODE_DIRECTORY_ATTRIBUTES
+  # DELETE access also covers rename. Share everything, open the leaf itself and close
+  # immediately. Missing runtimes and other errors fall through to the normal mover.
+  System::Call 'kernel32::CreateFileW(w R2, i 0x10000, i 7, p 0, i 3, i 0x200000, p 0) p.R1 ?e'
+  Pop $R3
+  ${if} $R1 != -1
+    System::Call 'kernel32::CloseHandle(p R1)'
+  ${elseIf} $R3 == 32
+  ${orIf} $R3 == 33
+    StrCpy $R0 $R3
+  ${endif}
+  nodeSharing_done:
+!macroend
+
 !macro stageProgramEntry NAME
   Push "${NAME}"
   Call un.moveProgramTree
@@ -322,6 +353,20 @@ FunctionEnd
     Goto programCleanup_normalize
   programCleanup_normalized:
   Call un.loadProgramDataPaths
+  !ifdef isUpdated
+    ${if} ${isUpdated}
+      !insertmacro probeBundledNodeSharing
+      ${if} $R0 != 0
+        StrCpy $programMoveOperation "check-bundled-node-sharing"
+        StrCpy $programMovePath $R2
+        StrCpy $programMoveError $R0
+        Call un.recordCleanupFailure
+        Call un.persistCleanupFailure
+        SetErrorLevel 2
+        Abort
+      ${endif}
+    ${endif}
+  !endif
   SetOutPath $TEMP
   ClearErrors
   GetTempFileName $programStagingDirectory "$INSTDIR"

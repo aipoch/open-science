@@ -13,6 +13,7 @@ import {
   Trash2,
   Video,
   PackageCheck,
+  PackageOpen,
   Package
 } from 'lucide-react'
 
@@ -28,6 +29,7 @@ import { projectPresentedSessionActionability } from './session-wait-reason'
 export type SessionActionId =
   | 'toggle-pin'
   | 'edit'
+  | 'view-artifacts'
   | 'download-artifacts'
   | 'check-artifacts'
   | 'view-notebook'
@@ -53,6 +55,7 @@ export const isImportedSession = (session: ChatSession): boolean =>
 export const SESSION_ACTION_CATALOG = {
   'toggle-pin': { labelKey: 'Pin', icon: Pin },
   edit: { labelKey: 'Edit…', icon: Pencil },
+  'view-artifacts': { labelKey: 'View artifacts', icon: PackageOpen },
   'download-artifacts': { labelKey: 'Download all artifacts', icon: Download },
   'check-artifacts': { labelKey: 'Check session artifacts', icon: PackageCheck },
   'view-notebook': { labelKey: 'View notebook', icon: BookOpen },
@@ -73,6 +76,7 @@ export const SESSION_ACTION_RECIPE = [
   { kind: 'separator' },
   { kind: 'action', action: 'discuss' },
   { kind: 'action', action: 'view-replay' },
+  { kind: 'action', action: 'view-artifacts' },
   { kind: 'action', action: 'download-artifacts' },
   { kind: 'action', action: 'check-artifacts' },
   { kind: 'action', action: 'view-notebook' },
@@ -98,6 +102,7 @@ type SessionActionOptions = {
   onTogglePin: (session: ChatSession) => void
   onRenameSession: (session: ChatSession) => void
   onDownloadArtifacts?: (session: ChatSession) => void
+  onOpenArtifacts?: (session: ChatSession) => void
   onCheckArtifacts?: (session: ChatSession) => void
   onViewNotebook?: (session: ChatSession) => void
   onOpenResearchFilm?: (session: ChatSession) => void | Promise<void>
@@ -157,6 +162,10 @@ export const createSessionActionBindings = (
   edit: {
     execute: ({ session }) => options.onRenameSession(session),
     disabled: !options.canMutateConversations
+  },
+  'view-artifacts': {
+    execute: ({ session }) => options.onOpenArtifacts?.(session),
+    hidden: !options.onOpenArtifacts
   },
   'download-artifacts': {
     execute: ({ session }) => options.onDownloadArtifacts?.(session),

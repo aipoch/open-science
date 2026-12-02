@@ -508,7 +508,7 @@ it('recovers the independently ruled header above sparse paired coefficient reco
 })
 
 const { recoverNativeRuledCoefficientHeader, recoverNativeOwnedWrappedRow } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-coefficient-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-coefficient-record-grid.mjs')).href
 )
 const leadingHeader = (
   f: ReturnType<typeof sparseCaptionedFixture>
@@ -653,9 +653,7 @@ it('leaves already covered column labels and all other rows unchanged', () => {
   expect(result.grid.filter((r: string[]) => r[1] === '(1)')).toHaveLength(1)
 })
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 
 const fixture = (): ReturnType<typeof JSON.parse> => {
   let index = 0

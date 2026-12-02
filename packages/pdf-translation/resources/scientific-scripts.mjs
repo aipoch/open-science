@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- Unbundled worker helper. */
 const identifiers = (text) => {
   const pattern =
-    /(?:max|min)[a-z\p{Script=Greek}]∈\[[A-Za-z\p{Script=Greek}\d]+\]|[A-Z]1\[[a-z\p{Script=Greek}][<>≤≥]\d+\]|(?:E\[[A-Za-z\p{Script=Greek}]\]){1,2}T|[A-Za-z\p{Script=Greek}][A-Za-z\p{Script=Greek}\d]*(?:(?:ˆ|\u0302)\s*[A-Za-z\p{Script=Greek}\d]*)?′{0,3}(?:[-∈<>≤≥×−+:][A-Za-z\p{Script=Greek}\d]+|,[\p{Script=Greek}\d][A-Za-z\p{Script=Greek}\d]*|\.{3}[A-Za-z\p{Script=Greek}\d]+)*(?:\([A-Za-z\p{Script=Greek}\d,−+-]+\)[A-Za-z]?)?/gu
+    /(?:max|min)[a-z\p{Script=Greek}]∈\[[A-Za-z\p{Script=Greek}\d]+\]|[A-Z]1\[[a-z\p{Script=Greek}][<>≤≥]\d+\]|(?:E\[[A-Za-z\p{Script=Greek}]\]){1,2}T|[A-Za-z\p{Script=Greek}][A-Za-z\p{Script=Greek}\d]*(?:\.\d{1,3})?(?:(?:ˆ|\u0302)\s*[A-Za-z\p{Script=Greek}\d]*)?′{0,3}(?:[-∈<>≤≥×−+:][A-Za-z\p{Script=Greek}\d]+|,[\p{Script=Greek}\d][A-Za-z\p{Script=Greek}\d]*|\.{3}[A-Za-z\p{Script=Greek}\d]+)*(?:\([A-Za-z\p{Script=Greek}\d,−+-]+\)[A-Za-z]?)?/gu
   // TeX can extract the difference operator as U+2206, outside the Greek script.
   const result = [...text.matchAll(pattern), ...text.matchAll(/∆[a-z]{1,3}(?![A-Za-z\d_])/gu)]
   // A prose qualifier follows the variable, not its native lowered suffix:
@@ -2448,7 +2448,9 @@ export const resolveScientificScriptSpans = (source, translation, markers) => {
   const hasNativeLoweredIndex = (match, run) => {
     if (
       run.rise >= 0 ||
-      !/^(?:[A-Za-z\p{Script=Greek}\d]{1,3}|[A-Za-z],[A-Za-z])$/u.test(run.label)
+      !/^(?:[A-Za-z\p{Script=Greek}\d]{1,3}|[A-Za-z],[A-Za-z]|[A-Za-z]{1,6}(?:\.\d{1,3})?)$/u.test(
+        run.label
+      )
     )
       return false
     const bases = markers.filter(

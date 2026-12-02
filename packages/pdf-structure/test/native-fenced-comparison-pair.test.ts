@@ -14,7 +14,7 @@ type NativeToken = SourceToken & { sourceItem: SourceOrigin }
 type Cell = { sourceItems: SourceOrigin[] }
 
 const { recoverNativeFencedComparisonPair } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 it.each(['complete', 'missing-fence', 'unowned-value'])(
   'separates two fully fenced comparison rows without moving their original scores (%s)',

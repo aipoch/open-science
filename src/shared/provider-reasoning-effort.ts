@@ -7,7 +7,12 @@ import {
   type ReasoningEffortPresetSetting,
   type ReasoningEffortProfile
 } from './reasoning-effort'
-import { type ModelReasoningEffort, type OfficialVendorId } from '@aipoch/providers'
+import {
+  resolveLocalModelCapabilities,
+  type ModelProtocol,
+  type ModelReasoningEffort,
+  type OfficialVendorId
+} from '@aipoch/providers'
 
 import {
   isClaudeSubscriptionProvider,
@@ -28,6 +33,7 @@ export type ProviderReasoningEffortSource = {
   reasoningEffortPreset?: ReasoningEffortPresetSetting
   localModels?: readonly LocalProviderModel[]
   manualModels?: readonly ProviderModel[]
+  modelProtocols?: Readonly<Record<string, readonly ModelProtocol[]>>
   modelCapabilities?: Readonly<Record<string, LabModelCapabilities>>
   modelReasoningEfforts?: Readonly<Record<string, readonly ModelReasoningEffort[]>>
 }
@@ -40,6 +46,7 @@ export const resolveProviderEffectiveModel = (
   requestedModel: string | undefined
 ): string | undefined => {
   if (!provider) return undefined
+  if (provider.type === 'custom' && provider.localModels?.length === 0) return undefined
 
   const availableModels = provider.models ?? []
   if (
@@ -62,6 +69,8 @@ export const resolveProviderEffectiveModel = (
     return provider.model
   }
   if (isClaudeSubscriptionProvider(provider.type)) return undefined
+  if (provider.type === 'lab')
+    return availableModels.find((model) => provider.modelProtocols?.[model]?.length !== 0)
 
   return availableModels[0] ?? provider.model
 }
@@ -128,11 +137,19 @@ export const resolveProviderReasoningEffortProfile = (
       })
     }
     case 'custom': {
-      const preset = provider.localModels
-        ? (provider.localModels.find(({ id }) => id === model)?.reasoningEffortPreset ??
-          'unsupported')
-        : provider.reasoningEffortPreset
-      return resolveReasoningEffortProfile(preset)
+      if (provider.localModels) {
+        const localModel = provider.localModels.find(({ id }) => id === model)
+        const synced = provider.modelCatalog?.models.find(({ id }) => id === model)
+        const effective = resolveLocalModelCapabilities(localModel, synced)
+        if (effective.reasoningEffortPreset !== undefined) {
+          return resolveReasoningEffortProfile(effective.reasoningEffortPreset)
+        }
+        if (effective.reasoningEffort) {
+          return reasoningProfileFromCapability(effective.reasoningEffort, { exact: true })
+        }
+        return { supported: false }
+      }
+      return resolveReasoningEffortProfile(provider.reasoningEffortPreset)
     }
   }
 

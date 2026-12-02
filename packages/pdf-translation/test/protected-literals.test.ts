@@ -3,7 +3,7 @@ import {
   pdfTranslationMissingProtectedLiterals,
   pdfTranslationProtectInlineFormulas,
   pdfTranslationWrittenNumericLiterals
-} from '../src/protected-literals.js'
+} from '../src/translation/protected-literals.js'
 
 it.each<[string, string[]]>([
   ['2D-to-3D lifting', ['2', '3']],

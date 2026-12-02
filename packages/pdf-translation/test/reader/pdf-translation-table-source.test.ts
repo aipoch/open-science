@@ -6,21 +6,24 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { PDFDocument } from 'pdf-lib'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
-import { applyCachedPdfStructureSources } from '../../src/reader/structure-source.js'
+import { applyCachedPdfStructureSources } from '../../src/reader/structure/source.js'
 import {
   applyCachedPdfTableSources,
   getPdfTableOriginalRetention
-} from '../../src/reader/table-source.js'
+} from '../../src/reader/structure/table-source.js'
 import {
   applyCachedPdfFigureSources,
   preservePdfFigureSources
-} from '../../src/reader/figure-source.js'
+} from '../../src/reader/structure/figure-source.js'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { applyPdfContentFirstPolicy } from '../../src/reader/content-policy.js'
-import { bindPdfTranslation, createPdfTranslationSource } from '../../src/reader/source.js'
-import type { PdfTranslationExtraction } from '../../src/reader/extraction.js'
+import { applyPdfContentFirstPolicy } from '../../src/reader/extraction/content-policy.js'
+import {
+  bindPdfTranslation,
+  createPdfTranslationSource
+} from '../../src/reader/extraction/source.js'
+import type { PdfTranslationExtraction } from '../../src/reader/extraction/extraction.js'
 import { parsePdfStructureResult, type PdfStructureResult } from '@aipoch/pdf-structure/result'
 
 describe('unchanged original formula owners in table cells', () => {

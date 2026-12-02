@@ -11,7 +11,15 @@ import type { ResearchVideoStep } from './progress.js'
 import { assertResearchVideoPlayerSize } from './source.js'
 
 export const SCENE_VIDEO_ALIGNMENT_ENGINE = 'kokoro-token-frames-v1'
-export const SCENE_VIDEO_AUTHORING_PROMPT = `Author a branded Open-Science 3D scene video as strict JSON. Return title, titleLines (the title broken into one or two lines), series, duration in seconds, shots, layerDefaults, and narration. Omit optional theme and cameraTracks when unused. Choose a concise title and narrate the observed change. Ground the geometry, camera, and narration in the selected Session messages. Choose shots from the distinct research observations, actions and outcomes. Name each shot for the actual subject or action. The example illustrates the JSON shape; vary shot count and timing with the evidence. Every narration cue needs an absolute at and text. The final cue may use role signoff. Each shot has an absolute at, title, treatment (open, middle, close), and start and finish camera poses. A pose has eye and aim (three numbers each) and fov in degrees. Target the origin unless the evidence specifies otherwise. For the opening allow enough horizontal shift for the title. Use only numeric layers listed under source.scene.layers. Animate a layer in shot.layers with [fromSecond,toSecond,fromValue,toValue], and carry its end value into later shots. Show the observed transition on screen. Move the camera closer to the subject for the middle shot, then pull back. Use the layer name exactly as supplied. Keep each body cue under 12 words. Time each action to its spoken cue and hold its visible result for the explanation. Leave enough room for each spoken line to finish. End with a short signoff cue with role signoff, text "Science, Open to All". Keep closing and signoff in the last shot. Do not return markdown fences or commentary.`
+export const SCENE_VIDEO_AUTHORING_PROMPT = `Author a branded Open-Science 3D scene video as strict JSON. Return title, titleLines (one or two lines), series, duration in seconds, shots, layerDefaults, and narration. Omit unused theme and cameraTracks. Do not return markdown fences or commentary.
+
+Choose shots from the requested views, scientific observations and actions supported by the selected Session. Keep requested sequences in order, including views reached with the camera alone. If the scene defines fixed times for an action, use that window in authored seconds. Narration can extend playback independently.
+
+Each shot has an absolute at, title and treatment (open, middle, close). Use poses with eye and aim (three numbers each) and vertical fov in degrees, in scene coordinates. Use the verified source views when provided. A shot can use start and finish poses; use the same pose to hold a view. When continuous motion connects shots, reference one named cameraTrack from those shots and define its absolute-time poses under cameraTracks[name]. Place intermediate poses along the actual path and turn toward the next subject before settling on it. Allow space for the opening title.
+
+Treat source.scene.layers as a list of opaque control identifiers. Use those exact identifiers as keys. Derive the intended actions from the Session request and scene handoff. For an action, animate the relevant control in shot.layers with [fromSecond,toSecond,fromValue,toValue] and carry its end value into subsequent shots as needed. A layer supports one ramp per shot. If a controllable overlay would hide a camera move, close it before moving and reopen it after arrival when needed. Keep the subject and its changes visible long enough to follow the explanation.
+
+Write for the viewer. Open with the research question or visible subject. Give each narration cue an absolute at and text. Use short body cues under 12 words for observations, actions and scientific limits. Leave enough time for the words and let movement speak for itself. Omit implementation notes, HTML metadata, camera instructions and debugging history from viewer-facing prose. End with a close shot containing the final cue with role signoff and text "Science, Open to All".`
 
 export const SCENE_WORLD_PROMPT = `Build a scientific schematic of the findings in the supplied Session. Return strict JSON with a single world array of 3D primitives. Each primitive has kind (sphere, ring, disc, or line), center [x,y,z], radius, axis [x,y,z], color (six-digit hex), and optional short label. For a line, axis is the offset from center to its endpoint. For a ring or disc it is the plane normal. Translate each distinct subject in the research into its own appropriately sized primitive. Honor positions, plane normals, relative sizes, quantities and colors explicitly given in the messages. Use small spheres for small markers. A disc represents a filled plane and a ring represents a circular path. Compose distinct elements around the origin within two units, use camera distances of 4 to 8 units and 38-degree fov. Show relationships described in the research. Mark schematic geometry as illustrative where appropriate. Never invent measured results. Use the colors and proportions of real evidence. Use the supplied tour as the timeline. For a change of position supported by the research, add motion: {from, to, offset:[dx,dy,dz]} to the affected primitive. Times are absolute seconds on the tour. The primitive starts at center, moves during that interval, and stays at center + offset. Line up the movement with the corresponding spoken action. Explicitly set motion to null for a stationary object. For an action such as lifting, translating or approaching, identify which subject changes position, and give that subject a nonzero offset in the direction described by the evidence. A label alone cannot show the action. Check every named feature against the Session before returning the scene.`
 export const sceneWorldSchema = z.object({
@@ -421,6 +429,8 @@ async function injectSceneBridge(scene: string): Promise<string> {
       ? scene.replace(/<head(?:\s[^>]*)?>/iu, (head) => head + script)
       : script + scene
   }
+  const nativeScene = await adaptNativeScene(scene)
+  if (nativeScene) return nativeScene
   const layers = Array.from(
     scene.matchAll(/^let\s+([A-Za-z_$][\w$]*)\s*=\s*[01]\s*;/gmu),
     ([, name]) =>
@@ -468,28 +478,18 @@ export async function buildSceneVideoPlayer(options: {
   const started = performance.now()
   const tour = parseSceneVideoTour(JSON.parse(await readFile(options.tourPath, 'utf8')))
   const resources = researchFilmResources().sceneDirectory
-  const [
-    template,
-    player,
-    rawScene,
-    font,
-    logo,
-    publisher,
-    sessionCss,
-    workspaceCss,
-    workspaceTemplate
-  ] = await Promise.all([
-    readFile(join(resources, 'player/walk.html'), 'utf8'),
-    readFile(join(resources, 'player/player.js'), 'utf8'),
-    readFile(options.scenePath, 'utf8'),
-    readFile(join(resources, 'brand/Inter.woff2')),
-    readFile(join(resources, 'brand/Open-Science.svg')),
-    readFile(join(resources, 'brand/AIPOCH.svg')),
-    readFile(join(resources, 'player/session.css'), 'utf8'),
-    readFile(join(resources, 'player/native/workspace.css'), 'utf8'),
-    readFile(join(resources, 'player/session.html'), 'utf8')
-  ])
-  const scene = (await adaptNativeScene(rawScene)) ?? (await injectSceneBridge(rawScene))
+  const [template, player, rawScene, font, logo, sessionCss, workspaceCss, workspaceTemplate] =
+    await Promise.all([
+      readFile(join(resources, 'player/walk.html'), 'utf8'),
+      readFile(join(resources, 'player/player.js'), 'utf8'),
+      readFile(options.scenePath, 'utf8'),
+      readFile(join(resources, 'brand/Inter.woff2')),
+      readFile(join(resources, 'brand/Open-Science.svg')),
+      readFile(join(resources, 'player/session.css'), 'utf8'),
+      readFile(join(resources, 'player/native/workspace.css'), 'utf8'),
+      readFile(join(resources, 'player/session.html'), 'utf8')
+    ])
+  const scene = await injectSceneBridge(rawScene)
   options.signal?.throwIfAborted()
   const mode = tour.theme?.mode === 'dark' ? 'dark' : 'light'
   const closingLogo = logo
@@ -508,7 +508,7 @@ export async function buildSceneVideoPlayer(options: {
   const workspace = workspaceTemplate
     .replace('v@@VERSION@@', '@@VERSION@@')
     .replace(/@@(\w+)@@/gu, (_, key: string) => escapeHtml(tokens[key] ?? ''))
-    .replace('__SCENE_BACKDROP__', () => escapeHtml(tour.theme?.sceneColor ?? '#e3e8e9'))
+    .replace('__SCENE_BACKDROP__', () => escapeHtml(tour.theme?.sceneColor ?? '#f4f4f4'))
     .replace('/* RELEASE CSS */', () => workspaceCss)
     .replace('<!-- NATIVE REPLY -->', () =>
       escapeHtml(
@@ -551,8 +551,6 @@ export async function buildSceneVideoPlayer(options: {
     signoff: 'Science, Open to All',
     scene,
     audio: dataUrl('mix.wav', options.mix),
-    logo: dataUrl('Open-Science.svg', logo),
-    publisherLogo: dataUrl('AIPOCH.svg', publisher),
     workspace,
     ending
   }

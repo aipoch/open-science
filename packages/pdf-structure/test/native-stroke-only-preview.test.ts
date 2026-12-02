@@ -14,17 +14,15 @@ const {
   nativeStrokeOnlyTextInkPacket: observe,
   nativeFillStrokeTextInkPacket: oldPurpose,
   nativePageTextPacketInventory: ordinarySource
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href)
 const { nativeStrokeOnlyGlyphEnvelope: envelope } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-stroked-text.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/stroked-text.mjs')).href
 )
 const { matchNativeFigureRenderContext } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-render-bounds.mjs')).href
+  pathToFileURL(resolve('resources/paint/render-bounds.mjs')).href
 )
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 type Data = ReturnType<typeof JSON.parse>
 const assets = dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'))

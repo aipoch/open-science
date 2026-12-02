@@ -187,9 +187,11 @@ test('new Markdown publications replace the head while edits, restoration and dr
     await writeFile(executionPath, 'invalid execution record')
     await preview.getByRole('button', { name: `Open Provenance for ${name}` }).click()
     const invalid = page.getByTestId('artifact-provenance')
-    await expect(invalid.locator('[data-notice-level="error"]')).toContainText(
+    await expect(invalid.locator('[data-notice-level="error"]')).toHaveAttribute(
+      'aria-label',
       'Record validation failed for v1'
     )
+    await expect(invalid.locator('[role="alert"]')).toContainText('Record validation failed for v1')
     await expect(invalid.getByRole('button', { name: 'Generate script' })).toBeDisabled()
     await capture('version-v1-validation-error')
     await invalid.getByRole('button', { name: 'Close Provenance' }).click()
@@ -218,7 +220,8 @@ test('new Markdown publications replace the head while edits, restoration and dr
   expect(third.artifactId).toBe(first.artifactId)
   await openFile()
   await preview.getByRole('button', { name: `Open Provenance for ${name}` }).click()
-  await expect(provenance.locator('[data-notice-level="warning"]')).toContainText(
+  await expect(provenance.locator('[data-notice-level="warning"]')).toHaveAttribute(
+    'aria-label',
     'Execution evidence is incomplete for v3'
   )
   expect(await inspect()).toMatchObject({ headVersionId: third.versionId, text: original })
@@ -237,27 +240,21 @@ test('new Markdown publications replace the head while edits, restoration and dr
   await preview.getByRole('button', { name: `Open Provenance for ${name}` }).click()
   await provenance.evaluate((element) => element.setAttribute('data-continuously-open', 'true'))
   let warning = provenance.locator('[data-notice-level="warning"]')
-  await expect(warning).toContainText('Execution evidence is incomplete for v3')
-  const details = warning.locator('details')
-  const summary = details.locator('summary')
-  await expect(details).not.toHaveAttribute('open')
-  await expect(warning.getByText('Confirmed finding', { exact: true })).toBeHidden()
-  await summary.focus()
-  await page.keyboard.press('Enter')
-  await expect(details).toHaveAttribute('open')
-  await expect(warning.getByText('Confirmed finding', { exact: true })).toBeVisible()
-  await expect(warning).toContainText('Possible scenarios (not confirmed for this version)')
-  await expect(warning).toContainText('An existing file was republished without linking the run')
-  await expect(warning.getByText('What to do', { exact: true })).toBeVisible()
-  await expect(warning).toContainText('Run the producing task again')
+  await expect(warning).toHaveAttribute('aria-label', 'Execution evidence is incomplete for v3')
+  let tooltip = page.locator('[data-slot="tooltip-content"]')
+  await expect(tooltip).toBeHidden()
+  await warning.focus()
+  await expect(tooltip).toBeVisible()
+  await expect(tooltip).toContainText('Execution evidence is incomplete for v3')
+  await expect(tooltip).toContainText('Possible scenarios (not confirmed for this version)')
+  await expect(tooltip).toContainText('An existing file was republished without linking the run')
+  await expect(tooltip.getByText('What to do', { exact: true }).first()).toBeVisible()
+  await expect(tooltip).toContainText('Run the producing task again')
   await expect(provenance.getByRole('button', { name: 'Generate script' })).toBeDisabled()
   await capture('version-v3-warning-expanded')
-  await page.keyboard.press('Space')
-  await expect(details).not.toHaveAttribute('open')
-  await expect(warning.getByText('Confirmed finding', { exact: true })).toBeHidden()
+  await warning.blur()
+  await expect(tooltip).toBeHidden()
   await capture('version-v3-warning')
-  await summary.click()
-  await expect(details).toHaveAttribute('open')
   await preview.getByRole('button', { name: 'Previous file version' }).click()
   await expect(preview.getByText('Manually corrected result.', { exact: true })).toBeVisible()
   await expect(provenance.locator('[data-notice-level="info"]')).toContainText(
@@ -265,10 +262,10 @@ test('new Markdown publications replace the head while edits, restoration and dr
   )
   await expect(provenance.getByRole('button', { name: 'Generate script' })).toHaveCount(0)
   await capture('version-v2-not-applicable')
-  // Reopening v3 must not retain the expanded details from its previous visit.
+  // Reopening v3 must not retain the open tooltip from its previous visit.
   await preview.getByRole('button', { name: 'Next file version' }).click()
-  await expect(warning).toContainText('Execution evidence is incomplete for v3')
-  await expect(warning.locator('details')).not.toHaveAttribute('open')
+  await expect(warning).toHaveAttribute('aria-label', 'Execution evidence is incomplete for v3')
+  await expect(tooltip).toBeHidden()
   await preview.getByRole('button', { name: 'Previous file version' }).click()
   await expect(preview.getByText('Manually corrected result.', { exact: true })).toBeVisible()
   await preview.getByRole('button', { name: `Edit ${name}`, exact: true }).click()
@@ -290,6 +287,7 @@ test('new Markdown publications replace the head while edits, restoration and dr
   await app.setMainWindowSize(wideViewport.width, wideViewport.height)
   provenance = page.getByTestId('artifact-provenance')
   warning = provenance.locator('[data-notice-level="warning"]')
+  tooltip = page.locator('[data-slot="tooltip-content"]')
   await openRecentSession(page, 'Create a provenance artifact.')
   expect(await inspect()).toMatchObject({ text: edited, selectedVersion: { versionNumber: 4 } })
   await openFile()
@@ -344,19 +342,27 @@ test('new Markdown publications replace the head while edits, restoration and dr
     .click()
   await preview.getByRole('button', { name: 'Previous file version' }).click()
   await preview.getByRole('button', { name: 'Previous file version' }).click()
-  await expect(warning).toContainText('Execution evidence is incomplete for v3')
+  await expect(warning).toHaveAttribute('aria-label', 'Execution evidence is incomplete for v3')
   await page.setViewportSize({ width: 640, height: 850 })
   // The workspace moves into its narrow-screen dialog at this breakpoint.
   await preview.getByRole('button', { name: `Open Provenance for ${name}` }).click()
-  await expect(warning).toContainText('Execution evidence is incomplete for v3')
-  // A different version starts collapsed; also inspect expanded text at the narrow breakpoint.
-  await expect(warning.locator('details')).not.toHaveAttribute('open')
-  await warning.locator('summary').click()
-  await expect(warning.getByText('What to do', { exact: true })).toBeVisible()
-  expect(await warning.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(
+  await expect(warning).toHaveAttribute('aria-label', 'Execution evidence is incomplete for v3')
+  await warning.focus()
+  await expect(tooltip.getByText('What to do', { exact: true }).first()).toBeVisible()
+  expect(await tooltip.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(
     true
   )
   await capture('version-v3-warning-narrow')
+  await warning.blur()
+  await page.setViewportSize({ width: 640, height: 320 })
+  await warning.focus()
+  await expect(tooltip).toBeVisible()
+  expect(
+    await tooltip.evaluate((element) => {
+      const style = window.getComputedStyle(element)
+      return style.overflowY === 'auto' && element.getBoundingClientRect().height <= 320
+    })
+  ).toBe(true)
 })
 
 test('legacy Markdown v3 opens from an old message card as current after restart', async ({
@@ -435,9 +441,9 @@ test('legacy Markdown v3 opens from an old message card as current after restart
       )
       .toBe(third.versionId)
     await preview.getByRole('button', { name: `Open Provenance for ${name}` }).click()
-    await expect(page.getByTestId('artifact-provenance')).toContainText(
-      'Execution evidence is incomplete for v3'
-    )
+    await expect(
+      page.getByTestId('artifact-provenance').locator('[data-notice-level="warning"]')
+    ).toHaveAttribute('aria-label', 'Execution evidence is incomplete for v3')
     await expect
       .poll(async () => {
         const lineage = await client.artifactLineage.findUniqueOrThrow({

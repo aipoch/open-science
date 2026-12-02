@@ -5,11 +5,9 @@ import { resolve } from './paths'
 const { terminalIntervalFixture } = await import(
   pathToFileURL(resolve('test/fixtures/native-terminal-interval-records.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { proveNativeIntervalTerminalRecord } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-row-repair.mjs')).href
+  pathToFileURL(resolve('resources/table/row-repair.mjs')).href
 )
 type Fixture = ReturnType<typeof JSON.parse>
 const refine = (f: Fixture): Fixture =>

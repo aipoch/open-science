@@ -2,9 +2,7 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 it('recovers every native visit/change/probability row and keeps outcome ownership across complete cycles', () => {
   const x = readPdfFixture(
     resolve('test/fixtures/source-grids/repeated-visit-change-probability-cycles.jsonl')

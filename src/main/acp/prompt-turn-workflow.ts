@@ -1,11 +1,12 @@
 import { assertTaskRunTracingReady, requiresTaskRunTracing } from './task-run-tracing'
-import { SCHEDULE_TURN_META } from '../../shared/session-schedules'
+import { SCHEDULE_TURN_META, scheduleTurnPromptText } from '../../shared/session-schedules'
 import { taskPromptOwnerOf } from '../../shared/task-continuation'
 import { SessionPromptAdmissionError } from './runtime-activity-port'
 import type { AuthorizedDirectoryNotices } from '../local-fs/authorized-directories'
 import type {
   ActiveSession,
   ClientConnection,
+  ContentBlock,
   PromptResponse,
   SessionNotification
 } from '@agentclientprotocol/sdk'
@@ -177,6 +178,10 @@ type AcpPromptTurnEnvironment = Readonly<{
     signal: AbortSignal
     assertCurrent(): void
   }) => () => void
+  notebookInterruptionCause?: (
+    request: AcpPromptRequest,
+    outcome: AcpPromptFinalizationOutcome
+  ) => 'notebook-authority-lost' | undefined
 }>
 
 type AcpPromptTurnArtifacts = Readonly<{
@@ -227,6 +232,7 @@ type AcpPromptTurnFinalization = Readonly<{
   errorKind: AcpPromptFinalizationHandles['errorKind']
   pushEvent: AcpPromptFinalizationHandles['pushEvent']
   commitTerminal?: AcpPromptFinalizationHandles['commitTerminal']
+  interruptionCause?: 'notebook-authority-lost'
   retryTerminalCommits?: (sessionId: string) => void
   onPromptEnded: (sessionId: string, turnToken: string) => void
   generationActivityChanged: () => void
@@ -303,6 +309,26 @@ type AcpPromptTurnWorkflowOptions = Readonly<{
   onPromptStarted: (sessionId: string, turnToken: string, promptAttemptId?: string) => void
   emitState: () => void
 }>
+
+// Carry Schedule context on the reminder or an existing content block.
+function attachScheduleTurnContext(
+  content: string | ContentBlock[],
+  text: string,
+  meta: { [key: string]: unknown } | undefined
+): string | ContentBlock[] {
+  if (!text && !meta) return content
+
+  const blocks: ContentBlock[] = typeof content === 'string' ? [] : content
+  if (typeof content === 'string' && content.trim()) {
+    blocks.push({ type: 'text', text: content })
+  }
+  if (text) {
+    return [...blocks, { type: 'text', ...(meta ? { _meta: meta } : {}), text }]
+  }
+  const last = blocks.at(-1)
+  if (!last) throw new Error('Cannot send an empty prompt.')
+  return [...blocks.slice(0, -1), { ...last, _meta: { ...(last._meta ?? {}), ...meta } }]
+}
 
 class AcpPromptTurnWorkflow {
   // A send outlives the provider generation replaced by a forced Skill reload.
@@ -841,18 +867,17 @@ class AcpPromptTurnWorkflow {
         executor.execute({
           session,
           content: scheduleTurn
-            ? [
-                ...(typeof providerContent === 'string'
-                  ? [{ type: 'text' as const, text: providerContent }]
-                  : providerContent),
-                {
-                  type: 'text',
-                  ...((promptSnapshot?.frameworkId ?? framework.id) === 'open-science-agent'
-                    ? { _meta: { [SCHEDULE_TURN_META]: scheduleTurn.ref } }
-                    : {}),
-                  text: `\n\nUse Schedule tools when requested. For research, connector calls or summaries, create a task with name, message and rule; use script only for explicitly requested code. Do not wrap arguments in draft or action. ${(promptSnapshot?.frameworkId ?? framework.id) === 'open-science-agent' ? 'The host supplies the turn identity and creation request ID; do not pass either.' : 'Supply this private turnRef in Schedule calls: ' + scheduleTurn.ref + '. For creation supply a stable requestId and reuse it for retries. Do not repeat the reference in replies.'}${scheduled ? ' This wake belongs to schedule ' + scheduled.scheduleId + '. Report the result normally. One-time tasks complete automatically after a successful run; recurring tasks keep their schedule. Do not call close to mark this run complete. Use manage_current_schedule only to change the next run time or intentionally cancel future runs; close records the task as cancelled and does not stop this running turn.' : ''}`
-                }
-              ]
+            ? attachScheduleTurnContext(
+                providerContent,
+                scheduleTurnPromptText({
+                  frameworkId: promptSnapshot?.frameworkId ?? framework.id,
+                  turnRef: scheduleTurn.ref,
+                  scheduled
+                }),
+                (promptSnapshot?.frameworkId ?? framework.id) === 'open-science-agent'
+                  ? { [SCHEDULE_TURN_META]: scheduleTurn.ref }
+                  : undefined
+              )
             : providerContent,
           cwd,
           frameworkId,
@@ -1143,6 +1168,7 @@ class AcpPromptTurnWorkflow {
         errorKind: finalization.errorKind,
         pushEvent: finalization.pushEvent,
         ...(finalization.commitTerminal ? { commitTerminal: finalization.commitTerminal } : {}),
+        interruptionCause: env.notebookInterruptionCause?.(request, outcome),
         retryTerminalCommits: () => finalization.retryTerminalCommits?.(sessionId),
         emitState: this.options.emitState,
         onPromptEnded: () => finalization.onPromptEnded(sessionId, turnToken),
@@ -1235,7 +1261,7 @@ class AcpPromptTurnWorkflow {
   }
 }
 
-export { AcpPromptTurnWorkflow }
+export { AcpPromptTurnWorkflow, attachScheduleTurnContext }
 export type {
   AcpPromptTurnMode,
   AcpPromptTurnPlanContext,

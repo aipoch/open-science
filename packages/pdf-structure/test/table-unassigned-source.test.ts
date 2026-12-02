@@ -4,31 +4,31 @@ import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
 const { refineTable, hasTableEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const { populateTableCellText } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-cell-text.mjs')).href
+  pathToFileURL(resolve('resources/table/cell-text.mjs')).href
 )
 const { recoverUnassignedCompleteModelRows } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-cell-text.mjs')).href
+  pathToFileURL(resolve('resources/table/cell-text.mjs')).href
 )
 const { recoverUnassignedCompleteSourceRows } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-cell-text.mjs')).href
+  pathToFileURL(resolve('resources/table/cell-text.mjs')).href
 )
 const { recoverUnassignedInsertedParameterRows } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-cell-text.mjs')).href
+  pathToFileURL(resolve('resources/table/cell-text.mjs')).href
 )
 const { recoverStrictSingletonSourceGaps } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-cell-text.mjs')).href
+  pathToFileURL(resolve('resources/table/cell-text.mjs')).href
 )
 const { recoverUnassignedAggregateRows } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-cell-text.mjs')).href
+  pathToFileURL(resolve('resources/table/cell-text.mjs')).href
 )
 const { recoverNativeProseContinuation } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-cell-text.mjs')).href
+  pathToFileURL(resolve('resources/table/cell-text.mjs')).href
 )
 const { recoverNativeMathCellFragments } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-cell-text.mjs')).href
+  pathToFileURL(resolve('resources/table/cell-text.mjs')).href
 )
 const fixture = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids', `${name}.jsonl`))
@@ -1782,7 +1782,7 @@ it.each(['shifted-risk-columns', 'category-count-overlap'])(
 
 it('declines open native faces and text-bearing strips between parallel rules', async () => {
   const { recoverRuledHeaderGrid } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-ruled-stub-grid.mjs')).href
+    pathToFileURL(resolve('resources/table/grids/ruled-stub-grid.mjs')).href
   )
   const f = fixture('category-count-overlap')
   expect(
@@ -1826,7 +1826,7 @@ it('declines incomplete clinical pairs and preserves numeric or captioned tables
 
 it('requires repeated section and count evidence before adding demographic rows', async () => {
   const { recoverCountedCategoryGrid } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-native-header-grid.mjs')).href
+    pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
   )
   const f = fixture('category-model-gaps')
   expect(recoverCountedCategoryGrid(f.table, f.tokens, f.captions, [])).toBeUndefined()

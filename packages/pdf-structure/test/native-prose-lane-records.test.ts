@@ -3,9 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { readPdfFixture } from './read-fixture'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 type Token = { text: string; rect: number[]; height: number; baseline: number; horizontal: boolean }
 const token = (text: string, x: number, y: number, w: number): Token => ({
   text,
@@ -74,7 +72,7 @@ it('recovers complete prose lanes and keeps long tails under native paragraph st
 
 it('declines a crossing lane or a missing closing frame', async () => {
   const { recoverNativeProseLaneRecords } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-native-bounded-text-record-grid.mjs')).href
+    pathToFileURL(resolve('resources/table/grids/native-bounded-text-record-grid.mjs')).href
   )
   const f = input()
   expect(
@@ -91,10 +89,10 @@ it('declines a crossing lane or a missing closing frame', async () => {
 })
 
 const { recoverNativeProseLaneRecords } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-bounded-text-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-bounded-text-record-grid.mjs')).href
 )
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 
 // Whole original fonts are drawn cell by cell. The stub may wrap before its

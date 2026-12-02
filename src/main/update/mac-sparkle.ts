@@ -1,12 +1,18 @@
 import { createHash, createPublicKey, randomUUID, verify } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { lstatSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { join } from 'node:path'
+import { installationFs } from './installation-filesystem'
+import { isNewer } from '../../shared/update'
+import { inspectInstallationAvailability } from './installation-protection'
+import { dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
 import { APP } from '../../shared/app-config'
 
+const { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } =
+  installationFs.promises
+const run = promisify(execFile)
 const signature = z.string().regex(/^[A-Za-z0-9+/]{86}==$/)
 const stable = z.string().regex(/^\d+\.\d+\.\d+$/)
 const build = z.string().regex(/^\d+(?:\.\d+){0,3}$/)
@@ -31,27 +37,84 @@ const fileSchema = z.object({
   sparkleDelta: patchSchema
 })
 type Offer = z.infer<typeof fileSchema> & { version: string }
-type Driver = {
-  begin(url: string, relaunch: boolean): Promise<void>
-  commit(): void
-  abandon(): void
+type Exchange = (prepared: string, installed: string) => void
+type SwapOptions = {
+  allowedProcessIds: () => number[]
+  exchange: Exchange
+}
+async function verifyApp(
+  path: string,
+  offer: Offer,
+  arch: string,
+  signal?: AbortSignal
+): Promise<void> {
+  const field = async (key: string): Promise<string> =>
+    (
+      await run(
+        '/usr/bin/plutil',
+        ['-extract', key, 'raw', '-o', '-', join(path, 'Contents/Info.plist')],
+        { signal }
+      )
+    ).stdout.trim()
+  if (
+    !(await lstat(path)).isDirectory() ||
+    (await field('CFBundleShortVersionString')) !== offer.version ||
+    (await field('CFBundleVersion')) !== offer.sparkleDelta.targetBuild
+  )
+    throw new Error('Unexpected prepared application')
+  await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', path], { signal })
+  await run(
+    '/usr/bin/codesign',
+    [
+      '--verify',
+      '--architecture',
+      arch === 'x64' ? 'x86_64' : arch,
+      '-R=anchor apple generic and identifier "com.aipoch.open-science" and certificate leaf[subject.OU] = "87G9WFU9H3"',
+      path
+    ],
+    { signal }
+  )
 }
 
 export class MacSparkleUpdate {
   private offer?: Offer
   private staged?: Offer
+  private installedIdentity
   private readonly key
   constructor(
     publicKey: string,
     private readonly directory: string,
     private readonly arch: string,
-    private readonly driver: () => Driver,
-    private readonly request: typeof fetch = fetch
+    private readonly sourceBundle: string,
+    private readonly swap: SwapOptions,
+    private readonly request: typeof fetch = fetch,
+    private readonly applyDelta = async (
+      app: string,
+      input: string,
+      signal: AbortSignal
+    ): Promise<void> => {
+      await run(
+        join(sourceBundle, 'Contents/MacOS/BinaryDelta'),
+        ['apply', sourceBundle, app, input],
+        { signal }
+      )
+    },
+    private readonly verifyBundle = verifyApp
   ) {
+    this.installedIdentity = lstatSync(sourceBundle, { bigint: true })
     this.key = createPublicKey({
       format: 'jwk',
       key: { kty: 'OKP', crv: 'Ed25519', x: Buffer.from(publicKey, 'base64').toString('base64url') }
     })
+  }
+
+  canRelaunch(): boolean {
+    try {
+      const target = lstatSync(this.sourceBundle, { bigint: true })
+      return target.dev === this.installedIdentity.dev && target.ino === this.installedIdentity.ino
+    } catch {
+      return false
+    }
   }
 
   select(current: string, version: string | undefined, files: unknown[]): void {
@@ -112,11 +175,38 @@ export class MacSparkleUpdate {
     return this.verified(bytes, offer) ? bytes : undefined
   }
 
+  private appDirectory(offer: Offer): string {
+    return join(
+      this.directory,
+      'app-' +
+        offer.version +
+        '-' +
+        Buffer.from(offer.sparkleDelta.sha512, 'base64').toString('hex')
+    )
+  }
+
+  async cleanCache(current: string): Promise<void> {
+    // Only remove our own incomplete writes and artifacts superseded by the running version.
+    for (const name of await readdir(this.directory).catch(() => [])) {
+      const target = /^app-(\d+\.\d+\.\d+)-[a-f0-9]{128}$/.exec(name)?.[1]
+      const owner = /^\.preparing-(\d+)-[A-Za-z0-9]{6}$/.exec(name)?.[1]
+      if (owner) {
+        try {
+          process.kill(Number(owner), 0)
+          continue
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ESRCH') continue
+        }
+      } else if (!target || isNewer(target, current)) continue
+      await rm(join(this.directory, name), { recursive: true, force: true })
+    }
+  }
+
   async prepare(
     version: string | undefined,
     signal: AbortSignal,
     progress?: (bytes: number) => void
-  ): Promise<boolean> {
+  ): Promise<string | false> {
     this.staged = undefined
     const offer = this.offer
     if (!offer || offer.version !== version) return false
@@ -131,7 +221,25 @@ export class MacSparkleUpdate {
     }
     if ((await readFile(join(this.directory, 'rejected'), 'utf8').catch(() => '')) === patch.sha512)
       return false
-    if (!(await this.cached(offer))) {
+    signal.throwIfAborted()
+    const directory = this.appDirectory(offer)
+    const appPath = join(directory, 'Open-Science.app')
+    const checkCurrent = (): void => {
+      signal.throwIfAborted()
+      if (this.offer !== offer) throw new Error('The update has changed')
+    }
+    try {
+      await this.verifyBundle(appPath, offer, this.arch, signal)
+      checkCurrent()
+      this.staged = offer
+      return appPath
+    } catch (error) {
+      checkCurrent()
+      // A published bundle might have been removed in Finder. Never trust a partial rebuild.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+    let verifiedBytes = await this.cached(offer)
+    if (!verifiedBytes) {
       const url = new URL(offer.url + '.from-' + patch.from + '.delta', APP.update.manifestUrl)
       const response = await this.request(url, {
         signal: AbortSignal.any([signal, AbortSignal.timeout(120000)]),
@@ -159,6 +267,7 @@ export class MacSparkleUpdate {
       }
       if (offset !== bytes.length || !this.verified(bytes, offer))
         throw new Error('Invalid Sparkle patch')
+      verifiedBytes = bytes
       const tmp = join(this.directory, randomUUID() + '.partial')
       try {
         await writeFile(tmp, bytes, { mode: 0o600, flag: 'wx', signal })
@@ -167,64 +276,82 @@ export class MacSparkleUpdate {
         await rm(tmp, { force: true })
       }
     }
-    signal.throwIfAborted()
-    if (this.offer !== offer) return false
+    checkCurrent()
+    const temp = await mkdtemp(join(this.directory, '.preparing-' + process.pid + '-'))
+    try {
+      const app = join(temp, 'Open-Science.app')
+      const input = join(temp, 'update.delta')
+      await writeFile(input, verifiedBytes, { mode: 0o600, flag: 'wx' })
+      await this.applyDelta(app, input, signal)
+      await this.verifyBundle(app, offer, this.arch, signal)
+      await rm(input)
+      checkCurrent()
+      await mkdir(directory, { mode: 0o700, recursive: true })
+      try {
+        await rename(app, appPath)
+      } catch (err) {
+        if (!['EEXIST', 'ENOTEMPTY'].includes((err as NodeJS.ErrnoException).code ?? '')) throw err
+        await this.verifyBundle(appPath, offer, this.arch, signal)
+      }
+    } finally {
+      await rm(temp, { recursive: true, force: true })
+    }
+    checkCurrent()
     this.staged = offer
-    return true
+    return appPath
   }
 
-  async install(version: string, relaunch: boolean): Promise<void> {
+  async install(
+    version: string,
+    stillAdmitted: () => boolean = () => true,
+    signal?: AbortSignal
+  ): Promise<void> {
     const offer = this.staged
     if (!offer || !this.isReady(version)) throw new Error('Sparkle update was superseded')
-    this.staged = undefined
-    this.offer = undefined
-    const patch = offer.sparkleDelta
-    // Persist before arming the installer. A crash, failed swap or timeout must try the ZIP next time.
-    await writeFile(join(this.directory, 'rejected'), patch.sha512, { mode: 0o600 })
-    const bytes = await this.cached(offer)
-    if (!bytes) throw new Error('Cached Sparkle patch is missing or invalid')
-    await rm(join(this.directory, 'update.delta'), { force: true })
-    const prefix = '/' + randomUUID() + '/'
-    let xml = ''
-    const server = createServer((req, res) => {
-      if (req.method === 'GET' && req.url === prefix + 'appcast.xml')
-        res.writeHead(200, { 'Content-Type': 'application/xml' }).end(xml)
-      else if (req.method === 'GET' && req.url === prefix + 'update.delta')
-        res.writeHead(200, { 'Content-Length': bytes.length }).end(bytes)
-      else res.writeHead(404).end()
-    })
-    const driver = this.driver()
+    const prepared = join(this.appDirectory(offer), 'Open-Science.app')
+    let exchanged = false
+    let source = prepared
+    let copied: string | undefined
+    const installed = this.installedIdentity
     try {
-      await new Promise<void>((resolve, reject) => {
-        server.once('error', reject)
-        server.listen(0, '127.0.0.1', resolve)
-      })
-      const address = server.address()
-      if (!address || typeof address === 'string') throw new Error('Cannot open local Sparkle feed')
-      const base = 'http://127.0.0.1:' + address.port + prefix
-      xml = `<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><title>Open-Science</title><item><title>${version}</title><sparkle:version>${patch.targetBuild}</sparkle:version><sparkle:shortVersionString>${version}</sparkle:shortVersionString><enclosure url="${base}update.zip" length="${offer.size}" type="application/octet-stream" sparkle:edSignature="${patch.zipSignature}"/><sparkle:deltas><enclosure url="${base}update.delta" length="${patch.size}" type="application/octet-stream" sparkle:deltaFrom="${patch.sourceBuild}" sparkle:edSignature="${patch.signature}"/></sparkle:deltas></item></channel></rss>`
-      let timeout: ReturnType<typeof setTimeout> | undefined
-      try {
-        await Promise.race([
-          driver.begin(base + 'appcast.xml', relaunch),
-          new Promise<never>((_, reject) => {
-            timeout = setTimeout(
-              () => reject(new Error('Sparkle installation preparation timed out')),
-              55000
-            )
-          })
-        ])
-      } finally {
-        clearTimeout(timeout)
+      if ((await lstat(prepared, { bigint: true })).dev !== installed.dev) {
+        copied = await mkdtemp(join(dirname(this.sourceBundle), '.open-science-install-'))
+        source = join(copied, 'Open-Science.app')
+        await run('/usr/bin/ditto', [prepared, source], { signal })
       }
-      driver.commit()
-    } catch (error) {
+      const before = await lstat(source, { bigint: true })
+      await this.verifyBundle(source, offer, this.arch, signal)
+      await inspectInstallationAvailability(
+        {
+          installationRoot: this.sourceBundle,
+          allowedProcessIds: this.swap.allowedProcessIds,
+          replaceIfIdle: () => {
+            const current = lstatSync(this.sourceBundle, { bigint: true })
+            const candidate = lstatSync(source, { bigint: true })
+            if (
+              !this.isReady(version) ||
+              !stillAdmitted() ||
+              !current.isDirectory() ||
+              current.dev !== installed.dev ||
+              current.ino !== installed.ino ||
+              // First launch can change bundle metadata (ctime) without replacing its contents.
+              current.mtimeNs !== installed.mtimeNs ||
+              candidate.dev !== before.dev ||
+              candidate.ino !== before.ino ||
+              candidate.ctimeNs !== before.ctimeNs
+            )
+              throw new Error('Prepared installation changed before replacement')
+            this.swap.exchange(source, this.sourceBundle)
+            this.installedIdentity = before
+            exchanged = true
+          }
+        },
+        signal
+      )
+      if (!exchanged) throw new Error('Installation occupancy changed; retry the update.')
       this.staged = undefined
-      driver.abandon()
-      throw error
     } finally {
-      server.close()
-      server.closeAllConnections()
+      if (copied) await rm(copied, { recursive: true, force: true }).catch(() => undefined)
     }
   }
 }
@@ -232,11 +359,13 @@ export class MacSparkleUpdate {
 export function loadMacSparkle(
   resources: string,
   cache: string,
-  request: typeof fetch = fetch
+  allowedProcessIds: () => number[],
+  request: typeof fetch = fetch,
+  currentVersion?: string
 ): MacSparkleUpdate | undefined {
   try {
     const key = readFileSync(join(resources, 'mac-sparkle.pub'), 'utf8').trim()
-    return new MacSparkleUpdate(
+    const updater = new MacSparkleUpdate(
       key,
       join(
         cache,
@@ -244,9 +373,20 @@ export function loadMacSparkle(
         createHash('sha256').update(resources).digest('hex')
       ),
       process.arch,
-      () => createRequire(process.execPath)(join(resources, 'mac-sparkle.node')) as Driver,
+      resolve(resources, '../..'),
+      {
+        allowedProcessIds,
+        exchange: (prepared, installed) => {
+          const driver = createRequire(process.execPath)(join(resources, 'mac-sparkle.node')) as {
+            exchange: Exchange
+          }
+          driver.exchange(prepared, installed)
+        }
+      },
       request
     )
+    if (currentVersion) void updater.cleanCache(currentVersion).catch(() => undefined)
+    return updater
   } catch {
     return undefined
   }

@@ -3677,15 +3677,6 @@
     return { duration, fps: FPS, frames: Math.round(duration * FPS), W, H }
   })
   if (render) return
-  const fit = () => {
-    const scale = Math.max(0.01, Math.min((innerWidth - 24) / W, (innerHeight - 76) / H))
-    stage.style.transform = `scale(${scale})`
-    const root = document.getElementById('root')
-    root.style.width = W * scale + 'px'
-    root.style.height = H * scale + 'px'
-  }
-  window.addEventListener('resize', fit)
-  fit()
   const controls = document.getElementById('controls'),
     play = h('button', {}, 'Play'),
     bar = h('input', {
@@ -3760,6 +3751,24 @@
       return b
     })
   )
+  const root = document.getElementById('root')
+  const fit = () => {
+    const layout = getComputedStyle(document.body)
+    const width = innerWidth - parseFloat(layout.paddingLeft) - parseFloat(layout.paddingRight)
+    const height =
+      innerHeight -
+      parseFloat(layout.paddingTop) -
+      parseFloat(layout.paddingBottom) -
+      parseFloat(layout.gap) -
+      controls.offsetHeight
+    const scale = Math.max(0, Math.min(width / W, height / H))
+    stage.style.transform = `scale(${scale})`
+    root.style.width = W * scale + 'px'
+    root.style.height = H * scale + 'px'
+  }
+  fit()
+  window.addEventListener('resize', fit)
+  if (window.ResizeObserver) new ResizeObserver(fit).observe(controls)
   window.addEventListener('keydown', (e) => {
     if (e.code === 'Space') {
       e.preventDefault()

@@ -5,10 +5,10 @@ const { anonymousOrderedFormRasters } = await import(
   pathToFileURL(resolve('test/fixtures/ordered-form-rasters.mjs')).href
 )
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const { nativeOrderedFormRasterCrop, nativeOrderedFormRasterPngSafe } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-ordered-form-rasters.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/ordered-form-rasters.mjs')).href
 )
 const { OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs')
 const { createCanvas } = await import('@napi-rs/canvas')

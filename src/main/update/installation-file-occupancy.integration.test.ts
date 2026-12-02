@@ -18,6 +18,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { inspectInstallationProcessesAsync } from './installation-occupancy'
 import { inspectInstallationAvailability } from './installation-protection'
 import { once } from 'node:events'
+import { resolveWindowsPowerShellExecutable } from '../windows-powershell'
 
 const scannerFixture = vi.hoisted(() => ({
   preload: '',
@@ -26,21 +27,26 @@ const scannerFixture = vi.hoisted(() => ({
 }))
 
 it.runIf(process.platform === 'win32')(
-  'admits a file holder that exits after the native occupancy snapshot',
+  'reports a delete-denying text file holder and admits it after exit',
   async () => {
     const root = await mkdtemp(join(tmpdir(), 'installation-exited-holder-'))
     const installationRoot = join(root, 'app')
     await mkdir(installationRoot)
-    const file = join(installationRoot, 'fixture.dll')
+    const file = join(installationRoot, 'LICENSE.electron.txt')
     await writeFile(file, 'fixture')
     const child = spawn(
-      process.execPath,
+      resolveWindowsPowerShellExecutable(),
       [
-        '-e',
-        "require('node:fs').openSync(process.argv[1], 'r');process.stdout.write('ready');process.stdin.resume();process.stdin.on('end', () => process.exit(0))",
-        file
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        "$ErrorActionPreference = 'Stop'; $lock = [IO.File]::Open($env:TEST_HELD_FILE, 'Open', 'Read', 'Read'); [Console]::WriteLine('ready'); [Console]::ReadLine() | Out-Null; $lock.Dispose()"
       ],
-      { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }
+      {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+        env: { ...process.env, TEST_HELD_FILE: file }
+      }
     )
     const exited = once(child, 'exit')
     try {

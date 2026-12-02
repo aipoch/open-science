@@ -4,10 +4,10 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 const { proveNativeTableCaptionOwnership } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-caption-ownership.mjs')).href
+  pathToFileURL(resolve('resources/caption/native-caption-ownership.mjs')).href
 )
 const { associateGraphicalTables, associateRasterTables } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 
 // One complete 3x2 native table, an independently sourced caption, and a

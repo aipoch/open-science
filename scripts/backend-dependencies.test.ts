@@ -22,6 +22,7 @@ import { compactDesktopPackageModules } from './desktop-package-modules.mjs'
 import { shareDesktopPdfLibPako } from './desktop-pdf-lib.mjs'
 import {
   assertBackendImports,
+  assertNoInstalledElectron,
   backendDependencyIncludes,
   createDesktopDependencyFilter,
   desktopBackendDependencies,
@@ -35,6 +36,20 @@ import {
   inlineDesktopDependencyMaps,
   prismaEngineFilenames
 } from './backend-dependencies.mjs'
+
+it('distinguishes driver source from a nested installed Electron package', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'archive-electron-'))
+  try {
+    const driver = join(root, 'node_modules', 'playwright-core')
+    await mkdir(join(driver, 'lib', 'server', 'electron'), { recursive: true })
+    await assertNoInstalledElectron(root)
+    const dependency = join(driver, 'node_modules', '@electron', 'remote')
+    await mkdir(dependency, { recursive: true })
+    await expect(assertNoInstalledElectron(root)).rejects.toThrow(dependency)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
 
 it('stages dynamically loaded connector providers in the desktop backend', () => {
   const external = desktopExternalClosure(process.cwd())

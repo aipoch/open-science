@@ -175,6 +175,10 @@ export const ManualUpdateGuide = ({
         return t(
           'Open the DMG. Drag Open-Science to Applications and choose Replace. Open it from Applications.'
         )
+      case 'app':
+        return t(
+          'Drag the saved Open-Science.app to Applications and choose Replace. Open it from Applications.'
+        )
       case 'zip':
         return t(
           'Unzip the file. Drag Open-Science to Applications and choose Replace. Open it from Applications.'

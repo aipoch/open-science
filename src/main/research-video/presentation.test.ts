@@ -162,6 +162,28 @@ it('grants scene export only to the recorded player in its Session scope', async
   )
   await owner.close()
 })
+it('checks a local Web job in its own player when the host also serves desktop', async () => {
+  const f = await fixture()
+  const reviewPlayer = vi.fn(async () => [])
+  const webPlayer = { prepare: vi.fn(async () => {}), review: vi.fn(async () => []) }
+  const confirmSessionApp = vi.fn(async () => true)
+  const owner = createResearchVideoPresentationOwner({
+    ...f.options,
+    reviewPlayer,
+    webPlayer,
+    confirmSessionApp
+  })
+  try {
+    await owner.start(request, 'web')
+    await vi.waitFor(async () => expect((await owner.status(request)).result).toBeDefined())
+    expect(webPlayer.prepare).toHaveBeenCalledOnce()
+    expect(webPlayer.review).toHaveBeenCalledOnce()
+    expect(reviewPlayer).not.toHaveBeenCalled()
+    expect(confirmSessionApp).not.toHaveBeenCalled()
+  } finally {
+    await owner.close()
+  }
+})
 it('keeps the previous film available while reviewing a replacement, and withholds failed revisions', async () => {
   const f = await fixture()
   const first = Promise.withResolvers<[]>()
@@ -536,6 +558,17 @@ it.each([undefined, 'scene-video'] as const)(
     ).toBeUndefined()
   }
 )
+
+it('requires a Film scene only when starting scene generation', async () => {
+  const f = await fixture()
+  const owner = createResearchVideoPresentationOwner(f.options)
+  const scope = { ...request, mode: 'scene-video' as const }
+  expect((await owner.status(scope)).preflightError).toBeUndefined()
+  expect((await owner.start(scope)).preflightError).toBe('This branch needs a film-ready 3D scene.')
+  expect(f.options.writeScreenplay).not.toHaveBeenCalled()
+  expect(f.options.generate).not.toHaveBeenCalled()
+  await owner.close()
+})
 
 it('corrects malformed screenplay output once against the same frozen source', async () => {
   const f = await fixture()

@@ -4,6 +4,7 @@ import {
   getPdfTranslationLayoutSnapshot,
   extractPdfTranslationSource,
   isPdfTranslationResultExtension,
+  type PdfTranslationFragment,
   type PdfTranslationResults
 } from '@aipoch/pdf-translation/reader'
 import {
@@ -16,6 +17,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { pdfjsLib } from '../pdfjs'
 import { usePdfReflowDocument } from './use-pdf-reflow-document'
+import { fixedFormulaPrefix, unchangedFormulaBand } from './pdf-formula-prefix'
 import { decidePdfTranslationRecovery } from './pdf-translation-recovery'
 import { includeJoinedPdfPages } from './pdf-translation-page-groups'
 import {
@@ -487,6 +489,37 @@ export function usePdfTranslationDocument(
           throw verification.reject('Retained neighboring PDF glyph changed')
         }
       }
+      const partialOwners = new Map<string, readonly PdfTranslationFragment[]>()
+      let sourceIndex = -1
+      for (const [ordinal, unit] of runResults.source.units.entries()) {
+        if (unit.sourceOnly) continue
+        sourceIndex++
+        if (preservedIds.has(unit.id) || !acceptedById.has(unit.id) || unit.fragments.length < 3)
+          continue
+        const projected = fixedFormulaPrefix(
+          runResults.source,
+          ordinal,
+          runSnapshot.units[sourceIndex].translation
+        )
+        if (!projected) continue
+        partialOwners.set(unit.id, projected.keep)
+        const plan = {
+          source: projected.source,
+          translation: projected.translation,
+          fragments: projected.fragments
+        }
+        units[sourceIndex] = {
+          ...units[sourceIndex],
+          source: plan.source,
+          fragments: plan.fragments
+        }
+        runSnapshot = {
+          ...runSnapshot,
+          units: runSnapshot.units.map((v, j) => (j === sourceIndex ? plan : v))
+        }
+        cache = undefined
+        incremental = undefined
+      }
       let data = useArtifact ? artifact?.data : undefined
       if (!data) {
         const source = await original.getData()
@@ -588,6 +621,14 @@ export function usePdfTranslationDocument(
       task = pdfjsLib.getDocument({ data: data.slice() })
       const translated = await task.promise
       if (cancelled) return
+      for (const [unitId, keep] of partialOwners) {
+        if (await unchangedFormulaBand(original, translated, keep)) continue
+        const error = verification.reject('Retained formula line changed')
+        location.reason = 'unit-placement'
+        location.unitId = unitId
+        location.pageNumber = keep[0].pageNumber
+        throw error
+      }
       const verified = await verification.validate({
         original,
         translated,
@@ -608,7 +649,12 @@ export function usePdfTranslationDocument(
         useArtifact
       })
       if (!verified) return
-      const { pages, originalUnitCount, retainedUnitIds, validation } = verified
+      const { pages, validation } = verified
+      const extraRetained = [...partialOwners.keys()].filter(
+        (id) => !verified.retainedUnitIds.includes(id)
+      )
+      const retainedUnitIds = [...verified.retainedUnitIds, ...extraRetained],
+        originalUnitCount = verified.originalUnitCount + extraRetained.length
       if (!cancelled) {
         recordLayout(
           generatedUnits.flatMap(({ unit, sourceIndex, snapshot }) => {

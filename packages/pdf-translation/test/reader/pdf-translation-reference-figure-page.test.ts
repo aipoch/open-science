@@ -1,8 +1,11 @@
 import { expect, it } from 'vitest'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import type { PDFPageProxy } from 'pdfjs-dist'
-import { preservePdfFigureSources } from '../../src/reader/figure-source.js'
-import { createPdfTranslationSource, type PdfTranslationSource } from '../../src/reader/source.js'
+import { preservePdfFigureSources } from '../../src/reader/structure/figure-source.js'
+import {
+  createPdfTranslationSource,
+  type PdfTranslationSource
+} from '../../src/reader/extraction/source.js'
 
 it.each(['aligned', 'caption above figure', 'open bibliography'] as const)(
   'restores the captions on a figure-only page following references (%s)',

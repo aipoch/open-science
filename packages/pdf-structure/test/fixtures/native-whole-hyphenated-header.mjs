@@ -28,16 +28,10 @@ import {
   matchNativeFigureRenderContext,
   bindNativeMesh4RenderContext,
   recordPaintedOperationBounds
-} from '../../resources/literature-pdf-render-bounds.mjs'
-import {
-  collectGraphicsBounds,
-  collectTableRules
-} from '../../resources/literature-pdf-graphics.mjs'
-import { tableTextToken } from '../../resources/literature-pdf-orientation.mjs'
-import {
-  findCaptionCandidates,
-  projectPdfTextLines
-} from '../../resources/literature-pdf-caption-group.mjs'
+} from '../../resources/paint/render-bounds.mjs'
+import { collectGraphicsBounds, collectTableRules } from '../../resources/paint/graphics.mjs'
+import { tableTextToken } from '../../resources/shared/orientation.mjs'
+import { findCaptionCandidates, projectPdfTextLines } from '../../resources/caption/group.mjs'
 
 export async function wholeHyphenatedHeaderFixture(mode = 'base') {
   const domainMode = mode.startsWith('domain-') ? mode.slice('domain-'.length) : undefined,

@@ -14,8 +14,8 @@ import {
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { createRequire } from 'node:module'
 import { dirname } from 'node:path'
-import { tableTextToken } from '../../resources/literature-pdf-orientation.mjs'
-import { collectTableRules } from '../../resources/literature-pdf-graphics.mjs'
+import { tableTextToken } from '../../resources/shared/orientation.mjs'
+import { collectTableRules } from '../../resources/paint/graphics.mjs'
 const req = createRequire(import.meta.url),
   asset = dirname(req.resolve('pdfjs-dist/package.json'))
 export async function wholeDeviationColumnsFixture(mode = 'base') {

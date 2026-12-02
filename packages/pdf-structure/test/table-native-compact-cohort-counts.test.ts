@@ -1,9 +1,7 @@
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 type Fixture = {
   table: {
     id: string
@@ -60,7 +58,7 @@ it('keeps count and percent in the two sample-qualified source cohort fields', (
   expect(t.unassigned).toEqual([])
 })
 const { recoverMixedCohortSummaries } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-sectional-records.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/sectional-records.mjs')).href
 )
 it.each(['unqualified group', 'independent percent heading', 'non numeric data', 'crossed gutter'])(
   'declines compact cohorts without %s proof',

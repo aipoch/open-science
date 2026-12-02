@@ -9,28 +9,24 @@ import { getDocument, OPS, type PDFPageProxy } from 'pdfjs-dist/legacy/build/pdf
 import { resolve } from './paths'
 
 const { collectGraphicsBounds, collectTableRules } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 const {
   captureNativeFigureRenderContext,
   matchNativeFigureRenderContext,
   recordPaintedOperationBounds
-} = await import(pathToFileURL(resolve('resources/literature-pdf-render-bounds.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/paint/render-bounds.mjs')).href)
 const { captureNativeTableCropWitness: capture } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-table-crop-witness.mjs')).href
+  pathToFileURL(resolve('resources/table/crop/native-table-crop-witness.mjs')).href
 )
 const {
   proveNativeTableCaptionStrip: proveHeader,
   renderNativeTableCaptionStrip: renderHeader,
   commitNativeTableCaptionStrip: commitHeader
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-table-caption-strip.mjs')).href
-)
-const { renderPdfCrop } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-crop.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/table/crop/native-table-caption-strip.mjs')).href)
+const { renderPdfCrop } = await import(pathToFileURL(resolve('resources/shared/crop.mjs')).href)
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const pdfjs = dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'))
 const font = await readFile(join(pdfjs, 'standard_fonts', 'LiberationSans-Regular.ttf'))

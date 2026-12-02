@@ -887,12 +887,18 @@ const applyWorkspaceRuntimeEvent = async (
       pendingArtifactTurnUsageBySession.delete(event.sessionId)
       return true
     }
-    if (event.text === 'cancelled') {
+    const interruptionCause =
+      event.interruptionCause === 'notebook-authority-lost'
+        ? 'notebook-authority-lost'
+        : event.text === 'cancelled'
+          ? 'cancelled'
+          : undefined
+    if (interruptionCause) {
       deferredArtifactEventsBySession.delete(event.sessionId)
       pendingArtifactTurnUsageBySession.delete(event.sessionId)
       store.interruptRun(
         event.sessionId,
-        'cancelled',
+        interruptionCause,
         INTERRUPTED_TURN_ERROR,
         terminalPromptMessageId,
         contextWindowSample,

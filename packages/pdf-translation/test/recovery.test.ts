@@ -1,6 +1,9 @@
 import { readPdfTranslationCases } from './fixtures/read-cases.js'
 import { expect, it } from 'vitest'
-import { pdfTranslationCheckpointSchema, type PdfTranslationCheckpoint } from '../src/contracts.js'
+import {
+  pdfTranslationCheckpointSchema,
+  type PdfTranslationCheckpoint
+} from '../src/contracts/contracts.js'
 import { createHash } from 'node:crypto'
 import {
   reconcilePdfTranslationCheckpoint,
@@ -20,7 +23,7 @@ import {
   pdfTranslationDropsStandaloneProperName,
   pdfTranslationReordersInlineMath,
   pdfTranslationMissingMathIdentifiers
-} from '../src/recovery.js'
+} from '../src/translation/recovery.js'
 
 const saved: PdfTranslationCheckpoint = {
   version: 1,
@@ -435,6 +438,9 @@ it.each([
 })
 
 it('rejects a translated standalone proper name', () => {
+  expect(
+    pdfTranslationDropsStandaloneProperName('Statistical Analysis Institute', '统计分析研究所')
+  ).toBe(true)
   expect(pdfTranslationDropsStandaloneProperName('Hugging Face', '抱抱脸')).toBe(true)
   expect(pdfTranslationDropsStandaloneProperName('Hugging Face', 'Hugging Face')).toBe(false)
   expect(

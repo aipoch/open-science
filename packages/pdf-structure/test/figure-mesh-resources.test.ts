@@ -5,7 +5,7 @@ import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { resolve } from './paths'
 
 const { captureNativeMesh4PixelResources, nativeMesh4PixelResourceData } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-mesh-resources.mjs')).href
+  pathToFileURL(resolve('resources/paint/mesh-resources.mjs')).href
 )
 
 function fixture() {

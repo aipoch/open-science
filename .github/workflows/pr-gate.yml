@@ -1273,11 +1273,17 @@ jobs:
         continue-on-error: true
         env:
           RUN_KERNEL: '1'
+        # The fixture launches cold PowerShell processes. Run it alone, then collect the
+        # remaining suites even if it fails. Both invocations contribute to this outcome.
+        shell: pwsh
         run: >-
+          npx vitest run scripts/electron-app-fixture.test.ts
+
+          $fixtureExitCode = $LASTEXITCODE
+
           npx vitest run
           scripts/windows-dev-notebook-host.integration.test.ts
           scripts/ci/run-windows-browser-diagnostics.test.ts
-          scripts/electron-app-fixture.test.ts
           scripts/windows-updater-certification.test.ts
           build/packaging.test.ts
           scripts/windows-update-handoff-uninstall.test.ts
@@ -1325,6 +1331,10 @@ jobs:
           src/main/verified-service-stop.test.ts
           packages/open-science/runtime-control.test.ts
           src/main/local-service-stop-intent.integration.test.ts
+
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          exit $fixtureExitCode
       - name: Test scheduled Windows validation regressions
         id: windows_regressions
         continue-on-error: true

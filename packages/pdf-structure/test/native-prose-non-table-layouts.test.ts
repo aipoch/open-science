@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 
 const { hasTableEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-evidence.mjs')).href
+  pathToFileURL(resolve('resources/table/evidence.mjs')).href
 )
 const item = (
   text: string,
@@ -429,7 +429,7 @@ it.each([
   'uses whole native caption-directory packets beyond a clipped detector crop: %s',
   async (kind) => {
     const { hasNativeNonTableLayout } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-native-non-table-layout.mjs')).href
+      pathToFileURL(resolve('resources/table/conflicts/native-non-table-layout.mjs')).href
     )
     const f = captionDirectory(),
       rules: number[][] = []
@@ -451,7 +451,7 @@ it.each([
 )
 
 const { hasNativeNonTableLayout } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-non-table-layout.mjs')).href
+  pathToFileURL(resolve('resources/table/conflicts/native-non-table-layout.mjs')).href
 )
 
 it('rejects a clipped detector grid across two native author-date reference columns', () => {

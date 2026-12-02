@@ -8,10 +8,10 @@ const { getDocument, OPS } = await import(
   pathToFileURL(createRequire(import.meta.url).resolve('pdfjs-dist/legacy/build/pdf.mjs')).href
 )
 const { collectGraphicsBounds } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 const { recordPaintedOperationBounds, recordNativeFigurePaths, captureNativeFigureRenderContext } =
-  await import(pathToFileURL(resolve('resources/literature-pdf-render-bounds.mjs')).href)
+  await import(pathToFileURL(resolve('resources/paint/render-bounds.mjs')).href)
 
 function pdfBytes(content: string, grouped = false): Uint8Array {
   const form = grouped

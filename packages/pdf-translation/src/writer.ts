@@ -5,8 +5,18 @@ import {
   silentDiagnostics,
   type TranslationDiagnostics,
   type TranslationCallerLease as ApplicationCallerLease
-} from './ports.js'
+} from './contracts/ports.js'
 import { pdfTranslationWorkerPath } from './resources.js'
+import {
+  PdfGenerationError,
+  isPdfGenerationFailure,
+  type PdfGenerationFailure,
+  pdfTranslationLayoutFailureSchema,
+  pdfTranslationLinkLocationSchema,
+  type PdfTranslationPdfResult,
+  pdfTranslationReflowLayoutSchema,
+  type PdfTranslationPdfRequest as CachedPdfRequest
+} from './contracts/contracts.js'
 
 const measurement = z.number().finite().nonnegative()
 const workerDiagnostics = z.object({
@@ -37,16 +47,6 @@ const workerDiagnostics = z.object({
     )
     .max(20)
 })
-import {
-  PdfGenerationError,
-  isPdfGenerationFailure,
-  type PdfGenerationFailure,
-  pdfTranslationLayoutFailureSchema,
-  pdfTranslationLinkLocationSchema,
-  type PdfTranslationPdfResult,
-  pdfTranslationReflowLayoutSchema,
-  type PdfTranslationPdfRequest as CachedPdfRequest
-} from './contracts.js'
 
 type PdfTranslationPdfRequest = Omit<CachedPdfRequest, 'cache'>
 
@@ -437,7 +437,7 @@ export class PdfTranslationWriter {
         (typeof input.preserveUnmatched !== 'boolean' ||
           (input.preserveUnmatched && input.preserveUnsupported !== true))) ||
       (input.allowLinkOmission !== undefined && typeof input.allowLinkOmission !== 'boolean') ||
-      (input.allowLinkOmission && (input.layout === 'reflow' || !input.preserveUnsupported)) ||
+      (input.allowLinkOmission && input.layout !== 'reflow' && !input.preserveUnsupported) ||
       (input.dropLinks !== undefined &&
         (!input.allowLinkOmission ||
           !linkLocations.safeParse(input.dropLinks).success ||

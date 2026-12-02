@@ -1,3 +1,4 @@
+import { mergeLocalCatalogModels, type CatalogModel } from '@aipoch/providers'
 import {
   PROVIDER_MODEL_LIMIT,
   type ProviderModel
@@ -9,7 +10,9 @@ export type ProviderModelFormRow = {
   id: string
   displayName?: string
   contextWindow: string
-  reasoningEffortPreset: ReasoningEffortPresetSetting
+  maxOutputTokens: string
+  reasoningEffortPreset?: ReasoningEffortPresetSetting
+  supportsImageInput?: boolean
 }
 
 export const providerModelFormRow = (model?: ProviderModel): ProviderModelFormRow => ({
@@ -17,37 +20,55 @@ export const providerModelFormRow = (model?: ProviderModel): ProviderModelFormRo
   id: model?.id ?? '',
   displayName: model?.displayName,
   contextWindow: model?.contextWindow?.toString() ?? '',
-  reasoningEffortPreset: model?.reasoningEffortPreset ?? 'unsupported'
+  maxOutputTokens: model?.maxOutputTokens?.toString() ?? '',
+  reasoningEffortPreset: model?.reasoningEffortPreset,
+  supportsImageInput: model?.supportsImageInput
 })
 
+export const hasProviderModelFormRowOverrides = (row: ProviderModelFormRow): boolean =>
+  Boolean(
+    row.displayName?.trim() ||
+    row.contextWindow.trim() ||
+    row.maxOutputTokens.trim() ||
+    row.reasoningEffortPreset !== undefined ||
+    row.supportsImageInput !== undefined
+  )
+
 export const providerModelsFromForm = (rows: readonly ProviderModelFormRow[]): ProviderModel[] =>
-  rows.map(({ id, displayName, contextWindow, reasoningEffortPreset }) => ({
-    id: id.trim(),
-    ...(displayName?.trim() && { displayName: displayName.trim() }),
-    ...(contextWindow.trim() && { contextWindow: Number(contextWindow) }),
-    reasoningEffortPreset
-  }))
+  rows.map(
+    ({
+      id,
+      displayName,
+      contextWindow,
+      maxOutputTokens,
+      reasoningEffortPreset,
+      supportsImageInput
+    }) => ({
+      id: id.trim(),
+      ...(displayName?.trim() && { displayName: displayName.trim() }),
+      ...(contextWindow.trim() && { contextWindow: Number(contextWindow) }),
+      ...(maxOutputTokens.trim() && { maxOutputTokens: Number(maxOutputTokens) }),
+      ...(reasoningEffortPreset !== undefined && { reasoningEffortPreset }),
+      ...(supportsImageInput !== undefined && { supportsImageInput })
+    })
+  )
 
 export function mergeLocalModels(
   rows: ProviderModelFormRow[],
-  modelIds: readonly string[]
+  modelsOrCatalog: readonly (string | CatalogModel)[],
+  previousCatalog?: readonly CatalogModel[]
 ): ProviderModelFormRow[] {
-  const known = new Set(rows.map(({ id }) => id.trim()).filter(Boolean))
-  const additions: ProviderModelFormRow[] = []
-  for (const rawId of modelIds) {
-    const id = rawId.trim()
-    if (!id || known.has(id)) continue
-    known.add(id)
-    additions.push({ ...providerModelFormRow(), id })
-  }
-  if (!additions.length) return rows
-  // Replace untouched blanks and keep each previously configured row.
-  const existing = rows.filter(
-    ({ id, displayName, contextWindow, reasoningEffortPreset }) =>
-      id.trim() ||
-      displayName?.trim() ||
-      contextWindow.trim() ||
-      reasoningEffortPreset !== 'unsupported'
+  const nextCatalog: CatalogModel[] = modelsOrCatalog.map((entry) =>
+    typeof entry === 'string' ? { id: entry } : entry
   )
-  return [...existing, ...additions].slice(0, PROVIDER_MODEL_LIMIT)
+  const merged = mergeLocalCatalogModels(rows, nextCatalog, {
+    previousCatalog,
+    createModel: ({ id }) => ({ ...providerModelFormRow(), id }),
+    hasOverrides: hasProviderModelFormRowOverrides,
+    limit: PROVIDER_MODEL_LIMIT
+  })
+  if (merged.length === rows.length && merged.every((row, index) => row === rows[index])) {
+    return rows
+  }
+  return merged
 }

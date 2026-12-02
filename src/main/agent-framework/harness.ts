@@ -1,3 +1,4 @@
+import { resolvePromptCachePlacement } from '@aipoch/providers'
 import {
   resolveChatReasoningTransport,
   resolveMessagesReasoningTransport,
@@ -112,6 +113,11 @@ export const harnessFramework: AgentFramework<'open-science-agent'> = {
         : undefined
     const config = harnessConfigSchema.parse({
       protocol,
+      promptCachePlacement: resolvePromptCachePlacement(
+        provider.vendorId,
+        protocol,
+        provider.model
+      ),
       endpoint: `${connection.baseUrl}/v1/${protocol === 'chat-completions' ? 'chat/completions' : protocol}`,
       token: connection.token,
       model: provider.model,

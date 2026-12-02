@@ -7,12 +7,12 @@ import { dirname, join } from 'node:path'
 import * as fontkit from 'fontkit'
 import { PDFDocument, PDFDict, PDFName } from 'pdf-lib'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
 import {
   retainNativeFigureVariableKeys,
   isCurrentNativeFigureVariableKeys
-} from '../../src/reader/figure-variable-keys.js'
-import * as auxiliaryModule from '../../src/reader/auxiliary-native-ink.js'
+} from '../../src/reader/structure/figure-variable-keys.js'
+import * as auxiliaryModule from '../../src/reader/native/auxiliary-ink.js'
 
 async function fixture(
   fault = '',
