@@ -2389,8 +2389,7 @@ describe('ConversationPanel composer intake', () => {
     })
 
     const suggestion = container.querySelector('[data-testid="automatic-reading-suggestion"]')
-    expect(suggestion?.textContent).toContain('Reading')
-    expect(suggestion?.querySelector('svg.lucide-book-open[aria-hidden="true"]')).not.toBeNull()
+    expect(suggestion?.closest('[data-testid="pdf-context-bar"]')?.textContent).toContain('Reading')
     expect(suggestion?.textContent).toContain('1 PDF will be linked when sent')
     expect(suggestion?.textContent).toContain('paper.pdf')
     expect(suggestion?.querySelector('[role="status"]')?.textContent).toBe('Link on send')
@@ -2426,7 +2425,7 @@ describe('ConversationPanel composer intake', () => {
     expect(suggestion.textContent).not.toContain('will be linked when sent')
   })
 
-  it('shows automatic Reading follow-ups alongside linked PDF context', () => {
+  it('groups linked PDFs and automatic follow-ups in a single Reading row', () => {
     const dismissAutomaticReading = vi.fn()
     renderPanel({
       view: {
@@ -2467,8 +2466,12 @@ describe('ConversationPanel composer intake', () => {
       }
     })
 
-    expect(container.querySelector('[data-testid="pdf-context-bar"]')).not.toBeNull()
-    const suggestion = container.querySelector('[data-testid="automatic-reading-suggestion"]')
+    const header = container.querySelector('[data-testid="composer-context-header"]')!
+    expect(header.children).toHaveLength(1)
+    const row = header.querySelector('[data-testid="pdf-context-bar"]')!
+    expect(row.querySelector('[aria-label="Open PDF context first.pdf"]')).not.toBeNull()
+    const suggestion = row.querySelector('[data-testid="automatic-reading-suggestion"]')
+    expect(suggestion?.textContent).toContain('second.pdf')
     expect(suggestion?.textContent).toContain('1 PDF will be linked when sent')
     act(() =>
       suggestion?.querySelector<HTMLButtonElement>('[aria-label="Keep as attachments"]')?.click()
