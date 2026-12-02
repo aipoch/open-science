@@ -569,7 +569,8 @@ Core is loaded, call `start_service` for the original Profile if the host keeps 
 across task turns. For WorkBuddy, or if the backend exits at the end of a turn, run
 `open-science start --no-open --profile <path>` with the replacement CLI in your own terminal.
 WorkBuddy and CodeBuddy task shells return `host_service_start_requires_handoff`
-for `start` and `restart` because a persistent backend would inherit the task sandbox.
+for `start`, `stop`, and `restart`. Run these operations through the host-managed Core MCP or
+from your own terminal for the same Profile.
 
 Verify the authenticated backend version and instance, each server's initialize version and
 `tools/list`, and an actual read-only call in each group. A successful MCP handshake alone cannot

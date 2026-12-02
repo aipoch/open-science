@@ -190,6 +190,32 @@ it('keeps a stopped Profile down and exposes the handoff from a task sandbox', a
   ).toMatchObject({ result: { status: 'stopped', instance: null } })
 })
 
+it('hands off sandboxed stops before contacting the running Profile', async () => {
+  const requests = vi.fn((_request: IncomingMessage, response: ServerResponse) => {
+    response.writeHead(503).end()
+  })
+  const agent = await resourceAgents(requests)
+  const env = { CODEBUDDY_SANDBOX_BROKER_TOOL_CALL_ID: 'sandboxed-terminal-fixture' }
+  const { pid, port } = JSON.parse(await readFile(join(agent.profile, 'web-service.json'), 'utf8'))
+  const core = await connectMcp(agent.profile, env, cli, 'core')
+  const args = { mode: 'normal', source: 'user_relay', instance: { pid, port }, requireIdle: true }
+  const handoff = { error: { code: 'host_service_start_requires_handoff' } }
+  const result = await core.callTool({ name: 'stop_service', arguments: args })
+  expect(result.isError).toBe(true)
+  expect(result.structuredContent).toMatchObject(handoff)
+  expect(
+    await cliError(
+      ['tools', 'call', 'stop_service', '--profile', agent.profile, '--json'],
+      JSON.stringify(args),
+      env
+    )
+  ).toMatchObject(handoff)
+  expect(
+    await cliError(['stop', '--profile', agent.profile, '--json'], undefined, env)
+  ).toMatchObject(handoff)
+  expect(requests).not.toHaveBeenCalled()
+})
+
 it('reports authenticated restart admission for a running npm installation occupant', async () => {
   const installations = await mkdtemp(join(tmpdir(), 'osci-upgrade-admission-'))
   cleanup.push(() => rm(installations, { recursive: true, force: true }))

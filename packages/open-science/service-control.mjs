@@ -10,7 +10,7 @@ export const requireStandaloneStartupHandoff = () => {
   if (process.env.CODEBUDDY_SANDBOX_BROKER_TOOL_CALL_ID)
     throw Object.assign(
       new Error(
-        'This WorkBuddy or CodeBuddy command runs in a task sandbox. Use the host’s reloaded Core MCP to start or restart the same Profile, or run the command in your own terminal.'
+        'This WorkBuddy or CodeBuddy command runs in a task sandbox. Use the host-managed Core MCP or run the command in your own terminal for the same Profile.'
       ),
       { code: 'host_service_start_requires_handoff' }
     )
@@ -169,6 +169,7 @@ export const stopService = async ({
   signal,
   stop
 } = {}) => {
+  requireStandaloneStartupHandoff()
   if (mode !== 'normal' && mode !== 'force')
     throw Object.assign(new Error('Stop mode must be normal or force.'), {
       code: 'invalid_request'

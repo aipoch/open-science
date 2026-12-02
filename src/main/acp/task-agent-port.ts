@@ -11,6 +11,7 @@ import { notebookExecutionIntent, withNotebookUserOperation } from '../notebook/
 import { markTaskNotebookRuntime } from '../notebook/runtime-binding-admission'
 import { withTaskPromptOwner } from '../../shared/task-continuation'
 import type { AcpCreateSessionWorkflow } from './create-session-workflow'
+import { exactUploadVersion } from './file-reference-resolver'
 import {
   toSessionAgentConfiguration,
   type DefaultSessionAgentTargetResolver,
@@ -57,7 +58,14 @@ const toAcpPromptRequest = (request: TaskAgentPromptRequest): AcpPromptRequest =
   sessionId: request.sessionId,
   ...(request.otelTraces ? { [taskRunTracing]: true } : {}),
   text: request.text,
-  ...(request.uploadReferences ? { referencedArtifacts: request.uploadReferences } : {}),
+  ...(request.uploadReferences
+    ? {
+        referencedArtifacts: request.uploadReferences.map((reference) => ({
+          ...reference,
+          [exactUploadVersion]: true
+        }))
+      }
+    : {}),
   ...(request.permissionPrompts ? { permissionPrompts: request.permissionPrompts } : {}),
   provenanceContext: request.provenanceContext,
   ...(request.turnIntent ? { turnIntent: request.turnIntent } : {}),

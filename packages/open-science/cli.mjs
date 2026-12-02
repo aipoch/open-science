@@ -1388,6 +1388,7 @@ const restartAdmissionUnavailable = () =>
   )
 
 export const stopCommand = async (options, deps = DEFAULT_DEPS) => {
+  requireStandaloneStartupHandoff()
   const state = await findCurrentState(options, deps)
   if (!state) {
     const result = { result: 'already-stopped' }
