@@ -1,6 +1,8 @@
 import { i18next } from '../../i18n'
 import { ApplicationCommandError } from '../../../../shared/application-command-contract'
 import type { PersistedChatSession } from '../../../../shared/session-persistence'
+import { reportSessionRecovery } from '../../renderer-diagnostics'
+import { useDesktopRuntimeRecoveryStore } from '../../stores/desktop-runtime-recovery-store'
 import { discardPreparedSessionConversationIntents } from '../../stores/session-conversation-intents'
 import { toPersistedSession, useSessionStore } from '../../stores/session-store'
 import { saveSessionInOrder } from '../session-persistence/session-persistence'
@@ -162,6 +164,13 @@ export const rollbackWorkspacePrompt = async (
       useSessionStore
         .getState()
         .clearPendingContextReplay(preparation.sessionId, preparation.promptMessageId)
+  }
+  if (!admitted) {
+    reportSessionRecovery({
+      recoveryEvent: 'prompt-rollback-confirmed',
+      sessionId: preparation.sessionId,
+      epoch: useDesktopRuntimeRecoveryStore.getState().epoch
+    })
   }
   return !admitted
 }

@@ -197,6 +197,29 @@ export type RendererFailureReport = {
   sessionWrite?: RendererSessionWriteDiagnostics
 }
 
+export const SESSION_RECOVERY_LOG_MESSAGES = {
+  'history-read-recovered': 'session history read recovered',
+  'prompt-rollback-confirmed': 'prompt preparation rollback confirmed'
+} as const
+
+export type RendererSessionRecoveryReport = Readonly<{
+  recoveryEvent: keyof typeof SESSION_RECOVERY_LOG_MESSAGES
+  sessionId: string
+  epoch: number
+}>
+
+export type RendererDiagnosticsReport = RendererFailureReport | RendererSessionRecoveryReport
+
+export const isRendererSessionRecoveryReport = (
+  value: Record<string, unknown>
+): value is RendererSessionRecoveryReport =>
+  Object.keys(value).length === 3 &&
+  typeof value.recoveryEvent === 'string' &&
+  Object.hasOwn(SESSION_RECOVERY_LOG_MESSAGES, value.recoveryEvent) &&
+  typeof value.sessionId === 'string' &&
+  /^[a-zA-Z0-9_-]{1,128}$/.test(value.sessionId) &&
+  isNonNegativeInteger(value.epoch)
+
 const isOneOf = <Value extends string>(values: readonly Value[], value: unknown): value is Value =>
   typeof value === 'string' && values.includes(value as Value)
 

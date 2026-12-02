@@ -10,6 +10,7 @@ import type {
   LoadSessionRequest,
   PersistedChatSession
 } from '../../../../shared/session-persistence'
+import { reportSessionRecovery } from '../../renderer-diagnostics'
 import { hydrateSession, useSessionStore, type ChatSession } from '../../stores/session-store'
 import { useDesktopRuntimeRecoveryStore } from '../../stores/desktop-runtime-recovery-store'
 
@@ -76,7 +77,19 @@ const readActiveSession = async <T>(source: ChatSession, read: () => Promise<T>)
   } catch (error) {
     if (!stillSelected()) throw error
     const code = parseApplicationCommandError(error)?.code
-    if (code === 'payload-expired') return read()
+    const retryRead = async (): Promise<T> => {
+      const epoch = runtime.getState().epoch
+      const result = await read()
+      if (result !== undefined && stillSelected()) {
+        reportSessionRecovery({
+          recoveryEvent: 'history-read-recovered',
+          sessionId: source.id,
+          epoch
+        })
+      }
+      return result
+    }
+    if (code === 'payload-expired') return retryRead()
     if (code !== 'payload-caller-released' && !isDesktopRuntimeConnectionError(error)) throw error
     const current = runtime.getState()
     if (
@@ -114,7 +127,7 @@ const readActiveSession = async <T>(source: ChatSession, read: () => Promise<T>)
       check()
     })
     if (!ready || !stillSelected()) throw error
-    return read()
+    return retryRead()
   }
 }
 
