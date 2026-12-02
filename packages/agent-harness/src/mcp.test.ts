@@ -172,7 +172,7 @@ describe('optional MCP adapter', () => {
       )
       await agent.prompt([{ type: 'text', text: 'run' }])
       const invalid =
-        'Invalid tool arguments: $.groups: expected array\nCorrect only the reported arguments and call the same tool again. Do not switch to another tool or route because of this error.'
+        'Invalid tool arguments: $.groups: expected array\nRetry at most once with corrected arguments. If you cannot correct the arguments or validation still fails, use an authorized alternative that satisfies the same requirements, or stop and report the blocker.'
       expect(
         (await agent.snapshot()).messages.filter((m) => m.role === 'tool').map((m) => m.content)
       ).toEqual([[{ type: 'text', text: invalid }], [{ type: 'text', text: invalid }]])
