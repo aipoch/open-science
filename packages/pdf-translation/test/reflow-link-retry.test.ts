@@ -77,6 +77,14 @@ it('stops when a copied endpoint still fails instead of retrying without progres
   expect(control.failures).toEqual([])
 })
 
+it('recovers the connected pages if a second local crop retry stalls', async () => {
+  control.failures = [[2], [2]]
+  control.attempts = []
+  const output = await generateReflow(await source(), new Set([1]), 1, 1)
+  expect(control.attempts).toEqual([[1], [1, 2], [1, 2, 3]])
+  expect(output.reflow.originalPageNumbers).toEqual([1, 2, 3])
+})
+
 it('retains the continuation page of a joined unit even during a local crop retry', async () => {
   control.failures = []
   control.attempts = []

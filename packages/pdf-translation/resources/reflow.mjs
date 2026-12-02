@@ -1755,8 +1755,15 @@ export async function generateReflow(
           }
         }
       }
-      if ([...retryPages].every((number) => retainedLinkPages.has(number)))
+      if ([...retryPages].every((number) => retainedLinkPages.has(number))) {
+        if (cropPass > 0 && localLinkRetry) {
+          const previousSize = retainedLinkPages.size
+          retainLinkedPages(retainedLinkPages, sourceLinks.links, input.units)
+          if (retainedLinkPages.size > previousSize)
+            return generateReflow(originalInput, retainedLinkPages, 0, cropPass)
+        }
         throw Error('Reflow link fallback failed')
+      }
       const localRetry = !retainedLinkPages.size ? 1 : cropPass > 0 && localLinkRetry === 1 ? 2 : 0
       for (const number of retryPages) retainedLinkPages.add(number)
       if (!localRetry) retainLinkedPages(retainedLinkPages, sourceLinks.links, input.units)
