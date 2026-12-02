@@ -2073,6 +2073,7 @@ it('shares one pooled OpenCode runtime for Attempts with the same Specialist Ski
   admitted.env = { ...admitted.env, OPENCODE_APP_API_KEY: 'synthetic-provider-key' }
   const backends: Array<{ env: Record<string, string>; sessionOptions?: Record<string, unknown> }> =
     []
+  const projections: runtimeComposition.AcpRuntimeCompositionOptions['preparedSkills'][] = []
   let selectedSkills: string[] = []
   let admissionCount = 0
   let runtimeCreations = 0
@@ -2080,6 +2081,7 @@ it('shares one pooled OpenCode runtime for Attempts with the same Specialist Ski
   const spy = vi.spyOn(runtimeComposition, 'createAcpRuntime').mockImplementation((options) => {
     runtimeCreations += 1
     const fixed = options.fixedBackend!
+    projections.push(options.preparedSkills)
     backends.push({ env: fixed.env, sessionOptions: fixed.sessionOptions })
     return {
       createSession: async () => {
@@ -2139,15 +2141,17 @@ it('shares one pooled OpenCode runtime for Attempts with the same Specialist Ski
       attemptId: string,
       slotId: string,
       profile?: string,
-      providerKey = 'synthetic-provider-key'
+      providerKey = 'synthetic-provider-key',
+      parent = session('opencode'),
+      execution = selected.execution
     ): Promise<RunningDelegateExecution> => {
       const workspace = join(dataRoot, attemptId)
       await mkdir(workspace, { recursive: true })
       const port = String(32000 + ++admissionCount)
       const password = `listener-${admissionCount}`
-      return selected.execution.run(
+      return execution.run(
         {
-          session: { projectId: 'project-1', sessionId: 'session-opencode' },
+          session: { projectId: parent.projectId, sessionId: parent.id },
           frameId: 'child-frame',
           attemptId,
           runtimeSegmentId: `segment-${attemptId}`,
@@ -2201,6 +2205,11 @@ it('shares one pooled OpenCode runtime for Attempts with the same Specialist Ski
       OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION
     ] as { nativeAllowedNames?: string[] }
     expect(skillRuntime?.nativeAllowedNames?.length).toBe(1)
+    expect(projections[0]).toMatchObject({ skillIds: [], catalog: [] })
+    expect(projections[1]?.skillIds).toEqual(['research'])
+    expect(projections[1]?.catalog.map(({ name }) => name)).toEqual(skillRuntime.nativeAllowedNames)
+    const skillPath = projections[1]!.catalog[0]!.path
+    expect(await readFile(skillPath, 'utf8')).toContain('POOLED_RESEARCH_DOCUMENT')
 
     admitted.sessionOptions = {
       [OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]: {
@@ -2243,6 +2252,31 @@ it('shares one pooled OpenCode runtime for Attempts with the same Specialist Ski
     await expect(restricted.completion).resolves.toMatchObject({ status: 'completed' })
     expect(runtimeCreations).toBe(5)
     expect(backends[4]!.sessionOptions).toEqual(admitted.sessionOptions)
+    expect(projections[4]).toBeUndefined()
+    const sibling = { ...session('opencode'), id: 'sibling' }
+    const other = { ...session('opencode'), projectId: 'project-2' }
+    const runFor = async (
+      parent: PersistedChatSession,
+      id: string,
+      execution: typeof selected.execution
+    ): Promise<void> => {
+      const slots = await execution.reserve(1)
+      const handle = await attempt(id, slots.slotIds[0], undefined, undefined, parent, execution)
+      await expect(handle.completion).resolves.toMatchObject({ status: 'completed' })
+    }
+    const siblingExecution = (await frameworks.forSession(sibling)).execution
+    const otherExecution = (await frameworks.forSession(other)).execution
+    await runFor(sibling, 'sibling-before', siblingExecution)
+    await runFor(other, 'other-before', otherExecution)
+    await frameworks.shutdownScope({ projectId: 'project-1', sessionId: 'session-opencode' })
+    await expect(stat(skillPath)).rejects.toMatchObject({ code: 'ENOENT' })
+    await runFor(sibling, 'sibling-after', siblingExecution)
+    await frameworks.shutdownScope({ projectId: 'project-1' })
+    expect(
+      await readdir(join(dataRoot, 'delegation', 'project-1', sibling.id, 'shared-runtimes'))
+    ).toEqual([])
+    await runFor(other, 'other-after', otherExecution)
+    expect(runtimeCreations).toBe(7)
     await frameworks.shutdown()
     expect(
       await readdir(

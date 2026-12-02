@@ -69,6 +69,7 @@ type ProductionDelegatedWorkOptions = Readonly<{
   resolveInput(identity: string, session: SessionKey): Promise<ResolvedImmutableInput>
   frameworks: Readonly<{
     shutdown?(): Promise<void>
+    shutdownScope?(scope: { projectId: string; sessionId?: string }): Promise<void>
     forSession(
       session: PersistedChatSession,
       ownership?: DelegatedProcessOwnership
@@ -822,7 +823,7 @@ const createProductionDelegatedWorkComposition = (
         }
       }
       const workDeletion = await Promise.allSettled(
-        scoped.map(({ key, work }) => work.deleteSession(key))
+        scoped.map(({ key, work }) => work.stopSession(key))
       )
       const workFailures = workDeletion.flatMap((result) =>
         result.status === 'rejected' ? [result.reason] : []
@@ -833,25 +834,28 @@ const createProductionDelegatedWorkComposition = (
       // Cover dormant workspaces only after every live owner has stopped successfully.
       // Retain failed owners so a retry cannot forget an unconfirmed process teardown.
       const workspaceDeletion = await Promise.allSettled(
-        [...keys.values()].map((key) => workspace.deleteSession(key))
+        [...keys.values()].map(async (key) => {
+          await options.frameworks.shutdownScope?.(key)
+          await workspace.deleteSession(key)
+        })
       )
-      for (const { key } of scoped) works.delete(keyOf(key))
-      for (const [requestId, pending] of permissions) {
-        if (pending.key.sessionId === sessionId) permissions.delete(requestId)
-      }
-      unavailableReasons.delete(sessionId)
-      const failures = [...workDeletion, ...workspaceDeletion].flatMap((result) =>
+      const failures = workspaceDeletion.flatMap((result) =>
         result.status === 'rejected' ? [result.reason] : []
       )
       if (failures.length > 0) {
         throw new AggregateError(failures, `Delegated Session cleanup failed: ${sessionId}`)
       }
+      for (const { key } of scoped) works.delete(keyOf(key))
+      for (const [requestId, pending] of permissions) {
+        if (pending.key.sessionId === sessionId) permissions.delete(requestId)
+      }
+      unavailableReasons.delete(sessionId)
     },
     async deleteProject(projectId) {
       await settlementWake?.invalidateProject(projectId)
       const scoped = await worksForProject(projectId)
       const workDeletion = await Promise.allSettled(
-        scoped.map(({ key, work }) => work.deleteSession(key))
+        scoped.map(({ key, work }) => work.stopSession(key))
       )
       const workFailures = workDeletion.flatMap((result) =>
         result.status === 'rejected' ? [result.reason] : []
@@ -862,10 +866,13 @@ const createProductionDelegatedWorkComposition = (
       // The stable Project directory is authoritative for dormant workspaces. Removing it directly
       // covers Sessions that have no in-memory work after restart as well as every cached Session
       // settled above.
-      const workspaceDeletion = await Promise.allSettled([workspace.deleteProject(projectId)])
-      for (const [index, result] of workDeletion.entries()) {
-        if (result.status === 'rejected') continue
-        const { key } = scoped[index]
+      try {
+        await options.frameworks.shutdownScope?.({ projectId })
+        await workspace.deleteProject(projectId)
+      } catch (error) {
+        throw new AggregateError([error], `Delegated Project cleanup failed: ${projectId}`)
+      }
+      for (const { key } of scoped) {
         works.delete(keyOf(key))
         for (const [requestId, pending] of permissions) {
           if (pending.key.projectId === key.projectId && pending.key.sessionId === key.sessionId) {
@@ -873,12 +880,6 @@ const createProductionDelegatedWorkComposition = (
           }
         }
         unavailableReasons.delete(key.sessionId)
-      }
-      const failures = [...workDeletion, ...workspaceDeletion].flatMap((result) =>
-        result.status === 'rejected' ? [result.reason] : []
-      )
-      if (failures.length > 0) {
-        throw new AggregateError(failures, `Delegated Project cleanup failed: ${projectId}`)
       }
     }
   })

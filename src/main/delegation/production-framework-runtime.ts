@@ -217,9 +217,12 @@ const makeRuntimeCopyRemovable = async (path: string): Promise<void> => {
 
 const createProductionDelegatedFrameworkRuntime = (
   options: ProductionFrameworkRuntimeOptions
-): ProductionDelegatedFrameworks & { shutdown(): Promise<void> } => {
+): ProductionDelegatedFrameworks & {
+  shutdown(): Promise<void>
+  shutdownScope(scope: { projectId: string; sessionId?: string }): Promise<void>
+} => {
   let standaloneOwnership: DelegatedProcessOwnership | undefined
-  const pools = new Map<symbol, DelegateRuntimePool<SharedOpenCodeRuntime>>()
+  const pools = new Map<SessionKey, DelegateRuntimePool<SharedOpenCodeRuntime>>()
   let draining: Promise<void> | undefined
   const frameworks = createProductionDelegatedFrameworks({
     capacity: options.capacity,
@@ -244,7 +247,7 @@ const createProductionDelegatedFrameworkRuntime = (
       // Specialists carry their own prepared Skills and configuration, so they keep a distinct
       // runtime until Agent selection is expressible per Session.
       const sharedConfigs = new Map<string, SharedOpenCodeRuntimeConfig>()
-      const poolId = Symbol()
+      const poolId = { projectId: session.projectId, sessionId: session.id }
       const getPool = (): DelegateRuntimePool<SharedOpenCodeRuntime> => {
         if (draining) throw new Error('Shared delegate runtimes are shutting down.')
         const existing = pools.get(poolId)
@@ -271,13 +274,14 @@ const createProductionDelegatedFrameworkRuntime = (
             try {
               await mkdir(config.home, { recursive: true, mode: 0o700 })
               prepared = await prepareOpenCodeRuntime(config.backend, config.home)
-              const backend = config.specialist
+              const specialist = config.specialist
                 ? await prepareSharedOpenCodeSpecialist(
                     prepared.backend,
                     config.home,
                     config.specialist
                   )
-                : prepared.backend
+                : undefined
+              const backend = specialist?.backend ?? prepared.backend
               const sessions = new DelegateSessionRegistry()
               const sharedId = `shared-runtime-${key.slice(0, 32)}`
               const processScope = {
@@ -299,6 +303,7 @@ const createProductionDelegatedFrameworkRuntime = (
                 },
                 notebookRpcServer: options.notebookRpcServer(),
                 fixedBackend: withDelegatedChildContext(backend),
+                preparedSkills: specialist?.preparedSkills,
                 delegateSessions: sessions,
                 delegatedRuntimeHome: config.home,
                 registerOpenCodeStoreRelease: (release) => storeReleases.add(release),
@@ -390,7 +395,10 @@ const createProductionDelegatedFrameworkRuntime = (
         backend: ResolvedAgentBackend,
         home: string,
         scope: SharedSpecialistScope
-      ): Promise<ResolvedAgentBackend> => {
+      ): Promise<{
+        backend: ResolvedAgentBackend
+        preparedSkills: NonNullable<AcpRuntimeCompositionOptions['preparedSkills']>
+      }> => {
         const configRoot = join(home, 'config', 'opencode')
         const preparedSkills = await scope.prepareSkills.call(
           options.runtime.settingsService,
@@ -402,32 +410,36 @@ const createProductionDelegatedFrameworkRuntime = (
         const catalog = preparedSkills.catalog.filter(({ name }) => allowed.has(name))
         const config = JSON.parse(backend.env.OPENCODE_CONFIG_CONTENT ?? '{}')
         return {
-          ...backend,
-          env: {
-            ...backend.env,
-            OPENCODE_CONFIG_CONTENT: JSON.stringify({
-              ...config,
-              permission: {
-                ...config.permission,
-                skill: {
-                  '*': 'deny',
-                  ...Object.fromEntries(catalog.map(({ name }) => [name, 'ask']))
-                },
-                external_directory: {
-                  '*': 'deny',
-                  ...Object.fromEntries(
-                    catalog.map(({ path }) => [join(dirname(path), '*'), 'allow'])
-                  )
+          // The pool removes the entire private projection after confirming process exit.
+          preparedSkills: { ...preparedSkills, skillIds: [...scope.skillIds], catalog },
+          backend: {
+            ...backend,
+            env: {
+              ...backend.env,
+              OPENCODE_CONFIG_CONTENT: JSON.stringify({
+                ...config,
+                permission: {
+                  ...config.permission,
+                  skill: {
+                    '*': 'deny',
+                    ...Object.fromEntries(catalog.map(({ name }) => [name, 'ask']))
+                  },
+                  external_directory: {
+                    '*': 'deny',
+                    ...Object.fromEntries(
+                      catalog.map(({ path }) => [join(dirname(path), '*'), 'allow'])
+                    )
+                  }
                 }
+              })
+            },
+            sessionOptions: {
+              ...backend.sessionOptions,
+              [OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]: {
+                ...(backend.sessionOptions?.[OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION] as
+                  Record<string, unknown> | undefined),
+                nativeAllowedNames: catalog.map(({ name }) => name)
               }
-            })
-          },
-          sessionOptions: {
-            ...backend.sessionOptions,
-            [OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]: {
-              ...(backend.sessionOptions?.[OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION] as
-                Record<string, unknown> | undefined),
-              nativeAllowedNames: catalog.map(({ name }) => name)
             }
           }
         }
@@ -932,6 +944,16 @@ const createProductionDelegatedFrameworkRuntime = (
   })
   return {
     ...frameworks,
+    async shutdownScope(scope) {
+      const matching = [...pools].filter(
+        ([key]) =>
+          key.projectId === scope.projectId &&
+          (scope.sessionId === undefined || key.sessionId === scope.sessionId)
+      )
+      const results = await Promise.allSettled(matching.map(([, pool]) => pool.dispose()))
+      const failure = results.find((result) => result.status === 'rejected')
+      if (failure) throw failure.reason
+    },
     shutdown() {
       draining ??= Promise.allSettled([...pools.values()].map((pool) => pool.dispose()))
         .then(() => undefined)

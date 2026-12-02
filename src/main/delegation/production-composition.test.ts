@@ -660,6 +660,52 @@ describe('production delegated-work composition', () => {
     }
   )
 
+  it.each(['deleteSession', 'deleteProject'] as const)(
+    '%s preserves the workspace until scoped shared runtime cleanup succeeds',
+    async (operation) => {
+      root = await mkdtemp(join(tmpdir(), 'delegated-scoped-pool-delete-'))
+      const execution = createDeterministicDelegateExecution()
+      const shutdownScope = vi.fn().mockRejectedValueOnce(new Error('process still running'))
+      const harness = await createCompositionHarness(
+        root,
+        'opencode',
+        undefined,
+        undefined,
+        {},
+        [],
+        undefined,
+        {
+          forSession: async () => ({
+            frameworkId: 'opencode',
+            execution,
+            assertAvailable: () => undefined
+          }),
+          shutdownScope
+        }
+      )
+      const { session } = harness.caller
+      await harness.composition.host.delegate(
+        harness.caller,
+        { name: 'child', task: 'wait' },
+        { wait: false }
+      )
+      await expect.poll(() => execution.controls()).toHaveLength(1)
+      execution.controls()[0].accept()
+      const workspace = join(root, 'delegation', session.projectId, session.sessionId)
+      const id = operation === 'deleteSession' ? session.sessionId : session.projectId
+      await expect(harness.composition.root[operation](id)).rejects.toThrow(/cleanup failed/)
+      expect(harness.durable().runtimeContext?.delegatedWork?.records[0].attempts[0].status).toBe(
+        'cancelled'
+      )
+      expect(shutdownScope).toHaveBeenCalledWith(
+        operation === 'deleteSession' ? session : { projectId: session.projectId }
+      )
+      expect((await stat(workspace)).isDirectory()).toBe(true)
+      await harness.composition.root[operation](id)
+      await expect(stat(workspace)).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+  )
+
   it('resumes delegation with a fresh execution without restarting cancelled children', async () => {
     root = await mkdtemp(join(tmpdir(), 'delegated-resume-'))
     const harness = await createCompositionHarness(root, 'codex')

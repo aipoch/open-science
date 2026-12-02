@@ -154,6 +154,20 @@ describe('DelegateRuntimePool', () => {
     await expect(pool.acquire('a')).rejects.toThrow(/closed/)
   })
 
+  it('rejects disposal until every retained runtime confirms cleanup', async () => {
+    const { pool, create, disposed } = createHarness()
+    const dispose = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error('tree still alive'))
+    create.mockResolvedValueOnce({ value: { key: 'a' }, dispose })
+    await pool.acquire('a')
+    await pool.acquire('b')
+    await expect(pool.dispose()).rejects.toThrow(/disposal is unconfirmed/)
+    expect(disposed).toEqual(['b'])
+    await pool.dispose()
+    expect(dispose).toHaveBeenCalledTimes(2)
+  })
+
   it('disposes a runtime that finished starting after the pool closed', async () => {
     const { pool, disposed, timers } = createHarness()
     const acquisition = pool.acquire('a')

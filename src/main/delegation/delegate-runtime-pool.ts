@@ -117,10 +117,17 @@ export class DelegateRuntimePool<Value> {
 
   async dispose(): Promise<void> {
     this.closed = true
-    await Promise.allSettled([
+    const results = await Promise.allSettled([
       ...this.creating.values(),
       ...Array.from(this.entries, ([key, state]) => this.closeEntry(key, state, true))
     ])
+    // Late acquisitions reject when the pool closes. Only a retained entry lacks cleanup proof.
+    if (this.entries.size > 0) {
+      throw new AggregateError(
+        results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : [])),
+        'Shared delegate runtime disposal is unconfirmed.'
+      )
+    }
   }
 
   private notifyIfEmpty(): void {
