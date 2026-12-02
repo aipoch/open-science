@@ -406,7 +406,9 @@ describe('Literature Library MCP server', () => {
     })
     expect(ambiguous.isError).toBe(true)
     expect(JSON.stringify(ambiguous.content)).toContain('No records were saved by this call')
-    expect(JSON.stringify(ambiguous.content)).toContain('call the same tool again')
+    expect(JSON.stringify(ambiguous.content)).toContain(
+      'Retry at most once with corrected arguments'
+    )
     expect(resolveSaveReferences).toHaveBeenCalledTimes(1)
 
     await client.close()
@@ -441,7 +443,7 @@ describe('Literature Library MCP server', () => {
       expect(feedback).toContain('INVALID_CANDIDATE_FILE')
       expect(feedback).toContain(detail)
       expect(feedback).toContain('No records were saved by this call')
-      expect(feedback).toContain('call the same tool again')
+      expect(feedback).toContain('Retry at most once with corrected arguments')
       expect(saveToInbox).not.toHaveBeenCalled()
 
       readCandidateFile.mockResolvedValueOnce(JSON.stringify({ candidates: [discovery] }))
