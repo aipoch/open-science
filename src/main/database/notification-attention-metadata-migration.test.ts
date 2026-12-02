@@ -119,11 +119,10 @@ describe('notification attention metadata migration', () => {
         '0057_project_optimization_prompt',
         '0058_session_schedules',
         '0059_session_history',
-        '0060_image_models',
-        '0061_background_result_continuation_origin'
+        '0060_image_models'
       ],
       from: '0006_database_domain_constraints',
-      to: '0061_background_result_continuation_origin'
+      to: '0060_image_models'
     })
     await expect(
       access(`${databasePath}.before-0007_notification_attention_metadata.backup`)

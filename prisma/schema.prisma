@@ -1372,8 +1372,6 @@ model BackgroundResultDelivery {
   claimToken            String?
   claimExpiresAt        DateTime?
   continuationMessageId String?
-  continuationOriginKey String?
-  continuationBatchSize Int?
   createdAt             DateTime  @default(now())
   updatedAt             DateTime  @updatedAt
 

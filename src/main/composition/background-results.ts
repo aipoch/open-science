@@ -13,7 +13,7 @@ import { type ApplicationModuleBuilder } from '../application-runtime'
 import { ComputeJobResultDeliveryAdapter } from '../background-result-delivery/compute-adapter'
 import {
   buildAgentResultContinuationPrompt,
-  hasSavedAgentResultContinuation
+  readSavedAgentResultContinuation
 } from '../background-result-delivery/continuation'
 import { NotebookRunResultDeliveryAdapter } from '../background-result-delivery/notebook-adapter'
 import { BackgroundResultDeliveryOwner } from '../background-result-delivery/owner'
@@ -235,22 +235,15 @@ export async function composeBackgroundResults({
         })()
         return { admitted, result }
       },
-      isContinuationSaved: async (request: {
-        sessionId: string
-        continuationMessageId: string
-        deliveryIds: readonly string[]
-        match?: 'covering'
-      }) => {
-        const projectId = await getSessionPersistenceCoordinator().sessionProjectId(
-          request.sessionId
-        )
-        if (!projectId) return false
+      loadContinuation: async (sessionId: string, continuationMessageId: string) => {
+        const projectId = await getSessionPersistenceCoordinator().sessionProjectId(sessionId)
+        if (!projectId) return undefined
         const saved = await getSessionPersistenceCoordinator().loadSessionForContinuation(
           projectId,
-          request.sessionId
+          sessionId
         )
         const messages = [...(saved.conversationGraph?.messages ?? []), ...saved.messages]
-        return hasSavedAgentResultContinuation(messages, request)
+        return readSavedAgentResultContinuation(messages, continuationMessageId)
       },
       canStartSessionTurn: (sessionId: string) => {
         const runtime = runtimeRef.current

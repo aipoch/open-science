@@ -35777,6 +35777,12 @@ describe('background result delivery Notebook execution', () => {
         { timeout: 5000 }
       )
     }
+    const waitForNotebookDelivery = async (runId: string): Promise<void> => {
+      // RPC returns a receipt at admission. Start watching for delivery after the
+      // background work has persisted its terminal result and enqueued notification.
+      await service.waitForBackgroundRun(runId)
+      await waitForDelivery(runId)
+    }
     const deliverComputeJob = async (producerRunId: string): Promise<void> => {
       const job = await jobs.create({
         projectId,
@@ -35825,6 +35831,7 @@ describe('background result delivery Notebook execution', () => {
       enqueueRun,
       deliverComputeJob,
       waitForDelivery,
+      waitForNotebookDelivery,
       provider,
       forkAt: async (promptMessageId: string, parentBranchId: string) =>
         persistence.mutateRuntimeSession(scope, (session) =>
@@ -35908,7 +35915,7 @@ describe('background result delivery Notebook execution', () => {
             runId = JSON.parse(reply).result.runId
           }
         })
-        await fixture.waitForDelivery(runId!)
+        await fixture.waitForNotebookDelivery(runId!)
         expect(result).toContain('plot generated')
         expect(JSON.parse(result!).result).not.toHaveProperty('originMessageId')
         expect(fixture.execute).toHaveBeenCalledTimes(2)
@@ -35988,7 +35995,7 @@ describe('background result delivery Notebook execution', () => {
       fixture.onResult(async () => {
         result = await fixture.executeRpc('forged-follow-up')
       })
-      await fixture.waitForDelivery(runId)
+      await fixture.waitForNotebookDelivery(runId)
       expect(result).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
       expect(fixture.execute).toHaveBeenCalledOnce()
     } finally {

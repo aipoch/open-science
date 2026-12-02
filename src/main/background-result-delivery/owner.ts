@@ -12,7 +12,7 @@ import type {
   BackgroundResultPromptOutcome,
   ResolvedBackgroundResultSource
 } from './source-resolver'
-import type { ContinuationPreparation } from './repository'
+import type { SavedResultContinuation } from './continuation'
 
 const log = createLogger('background-result-delivery')
 const reportRecoveryFailure = (error: unknown): void =>
@@ -45,7 +45,7 @@ type DeliveryRepository = {
     ids: readonly string[],
     claimToken: string,
     continuationMessageId: string,
-    preparation?: ContinuationPreparation
+    previousContinuationMessageId?: string
   ): Promise<number>
   beginDispatch(
     ids: readonly string[],
@@ -91,12 +91,10 @@ type BackgroundResultDeliveryOwnerOptions = Readonly<{
     continuationMessageId: string
     origin?: BackgroundResultOrigin
   }): ContinuationDispatch
-  isContinuationSaved(request: {
-    sessionId: string
+  loadContinuation(
+    sessionId: string,
     continuationMessageId: string
-    deliveryIds: readonly string[]
-    match?: 'covering'
-  }): Promise<boolean>
+  ): Promise<SavedResultContinuation | undefined>
   canStartSessionTurn(sessionId: string): boolean | Promise<boolean>
   createId?: () => string
   now?: () => number
@@ -117,6 +115,12 @@ const backgroundResultOriginKey = (origin: BackgroundResultOrigin): string =>
     origin.promptMessageId
   ])
 
+const coversDeliveries = (
+  saved: SavedResultContinuation | undefined,
+  ids: readonly string[]
+): boolean =>
+  saved?.complete === true && ids.length > 0 && ids.every((id) => saved.deliveryIds.includes(id))
+
 const buildDeliveryPrompt = (outcomes: readonly BackgroundResultPromptOutcome[]): string =>
   [
     'Background execution outcomes are now available for this Session.',
@@ -136,6 +140,11 @@ class BackgroundResultDeliveryOwner {
   private readonly projectOperations = new Map<string, Set<Promise<void>>>()
   private readonly sessionFences = new Set<string>()
   private readonly projectFences = new Set<string>()
+  private readonly preparedOrigins = new Map<
+    string,
+    Pick<BackgroundResultOrigin, 'projectId' | 'sessionId'> & { originKey: string }
+  >()
+  private readonly dispatchingContinuations = new Set<string>()
   private readonly claimRecoveryTimer: ReturnType<typeof setInterval>
   private authorityReady: Promise<void> | undefined
   private catalogRecovery: Promise<void> | undefined
@@ -239,6 +248,7 @@ class BackgroundResultDeliveryOwner {
     return this.serializeSource(source, async () => {
       if (this.isFenced(source)) return 'suppressed'
       const existing = await this.options.repository.findBySource(source)
+      let lastCorrelation: string | undefined
       if (
         existing?.continuationMessageId &&
         existing.state !== 'dispatching' &&
@@ -250,24 +260,28 @@ class BackgroundResultDeliveryOwner {
         )
         if (
           members.length > 0 &&
-          (await this.options.isContinuationSaved({
-            sessionId: source.sessionId,
-            continuationMessageId: existing.continuationMessageId,
-            deliveryIds: members.map(({ id }) => id),
-            match: 'covering'
-          }))
+          coversDeliveries(
+            await this.options.loadContinuation(source.sessionId, existing.continuationMessageId),
+            members.map(({ id }) => id)
+          )
         ) {
           await this.options.repository.consumeContinuation(
             source.sessionId,
             existing.continuationMessageId
           )
+          this.preparedOrigins.delete(existing.continuationMessageId)
           this.publishDeliveryChanges(members)
           return 'committed'
         }
+        if (members.every(({ id, state }) => id === existing.id || state === 'consumed'))
+          lastCorrelation = existing.continuationMessageId
       }
       const { delivery, transitioned } = await this.options.repository.acknowledgeObserved(source)
       this.publishChanged(source.projectId)
-      if (transitioned) return 'suppressed'
+      if (transitioned) {
+        if (lastCorrelation) this.preparedOrigins.delete(lastCorrelation)
+        return 'suppressed'
+      }
       if (delivery.state === 'dispatching') return 'committed'
       if (delivery.state === 'consumed') {
         return delivery.continuationMessageId ? 'committed' : 'suppressed'
@@ -280,6 +294,7 @@ class BackgroundResultDeliveryOwner {
     this.disposed = true
     for (const timer of this.scheduled.values()) clearTimeout(timer)
     this.scheduled.clear()
+    this.preparedOrigins.clear()
     clearInterval(this.claimRecoveryTimer)
   }
 
@@ -371,18 +386,11 @@ class BackgroundResultDeliveryOwner {
     const priorCorrelation = deliveries[0]?.continuationMessageId
     const reconcileSaved = async (
       rows: readonly BackgroundResultDelivery[],
-      continuationMessageId: string
+      continuationMessageId: string,
+      saved: SavedResultContinuation | undefined
     ): Promise<'consumed' | 'queued' | 'needs-attention' | undefined> => {
       const ids = rows.map(({ id }) => id)
-      if (
-        !(await this.options.isContinuationSaved({
-          sessionId,
-          continuationMessageId,
-          deliveryIds: ids,
-          match: 'covering'
-        }))
-      )
-        return undefined
+      if (!coversDeliveries(saved, ids)) return undefined
       const consumed = await this.options.repository.markConsumed(
         ids,
         claimToken,
@@ -393,15 +401,14 @@ class BackgroundResultDeliveryOwner {
           ? 'consumed'
           : await this.options.repository.failClaim(ids, claimToken, this.maxDeliveryAttempts)
       this.publishDeliveryChanges(rows)
+      this.preparedOrigins.delete(continuationMessageId)
       return state === 'pending' ? 'queued' : state
     }
-    let continuationStarted = false
+    let dispatchedContinuationId: string | undefined
     try {
-      if (
-        priorCorrelation &&
-        deliveries.every(({ continuationMessageId }) => continuationMessageId === priorCorrelation)
-      ) {
-        const recovered = await reconcileSaved(deliveries, priorCorrelation)
+      if (priorCorrelation) {
+        const saved = await this.options.loadContinuation(sessionId, priorCorrelation)
+        const recovered = await reconcileSaved(deliveries, priorCorrelation, saved)
         if (recovered) return recovered
       }
 
@@ -449,36 +456,43 @@ class BackgroundResultDeliveryOwner {
       const sharedOrigin =
         originKey !== undefined &&
         terminal.every(({ origin }) => origin && backgroundResultOriginKey(origin) === originKey)
-      // Direct observations can remove members between attempts. A surviving result still
-      // needs the origin recorded for the first batch, even when its prompt ID changes.
-      const recordedKey = dispatchDeliveries[0]?.continuationOriginKey
-      const recordedSize = dispatchDeliveries[0]?.continuationBatchSize
-      const batchOriginKey = priorCorrelation
-        ? dispatchDeliveries.every(
-            ({ continuationOriginKey }) => continuationOriginKey === recordedKey
-          )
-          ? recordedKey
-          : undefined
-        : sharedOrigin
-          ? originKey
-          : undefined
-      const canInherit = sharedOrigin && originKey === batchOriginKey
-      const sameBatch = ids.length === (recordedSize ?? deliveries.length)
+      const text = buildDeliveryPrompt(terminal.map(({ outcome }) => outcome!))
       const admission = await this.serializeSource(dispatchDeliveries[0]!, async () => {
         if (dispatchDeliveries.some((delivery) => this.isFenced(delivery))) return undefined
-        if (priorCorrelation && !sameBatch) {
+        let continuationMessageId = priorCorrelation
+        if (priorCorrelation) {
           // A reply can become durable while resolving sources. Check the original ID
           // again before replacing it and losing the link to that reply.
-          const recovered = await reconcileSaved(dispatchDeliveries, priorCorrelation)
+          const wasDispatching = this.dispatchingContinuations.has(priorCorrelation)
+          const saved = await this.options.loadContinuation(sessionId, priorCorrelation)
+          const recovered = await reconcileSaved(dispatchDeliveries, priorCorrelation, saved)
           if (recovered) return { kind: 'recovered', state: recovered } as const
+          if (wasDispatching || this.dispatchingContinuations.has(priorCorrelation)) {
+            this.schedule(sessionId)
+            return undefined
+          }
+          // The durable prompt must match both the delivery IDs (in order) and the text.
+          if (
+            saved &&
+            (saved.text !== text ||
+              saved.deliveryIds.length !== ids.length ||
+              !ids.every((id, index) => saved.deliveryIds[index] === id))
+          )
+            continuationMessageId = undefined
         }
-        // The Session rejects a different delivery payload under an already saved prompt ID.
-        const continuationMessageId = (sameBatch ? priorCorrelation : undefined) ?? this.createId()
+        continuationMessageId ??= this.createId()
+        // A retry can lose members. Only the first preparation establishes a common origin.
+        const preparedOrigin = priorCorrelation
+          ? this.preparedOrigins.get(priorCorrelation)
+          : sharedOrigin && firstOrigin && originKey
+            ? { projectId: firstOrigin.projectId, sessionId, originKey }
+            : undefined
+        const canInherit = sharedOrigin && originKey === preparedOrigin?.originKey
         const prepared = await this.options.repository.prepareContinuation(
           ids,
           claimToken,
           continuationMessageId,
-          { previousContinuationMessageId: priorCorrelation, originKey: batchOriginKey }
+          priorCorrelation
         )
         if (prepared !== ids.length) {
           if (await this.options.repository.areConsumed(ids, sessionId))
@@ -486,6 +500,13 @@ class BackgroundResultDeliveryOwner {
           return undefined
         }
         if (dispatchDeliveries.some((delivery) => this.isFenced(delivery))) return undefined
+        if (preparedOrigin) this.preparedOrigins.set(continuationMessageId, preparedOrigin)
+        if (
+          priorCorrelation &&
+          priorCorrelation !== continuationMessageId &&
+          ids.length === allIds.length
+        )
+          this.preparedOrigins.delete(priorCorrelation)
         const dispatchable = await this.options.repository.beginDispatch(
           ids,
           claimToken,
@@ -493,14 +514,15 @@ class BackgroundResultDeliveryOwner {
         )
         // A repository write can settle after disposal; do not admit a new agent turn then.
         if (this.disposed || dispatchable !== ids.length) return undefined
-        continuationStarted = true
         const continuation = this.options.sendContinuation({
           sessionId,
-          text: buildDeliveryPrompt(terminal.map(({ outcome }) => outcome!)),
+          text,
           deliveryIds: ids,
           continuationMessageId,
           ...(canInherit ? { origin: firstOrigin } : {})
         })
+        dispatchedContinuationId = continuationMessageId
+        this.dispatchingContinuations.add(continuationMessageId)
         const settlement = continuation.result.then(
           (result) => ({ status: 'fulfilled', result }) as const,
           (error: unknown) => ({ status: 'rejected', error }) as const
@@ -516,12 +538,8 @@ class BackgroundResultDeliveryOwner {
       const { continuationMessageId } = admission
       const settlement = await admission.settlement
       if (settlement.status === 'rejected') throw settlement.error
-      const saved = await this.options.isContinuationSaved({
-        sessionId,
-        continuationMessageId,
-        deliveryIds: ids
-      })
-      if (!saved) {
+      const saved = await this.options.loadContinuation(sessionId, continuationMessageId)
+      if (!coversDeliveries(saved, ids)) {
         if (await this.options.repository.areConsumed(ids, sessionId)) return 'consumed'
         const state = await this.options.repository.failClaim(
           ids,
@@ -545,10 +563,11 @@ class BackgroundResultDeliveryOwner {
         this.publishDeliveryChanges(dispatchDeliveries)
         return state === 'pending' ? 'queued' : state
       }
+      this.preparedOrigins.delete(continuationMessageId)
       this.publishDeliveryChanges(deliveries)
       return 'consumed'
     } catch (error) {
-      if (this.disposed && !continuationStarted) {
+      if (this.disposed && !dispatchedContinuationId) {
         await this.options.repository.releaseClaim(allIds, claimToken)
         return 'idle'
       }
@@ -567,6 +586,8 @@ class BackgroundResultDeliveryOwner {
       )
       this.publishDeliveryChanges(deliveries)
       return state === 'pending' ? 'queued' : state
+    } finally {
+      if (dispatchedContinuationId) this.dispatchingContinuations.delete(dispatchedContinuationId)
     }
   }
 
@@ -580,6 +601,9 @@ class BackgroundResultDeliveryOwner {
 
   async commitSessionDeletion(projectId: string, sessionId: string): Promise<void> {
     await this.options.repository.deleteSession(projectId, sessionId)
+    for (const [id, origin] of this.preparedOrigins)
+      if (origin.projectId === projectId && origin.sessionId === sessionId)
+        this.preparedOrigins.delete(id)
     this.publishChanged(projectId)
   }
 
@@ -601,6 +625,8 @@ class BackgroundResultDeliveryOwner {
 
   async commitProjectDeletion(projectId: string): Promise<void> {
     await this.options.repository.deleteProject(projectId)
+    for (const [id, origin] of this.preparedOrigins)
+      if (origin.projectId === projectId) this.preparedOrigins.delete(id)
     this.publishChanged(projectId)
   }
 

@@ -11,8 +11,15 @@ type PersistedDeliveryMessage = Readonly<{
   id: string
   role: 'user' | 'agent'
   status: string
+  content: string
   responseToMessageId?: string
   attribution?: unknown
+}>
+
+type SavedResultContinuation = Readonly<{
+  text: string
+  deliveryIds: readonly string[]
+  complete: boolean
 }>
 
 // The delivery origin is a lookup key for Notebook admission. The continuation
@@ -52,39 +59,33 @@ const buildAgentResultContinuationPrompt = (
     : prompt
 }
 
-const hasSavedAgentResultContinuation = (
+const readSavedAgentResultContinuation = (
   messages: readonly PersistedDeliveryMessage[],
-  request: Readonly<{
-    continuationMessageId: string
-    deliveryIds: readonly string[]
-    match?: 'covering'
-  }>
-): boolean => {
-  const prompt = messages.find(
-    (message) =>
-      message.role === 'user' &&
-      message.id === request.continuationMessageId &&
-      isAgentResultDeliveryAttribution(message.attribution)
-  )
-  if (!prompt || !isAgentResultDeliveryAttribution(prompt.attribution)) return false
-  const attribution = prompt.attribution
-  if (
-    !request.deliveryIds.length ||
-    (request.match !== 'covering' &&
-      attribution.deliveryIds.length !== request.deliveryIds.length) ||
-    !request.deliveryIds.every((deliveryId) => attribution.deliveryIds.includes(deliveryId))
-  )
-    return false
-  return messages.some(
-    (message) =>
-      message.role === 'agent' &&
-      message.responseToMessageId === request.continuationMessageId &&
-      message.status === 'complete'
-  )
+  continuationMessageId: string
+): SavedResultContinuation | undefined => {
+  const prompt = messages.find(({ id }) => id === continuationMessageId)
+  if (!prompt) return undefined
+  const attribution =
+    prompt.role === 'user' && isAgentResultDeliveryAttribution(prompt.attribution)
+      ? prompt.attribution
+      : undefined
+  return {
+    text: prompt.content,
+    deliveryIds: attribution?.deliveryIds ?? [],
+    complete:
+      attribution !== undefined &&
+      messages.some(
+        (message) =>
+          message.role === 'agent' &&
+          message.responseToMessageId === continuationMessageId &&
+          message.status === 'complete'
+      )
+  }
 }
 
 export {
   buildAgentResultContinuationPrompt,
-  hasSavedAgentResultContinuation,
-  notebookBackgroundResultOrigin
+  notebookBackgroundResultOrigin,
+  readSavedAgentResultContinuation
 }
+export type { SavedResultContinuation }

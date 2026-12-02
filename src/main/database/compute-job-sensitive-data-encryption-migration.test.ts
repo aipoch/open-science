@@ -107,11 +107,10 @@ describe('Compute Job sensitive data encryption migration', () => {
         '0057_project_optimization_prompt',
         '0058_session_schedules',
         '0059_session_history',
-        '0060_image_models',
-        '0061_background_result_continuation_origin'
+        '0060_image_models'
       ],
       from: '0015_session_model_call_usage',
-      to: '0061_background_result_continuation_origin'
+      to: '0060_image_models'
     })
     await expect(
       access(`${databasePath}.before-0016_compute_job_sensitive_data_encryption.backup`)

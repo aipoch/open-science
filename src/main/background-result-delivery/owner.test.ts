@@ -5,7 +5,7 @@ import type {
   BackgroundResultDelivery,
   BackgroundResultSourceRef
 } from '../../shared/background-result-delivery'
-import { BackgroundResultDeliveryOwner } from './owner'
+import { BackgroundResultDeliveryOwner, type BackgroundResultDeliveryOwnerOptions } from './owner'
 import type { ResolvedBackgroundResultSource } from './source-resolver'
 import { composeApplicationRuntime } from '../application-runtime'
 
@@ -94,14 +94,16 @@ const harness = (resolved: 'terminal' | 'not-ready' | 'missing' = 'terminal') =>
     admitted: Promise.resolve(),
     result: Promise.resolve(continuationResult)
   }))
-  const isContinuationSaved = vi.fn(async () => true)
+  const loadContinuation = vi.fn<BackgroundResultDeliveryOwnerOptions['loadContinuation']>(
+    async () => ({ text: '', deliveryIds: ['local-run:run-1'], complete: true })
+  )
   const owner = new BackgroundResultDeliveryOwner({
     repository,
     resolveSources,
     waitForAuthoritiesReady,
     loadSessionCatalog,
     sendContinuation,
-    isContinuationSaved,
+    loadContinuation,
     canStartSessionTurn: async () => true,
     createId: () => 'claim-1',
     now: () => 1_000
@@ -113,7 +115,7 @@ const harness = (resolved: 'terminal' | 'not-ready' | 'missing' = 'terminal') =>
     loadSessionCatalog,
     resolveSources,
     sendContinuation,
-    isContinuationSaved
+    loadContinuation
   }
 }
 
@@ -413,7 +415,7 @@ describe('BackgroundResultDeliveryOwner', () => {
   )
 
   it('settles a complete saved batch before direct observation can split its membership', async () => {
-    const { owner, repository, isContinuationSaved } = harness()
+    const { owner, repository, loadContinuation } = harness()
     const first = delivery('run-1', {
       state: 'pending',
       claimToken: undefined,
@@ -428,6 +430,11 @@ describe('BackgroundResultDeliveryOwner', () => {
     })
     repository.findBySource.mockResolvedValueOnce(first)
     repository.listContinuation.mockResolvedValueOnce([first, second])
+    loadContinuation.mockResolvedValueOnce({
+      text: '',
+      deliveryIds: [first.id, second.id],
+      complete: true
+    })
 
     await expect(
       owner.acknowledgeObserved({
@@ -438,12 +445,7 @@ describe('BackgroundResultDeliveryOwner', () => {
       })
     ).resolves.toBe('committed')
 
-    expect(isContinuationSaved).toHaveBeenCalledWith({
-      sessionId: 'session-1',
-      continuationMessageId: 'continuation-existing',
-      deliveryIds: ['local-run:run-1', 'local-run:run-2'],
-      match: 'covering'
-    })
+    expect(loadContinuation).toHaveBeenCalledWith('session-1', 'continuation-existing')
     expect(repository.consumeContinuation).toHaveBeenCalledWith(
       'session-1',
       'continuation-existing'
@@ -485,10 +487,13 @@ describe('BackgroundResultDeliveryOwner', () => {
   })
 
   it('keeps a retry readable when a legacy batch has no recorded authorization', async () => {
-    const { owner, repository, resolveSources, sendContinuation, isContinuationSaved } = harness()
+    const { owner, repository, resolveSources, sendContinuation, loadContinuation } = harness()
     const first = delivery('with-origin', { continuationMessageId: 'retry' })
     repository.claimPending.mockResolvedValueOnce([first])
-    isContinuationSaved.mockResolvedValueOnce(false)
+    loadContinuation
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({ text: '', deliveryIds: [first.id], complete: true })
     resolveSources.mockResolvedValueOnce([
       {
         delivery: first,

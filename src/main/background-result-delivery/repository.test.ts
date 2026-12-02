@@ -6,7 +6,7 @@ import type { PrismaClient } from '@prisma/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { BackgroundResultDeliveryOwner, type BackgroundResultDeliveryOwnerOptions } from './owner'
-import { hasSavedAgentResultContinuation } from './continuation'
+import { readSavedAgentResultContinuation } from './continuation'
 
 import type {
   BackgroundResultDelivery,
@@ -82,13 +82,15 @@ describe('BackgroundResultDeliveryRepository', () => {
       await resumed
       return count
     })
-    const sendContinuation = vi.fn((request: { continuationMessageId: string }) => ({
-      admitted: Promise.resolve(),
-      result: Promise.resolve({
-        stopReason: 'end_turn',
-        continuationMessageId: request.continuationMessageId
+    const sendContinuation = vi.fn<BackgroundResultDeliveryOwnerOptions['sendContinuation']>(
+      (request) => ({
+        admitted: Promise.resolve(),
+        result: Promise.resolve({
+          stopReason: 'end_turn',
+          continuationMessageId: request.continuationMessageId
+        })
       })
-    }))
+    )
     const options = {
       repository,
       resolveSources: async (rows: readonly BackgroundResultDelivery[]) =>
@@ -100,7 +102,10 @@ describe('BackgroundResultDeliveryRepository', () => {
         })),
       waitForAuthoritiesReady: async (): Promise<void> => undefined,
       sendContinuation,
-      isContinuationSaved: async (): Promise<boolean> => sendContinuation.mock.calls.length > 0,
+      loadContinuation: async () => {
+        const request = sendContinuation.mock.calls[0]?.[0]
+        return request && { text: request.text, deliveryIds: request.deliveryIds, complete: true }
+      },
       canStartSessionTurn: (): boolean => true,
       createId: (): string => 'continuation-dispose'
     }
@@ -137,10 +142,11 @@ describe('BackgroundResultDeliveryRepository', () => {
   it.each([
     { sameOrigin: false, promptWritten: false },
     { sameOrigin: true, promptWritten: false },
-    { sameOrigin: false, promptWritten: true }
+    { sameOrigin: false, promptWritten: true },
+    { sameOrigin: true, promptWritten: true, legacy: true }
   ])(
-    'recovers after direct observation removes a batch member (same origin: $sameOrigin, prompt written: $promptWritten)',
-    async ({ sameOrigin, promptWritten }) => {
+    'recovers after direct observation removes a batch member (%j)',
+    async ({ sameOrigin, promptWritten, legacy }) => {
       const remaining = localRun('run-remaining')
       const observed = localRun('run-observed')
       await repository.enqueue(remaining)
@@ -177,37 +183,54 @@ describe('BackgroundResultDeliveryRepository', () => {
           )
         }
       })
-      const owner = new BackgroundResultDeliveryOwner({
+      const options: BackgroundResultDeliveryOwnerOptions = {
         repository,
-        resolveSources: async (rows) =>
+        resolveSources: async (rows: readonly BackgroundResultDelivery[]) =>
           rows.map((row) => ({
             delivery: row,
-            availability: 'terminal',
+            availability: 'terminal' as const,
             activity: { ...row, active: false, needsAttention: false },
             outcome: { runId: row.sourceId },
             ...(row.sourceId === remaining.sourceId || sameOrigin ? { origin } : {})
           })),
         waitForAuthoritiesReady: async () => undefined,
         sendContinuation,
-        isContinuationSaved: async () => sendContinuation.mock.calls.length === 2,
+        loadContinuation: async (_, continuationMessageId) => {
+          const retry = sendContinuation.mock.calls[1]?.[0]
+          if (retry?.continuationMessageId === continuationMessageId)
+            return { text: retry.text, deliveryIds: retry.deliveryIds, complete: true }
+          if (writtenMessageId !== continuationMessageId) return undefined
+          const original = sendContinuation.mock.calls[0][0]
+          return { text: original.text, deliveryIds: original.deliveryIds, complete: false }
+        },
         canStartSessionTurn: () => true
-      })
+      }
+      let owner = new BackgroundResultDeliveryOwner(options)
       try {
         await expect(owner.drainSession(remaining.sessionId)).resolves.toBe('queued')
         expect(sendContinuation.mock.calls[0][0].origin).toEqual(sameOrigin ? origin : undefined)
+        if (legacy) {
+          owner.dispose()
+          owner = new BackgroundResultDeliveryOwner(options)
+        }
         await expect(owner.acknowledgeObserved(observed)).resolves.toBe('suppressed')
         await expect(owner.acknowledgeObserved(observed)).resolves.toBe('suppressed')
         await expect(owner.drainSession(remaining.sessionId)).resolves.toBe('consumed')
         const retry = sendContinuation.mock.calls[1][0]
         expect(retry.deliveryIds).toEqual(['local-run:run-remaining'])
-        expect(retry.origin).toEqual(sameOrigin ? origin : undefined)
+        expect(retry.origin).toEqual(sameOrigin && !legacy ? origin : undefined)
+        if (promptWritten) expect(retry.continuationMessageId).not.toBe(writtenMessageId)
       } finally {
         owner.dispose()
       }
     }
   )
 
-  it.each(['before recovery', 'during source resolution'] as const)(
+  it.each([
+    'before recovery',
+    'during source resolution',
+    'after the first recovery scan'
+  ] as const)(
     'settles the surviving batch member when the original reply was saved %s',
     async (savedAt) => {
       const observed = localRun('observed')
@@ -246,15 +269,16 @@ describe('BackgroundResultDeliveryRepository', () => {
         sendContinuation,
         waitForAuthoritiesReady: async () => undefined,
         canStartSessionTurn: () => true,
-        isContinuationSaved: async (request) => {
-          if (!replySaved) return false
+        loadContinuation: async (_, continuationMessageId) => {
+          if (!replySaved) return undefined
           const original = sendContinuation.mock.calls[0][0]
-          return hasSavedAgentResultContinuation(
+          return readSavedAgentResultContinuation(
             [
               {
                 id: original.continuationMessageId,
                 role: 'user',
                 status: 'complete',
+                content: original.text,
                 attribution: {
                   kind: 'application',
                   feature: 'background-results',
@@ -267,10 +291,11 @@ describe('BackgroundResultDeliveryRepository', () => {
                 id: 'reply',
                 role: 'agent',
                 status: 'complete',
+                content: 'Result explained.',
                 responseToMessageId: original.continuationMessageId
               }
             ],
-            request
+            continuationMessageId
           )
         }
       })
@@ -281,6 +306,13 @@ describe('BackgroundResultDeliveryRepository', () => {
         await expect(repository.recoverExpiredClaims(now)).resolves.toBe(2)
         await expect(owner.acknowledgeObserved(observed)).resolves.toBe('suppressed')
         if (savedAt === 'before recovery') replySaved = true
+        if (savedAt === 'after the first recovery scan') {
+          await expect(owner.drainSession(remaining.sessionId)).resolves.toBe('queued')
+          expect(sendContinuation).toHaveBeenCalledTimes(1)
+          replySaved = true
+          finishFirst()
+          await first
+        }
         await expect(owner.drainSession(remaining.sessionId)).resolves.toBe('consumed')
         expect(sendContinuation).toHaveBeenCalledTimes(1)
       } finally {

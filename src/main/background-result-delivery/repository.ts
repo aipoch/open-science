@@ -18,11 +18,6 @@ type DeliveryClient = Pick<
   'backgroundResultDelivery' | '$transaction' | '$executeRaw' | '$queryRaw'
 >
 
-type ContinuationPreparation = Readonly<{
-  previousContinuationMessageId?: string
-  originKey?: string
-}>
-
 const dateMs = (value: Date | null): number | undefined => value?.getTime()
 const log = createLogger('background-result-delivery')
 
@@ -70,10 +65,6 @@ const toDelivery = (row: PrismaBackgroundResultDelivery): BackgroundResultDelive
     ? {}
     : { claimExpiresAt: dateMs(row.claimExpiresAt) }),
   ...(row.continuationMessageId ? { continuationMessageId: row.continuationMessageId } : {}),
-  ...(row.continuationOriginKey ? { continuationOriginKey: row.continuationOriginKey } : {}),
-  ...(row.continuationBatchSize === null
-    ? {}
-    : { continuationBatchSize: row.continuationBatchSize }),
   createdAt: row.createdAt.getTime(),
   updatedAt: row.updatedAt.getTime(),
   ...(row.sourceSnapshot ? { sourceSnapshot: readSourceSnapshot(row.sourceSnapshot, row.id) } : {})
@@ -231,9 +222,7 @@ class BackgroundResultDeliveryRepository {
             state: 'consumed',
             claimToken: null,
             claimExpiresAt: null,
-            continuationMessageId: null,
-            continuationOriginKey: null,
-            continuationBatchSize: null
+            continuationMessageId: null
           }
         })
         const row = await tx.backgroundResultDelivery.findUniqueOrThrow({
@@ -406,23 +395,18 @@ class BackgroundResultDeliveryRepository {
     ids: readonly string[],
     claimToken: string,
     continuationMessageId: string,
-    preparation: ContinuationPreparation = {}
+    previousContinuationMessageId?: string
   ): Promise<number> {
     const client = await this.getClient()
     const owned = { id: { in: [...ids] }, state: 'claimed', claimToken }
-    const previous = preparation.previousContinuationMessageId
-    if (previous === continuationMessageId)
+    if (previousContinuationMessageId === continuationMessageId)
       return client.backgroundResultDelivery.count({
         where: { ...owned, continuationMessageId }
       })
     return (
       await client.backgroundResultDelivery.updateMany({
-        where: { ...owned, continuationMessageId: previous ?? null },
-        data: {
-          continuationMessageId,
-          continuationOriginKey: preparation.originKey ?? null,
-          continuationBatchSize: ids.length
-        }
+        where: { ...owned, continuationMessageId: previousContinuationMessageId ?? null },
+        data: { continuationMessageId }
       })
     ).count
   }
@@ -513,4 +497,4 @@ class BackgroundResultDeliveryRepository {
 }
 
 export { BackgroundResultDeliveryRepository }
-export type { ContinuationPreparation, DeliveryClient }
+export type { DeliveryClient }

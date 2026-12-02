@@ -1110,8 +1110,6 @@ const RUNTIME_SCHEMA_TABLE_DDLS = [
     "claimToken" TEXT,
     "claimExpiresAt" DATETIME,
     "continuationMessageId" TEXT,
-    "continuationOriginKey" TEXT,
-    "continuationBatchSize" INTEGER,
     "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" DATETIME NOT NULL,
     CONSTRAINT "BackgroundResultDelivery_sourceKind_check" CHECK ("sourceKind" IN ('local-run', 'compute-job', 'compute-cancellation')),
