@@ -1,7 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { importCodexAuthentication, verifyCodexSubscriptionAuthentication } from './codex-auth'
+import { stageCodexSubscription, verifyCodexSubscriptionAuthentication } from './codex-auth'
 import { codexSubscriptionStorageDir } from './codex-paths'
 import { decodeLocalProviderModels } from '../../shared/local-provider-preset'
 import { decodeProviderModels } from '../../shared/configured-provider-model'
@@ -462,7 +459,7 @@ class ProviderAccountsModule {
               }
             : { model: request.model, apiEndpoints: ['messages'] as ModelProtocol[] })
       }
-      let stagedCodexHome: string | undefined
+      let stagedCodex: Awaited<ReturnType<typeof stageCodexSubscription>> | undefined
       try {
         if (request.framework === 'codex') {
           if (!settings.codex?.resolvedPath || !this.options.runAcpValidation)
@@ -471,18 +468,19 @@ class ProviderAccountsModule {
           this.taskModelTarget(provider, request.model, request.framework)
           try {
             if (!existing) {
-              stagedCodexHome = await mkdtemp(join(tmpdir(), 'open-science-codex-import-'))
-              await importCodexAuthentication(this.options.userCodexDir, stagedCodexHome, true)
-            } else if (!useSavedCodexAccount)
-              await this.auth.prepareCodexProviderUpsert(
-                { type: 'codex-shared' },
-                existing,
-                () => {},
-                true
+              stagedCodex = await stageCodexSubscription(this.options.userCodexDir)
+            } else {
+              if (!useSavedCodexAccount)
+                await this.auth.prepareCodexProviderUpsert(
+                  { type: 'codex-shared' },
+                  existing,
+                  () => {},
+                  true
+                )
+              await verifyCodexSubscriptionAuthentication(
+                codexSubscriptionStorageDir(this.options.storageRoot)
               )
-            await verifyCodexSubscriptionAuthentication(
-              stagedCodexHome ?? codexSubscriptionStorageDir(this.options.storageRoot)
-            )
+            }
           } catch {
             throw new BootstrapError('credential_invalid')
           }
@@ -504,8 +502,8 @@ class ProviderAccountsModule {
         }
         const tested = this.taskModelTarget(provider, request.model, request.framework)
         let validation: ValidateProviderResult
-        if (request.framework === 'codebuddy' || stagedCodexHome) {
-          validation = await this.options.runAcpValidation!(tested, settings, stagedCodexHome)
+        if (request.framework === 'codebuddy' || stagedCodex) {
+          validation = await this.options.runAcpValidation!(tested, settings, stagedCodex?.home)
         } else {
           const auth = await this.auth.validateProviderAuth(tested, settings, existing, true)
           if (!auth?.ok)
@@ -546,8 +544,8 @@ class ProviderAccountsModule {
               ...(existing ? { expectedConfigRevision: existing.configRevision ?? 0 } : {})
             }
           )
-        if (stagedCodexHome)
-          await this.auth.publishImportedCodexSubscription(stagedCodexHome, saveProvider)
+        if (stagedCodex)
+          await this.auth.publishImportedCodexSubscription(stagedCodex.home, saveProvider)
         else await saveProvider()
         const current = await this.repository.getSettings()
         return {
@@ -563,7 +561,7 @@ class ProviderAccountsModule {
           }
         }
       } finally {
-        if (stagedCodexHome) await rm(stagedCodexHome, { recursive: true, force: true })
+        await stagedCodex?.dispose()
       }
     })
   }

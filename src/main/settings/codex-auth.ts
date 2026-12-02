@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { isIP } from 'node:net'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 
@@ -881,6 +882,20 @@ export const importCodexAuthentication = async (
   const snapshot = await readCodexAuthenticationSnapshot(sourceHome, true)
   if (subscriptionOnly) assertCodexSubscriptionSnapshot(snapshot)
   await writeCodexAuthenticationSnapshot(snapshot, destinationHome, 'file')
+}
+
+export const stageCodexSubscription = async (
+  sourceHome: string
+): Promise<{ home: string; dispose: () => Promise<void> }> => {
+  const home = await mkdtemp(join(tmpdir(), 'open-science-codex-import-'))
+  const dispose = (): Promise<void> => rm(home, { recursive: true, force: true, maxRetries: 3 })
+  try {
+    await importCodexAuthentication(sourceHome, home, true)
+    return { home, dispose }
+  } catch (error) {
+    await dispose()
+    throw error
+  }
 }
 
 // Keep the pre-existing account intact if publishing the validated Provider fails.
