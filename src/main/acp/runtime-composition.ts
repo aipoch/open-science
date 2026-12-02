@@ -1186,7 +1186,7 @@ const createAcpRuntime = ({
               }
             }
           : {}),
-        ...(sessionPersistenceCoordinator
+        ...(!delegateMode && sessionPersistenceCoordinator
           ? {
               plan: {
                 mcpEntryPath,

@@ -16,6 +16,7 @@ import type {
   AcpSteerFollowUpRequest
 } from '../../shared/acp'
 import type { AcpRuntimeOptions } from './runtime'
+import { DelegateSessionRegistry } from './delegate-session-context'
 import { notebookUserOperation } from '../notebook/execution-intent'
 import { materializeSessionConversationGraph } from '../../shared/session-persistence'
 import { WEB_EVENT_CHANNELS, WEB_INVOKE_CHANNELS } from '../../shared/web-api-map.generated'
@@ -228,6 +229,7 @@ const registerWithFakes = (overrides?: {
   customMcpServers?: Array<{ id: string; name: string }>
   memory?: AcpTestOptions['memory']
   sessionPersistenceCoordinator?: AcpTestOptions['sessionPersistenceCoordinator']
+  delegateSessions?: DelegateSessionRegistry
   delegatedNotebookConnection?: AcpTestOptions['delegatedNotebookConnection']
   delegatedRuntimeHome?: AcpTestOptions['delegatedRuntimeHome']
   fixedBackend?: AcpTestOptions['fixedBackend']
@@ -274,6 +276,7 @@ const registerWithFakes = (overrides?: {
     specialistService: overrides?.specialistService as never,
     memory: overrides?.memory,
     sessionPersistenceCoordinator: overrides?.sessionPersistenceCoordinator,
+    delegateSessions: overrides?.delegateSessions,
     delegatedNotebookConnection: overrides?.delegatedNotebookConnection,
     delegatedRuntimeHome: overrides?.delegatedRuntimeHome,
     fixedBackend: overrides?.fixedBackend
@@ -320,6 +323,31 @@ afterEach(() => {
   fallbackBegin.mockClear()
   fallbackEnd.mockClear()
   AcpRuntimeMock.mockClear()
+})
+
+it('reserves Session Plans and root Artifact turns for the durable Session', () => {
+  const sessionPersistenceCoordinator = {} as NonNullable<
+    AcpTestOptions['sessionPersistenceCoordinator']
+  >
+  registerWithFakes({ sessionPersistenceCoordinator })
+  const [rootOptions, rootOwners] = AcpRuntimeMock.mock.calls.at(-1)!
+  expect(rootOptions.plan.sessions).toBe(sessionPersistenceCoordinator)
+  expect(rootOwners.artifactTurns).toBeDefined()
+
+  registerWithFakes({
+    sessionPersistenceCoordinator,
+    delegateSessions: new DelegateSessionRegistry()
+  })
+  const [childOptions, childOwners] = AcpRuntimeMock.mock.calls.at(-1)!
+  expect(childOptions.plan).toBeUndefined()
+  expect(childOwners.artifactTurns).toBeUndefined()
+  expect(childOptions.artifacts).toBeDefined()
+
+  registerWithFakes({
+    sessionPersistenceCoordinator,
+    delegatedNotebookConnection: { endpoint: 'unused', token: 'unused' }
+  })
+  expect(AcpRuntimeMock.mock.calls.at(-1)![0].plan).toBeUndefined()
 })
 
 it('protects each delegated attempt runtime home from native file reads', () => {
