@@ -53,7 +53,7 @@
 
 ### 💡 AIPOCH Open-Science v1.4.1 updates
 
-_December 1, 2026_
+_December 2, 2026_
 
 - **Research films in 3D**: Turn a finished conversation branch into a narrated 3D scene video, with a new authoring skill that prepares the exhibit assets.
 - **Research films in the browser**: Generate and export session films from the local web app, and play them back in a paired browser through an isolated viewer.

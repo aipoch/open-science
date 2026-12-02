@@ -126,7 +126,7 @@ this review. Release-specific changes belong in the [release notes](../release-n
 ## Research films present a recorded session
 
 - **Scope / status:** Research film generation, 3D scene videos, web export, and paired-browser
-  playback, reviewed against the **v1.4.1** sources on **2026-12-01**; documented boundary.
+  playback, reviewed against the **v1.4.1** sources on **2026-12-02**; documented boundary.
 - **Trigger and impact:** A film is prepared from a recorded conversation branch; it does not
   re-execute the work and it adds no new evidence. Producing one needs a scene that is ready to
   render, a rendering component that the browser build downloads on first use, and the locally

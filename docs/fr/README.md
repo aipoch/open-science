@@ -55,7 +55,7 @@
 
 ### 💡 AIPOCH Open-Science v1.4.1 — Nouveautés
 
-_1 décembre 2026_
+_2 décembre 2026_
 
 - **Des films de recherche en 3D** : Transformez une branche de conversation terminée en vidéo de scène 3D narrée, avec une nouvelle compétence de création qui prépare les ressources de l'exposition.
 - **Des films de recherche dans le navigateur** : Générez et exportez des films de session depuis l'application Web locale, puis lisez-les dans un navigateur appairé via une visionneuse isolée.

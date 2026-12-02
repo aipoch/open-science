@@ -55,7 +55,7 @@
 
 ### 💡 AIPOCH Open-Science v1.4.1 — Novedades
 
-_1 de diciembre de 2026_
+_2 de diciembre de 2026_
 
 - **Vídeos de investigación en 3D**: Convierta una rama de conversación completada en un vídeo de escena 3D narrado, con una nueva habilidad de creación que prepara los recursos de la exposición.
 - **Vídeos de investigación en el navegador**: Genere y exporte vídeos de sesión desde la aplicación web local y reprodúzcalas en un navegador emparejado mediante un visor aislado.
