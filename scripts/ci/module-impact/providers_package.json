@@ -67,7 +67,9 @@
     "packages/providers/src/protocols/messages/conversion.ts",
     "packages/providers/src/protocols/messages/conversion.test.ts",
     "packages/providers/src/protocols/chat-completions/stream.ts",
+    "packages/providers/src/protocols/responses/stream.ts",
     "packages/providers/src/protocols/chat-completions/stream.test.ts",
+    "packages/providers/src/protocols/responses/stream.test.ts",
     "packages/providers/build.mjs",
     "packages/providers/THIRD-PARTY-NOTICES",
     "packages/providers/src/transport/request.test.ts"
@@ -131,6 +133,7 @@
       "packages/providers/src/providers/create.test.ts",
       "packages/providers/src/protocols/messages/conversion.test.ts",
       "packages/providers/src/protocols/chat-completions/stream.test.ts",
+      "packages/providers/src/protocols/responses/stream.test.ts",
       "packages/providers/src/transport/request.test.ts"
     ],
     "contract": [

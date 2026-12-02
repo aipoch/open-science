@@ -44,3 +44,9 @@ export {
   encodeChatCompletionsStream,
   bufferChatCompletionsToolNames
 } from './protocols/chat-completions/stream'
+
+export {
+  ResponsesStreamError,
+  responsesStreamToChatCompletionsStream,
+  type ResponsesToChatCompletionsStreamOptions
+} from './protocols/responses/stream'

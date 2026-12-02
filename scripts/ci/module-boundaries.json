@@ -4529,6 +4529,7 @@
         "packages/providers/src/providers/connection.ts",
         "packages/providers/src/protocols/messages/conversion.ts",
         "packages/providers/src/protocols/chat-completions/stream.ts",
+        "packages/providers/src/protocols/responses/stream.ts",
         "packages/providers/build.mjs"
       ],
       "layer": "package",
@@ -4584,6 +4585,7 @@
         "packages/providers/src/providers/create.test.ts",
         "packages/providers/src/protocols/messages/conversion.test.ts",
         "packages/providers/src/protocols/chat-completions/stream.test.ts",
+        "packages/providers/src/protocols/responses/stream.test.ts",
         "src/main/settings/responses-request-adapter.architecture.test.ts",
         "src/main/settings/responses-response-adapter.architecture.test.ts",
         "src/main/literature/pdf-translation/api-target.test.ts",
@@ -4636,6 +4638,7 @@
         "packages/providers/src/providers/create.test.ts",
         "packages/providers/src/protocols/messages/conversion.test.ts",
         "packages/providers/src/protocols/chat-completions/stream.test.ts",
+        "packages/providers/src/protocols/responses/stream.test.ts",
         "src/main/settings/responses-request-adapter.architecture.test.ts",
         "src/main/settings/responses-response-adapter.architecture.test.ts",
         "src/main/literature/pdf-translation/api-target.test.ts",
