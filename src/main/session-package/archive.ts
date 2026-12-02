@@ -1,7 +1,13 @@
+import { MAX_UPLOAD_FILE_BYTES } from '../../shared/uploads'
 import { createHash } from 'node:crypto'
+import {
+  isPackageAttachmentName,
+  packageAttachmentIndexSchema,
+  type PackageAttachmentIndex
+} from '../../shared/package-attachment'
 import { z } from 'zod'
 import { createReadStream, createWriteStream, type ReadStream } from 'node:fs'
-import { lstat, mkdir, open, stat } from 'node:fs/promises'
+import { lstat, mkdir, open, readdir, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { finished, pipeline } from 'node:stream/promises'
 import { createGzip } from 'node:zlib'
@@ -43,7 +49,7 @@ const assertPackageCompatibility = (value: unknown): void => {
 
 export const PACKAGE_MAX_JSON_BYTES = 256 * 1024 ** 2
 const MAX_MANIFEST_BYTES = 8 * 1024 ** 2
-const MAX_ENTRIES = 10004
+const MAX_ENTRIES = 10055
 const ENTRY_PATH =
   /^(manifest\.json|session\.json|records\.json|ro-crate-metadata\.json|README\.md|objects\/[a-f0-9]{64})$/
 const GZIP_HEADER_BYTES = 10
@@ -76,6 +82,24 @@ export const fileChecksum = async (path: string, signal?: AbortSignal): Promise<
 
 export const readPackageJson = async (path: string): Promise<unknown> =>
   JSON.parse(await readFileWithinLimit(path, PACKAGE_MAX_JSON_BYTES)) as unknown
+
+export const readArchivePackageAttachments = async (
+  directory: string
+): Promise<PackageAttachmentIndex> => {
+  await assertPackageSourcePath(directory, 'attachment/attachment.json')
+  const index = packageAttachmentIndexSchema.parse(
+    await readPackageJson(join(directory, 'attachment', 'attachment.json'))
+  )
+  if (!index.files.length) throw new Error('Empty session package attachment index.')
+  const names = new Set([
+    'attachment.json',
+    ...index.files.map((file) => file.name.normalize('NFC'))
+  ])
+  const children = await readdir(join(directory, 'attachment'))
+  if (children.length !== names.size || children.some((name) => !names.has(name.normalize('NFC'))))
+    throw new Error('Session package attachment index is incomplete.')
+  return index
+}
 
 export type VerifiedArchive = {
   checksum: string
@@ -131,6 +155,18 @@ export const writePackageArchive = async (
     checksum: await fileChecksum(join(directory, 'manifest.json'), signal)
   })
   for (const entry of manifest.inventory) addEntry(entry)
+  if (manifest.requiredFeatures?.includes('attachment')) {
+    const index = await readArchivePackageAttachments(directory)
+    const path = 'attachment/attachment.json'
+    addEntry({
+      path,
+      sizeBytes: (await stat(join(directory, path))).size,
+      checksum: await fileChecksum(join(directory, path), signal)
+    })
+    for (const file of index.files)
+      addEntry({ path: 'attachment/' + file.name, sizeBytes: file.size, checksum: file.sha256 })
+  }
+  if (entriesByPath.size > MAX_ENTRIES) throw new Error('Session package exceeds the entry limit.')
   const entries = [...entriesByPath.values()]
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
     .map((entry) => {
@@ -162,6 +198,7 @@ export const writePackageArchive = async (
     GZIP_COMMENT.length
   await assertPackageCapacity(dirname(path), archiveBound)
   const totalBytes = entries.reduce((sum, entry) => sum + entry.sizeBytes, 0)
+  if (totalBytes > PACKAGE_MAX_BYTES) throw new Error('Session package exceeds the archive limit.')
   let completedBytes = 0
   onProgress?.({ phase: 'compressing', completedBytes, totalBytes })
   const archiveHash = onDigest && createHash('sha256')
@@ -179,7 +216,8 @@ export const writePackageArchive = async (
         for (const entry of entries) {
           streamSignal?.throwIfAborted()
           const direct = inputs?.get(entry.path)
-          const hash = direct && createHash('sha256')
+          const hash =
+            direct || entry.path.startsWith('attachment/') ? createHash('sha256') : undefined
           const file = direct?.path ?? join(directory, entry.path)
           const metadata = await lstat(file)
           streamSignal?.throwIfAborted()
@@ -200,11 +238,9 @@ export const writePackageArchive = async (
           }
           if (bytes !== metadata.size)
             throw new Error('Package source file changed during compression.')
-          if (direct) {
-            if (hash!.digest('hex') !== entry.checksum)
-              throw new Error('Session package content metadata mismatch.')
-            await direct.finish()
-          }
+          if (hash && hash.digest('hex') !== entry.checksum)
+            throw new Error('Session package content metadata mismatch.')
+          await direct?.finish()
           const padding = (512 - (bytes % 512)) % 512
           if (padding) yield Buffer.alloc(padding)
         }
@@ -267,9 +303,12 @@ export const readPackageArchive = async (
         const limit =
           name === 'manifest.json'
             ? MAX_MANIFEST_BYTES
-            : name.endsWith('.json')
+            : name === 'attachment/attachment.json' ||
+                (!name.startsWith('attachment/') && name.endsWith('.json'))
               ? PACKAGE_MAX_JSON_BYTES
-              : PACKAGE_MAX_FILE_BYTES
+              : name.startsWith('attachment/')
+                ? MAX_UPLOAD_FILE_BYTES
+                : PACKAGE_MAX_FILE_BYTES
         total += entry.size
         if (
           entries.has(name) ||
@@ -293,7 +332,15 @@ export const readPackageArchive = async (
           return false
         }
         entries.add(name)
-        if (isDirectory ? name !== 'objects/' : !ENTRY_PATH.test(name)) {
+        const attachmentFile =
+          name === 'attachment/attachment.json' ||
+          (name.startsWith('attachment/') &&
+            isPackageAttachmentName(name.slice('attachment/'.length)))
+        if (
+          isDirectory
+            ? name !== 'objects/' && name !== 'attachment/'
+            : !ENTRY_PATH.test(name) && !attachmentFile
+        ) {
           // Never extract unknown entries. Read the manifest before choosing an incompatibility
           // diagnostic, including archives whose future metadata precedes manifest.json.
           unknownEntries = true
@@ -410,6 +457,31 @@ export const validatePackageDirectory = async (
   assertPackageCompatibility(rawManifest)
   const manifest = sessionPackageManifestSchema.parse(rawManifest)
   const declared = new Set(['manifest.json', 'objects/'])
+  const attachmentDir = await lstat(join(directory, 'attachment')).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+    }
+  )
+  if (Boolean(attachmentDir) !== Boolean(manifest.requiredFeatures?.includes('attachment')))
+    throw new Error('Session package attachment declaration is invalid.')
+  if (attachmentDir) {
+    const index = await readArchivePackageAttachments(directory)
+    declared.add('attachment/')
+    declared.add('attachment/attachment.json')
+    for (const file of index.files) {
+      const path = 'attachment/' + file.name
+      declared.add(path)
+      await assertPackageSourcePath(directory, path)
+      const info = await lstat(join(directory, path))
+      if (
+        !info.isFile() ||
+        info.size !== file.size ||
+        (extractedDigests?.get(path) ?? (await fileChecksum(join(directory, path), signal))) !==
+          file.sha256
+      )
+        throw new Error('Session package attachment checksum or size mismatch.')
+    }
+  }
   // Duplicate inventory paths are valid only as content-dedupe aliases with identical bytes.
   const contentPaths = new Map<
     string,

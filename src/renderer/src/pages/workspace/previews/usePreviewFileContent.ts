@@ -82,6 +82,15 @@ const readManagedPreviewPage = async (
   },
   owner?: PreviewResourceOwner
 ): Promise<ArtifactPreviewResult> => {
+  if (request.source === 'packageAttachment')
+    return window.api.packageAttachments.read({
+      projectId: request.projectId!,
+      sessionId: request.sessionId!,
+      attachmentId: request.path,
+      encoding: request.encoding,
+      offset: request.offset,
+      maxBytes: request.maxBytes
+    })
   const previewRequest = createManagedPreviewRequest({ ...request, maxBytes: request.maxFileBytes })
   let resource = owner?.resource
   for (let attempt = 0; !resource; attempt += 1) {

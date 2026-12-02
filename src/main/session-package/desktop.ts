@@ -1,4 +1,8 @@
 import {
+  beginPackageAttachmentTransfers,
+  discardPackageAttachmentTransfers
+} from '../uploads/package-attachment-pending'
+import {
   ArchiveAvailabilityError,
   SessionExportBlockedError,
   sessionExportBlockerMessage
@@ -199,6 +203,7 @@ export class SessionPackageDesktop {
       ) => Promise<void>
       reserveExport?: (identity: SessionPackageRequest, signal: AbortSignal) => Promise<() => void>
       reserveImport?: (projectId: string, signal: AbortSignal) => Promise<() => void>
+      onAttachmentsCommitted?: (projectId: string) => void
       onOperationChanged?: (snapshot: PackageOperationSnapshot) => void
       onSensitiveContentFailure?: (
         request: SessionPackageRequest,
@@ -577,6 +582,18 @@ export class SessionPackageDesktop {
             )
         })
       })
+    }
+    if (request.action === 'update-attachment-draft') {
+      const before =
+        this.operations.snapshot?.packageAttachmentDraft?.files.flatMap((f) =>
+          f.pendingId ? [f.pendingId] : []
+        ) ?? []
+      const result = this.operations.respond(request)
+      const after = new Set(request.draft.files.map((f) => f.pendingId))
+      return discardPackageAttachmentTransfers(
+        request.operationId,
+        before.filter((id) => !after.has(id))
+      ).then(() => result)
     }
     if (request.action !== 'reveal') return this.operations.respond(request)
     const snapshot = this.operations.snapshot
@@ -1300,6 +1317,7 @@ export class SessionPackageDesktop {
         request,
         async (signal) => {
           operationSignal = signal
+          const attachmentOperationId = this.operations.snapshot!.id
           let release: (() => void) | undefined
           try {
             this.options.assertCanStart?.()
@@ -1337,12 +1355,71 @@ export class SessionPackageDesktop {
                       ? {}
                       : {
                           selectFiles: async (files, budgetSignal, summary, title) => {
-                            const excluded = await this.operations.selectFiles(
-                              files,
-                              budgetSignal,
-                              summary,
-                              title
-                            )
+                            beginPackageAttachmentTransfers(attachmentOperationId)
+                            let excluded: import('../../shared/session-package').PackageFileSelection
+                            for (;;) {
+                              excluded = await this.operations.selectFiles(
+                                files,
+                                budgetSignal,
+                                summary,
+                                title
+                              )
+                              const draft = this.operations.snapshot?.packageAttachmentDraft
+                              if (!draft) {
+                                if (summary?.packageAttachments)
+                                  await this.options.service.packageAttachments.lockExport(request)
+                                break
+                              }
+                              if (
+                                !summary?.packageAttachments ||
+                                summary.packageAttachments.readOnly
+                              )
+                                throw new Error('Package attachment selection is read-only.')
+                              try {
+                                await this.options.service.packageAttachments.commit(
+                                  request,
+                                  attachmentOperationId,
+                                  draft,
+                                  true
+                                )
+                                this.options.onAttachmentsCommitted?.(request.projectId)
+                                await discardPackageAttachmentTransfers(attachmentOperationId)
+                                break
+                              } catch (error) {
+                                signal.throwIfAborted()
+                                budgetSignal.throwIfAborted()
+                                const fresh =
+                                  await this.options.service.packageAttachments.selection(
+                                    request,
+                                    false
+                                  )
+                                const oldRevision = draft.baseRevision
+                                draft.baseRevision = fresh.index?.revision ?? 0
+                                if (oldRevision !== draft.baseRevision) {
+                                  const ids = new Set(fresh.index?.files.map((f) => f.id))
+                                  draft.files = draft.files.flatMap((f) =>
+                                    !f.id || ids.has(f.id)
+                                      ? [f]
+                                      : f.pendingId
+                                        ? [{ ...f, id: undefined }]
+                                        : []
+                                  )
+                                  for (const file of fresh.index?.files ?? [])
+                                    if (!draft.files.some((f) => f.id === file.id))
+                                      draft.files.push({
+                                        id: file.id,
+                                        originalName: file.originalName,
+                                        size: file.size,
+                                        categoryId: file.categoryId
+                                      })
+                                }
+                                summary = { ...summary, packageAttachments: fresh }
+                                this.operations.restoreAttachmentDraft(
+                                  draft,
+                                  error instanceof Error ? error.message : String(error)
+                                )
+                              }
+                            }
                             const selectedUpload = this.operations.uploadTarget
                             if (selectedUpload) {
                               signal.throwIfAborted()
@@ -1521,6 +1598,7 @@ export class SessionPackageDesktop {
             }, request)
           } finally {
             release?.()
+            await discardPackageAttachmentTransfers(attachmentOperationId)
           }
         },
         undefined,

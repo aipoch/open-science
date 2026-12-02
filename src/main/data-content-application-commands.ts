@@ -1,3 +1,5 @@
+import { expandPackageAttachmentDrop } from './session-package/package-attachment-drop'
+import type { PackageAttachmentApi } from '../shared/package-attachment'
 import {
   SESSION_HISTORY_CURSOR_STALE,
   SessionHistoryCursorStaleError,
@@ -286,6 +288,7 @@ type DataContentApplicationCommandDependencies = Readonly<{
   videoExportTools?: ReturnType<typeof createVideoExportTools<LocalModelSnapshot>>
   managedPreview: ManagedPreviewApplicationCommandOwner
   preview: PreviewApplicationCommandOwner
+  packageAttachments?: PackageAttachmentApi
   projectFiles: ProjectFilesHandlers
   projects: ProjectHandlers
   sessions: SessionApplicationCommandOwner
@@ -579,6 +582,21 @@ const dataContentApplicationCommands = Object.freeze({
     readonly [request: PreviewResources.ReleaseManagedPreviewRequest],
     void
   >('preview-resources:release'),
+  packageAttachmentExpand: defineApplicationCommand<
+    'packageAttachments:expand-dropped-paths',
+    readonly [string[]],
+    import('../shared/package-attachment').PackageAttachmentDropResult
+  >('packageAttachments:expand-dropped-paths'),
+  packageAttachmentList: commandFor<PackageAttachmentApi>()('packageAttachments:list', 'list'),
+  packageAttachmentRead: commandFor<PackageAttachmentApi>()('packageAttachments:read', 'read'),
+  packageAttachmentDelete: commandFor<PackageAttachmentApi>()(
+    'packageAttachments:delete',
+    'delete'
+  ),
+  packageAttachmentStageForChat: commandFor<PackageAttachmentApi>()(
+    'packageAttachments:stage-for-chat',
+    'stageForChat'
+  ),
   projectFilesGetOverview: projectFilesCommand('project-files:get-overview', 'getOverview'),
   projectFilesListArtifactGroups: projectFilesCommand(
     'project-files:list-artifact-groups',
@@ -875,6 +893,11 @@ const dataContentApplicationCommandGroups = Object.freeze([
     dataContentApplicationCommands.previewResearchVideoProgress
   ] as const),
   defineApplicationCommandGroup('project-files', [
+    dataContentApplicationCommands.packageAttachmentExpand,
+    dataContentApplicationCommands.packageAttachmentList,
+    dataContentApplicationCommands.packageAttachmentRead,
+    dataContentApplicationCommands.packageAttachmentDelete,
+    dataContentApplicationCommands.packageAttachmentStageForChat,
     dataContentApplicationCommands.projectFilesGetOverview,
     dataContentApplicationCommands.projectFilesListArtifactGroups,
     dataContentApplicationCommands.projectFilesListFiles,
@@ -1294,6 +1317,62 @@ const registerDataContentApplicationCommands = (
         dependencies.managedPreview.release(callerLease, args[0])
     })
     scope.registerGroup(dataContentApplicationCommandGroups[4], {
+      'packageAttachments:expand-dropped-paths': (invocation) => {
+        assertElectronCaller(invocation, 'packageAttachments:expand-dropped-paths')
+        return expandPackageAttachmentDrop(invocation.args[0])
+      },
+      'packageAttachments:list': (invocation) => {
+        if (
+          invocation.callerContext.surface === 'task' ||
+          invocation.callerContext.principalKind !== 'human' ||
+          !invocation.callerContext.isAuthorizationCurrent() ||
+          !invocation.callerLease.isCurrent() ||
+          !dependencies.packageAttachments
+        )
+          throw new Error('Package attachments unavailable.')
+        return dependencies.withDataRootWrite(() =>
+          dependencies.packageAttachments!.list(invocation.args[0])
+        )
+      },
+      'packageAttachments:read': (invocation) => {
+        if (
+          invocation.callerContext.surface === 'task' ||
+          invocation.callerContext.principalKind !== 'human' ||
+          !invocation.callerContext.isAuthorizationCurrent() ||
+          !invocation.callerLease.isCurrent() ||
+          !dependencies.packageAttachments
+        )
+          throw new Error('Package attachments unavailable.')
+        return dependencies.withDataRootWrite(() =>
+          dependencies.packageAttachments!.read(invocation.args[0])
+        )
+      },
+      'packageAttachments:delete': (invocation) => {
+        if (
+          invocation.callerContext.surface === 'task' ||
+          invocation.callerContext.principalKind !== 'human' ||
+          !invocation.callerContext.isAuthorizationCurrent() ||
+          !invocation.callerLease.isCurrent() ||
+          !dependencies.packageAttachments
+        )
+          throw new Error('Package attachments unavailable.')
+        return dependencies.withDataRootWrite(() =>
+          dependencies.packageAttachments!.delete(invocation.args[0])
+        )
+      },
+      'packageAttachments:stage-for-chat': (invocation) => {
+        if (
+          invocation.callerContext.surface === 'task' ||
+          invocation.callerContext.principalKind !== 'human' ||
+          !invocation.callerContext.isAuthorizationCurrent() ||
+          !invocation.callerLease.isCurrent() ||
+          !dependencies.packageAttachments
+        )
+          throw new Error('Package attachments unavailable.')
+        return dependencies.withDataRootWrite(() =>
+          dependencies.packageAttachments!.stageForChat(invocation.args[0])
+        )
+      },
       'project-files:get-overview': ({ args }) => dependencies.projectFiles.getOverview(args[0]),
       'project-files:list-artifact-groups': ({ args }) =>
         dependencies.projectFiles.listArtifactGroups(args[0]),

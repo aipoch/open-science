@@ -894,3 +894,73 @@ for (const launch of ['cold', 'warm'] as const) {
     }
   })
 }
+
+test('commits supplemental files and Markdown only after confirming the package selection', async ({
+  app
+}) => {
+  test.setTimeout(120000)
+  const first = await app.completeOnboarding()
+  await createProjectViaUi(first, 'Package attachments')
+  const projectId = await first.evaluate(
+    async () => (await window.api.projects.list()).find((p) => p.name === 'Package attachments')!.id
+  )
+  const sessionId = 'attachment-example'
+  const page = await app.restartWithSessionFixture({
+    id: sessionId,
+    projectId,
+    title: 'Package attachments',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1
+  })
+  await app.configureSessionPackageDialogs()
+  await page.evaluate(
+    ({ projectId, sessionId }) => {
+      void window.api.sessions.exportPackage({ projectId, sessionId })
+    },
+    { projectId, sessionId }
+  )
+  const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
+  await expect(dialog).toBeVisible()
+  await dialog.locator('textarea').first().fill('Supplemental methods')
+  await dialog.locator('input[type=file]').setInputFiles({
+    name: 'measurements.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from('value\n42')
+  })
+  await expect(dialog.getByText('Pending export')).toBeVisible()
+  await dialog.locator('input[type=file]').setInputFiles({
+    name: 'measurements.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from('value\n43')
+  })
+  const conflicts = page.getByRole('dialog', { name: 'These files already exist' })
+  await conflicts.getByRole('combobox').selectOption('1')
+  await conflicts.getByRole('button', { name: 'Confirm' }).click()
+  await expect(
+    page.evaluate((projectId) => window.api.packageAttachments.list({ projectId }), projectId)
+  ).resolves.toEqual([])
+  await dialog.getByRole('button', { name: 'Choose save location…' }).click()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible({
+    timeout: 30000
+  })
+  const files = await page.evaluate(
+    async (projectId) => (await window.api.packageAttachments.list({ projectId }))[0].index.files,
+    projectId
+  )
+  expect(files.map((f) => f.name).sort()).toEqual(['attachment.md', 'measurements.csv'])
+  const note = await page.evaluate((ref) => window.api.packageAttachments.read(ref), {
+    projectId,
+    sessionId,
+    attachmentId: files.find((f) => f.name === 'attachment.md')!.id
+  })
+  expect(note.content).toBe('Supplemental methods')
+  const data = await page.evaluate((ref) => window.api.packageAttachments.read(ref), {
+    projectId,
+    sessionId,
+    attachmentId: files.find((f) => f.name === 'measurements.csv')!.id
+  })
+  expect(data.content).toBe('value\n43')
+})

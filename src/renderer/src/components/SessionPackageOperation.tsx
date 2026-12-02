@@ -1,3 +1,4 @@
+import { openPackageAttachment } from '@/pages/workspace/package-attachment-actions'
 import { PackageWebOmissions } from './PackageWebOmissions'
 import { importSessionPackage } from '@/lib/session-package-import'
 import {
@@ -83,6 +84,21 @@ const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
     return useNavigationStore.getState().openSession(projectId, sessionId, 'user')
   return useNavigationStore.getState().openSession(projectId, sessionId, 'user', () => {
     const session = useSessionStore.getState().sessions.find((item) => item.id === sessionId)
+    const revision = useNavigationStore.getState().explicitNavigationRevision
+    void window.api.packageAttachments
+      ?.list({ projectId })
+      .then((groups) => {
+        const group = groups.find((g) => g.index.sessionId === sessionId)
+        const note = group?.index.files.find((f) => f.name === 'attachment.md')
+        if (
+          group &&
+          note &&
+          useNavigationStore.getState().explicitNavigationRevision === revision &&
+          useSessionStore.getState().selectedSessionId === sessionId
+        )
+          openPackageAttachment(group, note)
+      })
+      .catch(() => undefined)
     usePreviewWorkbenchStore
       .getState()
       .upsertAndActivateItem(
@@ -640,6 +656,7 @@ export const SessionPackageOperation = ({
       )?.name
   )
   const [operationError, setError] = useState<{ id: string; message: string }>()
+  const [discardAttachmentDraft, setDiscardAttachmentDraft] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const retryPending = useRef(false)
   const [copiedUploadOperationId, setCopiedUploadOperationId] = useState<string>()
@@ -682,7 +699,19 @@ export const SessionPackageOperation = ({
     if (!subscribe) return
     let received = false
     let disposed = false
+    let eventRevision = 0
     const remove = subscribe((snapshot) => {
+      const revision = ++eventRevision
+      if (!native && snapshot?.kind === 'export' && snapshot.state === 'awaiting-selection') {
+        void window.api.sessions
+          .packageOperation({ action: 'snapshot' })
+          .then((current) => {
+            if (!disposed && eventRevision === revision) receive(current)
+          })
+          .catch(() => undefined)
+        received = true
+        return
+      }
       received = true
       if (!disposed) receive(snapshot)
     })
@@ -1062,7 +1091,20 @@ export const SessionPackageOperation = ({
   )
   return (
     <>
-      <Dialog.Root open={presentationOpen} onOpenChange={setOpen}>
+      <Dialog.Root
+        open={presentationOpen}
+        onOpenChange={(value) => {
+          if (
+            !value &&
+            selecting &&
+            operation.summary?.packageAttachments &&
+            operation.kind === 'export'
+          ) {
+            if (operation.packageAttachmentDraft) setDiscardAttachmentDraft(true)
+            else void respond({ action: 'cancel', operationId: operation.id })
+          } else setOpen(value)
+        }}
+      >
         <Dialog.Portal>
           <Dialog.Overlay className={dialogOverlayClassName} />
           <Dialog.Content
@@ -1360,6 +1402,8 @@ export const SessionPackageOperation = ({
               ) : (
                 <PackageFileSelection
                   key={operation.id}
+                  operationId={operation.id}
+                  attachmentDraft={operation.packageAttachmentDraft}
                   files={operation.files ?? []}
                   summary={operation.summary}
                   defaultTitle={operation.sessionTitle ?? fallbackSessionTitle}
@@ -1369,6 +1413,24 @@ export const SessionPackageOperation = ({
                   notice={
                     <>
                       {notices}
+                      {discardAttachmentDraft && (
+                        <ErrorNotice
+                          inline
+                          level="warning"
+                          description={t('Discard changes?')}
+                          primaryButton={{
+                            label: t('Confirm'),
+                            onClick: () => {
+                              setDiscardAttachmentDraft(false)
+                              void respond({ action: 'cancel', operationId: operation.id })
+                            }
+                          }}
+                          secondaryButton={{
+                            label: t('Cancel'),
+                            onClick: () => setDiscardAttachmentDraft(false)
+                          }}
+                        />
+                      )}
                       {error || operation.error ? (
                         <ErrorNotice
                           inline

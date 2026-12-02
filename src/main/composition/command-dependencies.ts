@@ -1,3 +1,4 @@
+import { createPackageAttachmentCommands } from '../session-package/package-attachment-commands'
 import { sessionMetadataReceipt } from '../../shared/session-persistence'
 import type { ImageTaskOwner } from '../image-model/tasks'
 import { hasCallerAuthority } from '../caller-context'
@@ -430,6 +431,12 @@ export function composeCommandDependencies({
           ),
         delete: (request) => sessionPackages.previewStateRepository.delete(request.projectId)
       },
+      packageAttachments: createPackageAttachmentCommands(
+        sessionPackageSurfaces,
+        uploadRepository,
+        (projectId) =>
+          broadcastToRenderers('project-files:changed', { projectId, sources: [], kind: 'delete' })
+      ),
       projectFiles: projectLifecycle.projectFilesHandlers,
       projects: projectLifecycle.projectHandlers,
       sessions: {

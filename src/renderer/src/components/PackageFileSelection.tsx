@@ -1,3 +1,5 @@
+import { PackageAttachmentSelection } from './PackageAttachmentSelection'
+import type { PackageAttachmentDraft } from '../../../shared/package-attachment'
 import { PackageWebOmissions } from './PackageWebOmissions'
 import { InlineNotice } from '@/components/ui/inline-notice'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
@@ -47,6 +49,8 @@ const PAGE_SIZE = 25
 
 export const PackageFileSelection = ({
   files,
+  operationId,
+  attachmentDraft,
   summary,
   defaultTitle,
   canUploadToOrg = false,
@@ -57,6 +61,8 @@ export const PackageFileSelection = ({
   notice,
   children
 }: {
+  operationId?: string
+  attachmentDraft?: PackageAttachmentDraft
   files: PackageSelectableFile[]
   summary?: PackageSelectionSummary
   defaultTitle?: string
@@ -74,6 +80,9 @@ export const PackageFileSelection = ({
   children?: React.ReactNode
 }): React.JSX.Element => {
   const { t } = useTranslation()
+  const [attachmentSize, setAttachmentSize] = useState(0)
+  const [attachmentBusy, setAttachmentBusy] = useState(false)
+  const [discard, setDiscard] = useState(false)
   const thresholdId = useId()
   const retainedFilesId = useId()
   const caseNameId = useId()
@@ -312,6 +321,17 @@ export const PackageFileSelection = ({
       >
         <div data-workflow-content className="space-y-4">
           {notice}
+          {attachmentSize > 10 * 1024 ** 2 && (
+            <InlineNotice level="warning">
+              {t(
+                'Attachments total {{size}}, over 10 MiB. Large packages may be harder to share.',
+                {
+                  size: `${(attachmentSize / 1024 ** 2).toFixed(1)} MiB`
+                }
+              )}
+            </InlineNotice>
+          )}
+
           <fieldset className="grid gap-2 sm:grid-cols-2">
             <legend className="sr-only">{t('Package contents')}</legend>
             {(['compact', 'full'] as const).map((preset) => (
@@ -833,6 +853,16 @@ export const PackageFileSelection = ({
               {children}
             </div>
           ) : null}
+          {operationId && summary?.packageAttachments && (
+            <PackageAttachmentSelection
+              operationId={operationId}
+              selection={summary.packageAttachments}
+              key={`${operationId}-${summary.packageAttachments.index?.revision ?? 0}`}
+              onSize={setAttachmentSize}
+              saved={attachmentDraft}
+              onBusy={setAttachmentBusy}
+            />
+          )}
           {summary?.researchFilms ? (
             <label className="flex items-center gap-2 text-sm">
               <input
@@ -959,13 +989,28 @@ export const PackageFileSelection = ({
         </div>
       </div>
       <div data-package-footer className={`${dialogFooterClassName} shrink-0 flex-wrap`}>
-        <Button variant="ghost" className={dialogCancelButtonClassName} onClick={onCancel}>
+        <Button
+          variant="ghost"
+          className={dialogCancelButtonClassName}
+          onClick={() => (attachmentDraft ? setDiscard(true) : onCancel())}
+        >
           {t('Cancel')}
         </Button>
+        {discard && (
+          <InlineNotice>
+            {t('Discard changes?')}{' '}
+            <Button size="sm" onClick={onCancel}>
+              {t('Confirm')}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setDiscard(false)}>
+              {t('Cancel')}
+            </Button>
+          </InlineNotice>
+        )}
         {canUploadToOrg ? (
           <Button
             variant={orgCaseOpen ? 'default' : 'outline'}
-            disabled={requiredOversized}
+            disabled={requiredOversized || attachmentBusy}
             onClick={handleOrgUploadClick}
           >
             <Upload className="size-4" aria-hidden="true" />
@@ -974,7 +1019,7 @@ export const PackageFileSelection = ({
         ) : null}
         <Button
           variant={canUploadToOrg && orgCaseOpen ? 'outline' : 'default'}
-          disabled={requiredOversized}
+          disabled={requiredOversized || attachmentBusy}
           onClick={() => onSelect([...excluded], includePdfNotes, includeResearchFilms)}
         >
           {t('Choose save location…')}

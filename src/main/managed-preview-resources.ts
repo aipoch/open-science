@@ -91,8 +91,11 @@ const inferMimeType = (
 
 type ManagedPreviewResourcesOptions = {
   resolvePath: (
-    source: 'literature' | 'local',
-    request: Extract<AcquireManagedPreviewRequest, { source: 'literature' | 'local' }>
+    source: 'literature' | 'local' | 'packageAttachment',
+    request: Extract<
+      AcquireManagedPreviewRequest,
+      { source: 'literature' | 'local' | 'packageAttachment' }
+    >
   ) => Promise<string>
   openLatestManagedFile?: (
     source: 'artifact' | 'upload',
@@ -266,7 +269,11 @@ class ManagedPreviewResources {
     if (request.source === 'artifact' || request.source === 'upload') {
       throw new Error('Managed preview Version lease is unavailable.')
     }
-    if (request.source !== 'literature' && request.source !== 'local') {
+    if (
+      request.source !== 'literature' &&
+      request.source !== 'local' &&
+      request.source !== 'packageAttachment'
+    ) {
       throw new Error('Managed preview lease is unavailable.')
     }
     // Path-backed sources still resolve through their source-specific trust boundary.
@@ -294,7 +301,9 @@ class ManagedPreviewResources {
           ? (() => {
               throw new Error('Managed preview Version lease is unavailable.')
             })()
-          : request.source === 'literature' || request.source === 'local'
+          : request.source === 'literature' ||
+              request.source === 'local' ||
+              request.source === 'packageAttachment'
             ? await this.options.resolvePath(request.source, request)
             : (() => {
                 throw new Error('Managed preview lease is unavailable.')

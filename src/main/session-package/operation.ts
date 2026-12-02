@@ -302,6 +302,12 @@ export class SessionPackageOperation {
     return this.selectedUploadTarget ? { ...this.selectedUploadTarget } : undefined
   }
 
+  restoreAttachmentDraft(
+    draft: NonNullable<PackageOperationSnapshot['packageAttachmentDraft']>,
+    error: string
+  ): void {
+    if (this.current) this.current = { ...this.current, packageAttachmentDraft: draft, error }
+  }
   selectFiles = (
     files: PackageSelectableFile[],
     budgetSignal?: AbortSignal,
@@ -357,7 +363,18 @@ export class SessionPackageOperation {
       throw new Error('This action must be handled by the desktop owner.')
     if (!this.current || request.operationId !== this.current.id || !this.controller)
       throw new Error('The package operation is no longer active.')
-    if (request.action === 'set-speed') {
+    if (request.action === 'update-attachment-draft') {
+      const selection = this.current.summary?.packageAttachments
+      if (
+        this.current.kind !== 'export' ||
+        this.current.state !== 'awaiting-selection' ||
+        !selection ||
+        selection.readOnly
+      )
+        throw new Error('Package attachment selection is unavailable.')
+      this.current = { ...this.current, packageAttachmentDraft: request.draft }
+      this.publish()
+    } else if (request.action === 'set-speed') {
       if (
         request.bytesPerSecond !== null &&
         (!Number.isInteger(request.bytesPerSecond) ||
@@ -583,6 +600,7 @@ export class SessionPackageOperation {
       this.current = {
         ...this.current!,
         state: 'succeeded',
+        packageAttachmentDraft: undefined,
         files: undefined,
         summary: undefined,
         sessionTitle: undefined,
@@ -597,6 +615,7 @@ export class SessionPackageOperation {
       this.current = {
         ...this.current!,
         state: controller.signal.aborted && !recoveryRequired ? 'cancelled' : 'failed',
+        packageAttachmentDraft: undefined,
         files: undefined,
         summary: undefined,
         sessionTitle: undefined,

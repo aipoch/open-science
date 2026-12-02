@@ -76,6 +76,16 @@ const createManagedPreviewRequest = (
 
 // Selects the managed IPC reader once so callers remain source-neutral.
 const getPreviewFileReader = (source: PreviewFileSource = 'artifact'): PreviewFileReader => {
+  if (source === 'packageAttachment')
+    return ({ projectId, sessionId, path, encoding, maxBytes, offset }) =>
+      window.api.packageAttachments.read({
+        projectId: projectId!,
+        sessionId: sessionId!,
+        attachmentId: path,
+        encoding,
+        maxBytes,
+        offset
+      })
   if (source === 'upload') return window.api.uploads.readPreview
   if (source === 'compute-output') return window.api.compute.readOutputPreview
   if (source === 'notebook-input') return window.api.notebook.readInputPreview

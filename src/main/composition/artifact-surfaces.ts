@@ -1,3 +1,7 @@
+import { rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { resolveDataRoot } from '../storage-root'
+import { assertRegularStoragePath } from '../artifacts/provenance-storage'
 import {
   createArtifactReproducibilityCommands,
   type ArtifactReproducibilityCommands
@@ -216,9 +220,17 @@ export function composeArtifactSurfaces({
       archiveCoordinator.withSessionDeletionAdmissionById(request.sessionId, work),
     persistence: {
       deleteSession: (request) =>
-        withDataRootWrite(() =>
-          sessionPersistenceBackend.deleteSession(request.projectId, request.sessionId)
-        )
+        withDataRootWrite(async () => {
+          await sessionPersistenceBackend.deleteSession(request.projectId, request.sessionId)
+          const root = resolveDataRoot()
+          const key = `uploads/attachment/${request.projectId}/${request.sessionId}`
+          try {
+            await assertRegularStoragePath(root, key)
+            await rm(join(root, key), { recursive: true, force: true })
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+          }
+        })
     }
   })
   const runtimeWriter = new RuntimeWriterOwner()

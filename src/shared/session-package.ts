@@ -1,3 +1,8 @@
+import {
+  packageAttachmentDraftSchema,
+  packageAttachmentSelectionSchema,
+  type PackageAttachmentDraft
+} from './package-attachment'
 import { z } from 'zod'
 import { useCaseSourceSchema } from './use-cases'
 import { PROJECT_NAME_MAX_LENGTH } from './projects'
@@ -88,6 +93,7 @@ export type PackageFileSelection = {
 }
 
 export type PackageSelectionSummary = {
+  packageAttachments?: z.infer<typeof packageAttachmentSelectionSchema>
   webOmissions?: PackageWebOmission[]
   pdfNotesAvailable?: boolean
   researchFilms?: { count: number; sizeBytes: number }
@@ -243,6 +249,7 @@ const sensitiveExportReviewSchema = z
 export type PackageOperationSnapshot = {
   id: string
   kind: 'export' | 'import' | 'fork'
+  packageAttachmentDraft?: PackageAttachmentDraft
   session?: SessionPackageRequest
   sessionTitle?: string
   exportDestination?: 'local' | 'org-case'
@@ -282,6 +289,11 @@ export type PackageOperationSnapshot = {
 
 export const packageOperationRequestSchema = z
   .discriminatedUnion('action', [
+    z.strictObject({
+      action: z.literal('update-attachment-draft'),
+      operationId: identity,
+      draft: packageAttachmentDraftSchema
+    }),
     z.object({ action: z.literal('snapshot') }).strict(),
     z
       .strictObject({
@@ -404,6 +416,7 @@ export const packageInventoryEntrySchema = z
   .strict()
 
 const packageFeatureSchema = z.enum([
+  'attachment',
   'literature',
   'ro-crate',
   'content-dedupe',
@@ -459,6 +472,13 @@ export const sessionPackagePreviewSchema = z
     messageCount: z.number().int().nonnegative(),
     fileCount: z.number().int().nonnegative(),
     totalBytes: z.number().int().nonnegative(),
+    packageAttachments: z
+      .strictObject({
+        count: z.number().int().positive().max(50),
+        size: z.number().int().nonnegative(),
+        hasReadme: z.boolean()
+      })
+      .optional(),
     omissions: sessionPackageManifestSchema.shape.omissions,
     webOmissions: z.array(packageWebOmissionSchema).max(100).optional()
   })
@@ -511,6 +531,7 @@ const packageOperationSnapshotSchema: z.ZodType<PackageOperationSnapshot> = z
   .object({
     id: identity,
     kind: z.enum(['export', 'import', 'fork']),
+    packageAttachmentDraft: packageAttachmentDraftSchema.optional(),
     session: sessionPackageRequestSchema.optional(),
     sessionTitle: z.string().max(1000).optional(),
     exportDestination: z.enum(['local', 'org-case']).optional(),
@@ -608,6 +629,7 @@ const packageOperationSnapshotSchema: z.ZodType<PackageOperationSnapshot> = z
       .optional(),
     summary: z
       .object({
+        packageAttachments: packageAttachmentSelectionSchema.optional(),
         webOmissions: z.array(packageWebOmissionSchema).max(100).optional(),
         retainedFiles: z
           .array(packageExcludedFileSchema.extend({ checksum: checksum.optional() }))

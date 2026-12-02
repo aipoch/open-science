@@ -1,0 +1,279 @@
+import { linkOrCopyPackageAttachment } from './package-attachment-snapshot'
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import {
+  defaultFileDurability,
+  readFileWithinLimit,
+  writeDurableJsonFile
+} from '@aipoch/durable-files'
+import {
+  packageAttachmentIndexSchema,
+  packageAttachmentKey,
+  safePackageAttachmentName,
+  type PackageAttachmentDraft,
+  type PackageAttachmentIndex
+} from '../../shared/package-attachment'
+import {
+  sessionPackageRequestSchema,
+  type SessionPackageRequest
+} from '../../shared/session-package'
+import { assertRegularStoragePath } from '../artifacts/provenance-storage'
+import { assertPathInsideRoot } from '../uploads/storage-helpers'
+import { pendingPackageAttachment } from '../uploads/package-attachment-pending'
+import { fileChecksum, PACKAGE_MAX_JSON_BYTES } from './archive'
+
+const optional = async <T>(work: Promise<T>): Promise<T | undefined> =>
+  work.catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error
+    return undefined
+  })
+const readIndex = async (dir: string, name: string): Promise<PackageAttachmentIndex> => {
+  await assertRegularStoragePath(dir, name)
+  return packageAttachmentIndexSchema.parse(
+    JSON.parse(await readFileWithinLimit(join(dir, name), PACKAGE_MAX_JSON_BYTES))
+  )
+}
+export class PackageAttachmentStore {
+  private readonly exports = new Set<string>()
+  async lockExport(identity: SessionPackageRequest): Promise<void> {
+    const dir = this.directory(identity)
+    await this.serial(dir, async () => {
+      this.exports.add(dir)
+    })
+  }
+  releaseExport(identity: SessionPackageRequest): void {
+    this.exports.delete(this.directory(identity))
+  }
+  private readonly recovered = new Set<string>()
+  private readonly writes = new Map<string, Promise<unknown>>()
+  constructor(private readonly root: string) {}
+  private directory(identity: SessionPackageRequest): string {
+    const { projectId, sessionId } = sessionPackageRequestSchema.parse(identity)
+    const dir = join(this.root, 'uploads', 'attachment', projectId, sessionId)
+    assertPathInsideRoot(this.root, dir)
+    return dir
+  }
+  private async serial<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+    const previous = this.writes.get(dir)
+    const next = Promise.resolve(previous)
+      .catch(() => undefined)
+      .then(fn)
+    this.writes.set(dir, next)
+    try {
+      return await next
+    } finally {
+      if (this.writes.get(dir) === next) this.writes.delete(dir)
+    }
+  }
+  private async recover(identity: SessionPackageRequest, dir: string): Promise<void> {
+    const key = `uploads/attachment/${identity.projectId}/${identity.sessionId}`
+    if (!(await optional(assertRegularStoragePath(this.root, key).then(() => true)))) return
+    if (this.recovered.has(dir)) return
+    const journal = await optional(readIndex(dir, '.commit.json'))
+    const incoming = join(dir, '.incoming')
+    if (journal) {
+      if (journal.projectId !== identity.projectId || journal.sessionId !== identity.sessionId)
+        throw new Error('Invalid package attachment journal owner.')
+      for (const file of journal.files) {
+        if (await optional(assertRegularStoragePath(dir, `.incoming/${file.id}`).then(() => true)))
+          await rename(join(incoming, file.id), join(dir, file.name))
+      }
+      await defaultFileDurability.syncDirectory(dir)
+      await rename(join(dir, '.commit.json'), join(dir, 'attachment.json'))
+    }
+    await rm(incoming, { recursive: true, force: true })
+    const index = await optional(readIndex(dir, 'attachment.json'))
+    if (index && (index.projectId !== identity.projectId || index.sessionId !== identity.sessionId))
+      throw new Error('Invalid package attachment owner.')
+    const keep = new Set([
+      'attachment.json',
+      '.session-package-owner',
+      ...(index?.files.map((f) => packageAttachmentKey(f.name)) ?? [])
+    ])
+    for (const name of await readdir(dir))
+      if (!keep.has(packageAttachmentKey(name)))
+        await rm(join(dir, name), { recursive: true, force: true })
+    await defaultFileDurability.syncDirectory(dir)
+    this.recovered.add(dir)
+  }
+  async read(identity: SessionPackageRequest): Promise<PackageAttachmentIndex | null> {
+    const dir = this.directory(identity)
+    return this.serial(dir, async () => {
+      await this.recover(identity, dir)
+      const index = await optional(readIndex(dir, 'attachment.json'))
+      if (
+        index &&
+        (index.projectId !== identity.projectId || index.sessionId !== identity.sessionId)
+      )
+        throw new Error('Package attachment ownership mismatch.')
+      return index ?? null
+    })
+  }
+  async locate(
+    identity: SessionPackageRequest,
+    id: string
+  ): Promise<{ file: PackageAttachmentIndex['files'][number]; path: string }> {
+    const index = await this.read(identity)
+    const file = index?.files.find((f) => f.id === id)
+    if (!file) throw new Error('Unknown package attachment.')
+    const dir = this.directory(identity)
+    await assertRegularStoragePath(
+      this.root,
+      `uploads/attachment/${identity.projectId}/${identity.sessionId}/${file.name}`
+    )
+    return { file, path: join(dir, file.name) }
+  }
+  async remove(identity: SessionPackageRequest, id: string): Promise<void> {
+    const dir = this.directory(identity)
+    await this.serial(dir, async () => {
+      if (this.exports.has(dir))
+        throw new Error('This session is being exported. Try again when it finishes.')
+      await this.recover(identity, dir)
+      const index = await readIndex(dir, 'attachment.json')
+      const file = index.files.find((f) => f.id === id)
+      if (!file) throw new Error('Unknown package attachment.')
+      await writeDurableJsonFile(
+        join(dir, 'attachment.json'),
+        JSON.stringify({
+          ...index,
+          revision: index.revision + 1,
+          files: index.files.filter((f) => f.id !== id)
+        })
+      )
+      this.recovered.delete(dir)
+      await this.recover(identity, dir)
+    })
+  }
+  async selection(
+    identity: SessionPackageRequest,
+    readOnly: boolean
+  ): Promise<
+    NonNullable<
+      import('../../shared/session-package').PackageSelectionSummary['packageAttachments']
+    >
+  > {
+    const index = await this.read(identity)
+    const note = index?.files.find((f) => f.name === 'attachment.md')
+    // Large or binary notes stay byte-preserving staged files until explicitly edited.
+    const markdown =
+      note && note.size <= 16 * 1024 * 1024
+        ? await readFileWithinLimit(
+            (await this.locate(identity, note.id)).path,
+            Math.min(note.size, 16 * 1024 * 1024)
+          )
+        : undefined
+    return { index, readOnly, markdown }
+  }
+  async commit(
+    identity: SessionPackageRequest,
+    operationId: string,
+    draft: PackageAttachmentDraft,
+    lockForExport = false
+  ): Promise<void> {
+    const dir = this.directory(identity)
+    await this.serial(dir, async () => {
+      await this.recover(identity, dir)
+      const old = await optional(readIndex(dir, 'attachment.json'))
+      if ((old?.revision ?? 0) !== draft.baseRevision)
+        throw new Error('Package attachments changed. Review the updated selection.')
+      await mkdir(dir, { recursive: true, mode: 0o700 })
+      await assertRegularStoragePath(
+        this.root,
+        `uploads/attachment/${identity.projectId}/${identity.sessionId}`
+      )
+      const oldIds = new Set(draft.files.flatMap((f) => (f.id ? [f.id] : [])))
+      if (old?.files.some((f) => !oldIds.has(f.id)))
+        throw new Error('Package attachment draft omits an existing file.')
+      const incoming = join(dir, '.incoming')
+      await mkdir(incoming, { mode: 0o700 })
+      const now = new Date().toISOString()
+      try {
+        const categoryIds = new Map(
+          draft.categories.map((c) => [
+            c.id,
+            old?.categories.some((o) => o.id === c.id) ? c.id : `cat_${randomUUID()}`
+          ])
+        )
+        const categories = draft.categories.map((c) => ({
+          ...c,
+          id: categoryIds.get(c.id)!,
+          createdAt: old?.categories.find((o) => o.id === c.id)?.createdAt ?? now
+        }))
+        const files: PackageAttachmentIndex['files'] = []
+        for (const row of draft.files) {
+          const existing = old?.files.find((f) => f.id === row.id)
+          if (row.id && !existing) throw new Error('Unknown package attachment.')
+          if (row.deleted) continue
+          if (!row.pendingId) {
+            if (existing)
+              files.push({
+                ...existing,
+                categoryId: row.categoryId
+                  ? (categoryIds.get(row.categoryId) ?? row.categoryId)
+                  : null
+              })
+            continue
+          }
+          const upload = await pendingPackageAttachment(operationId, row.pendingId)
+          let name = safePackageAttachmentName(upload.originalName)
+          if (packageAttachmentKey(name) === 'attachment.md') name = 'attachment.md'
+          if (existing && packageAttachmentKey(existing.name) !== packageAttachmentKey(name))
+            throw new Error('Invalid package attachment replacement.')
+          const id = existing?.id ?? `att_${randomUUID()}`
+          const staged = join(incoming, id)
+          await linkOrCopyPackageAttachment(upload.path, staged)
+          await defaultFileDurability.syncFile(staged)
+          const sha256 = await fileChecksum(staged)
+          if (sha256 !== upload.checksum) throw new Error('Pending package attachment changed.')
+          files.push({
+            id,
+            name: existing?.name ?? name,
+            originalName: upload.originalName,
+            categoryId: row.categoryId ? (categoryIds.get(row.categoryId) ?? row.categoryId) : null,
+            size: upload.size,
+            sha256,
+            mimeType: upload.mimeType || 'application/octet-stream',
+            addedAt: existing?.addedAt ?? now,
+            ...(existing ? { updatedAt: now } : {})
+          })
+        }
+        if (draft.markdown !== undefined) {
+          const at = files.findIndex((f) => f.name === 'attachment.md')
+          const previous = at < 0 ? undefined : files.splice(at, 1)[0]
+          if (draft.markdown) {
+            const id = previous?.id ?? `att_${randomUUID()}`
+            const path = join(incoming, id)
+            await rm(path, { force: true }) // A pending hard link may already occupy this ID.
+            await writeFile(path, draft.markdown, { flag: 'wx', mode: 0o600 })
+            await defaultFileDurability.syncFile(path)
+            files.unshift({
+              id,
+              name: 'attachment.md',
+              originalName: 'attachment.md',
+              categoryId: null,
+              size: Buffer.byteLength(draft.markdown),
+              sha256: await fileChecksum(path),
+              mimeType: 'text/markdown',
+              addedAt: previous?.addedAt ?? now,
+              ...(previous ? { updatedAt: now } : {})
+            })
+          }
+        }
+        const index = packageAttachmentIndexSchema.parse({
+          schemaVersion: 1,
+          ...identity,
+          revision: draft.baseRevision + 1,
+          categories,
+          files
+        })
+        await defaultFileDurability.syncDirectory(incoming)
+        await writeDurableJsonFile(join(dir, '.commit.json'), JSON.stringify(index))
+      } finally {
+        this.recovered.delete(dir)
+        await this.recover(identity, dir)
+      }
+      if (lockForExport) this.exports.add(dir)
+    })
+  }
+}

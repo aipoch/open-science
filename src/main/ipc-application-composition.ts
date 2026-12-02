@@ -342,6 +342,8 @@ export const createApplicationModules = async (
     modules
   })
   const managedFiles = composeManagedFiles({
+    projectRepository: sessionPackages.projectRepository,
+    packageAttachments: sessionPackages.sessionPackageService.packageAttachments,
     ...settingsBootstrap,
     managedFileVersionService: uploadStorage.managedFileVersionService,
     ...sessionFoundation,

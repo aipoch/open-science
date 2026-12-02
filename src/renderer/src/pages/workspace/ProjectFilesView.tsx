@@ -1,3 +1,4 @@
+import { PackageAttachmentList } from './PackageAttachmentList'
 import { FOCUS_COMPOSER_EVENT } from './composer-focus-events'
 import { ErrorNotice } from '@/components/error-notice'
 // Hallmark · pre-emit critique: P5 H5 E4 S5 R5 V4
@@ -695,7 +696,19 @@ const ProjectFilesViewContent = ({
             ) : null}
           </div>
           <div className="shrink-0 text-[11px] tabular-nums text-text-000">
-            {formatFileCount(visibleFileCount, t)}
+            {formatFileCount(
+              effectiveFilterId === 'package-attachments'
+                ? queryModel.packageAttachments.groups.reduce(
+                    (n, g) =>
+                      n +
+                      g.index.files.filter((f) =>
+                        f.originalName.toLowerCase().includes(searchQuery.toLowerCase())
+                      ).length,
+                    0
+                  )
+                : visibleFileCount,
+              t
+            )}
           </div>
         </div>
       ) : null}
@@ -705,6 +718,8 @@ const ProjectFilesViewContent = ({
           onEntryCountChange={setLocalEntryCount}
           requestedPath={localRequestedPath}
         />
+      ) : effectiveFilterId === 'package-attachments' ? (
+        <PackageAttachmentList {...queryModel.packageAttachments} query={searchQuery} />
       ) : (
         <div data-testid="project-files-scroll" className="min-h-0 flex-1 overflow-y-auto pb-4">
           {warning ? (

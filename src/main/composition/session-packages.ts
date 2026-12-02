@@ -318,6 +318,9 @@ export function composeSessionPackageSurfaces({
   runtime: ReturnType<typeof createAcpRuntime>
   translate: import('../locale/main-process-messages').NativeTranslator
 }): {
+  sessionRepository: ReturnType<typeof createDefaultSessionRepository>
+  projectRepository: ReturnType<typeof createDefaultProjectRepository>
+  sessionPackageService: import('../session-package/service').SessionPackageService
   conversationExportService: ReturnType<typeof createConversationExportService>
   sessionPackageDesktop: ReturnType<typeof createSessionPackageDesktop>
   browserPackageImport: BrowserPackageImport
@@ -389,6 +392,9 @@ export function composeSessionPackageSurfaces({
   }
   return {
     conversationExportService,
+    sessionPackageService,
+    sessionRepository,
+    projectRepository,
     sessionPackageDesktop,
     browserPackageImport,
     registerExternalTransferCheck: (check: () => boolean): (() => void) => {

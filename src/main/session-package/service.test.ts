@@ -6440,3 +6440,67 @@ it.each(
 )
 
 await configureTestElectronHost(await import('electron'))
+
+it('exports, imports, forwards and forks package attachment bytes and categories independently', async () => {
+  const source = await createProvenanceTestFixture()
+  const target = await createProvenanceTestFixture()
+  fixtures.push(source, target)
+  initDataRoot(target.storageRoot)
+  const identity = { projectId: 'project-1', sessionId: 'session-1' }
+  await source.client.project.create({ data: { id: identity.projectId, name: 'Research' } })
+  await new SessionRepository(source.storageRoot).saveSession({
+    id: identity.sessionId,
+    projectId: identity.projectId,
+    title: 'Supplement',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 2
+  })
+  const exporter = new SessionPackageService({
+    storageRoot: source.storageRoot,
+    getClient: async () => source.client
+  })
+  const importer = new SessionPackageService({
+    storageRoot: target.storageRoot,
+    getClient: async () => target.client
+  })
+  await exporter.packageAttachments.commit(identity, 'operation', {
+    baseRevision: 0,
+    categories: [{ id: 'cat_data', name: '实验数据' }],
+    files: [],
+    markdown: '实验说明'
+  })
+  const path = join(source.storageRoot, 'research.science')
+  await exporter.exportTo(identity, path)
+  const imported = await importer.importFrom(path)
+  const forwarded = join(target.storageRoot, 'forwarded.science')
+  await importer.exportTo(imported, forwarded)
+  const fork = await importer.fork(imported)
+  for (const targetId of [imported, fork]) {
+    const index = await importer.packageAttachments.read(targetId)
+    expect(index).toMatchObject({
+      ...targetId,
+      revision: 1,
+      categories: [{ name: '实验数据' }],
+      files: [{ name: 'attachment.md', sha256: sha256('实验说明') }]
+    })
+    expect(
+      await readFile(
+        join(
+          target.storageRoot,
+          'uploads',
+          'attachment',
+          targetId.projectId,
+          targetId.sessionId,
+          'attachment.md'
+        ),
+        'utf8'
+      )
+    ).toBe('实验说明')
+  }
+  const index = (await importer.packageAttachments.read(fork))!
+  await importer.packageAttachments.remove(fork, index.files[0].id)
+  expect((await importer.packageAttachments.read(imported))?.files).toHaveLength(1)
+})

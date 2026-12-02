@@ -42,6 +42,8 @@ export function composeManagedFiles({
   sessionRepository,
   notebookNetworkSandbox,
   getNotebookInputRegistry,
+  projectRepository,
+  packageAttachments,
   captureImageGenerationPreviewScope,
   readLiteratureItems
 }: {
@@ -53,6 +55,8 @@ export function composeManagedFiles({
   managedFileVersionService: ManagedFileVersionService
   sessionRepository: ReturnType<typeof createDefaultSessionRepository>
   notebookNetworkSandbox: NotebookNetworkSandboxOwner
+  projectRepository: Pick<import('../projects/repository').ProjectRepository, 'get'>
+  packageAttachments?: import('../session-package/package-attachment-store').PackageAttachmentStore
   getNotebookInputRegistry: () => NotebookInputRegistry
   captureImageGenerationPreviewScope?: (request: {
     projectId: string
@@ -76,7 +80,7 @@ export function composeManagedFiles({
   grantedRootsRepository: GrantedLocalRootsRepository
   localFsService: LocalFsService
   resolveManagedFilePath: (
-    source: Extract<ManagedPreviewSource, 'literature' | 'local'>,
+    source: Extract<ManagedPreviewSource, 'literature' | 'local' | 'packageAttachment'>,
     request: {
       path: string
       projectId?: string
@@ -160,7 +164,7 @@ export function composeManagedFiles({
   )
   // One source-neutral resolver keeps previews and user-requested exports on identical trust checks.
   const resolveManagedFilePath = (
-    source: Extract<ManagedPreviewSource, 'literature' | 'local'>,
+    source: Extract<ManagedPreviewSource, 'literature' | 'local' | 'packageAttachment'>,
     request: {
       path: string
       projectId?: string
@@ -169,6 +173,25 @@ export function composeManagedFiles({
       versionId?: string
     }
   ): Promise<string> => {
+    if (source === 'packageAttachment') {
+      const { projectId, sessionId, path } = request
+      if (!packageAttachments || !projectId || !sessionId)
+        throw new Error('Invalid package attachment scope.')
+      return Promise.all([
+        projectRepository.get(projectId),
+        sessionRepository.loadSession(projectId, sessionId)
+      ]).then(async ([project, session]) => {
+        if (
+          !project ||
+          project.archivedAt !== undefined ||
+          !session ||
+          session.projectId !== projectId ||
+          session.archivedAt !== undefined
+        )
+          throw new Error('Session unavailable.')
+        return (await packageAttachments.locate({ projectId, sessionId }, path)).path
+      })
+    }
     if (source === 'literature') {
       const versionId = parseLiteratureAttachmentVersionReference(request.path)
       if (!versionId) return Promise.reject(new Error('Invalid Literature attachment reference.'))

@@ -1,3 +1,6 @@
+import { usePackageAttachments } from '../use-package-attachments'
+import { addPackageAttachmentToChat } from '../package-attachment-actions'
+import type { PackageAttachmentReference } from '../../../../../shared/package-attachment'
 import {
   getDesktopRuntimeEpoch,
   desktopRuntimeWritable,
@@ -66,7 +69,8 @@ type ArtifactRow = {
   picked?: LiteratureReference | LiteratureScopeReference
   mimeType?: string
   size?: number
-  tag: 'upload' | 'output' | 'library-scope' | 'collection-scope' | 'library'
+  attachment?: PackageAttachmentReference
+  tag: 'packageAttachment' | 'upload' | 'output' | 'library-scope' | 'collection-scope' | 'library'
   iconName?: string
   description?: string
   positions?: number[]
@@ -95,6 +99,7 @@ export const ArtifactMentionPopup = ({
 }: ArtifactMentionPopupProps): React.JSX.Element | null => {
   const { t } = useTranslation()
   const activeProjectId = useNavigationStore((state) => state.activeProjectId)
+  const { groups: attachmentGroups } = usePackageAttachments(activeProjectId)
   const generatedListboxId = useId()
   const resolvedListboxId = listboxId ?? generatedListboxId
   const selectionRevisionRef = useRef(0)
@@ -254,11 +259,39 @@ export const ArtifactMentionPopup = ({
       : []
     return [
       ...projectRows,
+      ...attachmentGroups.flatMap(({ index, title }) =>
+        index.files.map((file): ArtifactRow => ({
+          id: `packageAttachment:${index.sessionId}:${file.id}`,
+          projectId: index.projectId,
+          name: file.originalName,
+          description: [title, index.categories.find((c) => c.id === file.categoryId)?.name]
+            .filter(Boolean)
+            .join(' · '),
+          size: file.size,
+          mimeType: file.mimeType,
+          tag: 'packageAttachment',
+          attachment: {
+            projectId: index.projectId,
+            sessionId: index.sessionId,
+            attachmentId: file.id
+          }
+        }))
+      ),
       ...libraryScopeRows,
       ...(collectionState === 'loaded' ? collections.rows : []),
       ...(libraryState === 'loaded' ? library.rows : [])
     ]
-  }, [activeProjectId, library, libraryState, collections, collectionState, projectFiles, query, t])
+  }, [
+    activeProjectId,
+    attachmentGroups,
+    library,
+    libraryState,
+    collections,
+    collectionState,
+    projectFiles,
+    query,
+    t
+  ])
   const loadState =
     !activeProjectId || projectFiles.projectId === activeProjectId ? projectFiles.state : 'loading'
 
@@ -285,7 +318,8 @@ export const ArtifactMentionPopup = ({
       ...rankSection('output'),
       ...rankSection('library-scope'),
       ...rankSection('collection-scope'),
-      ...rankSection('library')
+      ...rankSection('library'),
+      ...rankSection('packageAttachment')
     ]
   }, [rows, query])
 
@@ -331,6 +365,15 @@ export const ArtifactMentionPopup = ({
       const epoch = getDesktopRuntimeEpoch()
       if (row.projectId !== useNavigationStore.getState().activeProjectId || !matches.includes(row))
         return
+      if (row.attachment) {
+        try {
+          if (await addPackageAttachmentToChat(row.attachment)) onClose()
+          else setSelectionError(t('Could not attach the file. Try again.'))
+        } catch (e) {
+          setSelectionError(String(e))
+        }
+        return
+      }
       const revision = ++selectionRevisionRef.current
       if (
         (row.tag === 'library' || row.tag === 'library-scope' || row.tag === 'collection-scope') &&
@@ -381,7 +424,7 @@ export const ArtifactMentionPopup = ({
         setSelectionError(t('Could not resolve file version.'))
       }
     },
-    [matches, onSelect, t]
+    [matches, onSelect, onClose, t]
   )
 
   useLayoutEffect(
@@ -646,6 +689,14 @@ export const ArtifactMentionPopup = ({
             )}
           </>
         ) : null}
+        {matches.some((row) => row.attachment) && (
+          <>
+            <li aria-hidden="true" className="px-2 pt-1 text-xs text-muted-foreground">
+              {t('Science package attachments')}
+            </li>
+            {matches.map((row, i) => (row.attachment ? renderRow(row, i) : null))}
+          </>
+        )}
       </ul>
       <div className="shrink-0 mt-1 -mx-1.5 -mb-1.5 px-3.5 pt-1.5 pb-2 border-t border-border-300 flex items-center gap-3 text-[11px] text-text-400 select-none">
         <span>

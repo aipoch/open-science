@@ -421,6 +421,12 @@ const createDependencies = () => {
 
 type DataContentCommandKey = keyof typeof dataContentApplicationCommands
 const WRAPPED_COMMAND_KEYS = [
+  'packageAttachmentExpand',
+  'packageAttachmentList',
+  'packageAttachmentRead',
+  'packageAttachmentDelete',
+  'packageAttachmentStageForChat',
+
   'imageTaskStart',
   'imageTaskGet',
   'imageTaskList',
@@ -795,6 +801,11 @@ describe('Data and content application commands', () => {
         'research-video:remove',
         'research-video:cancel',
         'preview-resources:research-video-progress',
+        'packageAttachments:expand-dropped-paths',
+        'packageAttachments:list',
+        'packageAttachments:read',
+        'packageAttachments:delete',
+        'packageAttachments:stage-for-chat',
         'project-files:get-overview',
         'project-files:list-artifact-groups',
         'project-files:list-files',
