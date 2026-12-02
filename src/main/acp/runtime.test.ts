@@ -36038,6 +36038,32 @@ describe('background result delivery Notebook execution', () => {
     }
   )
 
+  it('does not reuse an abandoned Notebook preparation for fresh messages on a revised branch', async () => {
+    const fixture = await setup()
+    try {
+      const first = await fixture.sendUser('first', 'Start the analysis.')
+      fixture.beforeNextNotebookConnection(async () => {
+        throw new Error('Notebook connection preparation failed')
+      })
+      await expect(fixture.sendUser('failed', 'Prepare the next analysis.')).rejects.toThrow(
+        'Notebook connection preparation failed'
+      )
+      const refusalId = fixture.currentRefusal()
+      expect(refusalId).toEqual(expect.any(String))
+      await fixture.forkAt(first.promptMessageId, first.messageBranchId)
+      let reply: string | undefined
+      await fixture.sendUser('revised', 'Run the revised analysis.', {
+        refusalId,
+        run: async () => {
+          reply = await fixture.executeRpc('revised')
+        }
+      })
+      expect(JSON.parse(reply!)).toMatchObject({ result: { status: 'completed' } })
+    } finally {
+      await fixture.close()
+    }
+  })
+
   it('rejects an old credential after the next dispatch installs its Artifact turn', async () => {
     const fixture = await setup()
     try {
