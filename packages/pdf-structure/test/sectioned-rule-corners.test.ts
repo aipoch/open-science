@@ -2,9 +2,7 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 it('separates aligned category records inside section faces with small painted corner gaps', () => {
   const f = readPdfFixture(
     resolve('test/fixtures/sectioned-records-with-gapped-rule-corners.jsonl')
@@ -39,10 +37,10 @@ it('keeps mean/deviation records in separate cohort columns beneath unindented s
   expect(r.unassigned).toEqual([])
 })
 const { joinHorizontalTableRules } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-rules.mjs')).href
+  pathToFileURL(resolve('resources/shared/table-rules.mjs')).href
 )
 const { recoverRuledRecordFaces } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-ruled-record-faces.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/ruled-record-faces.mjs')).href
 )
 it('preserves a populated narrow rule face instead of collapsing it as a closing double stroke', () => {
   const f = readPdfFixture(

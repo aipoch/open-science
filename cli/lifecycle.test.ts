@@ -229,7 +229,14 @@ describe('C01 automatic service discovery', () => {
       await withCandidates(preferred, async ({ deps, devRoot }) => {
         await statusCommand({ json: true, configRoot: devRoot }, deps)
         if (preferred === 'dead')
-          expect(JSON.parse(deps.log.mock.calls[0][0])).toEqual({ running: false })
+          expect(JSON.parse(deps.log.mock.calls[0][0])).toMatchObject({
+            running: false,
+            upgrade: {
+              profile: devRoot,
+              backend: { status: 'stopped', instance: null },
+              registry: { status: 'unchecked' }
+            }
+          })
         else
           expect(JSON.parse(deps.log.mock.calls[0][0])).toMatchObject({
             configRoot: devRoot,

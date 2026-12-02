@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { recoverCaptionedMathArrays: recover } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-captioned-math-array.mjs')).href
+  pathToFileURL(resolve('resources/display/native-captioned-math-array.mjs')).href
 )
 
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type

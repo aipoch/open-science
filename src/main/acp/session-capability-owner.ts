@@ -28,6 +28,7 @@ import {
   type NotebookMcpEnvironment,
   type NotebookRpcConnection
 } from '../notebook/mcp-server'
+import type { DelegateSessionContext } from './delegate-session-context'
 import {
   SKILL_IMPORT_MCP_SERVER_NAME,
   createSkillImportMcpServerConfig,
@@ -178,11 +179,13 @@ export type SessionCapabilityNotebookOptions = {
   getShellRuntimeBinding?: () => ShellRuntimeBinding | Promise<ShellRuntimeBinding>
 }
 
+type SessionSkillImportConnection = SkillImportRpcConnection & { commit?: () => void }
+
 export type SessionCapabilitySkillImportOptions = {
   mcpEntryPath: string
   mcpCommand?: string
   isEnabled?: () => Promise<boolean>
-  getRpcConnection: (binding: { sessionId: string }) => Promise<SkillImportRpcConnection>
+  getRpcConnection: (binding: { sessionId: string }) => Promise<SessionSkillImportConnection>
   registerSessionAlias?: (aliasSessionId: string, sessionId: string) => void
   releaseSessionCapabilities?: (sessionId: string, capabilityTokens: readonly string[]) => void
 }
@@ -213,10 +216,11 @@ type BuildSessionCapabilitiesRequest = {
   literatureEnabled: boolean
   setupSessionToken?: string
   wslSetupEnabled: boolean
+  // Per-Session delegate isolation for a runtime that hosts several delegated Attempts.
+  delegate?: DelegateSessionContext
   onNotebookConnection?: (connection: NotebookRpcConnection) => void
-  onSkillImportConnection?: (connection: SkillImportRpcConnection) => void
+  onSkillImportConnection?: (connection: SessionSkillImportConnection) => void
   onPlanConnection?: (connection: NotebookRpcConnection) => void
-  onPlanHttpRoute?: (prepareRollback: () => (() => void) | undefined) => void
 }
 
 type SessionCapabilities = Readonly<{
@@ -240,7 +244,6 @@ export type ProvisionSessionCapabilitiesRequest = Omit<
   | 'onNotebookConnection'
   | 'onSkillImportConnection'
   | 'onPlanConnection'
-  | 'onPlanHttpRoute'
   | 'literatureEnabled'
   | 'wslSetupEnabled'
 > & {
@@ -276,7 +279,6 @@ type CommitSessionCapabilitiesRequest = {
   notebookIntent?: NotebookExecutionIntent
   notebookToken?: string
   initialNotebookConnection?: NotebookRpcConnection
-  skillImportRelease?: () => void
   planRelease?: () => void
   capabilityTokens: readonly string[]
 }
@@ -288,7 +290,6 @@ type RevokeProvisionalSessionCapabilitiesRequest = {
   notebookRelease?: () => void
   skillImportRelease?: () => void
   planRelease?: () => void
-  preparePlanHttpRouteRollback?: () => (() => void) | undefined
   ownsStableIdentity: boolean
   capabilityTokens: readonly string[]
 }
@@ -367,6 +368,12 @@ const safeLogError = (message: string, fields: Record<string, unknown>): void =>
   }
 }
 
+type CommittedSessionToolRoutes = {
+  restoreSessionToolRoutes?: (() => void)[]
+  restoreNotebookRoute?: () => void
+  restoreSkillImportRoute?: () => void
+}
+
 export class AcpSessionCapabilityOwner {
   // Concrete credentials prove cleanup ownership across independent runtime instances.
   private imagePresetId: string | undefined
@@ -377,6 +384,9 @@ export class AcpSessionCapabilityOwner {
   private readonly notebookIntents = new Map<string, NotebookExecutionIntent>()
   private readonly notebookTokens = new Map<string, string>()
   private readonly initialNotebookConnections = new Map<string, NotebookRpcConnection>()
+  // Delegated Attempts sharing one framework runtime keep their notebook route and artifact
+  // handoff per provider Session. Committed alongside the capability so refreshes keep using them.
+  private readonly delegateContexts = new Map<string, DelegateSessionContext>()
   private readonly skillImportRoutingIds = new Map<string, string>()
   private readonly skillImportCapabilityReleases = new Map<string, () => void>()
   private readonly planRoutingIds = new Map<string, string>()
@@ -384,7 +394,7 @@ export class AcpSessionCapabilityOwner {
   private readonly sideChatRoutingIds = new Map<string, string>()
   private readonly mcpServers = new Map<
     string,
-    {
+    CommittedSessionToolRoutes & {
       servers: readonly McpServer[]
       restoreScheduleRoute?: () => void
       restoreWebRoute?: () => void
@@ -434,9 +444,8 @@ export class AcpSessionCapabilityOwner {
     let notebookIntent: NotebookExecutionIntent | undefined
     let notebookToken: string | undefined
     let initialNotebookConnection: NotebookRpcConnection | undefined
-    let skillImportRelease: (() => void) | undefined
+    let skillImportConnection: SessionSkillImportConnection | undefined
     let planRelease: (() => void) | undefined
-    let preparePlanHttpRouteRollback: (() => (() => void) | undefined) | undefined
     const capabilityTokens: string[] = []
     let built: BuiltSessionCapabilities
     try {
@@ -455,7 +464,17 @@ export class AcpSessionCapabilityOwner {
         literatureEnabled: request.literatureEnabled === true,
         setupSessionToken: request.setupSessionToken,
         wslSetupEnabled,
+        ...(request.delegate ? { delegate: request.delegate } : {}),
         onNotebookConnection: (connection) => {
+          // The RPC owner can rotate the committed token as soon as it issues this one,
+          // even if the replacement never reaches commit. The next user dispatch must
+          // then acquire a fresh connection rather than activate the old startup lease.
+          const sessionId = request.stableAppSessionId
+          if (sessionId && this.notebookTokens.get(sessionId) !== connection.token) {
+            this.initialNotebookConnections.delete(sessionId)
+            const committed = this.mcpServers.get(sessionId)
+            if (committed) delete committed.restoreNotebookRoute
+          }
           capabilityTokens.push(connection.token)
           notebookRelease = connection.release
           notebookIntent = notebookExecutionIntent(connection)
@@ -464,14 +483,11 @@ export class AcpSessionCapabilityOwner {
         },
         onSkillImportConnection: (connection) => {
           capabilityTokens.push(connection.token)
-          skillImportRelease = connection.release
+          skillImportConnection = connection
         },
         onPlanConnection: (connection) => {
           capabilityTokens.push(connection.token)
           planRelease = connection.release
-        },
-        onPlanHttpRoute: (prepareRollback) => {
-          preparePlanHttpRouteRollback = prepareRollback
         }
       })
     } catch (error) {
@@ -489,9 +505,8 @@ export class AcpSessionCapabilityOwner {
         usedHttpTransport: ownsStableIdentity && this.usesHttpTransport(request),
         notebookSessionId: routingIds.notebook || undefined,
         notebookRelease,
-        skillImportRelease,
+        skillImportRelease: skillImportConnection?.release,
         planRelease,
-        preparePlanHttpRouteRollback,
         ownsStableIdentity
       })
       if (ownsStableIdentity && request.stableAppSessionId) {
@@ -507,6 +522,7 @@ export class AcpSessionCapabilityOwner {
     let terminal = false
     let provisionalCleanupComplete = false
     let preparedSetupSessionId: string | undefined
+    let committedDelegateSessionId: string | undefined
     let bridgeMcpSessionKey: string | undefined
     let skillRuntimeRelease: (() => void) | undefined
     let skillRuntimeRoutingId: string | undefined
@@ -643,18 +659,10 @@ export class AcpSessionCapabilityOwner {
             usedHttpTransport: ownsRoutingIds && this.usesHttpTransport(request),
             notebookSessionId: routingIds.notebook || undefined,
             notebookRelease,
-            skillImportRelease,
+            skillImportRelease: skillImportConnection?.release,
             planRelease,
-            preparePlanHttpRouteRollback,
             ownsStableIdentity: ownsRoutingIds
           })
-          if (ownsRoutingIds && request.stableAppSessionId) {
-            this.restoreCommittedHttpRoutes(
-              request.stableAppSessionId,
-              request.projectId,
-              request.sessionCwd
-            )
-          }
           this.finishProvisionalRoutingOwner(routingIds, routingOwner)
           provisionalCleanupComplete = true
           throw new Error('ACP session capability provision was superseded.')
@@ -667,9 +675,8 @@ export class AcpSessionCapabilityOwner {
             usedHttpTransport: false,
             notebookSessionId: routingIds.notebook || undefined,
             notebookRelease,
-            skillImportRelease,
+            skillImportRelease: skillImportConnection?.release,
             planRelease,
-            preparePlanHttpRouteRollback,
             ownsStableIdentity: false
           })
           this.finishProvisionalRoutingOwner(routingIds, routingOwner)
@@ -725,6 +732,10 @@ export class AcpSessionCapabilityOwner {
         if (request.setupSessionToken && preparedSetupSessionId !== appSessionId) {
           throw new Error('WSL setup Session capability was not prepared.')
         }
+        if (request.delegate) {
+          committedDelegateSessionId = appSessionId
+          this.delegateContexts.set(appSessionId, request.delegate)
+        }
         this.commit({
           capabilityTokens,
           appSessionId,
@@ -735,7 +746,6 @@ export class AcpSessionCapabilityOwner {
           notebookIntent,
           notebookToken,
           initialNotebookConnection,
-          skillImportRelease,
           planRelease
         })
         if (request.framework.id === 'open-science-agent') {
@@ -765,6 +775,7 @@ export class AcpSessionCapabilityOwner {
         }
         this.mcpServers.set(appSessionId, {
           servers: Object.freeze([...built.mcpServers]),
+          ...this.captureCommittedSessionToolRoutes(request.stableAppSessionId, built.descriptor),
           restoreWebRoute: built.descriptor.capabilities.includes('web')
             ? this.options.mcpHttpHost?.captureWebRoute(routingIds.literature)
             : undefined,
@@ -781,12 +792,18 @@ export class AcpSessionCapabilityOwner {
         if (request.setupSessionToken) {
           this.options.wslSetupSessions?.commitBinding?.(request.setupSessionToken, appSessionId)
         }
+        skillImportConnection?.commit?.()
+        this.commitSkillImportRelease(appSessionId, skillImportConnection?.release)
         this.finishProvisionalRoutingOwner(routingIds, routingOwner)
         terminal = true
       },
       release: (ownershipFacts: SessionCapabilityOwnershipFacts): void | Promise<void> => {
         if (terminal) return
         skillRuntimeRelease?.()
+        if (committedDelegateSessionId) {
+          this.delegateContexts.delete(committedDelegateSessionId)
+          committedDelegateSessionId = undefined
+        }
         terminal = true
         const setupRollback = preparedSetupSessionId
           ? request.setupSessionToken && this.options.wslSetupSessions?.rollbackBinding
@@ -817,18 +834,16 @@ export class AcpSessionCapabilityOwner {
           usedHttpTransport: ownsStableIdentity && this.usesHttpTransport(request),
           notebookSessionId: routingIds.notebook || undefined,
           notebookRelease,
-          skillImportRelease,
+          skillImportRelease: skillImportConnection?.release,
           planRelease,
-          preparePlanHttpRouteRollback,
           ownsStableIdentity
         })
-        if (ownsStableIdentity && request.stableAppSessionId) {
+        if (ownsStableIdentity && request.stableAppSessionId)
           this.restoreCommittedHttpRoutes(
             request.stableAppSessionId,
             request.projectId,
             request.sessionCwd
           )
-        }
         this.finishProvisionalRoutingOwner(routingIds, routingOwner)
         return setupRollback
       }
@@ -843,9 +858,21 @@ export class AcpSessionCapabilityOwner {
   private usesHttpTransport(request: ProvisionSessionCapabilitiesRequest): boolean {
     return (
       request.policy.role === 'side-chat' ||
-      !request.framework.acceptsStdioMcp ||
+      this.sessionToolTransport(request) === 'http' ||
       (this.hasSharedHttpCapabilities() && Boolean(this.options.mcpHttpHost))
     )
+  }
+
+  // Built-in tools prefer the backend's in-process HTTP host: one listener serves every Session
+  // through its own route token, so no per-Session, per-tool stdio helper process is launched.
+  // stdio remains the fallback only when this owner has no HTTP host.
+  private sessionToolTransport(request: {
+    policy: SessionCapabilityPolicy
+    framework: Pick<AgentFramework, 'acceptsStdioMcp'>
+  }): EffectiveSessionCapabilityDescriptor['transport'] {
+    if (this.options.mcpHttpHost) return 'http'
+    if (request.policy.role === 'side-chat') return 'none'
+    return request.framework.acceptsStdioMcp ? 'stdio' : 'none'
   }
 
   private createRoutingIds(stableAppSessionId?: string): SessionCapabilityRoutingIds {
@@ -890,19 +917,13 @@ export class AcpSessionCapabilityOwner {
   }
 
   private async build(request: BuildSessionCapabilitiesRequest): Promise<BuiltSessionCapabilities> {
-    const transport =
-      request.policy.role === 'side-chat'
-        ? this.options.mcpHttpHost
-          ? 'http'
-          : 'none'
-        : request.framework.acceptsStdioMcp
-          ? 'stdio'
-          : this.options.mcpHttpHost
-            ? 'http'
-            : 'none'
+    const transport = this.sessionToolTransport(request)
     const artifactsAllowed =
       policyAllowsSessionCapability(request.policy, 'artifacts') &&
-      (request.nativeMcpEnabled || request.bridgeMcpAliasesEnabled)
+      (request.nativeMcpEnabled || request.bridgeMcpAliasesEnabled) &&
+      // A delegated Attempt receives artifact tooling only for its own run file. A shared runtime
+      // serves several Attempts at once and has no runtime-wide handoff file.
+      (!request.delegate || Boolean(request.delegate.artifactCurrentRunFile))
     const imagePresetId = artifactsAllowed
       ? await this.options.artifacts?.imageMcp?.getPresetId()
       : undefined
@@ -1292,7 +1313,6 @@ export class AcpSessionCapabilityOwner {
     if (request.shellRuntime) this.shellRuntimeBindings.set(appSessionId, request.shellRuntime)
     this.committedSessionIds.add(appSessionId)
     this.commitNotebookRelease(appSessionId, request.notebookRelease)
-    this.commitSkillImportRelease(appSessionId, request.skillImportRelease)
     this.commitPlanRelease(appSessionId, request.planRelease)
   }
 
@@ -1302,11 +1322,15 @@ export class AcpSessionCapabilityOwner {
     workspaceCwd: string
   ): void {
     const descriptor = this.descriptors.get(appSessionId)
+    const committed = this.mcpServers.get(appSessionId)
     const routingId = this.literatureRoutingIds.get(appSessionId)
-    if (!routingId || !descriptor || !this.options.mcpHttpHost) return
     try {
-      this.mcpServers.get(appSessionId)?.restoreScheduleRoute?.()
-      this.mcpServers.get(appSessionId)?.restoreWebRoute?.()
+      for (const restore of committed?.restoreSessionToolRoutes ?? []) restore()
+      committed?.restoreNotebookRoute?.()
+      if (this.skillImportEnabled) committed?.restoreSkillImportRoute?.()
+      if (!routingId || !descriptor || !this.options.mcpHttpHost) return
+      committed?.restoreScheduleRoute?.()
+      committed?.restoreWebRoute?.()
       if (descriptor.capabilities.includes('web')) {
         const revision = this.options.mcpHttpHost.webRouteRevision(routingId)
         if (revision) this.webRouteRevisions.set(appSessionId, revision)
@@ -1338,13 +1362,47 @@ export class AcpSessionCapabilityOwner {
     }
   }
 
+  private captureCommittedSessionToolRoutes(
+    stableId: string | undefined,
+    descriptor: EffectiveSessionCapabilityDescriptor
+  ): CommittedSessionToolRoutes | undefined {
+    const host = this.options.mcpHttpHost
+    if (!stableId || descriptor.transport !== 'http' || !host) return
+    // Only stable routing IDs can collide with a subsequent provision. Capture the
+    // published capability set, never entries left over from a different policy.
+    const kinds = [
+      ['artifacts', 'artifact'],
+      ['images', 'image'],
+      ['host-message', 'host-message'],
+      ['plan', 'plan']
+    ] as const
+    const restoreSessionToolRoutes: (() => void)[] = []
+    for (const [capability, kind] of kinds) {
+      if (!descriptor.capabilities.includes(capability)) continue
+      const restore = host.captureSessionToolRoute?.(kind, stableId)
+      if (restore) restoreSessionToolRoutes.push(restore)
+    }
+    return {
+      restoreSessionToolRoutes,
+      restoreSkillImportRoute: descriptor.capabilities.includes('skill-import')
+        ? host.captureSessionToolRoute?.('skill-import', stableId)
+        : undefined,
+      restoreNotebookRoute: descriptor.capabilities.includes('notebook')
+        ? host.captureSessionToolRoute?.('notebook', stableId)
+        : undefined
+    }
+  }
+
   private revokeProvisional(request: RevokeProvisionalSessionCapabilitiesRequest): void {
     // Check ownership before concrete releases remove the current credential projections.
-    if (request.notebookSessionId && request.ownsStableIdentity) {
+    if (
+      request.notebookSessionId &&
+      request.ownsStableIdentity &&
+      !this.committedSessionIds.has(request.notebookSessionId)
+    ) {
       this.releaseSessionCapabilities(request.notebookSessionId, request.capabilityTokens)
     }
     if (request.usedHttpTransport && this.options.mcpHttpHost) {
-      const restorePlanRoute = request.preparePlanHttpRouteRollback?.()
       for (const routingId of new Set(request.routingIds)) {
         if (!routingId) continue
         try {
@@ -1356,7 +1414,6 @@ export class AcpSessionCapabilityOwner {
           })
         }
       }
-      restorePlanRoute?.()
     }
 
     if (request.notebookRelease) {
@@ -1426,6 +1483,7 @@ export class AcpSessionCapabilityOwner {
     this.artifactRoutingIds.delete(appSessionId)
     this.notebookRoutingIds.delete(appSessionId)
     this.notebookIntents.delete(appSessionId)
+    this.delegateContexts.delete(appSessionId)
     this.notebookTokens.delete(appSessionId)
     this.initialNotebookConnections.delete(appSessionId)
     this.skillImportRoutingIds.delete(appSessionId)
@@ -1490,6 +1548,7 @@ export class AcpSessionCapabilityOwner {
     this.artifactRoutingIds.clear()
     this.notebookRoutingIds.clear()
     this.notebookIntents.clear()
+    this.delegateContexts.clear()
     this.notebookTokens.clear()
     this.initialNotebookConnections.clear()
     this.skillImportRoutingIds.clear()
@@ -1667,7 +1726,8 @@ export class AcpSessionCapabilityOwner {
           commitExecution = value.deferExecution?.()
         },
         (await this.options.wslSetupSessions?.isBound(appSessionId)) === true,
-        executionIntent
+        executionIntent,
+        this.delegateContexts.get(appSessionId)
       )
       if (!environment || !connection) throw new Error('Notebook capability is unavailable.')
       const ownedConnection = connection
@@ -1714,7 +1774,14 @@ export class AcpSessionCapabilityOwner {
           ])
           this.notebookTokens.set(appSessionId, ownedConnection.token)
           this.notebookIntents.set(appSessionId, executionIntent)
-          this.mcpServers.set(appSessionId, { ...previous, servers: mcpServers })
+          this.mcpServers.set(appSessionId, {
+            ...previous,
+            servers: mcpServers,
+            restoreNotebookRoute:
+              routingId === appSessionId && 'url' in replacement
+                ? this.options.mcpHttpHost?.captureSessionToolRoute?.('notebook', routingId)
+                : undefined
+          })
           this.commitNotebookRelease(appSessionId, ownedConnection.release)
           finalized = true
         },
@@ -1818,7 +1885,8 @@ export class AcpSessionCapabilityOwner {
   private async buildArtifactEnvironment(
     routingId: string,
     sessionCwd: string,
-    projectId: string
+    projectId: string,
+    delegate?: DelegateSessionContext
   ): Promise<ArtifactMcpEnvironment | undefined> {
     if (!this.options.artifacts || !routingId) return undefined
     const connection = await this.options.artifacts.getRpcConnection?.()
@@ -1827,6 +1895,7 @@ export class AcpSessionCapabilityOwner {
       projectId: projectId,
       sessionId: routingId,
       currentRunFile:
+        delegate?.artifactCurrentRunFile ??
         this.options.artifacts.currentRunFile ??
         getArtifactCurrentRunFilePath(this.options.artifacts.dataRoot, projectId, routingId),
       allowedImportRoots: [sessionCwd],
@@ -1843,18 +1912,25 @@ export class AcpSessionCapabilityOwner {
     shellRuntime: ShellRuntimeBinding,
     onConnection?: (connection: NotebookRpcConnection) => void,
     wslSetupEnabled = false,
-    executionIntent?: NotebookExecutionIntent
+    executionIntent?: NotebookExecutionIntent,
+    delegate?: DelegateSessionContext
   ): Promise<NotebookMcpEnvironment | undefined> {
     if (!this.options.notebook || !routingId) return undefined
     if (!this.options.notebook.getRpcConnection) {
       throw new Error('Notebook runtime RPC connection is not configured.')
     }
-    const connection = await this.options.notebook.getRpcConnection({
-      sessionId: routingId,
-      projectId: projectId,
-      memoryTools,
-      ...(executionIntent ? { executionIntent } : {})
-    })
+    // A delegated Attempt owns its notebook route; several Attempts may share one framework
+    // process, so the connection cannot come from the runtime-wide option.
+    const connection = delegate
+      ? executionIntent && delegate.notebook.refreshExecutionIntent
+        ? await delegate.notebook.refreshExecutionIntent(executionIntent)
+        : delegate.notebook
+      : await this.options.notebook.getRpcConnection({
+          sessionId: routingId,
+          projectId: projectId,
+          memoryTools,
+          ...(executionIntent ? { executionIntent } : {})
+        })
     onConnection?.(connection)
     return {
       endpoint: connection.endpoint,
@@ -1870,7 +1946,7 @@ export class AcpSessionCapabilityOwner {
 
   private async buildSkillImportEnvironment(
     routingId: string,
-    onConnection?: (connection: SkillImportRpcConnection) => void
+    onConnection?: (connection: SessionSkillImportConnection) => void
   ): Promise<SkillImportMcpEnvironment | undefined> {
     if (!this.options.skillImport || !routingId) return undefined
     await this.refreshDynamicAvailability()
@@ -1914,7 +1990,8 @@ export class AcpSessionCapabilityOwner {
       const environment = await this.buildArtifactEnvironment(
         request.routingIds.artifact,
         request.sessionCwd,
-        request.projectId
+        request.projectId,
+        request.delegate
       )
       if (environment && this.options.artifacts) {
         servers.push(
@@ -1930,7 +2007,8 @@ export class AcpSessionCapabilityOwner {
       const environment = await this.buildArtifactEnvironment(
         request.routingIds.artifact,
         request.sessionCwd,
-        request.projectId
+        request.projectId,
+        request.delegate
       )
       if (environment && this.options.artifacts) {
         servers.push(
@@ -1951,7 +2029,9 @@ export class AcpSessionCapabilityOwner {
         enabled.memoryTools,
         enabled.shellRuntime ?? defaultShellRuntimeBinding(),
         request.onNotebookConnection,
-        request.wslSetupEnabled
+        request.wslSetupEnabled,
+        undefined,
+        request.delegate
       )
       if (environment && this.options.notebook) {
         servers.push(
@@ -2022,7 +2102,8 @@ export class AcpSessionCapabilityOwner {
       const environment = await this.buildArtifactEnvironment(
         request.routingIds.artifact,
         request.sessionCwd,
-        request.projectId
+        request.projectId,
+        request.delegate
       )
       if (environment && this.canPublishHttpRoute(request)) {
         host.registerArtifact(request.routingIds.artifact, environment)
@@ -2038,7 +2119,8 @@ export class AcpSessionCapabilityOwner {
       const environment = await this.buildArtifactEnvironment(
         request.routingIds.artifact,
         request.sessionCwd,
-        request.projectId
+        request.projectId,
+        request.delegate
       )
       if (environment && this.canPublishHttpRoute(request)) {
         host.registerImage(request.routingIds.artifact, {
@@ -2061,7 +2143,9 @@ export class AcpSessionCapabilityOwner {
         enabled.memoryTools,
         enabled.shellRuntime ?? defaultShellRuntimeBinding(),
         request.onNotebookConnection,
-        request.wslSetupEnabled
+        request.wslSetupEnabled,
+        undefined,
+        request.delegate
       )
       if (environment && this.options.notebook && this.canPublishHttpRoute(request)) {
         host.registerNotebook(request.routingIds.notebook, {
@@ -2098,8 +2182,7 @@ export class AcpSessionCapabilityOwner {
         request.onPlanConnection
       )
       if (environment && this.canPublishHttpRoute(request)) {
-        const prepareRollback = host.registerPlan(request.routingIds.plan, environment)
-        request.onPlanHttpRoute?.(prepareRollback)
+        host.registerPlan(request.routingIds.plan, environment)
         servers.push({
           type: 'http',
           name: PLAN_MCP_SERVER_NAME,

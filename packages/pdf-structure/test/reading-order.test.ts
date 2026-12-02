@@ -5,7 +5,7 @@ import { resolve } from './paths'
 import { readPdfFixture } from './read-fixture'
 
 const { hasClearTwoColumnLayout, normalizePageLineOrder } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-reading-order.mjs')).href
+  pathToFileURL(resolve('resources/shared/reading-order.mjs')).href
 )
 
 const fixture = () => readPdfFixture('test/fixtures/reading-order-two-columns.jsonl')

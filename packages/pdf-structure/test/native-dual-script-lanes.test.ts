@@ -2,7 +2,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 const { populateTableCellText } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-cell-text.mjs')).href
+  pathToFileURL(resolve('resources/table/cell-text.mjs')).href
 )
 type Token = {
   text: string
@@ -68,7 +68,7 @@ it('keeps one continuous native lower script together below a parenthesized uppe
   expect(JSON.stringify(f.items)).toBe(before)
 })
 const { orderNativeDualScriptLanes } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-dual-script-lanes.mjs')).href
+  pathToFileURL(resolve('resources/display/native-dual-script-lanes.mjs')).href
 )
 const anchored = (): LaneInput & { line: Token[]; anchors: Map<Token, Token> } => {
   const f = input(),

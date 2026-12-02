@@ -27,7 +27,6 @@ import {
 import { imageEditorScope } from './image-edit/image-editor-state'
 import { createRoot, type Root } from 'react-dom/client'
 import type { PropsWithChildren } from 'react'
-import { fireEvent, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { forkSessionMock, scrollerProps } = vi.hoisted(() => ({
@@ -40,10 +39,6 @@ vi.mock('@/lib/session-fork', () => ({
 }))
 
 import { ConversationPanel } from './ConversationPanel'
-import { NotebookMemoryNoticeBridge } from './NotebookMemoryNoticeBridge'
-import type { NotebookMemoryRejectedEvent } from '../../../../shared/notebook-memory'
-import type { NotebookChangedEvent } from '../../../../shared/notebook'
-import type { ReplayRunIndex } from '../../../../shared/replay'
 import { createSessionDiscussionAnnotation } from './session-discussion-annotation'
 import { SessionPromptPreparationOwner } from '../../../../main/session-persistence/prompt-preparation-owner'
 import { AcpDurableContinuationContextOwner } from '../../../../main/acp/durable-continuation-context-owner'
@@ -59,7 +54,13 @@ import { createWorkspaceConversationTimeline } from './workspace-conversation-ti
 import { useConversationSubmissions } from './use-conversation-submissions'
 import { FOCUS_COMPOSER_EVENT } from './composer-focus-events'
 import { subscribeAnnotationReveal } from './annotations/annotation-reveal'
-import { docFromText, emptyDoc, type ComposerDoc } from './composer/composer-doc'
+import {
+  docFromTemplate,
+  docFromText,
+  emptyDoc,
+  plainTextFromTemplate,
+  type ComposerDoc
+} from './composer/composer-doc'
 
 import {
   createInitialGrantedFoldersState,
@@ -1744,40 +1745,148 @@ describe('ConversationPanel research starters', () => {
     expect(getComposerEditor().classList.contains('min-h-20')).toBe(false)
   })
 
-  it('prepares and appends prompts while preserving structured draft content', () => {
+  it('replaces existing draft and previous quick task prompts with templated variable slots', () => {
     const changeDoc = vi.fn()
     const submit = vi.fn()
-    const starter = (): HTMLButtonElement =>
+    const literatureTemplate =
+      'Search for the 5 most relevant representative biomedical papers from the past [[5 years]] on [[research topic]]. List the title, year, study subject, main findings, and DOI or source link, and briefly explain why each paper is worth reading; if fewer than 5 are found, state so honestly.'
+    const readingTemplate =
+      'Read [[paper title or pasted content]] in depth, outline its research question, study design, and main findings, and explain the evidence using key figures and tables. Point out the main limitations and implications for future research, and cite the corresponding locations in the original text.'
+    const findButton = (label: string): HTMLButtonElement =>
       Array.from(container.querySelectorAll('button')).find(
-        (button) => button.textContent === 'Analyze data'
+        (button) => button.textContent === label
       )!
+
     renderPanel({
       composer: { actions: { changeDoc } },
       conversation: { actions: { submit: { draft: submit } } }
     })
     const form = container.querySelector('[data-testid="ordinary-composer-form"]')
-    act(() => starter().click())
-    expect(changeDoc).toHaveBeenCalledWith(
-      docFromText('Analyze my data and explain the main findings.')
-    )
-    const doc = {
+    act(() => findButton('Find literature').click())
+    expect(changeDoc).toHaveBeenCalledWith(docFromTemplate(literatureTemplate))
+
+    // Existing text or a previous quick task prompt is replaced cleanly rather than stacked.
+    const existingDoc = {
       nodes: [
         { type: 'text' as const, text: 'Existing draft' },
         { type: 'skill' as const, id: 's1', name: 'Skill' }
       ]
     }
-    renderPanel({ composer: { view: { doc }, actions: { changeDoc } } })
+    renderPanel({ composer: { view: { doc: existingDoc }, actions: { changeDoc } } })
     expect(container.querySelector('[data-testid="ordinary-composer-form"]')).toBe(form)
-    act(() => starter().click())
-    expect(changeDoc).toHaveBeenLastCalledWith({
-      nodes: [
-        ...doc.nodes,
-        { type: 'text', text: '\n\nAnalyze my data and explain the main findings.' }
-      ]
-    })
+    act(() => findButton('Deep paper reading').click())
+    expect(changeDoc).toHaveBeenLastCalledWith(docFromTemplate(readingTemplate))
     expect(submit).not.toHaveBeenCalled()
+
+    // Rendering the templated doc shows inline editable slot pills and supports Tab navigation.
+    renderPanel({
+      composer: { view: { doc: docFromTemplate(literatureTemplate) }, actions: { changeDoc } }
+    })
+    const editor = getComposerEditor()
+    const slots = editor.querySelectorAll<HTMLElement>('[data-composer-node-type="slot"]')
+    expect(slots).toHaveLength(2)
+    expect(slots[0].getAttribute('data-slot-placeholder')).toBe('5 years')
+    expect(slots[1].getAttribute('data-slot-placeholder')).toBe('research topic')
+
+    act(() => {
+      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    })
+    expect(window.getSelection()?.anchorNode).toBe(slots[0])
+    act(() => {
+      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    })
+    expect(window.getSelection()?.anchorNode).toBe(slots[1])
+    act(() => {
+      editor.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true })
+      )
+    })
+    expect(window.getSelection()?.anchorNode).toBe(slots[0])
+
     renderPanel({ view: { canEditDraft: false } })
-    expect(starter().disabled).toBe(true)
+    expect(findButton('Find literature').disabled).toBe(true)
+  })
+
+  it('previews quick task prompts in muted text on hover, restores original draft on mouseout, and replaces on click', () => {
+    const changeDoc = vi.fn()
+    const literatureTemplate =
+      'Search for the 5 most relevant representative biomedical papers from the past [[5 years]] on [[research topic]]. List the title, year, study subject, main findings, and DOI or source link, and briefly explain why each paper is worth reading; if fewer than 5 are found, state so honestly.'
+    const readingTemplate =
+      'Read [[paper title or pasted content]] in depth, outline its research question, study design, and main findings, and explain the evidence using key figures and tables. Point out the main limitations and implications for future research, and cite the corresponding locations in the original text.'
+
+    renderPanel({
+      composer: { view: { doc: docFromText('Existing draft') }, actions: { changeDoc } }
+    })
+
+    const rail = container.querySelector('[data-testid="research-scenario-rail"]')!
+    const buttons = Array.from(rail.querySelectorAll('button'))
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      'Find literature',
+      'Deep paper reading',
+      'Statistical analysis',
+      'Scientific plotting',
+      'Academic translation',
+      'Paper polishing',
+      'Compare papers',
+      'Method Q&A',
+      'Public datasets',
+      'Debug code',
+      'Reviewer response',
+      'Draft a report'
+    ])
+
+    const editor = getComposerEditor()
+    const preview = (): HTMLElement | null =>
+      container.querySelector('[data-testid="composer-prompt-preview"]')
+    expect(preview()?.getAttribute('data-visible')).toBe('false')
+    expect(preview()?.className).toContain('opacity-0')
+    expect(preview()?.className).toContain('absolute')
+    expect(preview()?.className).toContain('transition-opacity')
+    expect(preview()?.querySelector('span')?.className).toContain('line-clamp-2')
+    expect(editor.classList.contains('opacity-0')).toBe(false)
+    expect(editor.textContent).toBe('Existing draft')
+
+    // Hovering previews clean plain text (without [[...]] markers) while fading out the original draft.
+    act(() => {
+      buttons[0].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    })
+    expect(preview()?.getAttribute('data-visible')).toBe('true')
+    expect(preview()?.textContent).toBe(plainTextFromTemplate(literatureTemplate))
+    expect(preview()?.textContent).not.toContain('[[')
+    expect(preview()?.className).toContain('text-muted-foreground')
+    expect(preview()?.className).toContain('opacity-100')
+    expect(editor.classList.contains('opacity-0')).toBe(true)
+    expect(changeDoc).not.toHaveBeenCalled()
+
+    // Moving out fades out the preview and shows the original draft again.
+    act(() => {
+      buttons[0].dispatchEvent(new MouseEvent('mouseout', { bubbles: true }))
+    })
+    expect(preview()?.getAttribute('data-visible')).toBe('false')
+    expect(preview()?.className).toContain('opacity-0')
+    expect(editor.classList.contains('opacity-0')).toBe(false)
+    expect(editor.textContent).toBe('Existing draft')
+
+    // Hovering another option then clicking replaces the draft and clears the light preview.
+    act(() => {
+      buttons[1].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    })
+    expect(preview()?.getAttribute('data-visible')).toBe('true')
+    expect(preview()?.textContent).toBe(plainTextFromTemplate(readingTemplate))
+    act(() => {
+      buttons[1].click()
+    })
+    expect(preview()?.getAttribute('data-visible')).toBe('false')
+    expect(preview()?.className).toContain('opacity-0')
+    expect(editor.classList.contains('opacity-0')).toBe(false)
+    expect(changeDoc).toHaveBeenCalledWith(docFromTemplate(readingTemplate))
+
+    // Disabled state ignores hover previews.
+    renderPanel({ view: { canEditDraft: false }, composer: { actions: { changeDoc } } })
+    act(() => {
+      buttons[0].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    })
+    expect(preview()?.getAttribute('data-visible')).toBe('false')
   })
 
   it('keeps one editor form through first send and returns to the start only for a new conversation', () => {
@@ -2025,212 +2134,6 @@ afterEach(() => {
   vi.unstubAllGlobals()
   container.remove()
 })
-
-const notebookContinuationScenarios = [
-  'reply only',
-  'background run',
-  'completed without code-start evidence',
-  'missing run detail',
-  'settled without admission',
-  'successful Shell exit'
-] as const
-
-it.each(notebookContinuationScenarios)(
-  'shows the admitted Notebook continuation outcome for %s',
-  async (scenario) => {
-    const session: ChatSession = {
-      id: `memory-continuation-${scenario}`,
-      projectId: 'project-a',
-      title: 'Notebook continuation',
-      cwd: '/workspace',
-      status: 'idle',
-      messages: [
-        {
-          id: 'refused-prompt',
-          role: 'user',
-          content: 'Run the Notebook.',
-          status: 'complete',
-          eventIds: [],
-          createdAt: 1,
-          updatedAt: 2,
-          turnOutcome: { kind: 'completed', settledAt: 2 }
-        }
-      ],
-      createdAt: 1,
-      updatedAt: 2
-    }
-    const prompt: ChatSession['messages'][number] = {
-      id: 'continuation-prompt',
-      role: 'user',
-      content: 'Continue.',
-      status: 'complete',
-      eventIds: [],
-      createdAt: 3,
-      updatedAt: 3
-    }
-    const branchId = `message-branch-${session.id}`
-    const admission = {
-      executionId: 'continuation-execution',
-      promptMessageId: prompt.id,
-      rootFrameId: `root-frame-${session.id}`,
-      agentFrameId: `root-frame-${session.id}`,
-      messageBranchId: branchId,
-      promptRuntimeSegmentId: `runtime-segment-${session.id}`,
-      runtimeSegmentId: `runtime-segment-${session.id}`
-    }
-    const run: ReplayRunIndex = {
-      ...admission,
-      runId: 'background',
-      cellId: 'cell',
-      status: 'queued',
-      startedAt: 3,
-      kernelKind: 'repl',
-      source: 'agent'
-    }
-    const unrelated: ReplayRunIndex[] = [
-      { ...run, runId: 'old', status: 'completed', promptMessageId: 'refused-prompt' },
-      { ...run, runId: 'other-branch', status: 'completed', messageBranchId: 'other-branch' }
-    ]
-    let currentRun: ReplayRunIndex & {
-      executionStarted?: boolean
-      kernelDispatched?: boolean
-      exitCode?: number
-    } =
-      scenario === 'completed without code-start evidence'
-        ? { ...run, status: 'completed', kernelDispatched: true }
-        : run
-    const publish = (next: ChatSession): void => {
-      useSessionStore.setState({
-        sessions: [
-          {
-            ...next,
-            conversationGraph: createLinearConversationGraph({ ...next, sessionId: next.id })
-          }
-        ]
-      })
-    }
-    const MemoryConversation = (): React.JSX.Element => {
-      const activeSession = useSessionStore((state) => state.sessions[0])
-      const defaults = createPanelDefaults()
-      return <PanelHarness {...defaults} view={{ ...defaults.view, activeSession }} />
-    }
-    let rejectMemory!: (event: NotebookMemoryRejectedEvent) => void
-    window.api.notebook.onMemoryRejected = (listener) => {
-      rejectMemory = listener
-      return () => undefined
-    }
-    const notebookListeners = new Set<(event: NotebookChangedEvent) => void>()
-    window.api.notebook.onChanged = (listener) => {
-      notebookListeners.add(listener)
-      return () => notebookListeners.delete(listener)
-    }
-    const notifyNotebookChanged = (): void => {
-      for (const listener of notebookListeners)
-        listener({
-          projectId: session.projectId,
-          sessionId: session.id,
-          workspaceCwd: session.cwd,
-          dataRoot: '/data',
-          runtimeRoot: '/workspace/runtime',
-          notebookSessionRoot: '/workspace/notebook',
-          runJsonPath: '/workspace/runs.json'
-        })
-    }
-    window.api.notebook.runIndex = async () =>
-      scenario === 'reply only' ? unrelated : [...unrelated, currentRun]
-    window.api.notebook.state = vi.fn(async () => ({
-      runs: [
-        ...unrelated.map((row) => ({ ...row, executionStarted: true })),
-        ...(scenario === 'missing run detail' ? [] : [currentRun])
-      ]
-    })) as unknown as typeof window.api.notebook.state
-    const sendMessage = vi.fn(async () => {
-      publish({ ...session, messages: [...session.messages, prompt] })
-      return { sessionId: session.id, messageId: prompt.id }
-    })
-    publish(session)
-    await act(async () =>
-      root.render(
-        <>
-          <NotebookMemoryNoticeBridge projectId={session.projectId} sendMessage={sendMessage} />
-          <MemoryConversation />
-        </>
-      )
-    )
-    await act(async () =>
-      rejectMemory({
-        projectId: session.projectId,
-        sessionId: session.id,
-        messageBranchId: branchId,
-        source: 'agent',
-        refusalId: `continuation-outcome-${scenario}`,
-        memory: {
-          status: 'pressured',
-          reason: 'windows-physical-low',
-          source: 'windows-performance-info',
-          executionScope: 'windows:host',
-          checkedAt: 1
-        }
-      })
-    )
-    await act(async () =>
-      fireEvent.click(screen.getByRole('button', { name: 'Check and continue' }))
-    )
-    expect(screen.queryByRole('dialog')).toBeNull()
-    expect(screen.getByText('Continuing Notebook work…')).toBeTruthy()
-
-    const admitted: ChatSession = {
-      ...session,
-      messages: [...session.messages, prompt],
-      runtimeSessionAdmissions: scenario === 'settled without admission' ? [] : [admission]
-    }
-    await act(async () => publish(admitted))
-    expect(screen.getByText('Continuing Notebook work…')).toBeTruthy()
-    expect(screen.queryByText('Notebook execution started')).toBeNull()
-
-    const settled: ChatSession = {
-      ...admitted,
-      messages: [
-        ...session.messages,
-        { ...prompt, turnOutcome: { kind: 'completed', settledAt: 4 } }
-      ]
-    }
-    await act(async () => publish(settled))
-    const unconfirmed = 'Memory check passed. Notebook execution could not be confirmed.'
-    if (scenario === 'background run' || scenario === 'successful Shell exit') {
-      expect(screen.getByText('Continuing Notebook work…')).toBeTruthy()
-      expect(screen.queryByText('Notebook execution started')).toBeNull()
-      await act(async () => {
-        currentRun = { ...run, status: 'running' }
-        notifyNotebookChanged()
-      })
-      expect(screen.getByText('Continuing Notebook work…')).toBeTruthy()
-      expect(screen.queryByText('Notebook execution started')).toBeNull()
-      await act(async () => {
-        currentRun =
-          scenario === 'background run'
-            ? { ...run, status: 'completed', executionStarted: true }
-            : { ...run, status: 'completed', kernelKind: 'bash', exitCode: 0 }
-        notifyNotebookChanged()
-      })
-      expect(screen.getByText('Notebook execution started')).toBeTruthy()
-      await act(async () =>
-        publish({
-          ...settled,
-          runtimeSessionAdmissions: [admission, { ...admission, executionId: 'replacement' }]
-        })
-      )
-      expect(screen.queryByText('Notebook execution started')).toBeNull()
-      expect(screen.getByText(unconfirmed)).toBeTruthy()
-    } else if (scenario === 'reply only') {
-      expect(screen.getByText('Memory check passed. Notebook did not run this turn.')).toBeTruthy()
-    } else {
-      expect(screen.getByText(unconfirmed)).toBeTruthy()
-    }
-    expect(screen.queryByText('Continuing Notebook work…')).toBeNull()
-    expect(sendMessage).toHaveBeenCalledOnce()
-  }
-)
 
 describe('ConversationPanel context reset notice', () => {
   const session: ChatSession = {
@@ -5704,10 +5607,9 @@ describe('ConversationPanel composer intake', () => {
       })
 
       expect(container.querySelector('[data-testid="blocked-composer-side-chat"]')).toBeNull()
-      expect(
-        container.querySelector('[data-testid="blocking-composer-overlay"]')?.textContent
-      ).not.toContain('New side chat')
-      expectComposerCoveredByBlockingOverlay()
+      expect(container.querySelector('[data-testid="blocking-composer-overlay"]')).toBeNull()
+      expect(getComposerForm().classList.contains('invisible')).toBe(false)
+      expect(getComposerForm().hasAttribute('inert')).toBe(true)
       expect(onStartSideChat).not.toHaveBeenCalled()
     }
   )
@@ -5746,10 +5648,9 @@ describe('ConversationPanel composer intake', () => {
     })
 
     expect(container.querySelector('[data-testid="blocked-composer-side-chat"]')).toBeNull()
-    expect(
-      container.querySelector('[data-testid="blocking-composer-overlay"]')?.textContent
-    ).not.toContain('New side chat')
-    expectComposerCoveredByBlockingOverlay()
+    expect(container.querySelector('[data-testid="blocking-composer-overlay"]')).toBeNull()
+    expect(getComposerForm().classList.contains('invisible')).toBe(false)
+    expect(getComposerForm().hasAttribute('inert')).toBe(true)
     expect(onStartSideChat).not.toHaveBeenCalled()
   })
 
@@ -7458,6 +7359,55 @@ describe('ConversationPanel interrupted Session recovery', () => {
       expect(onResumeSession).toHaveBeenCalledTimes(1)
     }
   )
+
+  it('offers Resume again after identifying an unrecoverable cold Notebook turn', async () => {
+    const prompt = planOriginMessages()[0]
+    const onResumeSession = vi.fn()
+    renderPanel({
+      view: {
+        activeSession: {
+          id: 'session-cold-notebook-resume',
+          projectId: 'project-a',
+          title: 'Cold Notebook Resume',
+          cwd: '/workspace',
+          status: 'error',
+          resumeRecovery: {
+            kind: 'resume-required',
+            promptMessageId: prompt.id,
+            cause: 'notebook-authority-lost'
+          },
+          messages: [
+            {
+              ...prompt,
+              turnOutcome: {
+                kind: 'interrupted',
+                cause: 'notebook-authority-lost',
+                settledAt: 4,
+                recovery: 'resume'
+              }
+            }
+          ],
+          createdAt: 1,
+          updatedAt: 4
+        }
+      },
+      conversation: {
+        actions: { resume: onResumeSession }
+      }
+    })
+
+    const banner = container.querySelector('[data-slot="session-recovery-notice"]')
+    expect(banner?.textContent).toContain(
+      'Previous Notebook run ended after restart. Continue to start a new run.'
+    )
+    expect(
+      container.querySelector('[data-notice-action="notebook-authority-lost-confirm"]')
+    ).toBeNull()
+    const resume = container.querySelector<HTMLButtonElement>('[data-notice-action="resume"]')
+    expect(resume?.disabled).toBe(false)
+    await act(async () => resume?.click())
+    expect(onResumeSession).toHaveBeenCalledOnce()
+  })
 
   it('shows message-area progress while the Session resume is in flight', async () => {
     let resolveResume: (() => void) | undefined
@@ -10983,6 +10933,7 @@ it.each(['question', 'delegated question', 'plan', 'permission', 'delegated perm
   'does not reactivate an imported historical %s',
   async (kind) => {
     window.api.researchVideo = {
+      start: vi.fn(),
       status: vi.fn().mockResolvedValue({})
     } as unknown as typeof window.api.researchVideo
     const activeSession: ChatSession = {
@@ -11055,6 +11006,7 @@ it.each(['question', 'delegated question', 'plan', 'permission', 'delegated perm
     expect(importedHistory?.textContent).not.toContain('Imported on')
     expect(importedHistory?.textContent).toContain('View replay')
     expect(importedHistory?.textContent).toContain('Generate research film')
+    expect(window.api.researchVideo.start).not.toHaveBeenCalled()
     expect(getConversationHeader().textContent).not.toContain('Generate research film')
     expect(getConversationHeader().querySelector('[aria-label="Play research film"]')).toBeNull()
     expect(importedHistory?.textContent).toContain('Fork to continue')

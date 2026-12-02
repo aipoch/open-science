@@ -9,13 +9,13 @@ import { anonymousExteriorZeroOutline } from './fixtures/exterior-zero-outline.m
 import { resolve } from './paths'
 
 const resource = (name: string) => import(pathToFileURL(resolve(`resources/${name}.mjs`)).href)
-const group = await resource('literature-pdf-figure-native-group')
-const profile = await resource('literature-pdf-native-figure-recovery-profile')
-const { associateFigures } = await resource('literature-pdf-association')
-const { collectTableRules } = await resource('literature-pdf-graphics')
-const { tableTextToken } = await resource('literature-pdf-orientation')
-const { matchNativeFigureRenderContext } = await resource('literature-pdf-render-bounds')
-const { renderPdfCrop } = await resource('literature-pdf-crop')
+const group = await resource('figure/native/group')
+const profile = await resource('paint/native-figure-recovery-profile')
+const { associateFigures } = await resource('figure/association')
+const { collectTableRules } = await resource('paint/graphics')
+const { tableTextToken } = await resource('shared/orientation')
+const { matchNativeFigureRenderContext } = await resource('paint/render-bounds')
+const { renderPdfCrop } = await resource('shared/crop')
 
 async function inspect(fault = '', accepted = true) {
   const f = fault.startsWith('zero-outline')

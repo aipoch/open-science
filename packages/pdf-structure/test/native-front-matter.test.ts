@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 
 const { isNativeFrontMatterRegion } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-front-matter.mjs')).href
+  pathToFileURL(resolve('resources/shared/front-matter.mjs')).href
 )
 
 const token = (text: string, x: number, y: number, width = 80) => ({

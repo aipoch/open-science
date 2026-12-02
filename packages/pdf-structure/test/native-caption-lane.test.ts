@@ -6,10 +6,10 @@ const { anonymousCaptionLane } = await import(
   pathToFileURL(resolve('test/fixtures/native-caption-lane.mjs')).href
 )
 const { recoverNativeCaptionLane } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
 const { recoverNativeTaggedRasterCaption } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-caption-lane.mjs')).href
+  pathToFileURL(resolve('resources/caption/native-caption-lane.mjs')).href
 )
 
 function taggedRasterCaption(): ReturnType<typeof JSON.parse> {
@@ -361,11 +361,11 @@ const { anonymousThreeRailTable } = await import(
   pathToFileURL(resolve('test/fixtures/native-caption-lane.mjs')).href
 )
 const { recoverNativeClosedTableBorder } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-caption-lane.mjs')).href
+  pathToFileURL(resolve('resources/caption/native-caption-lane.mjs')).href
 )
 const { OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs')
 const { nativeClosedProgramInkPacket } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
 it('separates adjacent native caption baselines bridged by complete subscript and superscript sources', async () => {
   const rows: (string | number)[][] = [
@@ -466,7 +466,7 @@ it('refuses two complete native sources with the same ambiguous row start', asyn
   expect(await recoverNativeCaptionLane(f.args)).toBeUndefined()
 })
 const { nativeCaptionLaneAnchors } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-caption-lane.mjs')).href
+  pathToFileURL(resolve('resources/caption/native-caption-lane.mjs')).href
 )
 it('retains a single native model frame and its original owner without changing table data', () => {
   const f = anonymousThreeRailTable(),
@@ -540,7 +540,7 @@ it('binds the original figure owner through caption PNG loading', async () => {
 const {
   proveNativeMathematicalCaptionAssociation: proveMathematicalCaption,
   commitNativeMathematicalCaptionAssociation: commitMathematicalCaption
-} = await import(pathToFileURL(resolve('resources/literature-pdf-native-caption-lane.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/caption/native-caption-lane.mjs')).href)
 
 function anonymousMathematicalCaption(): ReturnType<typeof JSON.parse> {
   type Evidence = ReturnType<typeof JSON.parse>
@@ -707,7 +707,7 @@ const {
   associateTableCaptions: associateNativeFooter,
   getNativeTableFooterNotes,
   nativeTableFooterAssociationCurrent
-} = await import(pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/figure/association.mjs')).href)
 
 function anonymousTerminalTableFooter(): ReturnType<typeof JSON.parse> {
   const title = 'Table 1: Result.',

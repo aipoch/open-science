@@ -6,7 +6,6 @@ import { ScheduleCardsProvider } from './schedules/ScheduleMessageCard'
 import { ResearchVideoButton } from '../../components/research-video-button'
 import type { TFunction } from 'i18next'
 import { ComposerNoticeSlot } from '@/components/notices/ComposerNoticeSlot'
-import { NotebookMemoryContinuationNotice } from './NotebookMemoryNoticeBridge'
 import type { SessionWriteIssue } from '@/lib/session-persistence/session-write-recovery'
 import { useComposerNotices } from '@/lib/composer-notice/use-composer-notices'
 import {
@@ -184,14 +183,17 @@ import { BookmarksPopover } from './bookmarks/BookmarksPopover'
 import { useBookmarks } from './bookmarks/bookmark-context'
 import { FOCUS_COMPOSER_EVENT } from './composer-focus-events'
 import { ComposerEditor } from './composer/ComposerEditor'
+import type { ComposerEditorHandle } from './composer/ComposerEditor'
 import {
   appendArtifactMention,
+  docFromTemplate,
   docFromText,
   docFromMessageParts,
   docToSkillIds,
   docToText,
   pastedTextAttachmentDomId,
   pastedTextPreviewName,
+  plainTextFromTemplate,
   type ComposerPastedTextNode
 } from './composer/composer-doc'
 import { type SessionReportSubject } from './error-report'
@@ -851,13 +853,10 @@ const ConversationPanel = ({
     )
     return () => animation?.cancel()
   }, [isNewConversation])
+  const [hoveredResearchPrompt, setHoveredResearchPrompt] = useState<string | null>(null)
   const insertResearchPrompt = (prompt: string): void => {
-    const hasContent = draftDoc.nodes.some((node) => node.type !== 'text' || node.text.trim())
-    onValidatedDraftDocChange(
-      hasContent
-        ? { ...draftDoc, nodes: [...draftDoc.nodes, { type: 'text', text: `\n\n${prompt}` }] }
-        : docFromText(prompt)
-    )
+    setHoveredResearchPrompt(null)
+    onValidatedDraftDocChange(docFromTemplate(prompt))
     window.dispatchEvent(new CustomEvent(FOCUS_COMPOSER_EVENT))
   }
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -876,6 +875,7 @@ const ConversationPanel = ({
   const [isContextWindowOpen, setIsContextWindowOpen] = useState(false)
   const [reportDialogEpoch, setReportDialogEpoch] = useState(0)
   const [composerRestoreFocusRequest, setComposerRestoreFocusRequest] = useState<number>()
+  const composerEditorHandleRef = useRef<ComposerEditorHandle>(null)
   const [agentControlsOpenRequest, setAgentControlsOpenRequest] = useState(0)
   const [specialistNoticeTarget, setSpecialistNoticeTarget] = useState<{
     sessionId: string
@@ -1396,8 +1396,8 @@ const ConversationPanel = ({
   const blockingInteraction = permissionInApplicationDialog
     ? visibleBlockingInteraction
     : (actionability?.blockingInteraction ?? visibleBlockingInteraction)
-  const hasPendingPermission = blockingInteraction === 'permission'
-  const hasPendingCredential = blockingInteraction === 'credential'
+  const hasPendingPermission = visibleBlockingInteraction === 'permission'
+  const hasPendingCredential = visibleBlockingInteraction === 'credential'
   const delegatedQuestion = projectDelegatedQuestionQueue(activeSession)[0]
   const packageOperation = usePackageOperationStore((state) => state.operation)
   const packageLocked = sessionExportLocked(packageOperation, activeSession)
@@ -1407,6 +1407,11 @@ const ConversationPanel = ({
   )
   const ordinaryComposerBlocked = Boolean(
     blockingInteraction || packageLocked || authenticationRequired || imageComposerActive
+  )
+  // Session wait state and request data arrive separately. Keep the draft in view and inert
+  // until an actual card can take its place.
+  const ordinaryComposerCovered = Boolean(
+    visibleBlockingInteraction || packageLocked || authenticationRequired || imageComposerActive
   )
   const pendingChoiceQuestions = resolveAgentUserChoiceQuestions(
     pendingElicitationRequest?.fields ?? pendingElicitation?.fields ?? []
@@ -1423,7 +1428,7 @@ const ConversationPanel = ({
     elicitationPresentation.key === elicitationPresentationKey && elicitationPresentation.collapsed
   const canRevealElicitation = Boolean(
     pendingChoiceQuestions &&
-    blockingInteraction === 'elicitation' &&
+    visibleBlockingInteraction === 'elicitation' &&
     !pendingElicitation?.continuationRecovery &&
     !authenticationRequired &&
     !packageLocked
@@ -1676,11 +1681,13 @@ const ConversationPanel = ({
       return
     }
     if (!canEditDraft || !effectiveCanSend || authenticationRequired) return
-    if (docToText(draftDoc).trim() === '/setup-wsl') {
+    const flushedDoc = composerEditorHandleRef.current?.flush()
+    if (docToText(flushedDoc ?? draftDoc).trim() === '/setup-wsl') {
       void handleWslSetupCommand()
       return
     }
-    onSendMessage(docToSkillIds(draftDoc))
+    if (flushedDoc) onSendMessage(docToSkillIds(flushedDoc))
+    else onSendMessage(docToSkillIds(draftDoc))
   }
 
   // The "Your files" menu appends a linked-folder mention straight into the owned draft doc (the
@@ -1692,7 +1699,8 @@ const ConversationPanel = ({
 
   const handleBranchInNewSession = (): void => {
     if (!effectiveCanSend || !onBranchInNewSession || !canBranchInNewSession) return
-    onBranchInNewSession(docToSkillIds(draftDoc))
+    const flushedDoc = composerEditorHandleRef.current?.flush()
+    onBranchInNewSession(docToSkillIds(flushedDoc ?? draftDoc))
   }
 
   const respondToPendingPlan = async (
@@ -1769,7 +1777,8 @@ const ConversationPanel = ({
 
   const handlePlanFirst = (): void => {
     if (!canPlanFirst) return
-    onPlanFirst(docToSkillIds(draftDoc))
+    const flushedDoc = composerEditorHandleRef.current?.flush()
+    onPlanFirst(docToSkillIds(flushedDoc ?? draftDoc))
   }
 
   const sendsSideChatDraft = hasSideChatDraft && canStartSideChat
@@ -1781,6 +1790,7 @@ const ConversationPanel = ({
   const handleSideChat = (): void => {
     if (!canOpenSideChat) return
     if (sendsSideChatDraft) {
+      composerEditorHandleRef.current?.flush()
       onStartSideChat(promptOptimization.sent)
     } else sideChatController.createDraft?.()
   }
@@ -2108,10 +2118,10 @@ const ConversationPanel = ({
               {isNewConversation && (
                 <NewConversationStart
                   onStartResearch={canEditDraft ? insertResearchPrompt : undefined}
+                  onPreviewResearch={canEditDraft ? setHoveredResearchPrompt : undefined}
                 />
               )}
               <div className="px-1 md:px-3">
-                <NotebookMemoryContinuationNotice session={activeSession} />
                 <ComposerNoticeSlot
                   draftConflict={
                     composerError === DISCUSSION_DRAFT_CONFLICT
@@ -2270,7 +2280,7 @@ const ConversationPanel = ({
                       notebookReference || messageQueue.items.length > 0 || hasBookmarkEntry
                         ? 'relative -mb-8 min-h-[68px] items-start rounded-2xl bg-bg-200 pt-1 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-1 motion-safe:duration-200 motion-safe:ease-out'
                         : 'mb-2 min-h-9 items-center rounded-lg border border-border-200 bg-bg-000 shadow-card',
-                      ordinaryComposerBlocked && 'invisible pointer-events-none'
+                      ordinaryComposerCovered && 'invisible pointer-events-none'
                     )}
                   >
                     {activeSession &&
@@ -2339,7 +2349,7 @@ const ConversationPanel = ({
                     )}
                   />
 
-                  {ordinaryComposerBlocked &&
+                  {visibleBlockingInteraction &&
                   !imageComposerActive &&
                   (!authenticationRequired || pendingElicitation?.continuationRecovery) ? (
                     <div
@@ -2575,7 +2585,7 @@ const ConversationPanel = ({
                         inert={ordinaryComposerBlocked || undefined}
                         className={cn(
                           'relative z-10 flex flex-col gap-2 rounded-2xl border border-border-200 bg-bg-000 px-3 py-2',
-                          ordinaryComposerBlocked && 'invisible pointer-events-none'
+                          ordinaryComposerCovered && 'invisible pointer-events-none'
                         )}
                         data-specialist-color={specialistComposerColor}
                         onSubmit={(event) => event.preventDefault()}
@@ -3163,6 +3173,7 @@ const ConversationPanel = ({
                           <div className="relative min-w-0 flex-1">
                             {/* Draft editing waits for persistence hydration to avoid targeting the wrong session. */}
                             <ComposerEditor
+                              editorHandleRef={composerEditorHandleRef}
                               className={isNewConversation ? 'min-h-20' : undefined}
                               doc={draftDoc}
                               onDocChange={onValidatedDraftDocChange}
@@ -3190,6 +3201,11 @@ const ConversationPanel = ({
                                   shortcut: globalSearchShortcut
                                 }
                               )}
+                              previewText={
+                                isNewConversation && canEditDraft && hoveredResearchPrompt
+                                  ? plainTextFromTemplate(hoveredResearchPrompt)
+                                  : undefined
+                              }
                               ariaLabel={t('Ask anything')}
                               allowedSkillIds={allowedSkillIds}
                               onSelectWslSetup={() => void handleWslSetupCommand()}

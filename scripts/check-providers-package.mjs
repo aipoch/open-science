@@ -136,12 +136,13 @@ for (const entry of ['/local', '/classification', '/providers', '/catalog', '/pa
   await assert.rejects(import('@aipoch/providers' + entry), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' })
 }
 for (const name of ['getVendorModelIds','getVendorModelContextWindow','vendorHasRegions','isVendorModelResponsesSupported','TYPESAFE_MODEL_ID']) assert.equal(Object.hasOwn(providers,name),false)
-for (const name of ['resolveMessagesUrl','resolveResponsesUrl']) assert.equal(Object.hasOwn(protocol,name),false)
+assert.equal(Object.hasOwn(protocol,'resolveResponsesUrl'),false)
 assert.deepEqual(Object.keys(protocol).filter(name=>/anthropic|openai/i.test(name)), [])
 assert.equal(providers.getOfficialVendor('openai')?.id, 'openai')
 assert.deepEqual(providers.resolveVendorApiEndpoints('openai'), ['responses'])
 assert.equal(transport.isSecureProviderUrl(new URL('http://example.test')), false)
 assert.equal(protocol.resolveChatCompletionsUrl({ baseUrl: 'https://example.test/proxy' }), 'https://example.test/proxy/v1/chat/completions')
+assert.equal(protocol.resolveMessagesUrl('https://example.test/proxy/v1/messages/?tenant=a'), 'https://example.test/proxy/v1/messages?tenant=a')
 assert.equal(protocol.convertResponsesRequest({body:{input:'Hello'}, model:'model'}).model, 'model')
 assert.deepEqual(protocol.normalizeChatCompletionsUsage({prompt_tokens: 10, completion_tokens: 2, prompt_tokens_details: {cached_tokens: 3}}), {inputTokens:7,cacheTokens:3,cachedReadTokens:3,cachedWriteTokens:0,outputTokens:2})
 const config: client.ProviderConfiguration = {id:'custom',textGeneration:{protocol:'chat-completions',url:'http://127.0.0.1:9090/v1/chat/completions'}}

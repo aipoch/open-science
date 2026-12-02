@@ -318,14 +318,7 @@ export class NotebookNetworkAudit {
   private timer?: ReturnType<typeof setInterval>
   constructor(
     private readonly root: string,
-    private readonly options: {
-      now?: () => number
-      schedule?: boolean
-      resolveNames?: (
-        projectId: string,
-        sessionId: string
-      ) => Promise<{ projectName?: string; sessionName?: string }>
-    } = {}
+    private readonly options: { now?: () => number; schedule?: boolean } = {}
   ) {
     this.ready = this.initialize().catch(() => {
       this.failure = true
@@ -393,7 +386,10 @@ export class NotebookNetworkAudit {
       await rm(temp, { force: true })
     }
   }
-  record(data: NotebookNetworkAuditData): void {
+  record(
+    data: NotebookNetworkAuditData,
+    resolveNames?: () => Promise<{ projectName?: string; sessionName?: string }>
+  ): void {
     if (this.pending >= 10000) {
       this.failure = true
       this.integrityFailure = true
@@ -412,7 +408,7 @@ export class NotebookNetworkAudit {
       data: projectNetworkAuditData(data)
     }
     this.pending++
-    const names = this.options.resolveNames?.(data.projectId, data.sessionId).catch(() => undefined)
+    const names = resolveNames?.().catch(() => undefined)
     this.queue = this.queue
       .then(async () => {
         const snapshot = await names
@@ -543,17 +539,7 @@ const stores = new Map<string, NotebookNetworkAudit>()
 export function notebookNetworkAudit(root: string): NotebookNetworkAudit {
   let store = stores.get(root)
   if (!store) {
-    store = new NotebookNetworkAudit(root, {
-      resolveNames: async (projectId, sessionId) => {
-        const { getProjectDbClient } = await import('../projects/prisma-client')
-        const db = await getProjectDbClient(root)
-        const project = await db.project.findUnique({
-          where: { id: projectId },
-          select: { name: true, sessions: { where: { id: sessionId }, select: { title: true } } }
-        })
-        return { projectName: project?.name, sessionName: project?.sessions[0]?.title }
-      }
-    })
+    store = new NotebookNetworkAudit(root)
     stores.set(root, store)
   }
   return store

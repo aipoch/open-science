@@ -9,6 +9,8 @@ import {
   useSessionStore
 } from '@/stores/session-store'
 import type { TextAnnotation } from '../../../../shared/annotations'
+import type { NotebookExecutionRefusal } from '../../../../shared/execution-recovery'
+import type { NotebookProjectActivity } from '../../../../shared/notebook'
 import {
   createInitialPreviewWorkbenchState,
   usePreviewWorkbenchStore
@@ -26,6 +28,14 @@ import {
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const textDoc = (text: string): ComposerDoc => ({ nodes: [{ type: 'text', text }] })
+
+const refusalAtOrder = (order: number): NotebookExecutionRefusal => ({
+  projectId: 'project-a',
+  sessionId: 'session-a',
+  generation: 'backend-a',
+  refusalId: `refusal-${order}`,
+  order
+})
 
 const quotedAnnotation = (): TextAnnotation => ({
   id: 'annotation-side-chat',
@@ -187,7 +197,9 @@ const options = (
       sendMessage: vi.fn(() => Promise.resolve({ sessionId: 'session-a', messageId: 'message-a' })),
       resendEditedMessage: vi.fn(() => Promise.resolve(true)),
       cancelRun: vi.fn(() => Promise.resolve()),
-      resumeInterruptedSession: vi.fn(() => Promise.resolve()),
+      resumeInterruptedSession: vi.fn(() =>
+        Promise.resolve({ continued: true, resumeRecovery: undefined })
+      ),
       ensureSessionReady: vi.fn(() => Promise.resolve())
     },
     sideChatOpen: false,
@@ -293,10 +305,165 @@ afterEach(() => {
   for (const hook of mounted.splice(0)) hook.unmount()
   usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
   sessionStorage.clear()
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
 describe('workspace conversation controller', () => {
+  it('turns a confirmed cold Notebook Resume into a new message without touching the draft', async () => {
+    vi.stubGlobal('api', {
+      notebook: {
+        getProjectActivity: async () => ({
+          kernels: [],
+          backgroundRuns: [],
+          executionRefusals: [refusalAtOrder(1)]
+        })
+      }
+    })
+    const recovered = session({
+      status: 'error',
+      resumeRecovery: {
+        kind: 'resume-required',
+        promptMessageId: 'message-user-a',
+        cause: 'notebook-authority-lost'
+      }
+    })
+    const input = options({ activeSession: recovered })
+    const hook = renderWithComposer(input)
+    mounted.push(hook)
+    act(() => hook.composer.current.actions.changeDoc(textDoc('Keep this unsent draft')))
+    input.runtime.resumeInterruptedSession = vi.fn(async () => ({
+      continued: false,
+      resumeRecovery: recovered.resumeRecovery
+    }))
+
+    expect(hook.composer.current.view.doc).toEqual(textDoc('Keep this unsent draft'))
+    expect(hook.result.current.availability.submit).toBe(true)
+    await act(async () => hook.result.current.actions.resume())
+
+    expect(input.runtime.resumeInterruptedSession).toHaveBeenCalledOnce()
+    expect(input.runtime.sendMessage).toHaveBeenCalledOnce()
+    expect(input.runtime.sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: recovered.id,
+        projectId: recovered.projectId,
+        text: 'Continue the current task.',
+        requireExistingSession: true
+      })
+    )
+    expect(hook.composer.current.view.doc).toEqual(textDoc('Keep this unsent draft'))
+  })
+
+  it('does not automatically send a new message after an ordinary Resume', async () => {
+    const input = options()
+    const hook = renderWithComposer(input)
+    mounted.push(hook)
+
+    await act(async () => hook.result.current.actions.resume())
+
+    expect(input.runtime.resumeInterruptedSession).toHaveBeenCalledOnce()
+    expect(input.runtime.sendMessage).not.toHaveBeenCalled()
+  })
+
+  it('finishes the same cold Resume click when Notebook authority loss arrives after admission', async () => {
+    let publish!: (refusal: NotebookExecutionRefusal) => void
+    vi.stubGlobal('api', {
+      notebook: {
+        getProjectActivity: async () => ({
+          kernels: [],
+          backgroundRuns: [],
+          executionRefusals: []
+        }),
+        onExecutionRefused: (listener: typeof publish) => {
+          publish = listener
+          return vi.fn()
+        }
+      }
+    })
+    const cold = session({
+      status: 'error',
+      resumeRecovery: {
+        kind: 'resume-required',
+        promptMessageId: 'message-user-a',
+        cause: 'app-restart'
+      }
+    })
+    const input = options({ activeSession: cold })
+    const hook = renderWithComposer(input)
+    mounted.push(hook)
+    act(() => hook.composer.current.actions.changeDoc(textDoc('Keep this unsent draft')))
+    let pending!: Promise<void>
+    await act(async () => {
+      pending = hook.result.current.actions.resume()
+      await Promise.resolve()
+      void hook.result.current.actions.resume()
+    })
+    expect(input.runtime.sendMessage).not.toHaveBeenCalled()
+    const stopped = {
+      ...cold,
+      resumeRecovery: { ...cold.resumeRecovery!, cause: 'notebook-authority-lost' as const }
+    }
+    publish(refusalAtOrder(2))
+    hook.rerender({
+      ...input,
+      activeSession: stopped,
+      promptInFlightSessionIds: [cold.id]
+    })
+    expect(input.runtime.sendMessage).not.toHaveBeenCalled()
+    await act(async () => {
+      hook.rerender({ ...input, activeSession: stopped })
+      await Promise.resolve()
+    })
+    expect(input.runtime.sendMessage).toHaveBeenCalledOnce()
+    expect(input.runtime.sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        notebookSubmission: {
+          refusalId: 'refusal-2',
+          sessionId: cold.id,
+          messageBranchId: undefined
+        }
+      })
+    )
+    await pending
+    expect(input.runtime.resumeInterruptedSession).toHaveBeenCalledOnce()
+    expect(hook.composer.current.view.doc).toEqual(textDoc('Keep this unsent draft'))
+  })
+
+  it.each(['cancelled', 'connection-lost', 'success', 'selection-change', 'unmount'] as const)(
+    'does not send a cold Resume follow-up after %s',
+    async (outcome) => {
+      const cold = session({
+        status: 'error',
+        resumeRecovery: {
+          kind: 'resume-required',
+          promptMessageId: 'message-user-a',
+          cause: 'app-restart'
+        }
+      })
+      const input = options({ activeSession: cold })
+      const hook = renderWithComposer(input)
+      let pending!: Promise<void>
+      await act(async () => {
+        pending = hook.result.current.actions.resume()
+        await Promise.resolve()
+      })
+      if (outcome === 'unmount') hook.unmount()
+      else {
+        mounted.push(hook)
+        const terminal = session({
+          ...(outcome === 'selection-change' ? { id: 'session-b' } : {}),
+          resumeRecovery:
+            outcome === 'cancelled' || outcome === 'connection-lost'
+              ? { ...cold.resumeRecovery!, cause: outcome }
+              : undefined
+        })
+        hook.rerender({ ...input, activeSession: terminal })
+      }
+      await pending
+      expect(input.runtime.sendMessage).not.toHaveBeenCalled()
+    }
+  )
+
   it.each(['direct', 'queued'] as const)(
     'consumes an existing Session body selection after %s admission and keeps the next message native',
     async (path) => {
@@ -1162,6 +1329,72 @@ describe('workspace conversation controller', () => {
     expect(latestComposer.actions.setError).toHaveBeenCalledWith('Provider admission failed')
   })
 
+  it('uses the latest backend refusal when a new draft is submitted after renderer reload', async () => {
+    const activeSession = { ...runningSession(), status: 'idle' as const }
+    const input = options({ activeSession })
+    const activity = Promise.withResolvers<NotebookProjectActivity>()
+    let publish!: (refusal: NotebookExecutionRefusal) => void
+    vi.stubGlobal('api', {
+      notebook: {
+        getProjectActivity: vi.fn(() => activity.promise),
+        onExecutionRefused: (listener: typeof publish) => {
+          publish = listener
+          return vi.fn()
+        }
+      }
+    })
+    const hook = renderController(input)
+    mounted.push(hook)
+    publish(refusalAtOrder(2))
+    publish(refusalAtOrder(1))
+    activity.resolve({ kernels: [], backgroundRuns: [], executionRefusals: [refusalAtOrder(1)] })
+    await act(async () => hook.result.current.actions.submit.draft({ forcedSkillIds: [] }))
+    expect(input.runtime.sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        notebookSubmission: {
+          refusalId: 'refusal-2',
+          sessionId: 'session-a',
+          messageBranchId: 'branch-a'
+        }
+      })
+    )
+  })
+
+  it('retries refusal hydration after a transient failure without waiting for a new event', async () => {
+    const input = options()
+    const getProjectActivity = vi
+      .fn<() => Promise<NotebookProjectActivity>>()
+      .mockRejectedValueOnce(new Error('Transport reconnecting'))
+      .mockResolvedValue({
+        kernels: [],
+        backgroundRuns: [],
+        executionRefusals: [refusalAtOrder(1)]
+      })
+    vi.stubGlobal('api', {
+      notebook: { getProjectActivity }
+    })
+    vi.useFakeTimers()
+    try {
+      const hook = renderController(input)
+      mounted.push(hook)
+      await act(async () => undefined)
+      expect(getProjectActivity).toHaveBeenCalledOnce()
+      await act(async () => vi.advanceTimersByTimeAsync(1_000))
+      expect(getProjectActivity).toHaveBeenCalledTimes(2)
+      await act(async () => hook.result.current.actions.submit.draft({ forcedSkillIds: [] }))
+      expect(input.runtime.sendMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          notebookSubmission: expect.objectContaining({
+            refusalId: 'refusal-1',
+            sessionId: 'session-a'
+          })
+        })
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('branches from a completed Agent Message without consuming the composer draft', async () => {
     const input = options()
     const hook = renderController(input)
@@ -1705,19 +1938,43 @@ describe('workspace conversation controller', () => {
     expect(input.runtime.sendMessage).not.toHaveBeenCalled()
   })
 
-  it('captures the active Session Specialist when queueing', async () => {
+  it('freezes the active Session Specialist and refusal at the queue submit gesture', async () => {
     let currentSession = { ...runningSession(), specialistId: 'specialist-a' }
     const input = options({ activeSession: currentSession, getSession: () => currentSession })
+    let publish!: (refusal: NotebookExecutionRefusal) => void
+    vi.stubGlobal('api', {
+      notebook: {
+        onExecutionRefused: (listener: typeof publish) => {
+          publish = listener
+          return vi.fn()
+        }
+      }
+    })
     const hook = renderController(input)
     mounted.push(hook)
 
+    publish(refusalAtOrder(1))
+    const captureSend = vi.mocked(input.composer.lifecycle.captureSend)
+    const captureSnapshot = captureSend.getMockImplementation()!
+    captureSend.mockImplementationOnce(() => {
+      publish(refusalAtOrder(2))
+      return captureSnapshot()
+    })
     act(() => hook.result.current.actions.submit.draft({ forcedSkillIds: [] }))
+    publish(refusalAtOrder(3))
     currentSession = { ...currentSession, status: 'idle' }
     hook.rerender({ ...input, activeSession: currentSession, getSession: () => currentSession })
 
     await vi.waitFor(() => expect(input.runtime.sendMessage).toHaveBeenCalledOnce())
     expect(input.runtime.sendMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ specialistId: 'specialist-a' })
+      expect.objectContaining({
+        specialistId: 'specialist-a',
+        notebookSubmission: {
+          refusalId: 'refusal-1',
+          sessionId: currentSession.id,
+          messageBranchId: 'branch-a'
+        }
+      })
     )
   })
 

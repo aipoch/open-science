@@ -25,18 +25,16 @@ import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { resolve } from './paths'
 const resource = (name: string) => pathToFileURL(resolve(`resources/${name}.mjs`)).href
 const { findNativeAlgorithmCandidates, acceptsNativeScopedAlgorithmPng } = await import(
-  resource('literature-pdf-algorithm-native-body')
+  resource('display/algorithm-native-body')
 )
-const { collectGraphicsBounds, collectTableRules } = await import(
-  resource('literature-pdf-graphics')
-)
-const { projectPdfTextLines } = await import(resource('literature-pdf-caption-group'))
+const { collectGraphicsBounds, collectTableRules } = await import(resource('paint/graphics'))
+const { projectPdfTextLines } = await import(resource('caption/group'))
 const {
   recordPaintedOperationBounds,
   captureNativeFigureRenderContext,
   matchNativeFigureRenderContext
-} = await import(resource('literature-pdf-render-bounds'))
-const { renderPdfCrop } = await import(resource('literature-pdf-crop'))
+} = await import(resource('paint/render-bounds'))
+const { renderPdfCrop } = await import(resource('shared/crop'))
 
 // Two anonymous three-rule frames, with no paper text, identifiers or model output.
 async function fixturePdf(fault = '') {

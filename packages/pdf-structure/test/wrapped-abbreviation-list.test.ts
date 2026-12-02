@@ -3,7 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 const { refineTable, hasTableEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 it('keeps a native abbreviation list with a wrapped definition in its own row', () => {
   const x = readPdfFixture(

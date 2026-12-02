@@ -1,5 +1,9 @@
 import { EventEmitter } from 'node:events'
-import { registerFindOverlayOwner, resolveFindOverlayOwner } from './find-overlay-registry'
+import {
+  registerFindOverlayOwner,
+  repositionFindOverlay,
+  resolveFindOverlayOwner
+} from './find-overlay-registry'
 
 import { describe, expect, it, vi, type Mock } from 'vitest'
 
@@ -17,6 +21,11 @@ import {
 describe('computeOverlayBounds', () => {
   it('anchors the bar to the top-right of the content area with a margin', () => {
     expect(computeOverlayBounds(1000)).toEqual({ x: 572, y: 8, width: 420, height: 40 })
+  })
+
+  it('offsets the bar below a top chrome inset such as the Windows titlebar', () => {
+    expect(computeOverlayBounds(1000, 36)).toEqual({ x: 572, y: 44, width: 420, height: 40 })
+    expect(computeOverlayBounds(1000, -10)).toEqual({ x: 572, y: 8, width: 420, height: 40 })
   })
 
   it('shrinks the width when the window is narrower than the preferred bar', () => {
@@ -37,6 +46,7 @@ type FindOverlayTestFakes = {
     webContents: { loadFile: Mock; send: Mock; focus: Mock; close: Mock; isDestroyed: Mock }
     setBounds: Mock
     setBackgroundColor: Mock
+    setBorderRadius: Mock
     setVisible: Mock
   }
   mainWindow: {
@@ -52,7 +62,7 @@ type FindOverlayTestFakes = {
   manager: FindOverlayManager
 }
 
-const createFakes = (): FindOverlayTestFakes => {
+const createFakes = (opts?: { getTopInset?: () => number }): FindOverlayTestFakes => {
   const view = {
     webContents: {
       loadFile: vi.fn(() => Promise.resolve()),
@@ -63,6 +73,7 @@ const createFakes = (): FindOverlayTestFakes => {
     },
     setBounds: vi.fn(),
     setBackgroundColor: vi.fn(),
+    setBorderRadius: vi.fn(),
     setVisible: vi.fn()
   }
   const mainWindow = {
@@ -80,6 +91,7 @@ const createFakes = (): FindOverlayTestFakes => {
     createView,
     preloadPath: PRELOAD_PATH,
     overlayHtmlPath: HTML_PATH,
+    getTopInset: opts?.getTopInset,
     registerOwner
   })
   return { view, mainWindow, createView, registerOwner, manager }
@@ -125,7 +137,8 @@ describe('find overlay manager', () => {
     })
     expect(view.webContents.loadFile).toHaveBeenCalledWith(HTML_PATH)
     expect(mainWindow.contentView.addChildView).toHaveBeenCalledWith(view)
-    expect(view.setBackgroundColor).toHaveBeenCalledWith('#fafaf8')
+    expect(view.setBackgroundColor).toHaveBeenCalledWith('#ffffff')
+    expect(view.setBorderRadius).toHaveBeenCalledWith(10)
     expect(view.setBounds).toHaveBeenCalledWith({ x: 572, y: 8, width: 420, height: 40 })
     expect(view.setVisible).toHaveBeenLastCalledWith(true)
     expect(view.webContents.focus).toHaveBeenCalledTimes(1)
@@ -181,7 +194,7 @@ describe('find overlay manager', () => {
       theme: 'dark',
       followsSystem: false
     })
-    expect(view.setBackgroundColor).toHaveBeenLastCalledWith('#1a1a18')
+    expect(view.setBackgroundColor).toHaveBeenLastCalledWith('#26251f')
   })
 
   it('updates an open overlay appearance without refocusing or signaling show', async () => {
@@ -199,7 +212,7 @@ describe('find overlay manager', () => {
       theme: 'dark',
       followsSystem: false
     })
-    expect(view.setBackgroundColor).toHaveBeenLastCalledWith('#1a1a18')
+    expect(view.setBackgroundColor).toHaveBeenLastCalledWith('#26251f')
   })
 
   it('caches appearance updates while hidden without sending to the overlay', () => {
@@ -209,7 +222,7 @@ describe('find overlay manager', () => {
 
     expect(view.webContents.send).not.toHaveBeenCalled()
     manager.open()
-    expect(view.setBackgroundColor).toHaveBeenCalledWith('#1a1a18')
+    expect(view.setBackgroundColor).toHaveBeenCalledWith('#26251f')
   })
 
   it('disposes a view whose page fails to load and creates a fresh view on retry', async () => {
@@ -323,6 +336,118 @@ describe('find overlay manager', () => {
     expect(() => manager.destroy()).not.toThrow()
     expect(mainWindow.listenerCount('resize')).toBe(0)
   })
+
+  it('offsets the overlay below getTopInset and repositions on fullscreen transitions', async () => {
+    let fullScreen = false
+    const mainWindow = Object.assign(new EventEmitter(), {
+      contentView: { addChildView: vi.fn(), removeChildView: vi.fn() },
+      isDestroyed: () => false,
+      getContentBounds: () => ({ width: 1000, height: 800 }),
+      webContents: { focus: vi.fn(), send: vi.fn(), stopFindInPage: vi.fn() }
+    })
+    const view = {
+      webContents: {
+        loadFile: vi.fn(() => Promise.resolve()),
+        send: vi.fn(),
+        focus: vi.fn(),
+        close: vi.fn(),
+        isDestroyed: vi.fn(() => false)
+      },
+      setBounds: vi.fn(),
+      setBackgroundColor: vi.fn(),
+      setBorderRadius: vi.fn(),
+      setVisible: vi.fn()
+    }
+    const manager = createFindOverlayManager({
+      mainWindow,
+      createView: () => view,
+      preloadPath: PRELOAD_PATH,
+      overlayHtmlPath: HTML_PATH,
+      getTopInset: () => (fullScreen ? 0 : 36)
+    })
+
+    manager.open()
+    await Promise.resolve()
+    expect(view.setBounds).toHaveBeenLastCalledWith({ x: 572, y: 44, width: 420, height: 40 })
+
+    fullScreen = true
+    mainWindow.emit('enter-full-screen')
+    expect(view.setBounds).toHaveBeenLastCalledWith({ x: 572, y: 8, width: 420, height: 40 })
+
+    fullScreen = false
+    mainWindow.emit('leave-full-screen')
+    expect(view.setBounds).toHaveBeenLastCalledWith({ x: 572, y: 44, width: 420, height: 40 })
+
+    manager.destroy()
+    expect(mainWindow.listenerCount('resize')).toBe(0)
+    expect(mainWindow.listenerCount('enter-full-screen')).toBe(0)
+    expect(mainWindow.listenerCount('leave-full-screen')).toBe(0)
+  })
+
+  it('repositions an open overlay when interface zoom changes and unregisters on destroy', async () => {
+    let zoomFactor = 1
+    const webContents = {
+      focus: vi.fn(),
+      send: vi.fn(),
+      stopFindInPage: vi.fn(),
+      getZoomFactor: () => zoomFactor,
+      setZoomFactor: (next: number) => {
+        zoomFactor = next
+      }
+    }
+    const mainWindow = Object.assign(new EventEmitter(), {
+      contentView: { addChildView: vi.fn(), removeChildView: vi.fn() },
+      isDestroyed: () => false,
+      getContentBounds: () => ({ width: 1000, height: 800 }),
+      webContents
+    })
+    const view = {
+      webContents: {
+        loadFile: vi.fn(() => Promise.resolve()),
+        send: vi.fn(),
+        focus: vi.fn(),
+        close: vi.fn(),
+        isDestroyed: vi.fn(() => false)
+      },
+      setBounds: vi.fn(),
+      setBackgroundColor: vi.fn(),
+      setBorderRadius: vi.fn(),
+      setVisible: vi.fn()
+    }
+    const manager = createFindOverlayManager({
+      mainWindow,
+      createView: () => view,
+      preloadPath: PRELOAD_PATH,
+      overlayHtmlPath: HTML_PATH,
+      getTopInset: () => Math.round(36 * zoomFactor)
+    })
+
+    // Hidden: reposition triggers must not touch the overlay.
+    zoomFactor = 1.1
+    repositionFindOverlay(webContents)
+    expect(view.setBounds).not.toHaveBeenCalled()
+
+    // Reset to 100% and open.
+    zoomFactor = 1
+    manager.open()
+    await Promise.resolve()
+    expect(view.setBounds).toHaveBeenLastCalledWith({ x: 572, y: 44, width: 420, height: 40 })
+
+    // Increasing zoom while open immediately updates y below the scaled titlebar.
+    zoomFactor = 1.1
+    repositionFindOverlay(webContents)
+    expect(view.setBounds).toHaveBeenLastCalledWith({ x: 572, y: 48, width: 420, height: 40 })
+
+    // Direct manager.reposition() also recomputes bounds.
+    zoomFactor = 1.25
+    manager.reposition()
+    expect(view.setBounds).toHaveBeenLastCalledWith({ x: 572, y: 53, width: 420, height: 40 })
+
+    manager.destroy()
+    view.setBounds.mockClear()
+    repositionFindOverlay(webContents)
+    expect(view.setBounds).not.toHaveBeenCalled()
+  })
 })
 
 describe('find overlay resource ownership', () => {
@@ -336,12 +461,7 @@ describe('find overlay resource ownership', () => {
     mainWindow: FindOverlayTestFakes['mainWindow']
   } => {
     const attached = new Set<object>()
-    const views: Array<{
-      webContents: { loadFile: Mock; send: Mock; focus: Mock; close: Mock; isDestroyed: Mock }
-      setBounds: Mock
-      setBackgroundColor: Mock
-      setVisible: Mock
-    }> = []
+    const views: FindOverlayTestFakes['view'][] = []
     const { mainWindow } = createFakes()
     const removeChildView = vi.fn((view: object) => attached.delete(view))
     mainWindow.contentView = {
@@ -363,6 +483,7 @@ describe('find overlay resource ownership', () => {
           },
           setBounds: vi.fn(),
           setBackgroundColor: vi.fn(),
+          setBorderRadius: vi.fn(),
           setVisible: vi.fn()
         }
         views.push(view)
@@ -422,15 +543,19 @@ describe('find overlay terminal races', () => {
     expect(manager.isOpen()).toBe(false)
   })
 
-  it('does not access the content view after the parent window is destroyed', async () => {
+  it('cleans up after the parent window and its native properties are destroyed', async () => {
     const { manager, mainWindow, view } = createFakes()
     manager.open()
     await Promise.resolve()
     mainWindow.isDestroyed = () => true
-    Object.defineProperty(mainWindow, 'contentView', {
+    const destroyed = {
       get: () => {
-        throw new Error('Object has been destroyed')
+        throw new TypeError('Object has been destroyed')
       }
+    }
+    Object.defineProperties(mainWindow, {
+      contentView: destroyed,
+      webContents: destroyed
     })
     manager.destroy()
     expect(view.webContents.close).toHaveBeenCalledTimes(1)

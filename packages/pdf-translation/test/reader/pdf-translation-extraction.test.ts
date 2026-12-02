@@ -1,20 +1,21 @@
-import { getPdfTranslationTextContent } from '../../src/reader/text-content.js'
+import { getPdfTranslationTextContent } from '../../src/reader/extraction/text-content.js'
 import { readPdfTranslationCases } from '../fixtures/read-cases'
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- retain inferred mock fixture types */
 import { describe, expect, it, vi } from 'vitest'
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
-import { applyPdfContentFirstPolicy } from '../../src/reader/content-policy.js'
-import { bindPdfTranslation } from '../../src/reader/source.js'
-import { pdfTranslationLayoutFragments } from '../../src/reader/fragments.js'
-import { groupPdfTranslationPages, type PdfLayoutPage } from '../../src/reader/layout.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
+import { applyPdfContentFirstPolicy } from '../../src/reader/extraction/content-policy.js'
+import { bindPdfTranslation } from '../../src/reader/extraction/source.js'
+import { pdfTranslationLayoutFragments } from '../../src/reader/extraction/fragments.js'
+import { groupPdfTranslationPages } from '../../src/reader/layout/layout.js'
+import { type PdfLayoutPage } from '../../src/reader/layout/types.js'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { pdfTranslationLayoutSnapshotSchema } from '../../src/snapshot.js'
+import { pdfTranslationLayoutSnapshotSchema } from '../../src/contracts/snapshot.js'
 import {
   rememberPdfTranslationExtraction,
   getPdfTranslationLayoutSnapshot,
   restorePdfTranslationExtraction
-} from '../../src/reader/snapshot.js'
+} from '../../src/reader/extraction/snapshot.js'
 
 const text = (str: string, x = 40, y = 100) => ({
   str,

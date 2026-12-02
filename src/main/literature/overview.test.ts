@@ -2,16 +2,19 @@ import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beginMigration, endMigration } from '../storage/migration-state'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi, type Mock } from 'vitest'
 import { literatureItemInputSchema } from '@aipoch/literature-library/item'
 import type { LiteratureItemView } from '@aipoch/literature-library/contracts'
 import { LiteratureOverviewService, LiteratureOverviewStore } from './overview'
 import {
+  literatureOverviewMindMapSchema,
+  literatureOverviewMindMapNodeSchema,
   literatureOverviewRequestSchema,
   literatureOverviewResultSchema,
   literatureOverviewSource,
   literatureOverviewSectionsSchema,
-  type LiteratureOverview
+  type LiteratureOverview,
+  type LiteratureOverviewMindMap
 } from '../../shared/literature-overview'
 
 const { failureLog } = vi.hoisted(() => ({ failureLog: vi.fn() }))
@@ -34,6 +37,26 @@ const sections = {
   results: 'Mixed results',
   limitations: null
 }
+const abstractQuote = 'A comparison found mixed results.'
+const modelNode = {
+  label: 'Mixed comparison findings',
+  detail: 'The comparison reported mixed results.',
+  sourceId: 'abstract',
+  quote: abstractQuote
+}
+const emptyMindMap = (): LiteratureOverviewMindMap => ({
+  question: [],
+  population: [],
+  methods: [],
+  results: [],
+  limitations: []
+})
+const modelOverview = (
+  mindMap: unknown = { ...emptyMindMap(), results: [modelNode] }
+): { sections: typeof sections; mindMap: unknown } => ({
+  sections,
+  mindMap
+})
 const paper = (): LiteratureItemView => ({
   id: 'paper',
   metadataRevision: 1,
@@ -48,22 +71,28 @@ const paper = (): LiteratureItemView => ({
   collectionIds: [],
   projectIds: []
 })
+type OverviewDependencies = ConstructorParameters<typeof LiteratureOverviewService>[0]
+
 function fixture(item = paper()): {
   item: LiteratureItemView
   request: typeof request
-  get: ReturnType<typeof vi.fn>
-  reader: { classificationEvidence: ReturnType<typeof vi.fn> }
-  infer: ReturnType<typeof vi.fn>
+  get: Mock<OverviewDependencies['catalog']['get']>
+  reader: { classificationEvidence: Mock<OverviewDependencies['reader']['classificationEvidence']> }
+  infer: Mock<OverviewDependencies['infer']>
   owner: LiteratureOverviewService
 } {
-  const get = vi.fn(async () => structuredClone(item))
+  const get = vi.fn<OverviewDependencies['catalog']['get']>(async () => structuredClone(item))
   const reader = {
-    classificationEvidence: vi.fn().mockResolvedValue({
-      coverage: 'full-text',
-      passages: [{ pageStart: 1, pageEnd: 2, content: 'Full paper evidence' }]
-    })
+    classificationEvidence: vi
+      .fn<OverviewDependencies['reader']['classificationEvidence']>()
+      .mockResolvedValue({
+        coverage: 'full-text',
+        passages: [{ pageStart: 1, pageEnd: 2, content: 'Full paper evidence' }]
+      })
   }
-  const infer = vi.fn().mockResolvedValue({ text: JSON.stringify(sections), model: 'test-model' })
+  const infer = vi
+    .fn<OverviewDependencies['infer']>()
+    .mockResolvedValue({ text: JSON.stringify(sections), model: 'test-model' })
   return {
     item,
     request: { ...request, expectedSourceKey: literatureOverviewSource(item).key },
@@ -115,6 +144,193 @@ describe('single-paper study overview', () => {
       abstract: f.item.item.abstract,
       passages: []
     })
+    expect(input.systemPrompt).toContain(
+      'Write sections, label and detail in the requested interface language.'
+    )
+    expect(input.systemPrompt).toContain(
+      'Keep quote in the original source language and sourceId unchanged as the supplied protocol ID.'
+    )
+  })
+  it('grounds short article nodes in the exact supplied sources with reader-derived pages', async () => {
+    const f = fixture(withPdf())
+    f.reader.classificationEvidence.mockResolvedValue({
+      coverage: 'passages',
+      passages: [
+        { pageStart: 1, pageEnd: 1, content: '   ' },
+        { pageStart: 4, pageEnd: 6, content: 'The full paper\n  reports mixed results.' }
+      ]
+    })
+    f.infer.mockResolvedValue({
+      text: JSON.stringify(
+        modelOverview({
+          ...emptyMindMap(),
+          question: [
+            { ...modelNode, label: '  Comparison question  ', detail: '  Study question  ' }
+          ],
+          results: [
+            {
+              ...modelNode,
+              sourceId: 'p1',
+              quote: 'full paper reports mixed results.'
+            }
+          ]
+        })
+      ),
+      model: 'joint-model'
+    })
+    const result = await f.owner.run(f.request)
+    expect(result).toEqual({
+      sourceKey: f.request.expectedSourceKey,
+      coverage: 'passages',
+      attachmentVersionId: 'version',
+      model: 'joint-model',
+      sections,
+      mindMap: {
+        ...emptyMindMap(),
+        question: [
+          {
+            label: 'Comparison question',
+            detail: 'Study question',
+            evidence: { kind: 'abstract', quote: abstractQuote }
+          }
+        ],
+        results: [
+          {
+            label: modelNode.label,
+            detail: modelNode.detail,
+            evidence: {
+              kind: 'passage',
+              quote: 'full paper reports mixed results.',
+              pageStart: 4,
+              pageEnd: 6
+            }
+          }
+        ]
+      }
+    })
+    expect(JSON.parse(f.infer.mock.calls[0][0].prompt).passages).toEqual([
+      {
+        id: 'p1',
+        pageStart: 4,
+        pageEnd: 6,
+        content: 'The full paper\n  reports mixed results.'
+      }
+    ])
+    expect(f.infer).toHaveBeenCalledTimes(1)
+  })
+  it.each([
+    ['unknown source', { ...modelNode, sourceId: 'p1' }],
+    ['prototype source name', { ...modelNode, sourceId: '__proto__' }],
+    ['unmatched quote', { ...modelNode, quote: 'The comparison found favorable results.' }],
+    ['translated quote', { ...modelNode, quote: '这项比较研究得出了有利的研究结果。' }],
+    ['case-altered quote', { ...modelNode, quote: abstractQuote.toUpperCase() }],
+    ['noncontiguous quote', { ...modelNode, quote: 'A comparison mixed results.' }],
+    ['model-authored pages', { ...modelNode, pageStart: 99, pageEnd: 100 }],
+    ['recursive nodes', { ...modelNode, children: [modelNode] }],
+    ['oversized label', { ...modelNode, label: 'x'.repeat(49) }],
+    ['oversized detail', { ...modelNode, detail: 'x'.repeat(361) }],
+    ['short quote', { ...modelNode, quote: 'comparison' }]
+  ])('drops an untrusted %s without losing or retrying valid sections', async (_label, node) => {
+    const f = fixture()
+    const write = vi.fn(async () => undefined)
+    const owner = new LiteratureOverviewService({
+      catalog: { get: f.get },
+      reader: f.reader,
+      infer: f.infer,
+      store: { read: async () => undefined, write }
+    })
+    f.infer.mockResolvedValue({
+      text: JSON.stringify(modelOverview({ ...emptyMindMap(), results: [node] })),
+      model: 'test'
+    })
+    const result = await owner.run(f.request)
+    expect(result).toMatchObject({ sections })
+    expect(result).not.toHaveProperty('mindMap')
+    expect(write).toHaveBeenCalledExactlyOnceWith(f.request, result)
+    expect(f.infer).toHaveBeenCalledTimes(1)
+  })
+  it.each([null, [], 'not a graph', {}, { results: [null, 4, {}] }])(
+    'preserves valid sections when the optional graph is malformed: %j',
+    async (mindMap) => {
+      const f = fixture()
+      f.infer.mockResolvedValue({ text: JSON.stringify(modelOverview(mindMap)), model: 'test' })
+      const result = await f.owner.run(f.request)
+      expect(result).toMatchObject({ sections })
+      expect(result).not.toHaveProperty('mindMap')
+      expect(f.infer).toHaveBeenCalledTimes(1)
+    }
+  )
+  it('keeps valid siblings, fills malformed categories with no nodes, and bounds each category', async () => {
+    const f = fixture()
+    f.infer.mockResolvedValue({
+      text: JSON.stringify(
+        modelOverview({
+          question: 'malformed category',
+          results: [
+            { ...modelNode, sourceId: 'fake' },
+            modelNode,
+            { ...modelNode, label: 'Second topic' },
+            { ...modelNode, label: 'Third topic' }
+          ]
+        })
+      ),
+      model: 'test'
+    })
+    const result = await f.owner.run(f.request)
+    expect(result).toMatchObject({
+      sections,
+      mindMap: {
+        ...emptyMindMap(),
+        results: [
+          { label: modelNode.label, evidence: { kind: 'abstract', quote: abstractQuote } },
+          { label: 'Second topic', evidence: { kind: 'abstract', quote: abstractQuote } }
+        ]
+      }
+    })
+    expect(literatureOverviewResultSchema.safeParse(result).success).toBe(true)
+    expect(f.infer).toHaveBeenCalledTimes(1)
+  })
+  it('cannot cite an absent abstract or a source omitted from the bounded request', async () => {
+    const f = fixture(withPdf())
+    f.item.item.abstract = '  '
+    f.reader.classificationEvidence.mockResolvedValue({
+      coverage: 'full-text',
+      passages: Array.from({ length: 9 }, (_, index) => ({
+        pageStart: index + 1,
+        pageEnd: index + 1,
+        content: index === 8 ? 'A withheld passage has unique findings.' : abstractQuote
+      }))
+    })
+    f.infer.mockResolvedValue({
+      text: JSON.stringify(
+        modelOverview({
+          ...emptyMindMap(),
+          results: [
+            modelNode,
+            { ...modelNode, sourceId: 'p9', quote: 'A withheld passage has unique findings.' },
+            { ...modelNode, sourceId: 'p1', quote: 'A withheld passage has unique findings.' }
+          ]
+        })
+      ),
+      model: 'test'
+    })
+    const result = await f.owner.run(f.request)
+    expect(result).toMatchObject({ sections, coverage: 'passages' })
+    expect(result).not.toHaveProperty('mindMap')
+    const prompt = JSON.parse(f.infer.mock.calls[0][0].prompt)
+    expect(prompt.abstract).toBe('')
+    expect(prompt.passages.map(({ id }: { id: string }) => id)).toEqual([
+      'p1',
+      'p2',
+      'p3',
+      'p4',
+      'p5',
+      'p6',
+      'p7',
+      'p8'
+    ])
+    expect(JSON.stringify(prompt)).not.toContain('withheld')
+    expect(f.infer).toHaveBeenCalledTimes(1)
   })
   it.each(['full-text', 'passages'] as const)(
     'reuses PDF reading and accurately reports %s coverage',
@@ -144,11 +360,11 @@ describe('single-paper study overview', () => {
     expect(await f.owner.run(f.request)).toMatchObject({ coverage: 'abstract' })
   })
   it.each([
-    ['empty passages', 'full-text', []],
-    ['whitespace passages', 'passages', [{ pageStart: 1, pageEnd: 2, content: '  \n  ' }]],
+    ['empty passages', 'full-text' as const, []],
+    ['whitespace passages', 'passages' as const, [{ pageStart: 1, pageEnd: 2, content: '  \n  ' }]],
     [
       'unavailable passages',
-      'unavailable',
+      'unavailable' as const,
       [{ pageStart: 1, pageEnd: 2, content: 'Unusable cached evidence' }]
     ]
   ])(
@@ -444,7 +660,7 @@ describe('single-paper study overview', () => {
   it('bounds concurrent inference and releases admission after completion', async () => {
     const f = fixture()
     let finish!: (result: { text: string; model: string }) => void
-    const pending = new Promise((resolve) => {
+    const pending = new Promise<{ text: string; model: string }>((resolve) => {
       finish = resolve
     })
     f.infer.mockReturnValue(pending)
@@ -523,7 +739,7 @@ describe('single-paper study overview', () => {
     f.reader.classificationEvidence.mockResolvedValue({ coverage: 'passages', passages })
     await expect(f.owner.run(f.request)).resolves.toMatchObject({ coverage: 'passages' })
     const input = JSON.parse(f.infer.mock.calls[0][0].prompt)
-    expect(input.passages).toEqual(passages)
+    expect(input.passages).toEqual(passages.map((passage) => ({ ...passage, id: 'p1' })))
     expect(input.abstract).toBe(f.item.item.abstract)
   })
   it('accepts a fenced JSON response', async () => {
@@ -579,60 +795,118 @@ describe('single-paper study overview', () => {
       false
     )
   })
+  it('validates the bounded shared graph contract and source-specific evidence fields', () => {
+    const node = {
+      label: '  Comparison  ',
+      detail: '  Mixed findings  ',
+      evidence: { kind: 'abstract', quote: '  ' + abstractQuote + '  ' }
+    }
+    expect(literatureOverviewMindMapNodeSchema.parse(node)).toEqual({
+      label: 'Comparison',
+      detail: 'Mixed findings',
+      evidence: { kind: 'abstract', quote: abstractQuote }
+    })
+    expect(
+      literatureOverviewMindMapSchema.safeParse({ ...emptyMindMap(), results: [node, node] })
+        .success
+    ).toBe(true)
+    expect(
+      literatureOverviewMindMapSchema.safeParse({ ...emptyMindMap(), results: [node, node, node] })
+        .success
+    ).toBe(false)
+    expect(literatureOverviewMindMapSchema.safeParse({ results: [] }).success).toBe(false)
+    expect(
+      literatureOverviewMindMapSchema.safeParse({ ...emptyMindMap(), extra: [] }).success
+    ).toBe(false)
+    for (const evidence of [
+      { kind: 'abstract', quote: abstractQuote, pageStart: 1, pageEnd: 2 },
+      { kind: 'passage', quote: abstractQuote },
+      { kind: 'passage', quote: abstractQuote, pageStart: 0, pageEnd: 1 },
+      { kind: 'passage', quote: abstractQuote, pageStart: 2, pageEnd: 1 },
+      { kind: 'passage', quote: abstractQuote, pageStart: 1.5, pageEnd: 2 },
+      { kind: 'abstract', quote: 'x'.repeat(241) },
+      { kind: 'abstract', quote: 'too short' }
+    ])
+      expect(literatureOverviewMindMapNodeSchema.safeParse({ ...node, evidence }).success).toBe(
+        false
+      )
+    expect(literatureOverviewMindMapNodeSchema.safeParse({ ...node, children: [] }).success).toBe(
+      false
+    )
+  })
 })
 
 describe('saved study overviews', () => {
-  it('restores across owners without PDF or model work, invalidates source/language, and preserves the last success on failure', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'study-overviews-'))
-    try {
-      const f = fixture()
-      const infer = vi.fn(async () => ({ text: JSON.stringify(sections), model: 'test' }))
-      const reader = {
-        classificationEvidence: vi.fn(async () => ({
-          coverage: 'unavailable' as const,
-          passages: []
+  it.each(['legacy', 'grounded'])(
+    'restores %s version-1 overviews across owners, invalidates source/language, and preserves the last success on failure',
+    async (format) => {
+      const root = await mkdtemp(join(tmpdir(), 'study-overviews-'))
+      try {
+        const f = fixture()
+        const infer = vi.fn(async () => ({
+          text: JSON.stringify(format === 'legacy' ? sections : modelOverview()),
+          model: 'test'
         }))
-      }
-      const options = { catalog: { get: async () => f.item }, reader, infer }
-      const owner = new LiteratureOverviewService({
-        ...options,
-        store: new LiteratureOverviewStore(() => root)
-      })
-      const generated = await owner.run(f.request)
-      const [savedFile] = await readdir(root)
-      expect(JSON.parse(await readFile(join(root, savedFile), 'utf8'))).toEqual({
-        version: 1,
-        snapshot: generated
-      })
-      const restored = new LiteratureOverviewService({
-        ...options,
-        store: new LiteratureOverviewStore(() => root)
-      })
-      infer.mockClear()
-      expect(await restored.run({ ...f.request, mode: 'read' })).toEqual(generated)
-      expect(infer).not.toHaveBeenCalled()
-      expect(reader.classificationEvidence).not.toHaveBeenCalled()
-      expect(await restored.run({ ...f.request, mode: 'read', language: 'ja' })).toMatchObject({
-        issue: 'not-generated'
-      })
-      infer.mockRejectedValueOnce(new Error('Offline'))
-      await expect(restored.run(f.request)).rejects.toThrow('Offline')
-      expect(await restored.run({ ...f.request, mode: 'read' })).toEqual(generated)
-      f.item.metadataRevision++
-      expect(await restored.run({ ...f.request, mode: 'read' })).toMatchObject({
-        issue: 'source-changed'
-      })
-      expect(
-        await restored.run({
-          ...f.request,
-          expectedSourceKey: literatureOverviewSource(f.item).key,
-          mode: 'read'
+        const reader = {
+          classificationEvidence: vi.fn(async () => ({
+            coverage: 'unavailable' as const,
+            passages: []
+          }))
+        }
+        const options = { catalog: { get: async () => f.item }, reader, infer }
+        const owner = new LiteratureOverviewService({
+          ...options,
+          store: new LiteratureOverviewStore(() => root)
         })
-      ).toMatchObject({ issue: 'not-generated' })
-    } finally {
-      await rm(root, { recursive: true, force: true })
+        const generated = await owner.run(f.request)
+        if (format === 'legacy') expect(generated).not.toHaveProperty('mindMap')
+        else
+          expect(generated).toMatchObject({
+            mindMap: {
+              results: [
+                {
+                  label: modelNode.label,
+                  detail: modelNode.detail,
+                  evidence: { kind: 'abstract', quote: abstractQuote }
+                }
+              ]
+            }
+          })
+        const [savedFile] = await readdir(root)
+        expect(JSON.parse(await readFile(join(root, savedFile), 'utf8'))).toEqual({
+          version: 1,
+          snapshot: generated
+        })
+        const restored = new LiteratureOverviewService({
+          ...options,
+          store: new LiteratureOverviewStore(() => root)
+        })
+        infer.mockClear()
+        expect(await restored.run({ ...f.request, mode: 'read' })).toEqual(generated)
+        expect(infer).not.toHaveBeenCalled()
+        expect(reader.classificationEvidence).not.toHaveBeenCalled()
+        expect(await restored.run({ ...f.request, mode: 'read', language: 'ja' })).toMatchObject({
+          issue: 'not-generated'
+        })
+        infer.mockRejectedValueOnce(new Error('Offline'))
+        await expect(restored.run(f.request)).rejects.toThrow('Offline')
+        expect(await restored.run({ ...f.request, mode: 'read' })).toEqual(generated)
+        f.item.metadataRevision++
+        expect(await restored.run({ ...f.request, mode: 'read' })).toMatchObject({
+          issue: 'source-changed'
+        })
+        expect(
+          await restored.run({
+            ...f.request,
+            expectedSourceKey: literatureOverviewSource(f.item).key,
+            mode: 'read'
+          })
+        ).toMatchObject({ issue: 'not-generated' })
+      } finally {
+        await rm(root, { recursive: true, force: true })
+      }
     }
-  })
+  )
   it('does not overwrite a newer saved overview when the source changes during inference', async () => {
     const f = fixture()
     let saved: LiteratureOverview | undefined
@@ -652,7 +926,7 @@ describe('saved study overviews', () => {
           model: 'newer-model',
           sections
         }
-        return { text: JSON.stringify(sections), model: 'old-model' }
+        return { text: JSON.stringify(modelOverview()), model: 'old-model' }
       },
       store: {
         read: async (request) =>
@@ -683,7 +957,7 @@ describe('saved study overviews', () => {
             passages: [{ pageStart: 1, pageEnd: 2, content: 'Study evidence' }]
           })
         },
-        infer: async () => ({ text: JSON.stringify(sections), model: 'test' }),
+        infer: async () => ({ text: JSON.stringify(modelOverview()), model: 'test' }),
         store: {
           read: async () => undefined,
           write: async () => {
@@ -804,7 +1078,7 @@ describe('saved study overviews', () => {
             throw new Error('No PDF')
           }
         },
-        infer: async () => ({ text: JSON.stringify(sections), model: 'test' }),
+        infer: async () => ({ text: JSON.stringify(modelOverview()), model: 'test' }),
         store: {
           read: async () => undefined,
           write: async () => {

@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 
 const { removeClippedFormText } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-symbol-text.mjs')).href
+  pathToFileURL(resolve('resources/shared/symbol-text.mjs')).href
 )
 it.each([
   ['𝑥', '𝑚'],

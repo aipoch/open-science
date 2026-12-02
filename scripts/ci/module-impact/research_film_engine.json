@@ -65,6 +65,7 @@
     "packages/research-film/src/babel-commonjs.d.ts",
     "packages/research-film/src/build-player.test.ts",
     "packages/research-film/src/build-player.ts",
+    "packages/research-film/src/chromium.ts",
     "packages/research-film/src/contracts.ts",
     "packages/research-film/src/encoder-process.ts",
     "packages/research-film/src/export-mp4.test.ts",
@@ -133,6 +134,7 @@
     "packages/research-film/vitest.config.ts"
   ],
   "interfacePaths": [
+    "packages/research-film/src/chromium.ts",
     "packages/research-film/src/generation.ts",
     "packages/research-film/src/index.ts",
     "packages/research-film/src/contracts.ts",

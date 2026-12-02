@@ -7,9 +7,7 @@ const {
   createNativeRunningFolioFrame: frame,
   reviewNativeRunningFolioConflict: review,
   nativeRunningFolioClaim: claim
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-running-folio-conflict.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native-running-folio-conflict.mjs')).href)
 
 function fixture(fault = ''): {
   frames: unknown[]

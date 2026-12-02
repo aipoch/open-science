@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { createCanvas } from '@napi-rs/canvas'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { tableTextToken } from '../../resources/literature-pdf-orientation.mjs'
+import { tableTextToken } from '../../resources/shared/orientation.mjs'
 
 export function anonymousCaptionlessMathBody() {
   const width = 200,

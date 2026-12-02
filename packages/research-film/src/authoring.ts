@@ -164,56 +164,34 @@ export function createResearchFilmAuthor(
                 titleLines: [source.sessionTitle],
                 series: 'Scene studies',
                 duration: 16,
-                layerDefaults: Object.fromEntries(
-                  (source.scene?.layers ?? []).map((name) => [name, 0])
-                ),
+                layerDefaults: {},
+                cameraTracks: {
+                  subject: [
+                    { at: 0, eye: [5, 4, 6], aim: [0, 0, 0], fov: 42, shift: 0.19 },
+                    { at: 2.5, eye: [5, 4, 6], aim: [0, 0, 0], fov: 42, shift: 0.19 },
+                    { at: 4, eye: [3, 2, 4], aim: [0, 0, 0], fov: 40 },
+                    { at: 6, eye: [2, 1.8, 3.5], aim: [0, 0, 0], fov: 38 },
+                    { at: 8, eye: [2, 1.8, 3.5], aim: [0, 0, 0], fov: 38 },
+                    { at: 10, eye: [5, 4, 6], aim: [0, 0, 0], fov: 42 }
+                  ]
+                },
                 shots: [0, 2.5, 8].map((at, i) => ({
                   at,
                   title: [
                     source.sessionTitle,
-                    source.scene?.layers?.join(' / ') || 'Observed result',
+                    '<visible research observation>',
                     'Return to the session'
                   ][i],
                   treatment: ['open', 'middle', 'close'][i],
-                  start: {
-                    eye: [
-                      [5, 4, 6],
-                      [3, 2, 4],
-                      [3, 2, 4]
-                    ][i],
-                    aim: [0, 0, 0],
-                    fov: 38,
-                    shift: i === 0 ? 0.19 : 0
-                  },
-                  finish: {
-                    eye: [
-                      [5, 4, 6],
-                      [2, 1.8, 3.5],
-                      [5, 4, 6]
-                    ][i],
-                    aim: [0, 0, 0],
-                    fov: 38,
-                    shift: i === 0 ? 0.19 : 0
-                  },
-                  layers: Object.fromEntries(
-                    (source.scene?.layers ?? []).map((name) => [
-                      name,
-                      i === 1 ? [3, 3.8, 0, 1] : i === 2 ? 1 : 0
-                    ])
-                  )
+                  cameraTrack: 'subject',
+                  layers: {}
                 })),
                 narration: [
-                  { at: 0.4, role: 'body', text: source.sessionTitle },
+                  { at: 0.4, role: 'body', text: '<introduce the scientific subject>' },
                   {
                     at: 3,
                     role: 'body',
-                    text:
-                      source.messages
-                        .filter((m) => m.role !== 'user')
-                        .at(-1)
-                        ?.md.split(/\n/u)
-                        .find((s) => s.trim() && !s.trimStart().startsWith('#'))
-                        ?.slice(0, 100) || source.sessionTitle
+                    text: '<describe the visible research observation>'
                   },
                   { at: 8.3, role: 'signoff', text: 'Science, Open to All' }
                 ]
@@ -325,6 +303,16 @@ export async function authorResearchFilmSource(options: {
         const tour = parseSceneVideoTour(
           exhibits?.length ? buildExhibitTour(raw, exhibits, source.scene?.interaction) : raw
         )
+        const closingShot = tour.shots.at(-1)
+        const signoff = tour.narration.at(-1)
+        if (
+          closingShot?.treatment !== 'close' ||
+          signoff?.role !== 'signoff' ||
+          signoff.at < closingShot.at
+        )
+          throw new Error(
+            'End the tour with a close shot and place the final signoff cue inside it.'
+          )
         return tour
       },
       signal,

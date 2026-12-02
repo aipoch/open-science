@@ -212,6 +212,51 @@ it('uses the catalog output limit for an official Messages target projected as c
   ).toBe(128_000)
 })
 
+it.each([
+  ['anthropic', 'none', 'top-level'],
+  ['anthropic', 'high', 'top-level'],
+  ['deepseek', 'high', undefined]
+] as const)(
+  'resolves Messages cache placement for %s independently of %s effort',
+  (vendorId, effort, placement) => {
+    const config = harnessConfigSchema.parse(
+      harnessFramework.prepareModelConfig(
+        {
+          type: 'custom',
+          vendorId,
+          model: 'model',
+          agentProviderId: `${vendorId}/model`,
+          apiEndpoints: ['messages']
+        },
+        {
+          storageRoot: resolve('data'),
+          executablePath: resolve('main.cjs'),
+          responsesConnection: { baseUrl: 'http://127.0.0.1:1234', token: 'local' },
+          reasoningEffort: effort
+        }
+      ).authentication?._meta?.['open-science-agent']
+    )
+    expect(config.promptCachePlacement).toBe(placement)
+    expect(config.parameters).toEqual(
+      effort === 'none' ? { thinking: { type: 'disabled' } } : { output_config: { effort } }
+    )
+    expect(
+      harnessConfigSchema.safeParse({
+        ...config,
+        protocol: 'responses',
+        promptCachePlacement: 'top-level',
+        endpoint: config.endpoint.replace('/messages', '/responses')
+      }).success
+    ).toBe(false)
+    expect(
+      harnessConfigSchema.safeParse({
+        ...config,
+        parameters: { cache_control: { type: 'ephemeral' } }
+      }).success
+    ).toBe(false)
+  }
+)
+
 it.each(['MiniMax-M3', 'MiniMax-M3.1-Flash', 'MiniMax-M2.7'])(
   'narrows native media capabilities for documented MiniMax model %s',
   (model) => {

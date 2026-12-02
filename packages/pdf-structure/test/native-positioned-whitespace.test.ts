@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { expect, it } from 'vitest'
 const { nativeWhitespaceGaps, splitPdfNumericRuns } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-symbol-text.mjs')).href
+  pathToFileURL(resolve('resources/shared/symbol-text.mjs')).href
 )
 const glyphs = (text: string): { unicode: string; width: number; isSpace: boolean }[] =>
   [...text].map((unicode) => ({ unicode, width: 500, isSpace: false }))

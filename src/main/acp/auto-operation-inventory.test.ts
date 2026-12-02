@@ -214,8 +214,11 @@ describe('Auto operation completeness against real tool registrations', () => {
         // Output paging reads one persisted Run through the existing session-scoped state route.
         // Paging and handoff extraction project results only; no Auto operation branch changed.
         // notebook_restart describes starting fresh on the next execution. Its schema and dispatch are unchanged.
+        // Reviewed: memory refusals carry a code and ask for a new message through the existing
+        // tool schemas, RPC dispatch and authorization paths.
+        // Input guidance names Upload and Artifact Versions. Schema and dispatch are unchanged.
         'notebook/mcp-server.ts':
-          'dca31c945c607cf7e0f4910f7cc17ee55dfaabdb5e4d3fb865b0f41f1c00a7a9',
+          'ab282554a99bb7d568b21b9502dc0924948ef4dea50cb41b20ef09a4f5c798e9',
 
         // Reviewed: explicit decisions take precedence over legacy approval and still reach
         // the existing Plan authorization checks. Decisions mixed with Plan content are rejected.

@@ -12,6 +12,9 @@ export type ClaudeSharedAuthStatus = {
   cliLaunchFailed?: boolean
   supported: boolean
   authenticated: boolean
+  // Only a stored claude.ai sign-in qualifies for local subscription reuse. Other
+  // authenticated methods (including an environment OAuth token) remain distinct.
+  subscription?: boolean
   message?: string
   // Set when the user explicitly cancelled the browser sign-in (not a timeout or error).
   cancelled?: boolean
@@ -45,11 +48,15 @@ const checkAuthStatus = async (
         timeoutMs
       }
     )
-    let result: { authenticated: boolean; message?: string }
+    let result: { authenticated: boolean; subscription?: boolean; message?: string }
     if (code === 0) {
       try {
         const status = JSON.parse(stdout)
-        result = { authenticated: status.loggedIn === true, message: status.message }
+        result = {
+          authenticated: status.loggedIn === true,
+          subscription: status.loggedIn === true && status.authMethod === 'claude.ai',
+          message: status.message
+        }
       } catch {
         result = { authenticated: false, message: 'Could not parse auth status' }
       }

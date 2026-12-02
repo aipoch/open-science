@@ -30,12 +30,12 @@ const {
   { getDocument } = await import(pathToFileURL(req.resolve('pdfjs-dist/legacy/build/pdf.mjs'))),
   mods = await Promise.all(
     [
-      'literature-pdf-render-bounds.mjs',
-      'literature-pdf-graphics.mjs',
-      'literature-pdf-caption-group.mjs',
-      'literature-pdf-orientation.mjs',
-      'literature-pdf-native-table-font-role.mjs',
-      'literature-pdf-figure-crop-geometry.mjs'
+      'paint/render-bounds.mjs',
+      'paint/graphics.mjs',
+      'caption/group.mjs',
+      'shared/orientation.mjs',
+      'table/native-table-font-role.mjs',
+      'figure/crop-geometry.mjs'
     ].map((n) => import(pathToFileURL(res + n)))
   )
 const [

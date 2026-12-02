@@ -1,4 +1,3 @@
-import { isDesktopRenderer } from '@/lib/interface-scale'
 import { ResearchVideoDialog } from '@/components/research-video-button'
 import type { ResearchVideoPresentationRequest } from '../../../../shared/research-video-presentation'
 import type { ScheduleSummary } from '../../../../shared/session-schedules'
@@ -130,6 +129,7 @@ type WorkspaceSidebarProps = {
   ) => Promise<boolean> | void
   canDownloadArtifacts: boolean
   onDownloadArtifacts: (session: ChatSession) => void
+  onOpenArtifacts?: (session: ChatSession) => void
   onCheckArtifacts?: (session: ChatSession) => void
   onViewNotebook: (session: ChatSession) => void
   onExportSession?: (session: ChatSession) => void
@@ -187,6 +187,7 @@ type SessionRowCallbacks = Pick<
   | 'onRenameSession'
   | 'onRenameSessionTitle'
   | 'onDownloadArtifacts'
+  | 'onOpenArtifacts'
   | 'onCheckArtifacts'
   | 'onViewNotebook'
   | 'onViewReplay'
@@ -211,6 +212,7 @@ const sessionRowCallbacks = ({
   onRenameSession,
   onRenameSessionTitle,
   onDownloadArtifacts,
+  onOpenArtifacts,
   onCheckArtifacts,
   onViewNotebook,
   onViewReplay,
@@ -229,6 +231,7 @@ const sessionRowCallbacks = ({
   onRenameSession,
   onRenameSessionTitle,
   onDownloadArtifacts,
+  onOpenArtifacts,
   onCheckArtifacts,
   onViewNotebook,
   onViewReplay,
@@ -849,6 +852,7 @@ type SessionRowProps = {
   packageBusy: boolean
   canPreviewSession: boolean
   canRenameTitle: boolean
+  canOpenArtifacts: boolean
   canCheckArtifacts: boolean
   canExportSession: boolean
   canForkSession: boolean
@@ -902,6 +906,7 @@ const SessionRow = memo(function SessionRow({
   packageBusy,
   canPreviewSession,
   canRenameTitle,
+  canOpenArtifacts,
   canCheckArtifacts,
   canExportSession,
   canForkSession,
@@ -920,6 +925,7 @@ const SessionRow = memo(function SessionRow({
     onTogglePin: (target) => actions.onTogglePin(target),
     onRenameSession: (target) => actions.onRenameSession(target),
     onDownloadArtifacts: (target) => actions.onDownloadArtifacts(target),
+    onOpenArtifacts: canOpenArtifacts ? (target) => actions.onOpenArtifacts?.(target) : undefined,
     onCheckArtifacts: canCheckArtifacts
       ? (target) => actions.onCheckArtifacts?.(target)
       : undefined,
@@ -960,6 +966,7 @@ const SessionRow = memo(function SessionRow({
     canMutateConversations,
     canDeleteConversations,
     canDownloadArtifacts,
+    canOpenArtifacts,
     canExportSession,
     canForkSession,
     canExportPackage,
@@ -1188,6 +1195,7 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
     onPreviewSession,
     onRenameSessionTitle,
     canDownloadArtifacts,
+    onOpenArtifacts,
     onCheckArtifacts,
     onExportSession,
     onForkSession,
@@ -1850,6 +1858,7 @@ const WorkspaceSidebarView = (props: WorkspaceSidebarViewProps): React.JSX.Eleme
                           packageBusy={packageBusy}
                           canPreviewSession={onPreviewSession !== undefined}
                           canRenameTitle={onRenameSessionTitle !== undefined}
+                          canOpenArtifacts={onOpenArtifacts !== undefined}
                           canCheckArtifacts={onCheckArtifacts !== undefined}
                           canExportSession={onExportSession !== undefined}
                           canForkSession={onForkSession !== undefined}
@@ -1960,32 +1969,29 @@ const WorkspaceSidebarConnectedView = (props: WorkspaceSidebarViewProps): React.
   })
   const rowActions = useMemo<SessionRowCallbacks>(
     () => ({
-      onOpenResearchFilm: isDesktopRenderer()
-        ? async (session) => {
-            const revision = ++filmInvocation.current
-            const sidebar = latestProps.current
-            filmReturnFocus.current = sidebar.mobileMode
-              ? (sidebar.onMobileClose?.() ?? null)
-              : document.getElementById(sessionButtonId(session.id, false))
-            const request = { projectId: session.projectId, sessionId: session.id }
-            const source =
-              session.contentLoaded === false ? await window.api.sessions.loadOne(request) : session
-            if (
-              !mounted.current ||
-              revision !== filmInvocation.current ||
-              !latestProps.current.sessions.some(
-                (row) => row.id === session.id && row.projectId === session.projectId
-              )
-            )
-              return
-            const graph = source?.conversationGraph
-            setFilm({
-              ...request,
-              branchId: graph?.frames.find((frame) => frame.id === graph.rootFrameId)
-                ?.activeBranchId
-            })
-          }
-        : undefined,
+      onOpenResearchFilm: async (session) => {
+        const revision = ++filmInvocation.current
+        const sidebar = latestProps.current
+        filmReturnFocus.current = sidebar.mobileMode
+          ? (sidebar.onMobileClose?.() ?? null)
+          : document.getElementById(sessionButtonId(session.id, false))
+        const request = { projectId: session.projectId, sessionId: session.id }
+        const source =
+          session.contentLoaded === false ? await window.api.sessions.loadOne(request) : session
+        if (
+          !mounted.current ||
+          revision !== filmInvocation.current ||
+          !latestProps.current.sessions.some(
+            (row) => row.id === session.id && row.projectId === session.projectId
+          )
+        )
+          return
+        const graph = source?.conversationGraph
+        setFilm({
+          ...request,
+          branchId: graph?.frames.find((frame) => frame.id === graph.rootFrameId)?.activeBranchId
+        })
+      },
       onSessionContextMenu: cancelPendingOpen,
       onOpenSession: (sessionId, clickDetail = 0) => {
         cancelPendingOpen()
@@ -2010,6 +2016,7 @@ const WorkspaceSidebarConnectedView = (props: WorkspaceSidebarViewProps): React.
       onRenameSessionTitle: (session, title, expectedTitle) =>
         latestCallbacks.current.onRenameSessionTitle?.(session, title, expectedTitle),
       onDownloadArtifacts: (session) => latestCallbacks.current.onDownloadArtifacts(session),
+      onOpenArtifacts: (session) => latestCallbacks.current.onOpenArtifacts?.(session),
       onCheckArtifacts: (session) => latestCallbacks.current.onCheckArtifacts?.(session),
       onViewNotebook: (session) => latestCallbacks.current.onViewNotebook(session),
       onViewReplay: (session) => latestCallbacks.current.onViewReplay?.(session),

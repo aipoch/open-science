@@ -5,7 +5,7 @@ const { anonymousCategoricalParentHeader } = await import(
   pathToFileURL(resolve('test/fixtures/categorical-parent-header.mjs')).href
 )
 const header = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-header-ownership.mjs')).href
+  pathToFileURL(resolve('resources/table/headers/native-header-ownership.mjs')).href
 )
 
 it('preserves the native categorical parent and the stub between two header baselines', async () => {

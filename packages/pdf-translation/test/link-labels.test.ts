@@ -49,6 +49,31 @@ it('localizes a figure number selected together with native punctuation', () => 
   expect(translatedPdfLinkFragment(source, target, label, offset - 1)).toBeNull()
 })
 
+it('keeps figure and supplementary panel prefixes on the corresponding references', () => {
+  const source = 'See Fig. 12A, Supplementary Fig. 12A, and Fig. 12B–D.'
+  const target = '见图12A、补充图12A和图12B–D。'
+  for (const [i, m] of [...source.matchAll(/Fig\. 12/g)].entries()) {
+    const start = [...target.matchAll(/图12/g)][i].index!
+    expect(translatedPdfLinkFragment(source, target, m[0], m.index!)).toEqual({
+      start,
+      text: '图12'
+    })
+    expect(translatedPdfLinkFragment(target, source, '图12', start)).toEqual({
+      start: m.index,
+      text: m[0]
+    })
+  }
+  for (const changed of [
+    target.replace('补充', ''),
+    target.replace('B–D', 'B–C'),
+    target.replace('图12A', '图12B'),
+    target + '另见图12B–D。',
+    '见图12B–D、补充图12A和图12A。'
+  ]) {
+    expect(translatedPdfLinkLabel(source, changed, 'Fig. 12', source.indexOf('Fig. 12'))).toBeNull()
+  }
+})
+
 it('locates a raised report footnote using its localized date and acronym', () => {
   const source = 'Three tests refer to the Audit Summary (AS) report released on March 5, 2034 3.'
   const target = '有 3 项试验涉及 2034 年 3 月 5 日发布的审计汇总（AS）报告 3 所述的设置。'

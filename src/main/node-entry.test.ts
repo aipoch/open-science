@@ -101,7 +101,6 @@ vi.mock('./acp/main-agent-process-ownership', () => ({
   closeMainAgentProcessOwnership: f.closeMainAgents
 }))
 vi.mock('./process-tree-windows', () => ({
-  inspectRuntimeWindowsProcessIds: vi.fn(() => []),
   captureRuntimeWindowsProcessCleanup: f.captureUpdateProcesses
 }))
 vi.mock('./delegation/process-ownership', () => ({

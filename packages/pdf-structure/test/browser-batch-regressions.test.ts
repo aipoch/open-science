@@ -3,10 +3,10 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { isAlgorithmExtendedOpenRuleDuplicate } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-regions.mjs')).href
+  pathToFileURL(resolve('resources/table/regions.mjs')).href
 )
 const { recoverCaptionedPanelGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 
 it('suppresses an open-rule duplicate that runs into an Algorithm block', () => {

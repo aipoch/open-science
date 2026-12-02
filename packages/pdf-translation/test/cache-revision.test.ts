@@ -15,9 +15,10 @@ async function fixture(): Promise<string> {
   }
   await writeFile(join(root, 'node_modules/@embedpdf/pdfium/pdfium.wasm'), 'wasm')
   const resources = join(root, 'external-pdf-resources')
-  await mkdir(resources, { recursive: true })
+  await mkdir(join(resources, 'writer'), { recursive: true })
   await writeFile(join(resources, 'worker.mjs'), 'worker')
   await writeFile(join(resources, 'layout.mjs'), 'layout')
+  await writeFile(join(resources, 'writer', 'layout.mjs'), 'writer layout')
   await writeFile(join(resources, 'font.otf'), 'font')
   return resources
 }
@@ -25,7 +26,7 @@ afterEach(async () => {
   if (root) await rm(root, { recursive: true, force: true })
 })
 
-it.each(['worker.mjs', 'layout.mjs', 'font.otf'])(
+it.each(['worker.mjs', 'layout.mjs', 'writer/layout.mjs', 'font.otf'])(
   'invalidates cached PDFs when the bundled %s changes',
   async (file) => {
     const resources = await fixture()
@@ -54,6 +55,7 @@ it('does not let declarations invalidate PDFs and refuses missing runtime assets
   const resources = await fixture()
   const first = await pdfTranslationCacheRevision(resources, '1.0')
   await writeFile(join(resources, 'layout.d.mts'), 'changed types')
+  await writeFile(join(resources, 'writer', 'layout.d.mts'), 'changed writer types')
   expect(await pdfTranslationCacheRevision(resources, '1.0')).toBe(first)
   await rm(join(root, 'node_modules/@embedpdf/pdfium/pdfium.wasm'))
   await expect(pdfTranslationCacheRevision(resources, '1.0')).rejects.toThrow()

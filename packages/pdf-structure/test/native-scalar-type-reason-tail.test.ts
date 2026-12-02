@@ -3,7 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 
 const { recoverNativeScalarTypeReasonTail } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-bounded-text-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-bounded-text-record-grid.mjs')).href
 )
 
 type Token = {

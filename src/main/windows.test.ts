@@ -134,7 +134,7 @@ class FakeBrowserWindow {
       if (this.webContentsHandlers.get(event) === handler) this.webContentsHandlers.delete(event)
     },
     send: (...args: unknown[]): void => this.sendMock(...args),
-    getZoomFactor: (): number => 1,
+    getZoomFactor: (): number => this.zoomFactor,
     getURL: (): string => 'file:///app/index.html',
     mainFrame: this.mainFrame,
     session: {
@@ -148,6 +148,10 @@ class FakeBrowserWindow {
       }
     }
   }
+
+  zoomFactor = 1
+  fullScreen = false
+  isFullScreen = (): boolean => this.fullScreen
 
   on(event: string, handler: (event: CloseEvent) => void): this {
     const list = this.handlers.get(event) ?? []
@@ -376,6 +380,28 @@ describe('window presentation', () => {
         preloadPath: expect.stringMatching(/[\\/]preload[\\/]find-overlay\.js$/u)
       })
     )
+  })
+
+  it('offsets the find overlay below the Windows titlebar and clears the inset in fullscreen', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    try {
+      createMainWindow()
+    } finally {
+      Object.defineProperty(process, 'platform', platform!)
+    }
+
+    const deps = createFindOverlayManagerMock.mock.calls.at(-1)?.[0] as {
+      getTopInset?: () => number
+    }
+    expect(deps.getTopInset).toBeTypeOf('function')
+    expect(deps.getTopInset?.()).toBe(36)
+
+    lastWindow!.zoomFactor = 1.25
+    expect(deps.getTopInset?.()).toBe(45)
+
+    lastWindow!.fullScreen = true
+    expect(deps.getTopInset?.()).toBe(0)
   })
 
   it('forwards trusted preview frame context menus only while the window is alive', async () => {

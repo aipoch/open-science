@@ -1,20 +1,20 @@
 import { expect, it, vi } from 'vitest'
 import { PDFDocument, StandardFonts } from 'pdf-lib'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { applyPdfContentFirstPolicy } from '../../src/reader/content-policy.js'
-import type { PdfTranslationExtraction } from '../../src/reader/extraction.js'
-import { createPdfTranslationSource } from '../../src/reader/source.js'
+import { applyPdfContentFirstPolicy } from '../../src/reader/extraction/content-policy.js'
+import type { PdfTranslationExtraction } from '../../src/reader/extraction/extraction.js'
+import { createPdfTranslationSource } from '../../src/reader/extraction/source.js'
 import {
   getPdfTranslationLayoutSnapshot,
   rememberPdfTranslationExtraction,
   restorePdfTranslationExtraction
-} from '../../src/reader/snapshot.js'
+} from '../../src/reader/extraction/snapshot.js'
 import {
   type PdfTranslationLayoutSnapshot,
   pdfTranslationLayoutSnapshotSchema
-} from '../../src/snapshot.js'
-import { applyCachedPdfStructureSources } from '../../src/reader/structure-source.js'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
+} from '../../src/contracts/snapshot.js'
+import { applyCachedPdfStructureSources } from '../../src/reader/structure/source.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
 
 function fixture(): PdfTranslationExtraction {
   return {
@@ -48,6 +48,22 @@ function fixture(): PdfTranslationExtraction {
     }
   }
 }
+
+it.each([
+  ['type 2 diabetes was more common in the intervention group (p = 0.01).', false],
+  ['if the variance is high, use the alternative; otherwise continue.', false],
+  ['const variance = samples.length;', true]
+] as const)('requires declaration or statement syntax before excluding prose: %s', (text, code) => {
+  const { source } = fixture(),
+    f = source.units[0].fragments[0]
+  const result = applyPdfContentFirstPolicy(
+    createPdfTranslationSource({
+      ...source,
+      units: [{ id: 'paragraph', source: text, fragments: [{ ...f, items: [{ index: 0, text }] }] }]
+    })
+  )
+  expect(Boolean(result.units[0].sourceOnly)).toBe(code)
+})
 
 function historical(): {
   snapshot: PdfTranslationLayoutSnapshot

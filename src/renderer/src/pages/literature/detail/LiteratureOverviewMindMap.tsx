@@ -1,0 +1,309 @@
+import { useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Download } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { ZoomControls } from '@/components/ui/zoom-controls'
+import {
+  buildOverviewMindMapSvg,
+  overviewMindMapCurve,
+  overviewMindMapLayout,
+  type OverviewMindMapPalette,
+  type OverviewMindMapRow,
+  type OverviewMindMapTextMeasure
+} from './literature-overview-mind-map'
+
+const branchStyle = (index: number): CSSProperties => ({
+  backgroundColor: `color-mix(in srgb, var(--chart-${index + 1}) 7%, var(--card))`,
+  borderColor: `color-mix(in srgb, var(--chart-${index + 1}) 55%, var(--border))`
+})
+
+// Rasterizing one local color pixel resolves computed hsl/oklch/color-mix values to portable RGB.
+// The canvas contains only CSS colors, so exporting does not depend on external fonts or resources.
+function exportPalette(
+  canvas: HTMLElement,
+  center: HTMLElement,
+  branches: HTMLElement[]
+): { palette: OverviewMindMapPalette; measure: OverviewMindMapTextMeasure } {
+  const pixel = document.createElement('canvas')
+  pixel.width = pixel.height = 1
+  const context = pixel.getContext('2d', { willReadFrequently: true })
+  if (!context) throw new Error('Color resolution is unavailable.')
+  const color = (value: string): string => {
+    context.clearRect(0, 0, 1, 1)
+    context.fillStyle = value
+    context.fillRect(0, 0, 1, 1)
+    const [red, green, blue, alpha] = context.getImageData(0, 0, 1, 1).data
+    return `rgba(${red}, ${green}, ${blue}, ${alpha! / 255})`
+  }
+  const canvasStyle = getComputedStyle(canvas)
+  const centerStyle = getComputedStyle(center)
+  let currentWeight: boolean | undefined
+  const measure: OverviewMindMapTextMeasure = (text, bold) => {
+    if (currentWeight !== bold) {
+      context.font = `${bold ? 600 : 400} 14px ${canvasStyle.fontFamily}`
+      currentWeight = bold
+    }
+    return context.measureText(text).width
+  }
+  return {
+    measure,
+    palette: {
+      background: color(canvasStyle.backgroundColor),
+      foreground: color(canvasStyle.color),
+      centerFill: color(centerStyle.backgroundColor),
+      centerBorder: color(centerStyle.borderColor),
+      fontFamily: canvasStyle.fontFamily,
+      branches: branches.map((branch) => {
+        const style = getComputedStyle(branch)
+        return { fill: color(style.backgroundColor), stroke: color(style.borderColor) }
+      })
+    }
+  }
+}
+
+export function LiteratureOverviewMindMap({
+  title,
+  rows,
+  metadata,
+  saving,
+  onExport,
+  active = true
+}: {
+  active?: boolean
+  title: string
+  rows: readonly OverviewMindMapRow[]
+  metadata: readonly string[]
+  saving: boolean
+  onExport: (buildSvg: () => string) => Promise<void>
+}): React.JSX.Element {
+  const { t } = useTranslation()
+  const contentKey = JSON.stringify([title, rows])
+  const [selection, setSelected] = useState<{
+    branch: number
+    topic?: number
+    contentKey: string
+  } | null>(null)
+  // Invalidate selected details when regeneration replaces the displayed content.
+  const selected = selection?.contentKey === contentKey ? selection : null
+  const [zoom, setZoom] = useState(1)
+  const canvas = useRef<HTMLDivElement>(null)
+  const center = useRef<HTMLDivElement>(null)
+  const branches = useRef<HTMLElement[]>([])
+  const viewport = useRef<HTMLDivElement>(null)
+  const detail = useRef<HTMLElement>(null)
+  const scrollPosition = useRef({ left: 0, top: 0 })
+  const revealDetail = useRef(false)
+  const detailId = useId()
+  useLayoutEffect(() => {
+    if (active && viewport.current) {
+      viewport.current.scrollLeft = scrollPosition.current.left
+      viewport.current.scrollTop = scrollPosition.current.top
+    }
+  }, [active])
+  useLayoutEffect(() => {
+    if (!revealDetail.current) return
+    revealDetail.current = false
+    if (active && selected && detail.current) {
+      detail.current.scrollIntoView({ block: 'nearest', behavior: 'instant' })
+    }
+  }, [active, selected])
+  const layout = overviewMindMapLayout(rows)
+  const hasTopics = rows.some((row) => row[2]?.length)
+  const selectedRow = selected ? rows[selected.branch] : undefined
+  const selectedTopic =
+    selected?.topic === undefined ? undefined : selectedRow?.[2]?.[selected.topic]
+  const selectedId = selected
+    ? `${detailId}-${selected.branch}${selected.topic === undefined ? '' : `-topic-${selected.topic}`}`
+    : undefined
+  const save = (): Promise<void> =>
+    onExport(() => {
+      const { palette, measure } = exportPalette(canvas.current!, center.current!, branches.current)
+      return buildOverviewMindMapSvg(title, rows, palette, measure, metadata)
+    })
+  const boxStyle = (box: { x: number; y: number; width: number; height: number }): CSSProperties =>
+    ({
+      '--node-left': `${(box.x / layout.width) * 100}%`,
+      '--node-top': `${(box.y / layout.height) * 100}%`,
+      '--node-width': `${(box.width / layout.width) * 100}%`,
+      '--node-height': `${(box.height / layout.height) * 100}%`
+    }) as CSSProperties
+  // Fit columns to the viewport without shrinking text or row heights. The SVG follows the same axes.
+  const nodePosition =
+    'relative w-full @min-[640px]/mindmap:absolute @min-[640px]/mindmap:left-[var(--node-left)] @min-[640px]/mindmap:top-[var(--node-top)] @min-[640px]/mindmap:w-[var(--node-width)] @min-[640px]/mindmap:h-[var(--node-height)]'
+  return (
+    <div className="mt-3 min-w-0 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1">
+          <ZoomControls
+            onZoomIn={() => setZoom((value) => Math.min(2, value + 0.25))}
+            onZoomOut={() => setZoom((value) => Math.max(0.5, value - 0.25))}
+            onReset={() => setZoom(1)}
+            canZoomIn={zoom < 2}
+            canZoomOut={zoom > 0.5}
+          />
+        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={saving}
+          onClick={() => void save()}
+        >
+          <Download className="size-3.5" aria-hidden="true" />
+          {t('Export full overview as SVG')}
+        </Button>
+      </div>
+      <div
+        ref={viewport}
+        onScroll={(event) => {
+          if (active)
+            scrollPosition.current = {
+              left: event.currentTarget.scrollLeft,
+              top: event.currentTarget.scrollTop
+            }
+        }}
+        className="@container/mindmap overflow-auto rounded-lg border border-border bg-card focus-visible:keyboard-focus focus-visible:-outline-offset-2"
+        tabIndex={0}
+        role="region"
+        aria-label={t('Mind map')}
+      >
+        <div
+          ref={canvas}
+          className="relative space-y-3 bg-card p-3 text-foreground w-[var(--compact-width)] @min-[640px]/mindmap:w-[var(--map-width)] @min-[640px]/mindmap:h-[var(--map-height)] @min-[640px]/mindmap:space-y-0 @min-[640px]/mindmap:p-0"
+          style={
+            {
+              '--compact-width': `${100 * zoom}%`,
+              '--map-width': `calc(min(100cqw, ${layout.width}px) * ${zoom})`,
+              '--map-height': `${layout.height * zoom}px`,
+              fontSize: `${14 * zoom}px`
+            } as CSSProperties
+          }
+        >
+          <svg
+            className="pointer-events-none absolute inset-0 hidden size-full @min-[640px]/mindmap:block"
+            viewBox={`0 0 ${layout.width} ${layout.height}`}
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            {layout.branches.map((branch, index) => (
+              <g key={index}>
+                {[
+                  overviewMindMapCurve(layout.center, branch),
+                  ...layout.topics[index]!.map((topic) => overviewMindMapCurve(branch, topic))
+                ].map((curve, curveIndex) => (
+                  <path
+                    key={curveIndex}
+                    d={curve}
+                    fill="none"
+                    stroke={`color-mix(in srgb, var(--chart-${index + 1}) 55%, var(--border))`}
+                    strokeWidth={1.5}
+                  />
+                ))}
+              </g>
+            ))}
+          </svg>
+          <div
+            ref={center}
+            role="img"
+            aria-label={title}
+            title={title}
+            className={`${nodePosition} min-h-20 @min-[640px]/mindmap:min-h-0 flex items-center justify-center rounded-xl border border-primary/30 bg-primary/5 px-[0.6em] text-center font-medium leading-snug [overflow-wrap:anywhere]`}
+            style={boxStyle(layout.center)}
+          >
+            <span className="line-clamp-4">{title}</span>
+          </div>
+          {rows.map(([heading, , topics = []], index) => {
+            const open = selected?.branch === index && selected.topic === undefined
+            return (
+              <div
+                key={index}
+                className="space-y-2 border-l border-border pl-3 @min-[640px]/mindmap:contents"
+              >
+                <Button
+                  ref={(element) => {
+                    if (element) branches.current[index] = element
+                  }}
+                  type="button"
+                  variant="ghost"
+                  id={`${detailId}-${index}`}
+                  title={heading}
+                  aria-expanded={open}
+                  aria-controls={detailId}
+                  className={`${nodePosition} h-auto min-h-[3.15em] py-[0.45em] @min-[640px]/mindmap:min-h-0 @min-[640px]/mindmap:py-0 justify-start rounded-none border-0 border-b px-[0.65em] text-left text-[1em] font-medium leading-snug whitespace-normal hover:brightness-95 ${open ? 'ring-2 ring-primary/40' : ''}`}
+                  style={{ ...boxStyle(layout.branches[index]!), ...branchStyle(index) }}
+                  onClick={() => {
+                    revealDetail.current = !open
+                    setSelected(open ? null : { branch: index, contentKey })
+                  }}
+                >
+                  <span className="line-clamp-2 [overflow-wrap:anywhere]">{heading}</span>
+                </Button>
+                {topics.map((topic, topicIndex) => {
+                  const topicOpen = selected?.branch === index && selected.topic === topicIndex
+                  return (
+                    <Button
+                      key={topicIndex}
+                      type="button"
+                      variant="outline"
+                      id={`${detailId}-${index}-topic-${topicIndex}`}
+                      title={topic.label}
+                      aria-expanded={topicOpen}
+                      aria-controls={detailId}
+                      className={`${nodePosition} h-auto min-h-[3.15em] py-[0.45em] @min-[640px]/mindmap:min-h-0 @min-[640px]/mindmap:py-0 justify-start rounded-md px-[0.7em] text-left text-[1em] font-normal leading-snug whitespace-normal hover:bg-muted ${topicOpen ? 'border-primary ring-2 ring-primary/30' : 'border-border bg-card'}`}
+                      style={boxStyle(layout.topics[index]![topicIndex]!)}
+                      onClick={() => {
+                        revealDetail.current = !topicOpen
+                        setSelected(
+                          topicOpen ? null : { branch: index, topic: topicIndex, contentKey }
+                        )
+                      }}
+                    >
+                      <span className="line-clamp-2 [overflow-wrap:anywhere]">{topic.label}</span>
+                    </Button>
+                  )
+                })}
+              </div>
+            )
+          })}
+        </div>
+      </div>
+      {!hasTopics ? (
+        <p className="text-xs text-muted-foreground">
+          {t('Regenerate the overview to add article-specific topics.')}
+        </p>
+      ) : null}
+      {selected === null ? (
+        <p className="text-xs text-muted-foreground">
+          {hasTopics
+            ? t('Choose a topic or category to read more.')
+            : t('Choose a branch to read its overview.')}
+        </p>
+      ) : (
+        <section
+          ref={detail}
+          id={detailId}
+          role="region"
+          aria-labelledby={selectedId}
+          className="min-w-0 rounded-lg border border-border bg-card p-3"
+        >
+          <h4 className="mb-2 text-sm font-medium [overflow-wrap:anywhere]">
+            {selectedTopic?.label ?? selectedRow![0]}
+          </h4>
+          <p className="whitespace-pre-wrap text-sm leading-6 text-muted-foreground [overflow-wrap:anywhere]">
+            {selectedTopic?.detail ?? selectedRow![1]}
+          </p>
+          {selectedTopic ? (
+            <figure className="mt-3 border-l-2 border-border pl-3">
+              <blockquote className="whitespace-pre-wrap text-sm leading-6 [overflow-wrap:anywhere]">
+                {selectedTopic.evidence.quote}
+              </blockquote>
+              <figcaption className="mt-1 text-xs text-muted-foreground">
+                {selectedTopic.sourceLabel}
+              </figcaption>
+            </figure>
+          ) : null}
+        </section>
+      )}
+    </div>
+  )
+}

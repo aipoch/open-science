@@ -4,7 +4,7 @@ import { expect, it } from 'vitest'
 import { pdfTextRunsSchema } from '../src/result.js'
 import { readPdfFixture } from './read-fixture'
 const { recoverNativeMixedSectionParts } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-mixed-section-parts.mjs')).href
+  pathToFileURL(resolve('resources/table/native-mixed-section-parts.mjs')).href
 )
 const fixture = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids/native-adjoining-record-schemas.jsonl'))

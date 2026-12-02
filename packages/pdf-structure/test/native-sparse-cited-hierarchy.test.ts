@@ -5,19 +5,17 @@ const { anonymousSparseCitedHierarchy } = await import(
   pathToFileURL(resolve('test/fixtures/native-sparse-cited-hierarchy.mjs')).href
 )
 const { recoverNativeSparseCitedHierarchyGrid: recover } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-sparse-cited-hierarchy.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-sparse-cited-hierarchy.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { nativeWholeCellInkPacket, nativePageTextPacketInventory } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
 const { matchNativeFigureRenderContext } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-render-bounds.mjs')).href
+  pathToFileURL(resolve('resources/paint/render-bounds.mjs')).href
 )
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const prove = (f: ReturnType<typeof JSON.parse>): ReturnType<typeof JSON.parse> =>
   recover(f.table, f.items, f.captions, f.rules, f.context)

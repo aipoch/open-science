@@ -1,9 +1,6 @@
 import { expect, test } from 'vitest'
-import {
-  groupPdfTranslationPages,
-  type PdfLayoutPage,
-  type PdfLayoutTextItem
-} from '../../src/reader/layout.js'
+import { groupPdfTranslationPages } from '../../src/reader/layout/layout.js'
+import { type PdfLayoutPage, type PdfLayoutTextItem } from '../../src/reader/layout/types.js'
 
 function wrappedLetteredSection(): PdfLayoutPage[] {
   const item = (

@@ -127,24 +127,11 @@ En Windows, reinstalar conserva los datos de investigación. Para una limpieza c
 
 ### 2. Complete la configuración inicial
 
-Siga el asistente: **Entorno → Ubicación de datos → Entorno de ejecución del agente → Proveedor de modelo → Entorno de ejecución de Notebook**.
-
-Complete las comprobaciones obligatorias del entorno y del runtime del agente y pruebe la conexión al modelo. Python/R Notebook es opcional; Notebook y la ubicación de datos pueden ajustarse más adelante en Configuración.
+Al iniciar la aplicación por primera vez, siga el asistente para conectar su proveedor de modelos. En la configuración avanzada opcional puede elegir dónde guardar los datos o configurar el agente o el Notebook. Confirme la configuración para empezar a usar la aplicación.
 
 En los ajustes del sistema encontrará las opciones de apariencia y notificaciones. La sección **General** incluye la guía de instalación y actualización manuales.
 
 La antigua pestaña Modelo ahora se llama **Capacidades locales** e incluye extracción de PDF, paquetes de idioma OCR y narración de investigaciones. La narración local requiere un modelo de voz instalado localmente.
-
-<table>
-<tr>
-<td width="50%"> <img src="../images/readme/onboarding-environment.jpg" alt="Comprobaciones automáticas del entorno durante el primer inicio de AIPOCH Open-Science"> </td>
-<td width="50%"> <img src="../images/readme/onboarding-model-provider.jpg" alt="Configuración del proveedor de modelos durante el primer inicio de AIPOCH Open-Science"> </td>
-</tr>
-<tr>
-<td align="center"> <sub> Comprobaciones de red, almacenamiento y compatibilidad del host </sub> </td>
-<td align="center"> <sub> Proveedor, clave API, endpoint y validación de modelo </sub> </td>
-</tr>
-</table>
 
 ### 3. Iniciar un proyecto de investigación
 

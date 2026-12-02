@@ -42,7 +42,7 @@ import { createLogger } from '@aipoch/diagnostics/node'
 import { findLiteratureDuplicateGroups } from '@aipoch/literature-library'
 import { Prisma, type PrismaClient } from '@prisma/client'
 import { normalizeLiteratureSearchTextV1 as normalizeSearchText } from '../../shared/literature-search-text'
-import { searchTitleRank } from '../../shared/search-text'
+import { normalizeSearchText as normalizeTitleRankText } from '../../shared/search-text'
 import {
   collectedReferenceSchema,
   collectedCollectionPathsSchema,
@@ -1109,64 +1109,56 @@ class LiteratureCatalog {
       AND (lower(v."contentType") = 'application/pdf' OR lower(v.filename) LIKE '%.pdf'))`)
     const where = Prisma.join(predicates, ' AND ')
     if (request.scope === 'global-search') {
-      // Rank lightweight identities across both kinds, then hydrate only the requested page.
-      const [papers, collections] = await Promise.all([
-        request.entryKind === 'collection' || request.entryKind === 'note'
-          ? []
-          : client.$queryRaw<{ id: string; title: string; updatedAt: Date }[]>(
-              Prisma.sql`SELECT i.id, i.title, i."updatedAt" FROM "LiteratureItem" i WHERE ${where}`
-            ),
-        request.entryKind && request.entryKind !== 'collection'
-          ? []
-          : client.literatureCollection.findMany({
-              where: {
-                ...(request.updatedAfter === undefined
-                  ? {}
-                  : { updatedAt: { gte: new Date(request.updatedAfter) } }),
-                ...(request.projectId
-                  ? {
-                      AND: [
-                        {
-                          OR: [
-                            {
-                              id: {
-                                in:
-                                  (await this.smart?.matchingCollections(
-                                    undefined,
-                                    request.projectId,
-                                    client
-                                  )) ?? []
-                              }
-                            },
-                            {
-                              items: {
-                                some: {
-                                  item: {
-                                    deletedAt: null,
-                                    projects: {
-                                      some: {
-                                        projectId: request.projectId,
-                                        project: await availableProjectWhere(client)
-                                      }
-                                    }
-                                  }
-                                }
-                              }
-                            }
-                          ]
-                        }
-                      ]
-                    }
-                  : {}),
-                ...(query
-                  ? { OR: [{ name: { contains: query } }, { description: { contains: query } }] }
-                  : {})
-              },
-              select: { id: true, name: true, updatedAt: true }
-            })
-      ])
-      // Search stored annotation text only; PDF bytes/rendering are never needed here.
+      // Count in the database and rank only each source's candidate window. Hydration stays limited
+      // to the requested page, so broad searches never return every matching identity to Node.
+      const includePapers = request.entryKind !== 'collection' && request.entryKind !== 'note'
+      const includeCollections = !request.entryKind || request.entryKind === 'collection'
       const includeNotes = !request.entryKind || request.entryKind === 'note'
+      const candidateLimit = offset + limit
+      const rankNeedle = query ? normalizeTitleRankText(query) : ''
+      const titleRank = (normalizedTitle: Prisma.Sql): Prisma.Sql =>
+        !rankNeedle || request.searchSort === 'recent'
+          ? Prisma.sql`0`
+          : Prisma.sql`CASE
+          WHEN ${normalizedTitle} = ${rankNeedle} THEN 3
+          WHEN instr(${normalizedTitle}, ${rankNeedle}) = 1 THEN 2
+          WHEN instr(${normalizedTitle}, ${rankNeedle}) > 0 THEN 1 ELSE 0 END`
+      // Search normalization lower-cases and folds the final sigma. Paper titles are already
+      // normalized; collection names persist only a lower-cased comparison key.
+      const paperTitle = Prisma.sql`replace(i."normalizedTitle", 'ς', 'σ')`
+      const collectionTitle = Prisma.sql`replace(c."nameKey", 'ς', 'σ')`
+      const collectionPredicates: Prisma.Sql[] = []
+      if (includeCollections) {
+        if (request.updatedAfter !== undefined)
+          collectionPredicates.push(Prisma.sql`c."updatedAt" >= ${new Date(request.updatedAfter)}`)
+        if (request.projectId) {
+          const smartIds =
+            (await this.smart?.matchingCollections(undefined, request.projectId, client)) ?? []
+          collectionPredicates.push(Prisma.sql`(${
+            smartIds.length
+              ? Prisma.sql`c.id IN (SELECT value FROM json_each(${JSON.stringify(smartIds)}))`
+              : Prisma.sql`0 = 1`
+          } OR EXISTS (
+          SELECT 1 FROM "LiteratureCollectionItem" collectionItem
+          JOIN "LiteratureItem" item ON item.id = collectionItem."itemId"
+          JOIN "ProjectLiterature" link ON link."itemId" = item.id
+          JOIN "Project" project ON project.id = link."projectId"
+          WHERE collectionItem."collectionId" = c.id
+            AND item."deletedAt" IS NULL AND item."mergedIntoItemId" IS NULL
+            AND link."projectId" = ${request.projectId}
+            AND project."deletedAt" IS NULL
+            AND NOT EXISTS (SELECT 1 FROM "ProjectDeletionIntent" d WHERE d."projectId" = project.id)
+        ))`)
+        }
+        if (query)
+          collectionPredicates.push(
+            Prisma.sql`(c.name LIKE ${`%${query}%`} OR c.description LIKE ${`%${query}%`})`
+          )
+      }
+      const collectionWhere = collectionPredicates.length
+        ? Prisma.join(collectionPredicates, ' AND ')
+        : Prisma.sql`1 = 1`
+      // Search stored annotation text only; PDF bytes/rendering are never needed here.
       const quote = Prisma.sql`COALESCE(json_extract(a."selectorJson", '$.selector.exact'), json_extract(a."selectorJson", '$.selector.text'), '')`
       const needle = query.toLowerCase()
       const notePredicates = [
@@ -1201,47 +1193,77 @@ class LiteratureCatalog {
       if (request.updatedAfter !== undefined)
         notePredicates.push(Prisma.sql`a."updatedAt" >= ${new Date(request.updatedAfter)}`)
       const noteWhere = Prisma.join(notePredicates, ' AND ')
-      const score =
+      const noteScore =
         !needle || request.searchSort === 'recent'
           ? Prisma.sql`0`
           : Prisma.sql`CASE
         WHEN lower(a.note) = ${needle} OR lower(${quote}) = ${needle} THEN 3
         WHEN instr(lower(a.note), ${needle}) = 1 OR instr(lower(${quote}), ${needle}) = 1 THEN 2 ELSE 1 END`
-      const [noteCount, notes] = includeNotes
-        ? await Promise.all([
-            client.$queryRaw<{ total: bigint }[]>(
-              Prisma.sql`SELECT COUNT(*) AS total FROM "PdfAnnotation" a WHERE ${noteWhere}`
-            ),
-            request.countOnly
-              ? []
-              : client.$queryRaw<{ id: string; updatedAt: Date; score: number }[]>(Prisma.sql`
-          SELECT a.id, a."updatedAt", ${score} AS score FROM "PdfAnnotation" a WHERE ${noteWhere}
-          ORDER BY score DESC, a."updatedAt" DESC, a.id ASC LIMIT ${offset + limit}`)
-          ])
-        : [[], []]
-      const totalCount = papers.length + collections.length + Number(noteCount[0]?.total ?? 0)
+      const [paperCount, papers, collectionCount, collections, noteCount, notes] =
+        await Promise.all([
+          includePapers
+            ? client.$queryRaw<{ total: bigint }[]>(
+                Prisma.sql`SELECT COUNT(*) AS total FROM "LiteratureItem" i WHERE ${where}`
+              )
+            : [],
+          includePapers && !request.countOnly
+            ? client.$queryRaw<{ id: string; updatedAt: Date; score: number }[]>(Prisma.sql`
+                SELECT i.id, i."updatedAt", ${titleRank(paperTitle)} AS score
+                FROM "LiteratureItem" i WHERE ${where}
+                ORDER BY score DESC, i."updatedAt" DESC, i.id ASC LIMIT ${candidateLimit}`)
+            : [],
+          includeCollections
+            ? client.$queryRaw<{ total: bigint }[]>(
+                Prisma.sql`SELECT COUNT(*) AS total FROM "LiteratureCollection" c WHERE ${collectionWhere}`
+              )
+            : [],
+          includeCollections && !request.countOnly
+            ? client.$queryRaw<{ id: string; updatedAt: Date; score: number }[]>(Prisma.sql`
+                SELECT c.id, c."updatedAt", ${titleRank(collectionTitle)} AS score
+                FROM "LiteratureCollection" c WHERE ${collectionWhere}
+                ORDER BY score DESC, c."updatedAt" DESC, c.id ASC LIMIT ${candidateLimit}`)
+            : [],
+          includeNotes
+            ? client.$queryRaw<{ total: bigint }[]>(
+                Prisma.sql`SELECT COUNT(*) AS total FROM "PdfAnnotation" a WHERE ${noteWhere}`
+              )
+            : [],
+          includeNotes && !request.countOnly
+            ? client.$queryRaw<{ id: string; updatedAt: Date; score: number }[]>(Prisma.sql`
+                SELECT a.id, a."updatedAt", ${noteScore} AS score FROM "PdfAnnotation" a WHERE ${noteWhere}
+                ORDER BY score DESC, a."updatedAt" DESC, a.id ASC LIMIT ${candidateLimit}`)
+            : []
+        ])
+      const totalCount =
+        Number(paperCount[0]?.total ?? 0) +
+        Number(collectionCount[0]?.total ?? 0) +
+        Number(noteCount[0]?.total ?? 0)
       const ranked = [
         ...papers.map((item) => ({
           id: item.id,
-          title: item.title,
           updatedAt: item.updatedAt.getTime(),
           kind: 'paper' as const,
-          score: request.searchSort === 'recent' ? 0 : searchTitleRank(item.title, query)
+          score: Number(item.score)
         })),
         ...collections.map((item) => ({
           id: item.id,
-          title: item.name,
           updatedAt: item.updatedAt.getTime(),
           kind: 'collection' as const,
-          score: request.searchSort === 'recent' ? 0 : searchTitleRank(item.name, query)
+          score: Number(item.score)
         })),
         ...notes.map((note) => ({
-          ...note,
+          id: note.id,
           updatedAt: note.updatedAt.getTime(),
-          score: Number(note.score),
-          kind: 'note' as const
+          kind: 'note' as const,
+          score: Number(note.score)
         }))
-      ].sort((a, b) => b.score - a.score || b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
+      ].sort(
+        (a, b) =>
+          b.score - a.score ||
+          b.updatedAt - a.updatedAt ||
+          // Match SQLite's BINARY id ordering so page boundaries stay stable across requests.
+          (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+      )
       if (request.countOnly) return { entries: [], totalCount }
       const page = ranked.slice(offset, offset + limit)
       const paperIds = page.filter((item) => item.kind === 'paper').map((item) => item.id)

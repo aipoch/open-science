@@ -58,6 +58,14 @@ test('embedded question keeps its title and actions fixed while scrolling and re
     await page.getByTestId('elicitation-composer-scroll').evaluate((node) => node.scrollTop)
   ).toBe(0)
   const handle = page.getByRole('separator', { name: 'Resize question panel' })
+  await handle.hover()
+  const background = await handle.evaluate((element) => getComputedStyle(element).backgroundColor)
+  await page.mouse.down()
+  try {
+    await expect(handle).toHaveCSS('background-color', background)
+  } finally {
+    await page.mouse.up()
+  }
   await handle.focus()
   await handle.press('ArrowDown')
   const smaller = await page.getByTestId('elicitation-composer').boundingBox()

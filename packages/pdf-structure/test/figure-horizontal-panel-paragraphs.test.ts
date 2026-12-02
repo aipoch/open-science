@@ -2,10 +2,10 @@ import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 const { completeNativePanelParagraphs } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-panel-paragraphs.mjs')).href
+  pathToFileURL(resolve('resources/figure/panel-paragraphs.mjs')).href
 )
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 
 function fixture(): ReturnType<typeof JSON.parse> {

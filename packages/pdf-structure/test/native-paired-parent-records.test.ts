@@ -1,11 +1,9 @@
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { recoverNativePairedParentRecordGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-paired-parent-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-paired-parent-record-grid.mjs')).href
 )
 type Source = {
   text: string

@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 const { deduplicateTableRegions, ensureGraphicalTableIssue, narrativeDuplicateTableIndices } =
-  await import(pathToFileURL(resolve('resources/literature-pdf-table-regions.mjs')).href)
+  await import(pathToFileURL(resolve('resources/table/regions.mjs')).href)
 
 it('marks a thumbnail-only empty table as an explicit graphical fallback', () => {
   const table = { grid: [], cells: [], thumbnail: 'thumbnails/p2-graphical-table-1.png' }
@@ -32,7 +32,7 @@ it('preserves existing issues and structured tables', () => {
   })
 })
 const { constrainCaptionLaneCrop } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 it('collapses overlapping detections only when they own the same source tokens', () => {
   const a = { cropRect: [0, 0, 300, 100], detection: { score: 0.8 } }

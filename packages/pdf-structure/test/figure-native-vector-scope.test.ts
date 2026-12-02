@@ -4,10 +4,10 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { nativeMatrixFigureScope, nativeClosedNodeSources } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-vector-scope.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/vector-scope.mjs')).href
 )
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 
 function scene(): ReturnType<typeof JSON.parse> {

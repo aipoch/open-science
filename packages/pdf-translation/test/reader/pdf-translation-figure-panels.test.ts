@@ -8,13 +8,16 @@ import * as fontkit from 'fontkit'
 import { PDFDict, PDFDocument, PDFName } from 'pdf-lib'
 import type { PDFPageProxy } from 'pdfjs-dist'
 import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
 import {
   applyCachedPdfFigureSources,
   preservePdfFigureSources
-} from '../../src/reader/figure-source.js'
-import { nativeFigurePanels, retainNativeFigurePanels } from '../../src/reader/figure-panels.js'
-import { createPdfTranslationSource } from '../../src/reader/source.js'
+} from '../../src/reader/structure/figure-source.js'
+import {
+  nativeFigurePanels,
+  retainNativeFigurePanels
+} from '../../src/reader/structure/figure-panels.js'
+import { createPdfTranslationSource } from '../../src/reader/extraction/source.js'
 
 async function fixture(
   fault = '',

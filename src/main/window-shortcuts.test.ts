@@ -11,6 +11,10 @@ vi.mock('@electron-toolkit/utils', () => ({
 }))
 
 import type { App, Input } from 'electron'
+import {
+  registerFindOverlayRepositioner,
+  unregisterFindOverlayRepositioner
+} from './find-overlay-registry'
 import { installWindowShortcuts } from './window-shortcuts'
 
 describe('installWindowShortcuts', () => {
@@ -88,8 +92,15 @@ describe('installWindowShortcuts', () => {
     { key: '+', code: 'NumpadAdd' }
   ])('uses the shared scale for the Windows alias $code', (input) => {
     const { webContents, dispatch } = createShortcut()
-    expect(dispatch(input).preventDefault).toHaveBeenCalledOnce()
+    const reposition = vi.fn()
+    registerFindOverlayRepositioner(webContents, reposition)
+    try {
+      expect(dispatch(input).preventDefault).toHaveBeenCalledOnce()
+    } finally {
+      unregisterFindOverlayRepositioner(webContents)
+    }
     expect(webContents.setZoomFactor).toHaveBeenCalledExactlyOnceWith(1.1)
+    expect(reposition).toHaveBeenCalledOnce()
     expect(webContents.send).toHaveBeenCalledExactlyOnceWith('shortcut:interface-scale', 1.1)
   })
 

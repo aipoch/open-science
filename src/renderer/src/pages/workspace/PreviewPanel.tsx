@@ -22,6 +22,7 @@ import { ResizablePanel } from '@/components/ui/resizable'
 import { cn } from '@/lib/utils'
 import { errorDetail } from '@/lib/error-detail'
 import { ErrorNotice } from '@/components/error-notice'
+import { useSessionStore } from '@/stores/session-store'
 import { useNavigationStore } from '@/stores/navigation-store'
 import type {
   PreviewFileItem,
@@ -313,6 +314,13 @@ const PreviewTab = ({
     dragHoverTimer.current = undefined
   }
   useEffect(() => () => clearTimeout(dragHoverTimer.current), [tab.id])
+  const artifactSessionId =
+    tab.type === 'tool' && tab.toolKind === 'session-artifacts' ? tab.sessionId : undefined
+  const artifactSessionTitle = useSessionStore((state) =>
+    artifactSessionId
+      ? state.sessions.find((session) => session.id === artifactSessionId)?.title
+      : undefined
+  )
   const tabTitle =
     tab.type === 'tool' && tab.toolKind === 'side-chat'
       ? t('Side chat')
@@ -322,9 +330,15 @@ const PreviewTab = ({
           ? t('Library')
           : tab.type === 'tool' && tab.toolKind === 'files'
             ? t('Files')
-            : tab.type === 'tool' && tab.toolKind === 'marketplace'
-              ? t('Resource center')
-              : tab.title
+            : artifactSessionId
+              ? t('Artifacts · {{title}}', {
+                  title:
+                    artifactSessionTitle ||
+                    t('Session {{id}}', { id: artifactSessionId.slice(0, 8) })
+                })
+              : tab.type === 'tool' && tab.toolKind === 'marketplace'
+                ? t('Resource center')
+                : tab.title
 
   return (
     <div

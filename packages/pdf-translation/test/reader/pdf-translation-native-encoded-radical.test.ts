@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { nativeScopedDisplayOwners } from '../../src/reader/native-display-packets.js'
+import { nativeScopedDisplayOwners } from '../../src/reader/displays/display-packets.js'
 
 type Request = Parameters<typeof nativeScopedDisplayOwners>
 

@@ -1,12 +1,10 @@
-const { tableTextToken } = await import('../resources/literature-pdf-orientation.mjs')
+const { tableTextToken } = await import('../resources/shared/orientation.mjs')
 import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { createCanvas } from '@napi-rs/canvas'
 const { nativeAttachedPlotLabels, nativeRasterTitlePixelCrop, nativeRasterTitlePixelPngSafe } =
-  await import(
-    pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
-  )
+  await import(pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href)
 const { anonymousOrderedRasterLabels } = await import('./fixtures/ordered-raster-labels.mjs')
 const { OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs')
 
@@ -74,7 +72,7 @@ it.each([
   ).toBeUndefined()
 })
 const { nativeTopParagraphTail } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-bands.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-bands.mjs')).href
 )
 const token = (
   text: string,
@@ -374,7 +372,7 @@ it.each(['open frame', 'one tick', 'caption barrier', 'body continuation', 'bad 
 
 const { OPS: axisOps } = await import('pdfjs-dist/legacy/build/pdf.mjs')
 const axisModule = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
 type AxisSource = { pageNumber: number; index: number; text: string }
 type AxisCaption = { page: number; lines: string[]; rect: number[] }
@@ -659,11 +657,9 @@ const {
   createNativeFigurePaintCertificate,
   nativeFigurePaintCertificateData,
   nativePageTextPacketInventory
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href)
 const { nativeCertifiedFigurePixelCrop, nativeCertifiedFigurePixelPngSafe } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-whole-paint-scope.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/whole-paint-scope.mjs')).href
 )
 
 it.each(['zero-advance', 'solid-mask'])(
@@ -766,7 +762,7 @@ it.each(['getter', 'proxy', 'budget', 'mask-arguments'])(
 
 const { anonymousContinuedRaster } = await import('./fixtures/figure-recovery-program.mjs')
 const { nativeExplicitContinuationFigurePixelCrop } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-whole-paint-scope.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/whole-paint-scope.mjs')).href
 )
 const continuedPictureArguments = (f: ReturnType<typeof JSON.parse>): unknown[] => [
   f.page,
@@ -812,7 +808,7 @@ it.each(['caption-pairs', 'page-source', 'next-image', 'ambiguous-caption'])(
 )
 
 const { retainNativeRecoveryInputs } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-figure-recovery-profile.mjs')).href
+  pathToFileURL(resolve('resources/paint/native-figure-recovery-profile.mjs')).href
 )
 it('retains only the exact secondary viewport, including its prototype callbacks and typed bytes', () => {
   const f = anonymousCertifiedPicture()
@@ -2451,8 +2447,7 @@ it('refuses an undeclared middle Form when the complete caption identifies only 
   expect(repeatedRasterHeaderPlan(stackedSourceFormsFixture('intermediate'))).toBeUndefined()
 })
 
-const { nativeOrdinaryBodyReferenceMetadata } =
-  await import('../resources/literature-pdf-caption-group.mjs')
+const { nativeOrdinaryBodyReferenceMetadata } = await import('../resources/caption/group.mjs')
 const ordinaryReferenceMetadataFixture = (mode = ''): ReturnType<typeof JSON.parse> => {
   const f = anonymousCertifiedPicture([], undefined, false, false, [])
   for (const values of [
@@ -2975,13 +2970,13 @@ it.each(['disjoint-ranges', 'foreign-text', 'missing-image-hash', 'padding-only'
 )
 
 const ligaturePacketApi = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
 const duplicateMetadataApi = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
 const ligatureCaptureApi = await import(
-  pathToFileURL(resolve('resources/literature-pdf-render-bounds.mjs')).href
+  pathToFileURL(resolve('resources/paint/render-bounds.mjs')).href
 )
 const { version: nativePdfVersion } = await import('pdfjs-dist/legacy/build/pdf.mjs')
 
@@ -3568,7 +3563,7 @@ it.each([
 })
 
 const { nativeFiniteColoredPatternFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-whole-paint-scope.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/whole-paint-scope.mjs')).href
 )
 function anonymousColoredPatternForm(family = 0, change = ''): ReturnType<typeof JSON.parse> {
   const shift = change === 'offcenter' ? 137.5 : 77.5
@@ -4116,7 +4111,7 @@ it.each([
 })
 
 const crossPageMetadataApi = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
 const anonymousCrossPageBody = (variant = ''): ReturnType<typeof JSON.parse> => {
   const make = (number: number): ReturnType<typeof JSON.parse> => {
@@ -4362,7 +4357,7 @@ it.each([
 })
 
 const savedHatchApi = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
 const anonymousSavedHatch = (
   variant = '',
@@ -4532,7 +4527,7 @@ it.each(['unsupported-cell', 'unclosed-save', 'foreign-overlap', 'open-body', 'm
 )
 
 const keyedPairModule = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
 
 function anonymousDualApiHatch(): ReturnType<typeof JSON.parse> {
@@ -4625,13 +4620,13 @@ it('keeps a literal saved hatch proof independent of an unused additional API re
   expect(savedHatchPlan(f)?.rect).toEqual([58, 98, 332, 252])
 })
 const { groupPageLines: keyedPairGroupLines } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
 const { nativeCaptionedRasterSideBySide: keyedPairLegacySideBySide } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-captioned-illustration.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/captioned-illustration.mjs')).href
 )
 const { nativeFigureLabelBounds: keyedPairLabelBounds } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-crop-geometry.mjs')).href
+  pathToFileURL(resolve('resources/figure/crop-geometry.mjs')).href
 )
 
 // Anonymous native operators reproduce a small left panel beside a wide right
@@ -5132,7 +5127,7 @@ it('binds raster-only identity, original no-hash inputs, output and PNG scale', 
 })
 
 const keyedFormWholeModule = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-whole-paint-scope.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/whole-paint-scope.mjs')).href
 )
 // One generated plate keeps the last panel, key and caption in one complete BT.
 function anonymousKeyedFormGrid(mode = ''): ReturnType<typeof JSON.parse> {
@@ -5559,7 +5554,7 @@ async function metadataThumbnailWithdrawalFixture(
     { compileFunction } = await import('node:vm'),
     { default: assert } = await import('node:assert/strict'),
     ts = await import('typescript'),
-    text = fs.readFileSync(resolve('resources/literature-pdf-extract.mjs'), 'utf8'),
+    text = fs.readFileSync(resolve('resources/runtime/extract.mjs'), 'utf8'),
     ast = ts.createSourceFile('extract.mjs', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS),
     names = new Set(['rememberFigureMetadataPng', 'writeCropPng', 'withdrawFigureMetadataPng']),
     functions: string[] = []
@@ -5944,11 +5939,11 @@ it('binds a whole caption Source when line width arithmetic rounds inward', () =
   expect(plan.rect).toEqual([38, 57, 351.78125, 302])
 })
 const { nativeNormalRasterPairPixelCurrent: normalPairWholeCurrent } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-whole-paint-scope.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/whole-paint-scope.mjs')).href
 )
 const { Util: normalPairUtil } = await import('pdfjs-dist/legacy/build/pdf.mjs')
 const { nativeFigureLabelBounds: normalPairLabelBounds } =
-  await import('../resources/literature-pdf-figure-crop-geometry.mjs')
+  await import('../resources/figure/crop-geometry.mjs')
 function anonymousNormalRasterPair(mode = 'target'): ReturnType<
   typeof anonymousCertifiedPicture
 > & {
@@ -6839,8 +6834,8 @@ function anonymousFourMarkerPair(mode = 'micro'): ReturnType<typeof JSON.parse> 
   }
   return f
 }
-const awaitedFourMarkerCaptionModule = await import('../resources/literature-pdf-caption-group.mjs')
-const fourMarkerReading = await import('../resources/literature-pdf-reading-order.mjs')
+const awaitedFourMarkerCaptionModule = await import('../resources/caption/group.mjs')
+const fourMarkerReading = await import('../resources/shared/reading-order.mjs')
 const fourMarkerPlan = (f: ReturnType<typeof JSON.parse>): ReturnType<typeof JSON.parse> =>
   nativeCertifiedFigurePixelCrop(
     f.page,
@@ -6895,7 +6890,7 @@ it.each(['active-mask', 'bad-cursor', 'unsupported-pair', 'foreign-contact'])(
 )
 
 const { nativeProofTailFigurePixelPlanCurrent } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-whole-paint-scope.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/whole-paint-scope.mjs')).href
 )
 const proofTailFixture = (mode = ''): ReturnType<typeof JSON.parse> => {
   const f = anonymousCertifiedPicture([], undefined, false, false, [])

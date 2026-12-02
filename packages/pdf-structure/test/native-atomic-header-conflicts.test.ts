@@ -8,9 +8,9 @@ const { anonymousAtomicHeader: fixture } = await import(
   pathToFileURL(resolve('test/fixtures/native-atomic-header-conflicts.mjs')).href
 )
 const { reviewFinalNativeTableSources: finalReview, reviewNativeTableSources: earlyReview } =
-  await import(pathToFileURL(resolve('resources/literature-pdf-table-source-integrity.mjs')).href)
+  await import(pathToFileURL(resolve('resources/table/source-integrity.mjs')).href)
 const { reviewFinalNativeAtomicHeaderSources: atomicReview } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-atomic-header-conflicts.mjs')).href
+  pathToFileURL(resolve('resources/table/conflicts/native-atomic-header-conflicts.mjs')).href
 )
 type Fixture = ReturnType<typeof fixture>
 

@@ -5,11 +5,9 @@ const { anonymousSegmentedHeaderRecords: fixture } = await import(
   pathToFileURL(resolve('test/fixtures/segmented-header-records.mjs')).href
 )
 const { recoverNativeSegmentedHeaderRecords: recover } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-segmented-header.mjs')).href
+  pathToFileURL(resolve('resources/table/headers/native-segmented-header.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const plan = (f: ReturnType<typeof fixture>): ReturnType<typeof recover> =>
   recover(f.table, f.tokens, f.captions, f.rules, f.context)
 const result = (f: ReturnType<typeof fixture>): ReturnType<typeof refineTable> =>

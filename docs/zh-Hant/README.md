@@ -127,24 +127,11 @@ Windows 重新安裝會保留研究資料；如需徹底清理，請參閱[資�
 
 ### 2. 完成首次設定
 
-依引導順序完成：**環境 → 資料位置 → 智能體執行環境 → 模型服務商 → Notebook 執行環境**。
-
-完成必要的環境與智能體執行環境檢查，並測試模型連線。Python/R Notebook 設定為選用；Notebook 與資料位置皆可稍後在設定中調整。
+首次啟動時，依照引導連線至模型服務商。如需調整資料位置、智能體或 Notebook，可進入進階設定。最後確認完成設定，即可開始使用。
 
 完成首次設定後，可在系統設定中調整外觀與通知。一般設定提供應用程式資訊、診斷、命令列工具，以及手動安裝與更新指南的連結。
 
 原「模型」設定頁現更名為**本機功能**，集中管理 PDF 擷取、OCR 語言套件與研究語音旁白；在本機產生旁白需安裝語音模型。
-
-<table>
-  <tr>
-    <td width="50%"><img src="../images/readme/onboarding-environment.jpg" alt="AIPOCH Open-Science 自動進行首次啟動環境檢查"></td>
-    <td width="50%"><img src="../images/readme/onboarding-model-provider.jpg" alt="AIPOCH Open-Science 首次啟動模型服務商設定"></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>主機相容性、儲存空間及網路檢查</sub></td>
-    <td align="center"><sub>服務商、API Key、端點與模型驗證</sub></td>
-  </tr>
-</table>
 
 ### 3. 開始研究專案
 

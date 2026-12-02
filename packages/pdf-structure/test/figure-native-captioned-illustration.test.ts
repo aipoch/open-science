@@ -7,7 +7,7 @@ import { readPdfFixture } from './read-fixture'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 
 // A neighboring numbered code box belongs to an independently sourced prose
@@ -246,9 +246,7 @@ const {
   nativeCaptionedTextIllustration,
   nativeLetteredRasterArray,
   nativeRasterGrid
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-captioned-illustration.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native/captioned-illustration.mjs')).href)
 
 // Short anonymous labels retain only the enclosure/connector proof.
 // No original page, model output, paper identifier or label is needed.
@@ -2599,7 +2597,7 @@ it.each([
 })
 
 const { nativeOwnedFormPaintBounds } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-owned-figure-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native-owned-figure-labels.mjs')).href
 )
 function mixedFormPaint(): ReturnType<typeof JSON.parse> {
   const width = 600,
@@ -2738,7 +2736,7 @@ it.each([
 })
 
 const { nativeOwnedFigureBottomLabels } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-owned-figure-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native-owned-figure-labels.mjs')).href
 )
 function cutRasterLabels(): ReturnType<typeof JSON.parse> {
   const f = mixedFormPaint()
@@ -3873,21 +3871,19 @@ it('recovers only complete captioned circular graph paint and leaves the detache
     captureNativeFigureRenderContext,
     matchNativeFigureRenderContext,
     recordPaintedOperationBounds
-  } = await import(pathToFileURL(resolve('resources/literature-pdf-render-bounds.mjs')).href)
+  } = await import(pathToFileURL(resolve('resources/paint/render-bounds.mjs')).href)
   const { collectGraphicsBounds } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+    pathToFileURL(resolve('resources/paint/graphics.mjs')).href
   )
   const { projectPdfTextLines } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+    pathToFileURL(resolve('resources/caption/group.mjs')).href
   )
   const { tableTextToken } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+    pathToFileURL(resolve('resources/shared/orientation.mjs')).href
   )
-  const { renderPdfCrop } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-crop.mjs')).href
-  )
+  const { renderPdfCrop } = await import(pathToFileURL(resolve('resources/shared/crop.mjs')).href)
   const { nativeCompleteFormCropPngSafe } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-figure-native-complete-form.mjs')).href
+    pathToFileURL(resolve('resources/figure/native/complete-form.mjs')).href
   )
   const pdfjsRoot = dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'))
   for (const extra of ['none', 'prose', 'no-head', 'paired'] as const) {

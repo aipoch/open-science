@@ -20,9 +20,9 @@ import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import * as fontkit from 'fontkit'
-import { retainUnstructuredTablePages } from '../../src/reader/unstructured-table-retention.js'
-import { createPdfTranslationSource } from '../../src/reader/source.js'
-import { applyCachedPdfStructureSources } from '../../src/reader/structure-source.js'
+import { retainUnstructuredTablePages } from '../../src/reader/structure/unstructured-table-retention.js'
+import { createPdfTranslationSource } from '../../src/reader/extraction/source.js'
+import { applyCachedPdfStructureSources } from '../../src/reader/structure/source.js'
 import type { PdfStructureResult } from '@aipoch/pdf-structure/result'
 
 async function setup(

@@ -36,7 +36,7 @@ import { HostSessionsService } from '../notebook/host-sessions-service'
 import { HostViewImageService } from '../notebook/host-view-image-service'
 import type { ImageModelService } from '../image-model/service'
 import { NotebookInputRegistry } from '../notebook/input-registry'
-import { notebookNetworkAudit } from '../notebook/network-audit'
+import { notebookNetworkAuditWriter } from './notebook-network-audit-writer'
 import { NotebookLocalRpcServer } from '../notebook/local-rpc-server'
 import type { NotebookRuntimeService } from '../notebook/runtime-service'
 import { createManagedFileIndexRepository } from '../project-files/repository'
@@ -289,7 +289,7 @@ export async function composeNotebookBridge({
         )
         return effective.kind === 'specialist' ? [...new Set(effective.skillIds)] : []
       },
-      networkAudit: notebookNetworkAudit(configRoot),
+      networkAudit: notebookNetworkAuditWriter(configRoot),
       connectorService,
       computeService: agentComputeService,
       memoryService,

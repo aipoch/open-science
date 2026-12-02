@@ -1,3 +1,4 @@
+import { codeBuddyProfileDir } from '../settings/codebuddy-session-profile'
 import {
   sharedCodeBuddySiteMatches,
   codeBuddyAccountEnvironment,
@@ -109,7 +110,10 @@ export const isolateCodeBuddyEnvironment = async (
     return { ...env, CODEBUDDY_CONFIG_DIR: target }
   }
   if (sourceConfigDir && sourceConfigDir !== configDir) {
-    await cp(sourceConfigDir, configDir, { recursive: true })
+    await cp(sourceConfigDir, configDir, {
+      recursive: true,
+      filter: (path) => path !== join(sourceConfigDir, 'session-profiles')
+    })
   } else {
     await mkdir(configDir, { recursive: true })
   }
@@ -222,7 +226,16 @@ export const createCodeBuddyFramework = ({
       throw new Error('CodeBuddy requires an OpenAI-compatible base URL, API key, and model.')
     }
 
-    const configDir = account?.CODEBUDDY_CONFIG_DIR ?? codeBuddyStorageDir(ctx.storageRoot)
+    const configDir = ctx.codeBuddySession
+      ? join(
+          codeBuddyProfileDir(
+            ctx.storageRoot,
+            ctx.codeBuddySession.projectId,
+            ctx.codeBuddySession.sessionId
+          ),
+          account?.CODEBUDDY_INTERNET_ENVIRONMENT ?? 'api'
+        )
+      : (account?.CODEBUDDY_CONFIG_DIR ?? codeBuddyStorageDir(ctx.storageRoot))
     const persistentSystemPrompt = ctx.systemPromptAppends
       ?.filter((append): append is string => Boolean(append))
       .map((append) => renderAppMcpToolReferences('codebuddy', append))
@@ -243,13 +256,15 @@ export const createCodeBuddyFramework = ({
     }
     return {
       env: {
-        CODEBUDDY_CONFIG_DIR: configDir,
         ...(account ?? {
           CODEBUDDY_API_KEY: provider.key!,
           CODEBUDDY_BASE_URL: baseUrl!,
           CODEBUDDY_MODEL: provider.model!,
           OPEN_SCIENCE_CODEBUDDY_CHAT_COMPLETIONS_URL: chatCompletionsUrl!
         }),
+        CODEBUDDY_CONFIG_DIR: configDir,
+        // CodeBuddy can advertise a previous model from its product cache after a cold retarget.
+        ...(ctx.codeBuddySession && !account ? { CODEBUDDY_DISABLE_PRODUCT_CACHE: '1' } : {}),
         CODEBUDDY_SKIP_BUILTIN_MARKETPLACE: '1',
         CODEBUDDY_DISABLE_HOT_RELOAD: '1',
         CODEBUDDY_DISABLE_AUTO_MEMORY: '1',
@@ -303,6 +318,9 @@ export const createCodeBuddyFramework = ({
           : [])
       ],
       args: [
+        ...(ctx.codeBuddySession && !ctx.codeBuddySession.providerSessionId
+          ? ['--session-id', ctx.codeBuddySession.sessionId]
+          : []),
         '--strict-mcp-config',
         '--setting-sources',
         'user',

@@ -2,9 +2,7 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const fixture = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(
     resolve(
@@ -46,7 +44,7 @@ it('keeps a long outdented section and its raised marker before the first probab
   expect(t.unassigned).toEqual([])
 })
 const { recoverRuledCategoricalRecords } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-sectional-records.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/sectional-records.mjs')).href
 )
 it.each(['incomplete-record', 'misaligned-statistic', 'missing-frame', 'extra-group'])(
   'does not infer category spans from contradictory native evidence: %s',

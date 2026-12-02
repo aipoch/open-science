@@ -103,16 +103,14 @@ describe('Notebook network audit', () => {
   it('retains names at write time and still logs when a lookup fails', async () => {
     const root = await mkdtemp(join(tmpdir(), 'network-snapshot-'))
     let title = 'Original session'
-    const store = new NotebookNetworkAudit(root, {
-      schedule: false,
-      resolveNames: async () => {
-        if (!title) throw new Error('Unavailable')
-        return { projectName: 'Original project', sessionName: title }
-      }
-    })
-    store.record(entry)
+    const store = new NotebookNetworkAudit(root, { schedule: false })
+    const resolveNames = async () => {
+      if (!title) throw new Error('Unavailable')
+      return { projectName: 'Original project', sessionName: title }
+    }
+    store.record(entry, resolveNames)
     title = ''
-    store.record(entry)
+    store.record(entry, resolveNames)
     const { records } = await store.query({})
     expect(records[0].data.sessionName).toBeUndefined()
     expect(records[1].data).toMatchObject({

@@ -931,6 +931,9 @@ for (const variant of [
       await expect(async () => {
         if (await updatePreview.isVisible()) await updatePreview.click({ timeout: 1000 })
       }).toPass({ timeout: 5000 })
+    } else if (variant === 'retained-paragraph') {
+      await expect(panel.getByRole('button', { name: '1 Not in PDF', exact: true })).toBeVisible()
+      await expect(updatePreview).toBeEnabled()
     } else {
       // Completing the page automatically publishes the PDF. Wait for publication
       // before using the reader or requesting an explicit layout retry.
@@ -1156,6 +1159,11 @@ for (const variant of [
       ).toBeVisible()
       const calls = directRequests.length
       const retryLayout = panel.getByRole('button', { name: 'Retry PDF layout', exact: true })
+      await updatePreview.click()
+      await retryLayout.hover()
+      await expect(page.getByRole('tooltip')).toContainText('Layout unchanged', { timeout: 60000 })
+      await expect(panel.getByRole('button', { name: '1 Not in PDF', exact: true })).toBeVisible()
+      expect(directRequests).toHaveLength(calls)
       await retryLayout.click()
       // Clicking dismisses the tooltip. Leave its trigger before hovering again.
       await page.mouse.move(0, 0)

@@ -1,14 +1,12 @@
 import { createCanvas } from '@napi-rs/canvas'
 const { collectTableRules: bottomStripRules } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 const {
   proveNativeTableBottomStrip: proveBottomStrip,
   renderNativeTableBottomStrip: renderBottomStrip,
   commitNativeTableBottomStrip: commitBottomStrip
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-table-bottom-strip.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/table/crop/native-table-bottom-strip.mjs')).href)
 import { expect, it } from 'vitest'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { pathToFileURL } from 'node:url'
@@ -22,11 +20,9 @@ const {
   validateNativeOwnedGlyphOverhangCropPng: ownedGlyphPng,
   proveNativeRuleFreeBodyCrop: proveBodyCrop,
   validateNativeRuleFreeBodyCropPng: validateBodyPng
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-table-boundary-ink.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/table/crop/native-table-boundary-ink.mjs')).href)
 const { refineNativeTableVisualCrop: refineVisual } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
 function example() {
@@ -1394,7 +1390,7 @@ const {
   proveNativeGraphicalTableCrop: proveGraphicalCrop,
   validateNativeGraphicalTableCropPng: validateGraphicalPng
 } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-graphical-table-crop.mjs')).href
+  pathToFileURL(resolve('resources/table/crop/native-graphical-table-crop.mjs')).href
 )
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
 function graphicalScope(f: ReturnType<typeof JSON.parse>) {
@@ -2193,9 +2189,7 @@ const {
   proveNativeTableCaptionStrip: proveCaptionStrip,
   renderNativeTableCaptionStrip: renderCaptionStrip,
   commitNativeTableCaptionStrip: commitCaptionStrip
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-table-caption-strip.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/table/crop/native-table-caption-strip.mjs')).href)
 // Four native owners, two fonts, three rails, and one independently captioned
 // neighboring group. Reuse the existing anonymous font and path witnesses.
 function captionStripExample(): ReturnType<typeof JSON.parse> {
@@ -4020,7 +4014,7 @@ it('leaves a captioned peer to its existing downstream crop family', () => {
 })
 
 const { retainNativeRecoveryInputs: markerOutputEpoch } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-figure-recovery-profile.mjs')).href
+  pathToFileURL(resolve('resources/paint/native-figure-recovery-profile.mjs')).href
 )
 
 it('finishes an existing peer image before publishing an overlapping native marker image', async () => {
@@ -4278,10 +4272,10 @@ it('requires a complete native advance for the following paragraph even when its
   }
   n.operators.argsArray[28][0].push({ unicode: ' ', fontChar: ' ', width: 500, isInFont: true })
   const { nativePageTextPacketInventory } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+    pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
   )
   const { tableTextToken } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+    pathToFileURL(resolve('resources/shared/orientation.mjs')).href
   )
   const tokens = n.content.items
     .filter((i: NativeHeaderFixtureData) => i.str.trim())
@@ -4316,7 +4310,7 @@ function nativeLatticeItems(f: NativeHeaderFixtureData): NativeHeaderFixtureData
 }
 
 const { tableTextToken: headerPixelToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type -- anonymous native page
 function oneSourceHeaderPixels(kind = 'normal') {
@@ -4771,9 +4765,7 @@ const {
   nativePageTextPacketInventory: strictSingleClosingPage,
   nativeFigurePaintCertificateData: singleClosingPaintData,
   nativeSavedUncoloredPixelEvidenceData: unrelatedSingleClosingData
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href)
 
 function unreliableSingleClosingPixels(fault = ''): ReturnType<typeof JSON.parse> {
   const f = singleClosingCaptionExample(fault),

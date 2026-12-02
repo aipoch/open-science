@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import { magpieCatalog } from '../providers/catalog-configurations'
+import {
+  hasLocalModelOverrides,
+  mergeLocalCatalogModels,
+  resolveLocalModelCapabilities,
+  resolveLocalModelCatalogOptions
+} from '../providers/local-connection'
 import { listProviderModels, parseModelIds } from './models'
 
 describe('parseModelIds', () => {
@@ -268,4 +275,168 @@ it('retains default limits for undefined options and rejects overflowing timeout
     ).toEqual({ ok: false, code: 'resource-limit', message: 'Invalid model-list resource limits.' })
   }
   expect(fetchImpl).toHaveBeenCalledOnce()
+})
+
+describe('Magpie catalog metadata parsing and local capability merge', () => {
+  it('parses Magpie /v1/models capabilities, fallbacks, and unknown vs explicit modalities', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        object: 'list',
+        data: [
+          {
+            id: 'openai/gpt-5.4',
+            display_name: 'GPT-5.4',
+            context_window: 1_000_000,
+            max_input_tokens: 900_000,
+            max_output_tokens: 128_000,
+            tool_call: true,
+            reasoning: true,
+            reasoning_levels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'unknown-level'],
+            modalities: { input: ['text', 'image', 'video', 'audio'], output: ['text'] }
+          },
+          {
+            id: 'anthropic/claude-fallback',
+            display_name: 'Claude Fallback',
+            context_length: 200_000,
+            max_output_tokens: 64_000,
+            reasoning: true,
+            supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }, { effort: 'low' }],
+            modalities: { input: ['text'] }
+          },
+          {
+            id: 'local/thinking-no-levels',
+            reasoning: true,
+            reasoning_levels: [],
+            modalities: {}
+          },
+          {
+            id: 'local/minimal-metadata'
+          }
+        ]
+      })
+    )
+
+    const result = await listProviderModels(
+      { url: 'http://127.0.0.1:3425/v1/models', options: magpieCatalog },
+      { fetchImpl }
+    )
+
+    expect(result.ok).toBe(true)
+    expect(result.models).toEqual([
+      'openai/gpt-5.4',
+      'anthropic/claude-fallback',
+      'local/thinking-no-levels',
+      'local/minimal-metadata'
+    ])
+    expect(result.catalog).toEqual([
+      {
+        id: 'openai/gpt-5.4',
+        name: 'GPT-5.4',
+        contextWindow: 1_000_000,
+        maxInputTokens: 900_000,
+        maxOutputTokens: 128_000,
+        supportsImageInput: true,
+        supportsTools: true,
+        supportsReasoning: true,
+        reasoningEffort: { supported: true, values: ['minimal', 'low', 'medium', 'high', 'xhigh'] },
+        source: 'http://127.0.0.1:3425/v1/models'
+      },
+      {
+        id: 'anthropic/claude-fallback',
+        name: 'Claude Fallback',
+        contextWindow: 200_000,
+        maxOutputTokens: 64_000,
+        supportsImageInput: false,
+        supportsReasoning: true,
+        reasoningEffort: { supported: true, values: ['low', 'high'] },
+        source: 'http://127.0.0.1:3425/v1/models'
+      },
+      {
+        id: 'local/thinking-no-levels',
+        supportsReasoning: true,
+        reasoningEffort: { supported: false },
+        source: 'http://127.0.0.1:3425/v1/models'
+      },
+      {
+        id: 'local/minimal-metadata',
+        source: 'http://127.0.0.1:3425/v1/models'
+      }
+    ])
+    expect(resolveLocalModelCatalogOptions('magpie')).toBe(magpieCatalog)
+    expect(resolveLocalModelCatalogOptions('ollama')).toBeUndefined()
+  })
+
+  it('resolves local capabilities with explicit override > synced > fallback precedence', () => {
+    const synced = {
+      id: 'openai/gpt-5.4',
+      name: 'GPT-5.4',
+      contextWindow: 1_000_000,
+      maxInputTokens: 900_000,
+      maxOutputTokens: 128_000,
+      supportsImageInput: true,
+      reasoningEffort: {
+        supported: true as const,
+        values: ['minimal', 'low', 'medium', 'high', 'xhigh'] as const
+      }
+    }
+
+    expect(resolveLocalModelCapabilities({ id: 'openai/gpt-5.4' }, synced)).toEqual({
+      displayName: 'GPT-5.4',
+      contextWindow: 1_000_000,
+      maxInputTokens: 900_000,
+      maxOutputTokens: 128_000,
+      reasoningEffort: synced.reasoningEffort,
+      supportsImageInput: true
+    })
+
+    expect(
+      resolveLocalModelCapabilities(
+        {
+          id: 'openai/gpt-5.4',
+          displayName: 'My GPT',
+          contextWindow: 256_000,
+          maxOutputTokens: 16_000,
+          reasoningEffortPreset: 'unsupported',
+          supportsImageInput: false
+        },
+        synced
+      )
+    ).toEqual({
+      displayName: 'My GPT',
+      contextWindow: 256_000,
+      maxInputTokens: 900_000,
+      maxOutputTokens: 16_000,
+      reasoningEffortPreset: 'unsupported',
+      supportsImageInput: false
+    })
+  })
+
+  it('merges refreshed local catalogs while preserving overrides and manual rows and pruning untouched removed synced rows', () => {
+    const previousCatalog = [
+      { id: 'synced-kept' },
+      { id: 'synced-removed' },
+      { id: 'synced-customized' }
+    ]
+    const nextCatalog = [{ id: 'synced-kept' }, { id: 'synced-added' }]
+    const existing = [
+      { id: 'synced-kept' },
+      { id: 'synced-removed' },
+      { id: 'synced-customized', contextWindow: 500_000 },
+      { id: 'manual-only' }
+    ]
+
+    const merged = mergeLocalCatalogModels(existing, nextCatalog, {
+      previousCatalog,
+      createModel: ({ id }) => ({ id })
+    })
+
+    expect(merged).toEqual([
+      { id: 'synced-kept' },
+      { id: 'synced-customized', contextWindow: 500_000 },
+      { id: 'manual-only' },
+      { id: 'synced-added' }
+    ])
+    expect(hasLocalModelOverrides({ id: 'synced-kept' })).toBe(false)
+    expect(hasLocalModelOverrides({ id: 'synced-customized', contextWindow: 500_000 })).toBe(true)
+  })
 })

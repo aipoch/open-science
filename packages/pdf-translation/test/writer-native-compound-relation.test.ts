@@ -11,7 +11,7 @@ import {
 } from 'pdf-lib'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { expect, it } from 'vitest'
-import { extractPdfTranslationSource } from '../src/reader/extraction.js'
+import { extractPdfTranslationSource } from '../src/reader/extraction/extraction.js'
 import { PdfTranslationWriter } from '../src/writer.js'
 import { resolve } from './paths.js'
 import { TestCallerRegistry } from './support/callers.js'

@@ -40,6 +40,8 @@ export type PreviewFileItem = PreviewItemBase & {
   type: 'file'
   source?: PreviewFileSource
   fromNotebookDataLink?: boolean
+  // Available when the Film owner opened a saved presentation.
+  researchFilmDuration?: number
   path: string
   format: PreviewFileFormat
   name: string
@@ -73,6 +75,8 @@ export type PreviewToolItem = PreviewItemBase & {
     | 'subagents'
     | 'side-chat'
     | 'replay'
+    // A stable per-Session Artifacts tab: browses and previews one Session's generated files.
+    | 'session-artifacts'
   // A replay tab retains its source when the left-hand discussion selects another Session.
   replaySourceProjectId?: string
   replaySourceSessionId?: string

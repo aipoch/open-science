@@ -3,10 +3,10 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const { nativeOpenAxisArray } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-open-axis-array.mjs')).href
+  pathToFileURL(resolve('resources/figure/native-open-axis-array.mjs')).href
 )
 const input = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/repeated-open-axes-with-isolated-native-labels.jsonl'))

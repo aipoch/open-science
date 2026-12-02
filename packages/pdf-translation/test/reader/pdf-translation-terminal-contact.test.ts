@@ -2,9 +2,9 @@ import type {
   PdfLayoutPage,
   PdfLayoutTextItem,
   PdfTranslationLayout
-} from '../../src/reader/layout.js'
-import type { PdfTranslationSource } from '../../src/reader/source.js'
-import type { NativeReferenceFontWitness } from '../../src/reader/native-reference-evidence.js'
+} from '../../src/reader/layout/types.js'
+import type { PdfTranslationSource } from '../../src/reader/extraction/source.js'
+import type { NativeReferenceFontWitness } from '../../src/reader/references/native-evidence.js'
 type Mutable<T> = { -readonly [K in keyof T]: Mutable<T[K]> }
 type Fixture = {
   units: Mutable<PdfTranslationSource['units']>
@@ -12,10 +12,10 @@ type Fixture = {
   raw: { pageCount: number; pages: PdfLayoutPage[] }
   evidence: { complete: true; page: number; fonts: Record<string, NativeReferenceFontWitness> }
 }
-import { terminalContactSources } from '../../src/reader/terminal-contact-source.js'
+import { terminalContactSources } from '../../src/reader/extraction/terminal-contact-source.js'
 import { expect, it } from 'vitest'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
 
 const item = (str: string, y: number, x = 60, width = str.length * 4): PdfLayoutTextItem => ({
   str,

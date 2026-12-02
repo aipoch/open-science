@@ -10,6 +10,7 @@ import {
   CLAUDE_EXECUTABLE_MISSING_MESSAGE,
   CODEX_BRIDGE_UNSUPPORTED_MESSAGE,
   IMAGE_REPLAY_UNSUPPORTED_MESSAGE,
+  LAB_NO_COMPATIBLE_MODEL_MESSAGE,
   NO_ACTIVE_PROVIDER_MESSAGE,
   PROVIDER_RESOURCE_NOT_FOUND_PREFIX,
   RESUME_MODEL_INCOMPATIBLE_MESSAGE,
@@ -203,6 +204,17 @@ describe('isReportableRunFailure (text tier)', () => {
     expect(codex).not.toBe(RESUME_MODEL_INCOMPATIBLE_MESSAGE)
     expect(isReportableRunFailure(codex)).toBe(false)
     expect(isReportableRunFailure(claude)).toBe(false)
+  })
+
+  it.each([
+    LAB_NO_COMPATIBLE_MODEL_MESSAGE,
+    `Error invoking remote method 'acp:create-session': Error: ${LAB_NO_COMPATIBLE_MODEL_MESSAGE}`,
+    `Agent session resume failed: ${LAB_NO_COMPATIBLE_MODEL_MESSAGE}`
+  ])('recognizes a Lab catalog with no compatible model (%s)', (text) => {
+    expect(classifyFailure({ origin: 'operation', text })).toMatchObject({
+      category: 'configuration',
+      reason: 'configuration/lab-no-compatible-model'
+    })
   })
 })
 

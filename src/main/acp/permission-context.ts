@@ -169,6 +169,10 @@ type AcpPermissionContextOptions = {
   conversationGrants?: ConversationPermissionGrantStore
   permissionGrantRegistry?: PermissionGrantRegistry
   permissionGrantContext?: Readonly<{ projectId: string; sessionId: string }>
+  // Delegated Attempts sharing one runtime resolve their grant scope per Session.
+  permissionGrantContextFor?: (
+    appSessionId: string
+  ) => Readonly<{ projectId: string; sessionId: string }> | undefined
   setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>
   clearTimer?: (handle: ReturnType<typeof setTimeout>) => void
   onOpenCodeWaitTimeout?: (details: {
@@ -470,6 +474,15 @@ class AcpPermissionContext {
     this.clearTimer = options.clearTimer ?? clearTimeout
   }
 
+  // A shared delegate runtime registers each Attempt's grant scope per Session.
+  private grantContext(
+    appSessionId: string
+  ): Readonly<{ projectId: string; sessionId: string }> | undefined {
+    return (
+      this.options.permissionGrantContextFor?.(appSessionId) ?? this.options.permissionGrantContext
+    )
+  }
+
   async handleProviderRequest(
     params: RequestPermissionRequest
   ): Promise<RequestPermissionResponse> {
@@ -643,8 +656,8 @@ class AcpPermissionContext {
         cwd: aggregateSnapshot?.cwd,
         mcpServerNames,
         projectId:
-          this.options.permissionGrantContext?.projectId ?? routing.resolveProjectId(appSessionId),
-        permissionGrantSessionId: this.options.permissionGrantContext?.sessionId,
+          this.grantContext(appSessionId)?.projectId ?? routing.resolveProjectId(appSessionId),
+        permissionGrantSessionId: this.grantContext(appSessionId)?.sessionId,
         promptMessageId: promptInteraction?.promptMessageId,
         interactionSequence: promptInteraction?.sequence,
         permissionPrompts: promptInteraction?.permissionPrompts

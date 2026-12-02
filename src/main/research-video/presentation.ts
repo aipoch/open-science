@@ -7,6 +7,7 @@ import {
   RESEARCH_VIDEO_STATUS_TIMEOUT_MS,
   RESEARCH_VIDEO_STATUS_TIMEOUT_MESSAGE,
   RESEARCH_FILM_BUSY_MESSAGE,
+  RESEARCH_FILM_SCENE_REQUIRED,
   researchVideoPresentationRequestSchema,
   researchVideoStatusRequestSchema,
   researchVideoStartRequestSchema,
@@ -103,7 +104,10 @@ export type ResearchVideoPresentationOwner = {
   isSceneVideoFile(file: LocalPreviewFile): Promise<boolean>
   activeSessions(): readonly ResearchVideoActiveSession[]
   status(request: ResearchVideoStatusRequest): Promise<ResearchVideoPresentationStatus>
-  start(request: ResearchVideoStartRequest): Promise<ResearchVideoPresentationStatus>
+  start(
+    request: ResearchVideoStartRequest,
+    surface?: 'electron' | 'web'
+  ): Promise<ResearchVideoPresentationStatus>
   remove(request: ResearchVideoPresentationRequest): Promise<ResearchVideoPresentationStatus>
   cancel(request: ResearchVideoPresentationRequest): void
   close(): Promise<void>
@@ -140,6 +144,11 @@ export function createResearchVideoPresentationOwner(options: {
   generate: ResearchVideoGenerate
   verifyScenePlayer?: (htmlPath: string, signal: AbortSignal) => Promise<void>
   reviewPlayer?: Parameters<typeof generateResearchFilm>[0]['reviewPlayer']
+  webPlayer?: {
+    verifyScene?: (htmlPath: string, signal: AbortSignal) => Promise<void>
+    prepare(): Promise<void>
+    review: NonNullable<Parameters<typeof generateResearchFilm>[0]['reviewPlayer']>
+  }
   checkGenerationAdmission?: () => void
   engineDirectory: string
   loadImportedFilm?: (
@@ -390,8 +399,12 @@ export function createResearchVideoPresentationOwner(options: {
     resume: boolean,
     prepared: () => void,
     reportActivity: (working: boolean) => void,
+    surface: 'electron' | 'web',
     park: (error: Error, status: ResearchVideoPresentationStatus, kind: 'disk' | 'build') => void
   ): Promise<void> => {
+    const reviewPlayer = surface === 'web' ? options.webPlayer?.review : options.reviewPlayer
+    const verifyScenePlayer =
+      surface === 'web' ? options.webPlayer?.verifyScene : options.verifyScenePlayer
     const diskController = new AbortController()
     const signal = AbortSignal.any([callerSignal, diskController.signal])
     const invocationId = randomUUID()
@@ -559,7 +572,7 @@ export function createResearchVideoPresentationOwner(options: {
           checksums
         )
         preparation.throwIfAborted()
-        if (request.mode === 'scene-video')
+        if (request.mode === 'scene-video') {
           source = await stageSceneVideoSource(
             source,
             session,
@@ -567,6 +580,8 @@ export function createResearchVideoPresentationOwner(options: {
             undefined,
             preparation
           )
+          if (!source.scene) throw new Error(RESEARCH_FILM_SCENE_REQUIRED)
+        }
         measure('readiness')
         if (!resume || installNarration) await options.checkReadiness?.(preparation)
       }, signal)
@@ -647,8 +662,8 @@ export function createResearchVideoPresentationOwner(options: {
         resumable?.built &&
         (resumable.visualChecked ||
           (request.mode === 'scene-video'
-            ? !options.verifyScenePlayer
-            : request.mode === 'operation-replay' || !options.reviewPlayer)) &&
+            ? !verifyScenePlayer
+            : request.mode === 'operation-replay' || !reviewPlayer)) &&
         resumable.outputFingerprint &&
         resumable.outputFingerprint ===
           (await diskStep(() =>
@@ -684,6 +699,10 @@ export function createResearchVideoPresentationOwner(options: {
       reportActivity(true)
       prepared()
       base = existingBase ?? (await diskStep(() => directory(scopeKey(scope), true)))!
+      if (surface === 'web' && !hasBuiltOutput) {
+        if (!options.webPlayer) throw new Error('The Web Film renderer is unavailable.')
+        await waitForFilmStep(signal, options.webPlayer.prepare)
+      }
       const publishBase = base
       job = join(base, 'pending')
       if (resumable) {
@@ -799,6 +818,7 @@ export function createResearchVideoPresentationOwner(options: {
         }
         let sessionAppMode: 'drawn' | 'live' | undefined
         if (
+          surface === 'electron' &&
           options.confirmSessionApp &&
           (request.mode === undefined || request.mode === 'research-explanation')
         )
@@ -848,18 +868,16 @@ export function createResearchVideoPresentationOwner(options: {
               })
             },
             generate: options.generate,
-            reviewPlayer: options.reviewPlayer,
+            reviewPlayer,
             modelDirectory: dirname(model!.path),
             modelRevision: lease!.revision,
             engineDirectory: options.engineDirectory,
             onProgress: report
           })
         )
-        if (request.mode === 'scene-video' && options.verifyScenePlayer) {
+        if (request.mode === 'scene-video' && verifyScenePlayer) {
           report({ phase: 'verifying' })
-          await waitForFilmStep(signal, () =>
-            options.verifyScenePlayer!(generated.playerPath, signal)
-          )
+          await waitForFilmStep(signal, () => verifyScenePlayer(generated.playerPath, signal))
           saved.visualChecked = true
         }
         if (source.sessionApp) sessionAppMode = generated.usedSessionApp ? 'live' : 'drawn'
@@ -875,10 +893,7 @@ export function createResearchVideoPresentationOwner(options: {
           scriptScore: generated.scriptScore,
           sessionAppMode
         }
-        if (
-          options.reviewPlayer &&
-          (request.mode === undefined || request.mode === 'research-explanation')
-        )
+        if (reviewPlayer && (request.mode === undefined || request.mode === 'research-explanation'))
           saved.visualChecked = true
         saved.step = 5
         await writes
@@ -1092,7 +1107,10 @@ export function createResearchVideoPresentationOwner(options: {
     },
     activeSessions,
     status,
-    async start(rawRequest: ResearchVideoStartRequest): Promise<ResearchVideoPresentationStatus> {
+    async start(
+      rawRequest: ResearchVideoStartRequest,
+      surface: 'electron' | 'web' = 'electron'
+    ): Promise<ResearchVideoPresentationStatus> {
       const {
           installNarration = false,
           resume = false,
@@ -1153,6 +1171,7 @@ export function createResearchVideoPresentationOwner(options: {
               resume,
               finishPreparation,
               reportActivity,
+              surface,
               park
             )
           )
@@ -1164,6 +1183,7 @@ export function createResearchVideoPresentationOwner(options: {
             resume,
             finishPreparation,
             reportActivity,
+            surface,
             park
           )
       const done = operation

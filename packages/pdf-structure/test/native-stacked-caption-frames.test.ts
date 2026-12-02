@@ -1,12 +1,8 @@
 import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
-const helpers = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-regions.mjs')).href
-)
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const helpers = await import(pathToFileURL(resolve('resources/table/regions.mjs')).href)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 
 const fixture = (): ReturnType<typeof JSON.parse> => {
   const items: ReturnType<typeof JSON.parse>[] = []

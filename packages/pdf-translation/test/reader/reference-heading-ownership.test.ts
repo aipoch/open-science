@@ -1,11 +1,8 @@
 import { expect, it } from 'vitest'
-import {
-  groupPdfTranslationPages,
-  type PdfLayoutPage,
-  type PdfLayoutTextItem
-} from '../../src/reader/layout.js'
-import { createPdfTranslationSource } from '../../src/reader/source.js'
-import { applyPdfContentFirstPolicy } from '../../src/reader/content-policy.js'
+import { groupPdfTranslationPages } from '../../src/reader/layout/layout.js'
+import { type PdfLayoutPage, type PdfLayoutTextItem } from '../../src/reader/layout/types.js'
+import { createPdfTranslationSource } from '../../src/reader/extraction/source.js'
+import { applyPdfContentFirstPolicy } from '../../src/reader/extraction/content-policy.js'
 
 function item(str: string, y: number, x = 60, size = 10, width = 240): PdfLayoutTextItem {
   return {

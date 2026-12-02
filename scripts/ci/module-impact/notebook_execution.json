@@ -147,6 +147,7 @@
     "src/main/notebook/managed-skill-read.integration.test.ts",
     "src/main/notebook/execution-admission.integration.test.ts",
     "src/main/notebook/execution-admission.ts",
+    "src/main/notebook/direct-execution-approval.ts",
     "src/main/notebook/execution-admission.test.ts",
     "src/main/notebook/memory-policy-wsl.test.ts",
     "src/main/notebook/memory-policy-wsl.ts",

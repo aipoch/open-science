@@ -79,7 +79,12 @@ import {
   inspectInstallationAvailability,
   installationRootForEntry
 } from './update/installation-protection'
-import { applyPreparedWindowsUpdate } from './update/windows-desktop-version'
+import {
+  applyPreparedWindowsUpdate,
+  claimWindowsDesktopVersion,
+  launchRequestedWindowsUpdate,
+  readWindowsInstallerRetry
+} from './update/windows-desktop-version'
 import { openSystemProcessManager } from './system-process-manager'
 import {
   discardPreparedMacInstallation,
@@ -104,6 +109,7 @@ import { applyLinuxAppImageOnQuit, forwardLinuxAppImageLaunch } from './update/l
 import { loadLinuxBackgroundDownloads } from './update/linux-background-download'
 import { profileDownloadPreference } from './update/download-preference'
 import { currentApplicationShutdownTrigger } from './application-shutdown-trigger'
+import { planUpdateQuitRelaunch } from './second-instance-router'
 import { configureRuntimeMetadata } from './runtime-metadata'
 import { configureIpcHandlerRegistry, ipcMainHandle } from './ipc-handler-registry'
 import { configureCredentialStore, getCredentialStore } from './settings/credential-store-mode'
@@ -165,7 +171,19 @@ const bootstrapLog = createLogger('desktop-bootstrap')
 const webServiceLog = createLogger('web-service')
 // macOS can deliver a launch URL before ready or any asynchronous backend initialization.
 const browserImports = new BrowserImportLaunchRelay()
+let quittingImageLaunch:
+  { requested: boolean; args: Set<string>; relaunch: (args: string[]) => void } | undefined
 app.on('open-url', (event, url) => {
+  if (
+    process.platform === 'darwin' &&
+    quittingImageLaunch &&
+    (parseBrowserImportUrl(url) || /^open-science:\/\/open\/?$/.test(url))
+  ) {
+    event.preventDefault()
+    quittingImageLaunch.requested = true
+    quittingImageLaunch.args.add(url)
+    return
+  }
   browserImports.receiveOpenUrl(event, url)
 })
 let startupDiagnostics: DiagnosticOperation | undefined
@@ -277,7 +295,16 @@ async function startDesktop(): Promise<void> {
   })
   app.on('open-file', (event, path) => {
     event.preventDefault()
-    packageFiles.receive(path)
+    if (
+      quittingImageLaunch &&
+      packagePathsFromArgv([process.execPath, path], process.cwd()).length
+    ) {
+      quittingImageLaunch.requested = true
+      quittingImageLaunch.args.add(path)
+    } else packageFiles.receive(path)
+  })
+  app.on('activate', () => {
+    if (process.platform === 'darwin' && quittingImageLaunch) quittingImageLaunch.requested = true
   })
   for (const path of packagePathsFromArgv(process.argv, process.cwd())) packageFiles.receive(path)
   browserImports.receiveArgv(process.argv)
@@ -407,15 +434,7 @@ async function startDesktop(): Promise<void> {
     !preservedStartupOptions &&
     (await applyPreparedWindowsUpdate({
       current: app.getVersion(),
-      enabled: async () => Boolean((await loadWindowsDownloadPreference(profilePath))?.enabled),
-      checkOccupancy: (signal) =>
-        inspectInstallationAvailability(
-          {
-            installationRoot: installationRootForEntry(initialBackendPaths.entry),
-            allowedProcessIds: allowedInstallationProcessIds
-          },
-          signal
-        )
+      enabled: async () => Boolean((await loadWindowsDownloadPreference(profilePath))?.enabled)
     }))
   ) {
     app.exit(0)
@@ -459,7 +478,6 @@ async function startDesktop(): Promise<void> {
   app.on('before-quit', holdStartupQuit)
   let showMainWindow: (() => BrowserWindow) | undefined = undefined
   let secondInstancePending = false
-  let quittingImageLaunch: { requested: boolean; args: Set<string> } | undefined
   app.on('second-instance', (_event, argv, cwd) => {
     if (quittingImageLaunch) {
       quittingImageLaunch.requested = true
@@ -1711,16 +1729,7 @@ async function startDesktop(): Promise<void> {
     client: () => client!,
     currentVersion: app.getVersion(),
     allowedProcessIds: allowedInstallationProcessIds,
-    ...(process.platform === 'win32'
-      ? {
-          ownedRuntimeProcessIds: async (runtime, signal): Promise<number[]> => {
-            const pids = await runtime.invokeHost('desktop:update-owned-processes', [], signal)
-            if (!Array.isArray(pids) || pids.some((pid) => !Number.isSafeInteger(pid) || pid <= 0))
-              throw new Error('The service returned invalid process ownership evidence.')
-            return pids as number[]
-          }
-        }
-      : {}),
+    installerHandlesOccupancy: process.platform === 'win32',
     preparedDebGate: () => preparedMacInstallation?.debGate,
     verifyInstallerReady: async () => {
       const gate = preparedMacInstallation?.debGate
@@ -1925,11 +1934,17 @@ async function startDesktop(): Promise<void> {
       ? (await import('./update/mac-sparkle')).loadMacSparkle(
           process.resourcesPath,
           macCache,
-          netFetchStandard
+          allowedInstallationProcessIds,
+          netFetchStandard,
+          app.getVersion()
         )
       : undefined
   const update = createUpdateStrategy(process.platform, {
     macSparkle,
+    retryInstaller:
+      desktopStable && process.platform === 'win32'
+        ? await readWindowsInstallerRetry(app.getVersion())
+        : undefined,
     downloadPreference: backgroundDownloads,
     translate,
     getStartupOptions: () => client!.runtimeInfo().startupOptions,
@@ -1946,7 +1961,19 @@ async function startDesktop(): Promise<void> {
     },
     ...(['darwin', 'linux', 'win32'].includes(process.platform)
       ? {
-          executeInstall: async (status, options) => {
+          executeInstall: async (status, options, windowsOperationId) => {
+            if (process.platform === 'win32') {
+              if (
+                desktopStable &&
+                (windowsOperationId || status.retryInstallation) &&
+                (await launchRequestedWindowsUpdate(status, windowsOperationId))
+              ) {
+                setImmediate(() => app.quit())
+                return
+              }
+              if (status.retryInstallation) throw new Error('Cannot hand off the cached installer.')
+              await claimWindowsDesktopVersion(status)
+            }
             const operationId = status.recovery?.operationId
             if (isLegacyInstall(status)) return 'legacy' as const
             if (!preparedMacInstallation || !operationId)
@@ -2089,10 +2116,26 @@ async function startDesktop(): Promise<void> {
     hasActiveReviewerWork: () => work?.reviewerActive ?? false,
     getActiveSettingsInstallId: () => work?.settingsInstallId,
     holdPendingLaunchOnQuit: () => {
-      if (process.platform !== 'linux' || !process.env.APPIMAGE || quittingImageLaunch) return
-      const offer = update.getStatus()
-      if (offer.automaticDownloads && offer.state === 'ready' && !offer.recovery)
-        quittingImageLaunch = { requested: false, args: new Set() }
+      if (quittingImageLaunch || (process.platform === 'win32' && !desktopStable)) return
+      const appImage = process.env.APPIMAGE
+      const relaunch = planUpdateQuitRelaunch(update.getStatus(), {
+        platform: process.platform,
+        sparkle: macSparkle,
+        relaunch: (args) => app.relaunch({ args: [...credentialArgs, ...args] }),
+        forwardAppImage: appImage
+          ? (args) =>
+              forwardLinuxAppImageLaunch(
+                appImage,
+                [
+                  ...credentialArgs,
+                  ...(process.argv.includes('--no-sandbox') ? ['--no-sandbox'] : [])
+                ],
+                args,
+                installedLinuxImage
+              )
+          : undefined
+      })
+      if (relaunch) quittingImageLaunch = { requested: false, args: new Set(), relaunch }
     },
     resumePendingLaunchAfterCancelledQuit: () => {
       const deferred = quittingImageLaunch
@@ -2203,16 +2246,16 @@ async function startDesktop(): Promise<void> {
       relay?.uninstall()
     },
     forwardPendingLaunchOnExit: () => {
-      if (quittingImageLaunch?.requested && process.env.APPIMAGE) {
-        forwardLinuxAppImageLaunch(
-          process.env.APPIMAGE,
-          [...credentialArgs, ...(process.argv.includes('--no-sandbox') ? ['--no-sandbox'] : [])],
-          [...quittingImageLaunch.args],
-          installedLinuxImage
-        )
-      }
+      if (!quittingImageLaunch?.requested) return
+      if (
+        process.platform === 'win32' &&
+        (plannedRelaunch || updateCommitted || currentApplicationShutdownTrigger() !== 'quit')
+      )
+        return
+      quittingImageLaunch.relaunch([...quittingImageLaunch.args])
     },
     beforeExit: async (cleanOrdinaryQuit) => {
+      if (macSparkle && update.getStatus().state === 'downloading') await update.cancel()
       const { completeMacInstallationHandoff } = await import('./mac-installation')
       completeMacInstallationHandoff()
       if (
@@ -2269,11 +2312,8 @@ async function startDesktop(): Promise<void> {
             run: async () => {
               await stage()
               if (
-                !(await macQuitHandoff('watch', app.getVersion(), [
-                  macCache,
-                  targetVersion,
-                  ...(patch ? ['sparkle'] : [])
-                ]))
+                !patch &&
+                !(await macQuitHandoff('watch', app.getVersion(), [macCache, targetVersion]))
               )
                 bootstrapLog.warn('macOS update handoff observer unavailable')
             }

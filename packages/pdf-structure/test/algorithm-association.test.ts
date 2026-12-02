@@ -6,7 +6,7 @@ import { compileFunction } from 'node:vm'
 import ts from 'typescript'
 
 const { findAlgorithmCandidates, associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const line = (
   text: string,
@@ -110,7 +110,7 @@ it('keeps algorithm rules out of the preceding figure association', () => {
 
 it('compares inference table crops and native algorithms in the same coordinate space', () => {
   // Execute the extractor's actual admission statement, not a copied predicate.
-  const source = readFileSync(resolve('resources/literature-pdf-extract.mjs'), 'utf8'),
+  const source = readFileSync(resolve('resources/runtime/extract.mjs'), 'utf8'),
     ast = ts.createSourceFile(
       'extract.mjs',
       source,

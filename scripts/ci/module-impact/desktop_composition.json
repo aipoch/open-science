@@ -28,6 +28,7 @@
     "src/main/composition/handoff.ts",
     "src/main/composition/managed-files.ts",
     "src/main/composition/notebook-bridge.ts",
+    "src/main/composition/notebook-network-audit-writer.ts",
     "src/main/composition/notebook-runtime.ts",
     "src/main/composition/notebook-compute-idle.integration.test.ts",
     "src/main/composition/notebook-surfaces.ts",

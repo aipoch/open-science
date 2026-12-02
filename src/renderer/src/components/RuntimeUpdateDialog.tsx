@@ -626,7 +626,8 @@ export const RuntimeUpdateDialog = ({
                               ? t('Checking…')
                               : status.legacyShellRecovery
                                 ? t('Continue')
-                                : checkFailed ||
+                                : status.retryInstallation ||
+                                    checkFailed ||
                                     (blocked && !cli && !(id === 'S04' && status.canForce))
                                   ? t('Retry')
                                   : t('Update')}

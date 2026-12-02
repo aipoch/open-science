@@ -2,14 +2,13 @@ import { z } from 'zod'
 import { AGENT_FRAMEWORK_ID_VALUES } from './agent-framework-id'
 import { defineApplicationCommandContract } from './application-command-contract'
 import type { PersistedConversationGraph } from './conversation-graph'
-import type { ReasoningEffort } from './model-preference-contract'
-import { isReasoningEffort } from './settings'
+import { isReasoningEffort, type ReasoningEffort } from './model-preference-contract'
 import type { SideChatEntry } from './side-chat-entry-contract'
 export { type SideChatEntry } from './side-chat-entry-contract'
 export type SideChatModelSelection = Readonly<{
   providerId: string
   model?: string
-  reasoningEffort?: import('./settings').ReasoningEffort
+  reasoningEffort?: ReasoningEffort
 }>
 
 export type SideChatParentBranch = Readonly<{ frameId: string; branchId: string }>

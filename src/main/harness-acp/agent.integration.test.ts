@@ -297,6 +297,7 @@ async function fixture(
           : endpoint.endsWith('/responses')
             ? 'responses'
             : 'chat-completions',
+        ...(endpoint.endsWith('/messages') && { promptCachePlacement: 'last-eligible-block' }),
         sessionHeader: 'x-opencode-session',
         token,
         model: 'test',
@@ -2378,7 +2379,14 @@ it.each(['messages', 'responses'] as const)(
       protocol === 'messages'
         ? {
             role: 'user',
-            content: [{ type: 'tool_result', tool_use_id: 'native_call', content: [image] }]
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: 'native_call',
+                content: [image],
+                cache_control: { type: 'ephemeral' }
+              }
+            ]
           }
         : { type: 'function_call_output', call_id: 'native_call', output: [image] }
     )

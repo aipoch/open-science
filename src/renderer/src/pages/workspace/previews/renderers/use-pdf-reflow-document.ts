@@ -3,6 +3,7 @@ import type { PDFDocumentProxy } from 'pdfjs-dist'
 import type { PdfTranslationResults, PdfTranslationFragment } from '@aipoch/pdf-translation/reader'
 import {
   pdfReflowContentKinds,
+  withoutListingEcho,
   preservePdfFigureSources,
   applyPdfContentFirstPolicy,
   isPdfTranslationResultExtension,
@@ -23,6 +24,12 @@ import {
 } from './pdf-translation-structure'
 
 const textKey = (text: string): string => text.normalize('NFC').replace(/\s/gu, '')
+const sourceKey = (text: string): string =>
+  text
+    .normalize('NFC')
+    .replace(/\u00ad/gu, '')
+    .replace(/(\p{L})[-‐][\t ]*[\r\n]+\s*(?=\p{Ll})/gu, '$1')
+    .replace(/\s/gu, '')
 
 /** Owns content-first output independently of the fixed-layout PDF validator/cache. */
 export function usePdfReflowDocument(
@@ -57,6 +64,8 @@ export function usePdfReflowDocument(
     Snapshot & {
       state: Extract<PdfTranslationDocumentState, { status: 'ready' }>
       failures: Record<string, PdfTranslationLayoutFailure>
+      sourceIds: Map<string, string>
+      preservedSourceIds: Set<string>
     }
   >()
   const [stored, setStored] = useState<{
@@ -139,8 +148,35 @@ export function usePdfReflowDocument(
     publish({ status: 'loading', phase: 'generating' })
     const timer = window.setTimeout(() => {
       void (async () => {
-        const accepted = new Map(results.units.map((u) => [u.id, u]))
         const units = results.source.units
+        const accepted = new Map(results.units.map((u) => [u.id, u]))
+        const acceptedBySource = new Map<string, (typeof results.units)[number][]>()
+        const currentCounts = new Map<string, number>()
+        const currentIds = new Set(units.map((u) => u.id))
+        for (const unit of units) {
+          const key = sourceKey(unit.source)
+          currentCounts.set(key, (currentCounts.get(key) ?? 0) + 1)
+        }
+        for (const result of results.units) {
+          const key = sourceKey(result.translationSource)
+          const matches = acceptedBySource.get(key)
+          if (matches) matches.push(result)
+          else acceptedBySource.set(key, [result])
+        }
+        // Structure-aware extraction may rebuild a source unit with a new ID while
+        // preserving its text. Reuse an accepted translation only for a unique
+        // source-text match; duplicate prose remains conservative and is not guessed.
+        for (const unit of units) {
+          if (accepted.has(unit.id)) continue
+          const key = sourceKey(unit.source),
+            matches = acceptedBySource.get(key)
+          if (
+            currentCounts.get(key) === 1 &&
+            matches?.length === 1 &&
+            !currentIds.has(matches[0].id)
+          )
+            accepted.set(unit.id, matches[0])
+        }
         const coverage =
           getPdfTranslationLayoutSnapshot(results.source)?.coverage ??
           (
@@ -178,6 +214,7 @@ export function usePdfReflowDocument(
         for (const page of structure.retainedSourcePageNumbers ?? []) retainedPages.add(page)
         includeJoinedPdfPages(retainedPages, units)
         const structureRetained = new Set(structure.retainedUnitIds)
+        const echoes = new Map<string, string>()
         // Geometric guesses remain advisory: only the verified IDs above can
         // override an accepted translation. Uncertain prose must still be emitted.
         const protectedSource = applyPdfContentFirstPolicy(
@@ -186,6 +223,8 @@ export function usePdfReflowDocument(
               document: original,
               extraction: structure.extraction,
               operators: pdfjsLib.OPS,
+              onReflowFigure: (ids) => ids.forEach((id) => structureRetained.add(id)),
+              onListingEcho: (id, echo) => echoes.set(id, echo),
               signal: controller.signal
             })
           ).source
@@ -198,9 +237,10 @@ export function usePdfReflowDocument(
           // including historical code, references or labels newly classified as source-only.
           const translation =
             !structureRetained.has(u.id) &&
-            result?.translationSource === u.source &&
+            result &&
+            sourceKey(result.translationSource) === sourceKey(u.source) &&
             result.translation.trim()
-              ? result.translation
+              ? withoutListingEcho(result.translation, echoes.get(u.id))
               : u.source
           const retain = u.fragments.some((fragment) => retainedPages.has(fragment.pageNumber))
           if (retain && translation !== u.source) {
@@ -219,11 +259,21 @@ export function usePdfReflowDocument(
             translation: retain ? u.source : translation
           }
         })
+        if (import.meta.env.DEV)
+          console.info('[pdf-translation:reflow] request', {
+            sourceUnitCount: units.length,
+            acceptedTranslationCount: units.filter((unit) => accepted.has(unit.id)).length,
+            translatedRequestCount: requestUnits.filter((unit) => unit.translation !== unit.source)
+              .length,
+            retainedPageCount: retainedPages.size,
+            structureRetainedUnitCount: structureRetained.size
+          })
         const data = await original.getData()
         if (cancelled) return
         const output = await api.generatePdf({
           id,
           layout: 'reflow',
+          ...(original.numPages > 1 ? { allowLinkOmission: true } : {}),
           originalRegions: protectedSource.originalRegions,
           data,
           pages: results.source.pages,
@@ -232,6 +282,13 @@ export function usePdfReflowDocument(
         if (cancelled) return
         if (!output || output instanceof Uint8Array || !output.reflow)
           throw new Error('Missing PDF reflow layout')
+        if (import.meta.env.DEV)
+          console.info('[pdf-translation:reflow] output', {
+            pageCount: output.reflow.sourcePageNumbers.length,
+            originalPageCount: output.reflow.originalPageNumbers?.length ?? 0,
+            placementCount: output.reflow.units.length,
+            layoutFailureCount: output.layoutFailures.length
+          })
         validating = true
         publish({ status: 'loading', phase: 'validating' })
         task = pdfjsLib.getDocument({ data: output.data.slice() })
@@ -244,7 +301,7 @@ export function usePdfReflowDocument(
           throw new Error('Duplicate reflow units')
         const retained = new Set([
           ...Object.keys(failures),
-          ...structure.retainedUnitIds.filter((id) => accepted.has(id))
+          ...[...structureRetained].filter((id) => accepted.has(id))
         ])
         for (const { unitIndex, ...failure } of output.layoutFailures) {
           if (!units[unitIndex]) throw new Error('Invalid reflow failure')
@@ -381,6 +438,23 @@ export function usePdfReflowDocument(
         }
         if (cancelled) return
         const checkpoint = results.checkpoint
+        // Only classify an intentional preservation once the writer has placed
+        // the original content, and never mask a real layout failure.
+        const preservedSourceIds = new Set(
+          units.flatMap((unit, index) => {
+            if (!structureRetained.has(unit.id) || failures[unit.id]) return []
+            const fragments = placements.get(index)
+            if (!fragments?.length || fragments.some((fragment) => !pages[fragment.pageNumber - 1]))
+              return []
+            return [unit.id]
+          })
+        )
+        const sourceIds = new Map(
+          units.flatMap((u) => {
+            const match = accepted.get(u.id)
+            return match ? [[match.id, u.id] as const] : []
+          })
+        )
         const sourceIndices = new Map(
           units.filter((u) => !u.sourceOnly).map((u, index) => [u.id, index])
         )
@@ -390,12 +464,20 @@ export function usePdfReflowDocument(
               source: pdfTranslationCheckpointRequestSchema.parse(checkpoint.source),
               checkpointKey: checkpoint.key,
               generatedAt: Date.now(),
-              units: results.units.map((u) => ({
-                sourceIndex: sourceIndices.get(u.id)!,
-                source: u.translationSource,
-                translation: u.translation,
-                ...(failures[u.id] ? { failure: failures[u.id] } : {})
-              }))
+              units: results.units.flatMap((u) => {
+                const id = sourceIds.get(u.id),
+                  sourceIndex = id === undefined ? undefined : sourceIndices.get(id)
+                return id === undefined || sourceIndex === undefined
+                  ? []
+                  : [
+                      {
+                        sourceIndex,
+                        source: u.translationSource,
+                        translation: u.translation,
+                        ...(failures[id] ? { failure: failures[id] } : {})
+                      }
+                    ]
+              })
             })
             .catch(() => console.warn('[pdf-translation] Could not save reflow layout diagnostics'))
         beforeReady?.()
@@ -425,6 +507,8 @@ export function usePdfReflowDocument(
           results,
           structureContext,
           state: ready,
+          sourceIds,
+          preservedSourceIds,
           failures: { ...failures }
         })
         publish(ready)
@@ -476,16 +560,19 @@ export function usePdfReflowDocument(
   const unfilledUnitIds = useMemo(() => {
     const rendered = new Map((canDisplay ? displayed?.results.units : [])?.map((u) => [u.id, u]))
     const retained = new Set(ready?.retainedUnitIds)
-    return (
-      latestResults?.units.flatMap((unit) => {
-        const previous = rendered.get(unit.id)
-        return retained.has(unit.id) ||
-          previous?.translation !== unit.translation ||
-          previous?.translationSource !== unit.translationSource
-          ? [unit.id]
-          : []
-      }) ?? []
-    )
+    const unfilledUnitIds: string[] = []
+    for (const unit of latestResults?.units ?? []) {
+      const previous = rendered.get(unit.id)
+      const id = displayed?.sourceIds.get(unit.id)
+      if (
+        id === undefined ||
+        previous?.translation !== unit.translation ||
+        previous?.translationSource !== unit.translationSource ||
+        (retained.has(id) && !displayed?.preservedSourceIds.has(id))
+      )
+        unfilledUnitIds.push(unit.id)
+    }
+    return unfilledUnitIds
   }, [ready, latestResults, canDisplay, displayed])
   const isCurrent = Boolean(
     ready &&

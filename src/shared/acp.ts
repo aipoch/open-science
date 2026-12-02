@@ -420,7 +420,8 @@ type AcpRuntimeEventBase = {
   handoffFailure?: AcpHandoffFailure
   planProjection?: import('./session-plan/contract').ActivePlanProjection
   // Main-owned terminal classification, independent of provider error wording.
-  interruptionCause?: 'app-restart' | 'connection-lost' | 'terminal-commit-failed'
+  interruptionCause?:
+    'app-restart' | 'connection-lost' | 'notebook-authority-lost' | 'terminal-commit-failed'
   // Live-only release after bounded terminal persistence retries. Never written to Session JSON.
   terminalCommitFailure?: 'missing-record' | 'storage'
   terminalCommitError?: string
@@ -771,6 +772,8 @@ export type AcpPromptRequest = {
   permissionPrompts?: 'none'
   sessionId: string
   text: string
+  /** Backend refusal observed by the human composer before any queue or IPC dispatch. */
+  notebookSubmission?: { refusalId: string; sessionId: string; messageBranchId?: string }
   // Renderer-owned Session preference. Main still applies the higher-priority global Memory gate.
   memoryEnabled?: boolean
   // Closed, application-owned behavior requested for this Conversation Turn only.

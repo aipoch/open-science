@@ -304,7 +304,7 @@ export const SessionDiagnosticsDialog = ({
               item,
               t('Notebook network logs'),
               t(
-                'Includes gateway addresses, connector and tool names, and execution identifiers within the selected scope.'
+                'Includes redacted addresses, connector and tool names, project and session names, and execution identifiers within the selected scope.'
               )
             )
           ),

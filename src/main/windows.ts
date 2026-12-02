@@ -609,7 +609,14 @@ const createMainWindow = (
     createView: (opts) => new WebContentsView(opts),
     preloadPath: findOverlayPreloadEntry,
     overlayHtmlPath: findOverlayEntry,
-    registerOwner: registerFindOverlayOwner
+    registerOwner: registerFindOverlayOwner,
+    getTopInset:
+      process.platform === 'win32'
+        ? () =>
+            window.isFullScreen()
+              ? 0
+              : Math.round(WINDOWS_TITLEBAR_HEIGHT * window.webContents.getZoomFactor())
+        : undefined
   })
 
   // Intercept Cmd+W / Ctrl+W before the default menu "Close" role fires. preventDefault here also

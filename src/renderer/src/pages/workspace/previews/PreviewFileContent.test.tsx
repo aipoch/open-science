@@ -557,6 +557,68 @@ describe('PreviewFileContent', () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull()
   })
 
+  it('offers MP4 for a saved local Web Film before its HTML sends a playback event', async () => {
+    document.documentElement.setAttribute('data-open-science-web-events', 'true')
+    document.documentElement.setAttribute('data-open-science-web-caller-location', 'local')
+    try {
+      vi.mocked(window.api.artifacts.readPreview).mockResolvedValue({
+        content: '<main>player</main>',
+        encoding: 'utf8',
+        size: 19,
+        truncated: false
+      })
+      await renderFile(
+        createFileItem({
+          format: 'html',
+          name: 'player.html',
+          projectId: 'project-1',
+          researchFilmDuration: 46.2
+        })
+      )
+      expect(container.textContent).toContain('Render video (MP4)')
+    } finally {
+      document.documentElement.removeAttribute('data-open-science-web-events')
+      document.documentElement.removeAttribute('data-open-science-web-caller-location')
+    }
+  })
+
+  it.each([
+    ['<meta name="open-science-research-video" content="1">', true],
+    ['<title>Other HTML</title>', false]
+  ] as const)(
+    'checks the restored local Film resource before enabling export (%s)',
+    async (header, expected) => {
+      document.documentElement.setAttribute('data-open-science-web-caller-location', 'local')
+      try {
+        const data = new TextEncoder().encode(header)
+        vi.mocked(window.api.previewResources.readRange).mockResolvedValue({
+          data,
+          begin: 0,
+          end: data.length,
+          total: data.length
+        })
+        await renderFile(
+          createFileItem({
+            id: 'research-video-saved-player',
+            format: 'html',
+            source: 'local',
+            managedFileId: undefined,
+            name: 'player.html',
+            path: '/saved/output/player.html'
+          })
+        )
+        expect(window.api.previewResources.readRange).toHaveBeenCalledWith({
+          resourceId: 'resource-1',
+          begin: 0,
+          end: 4096
+        })
+        expect(container.textContent?.includes('Render video (MP4)')).toBe(expected)
+      } finally {
+        document.documentElement.removeAttribute('data-open-science-web-caller-location')
+      }
+    }
+  )
+
   it('offers video and HTML after the current player is ready, and cancels the pending video export', async () => {
     vi.mocked(window.api.artifacts.readPreview).mockResolvedValue({
       content: '<main>player</main>',
