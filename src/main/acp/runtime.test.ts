@@ -35831,6 +35831,7 @@ describe('background result delivery Notebook execution', () => {
       enqueueRun,
       deliverComputeJob,
       waitForDelivery,
+      waitForBackgroundRun: (runId: string) => service.waitForBackgroundRun(runId),
       waitForNotebookDelivery,
       provider,
       forkAt: async (promptMessageId: string, parentBranchId: string) =>
@@ -35896,12 +35897,20 @@ describe('background result delivery Notebook execution', () => {
     'lets a delivered %s Notebook result use the live authority of its recorded prompt',
     async (language) => {
       const fixture = await setup()
+      const finishBackground = Promise.withResolvers<void>()
+      let runId: string | undefined
+      if (language === 'r') {
+        const execute = fixture.execute.getMockImplementation()!
+        fixture.execute.mockImplementationOnce(async () => {
+          await finishBackground.promise
+          return execute()
+        })
+      }
       try {
         let result: string | undefined
         fixture.onResult(async () => {
           result = await fixture.executeRpc('next-plot')
         })
-        let runId: string | undefined
         await fixture.sendUser('plot-request', 'Create plots.', {
           run: async () => {
             const reply =
@@ -35915,11 +35924,15 @@ describe('background result delivery Notebook execution', () => {
             runId = JSON.parse(reply).result.runId
           }
         })
+        // The admitted R run finishes only after its submitting dispatch has closed.
+        finishBackground.resolve()
         await fixture.waitForNotebookDelivery(runId!)
         expect(result).toContain('plot generated')
         expect(JSON.parse(result!).result).not.toHaveProperty('originMessageId')
         expect(fixture.execute).toHaveBeenCalledTimes(2)
       } finally {
+        finishBackground.resolve()
+        if (runId) await fixture.waitForBackgroundRun(runId)
         await fixture.close()
       }
     }
@@ -35979,29 +35992,47 @@ describe('background result delivery Notebook execution', () => {
   it('does not attribute a background run to a prompt ID supplied by an RPC caller', async () => {
     const fixture = await setup()
     try {
-      const origin = await fixture.sendUser('plot-request', 'Create plots.')
-      const reply = await fixture.executeRpc('outside-the-turn', {
-        background: true,
-        provenanceContext: {
-          promptMessageId: origin.promptMessageId,
-          rootFrameId: origin.rootFrameId,
-          agentFrameId: origin.agentFrameId,
-          messageBranchId: origin.messageBranchId,
-          runtimeSegmentId: origin.runtimeSegmentId
+      const claimedOrigin = await fixture.sendUser('claimed-origin', 'Review the plan.')
+      let runId: string | undefined
+      await fixture.sendUser('actual-origin', 'Create the plot in the background.', {
+        run: async () => {
+          const reply = await fixture.executeRpc('record-actual-origin', {
+            background: true,
+            provenanceContext: claimedOrigin
+          })
+          expect(JSON.parse(reply)).toMatchObject({ result: { runId: expect.any(String) } })
+          runId = JSON.parse(reply).result.runId
         }
       })
-      const { runId } = JSON.parse(reply).result
-      let result: string | undefined
-      fixture.onResult(async () => {
-        result = await fixture.executeRpc('forged-follow-up')
-      })
-      await fixture.waitForNotebookDelivery(runId)
-      expect(result).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+      await fixture.waitForNotebookDelivery(runId!)
+      const continuation = fixture.provider.prompts.find(({ text }) => text.includes(runId!))
+      expect(continuation?.text).toContain('"promptMessageId":"actual-origin"')
+      expect(continuation?.text).not.toContain('"promptMessageId":"claimed-origin"')
       expect(fixture.execute).toHaveBeenCalledOnce()
     } finally {
       await fixture.close()
     }
   })
+
+  it.each([false, true])(
+    'rejects new execution after its dispatch ends but still allows reads (background: %s)',
+    async (background) => {
+      const fixture = await setup()
+      try {
+        await fixture.sendUser('finished-request', 'Summarize what we know.')
+
+        expect(JSON.parse(await fixture.rpcCall('state', {}))).toHaveProperty('result')
+        const { error, result } = JSON.parse(
+          await fixture.executeRpc('after-dispatch', { background })
+        )
+        if (background && result?.runId) await fixture.waitForBackgroundRun(result.runId)
+        expect(error).toBe('Notebook execution turn ended before request admission.')
+        expect(fixture.execute).not.toHaveBeenCalled()
+      } finally {
+        await fixture.close()
+      }
+    }
+  )
 
   it('rejects an old credential after the next dispatch installs its Artifact turn', async () => {
     const fixture = await setup()
@@ -36071,12 +36102,23 @@ describe('background result delivery Notebook execution', () => {
       expect(refusalId).toEqual(expect.any(String))
       expect(fixture.currentPrompt()).toBe('new-request')
       expect(fixture.currentRefusal()).toBe(refusalId)
-      expect(await fixture.executeRpc('after-stop')).toContain(
-        'NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION'
-      )
 
-      await fixture.sendUser('resumed', 'Resume the analysis.', { refusalId })
-      expect(await fixture.executeRpc('after-resume')).toContain('plot generated')
+      let afterStop: string | undefined
+      await fixture.sendUser('after-stop', 'Try the plot again.', {
+        run: async () => {
+          afterStop = await fixture.executeRpc('after-stop')
+        }
+      })
+      expect(afterStop).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+
+      let resumed: string | undefined
+      await fixture.sendUser('resumed', 'Resume the analysis.', {
+        refusalId,
+        run: async () => {
+          resumed = await fixture.executeRpc('after-resume')
+        }
+      })
+      expect(resumed).toContain('plot generated')
     } finally {
       await fixture.close()
     }
@@ -36091,10 +36133,12 @@ describe('background result delivery Notebook execution', () => {
       await fixture.sendUser('plot-recovered', 'Resume the remaining work.', { refusalId })
       expect(fixture.currentRefusal()).toBeUndefined()
 
+      let lateFollowUp: string | undefined
+      fixture.onResult(async () => {
+        lateFollowUp = await fixture.executeRpc('late-follow-up')
+      })
       await fixture.waitForDelivery(await fixture.enqueueRun('late-plot', origin))
-      expect(await fixture.executeRpc('late-follow-up')).toContain(
-        'NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION'
-      )
+      expect(lateFollowUp).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
       expect(fixture.currentPrompt()).toBe('plot-recovered')
       expect(fixture.currentRefusal()).toBeUndefined()
     } finally {

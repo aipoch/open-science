@@ -2856,11 +2856,12 @@ class NotebookLocalRpcServer {
             const activeTurn = initialSessionId
               ? this.activeArtifactTurnBindings.get(initialSessionId)
               : undefined
-            // Artifact setup can precede credential rotation. Only the credential
-            // prepared for this dispatch can run with its active Notebook context.
+            // A dispatch credential can start execution only in its own active turn.
+            // Artifact setup and cleanup can happen before credential rotation.
             if (
-              activeTurn &&
-              (activeTurn !== initialTurn || activeTurn !== sessionBinding.dispatchArtifactTurn)
+              !activeTurn ||
+              activeTurn !== initialTurn ||
+              activeTurn !== sessionBinding.dispatchArtifactTurn
             )
               throw new RpcHttpError(409, 'Notebook execution turn ended before request admission.')
           }
