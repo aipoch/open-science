@@ -15,6 +15,7 @@ import { Notice, NoticeDiagnostics, type NoticeProps } from '@/components/notice
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
+import { useSettingsStore } from '@/stores/settings-store'
 import {
   formatNoticeDiagnostics,
   noticePresentation,
@@ -81,6 +82,11 @@ const ComposerFailureNoticeSlot = ({
   primaryButton?: NoticeProps['primaryButton']
 }): React.JSX.Element | null => {
   const { t } = useTranslation()
+  const agentFrameworkId = useSettingsStore((state) =>
+    state.isLoaded ? state.agentFrameworkId : undefined
+  )
+  const presentationFor = (notice: ComposerNotice): ReturnType<typeof noticePresentation> =>
+    noticePresentation(notice.failure, notice.operation, agentFrameworkId)
   const [expanded, setExpanded] = useState(false)
   const [selected, setSelected] = useState<{ id: string; leaderId: string }>()
   const [pending, setPending] = useState<ReadonlyMap<string, NoticeActionId>>(new Map())
@@ -97,7 +103,7 @@ const ComposerFailureNoticeSlot = ({
       ? notices.find(({ id }) => id === selected?.id)
       : undefined) ?? notices[0]
   if (!current) return null
-  const presentation = noticePresentation(current.failure, current.operation)
+  const presentation = presentationFor(current)
   const providerMessage = current.failure.diagnostics.protocol
     ? undefined
     : current.failure.responseMessage
@@ -114,8 +120,7 @@ const ComposerFailureNoticeSlot = ({
           current.source === 'session' &&
           current.failure.diagnostics.protocol
         ? t('This turn was interrupted. Resume to continue.')
-        : current.failure.reason === 'configuration/codex-session-transport-mismatch' &&
-            isRemoteWebSurface()
+        : presentation.primaryAction === 'restore-codex-transport' && isRemoteWebSurface()
           ? t(
               'Open this conversation on the computer running Open-Science to restore its original connection. Your chat history and draft will be kept.'
             )
@@ -179,7 +184,7 @@ const ComposerFailureNoticeSlot = ({
     (canCopyError && action === 'copy-error') ||
     Boolean(handlers[action] && (handlers[action]?.available?.(notice) ?? true))
   const primaryAction = (notice: ComposerNotice): NoticeActionId | undefined => {
-    const item = noticePresentation(notice.failure, notice.operation)
+    const item = presentationFor(notice)
     if (item.informationalOnly) return undefined
     const action = item.primaryAction
     return notice.source === 'session' && available('resume', notice)
@@ -284,7 +289,7 @@ const ComposerFailureNoticeSlot = ({
             {notices
               .filter(({ id }) => id !== current.id)
               .map((notice) => {
-                const item = noticePresentation(notice.failure, notice.operation)
+                const item = presentationFor(notice)
                 const Icon =
                   notice.failure.category === 'session'
                     ? PauseCircle

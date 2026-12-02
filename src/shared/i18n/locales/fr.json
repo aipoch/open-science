@@ -2721,6 +2721,7 @@
     "Open this conversation on the computer running Open-Science to restore its original connection. Your chat history and draft will be kept.": "Ouvrez cette conversation sur l’ordinateur qui exécute Open-Science pour rétablir la connexion d’origine. Votre historique de discussion et votre brouillon seront conservés.",
     "Restore the original connection to continue. Your chat history and draft will be kept.": "Rétablissez la connexion d’origine pour continuer. Votre historique de discussion et votre brouillon seront conservés.",
     "This conversation uses a different setup": "Cette conversation a été créée avec une autre configuration",
+    "Switch to Codex in Agent settings to continue this conversation. Your chat history and draft will be kept.": "Passez à Codex dans les paramètres de l’agent pour continuer cette conversation. Votre historique de discussion et votre brouillon seront conservés.",
     "Continuing will send your chat history to the model service in your current setup. You can also start a new conversation.": "Si vous continuez, votre historique de discussion sera envoyé au service de modèle de votre configuration actuelle. Vous pouvez aussi démarrer une nouvelle conversation.",
     "Restore and retry": "Rétablir la connexion et réessayer",
     "Continue with current setup": "Continuer avec la configuration actuelle",

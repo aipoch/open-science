@@ -3323,6 +3323,7 @@ class SessionRepository {
   ): { session: PersistedChatSession; bytes: number } {
     const decoded = decodeSessionFile(document, {
       preserveLegacyUploadPaths: true,
+      requireLegacyCodexReplayApproval: true,
       preserveRuntimeState:
         preserveRuntimeState !== undefined
           ? preserveRuntimeState

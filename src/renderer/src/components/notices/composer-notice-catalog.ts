@@ -1,4 +1,5 @@
 import { providerErrorExcerpt } from '@aipoch/providers/errors'
+import type { AgentFrameworkId } from '../../../../shared/settings'
 import { redactSensitiveText } from '@aipoch/diagnostics'
 import type {
   ClassifiedFailure,
@@ -296,7 +297,8 @@ const isUnattributedRequest = ({ category, reason, diagnostics }: ClassifiedFail
 
 export const noticePresentation = (
   failure: ClassifiedFailure,
-  operation?: string
+  operation?: string,
+  agentFrameworkId?: AgentFrameworkId
 ): NoticePresentation => {
   // Attachment recovery belongs to the transfer row or the editable draft.
   if (operation === 'attachment' || operation === 'stop')
@@ -315,6 +317,20 @@ export const noticePresentation = (
     }
   const presentation =
     (failure.reason && reasonCatalog[failure.reason]) || noticeCatalog[failure.category]
+  if (
+    agentFrameworkId &&
+    agentFrameworkId !== 'codex' &&
+    (failure.reason === 'configuration/codex-session-provider-mismatch' ||
+      failure.reason === 'configuration/codex-session-transport-mismatch')
+  ) {
+    return {
+      ...presentation,
+      descriptionKey:
+        'Switch to Codex in Agent settings to continue this conversation. Your chat history and draft will be kept.',
+      primaryAction: 'open-agent-settings',
+      secondaryActions: ['new-session']
+    }
+  }
   if (!failure.responseMessage) return presentation
   return {
     ...presentation,

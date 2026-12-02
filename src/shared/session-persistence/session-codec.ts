@@ -360,8 +360,9 @@ export const sanitizeSession = (
   }
   if (pendingHistoryReplay) sanitized.pendingHistoryReplay = pendingHistoryReplay
   if (
-    typeof session.codexHistoryReplayDestination === 'string' &&
-    /^[a-f0-9]{64}$/.test(session.codexHistoryReplayDestination)
+    session.codexHistoryReplayDestination === null ||
+    (typeof session.codexHistoryReplayDestination === 'string' &&
+      /^[a-f0-9]{64}$/.test(session.codexHistoryReplayDestination))
   )
     sanitized.codexHistoryReplayDestination = session.codexHistoryReplayDestination
   if (session.branchContextResetRequired === true) sanitized.branchContextResetRequired = true

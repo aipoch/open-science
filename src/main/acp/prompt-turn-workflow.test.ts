@@ -1196,23 +1196,26 @@ describe('AcpPromptTurnWorkflow', () => {
     expect(harness.executor.mock.calls[0][0].session).toBe(reloaded)
   })
 
-  it('blocks newly prepared history replay before provider dispatch when its destination changed', async () => {
-    const saved = { codexHistoryReplayDestination: 'a'.repeat(64) } as PersistedChatSession
-    const harness = createHarness({
-      authorize: () => skillHandle('reload'),
-      backend: { ...backend, codexHistoryReplayDestination: 'b'.repeat(64) },
-      assertHistoryReplayDestination: async (_sessionId, _projectId, destination) =>
-        assertCodexHistoryReplayDestination(saved, destination)
-    })
-    harness.resumeAfterReload.mockResolvedValueOnce({ contextReset: true })
-    const turn = { ...request(), resumeFallback: { historyPreamble: 'previous conversation' } }
+  it.each([null, 'a'.repeat(64)])(
+    'blocks history replay with an unknown or changed destination before provider dispatch (%s)',
+    async (destination) => {
+      const saved = { codexHistoryReplayDestination: destination } as PersistedChatSession
+      const harness = createHarness({
+        authorize: () => skillHandle('reload'),
+        backend: { ...backend, codexHistoryReplayDestination: 'b'.repeat(64) },
+        assertHistoryReplayDestination: async (_sessionId, _projectId, destination) =>
+          assertCodexHistoryReplayDestination(saved, destination)
+      })
+      harness.resumeAfterReload.mockResolvedValueOnce({ contextReset: true })
+      const turn = { ...request(), resumeFallback: { historyPreamble: 'previous conversation' } }
 
-    await expect(harness.workflow.run(turn, { kind: 'user' })).rejects.toMatchObject({
-      code: CODEX_HISTORY_REPLAY_DESTINATION_CHANGED
-    })
-    expect(harness.executor).not.toHaveBeenCalled()
-    expect(harness.interactions.activatePrompt).not.toHaveBeenCalled()
-  })
+      await expect(harness.workflow.run(turn, { kind: 'user' })).rejects.toMatchObject({
+        code: CODEX_HISTORY_REPLAY_DESTINATION_CHANGED
+      })
+      expect(harness.executor).not.toHaveBeenCalled()
+      expect(harness.interactions.activatePrompt).not.toHaveBeenCalled()
+    }
+  )
 
   it.each(['cancelled', 'superseded'] as const)(
     'does not reconnect a continuation %s during history preparation',
