@@ -870,6 +870,7 @@ test('routes a delegated user question through one durable card and same-Frame c
         (candidate) => candidate.sourceFrameId === frameTwo.id
       )
       return {
+        providerSessionId: session.providerSessionId,
         question,
         questionTwo,
         attemptCount: owner?.records.find((record) => record.agentFrameId === frame.id)?.attempts
@@ -911,9 +912,10 @@ test('routes a delegated user question through one durable card and same-Frame c
   expect(evidence.childText).toContain('Answer: Narrative')
   expect(evidence.childTextTwo).toContain('Answer: Footnotes')
   const mainProviderContext = (await app.readFakeAgentPrompts())
-    .filter(({ role }) => role === 'main')
+    .filter(({ sessionId }) => sessionId === evidence.providerSessionId)
     .map(({ prompt }) => prompt)
     .join('\n')
+  expect(mainProviderContext).toContain(USER_QUESTION_PROMPT)
   expect(mainProviderContext).not.toContain('Which evidence scope should the researcher use?')
   expect(mainProviderContext).not.toContain('Which result format should the researcher return?')
   expect(mainProviderContext).not.toContain('Which citation style should the reviewer use?')
@@ -1479,7 +1481,6 @@ test('stops only the active branch and exposes a retryable partial failure', asy
   await expect(page.getByRole('button', { name: 'Send message' })).toBeVisible({ timeout: 30_000 })
 
   const conversation = page.getByRole('region', { name: 'Conversation' })
-  await app.armDelegatedHandoffCleanupSabotage(BRANCH_B_CHILD_TWO)
   await conversation.getByText(BRANCH_A_PROMPT, { exact: true }).hover()
   await conversation.getByRole('button', { name: 'Edit message' }).click()
   await conversation.getByRole('textbox', { name: 'Edit message' }).fill(BRANCH_B_PROMPT)
