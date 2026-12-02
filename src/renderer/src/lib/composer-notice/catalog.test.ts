@@ -58,6 +58,17 @@ it.each<ClassifiedFailure>([
   { category: 'environment', diagnostics: modelContext },
   { category: 'input', reason: 'input/context-overflow', diagnostics: modelContext },
   {
+    category: 'input',
+    reason: 'input/context-overflow',
+    contextOverflowSource: 'local',
+    diagnostics: { protocol: 'responses', code: 'context_length_exceeded', ...modelContext }
+  },
+  {
+    category: 'input',
+    reason: 'input/context-overflow',
+    diagnostics: { protocol: 'responses', code: 'context_length_exceeded', ...modelContext }
+  },
+  {
     category: 'configuration',
     reason: 'configuration/model-unavailable',
     diagnostics: modelContext
@@ -89,7 +100,23 @@ it.each<ClassifiedFailure>([
   {
     category: 'input',
     reason: 'input/context-overflow',
-    diagnostics: { protocol: 'responses', code: 'context_length_exceeded', ...modelContext }
+    diagnostics: {
+      protocol: 'responses',
+      code: 'context_length_exceeded',
+      phase: 'response',
+      ...modelContext
+    }
+  },
+  {
+    category: 'input',
+    reason: 'input/context-overflow',
+    contextOverflowSource: 'provider',
+    diagnostics: { status: 413, code: 'httpConnectionFailed', ...modelContext }
+  },
+  {
+    category: 'input',
+    reason: 'input/context-overflow',
+    diagnostics: { status: 413, ...modelContext }
   },
   {
     category: 'input',

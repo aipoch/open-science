@@ -370,6 +370,7 @@ const legacyProviderReasons = new Set<FailureReason>([
 
 const hasModelAttribution = ({
   category,
+  contextOverflowSource,
   diagnostics,
   reason,
   responseMessage
@@ -383,13 +384,29 @@ const hasModelAttribution = ({
   )
     return false
 
+  if (reason === 'input/context-overflow') {
+    if (contextOverflowSource) return contextOverflowSource === 'provider'
+    // Saved host budget stops carried the protocol and code without adapter or response evidence.
+    if (
+      diagnostics.protocol &&
+      diagnostics.code === 'context_length_exceeded' &&
+      diagnostics.status === undefined &&
+      !diagnostics.adapterCode &&
+      !diagnostics.phase &&
+      !diagnostics.requestId &&
+      !diagnostics.providerExcerpt
+    )
+      return false
+    if (diagnostics.status === 413 && diagnostics.provider) return true
+    if (
+      diagnostics.code === 'ContextOverflowError' ||
+      diagnostics.code === 'context_length_exceeded'
+    )
+      return true
+  }
+
   if (diagnostics.protocol || responseMessage || (reason && legacyProviderReasons.has(reason)))
     return true
-
-  if (reason === 'input/context-overflow')
-    return (
-      diagnostics.code === 'ContextOverflowError' || diagnostics.code === 'context_length_exceeded'
-    )
 
   // Older records also use these reasons for local agent configuration failures.
   return (

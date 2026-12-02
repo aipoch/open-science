@@ -343,7 +343,20 @@ it('reports an input budget stop and sends the same prompt with a larger window'
   expect(model.requests).toEqual([])
 
   const error = harnessTurnAdapter.getPromptError?.(response, sessionId)
-  expect(classifyFailure(collectPromptFailureFacts(error)).reason).toBe('input/context-overflow')
+  const failure = classifyFailure(
+    collectPromptFailureFacts(error, { model: 'test', providerName: 'Fixture Provider' })
+  )
+  expect(failure).toMatchObject({
+    reason: 'input/context-overflow',
+    contextOverflowSource: 'local',
+    diagnostics: {
+      protocol: 'chat-completions',
+      code: 'context_length_exceeded',
+      model: 'test',
+      provider: 'Fixture Provider'
+    }
+  })
+  expect(readPersistedFailure({ failure: JSON.parse(JSON.stringify(failure)) })).toEqual(failure)
   await flushLogs()
   const log = await readFile(join(logDir, 'main.log'), 'utf8')
   expect(log).not.toContain(marker)

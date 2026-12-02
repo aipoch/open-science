@@ -181,7 +181,8 @@ describe('turn outcome notice action ownership', () => {
     {
       category: 'input',
       reason: 'input/context-overflow',
-      diagnostics: { protocol: 'responses', code: 'context_length_exceeded' }
+      contextOverflowSource: 'provider',
+      diagnostics: { protocol: 'responses', code: 'context_length_exceeded', phase: 'response' }
     }
   ])('keeps the model and provider in the summary of $reason', (failure) => {
     render({
