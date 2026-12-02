@@ -183,6 +183,7 @@ import { BookmarksPopover } from './bookmarks/BookmarksPopover'
 import { useBookmarks } from './bookmarks/bookmark-context'
 import { FOCUS_COMPOSER_EVENT } from './composer-focus-events'
 import { ComposerEditor } from './composer/ComposerEditor'
+import type { ComposerEditorHandle } from './composer/ComposerEditor'
 import {
   appendArtifactMention,
   docFromTemplate,
@@ -874,6 +875,7 @@ const ConversationPanel = ({
   const [isContextWindowOpen, setIsContextWindowOpen] = useState(false)
   const [reportDialogEpoch, setReportDialogEpoch] = useState(0)
   const [composerRestoreFocusRequest, setComposerRestoreFocusRequest] = useState<number>()
+  const composerEditorHandleRef = useRef<ComposerEditorHandle>(null)
   const [agentControlsOpenRequest, setAgentControlsOpenRequest] = useState(0)
   const [specialistNoticeTarget, setSpecialistNoticeTarget] = useState<{
     sessionId: string
@@ -1674,11 +1676,13 @@ const ConversationPanel = ({
       return
     }
     if (!canEditDraft || !effectiveCanSend || authenticationRequired) return
-    if (docToText(draftDoc).trim() === '/setup-wsl') {
+    const flushedDoc = composerEditorHandleRef.current?.flush()
+    if (docToText(flushedDoc ?? draftDoc).trim() === '/setup-wsl') {
       void handleWslSetupCommand()
       return
     }
-    onSendMessage(docToSkillIds(draftDoc))
+    if (flushedDoc) onSendMessage(docToSkillIds(flushedDoc))
+    else onSendMessage(docToSkillIds(draftDoc))
   }
 
   // The "Your files" menu appends a linked-folder mention straight into the owned draft doc (the
@@ -1690,7 +1694,8 @@ const ConversationPanel = ({
 
   const handleBranchInNewSession = (): void => {
     if (!effectiveCanSend || !onBranchInNewSession || !canBranchInNewSession) return
-    onBranchInNewSession(docToSkillIds(draftDoc))
+    const flushedDoc = composerEditorHandleRef.current?.flush()
+    onBranchInNewSession(docToSkillIds(flushedDoc ?? draftDoc))
   }
 
   const respondToPendingPlan = async (
@@ -1767,7 +1772,8 @@ const ConversationPanel = ({
 
   const handlePlanFirst = (): void => {
     if (!canPlanFirst) return
-    onPlanFirst(docToSkillIds(draftDoc))
+    const flushedDoc = composerEditorHandleRef.current?.flush()
+    onPlanFirst(docToSkillIds(flushedDoc ?? draftDoc))
   }
 
   const sendsSideChatDraft = hasSideChatDraft && canStartSideChat
@@ -1779,6 +1785,7 @@ const ConversationPanel = ({
   const handleSideChat = (): void => {
     if (!canOpenSideChat) return
     if (sendsSideChatDraft) {
+      composerEditorHandleRef.current?.flush()
       onStartSideChat(promptOptimization.sent)
     } else sideChatController.createDraft?.()
   }
@@ -3161,6 +3168,7 @@ const ConversationPanel = ({
                           <div className="relative min-w-0 flex-1">
                             {/* Draft editing waits for persistence hydration to avoid targeting the wrong session. */}
                             <ComposerEditor
+                              editorHandleRef={composerEditorHandleRef}
                               className={isNewConversation ? 'min-h-20' : undefined}
                               doc={draftDoc}
                               onDocChange={onValidatedDraftDocChange}
