@@ -13,7 +13,8 @@ import { DirectNotebookExecutions, directNotebookReviewPrefix } from './direct-n
 import {
   NotebookBackgroundRunError,
   type DirectNotebookExecutionStatus,
-  type NotebookBackgroundRunReceipt
+  type NotebookBackgroundRunReceipt,
+  type NotebookBackgroundRunResult
 } from '../../shared/notebook'
 
 import type { AcpRuntimeEvent } from '../../shared/acp'
@@ -710,7 +711,7 @@ class HeadlessTaskApi {
   private readonly runner: TaskRunner
   private readonly submissions?: TaskSubmissions
   private readonly pendingQuestionResponses = new Map<string, Promise<unknown>>()
-  private readonly directNotebookExecutions = new DirectNotebookExecutions()
+  private readonly directNotebookExecutions: DirectNotebookExecutions
   private readonly projectFileUploads?: ProjectFileUploadJournal
   private readonly releaseContinuationTracker?: () => void
   private readonly submissionRoot?: string
@@ -728,6 +729,7 @@ class HeadlessTaskApi {
     dependencies: Partial<TaskApiDependencies> = {}
   ) {
     this.submissionRoot = dependencies.submissionRoot
+    this.directNotebookExecutions = new DirectNotebookExecutions(this.submissionRoot)
     if (this.submissionRoot)
       this.projectFileUploads = new ProjectFileUploadJournal(this.submissionRoot)
     const subscribeEvents = dependencies.subscribeEvents ?? (() => () => undefined)
@@ -1433,6 +1435,7 @@ class HeadlessTaskApi {
           requestId
         },
         createHash('sha256').update(JSON.stringify(parsed.data)).digest('hex'),
+        async () => (await this.findNotebookRun(session, { ...parsed.data, requestId }))?.receipt,
         (signal) =>
           this.ports.notebook!.executeBackground!(
             {
@@ -1518,26 +1521,19 @@ class HeadlessTaskApi {
         'session_branch_conflict',
         'The requested Message Branch is no longer active. Read the Session and retry.'
       )
-    const admission = this.directNotebookExecutions.observe(parsed.data)
-    if (admission) return admission
-    if (!this.ports.notebook?.getBackgroundRun)
-      throw new TaskRunnerError('notebook_setup_failed', 'Notebook lookup is unavailable.')
-    const { receipt, run, followUpDelivery } = await this.ports.notebook
-      .getBackgroundRun({
-        projectId: session.projectId,
-        sessionId: session.id,
-        workspaceCwd: session.cwd,
-        branchId: parsed.data.branchId,
-        submissionIdentity: parsed.data.requestId
-      })
-      .catch((error: unknown) => {
-        if (
-          error instanceof NotebookBackgroundRunError &&
-          error.detail.code === 'BACKGROUND_RUN_NOT_FOUND'
-        )
-          throw new TaskRunnerError('notebook_run_not_found', 'Notebook Run was not found.')
-        throw error
-      })
+    const admission = await this.directNotebookExecutions.observe(parsed.data)
+    if (
+      admission?.status === 'starting' ||
+      admission?.status === 'waiting_for_user' ||
+      admission?.code === 'notebook_review_declined'
+    )
+      return admission
+    const found = await this.findNotebookRun(session, parsed.data)
+    if (!found) {
+      if (admission) return admission
+      throw new TaskRunnerError('notebook_run_not_found', 'Notebook Run was not found.')
+    }
+    const { receipt, run, followUpDelivery } = found
     const detail = projectNotebookRunDetail(
       session.projectId,
       session.id,
@@ -1550,6 +1546,30 @@ class HeadlessTaskApi {
       receipt,
       run: { ...summary, text: { stdout, stderr, traceback } },
       ...(followUpDelivery ? { followUpDelivery } : {})
+    }
+  }
+
+  private async findNotebookRun(
+    session: PersistedChatSession,
+    scope: { branchId: string; requestId: string }
+  ): Promise<NotebookBackgroundRunResult | undefined> {
+    if (!this.ports.notebook?.getBackgroundRun)
+      throw new TaskRunnerError('notebook_setup_failed', 'Notebook lookup is unavailable.')
+    try {
+      return await this.ports.notebook.getBackgroundRun({
+        projectId: session.projectId,
+        sessionId: session.id,
+        workspaceCwd: session.cwd,
+        branchId: scope.branchId,
+        submissionIdentity: scope.requestId
+      })
+    } catch (error) {
+      if (
+        error instanceof NotebookBackgroundRunError &&
+        error.detail.code === 'BACKGROUND_RUN_NOT_FOUND'
+      )
+        return undefined
+      throw error
     }
   }
 
@@ -2621,7 +2641,7 @@ class HeadlessTaskApi {
           )
         return {
           changed: true,
-          interaction: this.directNotebookExecutions.respond(id, review, response)
+          interaction: await this.directNotebookExecutions.respond(id, review, response)
         }
       })
     }

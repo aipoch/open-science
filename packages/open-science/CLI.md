@@ -409,6 +409,11 @@ their choice with `respond_permission` using `source: "user_relay"`, the review'
 revision, branch, and language. Then call `get_notebook_run` with the original `requestId` and
 scope. The service holds the pending review until the user decides or the review expires.
 
+After a service restart, the original ID returns the saved Run, a terminal admission failure, or
+`unconfirmed` if the request was recorded before a Run or final decision existed. Resubmitting the
+same request ID and arguments returns the existing result. A changed payload or scope conflicts.
+Keep the original ID while an outcome is unconfirmed.
+
 Both Notebook lookup forms cap the code and text previews and return image references. Lookup by
 `requestId` keeps the original `receipt` and puts preview text under `run.text`. Lookup by `runId`
 returns the run detail directly. Reading either form leaves the saved Notebook output intact.

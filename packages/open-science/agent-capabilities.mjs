@@ -446,7 +446,7 @@ const withNotebookReview = (result, { projectId, sessionId }) =>
 registerResource(
   'execute_notebook',
   'research',
-  'Execute bounded Python or R code in the current writable Notebook kernel. First-time runtime approval can return waiting_for_user before a Run exists. Relay the exact user decision and query get_notebook_run with the original requestId. Imported read-only Sessions must be Forked first.',
+  'Execute bounded Python or R code in the current writable Notebook kernel. First-time runtime approval can return waiting_for_user before a Run exists. Relay the exact user decision and query get_notebook_run with the original requestId. A replay of an unconfirmed request returns its saved state without executing. Imported read-only Sessions must be Forked first.',
   {
     requestId,
     projectId,
@@ -475,7 +475,7 @@ registerResource(
 registerResource(
   'get_notebook_run',
   'research',
-  'Read either the durable result of an execute_notebook request by its original requestId or one bounded historical Notebook Run by runId. Use read_notebook_run_output for omitted saved output. Both forms use the same Project and Session; a requestId lookup requires the active Message Branch. Do not submit a replacement when the result is pending or uncertain.',
+  'Read either the durable result of an execute_notebook request by its original requestId or one bounded historical Notebook Run by runId. Use read_notebook_run_output for omitted saved output. Both forms use the same Project and Session; a requestId lookup requires the active Message Branch. After a service restart, unconfirmed means a saved admission has no matching Run or terminal decision. Keep querying the original ID if needed and do not submit a replacement.',
   notebookRunLookup,
   read,
   async (client, args, options) =>

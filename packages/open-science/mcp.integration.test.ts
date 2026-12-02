@@ -1641,7 +1641,7 @@ it('routes both Notebook Run lookup forms through the CLI', async () => {
   }
 })
 
-it('surfaces the same direct Notebook review through stdio execution and CLI lookup', async () => {
+it('returns direct Notebook review and interrupted admission through stdio and CLI', async () => {
   const scope = { projectId: 'project-1', sessionId: 'session-1', branchId: 'branch-1' }
   const lookup = { ...scope, requestId: 'notebook-request' }
   const input = { ...lookup, language: 'python', code: 'print(42)' }
@@ -1650,6 +1650,8 @@ it('surfaces the same direct Notebook review through stdio execution and CLI loo
     status: 'waiting_for_user',
     interactionId: 'direct-notebook-permission:review-1'
   }
+  const unconfirmed = { requestId: lookup.requestId, status: 'unconfirmed' }
+  let state: typeof pending | typeof unconfirmed = pending
   const agent = await resourceAgents(
     (request, response) => {
       const url = new URL(request.url!, 'http://localhost')
@@ -1658,7 +1660,7 @@ it('surfaces the same direct Notebook review through stdio execution and CLI loo
           url.pathname === '/api/v1/notebook-executions/notebook-request') ||
         (request.method === 'GET' && url.pathname === '/api/v1/notebook-runs/notebook-request')
       ) {
-        response.end(JSON.stringify({ data: pending }))
+        response.end(JSON.stringify({ data: state }))
         return
       }
       response.writeHead(404).end(JSON.stringify({ error: { code: 'not_found' } }))
@@ -1682,6 +1684,12 @@ it('surfaces the same direct Notebook review through stdio execution and CLI loo
     }
   })
   expect(await agent.cli('get_notebook_run', lookup)).toEqual(submitted.structuredContent)
+
+  state = unconfirmed
+  const recovered = await agent.mcp('get_notebook_run', lookup)
+  expect(recovered.isError).not.toBe(true)
+  expect(recovered.structuredContent).toEqual({ result: unconfirmed })
+  expect(await agent.cli('execute_notebook', input)).toEqual(recovered.structuredContent)
 })
 
 it('reads persisted Notebook output pages through Research stdio and CLI', async () => {

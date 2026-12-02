@@ -1,11 +1,15 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import {
   materializeSessionConversationGraph,
   type PersistedChatSession
 } from '../../shared/session-persistence'
-import type {
-  NotebookBackgroundRunReceipt,
-  NotebookBackgroundRunResult
+import {
+  NotebookBackgroundRunError,
+  type NotebookBackgroundRunReceipt,
+  type NotebookBackgroundRunResult
 } from '../../shared/notebook'
 import { createTaskCallerContext } from '../caller-context'
 import { directNotebookExecutionScope } from '../notebook/direct-execution-approval'
@@ -204,6 +208,8 @@ describe('HeadlessTaskApi Notebook execution', () => {
   it.each([true, false])(
     'returns a first binding review and records approval=%s on the same request',
     async (approve) => {
+      const submissionRoot = await mkdtemp(join(tmpdir(), 'osci-notebook-decision-'))
+      let runExists = false
       const current = session()
       const scope = { projectId: current.projectId, sessionId: current.id }
       const branchId = current.conversationGraph!.frames[0]!.activeBranchId
@@ -220,23 +226,40 @@ describe('HeadlessTaskApi Notebook execution', () => {
           }))
         )
           throw new Error('Runtime approval declined')
+        runExists = true
         return receipt
       })
-      const getBackgroundRun = vi.fn(async () => ({
-        receipt: { ...receipt, status: 'completed' },
-        run: { ...completedRun, messageBranchId: branchId }
-      }))
-      const api = new HeadlessTaskApi({
-        commands: commands(current),
-        agent: {
-          withSessionAvailable: async (
-            _project: string,
-            _session: string,
-            run: () => Promise<unknown>
-          ) => run()
-        } as never,
-        notebook: { executeBackground, getBackgroundRun } as never
+      const getBackgroundRun = vi.fn(async () => {
+        if (!runExists)
+          throw new NotebookBackgroundRunError(
+            { code: 'BACKGROUND_RUN_NOT_FOUND', stage: 'query', retryable: true, hint: '' },
+            'No matching Run'
+          )
+        return {
+          receipt: { ...receipt, status: 'completed' },
+          run: { ...completedRun, messageBranchId: branchId }
+        }
       })
+      const makeApi = (): HeadlessTaskApi =>
+        new HeadlessTaskApi(
+          {
+            commands: commands(current),
+            agent: {
+              withSessionAvailable: async (
+                _project: string,
+                _session: string,
+                run: () => Promise<unknown>
+              ) => run()
+            } as never,
+            notebook: { executeBackground, getBackgroundRun } as never
+          },
+          { submissionRoot }
+        )
+      const api = makeApi()
+      const recovered = makeApi()
+      const result = approve
+        ? { receipt: { submissionIdentity: requestId, status: 'completed' } }
+        : { requestId, status: 'failed', code: 'notebook_review_declined' }
       try {
         await api.runWithCallerContext(
           createTaskCallerContext({ authenticatedLocalBearer: true }),
@@ -269,22 +292,111 @@ describe('HeadlessTaskApi Notebook execution', () => {
             await expect(
               api.respondPermission(reference.id, scope, { ...decision, source: 'user_relay' })
             ).resolves.toMatchObject({ changed: true, interaction: { state: 'responded' } })
-            await expect(
-              api.getNotebookRun({ ...scope, branchId, requestId })
-            ).resolves.toMatchObject(
-              approve
-                ? { receipt: { submissionIdentity: requestId, status: 'completed' } }
-                : { requestId, status: 'failed', code: 'notebook_review_declined' }
+            await vi.waitFor(async () =>
+              expect(await api.getNotebookRun({ ...scope, branchId, requestId })).toMatchObject(
+                result
+              )
             )
-            if (!approve) expect(getBackgroundRun).not.toHaveBeenCalled()
-            expect(executeBackground).toHaveBeenCalledOnce()
           }
         )
-      } finally {
         await api.dispose()
+        await recovered.runWithCallerContext(
+          createTaskCallerContext({ authenticatedLocalBearer: true }),
+          async () => {
+            await expect(
+              recovered.getNotebookRun({ ...scope, branchId, requestId })
+            ).resolves.toMatchObject(result)
+            await expect(recovered.executeNotebook(requestId, input)).resolves.toMatchObject(
+              approve ? result.receipt! : result
+            )
+          }
+        )
+        expect(executeBackground).toHaveBeenCalledOnce()
+      } finally {
+        await Promise.all([api.dispose(), recovered.dispose()])
+        await rm(submissionRoot, { recursive: true, force: true })
       }
     }
   )
+
+  it('recovers an interrupted Notebook admission without reopening the approval', async () => {
+    const submissionRoot = await mkdtemp(join(tmpdir(), 'osci-notebook-admission-'))
+    const current = session()
+    const scope = { projectId: current.projectId, sessionId: current.id }
+    const branchId = current.conversationGraph!.frames[0]!.activeBranchId
+    const requestId = 'notebook-restart-1'
+    const lookup = { ...scope, branchId, requestId }
+    const input = { ...scope, branchId, language: 'python', code: 'print(42)' }
+    const executeBackground = vi.fn(async () => {
+      await directNotebookExecutionScope.getStore()!.approveRuntime({
+        ...scope,
+        title: 'Confirm Notebook kernel and environment',
+        rawInput: {
+          notebookRuntimeSelection: { language: 'python', runtimeId: 'fixture-python' }
+        }
+      })
+      throw new Error('Execution never reached durable Run admission')
+    })
+    const getBackgroundRun = vi.fn(async () => {
+      throw new NotebookBackgroundRunError(
+        { code: 'BACKGROUND_RUN_NOT_FOUND', stage: 'query', retryable: true, hint: '' },
+        'No matching Run'
+      )
+    })
+    const makeApi = (target = current): HeadlessTaskApi =>
+      new HeadlessTaskApi(
+        {
+          commands: commands(target),
+          agent: {} as never,
+          notebook: { executeBackground, getBackgroundRun } as never
+        },
+        { submissionRoot }
+      )
+    const caller = createTaskCallerContext({ authenticatedLocalBearer: true })
+    const before = makeApi()
+    const after = makeApi()
+    const other = session({ id: 'session-2' })
+    const otherApi = makeApi(other)
+    try {
+      await before.runWithCallerContext(caller, async () => {
+        await expect(before.executeNotebook(requestId, input)).resolves.toMatchObject({
+          requestId,
+          status: 'waiting_for_user'
+        })
+      })
+      await before.dispose()
+      await after.runWithCallerContext(caller, async () => {
+        const unconfirmed = { requestId, status: 'unconfirmed' }
+        await expect(after.getNotebookRun(lookup)).resolves.toEqual(unconfirmed)
+        await expect(after.executeNotebook(requestId, input)).resolves.toEqual(unconfirmed)
+        await expect(
+          after.executeNotebook(requestId, { ...input, code: 'print(0)' })
+        ).rejects.toMatchObject({ code: 'submission_conflict' })
+      })
+      await otherApi.runWithCallerContext(caller, async () => {
+        const otherScope = {
+          ...lookup,
+          sessionId: other.id,
+          branchId: other.conversationGraph!.frames[0]!.activeBranchId
+        }
+        await expect(otherApi.getNotebookRun(otherScope)).rejects.toMatchObject({
+          code: 'notebook_run_not_found'
+        })
+        const { requestId, ...otherInput } = otherScope
+        await expect(
+          otherApi.executeNotebook(requestId, {
+            ...otherInput,
+            language: 'python',
+            code: input.code
+          })
+        ).rejects.toMatchObject({ code: 'submission_conflict' })
+      })
+      expect(executeBackground).toHaveBeenCalledOnce()
+    } finally {
+      await Promise.all([before.dispose(), after.dispose(), otherApi.dispose()])
+      await rm(submissionRoot, { recursive: true, force: true })
+    }
+  })
 
   it('rejects read-only Sessions and branch changes before starting execution', async () => {
     const current = session({ packageOrigin: {} as never })

@@ -389,7 +389,7 @@ export type NotebookRunResult = {
 
 export type DirectNotebookExecutionStatus = {
   requestId: string
-  status: 'starting' | 'waiting_for_user' | 'failed'
+  status: 'starting' | 'waiting_for_user' | 'failed' | 'unconfirmed'
   interactionId?: string
   code?: 'notebook_review_declined' | 'notebook_execution_admission_failed'
 }
