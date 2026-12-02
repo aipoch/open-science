@@ -1,9 +1,10 @@
 import { providerErrorExcerpt } from '@aipoch/providers/errors'
 import { redactSensitiveText } from '@aipoch/diagnostics'
-import type {
-  ClassifiedFailure,
-  FailureCategory,
-  FailureReason
+import {
+  readProviderErrorCode,
+  type ClassifiedFailure,
+  type FailureCategory,
+  type FailureReason
 } from '../../../../shared/failure/contract'
 
 export type NoticeActionId =
@@ -354,6 +355,62 @@ export const noticePriority = (notice: ComposerNotice): number =>
         : notice.failure.category === 'input'
           ? 4
           : 3
+
+const legacyProviderReasons = new Set<FailureReason>([
+  'configuration/billing',
+  'configuration/endpoint-invalid',
+  'configuration/request-invalid',
+  'service/connection-failed',
+  'service/provider-error',
+  'service/rate-limited',
+  'service/response-interrupted',
+  'service/response-invalid',
+  'service/unavailable'
+])
+
+const hasModelAttribution = ({
+  category,
+  diagnostics,
+  reason,
+  responseMessage
+}: ClassifiedFailure): boolean => {
+  if (
+    category === 'internal' ||
+    category === 'session' ||
+    category === 'environment' ||
+    reason === 'configuration/model-http-destination-not-allowed' ||
+    reason === 'configuration/selected-provider-unavailable'
+  )
+    return false
+
+  if (diagnostics.protocol || responseMessage || (reason && legacyProviderReasons.has(reason)))
+    return true
+
+  if (reason === 'input/context-overflow')
+    return (
+      diagnostics.code === 'ContextOverflowError' || diagnostics.code === 'context_length_exceeded'
+    )
+
+  // Older records also use these reasons for local agent configuration failures.
+  return (
+    (reason === 'configuration/auth-failed' || reason === 'configuration/model-unavailable') &&
+    (diagnostics.status !== undefined || readProviderErrorCode(diagnostics.code) !== undefined)
+  )
+}
+
+export const noticeSummaryDiagnosticFields = (
+  failure: ClassifiedFailure
+): [string, string | number][] => {
+  const showModel = hasModelAttribution(failure)
+  const { diagnostics, responseMessage } = failure
+  return Object.entries(diagnostics).filter(([key, value]) => {
+    if (value === undefined) return false
+    if (key === 'provider' || key === 'model') return showModel
+    return diagnostics.protocol || responseMessage
+      ? key === 'status'
+      : key !== 'raw' && key !== 'adapterCode'
+  })
+}
 
 export const formatNoticeDiagnostics = (
   notice: ComposerNotice,

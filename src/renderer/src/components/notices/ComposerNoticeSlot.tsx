@@ -17,6 +17,7 @@ import { cn } from '@/lib/utils'
 import {
   formatNoticeDiagnostics,
   noticePresentation,
+  noticeSummaryDiagnosticFields,
   type ComposerNotice,
   type NoticeActionHandlers,
   type NoticeActionId
@@ -97,9 +98,6 @@ const ComposerFailureNoticeSlot = ({
       : undefined) ?? notices[0]
   if (!current) return null
   const presentation = noticePresentation(current.failure, current.operation)
-  const providerMessage = current.failure.diagnostics.protocol
-    ? undefined
-    : current.failure.responseMessage
   const excerpt =
     current.failure.reason === 'input/context-overflow'
       ? providerErrorExcerpt(current.failure.diagnostics.raw)
@@ -115,13 +113,7 @@ const ComposerFailureNoticeSlot = ({
         ? t('This turn was interrupted. Resume to continue.')
         : t(presentation.descriptionKey)
   const diagnostics = formatNoticeDiagnostics(current, title, description)
-  const diagnosticFields = Object.entries(current.failure.diagnostics).filter(
-    ([key, value]) =>
-      value !== undefined &&
-      (providerMessage || current.failure.diagnostics.protocol
-        ? ['status', 'provider', 'model'].includes(key)
-        : key !== 'raw' && key !== 'adapterCode')
-  )
+  const diagnosticFields = noticeSummaryDiagnosticFields(current.failure)
   const showDiagnostics = current.failure.reason !== 'input/image-pixel-limit'
   const canCopyError =
     showDiagnostics &&

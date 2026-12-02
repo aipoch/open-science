@@ -10632,7 +10632,9 @@ describe('ConversationPanel unified failure notices', () => {
       diagnostics: {
         protocol: 'chat-completions' as const,
         phase: 'stream',
-        requestId: 'cut-stream'
+        requestId: 'cut-stream',
+        provider: 'Example Provider',
+        model: 'example-model'
       }
     }
     renderPanel({
@@ -10660,6 +10662,9 @@ describe('ConversationPanel unified failure notices', () => {
     })
     expect(slot()?.textContent).toContain('The model response was interrupted')
     expect(slot()?.textContent).toContain('This turn was interrupted. Resume to continue.')
+    const summary = slot()?.querySelector('details > summary')
+    expect(summary?.textContent).toContain('provider: Example Provider')
+    expect(summary?.textContent).toContain('model: example-model')
     expect(slot()?.querySelector('pre')?.textContent).toContain('cut-stream')
     expect(slot()?.querySelector('[aria-label="Dismiss error"]')).toBeNull()
     expect(action('retry')).toBeNull()
