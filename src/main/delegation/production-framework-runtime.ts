@@ -358,6 +358,9 @@ const createProductionDelegatedFrameworkRuntime = (
                 // A lost connection makes the process unusable for later Attempts; never hand it out
                 // again. Attempts still attached fail through their own runtime callbacks.
                 onDisconnected: () => {
+                  log.warn('shared delegate runtime lost its connection', {
+                    framework: config.frameworkId
+                  })
                   void sharedRuntimes.evict(key, value)
                   options.runtime.onDisconnected?.()
                 },
@@ -371,6 +374,11 @@ const createProductionDelegatedFrameworkRuntime = (
                 spawnAgent: () => backend.framework.spawn({ ...spawnInput, spawnProcess })
               })
               const value: SharedDelegateRuntime = { runtime, sessions, home: config.home }
+              // Pool reuse and cold starts are the inputs for tuning the idle window.
+              log.info('shared delegate runtime started', {
+                framework: config.frameworkId,
+                specialist: config.specialist !== undefined
+              })
               let shutdown: Promise<boolean> | undefined
               let recordedOwnership = false
               return {
