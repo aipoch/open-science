@@ -7699,6 +7699,7 @@
     "Arabic": "Арабский",
     "Hindi": "Хинди",
     "Annotations stay in the original PDF. Links are retained in the translated PDF.": "Аннотации остаются в исходном PDF. Ссылки сохраняются в переведённом PDF.",
+    "Some links or bookmarks are unavailable in the translated PDF. They remain in the original.": "Некоторые ссылки или закладки недоступны в переведённом PDF. В исходном файле они сохранены.",
     "Paragraph markers": "Маркеры абзацев",
     "Text translation complete": "Перевод текста завершён",
     "Some passages retain the original text. View their translations in the sidebar.": "Некоторые фрагменты сохраняют исходный текст. Их перевод доступен в боковой панели.",
