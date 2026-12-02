@@ -39,6 +39,7 @@ import {
   REASONING_EFFORT_INTENTS
 } from '../../shared/model-preference-contract'
 import type { AgentUserChoiceRequest, AgentUserChoiceResult } from '../../shared/elicitation'
+import type { DelegateSessionContext } from './delegate-session-context'
 import type { ResolvedReasoningEffort } from '@aipoch/providers'
 import type { MessageAttribution } from '../../shared/session-persistence'
 import type { AgentFrameworkId } from '../../shared/settings'
@@ -289,7 +290,11 @@ class AcpRuntimeCoordinator {
     private readonly teardownCallbacks: AcpRuntimeCoordinatorTeardownCallbacks = {},
     private readonly permissionGrantSnapshot?: PermissionGrantSnapshotProvider,
     private readonly delegatedWork?: RootDelegatedWorkControl,
-    private readonly configuredFramework?: () => Promise<AgentFrameworkId>
+    private readonly configuredFramework?: () => Promise<AgentFrameworkId>,
+    // A delegate pool owns one process for several Sessions. OpenCode's per-directory MCP registry
+    // stays isolated because every Attempt has its own cwd and route, so the default one-process-
+    // per-primary-Session rule is deliberately relaxed here.
+    private readonly sharedSessionRuntime = false
   ) {
     this.activeRuntime = this.addRuntime()
     this.lastRuntime = this.activeRuntime
@@ -698,13 +703,17 @@ class AcpRuntimeCoordinator {
     )
   }
 
-  async createSession(request: AcpCreateSessionRequest = {}): Promise<AcpCreateSessionResponse> {
-    return this.createSessionOnCurrentRuntime(request, 2)
+  async createSession(
+    request: AcpCreateSessionRequest = {},
+    delegate?: DelegateSessionContext
+  ): Promise<AcpCreateSessionResponse> {
+    return this.createSessionOnCurrentRuntime(request, 2, delegate)
   }
 
   private async createSessionOnCurrentRuntime(
     request: AcpCreateSessionRequest,
-    remainingSkillReloads: number
+    remainingSkillReloads: number,
+    delegate?: DelegateSessionContext
   ): Promise<AcpCreateSessionResponse> {
     this.assertPromptAdmissionOpen()
     await this.waitForInitialization()
@@ -734,7 +743,9 @@ class AcpRuntimeCoordinator {
     let response: AcpCreateSessionResponse
     try {
       assertCurrent()
-      response = await runtime.createSession(request, assertCurrent)
+      response = delegate
+        ? await runtime.createSession(request, assertCurrent, delegate)
+        : await runtime.createSession(request, assertCurrent)
     } catch (error) {
       this.pendingSessionCreations.delete(pending)
       const capabilityCleanup = waitForSessionCreationCleanup(error)
@@ -764,7 +775,7 @@ class AcpRuntimeCoordinator {
           initialization === this.initializationGeneration &&
           configuration === this.configurationGeneration
         )
-          return this.createSessionOnCurrentRuntime(request, remainingSkillReloads - 1)
+          return this.createSessionOnCurrentRuntime(request, remainingSkillReloads - 1, delegate)
       }
       retainSessionCreationCleanup(error, cleanup)
       throw error
@@ -2880,7 +2891,8 @@ class AcpRuntimeCoordinator {
       target?.frameworkId ?? active?.captureBackend().framework?.id ?? scopedDefault
     // CodeBuddy 2.185.0 and 2.188.0 can stop forwarding tool approvals for an older
     // Session after a sibling Session is created in the same process.
-    const isolate = frameworkId === 'opencode' || frameworkId === 'codebuddy'
+    const isolate =
+      (frameworkId === 'opencode' && !this.sharedSessionRuntime) || frameworkId === 'codebuddy'
     if (!target && !isolate) return active!
     // OpenCode 1.18.14 registers ACP MCP servers by directory/name, not Session. Two Sessions
     // sharing a process and cwd overwrite each other's tool credentials. A process must therefore

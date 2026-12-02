@@ -1,7 +1,17 @@
+import { basename, dirname, join } from 'node:path'
 import { PROMPT_CACHE_PLACEMENTS } from '@aipoch/providers'
 import { z } from 'zod'
 
 export const HARNESS_ACP_ARG = '--internal-agent-acp'
+// scripts/build-backend.mjs emits this harness-only entry beside the bundled backend's index.cjs.
+export const HARNESS_ENTRY_FILE = 'internal-agent.cjs'
+
+// The bundled backend launches the built-in Agent from its own small entry instead of loading the
+// whole backend module graph. An unbundled entry still dispatches the Agent as a runtime helper.
+export const harnessEntryPath = (backendEntryPath: string): string =>
+  basename(backendEntryPath) === 'index.cjs'
+    ? join(dirname(backendEntryPath), HARNESS_ENTRY_FILE)
+    : backendEntryPath
 export const HARNESS_AUTH_METHOD = 'open-science-agent'
 export const HARNESS_INSTRUCTIONS = 'open-science-agent/instructions'
 export const HARNESS_TOOL_LESS = 'open-science-agent/tool-less'

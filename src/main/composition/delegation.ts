@@ -130,6 +130,10 @@ export function composeDelegation({
   const delegatedFrameworks = createProductionDelegatedFrameworkRuntime({
     capacity: 4,
     dataRoot: resolveDataRoot(),
+    // Attempts that resolve the same OpenCode process and Skill configuration share one process.
+    // Other frameworks keep a runtime per Attempt: Codex pins CODEX_HOME per Attempt, Claude Code
+    // spawns a native process per Session, and CodeBuddy serializes prompts per process.
+    shareDelegateRuntimes: true,
     runtime: {
       appVersion: runtimeMetadata().version,
       mcpEntryPath: mainEntryPath,
