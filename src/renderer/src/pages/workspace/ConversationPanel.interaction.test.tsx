@@ -5607,10 +5607,9 @@ describe('ConversationPanel composer intake', () => {
       })
 
       expect(container.querySelector('[data-testid="blocked-composer-side-chat"]')).toBeNull()
-      expect(
-        container.querySelector('[data-testid="blocking-composer-overlay"]')?.textContent
-      ).not.toContain('New side chat')
-      expectComposerCoveredByBlockingOverlay()
+      expect(container.querySelector('[data-testid="blocking-composer-overlay"]')).toBeNull()
+      expect(getComposerForm().classList.contains('invisible')).toBe(false)
+      expect(getComposerForm().hasAttribute('inert')).toBe(true)
       expect(onStartSideChat).not.toHaveBeenCalled()
     }
   )
@@ -5649,10 +5648,9 @@ describe('ConversationPanel composer intake', () => {
     })
 
     expect(container.querySelector('[data-testid="blocked-composer-side-chat"]')).toBeNull()
-    expect(
-      container.querySelector('[data-testid="blocking-composer-overlay"]')?.textContent
-    ).not.toContain('New side chat')
-    expectComposerCoveredByBlockingOverlay()
+    expect(container.querySelector('[data-testid="blocking-composer-overlay"]')).toBeNull()
+    expect(getComposerForm().classList.contains('invisible')).toBe(false)
+    expect(getComposerForm().hasAttribute('inert')).toBe(true)
     expect(onStartSideChat).not.toHaveBeenCalled()
   })
 
