@@ -12,12 +12,6 @@ import {
   useWorkspaceOperationErrors
 } from '../acp/workspace-operation-error'
 import { isRuntimeWriter, runtimeWriterSaveOptions } from '../acp/runtime-writer-client'
-import {
-  attemptWorkspacePromptRollback,
-  describeWorkspacePromptRollbackFailure,
-  hasWorkspacePromptAdmission,
-  type WorkspacePromptPreparation
-} from '../acp/workspace-prompt-preparation'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import { shallow } from 'zustand/vanilla/shallow'
@@ -99,12 +93,14 @@ import type {
   SessionHistoryPage
 } from '../../../../shared/session-history'
 import {
+  hasNewPromptAdmission,
   SessionWriteRecovery,
   SessionWriteUnconfirmedError,
   type RetainedSessionWrite,
   type SessionWriteIntent,
   type SessionSnapshotWriteIntent,
   type SessionFieldWriteIntent,
+  type SessionPromptPreparation,
   type SessionWriteIssue
 } from './session-write-recovery'
 
@@ -826,7 +822,7 @@ const isSessionWriteSatisfied = (
 const confirmedPromptPreparationForRollback = (
   intent: SessionWriteIntent,
   authority: PersistedChatSession
-): WorkspacePromptPreparation | undefined => {
+): SessionPromptPreparation | undefined => {
   const marker = authority.promptPreparation
   if (
     intent.kind === 'fields' ||
@@ -843,7 +839,7 @@ const confirmedPromptPreparationForRollback = (
   const previousAdmissionIds = new Set(
     intent.session.runtimeSessionAdmissions?.map(({ executionId }) => executionId)
   )
-  if (hasWorkspacePromptAdmission(authority, marker.promptMessageId, previousAdmissionIds))
+  if (hasNewPromptAdmission(authority, marker.promptMessageId, previousAdmissionIds))
     return undefined
   return {
     id: marker.id,
@@ -2176,7 +2172,9 @@ const pruneRemovedSessionWriteTargets = (
 
 const reportedPersistenceFailures = new WeakMap<object, Set<string>>()
 
-const sessionWriteFailurePhase = (code: RendererSessionWriteDiagnostics['code']) =>
+const sessionWriteFailurePhase = (
+  code: RendererSessionWriteDiagnostics['code']
+): RendererSessionWriteDiagnostics['phase'] =>
   code === 'desktop-runtime-not-submitted'
     ? 'before-submit'
     : code === 'desktop-runtime-disconnected' || code === 'payload-write-unconfirmed'
@@ -3319,7 +3317,9 @@ const createStoreSaver = (
 }
 
 // Starts session persistence and returns health/recovery state so App can gate input and surface failures.
-const useSessionPersistence = (): SessionPersistenceState => {
+const useSessionPersistence = (
+  rollbackRecoveredPrompt: (preparation: SessionPromptPreparation) => Promise<void>
+): SessionPersistenceState => {
   const recovery = useDesktopRuntimeRecoveryStore()
   const retainedWriteIssues = useSyncExternalStore(
     liveSessionPersistence.recovery.subscribe,
@@ -3879,11 +3879,7 @@ const useSessionPersistence = (): SessionPersistenceState => {
               })
               liveSessionPersistence.clearWriteFailure(target)
               const preparation = confirmedPromptPreparationForRollback(intent, authority)
-              if (preparation) {
-                const { failure } = await attemptWorkspacePromptRollback(preparation)
-                if (failure !== undefined)
-                  describeWorkspacePromptRollbackFailure(undefined, failure)
-              }
+              if (preparation) await rollbackRecoveredPrompt(preparation)
               continue
             }
             // Missing bounded command receipts are not evidence that a command did not run.
@@ -4048,7 +4044,12 @@ const useSessionPersistence = (): SessionPersistenceState => {
       forceTargets,
       conflictRebaseFieldsByTarget: new Map(failedConflictRebaseFields.current)
     }).catch(reportPersistenceError)
-  }, [presentOutstandingWriteFailures, refreshTerminalWriteFailures, retryLoad])
+  }, [
+    presentOutstandingWriteFailures,
+    refreshTerminalWriteFailures,
+    retryLoad,
+    rollbackRecoveredPrompt
+  ])
 
   const discardWrite = useCallback(
     async (target: string): Promise<void> => {

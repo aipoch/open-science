@@ -6,25 +6,14 @@ import { useDesktopRuntimeRecoveryStore } from '../../stores/desktop-runtime-rec
 import { discardPreparedSessionConversationIntents } from '../../stores/session-conversation-intents'
 import { toPersistedSession, useSessionStore } from '../../stores/session-store'
 import { saveSessionInOrder } from '../session-persistence/session-persistence'
+import {
+  hasNewPromptAdmission,
+  type SessionPromptPreparation
+} from '../session-persistence/session-write-recovery'
 
-export type WorkspacePromptPreparation = {
-  id: string
-  sessionId: string
-  promptMessageId: string
-  authority: PersistedChatSession
-  previousAdmissionIds: ReadonlySet<string>
+export type WorkspacePromptPreparation = SessionPromptPreparation & {
   alreadyAdmitted?: true
 }
-
-export const hasWorkspacePromptAdmission = (
-  authority: PersistedChatSession,
-  promptMessageId: string,
-  previousAdmissionIds: ReadonlySet<string>
-): boolean =>
-  authority.runtimeSessionAdmissions?.some(
-    (receipt) =>
-      receipt.promptMessageId === promptMessageId && !previousAdmissionIds.has(receipt.executionId)
-  ) === true
 
 export const ownsWorkspacePromptPreparation = (
   preparation: WorkspacePromptPreparation
@@ -97,7 +86,7 @@ export const prepareWorkspacePrompt = async (
       : new Set(authority.runtimeSessionAdmissions?.map(({ executionId }) => executionId))
   }
   if (recovered) {
-    if (hasWorkspacePromptAdmission(authority, promptMessageId, previousAdmissionIds))
+    if (hasNewPromptAdmission(authority, promptMessageId, previousAdmissionIds))
       return { ...preparation, alreadyAdmitted: true }
     // Roll back only this preparation. Main rechecks turn admission before undoing it.
     if (
@@ -141,7 +130,7 @@ export const rollbackWorkspacePrompt = async (
       ]
     }
   )
-  const admitted = hasWorkspacePromptAdmission(
+  const admitted = hasNewPromptAdmission(
     authority,
     preparation.promptMessageId,
     preparation.previousAdmissionIds
@@ -288,6 +277,13 @@ export const attemptWorkspacePromptRollback = (
       pendingPromptRollbacks.delete(preparation.sessionId)
   })
   return result
+}
+
+export const rollbackRecoveredWorkspacePrompt = async (
+  preparation: SessionPromptPreparation
+): Promise<void> => {
+  const { failure } = await attemptWorkspacePromptRollback(preparation)
+  if (failure !== undefined) describeWorkspacePromptRollbackFailure(undefined, failure)
 }
 
 // Replays a retained rollback before any new preparation. `rolledBack` is true only when a retained

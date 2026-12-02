@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { WebSocket } from 'ws'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ApplicationEventHub } from './application-events'
-import { connectDesktopRuntime } from './desktop-runtime-client'
+import { connectDesktopRuntime, type DesktopRuntimeClient } from './desktop-runtime-client'
 import { startDesktopRuntimeTransport } from './desktop-runtime-transport'
 import { stringifyRpcJson } from './rpc-json'
 import { MAX_RUNTIME_PAYLOAD_BYTES } from '../shared/runtime-payload-transfer'
@@ -53,7 +53,7 @@ it('rejects a released document’s pending results and reads the committed Sess
     }
   })
   cleanups.push(server.close)
-  const attach = () =>
+  const attach = (): Promise<DesktopRuntimeClient> =>
     connectDesktopRuntime({
       endpoint: server.endpoint,
       onEvent: () => {},
@@ -98,7 +98,7 @@ it('preserves the typed disconnect between write result pages and never repeats 
     }
   })
   cleanups.push(server.close)
-  const attach = () =>
+  const attach = (): Promise<DesktopRuntimeClient> =>
     connectDesktopRuntime({ endpoint: server.endpoint, onEvent: vi.fn(), onDisconnect: vi.fn() })
   const client = await attach()
   cleanups.push(client.close)

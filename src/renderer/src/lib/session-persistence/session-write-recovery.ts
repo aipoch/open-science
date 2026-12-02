@@ -34,6 +34,24 @@ export type SessionFieldWriteIntent = Readonly<{
 
 export type SessionWriteIntent = SessionSnapshotWriteIntent | SessionFieldWriteIntent
 
+export type SessionPromptPreparation = {
+  id: string
+  sessionId: string
+  promptMessageId: string
+  authority: PersistedChatSession
+  previousAdmissionIds: ReadonlySet<string>
+}
+
+export const hasNewPromptAdmission = (
+  authority: PersistedChatSession,
+  promptMessageId: string,
+  previousAdmissionIds: ReadonlySet<string>
+): boolean =>
+  authority.runtimeSessionAdmissions?.some(
+    (receipt) =>
+      receipt.promptMessageId === promptMessageId && !previousAdmissionIds.has(receipt.executionId)
+  ) === true
+
 type SessionWriteResult = PersistedChatSession | SessionMetadataReceipt
 
 type RetainedWrite = {

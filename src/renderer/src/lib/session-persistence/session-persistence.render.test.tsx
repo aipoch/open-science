@@ -5,6 +5,7 @@ import {
   DesktopRuntimeWriteNotSubmittedError
 } from '../../../../shared/desktop-runtime-recovery'
 import { useWorkspaceOperationErrors } from '../acp/workspace-operation-error'
+import { rollbackRecoveredWorkspacePrompt } from '../acp/workspace-prompt-preparation'
 import { resetSessionConversationIntentsForTests } from '../../stores/session-conversation-intents'
 import { act } from 'react'
 import {
@@ -121,7 +122,9 @@ describe('session persistence startup', () => {
   })
 
   const Probe = (): React.JSX.Element => {
-    const persistence: SessionPersistenceState = useSessionPersistence()
+    const persistence: SessionPersistenceState = useSessionPersistence(
+      rollbackRecoveredWorkspacePrompt
+    )
 
     return (
       <div
