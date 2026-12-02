@@ -6,6 +6,7 @@ type AuditContext = {
   projectId: string
   projectName?: string
   sessionId: string
+  sessionName?: string
   sessionNumber?: number
   notebookRunId?: string
   executionId?: string
@@ -29,6 +30,7 @@ export type NotebookConnectorAuditData = AuditContext & {
   mode?: NotebookNetworkMode
   connector: string
   tool: string
+  httpAddresses?: readonly string[]
   outcome: 'completed' | 'failed' | 'cancelled' | 'timeout'
 }
 export type NotebookNetworkAuditData =

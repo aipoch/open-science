@@ -72,6 +72,7 @@ describe('Notebook network audit', () => {
       connector: 'pubmed',
       tool: 'search_articles',
       outcome: 'completed',
+      httpAddresses: ['https://user:secret@pubmed.test/private?q=secret', 'https://other.test'],
       args: 'secret'
     } as const
     store.record(call)
@@ -94,7 +95,31 @@ describe('Notebook network audit', () => {
       'gateway'
     ])
     expect((await store.query({ source: 'connector', address: 'example' })).records).toEqual([])
+    expect(
+      (await store.query({ source: 'connector', address: 'pubmed.test' })).records
+    ).toHaveLength(1)
     await expect(store.query({ source: 'bogus' as never })).rejects.toThrow()
+  })
+  it('retains names at write time and still logs when a lookup fails', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'network-snapshot-'))
+    let title = 'Original session'
+    const store = new NotebookNetworkAudit(root, {
+      schedule: false,
+      resolveNames: async () => {
+        if (!title) throw new Error('Unavailable')
+        return { projectName: 'Original project', sessionName: title }
+      }
+    })
+    store.record(entry)
+    title = ''
+    store.record(entry)
+    const { records } = await store.query({})
+    expect(records[0].data.sessionName).toBeUndefined()
+    expect(records[1].data).toMatchObject({
+      projectName: 'Original project',
+      sessionName: 'Original session'
+    })
+    await store.close()
   })
   it('paginates newest first without duplicates and combines exact identity filters', async () => {
     const { store } = await setup()

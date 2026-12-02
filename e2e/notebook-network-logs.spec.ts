@@ -112,6 +112,9 @@ test('queries daily network logs on demand and confirms retention changes', asyn
         mode: 'strict' as const,
         connector: 'pubmed',
         tool: 'search_articles',
+        httpAddresses: ['https://first.test?q=secret', 'https://second.test'],
+        projectName: 'Captured project',
+        sessionName: 'Captured session',
         outcome: 'completed' as const
       }
     }
@@ -148,7 +151,17 @@ test('queries daily network logs on demand and confirms retention changes', asyn
   await page.getByRole('menuitemradio', { name: 'Connector', exact: true }).click()
   await settings.getByRole('button', { name: 'Search', exact: true }).click()
   await expect(settings.locator('tbody tr')).toHaveCount(1)
-  await expect(settings.getByText('pubmed / search_articles', { exact: true })).toBeVisible()
+  for (const label of [
+    'pubmed',
+    'search_articles',
+    'https://first.test',
+    'https://second.test',
+    'Captured project',
+    'Captured session'
+  ])
+    await expect(settings.getByText(label, { exact: true })).toBeVisible()
+  await settings.getByText('https://first.test', { exact: true }).hover()
+  await expect(page.getByRole('tooltip')).toHaveText('https://first.test')
   await settings.screenshot({ path: testInfo.outputPath('connector-source.png') })
   await source.click()
   await page.getByRole('menuitemradio', { name: 'All sources', exact: true }).click()
@@ -230,12 +243,9 @@ test('queries daily network logs on demand and confirms retention changes', asyn
   expect(expandedActions.y).toBeGreaterThanOrEqual(end!.y + end!.height)
   await expect(advanced).toHaveAttribute('data-variant', 'default')
   await expect(advanced).toHaveAttribute('aria-pressed', 'true')
-  const activeStyle = await advanced.evaluate((element) => {
-    const style = getComputedStyle(element)
-    return { backgroundColor: style.backgroundColor, filter: style.filter }
-  })
-  expect(activeStyle.backgroundColor).toBe(searchColor)
-  expect(activeStyle.filter).not.toBe('none')
+  await logsPage.hover()
+  await expect(advanced).not.toHaveCSS('background-color', searchColor)
+  await expect(advanced).toHaveCSS('filter', 'none')
   await expect(advanced.locator('svg')).toHaveAttribute('style', /transform: none/)
   await expect(advanced.locator('svg')).toHaveAttribute('style', /transition: none/)
   for (const label of ['Network mode', 'Decision', 'Result', ...advancedLabels]) {
@@ -319,7 +329,10 @@ test('queries daily network logs on demand and confirms retention changes', asyn
       data: expect.objectContaining({
         source: 'connector',
         connector: 'pubmed',
-        tool: 'search_articles'
+        tool: 'search_articles',
+        httpAddresses: ['https://first.test', 'https://second.test'],
+        projectName: 'Captured project',
+        sessionName: 'Captured session'
       })
     })
   )

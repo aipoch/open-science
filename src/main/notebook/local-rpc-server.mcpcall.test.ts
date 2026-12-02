@@ -1,3 +1,4 @@
+import { auditConnectorFetch } from '../connectors/request-audit'
 import type { ComputeHost } from '@aipoch/compute'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AgentComputeService } from '../compute/agent-compute-service'
@@ -111,7 +112,12 @@ describe('mcpCall RPC', () => {
     const record = vi.fn()
     const call = vi
       .fn()
-      .mockResolvedValueOnce({ content: 'private' })
+      .mockImplementationOnce(async () => {
+        const send = auditConnectorFetch(async () => new Response())
+        await send('https://first.test/private?q=private')
+        await send(new Request('https://second.test/?token=private'))
+        return { content: 'private' }
+      })
       .mockResolvedValueOnce({ isError: true })
       .mockRejectedValueOnce(new Error('private'))
       .mockRejectedValueOnce(Object.assign(new Error('private'), { name: 'TimeoutError' }))
@@ -162,6 +168,7 @@ describe('mcpCall RPC', () => {
     expect(entries[1]).toMatchObject({ notebookRunId: 'next-run', mode: 'relaxed' })
     expect(entries[0]).toMatchObject({
       source: 'connector',
+      httpAddresses: ['https://first.test', 'https://second.test'],
       connector: 'pubmed',
       tool: 'search_articles',
       sessionId: 'session',

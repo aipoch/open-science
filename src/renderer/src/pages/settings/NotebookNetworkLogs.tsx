@@ -23,6 +23,7 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { ErrorNotice } from '@/components/error-notice'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { readWithDeadline } from '@/lib/read-with-deadline'
 import type {
   NotebookNetworkAuditPage,
@@ -325,7 +326,7 @@ function NetworkLogContent(): React.JSX.Element {
                 <SplitButtonTrigger
                   size="icon-sm"
                   variant="default"
-                  className={advanced ? 'h-8 w-9 brightness-90 hover:brightness-80' : 'h-8 w-9'}
+                  className="h-8 w-9 aria-pressed:bg-emerald-950 aria-pressed:text-white aria-pressed:hover:bg-emerald-950"
                   aria-label={t('Advanced options')}
                   aria-controls="network-log-advanced"
                   aria-pressed={advanced}
@@ -350,98 +351,102 @@ function NetworkLogContent(): React.JSX.Element {
             )}
           />
         ) : null}
-        <div aria-busy={busy} className="min-h-24 flex-1 overflow-auto rounded-lg">
-          <table className="w-full border-collapse text-left text-xs">
-            <thead className="sticky top-0 z-10 bg-muted">
-              <tr>
-                {[
-                  t('Time'),
-                  t('Log source'),
-                  t('Network mode'),
-                  t('Target'),
-                  t('Project'),
-                  t('Session'),
-                  t('Notebook run ID'),
-                  t('Result')
-                ].map((label) => (
-                  <th key={label} className="p-2 font-medium">
-                    {label}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {page?.records.map((record) => (
-                <tr
-                  key={record.data.eventId}
-                  className="align-top odd:bg-muted/35 even:bg-muted/65"
-                >
-                  <td className="whitespace-nowrap p-2">
-                    {new Date(record.t).toLocaleString(i18n.language)}
-                  </td>
-                  <td className="p-2">{sources[record.data.source ?? 'gateway']}</td>
-                  <td className="p-2">
-                    {record.data.mode === 'strict'
-                      ? t('Strict')
-                      : record.data.mode === 'relaxed'
-                        ? t('Relaxed')
-                        : '—'}
-                  </td>
-                  <td className="max-w-64 break-all p-2">
-                    <details>
-                      <summary className="cursor-pointer">
-                        {record.data.source === 'connector'
-                          ? `${record.data.connector} / ${record.data.tool}`
-                          : `${record.data.protocol}://${record.data.host}:${record.data.port}`}
-                      </summary>
-                      <dl className="mt-2 space-y-1 text-muted-foreground">
-                        {record.data.source !== 'connector' && record.data.address ? (
-                          <>
-                            <dt>{t('IP address')}</dt>
-                            <dd>{record.data.address}</dd>
-                          </>
-                        ) : null}
-                        {record.data.source !== 'connector' && record.data.reason ? (
-                          <>
-                            <dt>{t('Reason')}</dt>
-                            <dd>{record.data.reason}</dd>
-                          </>
-                        ) : null}
-                        <dt>{t('Request ID')}</dt>
-                        <dd>{record.data.requestId}</dd>
-                        {record.data.executionId ? (
-                          <>
-                            <dt>{t('Execution ID')}</dt>
-                            <dd>{record.data.executionId}</dd>
-                          </>
-                        ) : null}
-                        {record.data.source !== 'connector' && record.data.statusCode ? (
-                          <>
-                            <dt>{t('HTTP status')}</dt>
-                            <dd>{record.data.statusCode}</dd>
-                          </>
-                        ) : null}
-                        {record.data.durationMs !== undefined ? (
-                          <>
-                            <dt>{t('Duration (ms)')}</dt>
-                            <dd>{record.data.durationMs}</dd>
-                          </>
-                        ) : null}
-                      </dl>
-                    </details>
-                  </td>
-                  <td className="max-w-32 break-all p-2">
-                    {record.data.projectName ?? record.data.projectId}
-                  </td>
-                  <td className="max-w-32 break-all p-2">
-                    {record.data.sessionNumber ?? record.data.sessionId}
-                  </td>
-                  <td className="max-w-32 break-all p-2">{record.data.notebookRunId ?? '—'}</td>
-                  <td className="p-2">{resultText(record)}</td>
+        <div aria-busy={busy} className="min-h-24 min-w-0 flex-1 overflow-auto rounded-lg">
+          <TooltipProvider delayDuration={300}>
+            <table className="min-w-[60rem] w-full border-collapse text-left text-xs">
+              <thead className="sticky top-0 z-10 bg-muted">
+                <tr>
+                  {[
+                    t('Time'),
+                    t('Log source'),
+                    t('Network mode'),
+                    t('Target'),
+                    t('Project ID'),
+                    t('Session ID'),
+                    t('Notebook run ID'),
+                    t('Result')
+                  ].map((label) => (
+                    <th key={label} className="p-2 font-medium">
+                      {label}
+                    </th>
+                  ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {page?.records.map((record) => (
+                  <tr
+                    key={record.data.eventId}
+                    className="align-top odd:bg-muted/35 even:bg-muted/65"
+                  >
+                    <td className="whitespace-nowrap p-2">
+                      {new Date(record.t).toLocaleString(i18n.language)}
+                    </td>
+                    <td className="p-2">
+                      <span
+                        className={`inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-[0.7rem] font-medium ${
+                          record.data.source === 'connector'
+                            ? 'bg-status-success-surface text-status-success-foreground'
+                            : 'bg-status-info-surface text-status-info-foreground'
+                        }`}
+                      >
+                        {sources[record.data.source ?? 'gateway']}
+                      </span>
+                    </td>
+                    <td className="p-2">
+                      {record.data.mode ? (
+                        <span
+                          className={`inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-[0.7rem] font-medium ${
+                            record.data.mode === 'strict'
+                              ? 'notebook-network-strict'
+                              : 'notebook-network-relaxed'
+                          }`}
+                        >
+                          {record.data.mode === 'strict' ? t('Strict') : t('Relaxed')}
+                        </span>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
+                    <td className="max-w-64 p-2">
+                      {record.data.source === 'connector' && (
+                        <>
+                          <div className="break-all">{record.data.connector}</div>
+                          <div className="break-all text-muted-foreground">{record.data.tool}</div>
+                        </>
+                      )}
+                      {(record.data.source === 'connector'
+                        ? (record.data.httpAddresses ?? [])
+                        : [`${record.data.protocol}://${record.data.host}:${record.data.port}`]
+                      ).map((address, i) => (
+                        <Tooltip key={i}>
+                          <TooltipTrigger asChild>
+                            <span className="block max-w-64 cursor-help truncate" tabIndex={0}>
+                              {address}
+                            </span>
+                          </TooltipTrigger>
+                          <TooltipContent className="max-w-96 break-all">{address}</TooltipContent>
+                        </Tooltip>
+                      ))}
+                    </td>
+                    <td className="max-w-40 p-2">
+                      <div className="break-all">{record.data.projectId}</div>
+                      <div className="mt-0.5 break-words text-muted-foreground">
+                        {record.data.projectName || '—'}
+                      </div>
+                    </td>
+                    <td className="max-w-40 p-2">
+                      <div className="break-all">{record.data.sessionId}</div>
+                      <div className="mt-0.5 break-words text-muted-foreground">
+                        {record.data.sessionName || '—'}
+                      </div>
+                    </td>
+                    <td className="max-w-32 break-all p-2">{record.data.notebookRunId ?? '—'}</td>
+                    <td className="p-2">{resultText(record)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TooltipProvider>
           {!busy && page && !page.cursor && !page.records.length ? (
             <p className="p-4 text-sm text-muted-foreground">{t('No matching network records.')}</p>
           ) : null}

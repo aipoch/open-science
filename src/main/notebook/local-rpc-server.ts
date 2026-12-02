@@ -1,5 +1,6 @@
 import type { NotebookConnectorAuditData } from '../../shared/notebook-network-audit'
 import type { NotebookNetworkAudit } from './network-audit'
+import { captureConnectorRequests } from '../connectors/request-audit'
 import { imageArtifactContent } from '../image-model/contract'
 import { isPixelLimitedRasterMimeType, readRasterImageDimensions } from '../raster-image-safety'
 import type { ArtifactProducerInputScope } from '../managed-file-versions/read-port'
@@ -3868,21 +3869,27 @@ class NotebookLocalRpcServer {
       const projectId = typeof params.projectId === 'string' ? params.projectId : undefined
       const startedAt = this.now()
       let outcome: NotebookConnectorAuditData['outcome'] = 'failed'
+      const httpAddresses: string[] = []
+      const service = this.connectorService
       try {
-        const result = await this.connectorService.call(
-          server,
-          toolMethod,
-          args,
-          {
-            sessionId,
-            ...(projectId ? { projectId } : {}),
-            origin: 'agent',
-            ...(sessionId && this.sessionSpecialists.get(sessionId)
-              ? { specialistId: this.sessionSpecialists.get(sessionId) }
-              : {})
-          },
-          signal
-        )
+        const call = () =>
+          service.call(
+            server,
+            toolMethod,
+            args,
+            {
+              sessionId,
+              ...(projectId ? { projectId } : {}),
+              origin: 'agent',
+              ...(sessionId && this.sessionSpecialists.get(sessionId)
+                ? { specialistId: this.sessionSpecialists.get(sessionId) }
+                : {})
+            },
+            signal
+          )
+        const result = await (this.networkAudit && projectId && sessionId
+          ? captureConnectorRequests(httpAddresses, call)
+          : call())
         // ConnectorService unwraps MCP errors before returning application data.
         outcome = 'completed'
         return result
@@ -3897,6 +3904,7 @@ class NotebookLocalRpcServer {
               source: 'connector',
               connector: server,
               tool: toolMethod,
+              httpAddresses: httpAddresses.length ? httpAddresses : undefined,
               projectId,
               sessionId,
               runtime: params.auditRuntime === 'repl' ? 'repl' : undefined,

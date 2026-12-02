@@ -1,3 +1,4 @@
+import { auditConnectorFetch } from '../connectors/request-audit'
 import { redactSensitiveText } from '@aipoch/diagnostics'
 import { mcpHostDependencies } from '../connectors/mcp-host-dependencies'
 import { builtinConnectorRegistry } from '../connectors/registry'
@@ -163,7 +164,7 @@ const createConnectorApplication = (
     registry: builtinConnectorRegistry,
     engine: new ParserEngine({
       userAgent: CONNECTOR_USER_AGENT,
-      fetchImpl: deps.fetchImpl,
+      fetchImpl: auditConnectorFetch(deps.fetchImpl),
       redactDiagnosticText: redactSensitiveText
     }),
     getConnectors: () => runtimeSettings.current(),

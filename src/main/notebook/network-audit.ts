@@ -2,6 +2,7 @@ import { constants } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, open, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { MAX_CONNECTOR_ADDRESSES, safeConnectorAddress } from '../connectors/request-audit'
 import { createLogger, redactRuntimeDiagnosticText } from '@aipoch/diagnostics/node'
 import type {
   NotebookNetworkAuditData,
@@ -35,6 +36,7 @@ export function projectNetworkAuditData(value: NotebookNetworkAuditData): Notebo
     projectId: text(value.projectId) ?? '',
     projectName: text(value.projectName),
     sessionId: text(value.sessionId) ?? '',
+    sessionName: text(value.sessionName),
     sessionNumber: Number.isSafeInteger(value.sessionNumber) ? value.sessionNumber : undefined,
     notebookRunId: text(value.notebookRunId),
     executionId: text(value.executionId),
@@ -52,6 +54,12 @@ export function projectNetworkAuditData(value: NotebookNetworkAuditData): Notebo
       mode: value.mode,
       connector: name(value.connector),
       tool: name(value.tool),
+      httpAddresses: Array.isArray(value.httpAddresses)
+        ? value.httpAddresses
+            .slice(0, MAX_CONNECTOR_ADDRESSES)
+            .map(safeConnectorAddress)
+            .filter((url): url is string => !!url)
+        : undefined,
       outcome: value.outcome
     }
   }
@@ -266,10 +274,12 @@ export async function readNetworkAudit(
               (!query.decision || (d.source !== 'connector' && d.decision === query.decision)) &&
               (!query.outcome || d.outcome === query.outcome) &&
               (!query.address ||
-                (d.source !== 'connector' &&
-                  `${d.host} ${d.address ?? ''} ${d.port}`
-                    .toLowerCase()
-                    .includes(query.address.toLowerCase()))) &&
+                (d.source === 'connector'
+                  ? (d.httpAddresses ?? []).join(' ')
+                  : `${d.host} ${d.address ?? ''} ${d.port}`
+                )
+                  .toLowerCase()
+                  .includes(query.address.toLowerCase())) &&
               (query.from === undefined || time >= query.from) &&
               (query.to === undefined || time <= query.to)
             )
@@ -308,7 +318,14 @@ export class NotebookNetworkAudit {
   private timer?: ReturnType<typeof setInterval>
   constructor(
     private readonly root: string,
-    private readonly options: { now?: () => number; schedule?: boolean } = {}
+    private readonly options: {
+      now?: () => number
+      schedule?: boolean
+      resolveNames?: (
+        projectId: string,
+        sessionId: string
+      ) => Promise<{ projectName?: string; sessionName?: string }>
+    } = {}
   ) {
     this.ready = this.initialize().catch(() => {
       this.failure = true
@@ -395,8 +412,12 @@ export class NotebookNetworkAudit {
       data: projectNetworkAuditData(data)
     }
     this.pending++
+    const names = this.options.resolveNames?.(data.projectId, data.sessionId).catch(() => undefined)
     this.queue = this.queue
       .then(async () => {
+        const snapshot = await names
+        if (snapshot?.projectName) record.data.projectName = text(snapshot.projectName)
+        if (snapshot?.sessionName) record.data.sessionName = text(snapshot.sessionName)
         await this.ready
         const dir = await directory(this.root, true)
         const file = await open(
@@ -522,7 +543,17 @@ const stores = new Map<string, NotebookNetworkAudit>()
 export function notebookNetworkAudit(root: string): NotebookNetworkAudit {
   let store = stores.get(root)
   if (!store) {
-    store = new NotebookNetworkAudit(root)
+    store = new NotebookNetworkAudit(root, {
+      resolveNames: async (projectId, sessionId) => {
+        const { getProjectDbClient } = await import('../projects/prisma-client')
+        const db = await getProjectDbClient(root)
+        const project = await db.project.findUnique({
+          where: { id: projectId },
+          select: { name: true, sessions: { where: { id: sessionId }, select: { title: true } } }
+        })
+        return { projectName: project?.name, sessionName: project?.sessions[0]?.title }
+      }
+    })
     stores.set(root, store)
   }
   return store
