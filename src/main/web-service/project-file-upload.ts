@@ -1,3 +1,4 @@
+import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, open, realpath } from 'node:fs/promises'
 import { constants } from 'node:fs'
@@ -8,6 +9,8 @@ import { isSensitiveLocalPath, validateLocalPath } from '../../shared/local-fs'
 import type { UploadProjectFileRequest, UploadProjectFileResult } from '../../shared/project-files'
 import type { UploadRepository } from '../uploads/repository'
 import type { UploadedAttachment } from '../../shared/uploads'
+
+const log = createLogger('task-project-file-upload')
 
 type ProjectFileUploadDependencies = {
   repository: Pick<
@@ -147,9 +150,21 @@ export const uploadProjectFile = async (
       status: 'completed'
     }
   } catch (error) {
-    await dependencies.repository.abortTransfer({ transferId }).catch(() => undefined)
+    await dependencies.repository.abortTransfer({ transferId }).catch((cleanupError: unknown) => {
+      log.warn('Project file transfer cleanup failed', {
+        ...diagnosticErrorFields(cleanupError),
+        requestId: request.requestId
+      })
+    })
     if (attachment && !publicationStarted)
-      await dependencies.repository.deleteUpload({ path: attachment.path }).catch(() => undefined)
+      await dependencies.repository
+        .deleteUpload({ path: attachment.path })
+        .catch((cleanupError: unknown) => {
+          log.warn('Project file staging cleanup failed', {
+            ...diagnosticErrorFields(cleanupError),
+            requestId: request.requestId
+          })
+        })
     throw error
   } finally {
     await source.close()

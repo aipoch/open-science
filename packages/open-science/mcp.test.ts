@@ -749,7 +749,7 @@ it('lists five non-secret model connection methods and tracks handoff status', a
     }
   })
   expect(missingReference.structuredContent).toMatchObject({
-    error: { code: 'invalid_request' }
+    result: { status: 'requested', next: [{ action: 'save_api_provider' }] }
   })
 
   const subscriptionMismatch = await client.callTool({
@@ -776,16 +776,15 @@ it('lists five non-secret model connection methods and tracks handoff status', a
     }
   })
   const apiHandoffId = (apiHandoff.structuredContent?.result as { handoffId: string }).handoffId
-  providerOptions.providers[0].authentication = 'user-sign-in'
-  const authenticationMismatch = await client.callTool({
+  const priorValidation = await client.callTool({
     name: 'get_model_connection_handoff',
     arguments: { handoffId: apiHandoffId }
   })
-  expect(authenticationMismatch.structuredContent).toMatchObject({
+  expect(priorValidation.structuredContent).toMatchObject({
     result: {
       handoffId: apiHandoffId,
-      status: 'failed',
-      failureCode: 'target_authentication_mismatch'
+      status: 'user_action_required',
+      next: [{ action: 'save_api_provider' }]
     }
   })
 

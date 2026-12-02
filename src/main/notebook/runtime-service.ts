@@ -1647,9 +1647,10 @@ class NotebookRuntimeService {
   }
 
   async getProjectResources(
-    request: NotebookProjectResourcesRequest
+    request: NotebookProjectResourcesRequest,
+    sessionId?: string
   ): Promise<NotebookProjectResources> {
-    return this.resourceReleases.project(request.projectId)
+    return this.resourceReleases.project(request.projectId, sessionId)
   }
 
   async inspectTaskExecution(

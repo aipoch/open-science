@@ -116,7 +116,7 @@ Commands:
   session export <session-id> --project <id-or-name> --output <path>
   session import <path> [--project <id-or-name> | --new-project <name>] --non-interactive
   notebook release --project <id-or-name> --session <session-id> [--confirm --activity-revision <observed>]
-  compute host list|add|update|set-password|test|remove|handoff
+  compute host list|add|update|set-password|test|remove
   settings agent-routing show
   settings agent-routing update [routing options]
   plan show <session-id>
@@ -269,7 +269,6 @@ const VALUE_OPTIONS = {
   '--user': 'user',
   '--identity-file': 'identityFile',
   '--execution-mode': 'executionMode',
-  '--operation-id': 'operationId',
   '--handoff-id': 'handoffId'
 }
 

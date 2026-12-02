@@ -560,6 +560,7 @@ export type TaskApiErrorCode =
   | 'notebook_output_not_found'
   | 'notebook_resource_confirmation_required'
   | 'notebook_resource_release_unavailable'
+  | 'notebook_release_not_found'
   | 'unsupported_capability'
   | 'session_busy'
   | 'session_revision_conflict'

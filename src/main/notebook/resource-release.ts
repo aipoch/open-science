@@ -76,6 +76,7 @@ const sameSet = (
 // original owners; this module never reconstructs a resource from a pid, history or a view id.
 export class NotebookResourceReleaseOwner {
   private readonly ids = new WeakMap<object, string>()
+  private readonly emptyRevisionSeed = randomUUID()
   private readonly confirmations = new Map<string, Confirmation>()
   private readonly releases = new Map<string, Release>()
   private readonly samples = new WeakMap<object, MemoryProbe>()
@@ -113,6 +114,13 @@ export class NotebookResourceReleaseOwner {
     return resource.phase === 'starting' || resource.phase === 'running'
       ? this.id(resource.activeWorkIdentity ?? resource.identity)
       : undefined
+  }
+
+  // Empty scopes stay queryable without creating inventory or retaining a confirmation per Session.
+  private emptyRevision(scope: Scope): string {
+    return createHash('sha256')
+      .update(JSON.stringify([this.emptyRevisionSeed, keyFor(scope)]))
+      .digest('hex')
   }
 
   private activityRevision(revision: string, resources: readonly NotebookOwnedResource[]): string {
@@ -195,7 +203,7 @@ export class NotebookResourceReleaseOwner {
     })
   }
 
-  async project(projectId: string): Promise<NotebookProjectResources> {
+  async project(projectId: string, sessionId?: string): Promise<NotebookProjectResources> {
     await this.sampleMemory(projectId, this.dependencies.resources({ projectId }))
     const counted = new Set<string>()
     const grouped = new Map<string, { scope: Scope; resources: NotebookOwnedResource[] }>()
@@ -212,20 +220,29 @@ export class NotebookResourceReleaseOwner {
       const [confirmedProject] = JSON.parse(key) as [string, string]
       if (confirmedProject === projectId && !grouped.has(key)) this.confirmations.delete(key)
     }
+    if (sessionId) {
+      const scope = { projectId, sessionId }
+      const key = keyFor(scope)
+      if (!grouped.has(key)) grouped.set(key, { scope, resources: [] })
+    }
     return {
       groups: [...grouped.entries()].map(([key, { scope, resources }]) => {
-        let confirmation = this.confirmations.get(key)
-        if (!confirmation || !sameSet(confirmation.resources, resources)) {
-          confirmation = { revision: randomUUID(), resources }
-          this.confirmations.set(key, confirmation)
-        }
+        let revision: string
+        if (resources.length) {
+          let confirmation = this.confirmations.get(key)
+          if (!confirmation || !sameSet(confirmation.resources, resources)) {
+            confirmation = { revision: randomUUID(), resources }
+            this.confirmations.set(key, confirmation)
+          }
+          revision = confirmation.revision
+        } else revision = this.emptyRevision(scope)
         const running = [...this.releases.values()].find(
           ({ view }) => keyFor(view) === key && view.status === 'releasing'
         )
         return {
           ...scope,
-          revision: confirmation.revision,
-          activityRevision: this.activityRevision(confirmation.revision, resources),
+          revision,
+          activityRevision: this.activityRevision(revision, resources),
           resources: resources.map((resource) => this.resource(resource, counted)),
           releaseBlockedReason: running
             ? 'release-in-progress'
@@ -296,10 +313,38 @@ export class NotebookResourceReleaseOwner {
           (typeof request.stopAll.comment !== 'string' || request.stopAll.comment.length > 2000)))
     )
       throw new Error('Invalid Notebook stop reason.')
+    const empty = externalReview !== undefined && request.revision === this.emptyRevision(request)
+    if (empty && this.dependencies.resources(request).length)
+      throw new Error('Notebook resources changed. Refresh and confirm the current resource set.')
     const existing = [...this.releases.values()].find(
       ({ view }) => keyFor(view) === keyFor(request) && view.revision === request.revision
     )
     if (existing) return this.view(existing)
+    if (empty) {
+      if (externalReview.confirmation)
+        throw Object.assign(
+          new Error('Refresh the empty Notebook resource set before releasing.'),
+          {
+            code: 'notebook_resource_confirmation_required'
+          }
+        )
+      const now = Date.now()
+      const view: NotebookResourceRelease = {
+        projectId: request.projectId,
+        sessionId: request.sessionId,
+        revision: request.revision,
+        operationId: randomUUID(),
+        status: 'released',
+        startedAt: now,
+        finishedAt: now,
+        resources: [],
+        continuations: []
+      }
+      const release: Release = { view, resources: [], results: new Map() }
+      this.releases.set(view.operationId, release)
+      this.retainCompletedReleases()
+      return this.view(release)
+    }
     const confirmation = this.confirmations.get(keyFor(request))
     if (!confirmation || confirmation.revision !== request.revision)
       throw new Error('Notebook resources changed. Refresh and confirm the current resource set.')
@@ -335,7 +380,7 @@ export class NotebookResourceReleaseOwner {
       throw Object.assign(
         new Error('Notebook release operation is unavailable for this Session.'),
         {
-          code: 'notebook_release_receipt_missing'
+          code: release ? 'notebook_release_scope_mismatch' : 'notebook_release_receipt_missing'
         }
       )
     return release

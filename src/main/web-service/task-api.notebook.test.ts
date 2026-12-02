@@ -131,6 +131,9 @@ describe('HeadlessTaskApi Notebook execution', () => {
         })
       })
       .mockImplementationOnce(() => {
+        throw Object.assign(new Error('Wrong scope'), { code: 'notebook_release_scope_mismatch' })
+      })
+      .mockImplementationOnce(() => {
         throw new Error('The resource owner is unavailable')
       })
     const releaseSessionResources = vi.fn()
@@ -149,6 +152,9 @@ describe('HeadlessTaskApi Notebook execution', () => {
       operationId,
       status: 'unconfirmed',
       next: [{ action: 'get_notebook_resources', arguments: scope }]
+    })
+    await expect(api.getNotebookResources({ ...scope, operationId })).rejects.toMatchObject({
+      code: 'notebook_release_not_found'
     })
     await expect(api.getNotebookResources({ ...scope, operationId })).rejects.toMatchObject({
       code: 'notebook_resource_release_unavailable'

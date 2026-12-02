@@ -349,10 +349,12 @@ Use `list_runtimes` to see the installed version's choices. After the user choos
 API options, and which models are compatible. Pass `framework` to check another runtime without
 selecting it. Discovery does not select or prepare anything.
 
-For `reuse_agent_api_configuration`, first ask the user to name exactly one existing `credentialRef`
-or `apiKeyEnv`, then pass it to `begin_model_connection_handoff` with the selected Provider and
-model. The reference must be available in the same Profile or process; an already validated API
-Provider by itself is not evidence that the external Agent's configuration can be reused.
+For `reuse_agent_api_configuration`, start `begin_model_connection_handoff` with the selected
+framework, exact model, and one user-selected `credentialRef` or `apiKeyEnv` if available. Pass
+the returned handoff ID and the confirmed provider metadata to `save_api_provider`. This works
+with an empty Profile. When there is no accessible credential reference, use the hidden-input
+terminal command returned by `save_api_provider`. After an authorized activation, check the
+original handoff for `completed`.
 
 For a new API provider, call `save_api_provider` with the chosen `framework` and exact `model`.
 Choose `providerType: "official"` and a `vendorId` (and `region` if needed), or choose
@@ -415,9 +417,11 @@ For an active Notebook release, first read `get_notebook_resources` and show the
 work IDs to the user. Then pass the observed `revision`, `activityRevision`, and active
 resource IDs to `release_notebook_resources`. The CLI shortcut accepts
 `--confirm --activity-revision <observed>`. If the work changes, obtain confirmation again.
-An idle Session can still be released without an active-work confirmation. After a disconnect,
-query the original release operation ID. An `unconfirmed` receipt calls for a read-only resource
-check before deciding what to do next.
+An idle Session can be released without an active-work confirmation. An empty Session returns an
+empty resource list and a revision. Releasing that revision returns a completed zero-resource
+operation if the Session remains empty. After a disconnect, query the operation ID in its original
+Project and Session. If the receipt is `unconfirmed`, read the current resources before deciding
+what to do next.
 
 These tools are also available from `open-science tools call <name> --json` with JSON on stdin.
 

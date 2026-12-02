@@ -119,6 +119,118 @@ it('exposes filtered tools through each real stdio MCP group', async () => {
   expect(names[2]).not.toContain('upload_project_file')
 })
 
+it('calls file, browser URL and Notebook capabilities through their stdio groups and CLI', async () => {
+  const scope = { projectId: 'p-1', sessionId: 's-1' }
+  const revision = 'notebook-revision'
+  const operationId = 'b88fd0ce-696f-4b0a-ba1b-63cfa1aea1a6'
+  const resources = '/api/v1/projects/p-1/sessions/s-1/notebook-resources'
+  const history = '/api/v1/sessions/s-1/notebook-runs'
+  const cases = [
+    {
+      name: 'get_project_file_upload',
+      group: 'research',
+      args: { requestId: 'upload-request-1' },
+      url: '/api/v1/project-file-uploads/upload-request-1',
+      result: { requestId: 'upload-request-1', status: 'completed' }
+    },
+    {
+      name: 'list_project_files',
+      group: 'research',
+      args: { projectId: scope.projectId },
+      url: '/api/v1/projects/p-1/files?collection=all&limit=20',
+      result: { files: [{ source: 'upload', sourceFileId: 'f-1', sourceVersionId: 'v-1' }] }
+    },
+    {
+      name: 'read_project_file',
+      group: 'research',
+      args: {
+        projectId: scope.projectId,
+        source: 'upload',
+        sourceFileId: 'f-1',
+        sourceVersionId: 'v-1'
+      },
+      url: '/api/v1/projects/p-1/files/read',
+      body: { source: 'upload', sourceFileId: 'f-1', sourceVersionId: 'v-1', limit: 524288 },
+      result: { sourceVersionId: 'v-1', content: 'historical bytes' }
+    },
+    {
+      name: 'get_session_url',
+      group: 'core',
+      args: scope,
+      url: '/api/v1/sessions/s-1/url?projectId=p-1',
+      result: {
+        url: 'http://127.0.0.1:44100/project/p-1/session/s-1',
+        access: 'local',
+        requiresLogin: true
+      }
+    },
+    {
+      name: 'list_notebook_runs',
+      group: 'research',
+      args: { ...scope, branchId: 'b-1' },
+      url: history + '?projectId=p-1&branchId=b-1&limit=20',
+      result: { runs: [{ runId: 'r-1', status: 'completed' }] }
+    },
+    {
+      name: 'get_notebook_resources',
+      group: 'research',
+      args: scope,
+      url: resources,
+      result: { ...scope, revision, resources: [] }
+    },
+    {
+      name: 'release_notebook_resources',
+      group: 'research',
+      args: { ...scope, revision },
+      url: resources,
+      body: { revision },
+      result: { ...scope, operationId, release: { operationId, status: 'released', resources: [] } }
+    },
+    {
+      name: 'get_notebook_resources',
+      group: 'research',
+      args: { ...scope, operationId },
+      url: resources + '?operationId=' + operationId,
+      result: { ...scope, operationId, release: { operationId, status: 'released', resources: [] } }
+    }
+  ] as const
+  const agent = await resourceAgents(
+    async (request, response) => {
+      const entry = cases.find(
+        ({ url, ...item }) =>
+          request.url === url && request.method === ('body' in item ? 'POST' : 'GET')
+      )
+      if (!entry) return response.writeHead(404).end()
+      if ('body' in entry) {
+        let body = ''
+        for await (const chunk of request) body += chunk
+        expect(JSON.parse(body)).toEqual(entry.body)
+      }
+      response.end(JSON.stringify({ data: entry.result }))
+    },
+    ['notebook-history', 'notebook-resource-release']
+  )
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  const research = await connectMcp(agent.profile, undefined, cli, 'research')
+  const literature = await connectMcp(agent.profile, undefined, cli, 'literature')
+  const [coreTools, researchTools, literatureTools] = await Promise.all(
+    [core, research, literature].map((client) => client.listTools().then(({ tools }) => tools))
+  )
+  for (const name of ['save_compute_host', 'test_compute_host'])
+    expect(coreTools.find((tool) => tool.name === name)?.annotations?.idempotentHint).toBe(false)
+  for (const { name, group, args, result } of cases) {
+    expect((group === 'core' ? researchTools : coreTools).some((tool) => tool.name === name)).toBe(
+      false
+    )
+    expect(literatureTools.some((tool) => tool.name === name)).toBe(false)
+    const client = group === 'core' ? core : research
+    const mcp = await client.callTool({ name, arguments: args })
+    expect(mcp.isError, name).not.toBe(true)
+    expect(mcp.structuredContent, name).toEqual({ result })
+    expect(await agent.cli(name, args), name).toEqual({ result })
+  }
+})
+
 it('checks npm replacement against live installation leases in other Profiles without stopping them', async () => {
   const root = await mkdtemp(join(tmpdir(), 'osci-npm-upgrade-'))
   cleanup.push(() => rm(root, { recursive: true, force: true }))
@@ -4212,6 +4324,115 @@ it('discovers, saves and explicitly activates an API provider through CLI and MC
       expectedActiveModel: model
     })
   ).toEqual({ ...saved, active: true, validation: 'passed' })
+})
+
+it('binds first-time API reuse to its own validated save and offers hidden input when unavailable', async () => {
+  const framework = 'open-science-agent'
+  const model = 'fixture-model'
+  const key = 'isolated-provider-source-key'
+  const endpoint = 'https://gateway.example/v1/chat/completions'
+  const protocol = 'chat-completions'
+  const env = { OSCI_TEST_REUSED_KEY: key }
+  let providerId: string | undefined
+  const save = vi.fn()
+  const agent = await resourceAgents(
+    async (req, res) => {
+      if (req.url !== '/api/v1/bootstrap') return res.writeHead(404).end()
+      let body = ''
+      for await (const chunk of req) body += chunk
+      const input = JSON.parse(body)
+      const reply = (data: unknown): void => {
+        res.end(JSON.stringify({ data }))
+      }
+      if (input.action === 'provider-options')
+        return reply({
+          ok: true,
+          providerOptions: {
+            framework,
+            active: { providerId: null, model: null },
+            credentialRefs: [],
+            providers: providerId
+              ? [
+                  {
+                    id: providerId,
+                    type: 'custom',
+                    authentication: 'api',
+                    models: [{ id: model, compatible: true }],
+                    lastValidated: { model, protocol }
+                  }
+                ]
+              : []
+          }
+        })
+      if (input.action === 'provider-credential-target')
+        return reply({ ok: true, providerCredentialTarget: { endpoint, protocol } })
+      if (input.action === 'provider-save') {
+        save(input)
+        expect(input.key === key).toBe(true)
+        expect(input.expectedEndpoint).toBe(endpoint)
+        expect(input.expectedProtocol).toBe(protocol)
+        providerId = input.providerId
+        return reply({
+          ok: true,
+          providerSetup: { providerId, framework, model, validation: 'passed', active: false }
+        })
+      }
+      res.writeHead(404).end()
+    },
+    ['provider-setup', 'provider-terminal-setup'],
+    env
+  )
+  const core = await connectMcp(agent.profile, env, cli, 'core')
+  const begin = { framework, method: 'reuse_agent_api_configuration', model }
+  const draft = {
+    providerType: 'custom',
+    framework,
+    model,
+    protocol,
+    baseUrl: 'https://gateway.example/v1'
+  }
+  const start = await core.callTool({
+    name: 'begin_model_connection_handoff',
+    arguments: { ...begin, apiKeyEnv: 'OSCI_TEST_REUSED_KEY' }
+  })
+  expect(start.structuredContent).toMatchObject({
+    result: { status: 'requested', next: [{ action: 'save_api_provider' }] }
+  })
+  const { handoffId } = start.structuredContent?.result as { handoffId: string }
+  expect(await agent.cli('get_model_connection_handoff', { handoffId })).toMatchObject({
+    result: { status: 'user_action_required', next: [{ action: 'save_api_provider' }] }
+  })
+  expect(
+    await agent.cliError('save_api_provider', { ...draft, handoffId, model: 'other' })
+  ).toMatchObject({ error: { code: 'invalid_request' } })
+  expect(save).not.toHaveBeenCalled()
+  const saved = await core.callTool({
+    name: 'save_api_provider',
+    arguments: { ...draft, handoffId }
+  })
+  expect(saved.structuredContent).toMatchObject({
+    result: { handoffId, providerId: handoffId, active: false, validation: 'passed' }
+  })
+  expect(JSON.stringify(saved)).not.toContain(key)
+  expect(await agent.cli('get_model_connection_handoff', { handoffId })).toMatchObject({
+    result: { status: 'user_action_required', next: [{ action: 'activate_provider' }] }
+  })
+  expect(save).toHaveBeenCalledOnce()
+  const missing = await agent.cli('begin_model_connection_handoff', {
+    ...begin,
+    apiKeyEnv: 'OSCI_TEST_MISSING_SOURCE_KEY'
+  })
+  const pendingId = (missing.result as { handoffId: string }).handoffId
+  expect(
+    await agent.cliError('save_api_provider', { ...draft, handoffId: pendingId })
+  ).toMatchObject({
+    error: {
+      code: 'provider_credential_missing',
+      handoffId: pendingId,
+      next: [{ action: 'enter_provider_credential' }]
+    }
+  })
+  expect(save).toHaveBeenCalledOnce()
 })
 
 it('leaves the configured Codex provider login to the user in the same profile', async () => {

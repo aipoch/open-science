@@ -1,3 +1,4 @@
+import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import { createHash } from 'node:crypto'
 import { chmod, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -9,6 +10,8 @@ import type {
   UploadProjectFileResult
 } from '../../shared/project-files'
 import { TaskRunnerError } from '../tasks/task-runner-error'
+
+const log = createLogger('task-project-file-upload-journal')
 
 const requestIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u)
 const resultSchema = z.object({
@@ -186,7 +189,13 @@ export class ProjectFileUploadJournal {
               'The upload did not return a confirmed result. Inspect the Project before starting a new request.'
           }
         : prePublicationFailure
-      await this.write(record).catch(() => undefined)
+      await this.write(record).catch((writeError: unknown) => {
+        log.warn('Project file upload failure receipt could not be saved', {
+          ...diagnosticErrorFields(writeError),
+          requestId: request.requestId,
+          status: record.status
+        })
+      })
       if (!publicationStarted)
         throw new TaskRunnerError(prePublicationFailure.code, prePublicationFailure.message)
       throw error

@@ -1884,13 +1884,25 @@ class HeadlessTaskApi {
             next: [{ action: 'get_notebook_resources', arguments: { projectId, sessionId } }]
           }
         }
+        if (
+          error instanceof Error &&
+          'code' in error &&
+          error.code === 'notebook_release_scope_mismatch'
+        )
+          throw new TaskRunnerError(
+            'notebook_release_not_found',
+            'Notebook release operation is unavailable for this Session.'
+          )
         throw new TaskRunnerError(
           'notebook_resource_release_unavailable',
           error instanceof Error ? error.message : 'Notebook release operation is unavailable.'
         )
       }
     }
-    const view = await notebook.getProjectResources({ projectId: parsed.data.projectId })
+    const view = await notebook.getProjectResources(
+      { projectId: parsed.data.projectId },
+      parsed.data.sessionId
+    )
     const group = view.groups.find(({ sessionId }) => sessionId === parsed.data.sessionId)
     return {
       projectId: parsed.data.projectId,
