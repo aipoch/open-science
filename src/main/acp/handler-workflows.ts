@@ -50,7 +50,13 @@ type AcpHandlerWorkflowRuntime = {
   hasLiveSession(projectId: string, sessionId: string): boolean
   captureSessionBackend(sessionId: string): AcpBackendGenerationView | undefined
   resumeSession(request: AcpResumeSessionRequest): Promise<AcpCreateSessionResponse>
-  resetSessionContext(request: AcpResumeSessionRequest): Promise<AcpCreateSessionResponse>
+  resetSessionContext(
+    request: AcpResumeSessionRequest,
+    persistAttachment?: (
+      attached: AcpCreateSessionResponse,
+      destination: string | undefined
+    ) => Promise<void>
+  ): Promise<AcpCreateSessionResponse>
   startPrompt(request: AcpPromptRequest): Promise<void>
   getLatestUserPrompt(sessionId: string, promptMessageId: string): AcpPromptRequest | undefined
   startContinuation(request: AcpPromptRequest): Promise<void>
@@ -93,7 +99,7 @@ type InterruptedTurnSessionSource = {
     projectId: string,
     sessionId: string,
     attached: AcpCreateSessionResponse,
-    confirmHistoryReplay?: true
+    confirmedHistoryReplay?: { destination: string | undefined }
   ): Promise<void>
 }
 
@@ -377,9 +383,9 @@ const createAcpHandlerWorkflows = (
     const { projectId, sessionId } = reset
     const complete = interruptedTurnSessions?.completeRuntimeAttachment
     if (!projectId || !complete) throw new Error('Session attachment persistence is unavailable.')
-    const attached = await runtime.resetSessionContext(reset)
-    await complete(projectId, sessionId, attached, true)
-    return attached
+    return runtime.resetSessionContext(reset, (attached, destination) =>
+      complete(projectId, sessionId, attached, { destination })
+    )
   },
 
   async continueInterruptedTurn(request): Promise<AcpRuntimeState> {

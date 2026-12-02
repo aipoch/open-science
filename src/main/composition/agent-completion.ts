@@ -225,20 +225,22 @@ export async function composeAgentWorkflows({
       loadSession: (projectId, sessionId) => sessionRepository.loadSession(projectId, sessionId),
       prepareRuntimeResume: (projectId, sessionId) =>
         sessionPersistenceCoordinator.prepareRuntimeResume(projectId, sessionId),
-      completeRuntimeAttachment: async (projectId, sessionId, attached, confirmHistoryReplay) => {
-        const destination = runtime.captureSessionBackend(sessionId)?.codexHistoryReplayDestination
-        if (confirmHistoryReplay && !destination)
+      completeRuntimeAttachment: async (projectId, sessionId, attached, confirmedHistoryReplay) => {
+        const destination = confirmedHistoryReplay
+          ? confirmedHistoryReplay.destination
+          : runtime.captureSessionBackend(sessionId)?.codexHistoryReplayDestination
+        if (confirmedHistoryReplay && !destination)
           throw new Error(
             'The model service for conversation history replay could not be verified.'
           )
         await sessionPersistenceCoordinator.mutateRuntimeSession(
           { projectId, sessionId },
           (current) => {
-            if (!confirmHistoryReplay) assertCodexHistoryReplayDestination(current, destination)
+            if (!confirmedHistoryReplay) assertCodexHistoryReplayDestination(current, destination)
             return completeRuntimeAttachmentRecovery(
               current,
               attached,
-              confirmHistoryReplay ? destination : undefined
+              confirmedHistoryReplay?.destination
             )
           }
         )

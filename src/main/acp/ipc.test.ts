@@ -99,6 +99,7 @@ const {
         context: { window: 100_000, supportsImageInput: true }
       }),
       resetSessionContext,
+      captureSessionResumeCleanup: () => async () => undefined,
       requestProviderReconnect,
       requestIdleRelease: vi.fn(),
       withPromptAdmission: <T>(work: () => Promise<T>) => work(),
@@ -1161,7 +1162,7 @@ describe('installAcpIpcHandlers — reset-session-context bridge', () => {
           'project-1',
           sessionId,
           attached,
-          true
+          { destination: undefined }
         )
       } else {
         await expect(result).rejects.toBe(failure)
