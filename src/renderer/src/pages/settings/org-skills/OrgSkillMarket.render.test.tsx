@@ -355,4 +355,51 @@ describe('Organization Skill marketplace', () => {
     expect(await screen.findByText('Batch complete')).toBeTruthy()
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Official' }).disabled).toBe(false)
   })
+
+  it('retries a failed Load more page while preserving previously loaded items', async () => {
+    const secondSkill: OrgSkill = {
+      ...skill,
+      id: 'skl_second',
+      skill_name: 'second-skill',
+      display_name: 'Second Skill',
+      code: 'WXYZ5678'
+    }
+    let page2Attempts = 0
+    organizationSkill.mockImplementation(async (request: OrgSkillsRequest) => {
+      if (request.action === 'categories') return ok(categories)
+      if (request.action === 'list') {
+        if (request.page === 1)
+          return ok({
+            items: [skill],
+            page: 1,
+            page_size: 1,
+            total: 2,
+            statuses: { [skill.id]: { kind: 'available' } }
+          })
+        page2Attempts += 1
+        if (page2Attempts === 1) return { ok: false, error: 'network' }
+        return ok({
+          items: [secondSkill],
+          page: 2,
+          page_size: 1,
+          total: 2,
+          statuses: { [secondSkill.id]: { kind: 'available' } }
+        })
+      }
+      throw new Error('unexpected request')
+    })
+
+    render(<SkillMarketplace view={{ kind: 'marketplace' }} onNavigate={() => undefined} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Organization' }))
+    expect(await screen.findByText('Shared Skill')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    expect(await screen.findByRole('alert')).toBeTruthy()
+    expect(screen.getByText('Shared Skill')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    expect(await screen.findByText('Second Skill')).toBeTruthy()
+    expect(screen.getByText('Shared Skill')).toBeTruthy()
+    expect(page2Attempts).toBe(2)
+  })
 })

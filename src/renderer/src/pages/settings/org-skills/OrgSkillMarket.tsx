@@ -99,7 +99,7 @@ export function OrgSkillMarket({
   const [category, setCategory] = useState('')
   const [categories, setCategories] = useState<OrgSkillCategory[]>([])
   const [categoryError, setCategoryError] = useState<Failure>()
-  const [pagination, setPagination] = useState({ key: '', page: 1 })
+  const [pagination, setPagination] = useState({ key: '', page: 1, attempt: 0 })
   const [refresh, setRefresh] = useState(0)
   const filterKey = JSON.stringify([
     query,
@@ -110,6 +110,8 @@ export function OrgSkillMarket({
     localSkillsKey
   ])
   const page = pagination.key === filterKey ? pagination.page : 1
+  const pageAttempt = pagination.key === filterKey ? pagination.attempt : 0
+  const requestKey = `${filterKey}:${page}:${pageAttempt}`
   const [result, setResult] = useState<{ key: string; data: OrgSkillsResponse['list'] }>()
   const [error, setError] = useState<{ key: string; failure: Failure }>()
   const [installError, setInstallError] = useState<Failure>()
@@ -167,7 +169,7 @@ export function OrgSkillMarket({
         void api({ action: 'list', q: query, category, page })
           .then((response) => {
             if (!current) return
-            if (!response.ok) return setError({ key: filterKey, failure: response })
+            if (!response.ok) return setError({ key: requestKey, failure: response })
             setError(undefined)
             setResult((previous) => {
               const data = response.value
@@ -186,7 +188,7 @@ export function OrgSkillMarket({
             })
           })
           .catch(() => {
-            if (current) setError({ key: filterKey, failure: unknownFailure })
+            if (current) setError({ key: requestKey, failure: unknownFailure })
           })
       },
       page === 1 && query ? 200 : 0
@@ -195,10 +197,10 @@ export function OrgSkillMarket({
       current = false
       clearTimeout(timer)
     }
-  }, [api, category, filterKey, page, query])
+  }, [api, category, filterKey, page, pageAttempt, query, requestKey])
 
   const data = result?.key === filterKey ? result.data : undefined
-  const failure = error?.key === filterKey ? error.failure : undefined
+  const failure = error?.key === requestKey ? error.failure : undefined
   const pending = !failure && (!data || data.page !== page)
   const refreshMarket = (): void => {
     setRefresh((value) => value + 1)
@@ -790,7 +792,13 @@ export function OrgSkillMarket({
             variant="secondary"
             className="h-10 gap-2 rounded-full px-5"
             disabled={pending}
-            onClick={() => setPagination({ key: filterKey, page: data.page + 1 })}
+            onClick={() =>
+              setPagination((previous) => ({
+                key: filterKey,
+                page: data.page + 1,
+                attempt: previous.key === filterKey ? previous.attempt + 1 : 1
+              }))
+            }
           >
             {pending ? (
               <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
