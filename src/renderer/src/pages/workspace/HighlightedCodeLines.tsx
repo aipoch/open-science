@@ -4,6 +4,8 @@ import { useEffect, useState } from 'react'
 
 import { cn } from '@/lib/utils'
 import { useCodeHighlighter } from '@/components/streamdown/use-code-highlighter'
+import { cachedOffThreadHighlight, highlightOffThread } from './code-highlight-worker-client'
+import { markHighlighted, scheduleIdleHighlight, wasHighlighted } from './deferred-highlight'
 
 const MAX_HIGHLIGHT_BYTES = 256 * 1024
 
@@ -16,6 +18,8 @@ type HighlightedCodeLinesProps = {
   rowStyle?: React.CSSProperties
   lineNumberClassName?: string
   contentClassName?: string
+  // Highlight in a worker (or, without one, only while idle and not scrolling) for virtualized lists.
+  deferHighlight?: boolean
 }
 
 // Shiki font-style bitmask: Italic = 1, Bold = 2, Underline = 4.
@@ -41,7 +45,8 @@ const HighlightedCodeLines = ({
   rowClassName,
   rowStyle,
   lineNumberClassName,
-  contentClassName
+  contentClassName,
+  deferHighlight = false
 }: HighlightedCodeLinesProps): React.JSX.Element => {
   const [highlighted, setHighlighted] = useState<{ key: string; result: HighlightResult } | null>(
     null
@@ -62,30 +67,65 @@ const HighlightedCodeLines = ({
 
     let active = true
     const apply = (result: HighlightResult): void => {
+      markHighlighted(highlightKey)
       if (active) setHighlighted({ key: highlightKey, result })
     }
-    const immediate = highlighter?.highlight(
-      {
-        code: source,
-        language: language as BundledLanguage,
-        themes: highlighter.getThemes()
-      },
-      apply
-    )
+    const start = (): void => {
+      const immediate = highlighter?.highlight(
+        {
+          code: source,
+          language: language as BundledLanguage,
+          themes: highlighter.getThemes()
+        },
+        apply
+      )
 
-    if (immediate) queueMicrotask(() => apply(immediate))
+      if (immediate) queueMicrotask(() => apply(immediate))
+    }
+    const startOnMainThread = (): (() => void) | undefined => {
+      if (deferHighlight && !wasHighlighted(highlightKey)) return scheduleIdleHighlight(start)
+      start()
+      return undefined
+    }
+    // Keep a cache hit in state: the shared worker cache is bounded, so a row that stays mounted
+    // must not depend on the entry surviving until its next render.
+    const cached = deferHighlight ? cachedOffThreadHighlight(highlightKey) : undefined
+    if (cached) {
+      queueMicrotask(() => apply(cached))
+      return () => {
+        active = false
+      }
+    }
+    let cancel: (() => void) | undefined
+    const offThread = deferHighlight
+      ? highlightOffThread(highlightKey, source, language as string)
+      : undefined
+    if (offThread) {
+      cancel = offThread.cancel
+      offThread.promise.then(apply, () => {
+        if (active) cancel = startOnMainThread()
+      })
+    } else {
+      cancel = startOnMainThread()
+    }
 
     return () => {
       active = false
+      cancel?.()
     }
-  }, [highlightKey, language, shouldHighlight, source, highlighter])
+  }, [deferHighlight, highlightKey, language, shouldHighlight, source, highlighter])
 
+  // A remounted row reuses the worker's result in its first render instead of flashing plain text.
+  const current =
+    highlighted?.key === highlightKey
+      ? highlighted.result
+      : deferHighlight && highlightKey
+        ? cachedOffThreadHighlight(highlightKey)
+        : undefined
   const tokens =
-    highlighted?.key === highlightKey &&
-    highlighted.result.tokens
-      .map((line) => line.map((token) => token.content).join(''))
-      .join('\n') === source
-      ? highlighted.result.tokens
+    current &&
+    current.tokens.map((line) => line.map((token) => token.content).join('')).join('\n') === source
+      ? current.tokens
       : undefined
   const lineNumberStyle = rowStyle
     ? undefined

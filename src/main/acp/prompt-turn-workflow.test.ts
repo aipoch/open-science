@@ -152,6 +152,7 @@ const createHarness = (
     planPause?: Partial<AcpPromptTurnWorkflowOptions['plan']>
     admitPlan?: AcpPromptTurnWorkflowOptions['plan']['admit']
     authorize?: () => TurnSkillHandle | Promise<TurnSkillHandle>
+    notebookInterruptionCause?: AcpPromptTurnWorkflowOptions['environment']['notebookInterruptionCause']
     backend?: AcpBackendGenerationView
     beforePromptDispatch?: AcpPromptTurnWorkflowOptions['environment']['beforePromptDispatch']
     cancellationCheckpoint?: AcpPromptTurnWorkflowOptions['interactions']['cancellationCheckpoint']
@@ -364,6 +365,7 @@ const createHarness = (
       routeNotification,
       diagnosticContext: () => ({}),
       pushUserMessage,
+      notebookInterruptionCause: input.notebookInterruptionCause,
       ...(input.beforePromptDispatch ? { beforePromptDispatch: input.beforePromptDispatch } : {})
     },
     artifacts,
@@ -1321,6 +1323,45 @@ describe('AcpPromptTurnWorkflow', () => {
     await handles.disposeArtifact()
     expect(harness.artifacts.dispose).toHaveBeenCalledWith(expect.any(Object))
   })
+
+  it.each([
+    { outcome: 'cancelled', interrupted: true },
+    { outcome: 'end_turn', interrupted: false },
+    { outcome: 'failed', interrupted: false }
+  ] as const)(
+    'marks only a cancelled cold Notebook Resume with lost Notebook authority ($outcome)',
+    async ({ outcome: terminalOutcome, interrupted }) => {
+      const intent = new NotebookExecutionIntent({ projectId: 'project-1', sessionId: 's1' })
+      intent.block('originating-execution-context-unavailable')
+      const failure = new Error('provider failed')
+      const harness = createHarness({
+        cancellationCheckpoint: async () =>
+          terminalOutcome === 'cancelled' ? 'cancelled' : 'active',
+        execute: async (request) => {
+          if (terminalOutcome === 'failed') throw failure
+          request.onAccepted()
+          request.captureStop({ stopReason: 'end_turn' })
+          return { kind: 'stopped', response: { stopReason: 'end_turn' }, facts: {} }
+        },
+        notebookInterruptionCause: (request, outcome) =>
+          request === turn &&
+          intent.refusalReason === 'originating-execution-context-unavailable' &&
+          (outcome.kind === 'not-dispatched' ||
+            (outcome.kind === 'stopped' && outcome.response.stopReason === 'cancelled'))
+            ? 'notebook-authority-lost'
+            : undefined
+      })
+      const turn = withNotebookExecutionIntent(request(), intent)
+
+      const run = harness.workflow.run(turn, { kind: 'app-continuation' })
+      if (terminalOutcome === 'failed') await expect(run).rejects.toThrow(failure)
+      else await expect(run).resolves.toEqual({ stopReason: terminalOutcome })
+
+      expect(harness.finalizer.mock.calls[0][0].interruptionCause).toBe(
+        interrupted ? 'notebook-authority-lost' : undefined
+      )
+    }
+  )
 
   it.each(
     (['admission-error', 'preparation-cancelled'] as const).flatMap((phase) =>

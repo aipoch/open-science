@@ -52,6 +52,51 @@ afterEach(async () => {
 })
 
 describe('OpenScienceClient', () => {
+  it('builds a token-free Session URL request scoped to the Project', async () => {
+    const fetch = vi.fn(async () =>
+      response(200, {
+        data: {
+          projectId: 'project-1',
+          sessionId: 'session-1',
+          url: 'http://127.0.0.1:44100/?project=project-1&session=session-1',
+          access: 'local',
+          requiresLogin: true
+        }
+      })
+    )
+    const client = new OpenScienceClient({ baseUrl: 'http://localhost', token: 'test', fetch })
+    await client.getSessionUrl({ projectId: 'project-1', sessionId: 'session-1' })
+    expect(fetch).toHaveBeenCalledWith(
+      'http://localhost/api/v1/sessions/session-1/url?projectId=project-1',
+      expect.objectContaining({ method: 'GET' })
+    )
+  })
+
+  it('uses the scoped Notebook resource endpoints', async () => {
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('/notebook-resources') && init?.method === 'POST')
+        return response(200, { data: { operationId: 'op-1' } })
+      return response(200, { data: { projectId: 'project-1', sessionId: 'session-1' } })
+    })
+    const client = new OpenScienceClient({ baseUrl: 'http://localhost', token: 'test', fetch })
+    await client.getNotebookResources({ projectId: 'project-1', sessionId: 'session-1' })
+    await client.releaseNotebookResources({
+      projectId: 'project-1',
+      sessionId: 'session-1',
+      revision: 'revision-1'
+    })
+    expect(fetch).toHaveBeenNthCalledWith(
+      1,
+      'http://localhost/api/v1/projects/project-1/sessions/session-1/notebook-resources',
+      expect.objectContaining({ method: 'GET' })
+    )
+    expect(fetch).toHaveBeenNthCalledWith(
+      2,
+      'http://localhost/api/v1/projects/project-1/sessions/session-1/notebook-resources',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ revision: 'revision-1' }) })
+    )
+  })
+
   it('retains the receipt identity when the deadline expires just after admission', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(0)
     try {
@@ -235,14 +280,36 @@ describe('OpenScienceClient', () => {
         'createCredential',
         'updateCredential',
         'listProjects',
+        'listProjectFiles',
+        'readProjectFile',
         'listRuntimes',
+        'listComputeHosts',
         'createProject',
         'updateProject',
         'getProjectSessionDefaults',
         'updateProjectSessionDefaults',
         'listSessions',
+        'listSessionBranches',
+        'listSessionHistory',
+        'listNotebookRuns',
+        'executeNotebook',
+        'getNotebookResources',
+        'getNotebookRun',
+        'getSessionUrl',
+        'uploadProjectFile',
+        'getProjectFileUpload',
+        'getNotebookRunDetail',
+        'readNotebookRunOutput',
+        'releaseNotebookResources',
+        'removeComputeHost',
+        'setComputeHostPassword',
+        'getComputeHostPasswordHandoff',
+        'submitComputeHostPassword',
+        'switchSessionBranch',
         'getSession',
         'getSessionConfiguration',
+        'updateProjectArchive',
+        'updateSessionArchive',
         'updateSessionConfiguration',
         'callRpc',
         'exportSessionPackage',
@@ -252,6 +319,7 @@ describe('OpenScienceClient', () => {
         'getPackageOperation',
         'respondExportReview',
         'importSessionPackage',
+        'checkAgentPackageSource',
         'getAgentRouting',
         'updateAgentRouting',
         'getSessionPlan',
@@ -261,7 +329,9 @@ describe('OpenScienceClient', () => {
         'respondPermission',
         'answerQuestion',
         'respondSessionPlan',
+        'saveComputeHost',
         'submitRun',
+        'testComputeHost',
         'getSubmission',
         'continueNotebook',
         'waitForSubmission',
@@ -337,6 +407,82 @@ describe('OpenScienceClient', () => {
       'GET',
       'PATCH'
     ])
+  })
+
+  it('uses the local Compute Host management endpoints', async () => {
+    const fetch = vi.fn(async () =>
+      response(200, {
+        data: {
+          providerId: 'ssh:cluster/1',
+          displayName: 'Cluster',
+          sshAlias: 'cluster'
+        }
+      })
+    )
+    const client = new OpenScienceClient({
+      baseUrl: 'http://127.0.0.1:44100',
+      token: 'secret-token',
+      fetch
+    })
+
+    await client.listComputeHosts()
+    await client.listComputeHosts({ cursor: '1', limit: 2 })
+    await client.saveComputeHost({
+      providerId: 'ssh:cluster/1',
+      displayName: 'Cluster',
+      user: 'researcher',
+      port: 2222,
+      identityFile: '/Users/researcher/.ssh/id_ed25519',
+      executionMode: 'slurm'
+    })
+    await client.testComputeHost('ssh:cluster/1')
+    await client.removeComputeHost('ssh:cluster/1')
+    await client.setComputeHostPassword({
+      action: 'reset',
+      handoffId: '11111111-1111-4111-8111-111111111111',
+      providerId: 'ssh:cluster/1',
+      operationId: 'reset-1',
+      expectedRevision: 1
+    })
+    await client.getComputeHostPasswordHandoff('11111111-1111-4111-8111-111111111111')
+    await client.submitComputeHostPassword(
+      '11111111-1111-4111-8111-111111111111',
+      'secret-password'
+    )
+
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      'http://127.0.0.1:44100/api/v1/compute/hosts',
+      'http://127.0.0.1:44100/api/v1/compute/hosts?cursor=1&limit=2',
+      'http://127.0.0.1:44100/api/v1/compute/hosts',
+      'http://127.0.0.1:44100/api/v1/compute/hosts/ssh%3Acluster%2F1/test',
+      'http://127.0.0.1:44100/api/v1/compute/hosts/ssh%3Acluster%2F1',
+      'http://127.0.0.1:44100/api/v1/compute/hosts/password-handoff',
+      'http://127.0.0.1:44100/api/v1/compute/hosts/password-handoff/11111111-1111-4111-8111-111111111111',
+      'http://127.0.0.1:44100/api/v1/compute/hosts/password-handoff/11111111-1111-4111-8111-111111111111/password'
+    ])
+    expect(fetch.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual([
+      'GET',
+      'GET',
+      'PUT',
+      'POST',
+      'DELETE',
+      'POST',
+      'GET',
+      'POST'
+    ])
+    expect(JSON.parse(fetch.mock.calls[2]?.[1]?.body as string)).toEqual({
+      providerId: 'ssh:cluster/1',
+      displayName: 'Cluster',
+      user: 'researcher',
+      port: 2222,
+      identityFile: '/Users/researcher/.ssh/id_ed25519',
+      executionMode: 'slurm'
+    })
+    expect(JSON.parse(fetch.mock.calls[5]?.[1]?.body as string)).not.toHaveProperty('password')
+    expect(JSON.parse(fetch.mock.calls[7]?.[1]?.body as string)).toMatchObject({
+      handoffId: '11111111-1111-4111-8111-111111111111',
+      password: 'secret-password'
+    })
   })
 
   it('checks the returned Session association even if the service ignores the Project query', async () => {

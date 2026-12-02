@@ -2,7 +2,7 @@
 import { builtinModules } from 'node:module'
 import { existsSync, readFileSync } from 'node:fs'
 import { readFile, readdir, unlink, writeFile } from 'node:fs/promises'
-import { dirname, isAbsolute, join, posix, relative as relativePath } from 'node:path'
+import { basename, dirname, isAbsolute, join, posix, relative as relativePath } from 'node:path'
 
 // Standard inline maps keep diagnostics while avoiding a second installed file per module.
 // Only rewrite audited desktop copies, retaining every executable byte and map byte.
@@ -56,6 +56,23 @@ export const isElectronPackage = (name) =>
   // Browserslist uses this data-only version map; it does not load the Electron runtime.
   !/^electron-to-chromium(?:$|\/)/.test(name) &&
   /^(?:electron(?:$|\/|-)|@electron(?:-toolkit)?\/)/.test(name)
+
+// A driver can have a lib/server/electron directory without installing Electron.
+export async function assertNoInstalledElectron(directory) {
+  const parent = basename(directory)
+  const scoped = parent.startsWith('@') && basename(dirname(directory)) === 'node_modules'
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+    const path = join(directory, entry.name)
+    if (
+      (parent === 'node_modules' || scoped) &&
+      isElectronPackage(scoped ? `${parent}/${entry.name}` : entry.name)
+    ) {
+      throw new Error(`Electron package in installed closure: ${path}`)
+    }
+    if (entry.isDirectory()) await assertNoInstalledElectron(path)
+  }
+}
 
 // Claude always uses the detected executable; Prisma's optional peers generate clients at build time.
 export const isBackendRuntimeDependency = (name, parentName) =>

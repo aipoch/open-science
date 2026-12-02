@@ -38,6 +38,7 @@ import { PackageImportRecoveryRequiredError, type SessionPackageService } from '
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import { copyFileWithinBudget, digestFileWithinBudget } from '../bounded-file-io'
 import { PackageExportBlockedError, SessionPackageOperation } from './operation'
+import { readExportReceipt, saveExportReceipt } from './export-receipt'
 import { PackageCleanupPendingError, withPackageCleanup } from './cleanup'
 import { assertPackageCapacity, PackageCapacityError } from './capacity'
 import { withPackageTransfer } from './transfer'
@@ -188,6 +189,7 @@ export class SessionPackageDesktop {
   constructor(
     private readonly options: {
       service: SessionPackageService
+      exportReceiptProfile?: string
       translate: NativeTranslator
       withDataRootWrite: <T>(work: () => Promise<T>) => Promise<T>
       afterImport: (
@@ -350,6 +352,18 @@ export class SessionPackageDesktop {
     request: PackageOperationRequest,
     desktopCallerId?: string
   ): PackageOperationSnapshot | null | Promise<PackageOperationSnapshot | null> {
+    if (request.action === 'lookup-agent-operation') {
+      const current = this.operations.snapshot
+      if (
+        current?.agent &&
+        (!request.operationId || current.id === request.operationId) &&
+        (!request.correlationId || current.agent.correlationId === request.correlationId)
+      )
+        return current
+      return this.options.exportReceiptProfile
+        ? readExportReceipt(this.options.exportReceiptProfile, request)
+        : null
+    }
     if (request.action === 'agent-fork') {
       const { session, correlationId } = request
       const current = this.operations.snapshot
@@ -1479,6 +1493,25 @@ export class SessionPackageDesktop {
                   validateDestination: async () => signal.throwIfAborted()
                 }
               )
+              if (agent && fileDigest && this.options.exportReceiptProfile) {
+                const { id: operationId, sensitiveExportDecision } = this.operations.snapshot!
+                try {
+                  await saveExportReceipt(this.options.exportReceiptProfile, {
+                    operationId,
+                    correlationId: agent.correlationId,
+                    session: request,
+                    destinationPath: filePath,
+                    fileDigest,
+                    sensitiveExportDecision
+                  })
+                } catch (error) {
+                  this.operations.setAgentFailure('export-receipt-unconfirmed')
+                  createLogger('session-package').warn('Export receipt could not be saved', {
+                    operationId,
+                    ...diagnosticErrorFields(error)
+                  })
+                }
+              }
               this.operations.completeResult({
                 filePath,
                 ...(agent && fileDigest ? { fileDigest } : {}),

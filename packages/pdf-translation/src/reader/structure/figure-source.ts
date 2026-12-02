@@ -1,5 +1,9 @@
 import type { PdfStructureResult } from '@aipoch/pdf-structure/result'
 import { readPdfStructureEvidence } from './evidence.js'
+import { framedFigures } from '../framed-figure.js'
+import { bottomVectorFigures } from '../bottom-vector-figure.js'
+import { numberedListings } from '../numbered-listing.js'
+import { captionedContentPanels } from '../captioned-content-panels.js'
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
 import type {
   StructTreeContent,
@@ -682,6 +686,8 @@ async function graphicRegions(
   images: Rect[]
   vectors: Rect[]
   rules?: Rect[]
+  panelRules?: Rect[]
+  clips?: Rect[]
   maskRules?: Rect[]
   smallMaskRules?: Rect[]
   painted?: PaintedPath[]
@@ -691,6 +697,7 @@ async function graphicRegions(
     maskRules: Rect[] = [],
     smallMaskRules: Rect[] = [],
     vectors: Rect[] = [],
+    clips: Rect[] = [],
     painted: PaintedPath[] = [],
     filledRules: FilledRule[] = []
   // Older embedders may provide only the text extraction subset of PDFPageProxy.
@@ -747,7 +754,7 @@ async function graphicRegions(
   }
   for (let index = 0; index < list.fnArray.length; index++) {
     if (index % 1000 === 0) signal.throwIfAborted()
-    if (images.length + vectors.length > 10000) return { images: [], vectors: [] }
+    if (images.length + vectors.length + clips.length > 10000) return { images: [], vectors: [] }
     const op = list.fnArray[index],
       args = list.argsArray[index]
     if (op === ops.save || op === ops.paintFormXObjectBegin || op === ops.beginGroup) {
@@ -784,6 +791,14 @@ async function graphicRegions(
       direct = false
       const next = list.argsArray[index + 1]
       const clip = Array.isArray(next?.[1]) ? nativeRectangularPath(next[1]) : undefined
+      if (
+        clip &&
+        list.fnArray[index + 1] === ops.constructPath &&
+        next?.[0] === ops.endPath &&
+        matrix[1] === 0 &&
+        matrix[2] === 0
+      )
+        add(clip, clips)
       opaque &&=
         list.fnArray[index + 1] === ops.constructPath &&
         next?.[0] === ops.endPath &&
@@ -923,11 +938,13 @@ async function graphicRegions(
   return {
     images,
     vectors: grouped.filter((rect) => rect.width >= 0.006 && rect.height >= 0.006),
+    clips,
     painted,
     filledRules,
     maskRules,
     smallMaskRules,
-    rules: vectors.filter((rect) => rect.width >= 0.18 && rect.height < 0.006)
+    rules: vectors.filter((rect) => rect.width >= 0.18 && rect.height < 0.006),
+    panelRules: vectors.filter((r) => r.width >= 0.02 && r.height < 0.003)
   }
 }
 
@@ -3525,7 +3542,9 @@ export async function preservePdfFigureSources<T extends Pick<PdfTranslationExtr
   extraction,
   operators,
   signal,
-  skipTranslation = true
+  skipTranslation = true,
+  onReflowFigure,
+  onListingEcho
 }: {
   document: Document
   extraction: T
@@ -3533,9 +3552,12 @@ export async function preservePdfFigureSources<T extends Pick<PdfTranslationExtr
   signal: AbortSignal
   /** Preparation can annotate ownership before the user chooses a layout mode. */
   skipTranslation?: boolean
+  onReflowFigure?: (ids: readonly string[]) => void
+  onListingEcho?: (id: string, echo: string) => void
 }): Promise<T> {
   const source = extraction.source,
     preserved = new Set<string>(),
+    figureFragments = new Map<PdfTranslationFragment, Rect>(),
     nativeLiterals = new Set<string>(),
     retainedTableOwners = new Set<string>(),
     nativeFractionOwners = new Set<string>(),
@@ -3575,6 +3597,8 @@ export async function preservePdfFigureSources<T extends Pick<PdfTranslationExtr
         images,
         vectors,
         rules = [],
+        panelRules = [],
+        clips = [],
         maskRules = [],
         smallMaskRules = [],
         painted = [],
@@ -3618,6 +3642,84 @@ export async function preservePdfFigureSources<T extends Pick<PdfTranslationExtr
             caption.x + caption.width > rect.x
         )
       )
+      const content =
+        !page.rotate &&
+        typeof page.getTextContent === 'function' &&
+        typeof page.getViewport === 'function'
+          ? await page.getTextContent().catch(() => undefined)
+          : undefined
+      signal.throwIfAborted()
+      const viewport = content ? page.getViewport({ scale: 1 }) : undefined
+      const actualLabel = (f: PdfTranslationFragment): Rect | undefined => {
+        if (!content || !viewport?.convertToViewportPoint || f.items.length !== 1) return
+        const saved = f.items[0],
+          item = content.items[saved.index]
+        if (!item || !('str' in item) || item.str.trim() !== saved.text.trim() || !item.str.trim())
+          return
+        const box = nativeLabelRegion(item, content.styles[item.fontName], viewport, number)
+        if (
+          !box ||
+          Math.abs(box.x - f.rect.x) > 0.002 ||
+          !overlaps(box, f.rect, 0) ||
+          box.width >= f.rect.width
+        )
+          return
+        return { x: box.x, y: box.y, width: box.width, height: box.height }
+      }
+      const framed =
+        onReflowFigure && !page.rotate
+          ? framedFigures(units, number, captions, rules, [...vectors, ...images], actualLabel)
+          : []
+      for (const panel of framed) {
+        onReflowFigure?.(panel.ids)
+        for (const id of panel.ids) preserved.add(id)
+        for (const [f, r] of panel.corrections) figureFragments.set(f, r)
+      }
+      const tableCells =
+        onReflowFigure &&
+        content &&
+        viewport?.convertToViewportPoint &&
+        panelRules.length &&
+        units.some((u) => /^\s*t\s*a\s*b\s*l\s*e\s*\d/iu.test(u.source))
+          ? content.items.flatMap((i, index) => {
+              if (!('str' in i) || !i.str.trim()) return []
+              const r = nativeLabelRegion(i, content.styles[i.fontName], viewport, number)
+              return r ? [{ text: i.str.trim(), r, index }] : []
+            })
+          : undefined
+      const contentPanels =
+        onReflowFigure && !page.rotate
+          ? captionedContentPanels(units, number, panelRules, images, tableCells)
+          : []
+      if (onReflowFigure && !page.rotate)
+        contentPanels.push(
+          ...bottomVectorFigures(units, number, clips, vectors, painted).filter(
+            (p) =>
+              !contentPanels.some((q) => overlaps(p.rect, q.rect, 0)) &&
+              !framed.some((q) => overlaps(p.rect, q.rect, 0))
+          )
+        )
+      if (content && viewport?.convertToViewportPoint) {
+        const fonts = page.commonObjs,
+          fixed = new Map<string, boolean>()
+        for (const listing of numberedListings(content, viewport, units, number, (font) => {
+          if (!fixed.has(font))
+            fixed.set(font, Boolean(fonts?.has?.(font) && fonts.get(font)?.isMonospace === true))
+          return fixed.get(font)!
+        })) {
+          contentPanels.push(listing)
+          if (onReflowFigure) {
+            for (const [f, r] of listing.corrections) figureFragments.set(f, r)
+            for (const [id, echo] of listing.echoes) onListingEcho?.(id, echo)
+          }
+        }
+      }
+      for (const panel of contentPanels) {
+        onReflowFigure?.(panel.ids)
+        for (const id of panel.ids) preserved.add(id)
+        if (onReflowFigure && panel.corrections)
+          for (const [f, r] of panel.corrections) figureFragments.set(f, r)
+      }
       const continued =
         !page.rotate && nativeFigureSentenceContinuation(source, units, captionedVectors, number)
       if (continued && !preserved.has(continued.head.id)) {
@@ -3638,15 +3740,15 @@ export async function preservePdfFigureSources<T extends Pick<PdfTranslationExtr
       const tables = [...vectorTables, ...maskTables]
 
       if (maskTables.length) {
-        const content = await page.getTextContent()
+        const maskContent = content ?? (await page.getTextContent())
         signal.throwIfAborted()
         if (page.rotate === 0)
           for (const id of crossRuleStencilTableOwners(
             units,
             maskTables,
             number,
-            content,
-            page.getViewport({ scale: 1 })
+            maskContent,
+            viewport ?? page.getViewport({ scale: 1 })
           ))
             retainedTableOwners.add(id)
         for (const unit of units) {
@@ -3658,7 +3760,7 @@ export async function preservePdfFigureSources<T extends Pick<PdfTranslationExtr
                   fragment.pageNumber === number &&
                   contains(table.rect, fragment.rect) &&
                   fragment.rect.y > table.separator.y &&
-                  nativeObservationTableRow(fragment, content)
+                  nativeObservationTableRow(fragment, maskContent)
               )
             )
           )
@@ -3698,6 +3800,8 @@ export async function preservePdfFigureSources<T extends Pick<PdfTranslationExtr
       }
       const regions = [
         ...images,
+        ...contentPanels.map((p) => p.rect),
+        ...framed.map((panel) => panel.rect),
         ...grouped.map(({ rect }) => rect),
         ...tables.map(({ rect }) => rect),
         ...captionedVectors,
@@ -3824,19 +3928,25 @@ export async function preservePdfFigureSources<T extends Pick<PdfTranslationExtr
           page.rotate === 0 &&
           (vectorTables.length || romanTables.length || totalTables.length)
         ) {
-          const content = await page.getTextContent()
+          const tableContent = content ?? (await page.getTextContent())
           signal.throwIfAborted()
-          const viewport = page.getViewport({ scale: 1 })
+          const tableView = viewport ?? page.getViewport({ scale: 1 })
           for (const table of totalTables)
-            for (const [id, cells] of splitRomanCostTotal(units, table, number, content, viewport))
+            for (const [id, cells] of splitRomanCostTotal(
+              units,
+              table,
+              number,
+              tableContent,
+              tableView
+            ))
               splitTableRows.set(id, cells)
           for (const table of romanTables)
             for (const [id, rows] of splitCrossRowTableProse(
               units,
               table,
               number,
-              content,
-              viewport
+              tableContent,
+              tableView
             ))
               splitTableRows.set(id, rows)
           for (const table of vectorTables)
@@ -3844,8 +3954,8 @@ export async function preservePdfFigureSources<T extends Pick<PdfTranslationExtr
               units,
               table,
               number,
-              content,
-              viewport
+              tableContent,
+              tableView
             )) {
               preserved.add(id)
               if (!splitTableCells.has(id)) splitTableCells.set(id, cells)
@@ -3913,14 +4023,14 @@ export async function preservePdfFigureSources<T extends Pick<PdfTranslationExtr
       )
       const fonts = page.commonObjs
       if (markerUnits.length && typeof fonts?.has === 'function') {
-        const content = await page.getTextContent()
+        const markerContent = content ?? (await page.getTextContent())
         signal.throwIfAborted()
         for (const unit of markerUnits) {
           const dingbat = dingbatText.test(unit.source)
           const texMarker = texMarkerText.test(unit.source)
           if (
             unit.fragments[0].items.every(({ index, text }) => {
-              const item = content.items[index]
+              const item = markerContent.items[index]
               if (!item || !('str' in item) || item.str !== text || !fonts.has(item.fontName))
                 return false
               const font = fonts.get(item.fontName)
@@ -3964,6 +4074,13 @@ export async function preservePdfFigureSources<T extends Pick<PdfTranslationExtr
         ...source,
         originalRegions,
         units: source.units.flatMap((unit) => {
+          if (unit.fragments.some((f) => figureFragments.has(f)))
+            unit = {
+              ...unit,
+              fragments: unit.fragments.map((f) =>
+                figureFragments.has(f) ? { ...f, rect: figureFragments.get(f)! } : f
+              )
+            }
           const continued = figureContinuations.get(unit.id)
           if (continued) return continued
           if (restoredCaptions.has(unit.id)) {

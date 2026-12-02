@@ -22,6 +22,46 @@ import { modelFacingAppMcpToolName } from '../agent-framework/app-mcp-names'
 import { fetchOverSocket } from '../local-rpc-transport'
 import { readReviewerMcpSocketPath } from '../agent-framework/reviewer-mcp-transport'
 
+const ARTIFACT_ARGUMENT_RECOVERY =
+  'The tool did not run. Retry at most once with corrected arguments. Preserve the existing file and any producerRunId. If you cannot correct the arguments or validation still fails, use an authorized alternative only if it can attach the same file with its required provenance. Otherwise, stop and report that the file was not attached.'
+
+const isJsonObject = (value: Json | undefined): value is Record<string, Json> =>
+  !!value && typeof value === 'object' && !Array.isArray(value)
+
+// Explain the app's artifact input using public schema fields and fixed copy only.
+function artifactArgumentIssues(value: Json): { path: string; expected: string }[] {
+  if (!isJsonObject(value)) return []
+  const issues: { path: string; expected: string }[] = []
+  if (typeof value.filename !== 'string' || !value.filename) {
+    issues.push({ path: '$.filename', expected: 'a non-empty filename at the top level' })
+  }
+  const { source, literature } = value
+  if (isJsonObject(source)) {
+    if (source.kind === 'inline' && typeof source.content !== 'string') {
+      issues.push(
+        typeof source.path === 'string'
+          ? { path: '$.source.kind', expected: '"localPath" when supplying a file path' }
+          : { path: '$.source.content', expected: 'a string for an inline source' }
+      )
+    } else if (source.kind === 'localPath' && (typeof source.path !== 'string' || !source.path)) {
+      issues.push({ path: '$.source.path', expected: 'a non-empty path to the saved file' })
+    } else if (source.kind !== 'inline' && source.kind !== 'localPath') {
+      issues.push({
+        path: '$.source.kind',
+        expected: '"localPath" with path for a saved file, or "inline" with content for text'
+      })
+    }
+  }
+  if (isJsonObject(literature) && !Object.hasOwn(literature, 'citations')) {
+    issues.push({
+      path: '$.literature.citations',
+      expected:
+        'citation inputs when using literature. Omit literature for a file without citations.'
+    })
+  }
+  return issues
+}
+
 /** Connection ownership and permission UX are host policy, not package loop policy. */
 export async function connectHarnessMcp(input: {
   servers: readonly McpServer[]
@@ -128,6 +168,8 @@ export async function connectHarnessMcp(input: {
         },
         bind(definition) {
           const parameters = structuredClone(definition.inputSchema) as Record<string, Json>
+          const artifactWrite =
+            server.name === 'open-science-artifacts' && definition.name === 'write_artifact_file'
           if (schedule) {
             const properties = parameters.properties as Record<string, Json>
             delete properties.turnRef
@@ -159,7 +201,7 @@ export async function connectHarnessMcp(input: {
               const result = validate(value)
               if (!result.valid) {
                 // Expose schema-owned field names only, never raw validator text or argument values.
-                const missing: { path: string; expected: string }[] = []
+                const issues = artifactWrite ? artifactArgumentIssues(value) : []
                 const collectMissing = (
                   schema: Json,
                   input: Json,
@@ -168,27 +210,21 @@ export async function connectHarnessMcp(input: {
                 ): void => {
                   if (
                     depth > 16 ||
-                    missing.length >= 8 ||
-                    !schema ||
-                    typeof schema !== 'object' ||
-                    Array.isArray(schema) ||
-                    !input ||
-                    typeof input !== 'object' ||
-                    Array.isArray(input)
+                    issues.length >= 8 ||
+                    !isJsonObject(schema) ||
+                    !isJsonObject(input)
                   )
                     return
                   if (Array.isArray(schema.required)) {
                     for (const key of schema.required) {
-                      if (
-                        typeof key === 'string' &&
-                        !Object.hasOwn(input, key) &&
-                        missing.length < 8
-                      )
-                        missing.push({ path: `${path}.${key}`, expected: 'required field' })
+                      if (typeof key !== 'string' || Object.hasOwn(input, key)) continue
+                      const fieldPath = `${path}.${key}`
+                      if (issues.length < 8 && !issues.some(({ path }) => path === fieldPath))
+                        issues.push({ path: fieldPath, expected: 'required field' })
                     }
                   }
                   const properties = schema.properties
-                  if (properties && typeof properties === 'object' && !Array.isArray(properties)) {
+                  if (isJsonObject(properties)) {
                     for (const [key, child] of Object.entries(properties)) {
                       if (Object.hasOwn(input, key))
                         collectMissing(child, input[key], `${path}.${key}`, depth + 1)
@@ -197,9 +233,10 @@ export async function connectHarnessMcp(input: {
                 }
                 collectMissing(parameters, value, '$', 0)
                 throw new ToolValidationError(
-                  missing.length
-                    ? missing
-                    : [{ path: '$', expected: 'arguments matching the tool schema' }]
+                  issues.length
+                    ? issues
+                    : [{ path: '$', expected: 'arguments matching the tool schema' }],
+                  artifactWrite ? ARTIFACT_ARGUMENT_RECOVERY : undefined
                 )
               }
               return result.data

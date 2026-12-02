@@ -30,6 +30,15 @@ describe('sanitizeTurnOutcome forward compatibility', () => {
       {
         kind: 'interrupted',
         settledAt: 2,
+        cause: 'notebook-authority-lost',
+        failure: { category: 'session' as const, diagnostics: {} },
+        recovery: 'resume'
+      }
+    ],
+    [
+      {
+        kind: 'interrupted',
+        settledAt: 2,
         cause: 'app-restart',
         error: 'Interrupted',
         failure: { category: 'service' as const, diagnostics: {} },

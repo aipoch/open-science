@@ -13,6 +13,7 @@ export type NotebookResource = {
   group: 'kernel' | 'shell' | 'operation' | 'reproduction' | 'installer' | 'batch'
   kind?: string
   phase: 'starting' | 'running' | 'idle' | 'ready' | 'cleanup-pending'
+  activeWorkId?: string
   startedAt?: number
   laneKey?: string
   environment?: string
@@ -31,6 +32,7 @@ export type NotebookSessionResources = {
   projectId: string
   sessionId: string
   revision: string
+  activityRevision?: string
   resources: NotebookResource[]
   releaseBlockedReason?: string
   operationId?: string

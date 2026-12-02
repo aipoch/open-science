@@ -55,6 +55,57 @@ export function attachScriptAnchors({
       }
     })
   region.nativeScriptMarkers = markers
+  // A legacy font may expose the painted dash of a linked numeric range
+  // as a letter. Move the original thin glyph, not a newly typeset letter.
+  for (const marker of markers) {
+    if (marker.label !== 'e') continue
+    const [left, bottom, right, top] = marker.bounds,
+      h = top - bottom,
+      w = right - left,
+      point = sizes.get(marker.sourceIndices[0])
+    if (!(point > 0 && h > 0 && h < point * 0.13 && w > h * 5 && w < point * 1.5)) continue
+    const lo = region.anchors.find(
+        (a) =>
+          a.annotation?.internalDestination &&
+          a.sourceOffset + a.label.length === marker.sourceOffset &&
+          /^\d{1,4}$/u.test(a.label)
+      ),
+      hi = region.anchors.find(
+        (a) =>
+          a.annotation?.internalDestination &&
+          a.sourceOffset === marker.sourceOffset + 1 &&
+          /^\d{1,4}$/u.test(a.label)
+      )
+    if (
+      !lo ||
+      !hi ||
+      Number(lo.label) >= Number(hi.label) ||
+      hi.targetOffset !== lo.targetOffset + lo.label.length + 1 ||
+      lo.link.right > left + 0.1 ||
+      hi.link.left < right - 0.1 ||
+      Math.abs(lo.link.bottom - hi.link.bottom) > 0.1 ||
+      bottom < Math.max(lo.link.bottom, hi.link.bottom) ||
+      top > Math.min(lo.link.top, hi.link.top)
+    )
+      continue
+    const range = `[${lo.label}e${hi.label}]`
+    if (
+      !unit.source.startsWith(range, lo.sourceOffset - 1) ||
+      !unit.translation.startsWith(range, lo.targetOffset - 1) ||
+      unit.source.split(range).length !== 2 ||
+      unit.translation.split(range).length !== 2
+    )
+      continue
+    region.anchors.push({
+      indices: marker.sourceIndices,
+      sourceOffset: marker.sourceOffset,
+      targetOffset: hi.targetOffset - 1,
+      label: marker.label,
+      needsInlineReflow: true,
+      baseline: marker.baseline,
+      link: { left, bottom, right, top }
+    })
+  }
   region.nativeScriptBodySize = bodySize
   // Geometry-proven exponents are explicit in the admitted source (10⁵).
   // A translation may spell out the equivalent count, so those glyphs can

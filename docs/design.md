@@ -764,13 +764,15 @@ The upper-right pin toggles the current Session through the shared Session contr
   right-hand Preview panel tab and does not take over this lane.
 - Permission, credential, Ask User, and Plan surfaces overlay the ordinary composer lane and the
   transcript above it. Keep the ordinary composer and its status chrome in layout but visually and
-  interactively hidden while the overlay is open, so opening, resizing, resolving, or closing a
+  interactively hidden while the overlay is open. When a Session is waiting but its request details
+  are unavailable, keep the ordinary composer visible and inert. Mount the overlay with its content,
+  so opening, resizing, resolving, or closing a
   blocking surface never changes the message viewport height or the reader's scroll position.
 - Hide both the Notebook-chrome queue disclosure and its expanded composer rows while Permission,
   credential, Ask User, or Plan owns the lane; keep the transient queue in memory so it reappears when
   the ordinary composer returns.
 - Permission approval uses the shared bottom resize handle and replaces the ordinary composer while
-  pending. Its embedded content uses the panel's single border rather than nesting another card. The
+  pending. Its embedded content uses the panel's single border rather than nesting another card. Show the resize handle and reserve space for it only when the height can change. The
   panel can grow upward only by the amount of currently hidden scroll overflow, never beyond
   `min(70dvh, 44rem)`; content that already fits cannot be stretched into empty space. At the maximum
   height, remaining content scrolls inside the panel while the title banner and Allow/Deny action bar

@@ -125,3 +125,10 @@
 {"name":"round13-containing-name-weight-decay-institute","source":"Weight Decay Institute","text":"Weight Decay Institute","language":"Chinese","accepted":true}
 {"name":"round13-containing-name-transformer-layer-institute","source":"Transformer Layer Institute","text":"Transformer Layer Institute","language":"Chinese","accepted":true}
 {"name":"round13-containing-name-research-labs","source":"ReSeARCH Labs","text":"ReSeARCH Labs","language":"Chinese","accepted":true}
+{"name":"sample-size-calculation","source":"Sample Size Calculation","text":"样本量计算","language":"Chinese","accepted":true}
+{"name":"statistical-analyses","source":"Statistical Analyses","text":"统计分析","language":"Chinese","accepted":true}
+{"name":"early-study-termination","source":"Early Study Termination","text":"研究提前终止","language":"Chinese","accepted":true}
+{"name":"sample-size-estimation-echo","source":"Sample Size Estimation","text":"Sample Size Estimation","language":"Chinese","accepted":false,"corrected":"样本量估算"}
+{"name":"experimental-heading","source":"Experiment Completion","text":"实验完成","language":"Chinese","accepted":true}
+{"name":"ordinary-publisher-manuscript-label","source":"Author Manuscript","text":"作者手稿","language":"Chinese","accepted":true}
+{"name":"untranslated-manuscript-label","source":"Accepted Manuscript","text":"Accepted Manuscript","language":"Chinese","accepted":false,"corrected":"已接受的手稿"}

@@ -41,10 +41,11 @@ type HookHarnessProps = {
   isReady: boolean
 }
 
-const openRuntimeSettings = (): void => useSettingsStore.getState().openSettingsToPanel('runtimes')
+const openSettings = (panel: 'model' | 'runtimes'): void =>
+  useSettingsStore.getState().openSettingsToPanel(panel)
 
 const HookHarness = ({ isHydrated, isReady }: HookHarnessProps): null => {
-  useDeepLinkNavigation({ isHydrated, isReady }, openRuntimeSettings)
+  useDeepLinkNavigation({ isHydrated, isReady }, openSettings)
 
   return null
 }
@@ -94,6 +95,19 @@ describe('deep-link navigation', () => {
     expect(useSettingsStore.getState()).toMatchObject({
       isSettingsOpen: true,
       pendingSettingsIntent: { route: { panel: 'runtimes' } }
+    })
+    expect(window.location.search).toBe('?other=value')
+    expect(window.location.hash).toBe('#target')
+  })
+
+  it('opens Model settings without waiting for a Project or Session', async () => {
+    window.history.replaceState({}, '', '/?settings=model&other=value#target')
+
+    await renderHook({ isHydrated: false, isReady: false })
+
+    expect(useSettingsStore.getState()).toMatchObject({
+      isSettingsOpen: true,
+      pendingSettingsIntent: { route: { panel: 'model' } }
     })
     expect(window.location.search).toBe('?other=value')
     expect(window.location.hash).toBe('#target')

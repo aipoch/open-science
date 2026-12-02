@@ -19,6 +19,8 @@ import type { PrismaClient } from '@prisma/client'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createProjectDbClient, migrateApplicationDatabase } from '../projects/prisma-client'
+import { ManagedFileIndexRepository } from '../project-files/repository'
+import { UploadRepository } from '../uploads/repository'
 import { ImmutableInputAuthority } from '../immutable-input-authority'
 import { ManagedFileVersionService } from '../managed-file-versions/service'
 import { ArtifactProvenanceRepository } from '../artifacts/provenance-repository'
@@ -186,16 +188,30 @@ const setup = async (): Promise<NotebookInputRegistry> => {
         getClient: () => Promise.resolve(client!)
       })
     }),
-    resolveArtifactVersionIdentity: async (projectId, versionId) => {
-      const version = await client!.artifactVersion.findFirst({
-        where: {
-          id: versionId,
-          state: 'finalized',
-          artifact: { is: { projectId } }
-        },
-        select: { artifactId: true }
+    resolveVersionIdentity: async (projectId, versionId) => {
+      const catalog = new ManagedFileIndexRepository(
+        () => Promise.resolve(client!),
+        storageRoot!,
+        new ManagedFileVersionService({
+          storageRoot: storageRoot!,
+          getClient: () => Promise.resolve(client!)
+        }),
+        new UploadRepository(storageRoot!, { getClient: () => Promise.resolve(client!) })
+      )
+      const [version] = await catalog.readHostArtifactCatalog({
+        projectId,
+        versionId,
+        finalizedArtifactsOnly: true
       })
-      return version ? { sourceFileId: version.artifactId } : undefined
+      return version
+        ? {
+            sourceFileId: version.sourceFileId,
+            sourceKind:
+              version.source === 'upload'
+                ? ('upload-version' as const)
+                : ('artifact-version' as const)
+          }
+        : undefined
     }
   })
 }
@@ -236,14 +252,17 @@ describe('NotebookInputRegistry', () => {
       const dataRoot = getNotebookDataRoot(storageRoot!, request.projectId, request.appSessionId)
       const workingPath = join(dataRoot, input!.notebookPath)
       const originalPath = join(storageRoot!, storageKey)
-      const original = await stat(originalPath)
-      const working = await stat(workingPath)
+      const original = await stat(originalPath, { bigint: true })
+      const working = await stat(workingPath, { bigint: true })
+      // The worker can share an upload only when its numeric identity survives transport.
+      const maxSafeId = BigInt(Number.MAX_SAFE_INTEGER)
+      const canShareUpload = original.dev <= maxSafeId && original.ino <= maxSafeId
       expect([working.dev, working.ino]).not.toEqual([original.dev, original.ino])
       await expect(
         stat(getNotebookInputRoot(storageRoot!, request.projectId, request.appSessionId))
       ).rejects.toMatchObject({ code: 'ENOENT' })
       await registry.registerTurn({ ...request, promptMessageId: 'prompt-2' })
-      expect((await stat(workingPath)).ino).toBe(working.ino)
+      expect((await stat(workingPath, { bigint: true })).ino).toBe(working.ino)
       const location = getNotebookFileEvidenceLocation(
         storageRoot!,
         request.projectId,
@@ -290,10 +309,7 @@ describe('NotebookInputRegistry', () => {
         )
         const evidencePath = join(storageRoot!, sidecar.relations[0].generation.contentStorageKey)
         evidencePaths.push(evidencePath)
-        const evidence = await stat(evidencePath)
-        expect([evidence.dev, evidence.ino]).toEqual([original.dev, original.ino])
       }
-      // Count physical identities, not the number of activity names or their logical sizes.
       const poolPath = join(
         storageRoot!,
         'execution-file-evidence',
@@ -301,17 +317,17 @@ describe('NotebookInputRegistry', () => {
         'blobs',
         `sha256-${checksum(content)}`
       )
-      const uniqueBytes = new Map<string, number>()
-      for (const path of [originalPath, workingPath, poolPath, ...evidencePaths]) {
-        const file = await stat(path)
-        uniqueBytes.set(`${file.dev}:${file.ino}`, file.size)
+      const pool = await stat(poolPath, { bigint: true })
+      expect(pool.dev === original.dev && pool.ino === original.ino).toBe(canShareUpload)
+      expect([pool.dev, pool.ino]).not.toEqual([working.dev, working.ino])
+      for (const path of evidencePaths) {
+        const evidence = await stat(path, { bigint: true })
+        expect([evidence.dev, evidence.ino]).toEqual([pool.dev, pool.ino])
       }
-      expect([...uniqueBytes.values()].reduce((sum, size) => sum + size, 0)).toBe(
-        2 * content.length
-      )
       await chmod(workingPath, 0o644)
       await writeFile(workingPath, 'changed working input')
       await expect(readFile(originalPath, 'utf8')).resolves.toBe(content)
+      await expect(readFile(poolPath, 'utf8')).resolves.toBe(content)
       if (cleanup === 'unlink') {
         await rm(originalPath)
         for (const path of evidencePaths)
@@ -325,11 +341,13 @@ describe('NotebookInputRegistry', () => {
         expect(await client!.uploadVersion.count()).toBe(0)
         await expect(stat(originalPath)).rejects.toMatchObject({ code: 'ENOENT' })
         for (const path of [poolPath, ...evidencePaths]) {
-          expect((await stat(path)).size).toBe(0)
+          expect((await stat(path)).size).toBe(canShareUpload ? 0 : content.length)
         }
       }
       await deleteWorkingFileEvidenceProject(storageRoot!, request.projectId)
-      await expect(stat(poolPath)).rejects.toMatchObject({ code: 'ENOENT' })
+      for (const path of [poolPath, ...evidencePaths]) {
+        await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' })
+      }
       await expect(readFile(workingPath, 'utf8')).resolves.toBe('changed working input')
     }
   )
@@ -1072,6 +1090,78 @@ describe('NotebookInputRegistry', () => {
       }
     ])
   })
+
+  it('accepts an explicit native upload Version as immutable Notebook provenance', async () => {
+    const registry = await setup()
+    await createUpload({
+      projectId: 'project-1',
+      sessionId: 'source-session',
+      uploadFileId: 'csv',
+      versionId: 'csv-v1',
+      filename: 'input.csv',
+      content: 'x\n42\n'
+    })
+    const lease = await registry.openRun({
+      projectId: 'project-1',
+      appSessionId: 'active-session',
+      promptMessageId: 'prompt',
+      artifactVersionInputs: ['csv-v1', 'csv-v1']
+    })
+    expect(lease.getRunInputFiles()).toEqual([
+      expect.objectContaining({
+        sourceKind: 'upload-version',
+        sourceFileId: 'csv',
+        inputFileVersionId: 'csv-v1'
+      })
+    ])
+    const path = await lease.resolve({ sourceKind: 'upload-version', inputFileVersionId: 'csv-v1' })
+    await expect(readFile(path, 'utf8')).resolves.toBe('x\n42\n')
+    await lease.close()
+  })
+
+  it.each(['cross-project', 'deleted-session', 'unready-version', 'ambiguous-version'] as const)(
+    'rejects an explicit upload provenance input with %s ownership',
+    async (condition) => {
+      const registry = await setup()
+      await createUpload({
+        projectId: 'project-1',
+        sessionId: 'source-session',
+        uploadFileId: 'csv',
+        versionId: 'csv-v1',
+        filename: 'input.csv',
+        content: 'x\n42\n'
+      })
+      if (condition === 'deleted-session') {
+        await client!.fileOriginSession.update({
+          where: { projectId_sessionId: { projectId: 'project-1', sessionId: 'source-session' } },
+          data: { state: 'deleting', deletionOperationId: 'delete-1', retainedReviewIdsJson: '[]' }
+        })
+      }
+      if (condition === 'unready-version') {
+        await client!.uploadVersion.update({ where: { id: 'csv-v1' }, data: { state: 'staging' } })
+      }
+      if (condition === 'ambiguous-version') {
+        await createArtifact({
+          projectId: 'project-1',
+          sessionId: 'source-session',
+          artifactId: 'artifact',
+          versionId: 'csv-v1',
+          filename: 'other.csv',
+          content: 'x\n0\n'
+        })
+      }
+      await expect(
+        registry.openRun({
+          projectId: condition === 'cross-project' ? 'project-2' : 'project-1',
+          appSessionId: 'active-session',
+          promptMessageId: 'prompt',
+          artifactVersionInputs: ['csv-v1']
+        })
+      ).rejects.toThrow(
+        condition === 'ambiguous-version' ? 'ambiguous' : 'unavailable in this Project'
+      )
+    }
+  )
 
   it('fails closed when a workflow Artifact Version is unavailable in the Project', async () => {
     const registry = await setup()

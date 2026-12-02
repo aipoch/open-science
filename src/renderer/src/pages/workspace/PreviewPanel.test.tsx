@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useNavigationStore } from '@/stores/navigation-store'
 import {
   createInitialPreviewWorkbenchState,
+  createSessionArtifactsPreviewItem,
   usePreviewWorkbenchStore,
   type PreviewFileItem,
   type PreviewSourceItem,
@@ -205,6 +206,52 @@ describe('PreviewPanel', () => {
       root.render(strict ? <StrictMode>{panel}</StrictMode> : panel)
     })
   }
+
+  it('labels artifact tabs by their source session and follows renames', async () => {
+    const sessions: ChatSession[] = ['RNA analysis', 'Sample QC'].map((title, index) => ({
+      id: 'session-' + index,
+      projectId: 'default',
+      title,
+      cwd: '/workspace',
+      status: 'idle',
+      messages: [],
+      createdAt: 1,
+      updatedAt: 1
+    }))
+    const previous = useSessionStore.getState()
+    useSessionStore.setState({ sessions, selectedSessionId: sessions[1].id })
+    try {
+      const workbench = usePreviewWorkbenchStore.getState()
+      for (const session of sessions) {
+        workbench.upsertAndActivateItem(
+          createSessionArtifactsPreviewItem(session.id, session.projectId)
+        )
+      }
+      await renderPanel()
+      const tabs = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+      expect(tabs.map((tab) => tab.textContent)).toEqual([
+        'Artifacts · RNA analysis',
+        'Artifacts · Sample QC'
+      ])
+      await act(async () => {
+        useSessionStore.setState({
+          sessions: [{ ...sessions[0], title: 'RNA follow-up' }, sessions[1]]
+        })
+      })
+      expect(tabs.map((tab) => tab.title)).toEqual([
+        'Artifacts · RNA follow-up',
+        'Artifacts · Sample QC'
+      ])
+      expect(tabs[0].textContent).toBe(tabs[0].title)
+    } finally {
+      await act(async () => {
+        useSessionStore.setState({
+          sessions: previous.sessions,
+          selectedSessionId: previous.selectedSessionId
+        })
+      })
+    }
+  })
 
   it('forwards one annotation port through the desktop and fullscreen file surface', async () => {
     const annotation: Annotation = {

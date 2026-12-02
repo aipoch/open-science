@@ -12,7 +12,8 @@ export type TurnOutcome =
   | Readonly<{
       kind: 'interrupted'
       settledAt: number
-      cause: 'app-restart' | 'connection-lost' | 'terminal-commit-failed'
+      cause:
+        'app-restart' | 'connection-lost' | 'notebook-authority-lost' | 'terminal-commit-failed'
       error?: string
       failure?: ClassifiedFailure
       recovery: 'resume'

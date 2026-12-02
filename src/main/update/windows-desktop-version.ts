@@ -4,8 +4,7 @@ import { promisify } from 'node:util'
 import { basename, dirname, join } from 'node:path'
 import { installationFs } from './installation-filesystem'
 import { resolveWindowsPowerShellExecutable } from '../windows-powershell'
-import { windowsProcessStartTicks } from '../windows-process-query'
-import { isNewer, UpdateLifecycleError, type UpdateStatus } from '../../shared/update'
+import { isNewer, type UpdateStatus } from '../../shared/update'
 import { createLogger } from '@aipoch/diagnostics/node'
 import { load } from 'js-yaml'
 
@@ -59,8 +58,9 @@ $ErrorActionPreference = 'Stop'
 $file = $env:OPEN_SCIENCE_UPDATE_FILE
 $lock = [IO.File]::Open($file, 'Open', 'Read', 'Read')
 $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($file)
-if ($info.PrivateBuild -notmatch '^Open-Science stage-v1 ([1-9][0-9]*)$' -or $info.ProductVersion -ne $env:OPEN_SCIENCE_UPDATE_VERSION) { throw 'Unsupported installer' }
+if ($info.PrivateBuild -notmatch '^Open-Science stage-v1 ([1-9][0-9]*)$') { throw 'Unsupported installer' }
 $unpacked = [int64]$Matches[1] * 1024
+if ($info.ProductName -ne 'Open-Science' -or $info.ProductVersion -ne $env:OPEN_SCIENCE_UPDATE_VERSION) { throw 'Installer version mismatch' }
 $hash = [Security.Cryptography.SHA512]::Create()
 try { if ([Convert]::ToBase64String($hash.ComputeHash($lock)) -cne $env:OPEN_SCIENCE_UPDATE_SHA512) { throw 'Installer checksum changed' } } finally { $hash.Dispose() }
 $env:PSModulePath = Join-Path $PSHOME 'Modules'
@@ -173,10 +173,29 @@ async function publishWindowsDesktopVersion(
       await fs.rename(join(destination, 'ready.json'), join(destination, marker))
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      // Older desktops could leave only a timed-out scan. An explicit handoff also
+      // consumes that preparation, without making it eligible for automatic install.
+      try {
+        await fs.writeFile(join(destination, marker), JSON.stringify(receipt), {
+          flag: 'wx',
+          flush: true
+        })
+      } catch (writeError) {
+        if ((writeError as NodeJS.ErrnoException).code !== 'EEXIST') throw writeError
+      }
     }
     return true
   }
-  // A concurrent writer or an earlier launch may already have claimed this package.
+  // The SDK may download the same bytes again after the user removed its cached file.
+  // Keep an existing claim manual-only while allowing that download to become usable.
+  const claimed = await readPreparedWindowsUpdate(
+    pending,
+    receipt.executable,
+    status.current,
+    undefined,
+    'installing.json'
+  )
+  if (claimed?.sha512 === artifactSha512 && claimed.version === latest) return true
   const prepared = await readPreparedWindowsUpdate(pending, receipt.executable, status.current)
   return prepared?.sha512 === artifactSha512 && prepared.version === latest
 }
@@ -198,18 +217,22 @@ export async function readPreparedWindowsUpdate(
   pending: string,
   executable: string,
   current: string,
-  stagedDirectory?: string
+  stagedDirectory?: string,
+  markerName: 'ready.json' | 'installing.json' = 'ready.json'
 ): Promise<Prepared | undefined> {
   const infoFile = join(pending, 'update-info.json')
   if (!existsSync(infoFile)) return
   const info = JSON.parse(await fs.readFile(infoFile, 'utf8'))
   if (typeof info.sha512 !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(info.sha512)) return
   const canonical = installationFs.realpathSync.native(executable)
-  const marker = join(
-    stagedDirectory ?? join(preparedRoot(pending), preparedWindowsUpdateId(canonical, info.sha512)),
-    'ready.json'
-  )
-  if (!existsSync(marker)) return
+  const stage =
+    stagedDirectory ?? join(preparedRoot(pending), preparedWindowsUpdateId(canonical, info.sha512))
+  // Older clients renamed ready.json after an occupancy timeout. Only a manual reader
+  // may use that receipt; leave it untouched so a cold launch cannot claim it again.
+  const names =
+    markerName === 'installing.json' ? [markerName, 'scan-timed-out.json'] : [markerName]
+  const marker = names.map((name) => join(stage, name)).find(existsSync)
+  if (!marker) return
   const receipt: Prepared = JSON.parse(await fs.readFile(marker, 'utf8'))
   if (
     !sameExecutable(receipt.executable, executable) ||
@@ -223,6 +246,41 @@ export async function readPreparedWindowsUpdate(
   )
     return
   return receipt
+}
+
+// A claimed target that is still newer than the running desktop is available only on request.
+export async function readWindowsInstallerRetry(
+  current: string
+): Promise<UpdateStatus | undefined> {
+  try {
+    const pending = await pendingDirectory()
+    if (!pending) return
+    const receipt = await readPreparedWindowsUpdate(
+      pending,
+      process.execPath,
+      current,
+      undefined,
+      'installing.json'
+    )
+    if (!receipt) return
+    await exec(resolveWindowsPowerShellExecutable(), powershellArguments(verifiedScript('')), {
+      timeout: 60_000,
+      windowsHide: true,
+      env: installerEnv(pending, receipt)
+    })
+    return {
+      state: 'ready',
+      applyKind: 'restart',
+      current,
+      latest: receipt.version,
+      artifactSha512: receipt.sha512,
+      localPath: join(pending, receipt.fileName),
+      retryInstallation: true
+    }
+  } catch (error) {
+    log.warn('Could not restore cached installer', { error: String(error) })
+    return undefined
+  }
 }
 
 // The installer keeps ownership of shortcut/registry publication, recovery and the next delta
@@ -302,15 +360,71 @@ export function startWindowsUpdateSupervisor(
   })
 }
 
-function launchInstaller(pending: string, receipt: Prepared, stage: string): Promise<boolean> {
+// NSIS owns the interactive progress window and starts the successor on success. The
+// supervisor reopens the original desktop when the user cancels or replacement fails.
+const requestedInstall = String.raw`
+$parent = [Diagnostics.Process]::GetProcessById([int]$env:OPEN_SCIENCE_UPDATE_PARENT)
+$null = $parent.Handle
+[IO.File]::WriteAllText($env:OPEN_SCIENCE_UPDATE_ACK, '')
+if (!$parent.WaitForExit(30000)) { throw 'Desktop did not exit' }
+$installed = $false
+try {
+  $arguments = if ($env:OPEN_SCIENCE_UPDATE_OPERATION) { "--updated --force-run --open-science-update-operation=$env:OPEN_SCIENCE_UPDATE_OPERATION" } else { '/S --updated' }
+  $setup = Start-Process -FilePath $file -ArgumentList $arguments -PassThru
+  $lock.Dispose()
+  $setup.WaitForExit()
+  $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($env:OPEN_SCIENCE_UPDATE_SOURCE).ProductVersion
+  $installed = $version -in @($env:OPEN_SCIENCE_UPDATE_VERSION, "$env:OPEN_SCIENCE_UPDATE_VERSION.0")
+} finally {
+  if (!$installed -and $env:OPEN_SCIENCE_UPDATE_OPERATION) {
+    $next = [Diagnostics.ProcessStartInfo]::new($env:OPEN_SCIENCE_UPDATE_SOURCE, $env:OPEN_SCIENCE_UPDATE_ARGUMENTS)
+    $next.UseShellExecute = $false
+    $next.WorkingDirectory = $env:OPEN_SCIENCE_UPDATE_LAUNCH_CWD
+    $null = [Diagnostics.Process]::Start($next)
+  }
+}
+`
+
+export async function launchRequestedWindowsUpdate(
+  status: UpdateStatus,
+  operationId?: string
+): Promise<boolean> {
+  if (!status.localPath || !(await publishWindowsDesktopVersion(status, 'installing.json')))
+    return false
+  const pending = dirname(status.localPath)
+  const receipt = await readPreparedWindowsUpdate(
+    pending,
+    process.execPath,
+    status.current,
+    undefined,
+    'installing.json'
+  )
+  if (!receipt || receipt.sha512 !== status.artifactSha512 || receipt.version !== status.latest)
+    throw new Error('The cached installer changed before installation.')
+  const stage = join(
+    preparedRoot(pending),
+    preparedWindowsUpdateId(receipt.executable, receipt.sha512)
+  )
+  if (!(await launchInstaller(pending, receipt, stage, { operationId })))
+    throw new Error('Could not launch the verified Windows installer.')
+  return true
+}
+
+function launchInstaller(
+  pending: string,
+  receipt: Prepared,
+  stage: string,
+  request?: { operationId?: string }
+): Promise<boolean> {
   // CommandLineToArgvW quoting. No user arguments are evaluated as shell source.
   const args = process.argv
     .slice(1)
     .map((arg) => '"' + arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"')
     .join(' ')
-  return startWindowsUpdateSupervisor(verifiedScript(install), stage, {
+  return startWindowsUpdateSupervisor(verifiedScript(request ? requestedInstall : install), stage, {
     ...installerEnv(pending, receipt),
-    OPEN_SCIENCE_PREPARED_ID: basename(stage),
+    OPEN_SCIENCE_PREPARED_ID: request ? undefined : basename(stage),
+    OPEN_SCIENCE_UPDATE_OPERATION: request?.operationId,
     OPEN_SCIENCE_UPDATE_PARENT: String(process.pid),
     OPEN_SCIENCE_UPDATE_LAUNCH_CWD: process.cwd(),
     OPEN_SCIENCE_UPDATE_ARGUMENTS: args
@@ -346,71 +460,9 @@ export async function reclaimInstalledWindowsUpdates(
   }
 }
 
-const coldLaunchScanBudgetMs = 10_000
-const blockerCacheMs = 60_000
-
-/** A cached blocker can only defer installation. Its exit or PID reuse always requires a fresh scan. */
-export async function checkColdLaunchOccupancy(
-  stage: string,
-  check: (signal: AbortSignal) => Promise<void>
-): Promise<boolean> {
-  for (const name of await fs.readdir(stage)) {
-    const match = /^occupant-(\d+)-(\d+)$/.exec(name)
-    if (!match) continue
-    const marker = join(stage, name)
-    // A long-lived process can close its file while keeping the same PID and creation time.
-    const info = await fs.lstat(marker).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') throw error
-    })
-    if (!info) continue
-    const ageMs = Date.now() - Math.floor(info.mtimeMs)
-    if (
-      ageMs >= 0 &&
-      ageMs < blockerCacheMs &&
-      windowsProcessStartTicks(Number(match[1])) === match[2]
-    )
-      return false
-    await fs.rm(marker, { force: true })
-  }
-
-  const controller = new AbortController()
-  const timeout = Promise.withResolvers<never>()
-  const deadline = performance.now() + coldLaunchScanBudgetMs
-  // GetProcessTimes is exposed by windowsProcessStartTicks in .NET ticks since year 1.
-  const ticksAtScanStart = (BigInt(Date.now()) + 62_135_596_800_000n) * 10_000n
-  const timer = setTimeout(() => {
-    controller.abort()
-    timeout.reject(controller.signal.reason)
-  }, coldLaunchScanBudgetMs)
-  try {
-    // Only race the read-only inspection. A worker settling after cancellation cannot hand off
-    // to NSIS or hold the normal launch open while its process tree is reaped.
-    await Promise.race([check(controller.signal), timeout.promise])
-    if (!controller.signal.aborted && performance.now() < deadline) return true
-  } catch (error) {
-    if (!controller.signal.aborted && performance.now() < deadline) {
-      if (error instanceof UpdateLifecycleError && error.reason === 'installation-busy') {
-        for (const { pid } of error.recovery?.blockingProcesses ?? []) {
-          const ticks = windowsProcessStartTicks(pid)
-          // A PID reassigned since the snapshot must not pin an unrelated process to this package.
-          if (ticks && BigInt(ticks) <= ticksAtScanStart)
-            await fs.writeFile(join(stage, `occupant-${pid}-${ticks}`), '')
-        }
-      }
-      throw error
-    }
-  } finally {
-    clearTimeout(timer)
-  }
-  await fs.rename(join(stage, 'ready.json'), join(stage, 'scan-timed-out.json'))
-  log.info('Cold-launch occupancy scan timed out; manual update remains available')
-  return false
-}
-
 export async function applyPreparedWindowsUpdate(options: {
   current: string
   enabled(): Promise<boolean>
-  checkOccupancy(signal: AbortSignal): Promise<void>
 }): Promise<boolean> {
   try {
     const pending = await pendingDirectory()
@@ -426,19 +478,9 @@ export async function applyPreparedWindowsUpdate(options: {
       preparedRoot(pending),
       preparedWindowsUpdateId(receipt.executable, receipt.sha512)
     )
-    if (!(await checkColdLaunchOccupancy(stage, options.checkOccupancy))) return false
     return await launchInstaller(pending, receipt, stage)
   } catch (error) {
-    log.warn(
-      'Prepared update deferred at startup',
-      error instanceof UpdateLifecycleError
-        ? {
-            reason: error.reason,
-            detail: error.recovery?.detail,
-            blockers: error.recovery?.blockingProcesses
-          }
-        : { error: error instanceof Error ? error.message : 'Unknown error' }
-    )
+    log.warn('Prepared update deferred at startup', { error: String(error) })
     return false
   }
 }

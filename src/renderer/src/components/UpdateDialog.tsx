@@ -369,7 +369,7 @@ const LegacyUpdateDialog = ({
                       {dialogStatus.applyKind === 'restart' ? (
                         <>
                           <RefreshCw className="size-4" aria-hidden="true" />
-                          {t('Restart to update')}
+                          {dialogStatus?.retryInstallation ? t('Retry') : t('Restart to update')}
                         </>
                       ) : (
                         <>

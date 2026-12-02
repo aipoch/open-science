@@ -1,6 +1,18 @@
 import type { ProvisionPhase } from '@aipoch/environment/contracts'
 import type { ArtifactFile } from './artifacts'
-import type { NotebookLanguage } from './notebook-language-contract'
+import type {
+  NotebookBackgroundRunReceipt,
+  NotebookBackgroundRunResult,
+  NotebookKernelKind,
+  NotebookLanguage,
+  NotebookRunRecord
+} from './notebook'
+import type {
+  NotebookPendingDecision,
+  NotebookResource,
+  NotebookResourceRelease
+} from './notebook-resources'
+import type { ReplayRunIndex } from './replay'
 import type { PermissionProfileId } from './permission-profiles'
 import type { CreateProjectRequest, Project, UpdateProjectRequest } from './projects'
 import type { ReviewLifecycle, ReviewOutcome, ReviewRunNotStartedReason } from './reviewer'
@@ -13,6 +25,7 @@ import type {
   UpdateSessionConfigurationRequest
 } from './session-configuration'
 import type { DelegationPolicy, PersistedSessionStatus } from './session-persistence'
+export type { UpdateSessionArchiveRequest } from './session-persistence'
 import type { ActivePlanProjection } from './session-plan/contract'
 import type {
   TaskInteractionDecisionSource,
@@ -81,6 +94,107 @@ export type TaskNotebookRuntime = TaskNotebookRuntimeSelection & {
   enabled: boolean
   detail?: string
 }
+
+export type TaskNotebookRunListItem = Pick<
+  ReplayRunIndex,
+  | 'runId'
+  | 'cellId'
+  | 'source'
+  | 'kernelKind'
+  | 'status'
+  | 'startedAt'
+  | 'endedAt'
+  | 'rootFrameId'
+  | 'agentFrameId'
+  | 'messageBranchId'
+  | 'runtimeSegmentId'
+  | 'promptMessageId'
+  | 'truncated'
+  | 'scriptCharacters'
+  | 'detailBytes'
+  | 'environmentUnavailable'
+  | 'hasOutput'
+>
+
+export type TaskNotebookRunPage = Readonly<{
+  projectId: string
+  sessionId: string
+  branchId: string
+  items: TaskNotebookRunListItem[]
+  nextCursor?: string
+}>
+
+export type TaskNotebookOutputReference = Readonly<{
+  index: number
+  type: NotebookRunRecord['outputs'][number]['type']
+  mimeTypes?: string[]
+  deferredImageTypes?: string[]
+  truncated?: boolean
+}>
+
+export type TaskNotebookRunOutputSelection =
+  | { field: 'script' | 'stdout' | 'stderr' | 'traceback' }
+  | { field: 'output'; outputIndex: number; mimeType?: string }
+
+export type TaskNotebookRunOutputPage = Readonly<{
+  projectId: string
+  sessionId: string
+  branchId: string
+  runId: string
+  selection: TaskNotebookRunOutputSelection
+  encoding: 'text' | 'json' | 'base64'
+  offset: number
+  totalCharacters: number
+  content: string
+  nextOffset?: number
+  truncated?: boolean
+}>
+
+export type TaskNotebookRunDetail = Readonly<{
+  projectId: string
+  sessionId: string
+  branchId: string
+  runId: string
+  cellId: string
+  source: 'agent' | 'user'
+  kernelKind: NotebookKernelKind
+  status: NotebookRunRecord['status']
+  startedAt: number
+  endedAt?: number
+  script: string
+  scriptTruncated: boolean
+  stdout: string
+  stderr: string
+  traceback: string
+  outputReferences: TaskNotebookOutputReference[]
+  textTruncated: boolean
+  outputTruncated: boolean
+  truncated?: boolean
+}>
+
+export type TaskNotebookRunResult = Readonly<{
+  receipt: NotebookBackgroundRunReceipt
+  run: Omit<TaskNotebookRunDetail, 'stdout' | 'stderr' | 'traceback'> & {
+    text: Pick<NotebookRunRecord['text'], 'stdout' | 'stderr' | 'traceback'>
+  }
+  followUpDelivery?: NotebookBackgroundRunResult['followUpDelivery']
+}>
+
+/** A bounded view of one Session's local Notebook resources or a release operation. */
+export type TaskNotebookResources = Readonly<{
+  projectId: string
+  sessionId: string
+  revision?: string
+  activityRevision?: string
+  resources?: NotebookResource[]
+  pendingDecisions: NotebookPendingDecision[]
+  releases?: NotebookResourceRelease[]
+  releaseBlockedReason?: string
+  operationId?: string
+  release?: NotebookResourceRelease
+  status?: 'unconfirmed'
+  next?: [{ action: 'get_notebook_resources'; arguments: { projectId: string; sessionId: string } }]
+}>
 
 export type TaskNotebookEnvironmentRequest = TaskNotebookEnvironmentTarget &
   Readonly<{ action: 'prepare' | 'repair' }>
@@ -201,6 +315,8 @@ export type StartTaskRunRequest = {
   sessionId?: string
   cwd?: string
   notebookRuntime?: TaskNotebookRuntimeSelection
+  /** Exact existing Project upload versions attached to this turn. */
+  uploadVersionIds?: string[]
   permissionProfile?: PermissionProfileId
   /** Per-execution: deny unresolved human interactions instead of waiting. */
   permissionPrompts?: 'none'
@@ -291,6 +407,8 @@ export type TaskSessionSummary = {
   specialistId?: string
   delegationPolicy: DelegationPolicy
   pinned: boolean
+  /** Durable Session revision used for archive/restore compare-and-set updates. */
+  revision?: number
   archivedAt?: number
   createdAt: number
   updatedAt: number
@@ -412,6 +530,7 @@ export type AcquiredTaskArtifact = {
 }
 
 export type TaskApiErrorCode =
+  | 'unsupported_capability'
   | 'notebook_setup_failed'
   | 'notebook_runtime_unavailable'
   | 'notebook_continuation_expired'
@@ -422,6 +541,9 @@ export type TaskApiErrorCode =
   | 'question_already_answered'
   | 'notebook_environment_operation_conflict'
   | 'submission_conflict'
+  | 'request_id_conflict'
+  | 'project_file_upload_failed'
+  | 'compute_password_handoff_not_found'
   | 'submission_unavailable'
   | 'submission_not_found'
   | 'session_read_only'
@@ -430,6 +552,16 @@ export type TaskApiErrorCode =
   | 'project_not_found'
   | 'project_conflict'
   | 'session_not_found'
+  | 'session_branch_not_found'
+  | 'session_branch_conflict'
+  | 'session_history_cursor_stale'
+  | 'notebook_run_cursor_stale'
+  | 'notebook_run_not_found'
+  | 'notebook_output_not_found'
+  | 'notebook_resource_confirmation_required'
+  | 'notebook_resource_release_unavailable'
+  | 'notebook_release_not_found'
+  | 'unsupported_capability'
   | 'session_busy'
   | 'session_revision_conflict'
   | 'invalid_configuration'

@@ -607,6 +607,7 @@ class NotebookKernelExecutor implements NotebookExecutor {
     const owners = new Set([...this.procs.values(), ...this.pendingTeardowns.keys()])
     const processes: NotebookOwnedResource[] = Array.from(owners, (proc) => ({
       identity: proc,
+      activeWorkIdentity: proc.pending,
       group: 'kernel',
       kind: proc.kind,
       phase: this.pendingTeardowns.has(proc)

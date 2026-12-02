@@ -77,7 +77,8 @@ const readResumeRecovery = (
     recovery.kind !== 'resume-required' ||
     (recovery.cause !== 'cancelled' &&
       recovery.cause !== 'app-restart' &&
-      recovery.cause !== 'connection-lost')
+      recovery.cause !== 'connection-lost' &&
+      recovery.cause !== 'notebook-authority-lost')
   )
     return { valid: true }
   if (

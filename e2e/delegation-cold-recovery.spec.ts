@@ -73,13 +73,7 @@ test('continues a child after force quit without rewriting persisted state', asy
       interrupted.id
     )
   expect((await readAttempts())?.map(({ id }) => id)).toEqual([originalAttempt])
-  await page.getByRole('button', { name: 'Compute', exact: true }).click()
-  await page.getByRole('button', { name: 'Continue Notebook work', exact: true }).click()
-  await page
-    .getByRole('navigation', { name: 'Sessions' })
-    .getByRole('button', { name: new RegExp(PROMPT) })
-    .first()
-    .click()
+  await submitPromptViaUi(page, 'Continue the cold recovery child.')
   const result = page.getByText('Cold recovery resumed:', { exact: false })
   await expect(result).toBeVisible({ timeout: 90_000 })
   await expect(result).toContainText('continued')

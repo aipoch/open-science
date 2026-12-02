@@ -620,7 +620,32 @@ function translatedResourceLinkLabel(source, translation, label, offset, uri) {
   return null
 }
 
+// Some publishers link the figure prefix and number but print the panel letter
+// outside the hit box. Match the qualified reference, then return only its linked slice.
+export function translatedFigurePanelPrefix(source, translation, label, offset) {
+  if (!/^(?:Fig(?:ure)?\.?|[图圖])\s*\d+$/iu.test(label)) return undefined
+  const references = (text) => [
+    ...text.matchAll(
+      /(?:(\bSupplement(?:ary|al)\s+|\bSuppl\.\s*|[补補]充\s*))?((?:\bFig(?:ure)?\.?|[图圖])\s*(\d+))(?:\s*([A-Za-z](?:(?:[-–—]|e)[A-Za-z])?))?(?![A-Za-z\d])/giu
+    )
+  ]
+  const from = references(source),
+    i = from.findIndex((m) => m.index + (m[1]?.length ?? 0) === offset && m[2] === label)
+  if (i < 0 || !from[i][4]) return undefined
+  const to = references(translation)
+  if (
+    from.length !== to.length ||
+    !from.every(
+      (m, j) => Boolean(m[1]) === Boolean(to[j][1]) && m[3] === to[j][3] && m[4] === to[j][4]
+    )
+  )
+    return null
+  return { start: to[i].index + (to[i][1]?.length ?? 0), text: to[i][2] }
+}
+
 export function translatedPdfLinkLabel(source, translation, label, offset, uri) {
+  const panelPrefix = translatedFigurePanelPrefix(source, translation, label, offset)
+  if (panelPrefix !== undefined) return panelPrefix
   const pages = referenceFormatPageCount(source, translation, label, offset, uri)
   if (pages) return pages
   const keyword = translatedThesaurusKeyword(source, translation, label, offset, uri)
@@ -948,6 +973,8 @@ export function translatedPdfSpaceDatedYear(source, translation, label, offset) 
 // the entire localized collective-author marker. Hyphen glyph proof belongs to
 // the native writer: this helper accepts no control characters or invented name.
 export function translatedPdfLinkFragment(source, translation, label, offset) {
+  const panelPrefix = translatedFigurePanelPrefix(source, translation, label, offset)
+  if (panelPrefix !== undefined) return panelPrefix
   const collectiveDated = translatedCollectiveDatedFragment(source, translation, label, offset)
   if (collectiveDated !== undefined) return collectiveDated
   const spaceDated = translatedPdfSpaceDatedYear(source, translation, label, offset)
