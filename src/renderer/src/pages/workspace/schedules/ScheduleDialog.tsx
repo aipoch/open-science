@@ -224,7 +224,6 @@ function ScheduleTimeInput({
         </PopoverTrigger>
         <PopoverContent
           container={portalContainer}
-          collisionBoundary={portalContainer ?? undefined}
           align="end"
           className="flex max-h-[var(--radix-popover-content-available-height)] w-40 flex-col overflow-hidden rounded-xl p-2"
           aria-label={t('Choose time')}
@@ -759,9 +758,7 @@ function ScheduleEditor({
         <Dialog.Content
           ref={setDialogContent}
           aria-describedby={undefined}
-          className={dialogPanelClassName(
-            'flex w-[min(620px,calc(100vw-2rem))] flex-col overflow-hidden p-0'
-          )}
+          className="fixed inset-x-0 bottom-0 top-[var(--windows-titlebar-height,0px)] z-50 m-auto flex h-fit max-h-[var(--windows-content-max-height)] w-[min(620px,calc(100vw-2rem))] flex-col overflow-hidden rounded-xl border border-border bg-card p-0 text-foreground shadow-dialog outline-none"
         >
           <form
             className="flex min-h-0 flex-col"
@@ -1073,7 +1070,6 @@ function ScheduleEditor({
                               </PopoverTrigger>
                               <PopoverContent
                                 container={dialogContent}
-                                collisionBoundary={dialogContent ?? undefined}
                                 align="start"
                                 className="flex max-h-[var(--radix-popover-content-available-height)] w-[var(--radix-popover-trigger-width)] flex-col overflow-hidden p-1"
                               >
