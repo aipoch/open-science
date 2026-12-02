@@ -707,7 +707,9 @@ const taskErrorStatus = (error: TaskApiError): number => {
     error.code === 'notebook_runtime_unavailable' ||
     error.code === 'notebook_continuation_expired' ||
     error.code === 'session_read_only' ||
+    error.code === 'session_branch_conflict' ||
     error.code === 'session_history_cursor_stale' ||
+    error.code === 'notebook_run_cursor_stale' ||
     error.code === 'session_project_mismatch' ||
     error.code === 'notebook_resource_confirmation_required' ||
     error.code === 'notebook_resource_release_unavailable'

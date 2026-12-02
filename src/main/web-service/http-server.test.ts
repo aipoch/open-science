@@ -5576,6 +5576,53 @@ describe('Web preview reconnect owner contract', () => {
   })
 })
 
+it('distinguishes Notebook state conflicts from missing branches and Runs over HTTP', async () => {
+  const tasks = new HeadlessTaskApi({
+    commands: { commandNames: () => [], invoke: async () => undefined },
+    agent: {} as never
+  })
+  const getRun = vi.spyOn(tasks, 'getNotebookRun')
+  const listRuns = vi.spyOn(tasks, 'listNotebookRuns')
+  try {
+    const server = await startTestWebHttpServer({
+      host: '127.0.0.1',
+      port: 0,
+      token: 'test-token',
+      staticRoot: '/unused',
+      tasks,
+      rpc: { channels: () => [], invoke: async () => undefined },
+      bootstrap: {
+        appName: 'Open-Science',
+        appVersion: 'test',
+        configRoot: '/unused',
+        platform: 'test',
+        versions: { node: 'test' }
+      }
+    })
+    servers.push(server)
+    const base = `http://127.0.0.1:${server.port}/api/v1`
+    const headers = { authorization: 'Bearer test-token' }
+    const scope = 'projectId=project-1&branchId=branch-1'
+    const runUrl = `${base}/notebook-runs/request-1?${scope}&sessionId=session-1`
+    const listUrl = `${base}/sessions/session-1/notebook-runs?${scope}&cursor=previous`
+
+    for (const [route, method, code, status] of [
+      [runUrl, getRun, 'session_branch_conflict', 409],
+      [listUrl, listRuns, 'notebook_run_cursor_stale', 409],
+      [listUrl, listRuns, 'session_branch_not_found', 404],
+      [runUrl, getRun, 'notebook_run_not_found', 404]
+    ] as const) {
+      const message = `Notebook request returned ${code}.`
+      method.mockRejectedValueOnce(new TaskApiError(code, message))
+      const response = await fetch(route, { headers })
+      expect.soft(response.status, code).toBe(status)
+      expect(await response.json()).toEqual({ error: { code, message } })
+    }
+  } finally {
+    await tasks.dispose()
+  }
+})
+
 it('reads Notebook output pages only for an authenticated local CLI or MCP connection', async () => {
   const request = {
     projectId: 'project-1',
