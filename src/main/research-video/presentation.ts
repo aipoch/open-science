@@ -666,7 +666,7 @@ export function createResearchVideoPresentationOwner(options: {
           ...(request.mode === 'operation-replay' ? [REPLAY_RUNTIME_VERSION] : []),
           ...(request.mode === 'scene-video'
             ? [
-                'session-scene-v8',
+                'session-scene-v9',
                 SCENE_VIDEO_ALIGNMENT_ENGINE,
                 source.scene,
                 source.materials,

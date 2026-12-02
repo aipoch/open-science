@@ -206,7 +206,12 @@ describe('managed preview protocol', () => {
             published && !isolatedDesktopOrigin ? '1' : null
           )
           const policy = response.headers.get('content-security-policy')
-          if (published && isolatedDesktopOrigin) expect(policy).toBe(scenePlayerPolicy)
+          if (published)
+            expect(policy).toBe(
+              isolatedDesktopOrigin
+                ? scenePlayerPolicy
+                : scenePlayerPolicy + '; sandbox allow-scripts'
+            )
           else expect(policy).toContain("connect-src 'none'")
         }
       }

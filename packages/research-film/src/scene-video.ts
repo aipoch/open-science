@@ -656,7 +656,7 @@ export async function buildSceneVideoPlayer(options: {
     )
     .replace(
       '<!-- OPENING WORKSPACE -->',
-      '<div id="openingSession"><iframe id="openingWorkspace" tabindex="-1" sandbox="allow-same-origin"></iframe></div>'
+      '<div id="openingSession"><iframe id="openingWorkspace" tabindex="-1" sandbox="allow-scripts"></iframe></div>'
     )
     .replace('__OPENING_PRODUCT_LOGO__', dataUrl('Open-Science.svg', logo))
     .replace('__OPENING_PARTNER_LOGO__', dataUrl('AIPOCH.svg', partnerLogo))

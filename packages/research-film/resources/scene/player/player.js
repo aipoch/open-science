@@ -28,20 +28,14 @@ if (rendering) {
     for (const [index, shot] of tour.shots.entries()) {
       const end = tour.shots[index + 1]?.at ?? tour.duration
       const time = convertTime((shot.at + end) / 2, 0)
-      if (
-        shot.treatment === 'open' &&
-        workspace?.contentDocument?.querySelector('[data-film-role]')
-      ) {
+      if (shot.treatment === 'open' && tour.excerpt) {
         await window.__seek(convertTime(shot.at, 0))
-        if (!openingChat?.querySelector('[data-film-role="assistant"]'))
+        const start = await readOpeningScroll()
+        if (!start.hasAnswer)
           throw Error('The opening session chat is missing its selected answer.')
-        const start = openingChat.scrollTop
-        const availableTravel = Math.min(
-          45 * (end - shot.at),
-          chatReadingBounds(openingChat).end - openingChat.clientHeight - start
-        )
         await window.__seek(convertTime(shot.at + (end - shot.at) * 0.8, 0))
-        if (availableTravel >= 4 && openingChat.scrollTop <= start + 1)
+        const after = await readOpeningScroll()
+        if (Math.min(45 * (end - shot.at), start.room) >= 4 && after.top <= start.top + 1)
           throw Error('The opening session chat did not scroll during playback.')
       }
       if (shot.demonstrate) {
@@ -175,10 +169,9 @@ const stage = el('stage'),
   voice = el('voice'),
   workspace = el('workspace')
 const openingWorkspace = el('openingWorkspace')
-let openingChat = null
-let openingScrollRoom = 0
-let frame = el('world'),
-  aperture = null
+const frame = workspace ?? el('world')
+let aperture = null
+let openingReady = !openingWorkspace
 if (tour.title.length > 40 && tour.shots.some((shot) => shot.exhibit))
   stage.querySelector('h1').style.fontSize = '3.2cqw'
 const stageStyle = getComputedStyle(stage)
@@ -291,15 +284,21 @@ function setFraming(progress) {
     'translate(' + -x * zoom * offset + 'px,' + -y * zoom * offset + 'px) scale(' + z + ')'
 }
 
-// Measure real message text instead of the log's min-height or its bottom padding.
-function chatReadingBounds(chat) {
-  const top = chat.getBoundingClientRect().top - chat.scrollTop
-  const last = chat.querySelector('[data-film-role]:last-child > div')
-  const reply = chat.querySelector('[data-film-role="assistant"]')
-  return {
-    end: last ? last.getBoundingClientRect().bottom - top : 0,
-    reply: reply ? reply.getBoundingClientRect().top - top : 0
-  }
+// Query the opening document after its queued seek, including inside an opaque Web sandbox.
+function readOpeningScroll() {
+  return new Promise((resolve, reject) => {
+    const { port1, port2 } = new MessageChannel()
+    const timeout = setTimeout(() => {
+      port1.close()
+      reject(Error('The opening session did not report its scroll position.'))
+    }, 5000)
+    port1.onmessage = ({ data }) => {
+      clearTimeout(timeout)
+      port1.close()
+      resolve(data)
+    }
+    openingWorkspace.contentWindow.postMessage({ kind: 'read-opening-scroll' }, '*', [port2])
+  })
 }
 
 function measureOpeningChat() {
@@ -310,16 +309,6 @@ function measureOpeningChat() {
   openingWorkspace.style.transform = 'scale(' + scale + ')'
   const height = Math.ceil(panel.clientHeight / scale)
   openingWorkspace.style.height = height + 'px'
-  if (!openingChat) return
-  const { end } = chatReadingBounds(openingChat)
-  if (!end) return
-  // A short genuine exchange gets a tighter opening crop. Keep several lines visible
-  // while reserving real text for the scroll whenever the exchange is long enough.
-  const reserve = Math.min(180, Math.max(0, end - 160), end * 0.25)
-  const excess = Math.max(0, openingChat.clientHeight - (end - reserve))
-  openingWorkspace.style.height = Math.max(1, Math.floor(height - excess)) + 'px'
-  const room = Math.max(0, Math.min(end, openingChat.scrollHeight) - openingChat.clientHeight)
-  openingScrollRoom = Math.min(180, room)
 }
 
 function measureFraming() {
@@ -342,7 +331,7 @@ function measureFraming() {
   measureOpeningChat()
   if (!workspace || !aperture) return
   const viewport = stage.getBoundingClientRect(),
-    native = aperture.getBoundingClientRect()
+    native = aperture
   if (
     !native.width ||
     !native.height ||
@@ -363,9 +352,7 @@ function measureFraming() {
     fy: height / viewport.height
   }
   workspace.style.transform = 'scale(' + desktopScale + ')'
-  frame.style.width = width + 'px'
-  frame.style.height = height + 'px'
-  frame.style.transform = 'scale(' + fit + ')'
+  workspace.contentWindow.postMessage({ kind: 'scene-size', width, height, fit }, '*')
   setFraming(reveal)
   desktop.style.visibility = 'visible'
 }
@@ -539,14 +526,10 @@ function updateOpeningWorkspace({ age, scrollDuration }) {
   if (!openingWorkspace) return
   const panel = openingWorkspace.parentElement
   panel.style.setProperty('--source-in', lerp(0.64, 1, smooth(age / 0.78)))
-  if (openingChat) {
-    // Finish the last few pixels during the dolly while the panel slides out.
-    const travel = Math.min(openingScrollRoom, 45 * scrollDuration)
-    openingChat.scrollTo({
-      top: travel * smooth(age / scrollDuration),
-      behavior: 'instant'
-    })
-  }
+  openingWorkspace.contentWindow.postMessage(
+    { kind: 'opening-scroll', progress: smooth(age / scrollDuration), travel: 45 * scrollDuration },
+    '*'
+  )
 }
 
 function typeClosingLine(track, node, text, keys, age) {
@@ -960,7 +943,7 @@ function dispatch() {
     const { shot, start, cut } = state.opening
     locator.pose = framedPose(sampleCamera(shot, start, cut))
   }
-  ;(workspace ?? frame).contentWindow.postMessage(
+  frame.contentWindow.postMessage(
     {
       kind: assets.native ? 'native-tour-frame' : 'tour-frame',
       seq,
@@ -1016,7 +999,7 @@ function fail(reason) {
   el('status').textContent = reason
 }
 function enable() {
-  if (ready && !failed && frame.style.opacity === '1' && voice.readyState >= 2) {
+  if (ready && openingReady && !failed && frame.style.opacity === '1' && voice.readyState >= 2) {
     clearTimeout(startupTimer)
     if (rendering) initialized.resolve({ W: 1920, H: 1080, duration })
     play.disabled = seek.disabled = jump.disabled = false
@@ -1024,8 +1007,35 @@ function enable() {
   }
 }
 window.addEventListener('message', (event) => {
-  if (failed || !frame || event.source !== (workspace ?? frame).contentWindow || !event.data) return
   const msg = event.data
+  if (failed || !msg) return
+  if (
+    openingWorkspace &&
+    event.source === openingWorkspace.contentWindow &&
+    msg.kind === 'opening-ready'
+  ) {
+    openingReady = true
+    update(true)
+    enable()
+    return
+  }
+  if (event.source !== frame.contentWindow) return
+  if (workspace && msg.kind === 'workspace-ready') {
+    workspace.contentWindow.postMessage({ kind: 'load-scene', html: assets.scene }, '*')
+    return
+  }
+  if (workspace && msg.kind === 'workspace-layout') {
+    if (
+      ![msg.left, msg.top, msg.width, msg.height].every(Number.isFinite) ||
+      msg.width <= 0 ||
+      msg.height <= 0
+    )
+      return
+    aperture = msg
+    measureFraming()
+    update(true)
+    return
+  }
   if (assets.native && !msg.nativeTour) return
   if (msg.kind === 'tour-ready' && !ready) {
     roomOverview = msg.roomOverview === true
@@ -1138,49 +1148,11 @@ const sizeObserver = new ResizeObserver(() => {
 })
 sizeObserver.observe(stage)
 if (workspace) {
-  openingWorkspace.addEventListener('load', () => {
-    openingChat = openingWorkspace.contentDocument?.querySelector(
-      '#main-content .scrollbar-message'
-    )
-    if (openingChat) {
-      measureOpeningChat()
-      update(true)
-    }
-  })
-  workspace.addEventListener('load', () => {
-    const doc = workspace.contentDocument
-    const source = doc?.getElementById('world')
-    if (!source || source === frame) return
-    frame = source
-    aperture = doc.getElementById('labAperture')
-    // Reuse the session's two native panels without loading a second 3D scene.
-    const navigation = doc.getElementById('left-panel').outerHTML
-    const conversation = doc.getElementById('main-content').outerHTML
-    const theme = stage.dataset.tone === 'dark' ? 'dark' : ''
-    openingWorkspace.srcdoc =
-      '<!doctype html><html lang="en" class="' +
-      theme +
-      '"><head>' +
-      doc.querySelector('style').outerHTML +
-      '<style>main{display:flex;height:100dvh;overflow:hidden}#left-panel{flex:0 0 25%!important}[data-testid="conversation-composer-dock"]{display:none}</style></head>' +
-      '<body inert><main class="bg-bg-10 text-[13px] leading-normal text-text-000">' +
-      navigation +
-      conversation +
-      '</main></body></html>'
-    measureFraming()
-    const chat = doc.querySelector('[data-slot="message-scroller-viewport"]')
-    const reply = chat?.querySelector('[data-film-role="assistant"]')
-    if (reply) {
-      // Land on the answer with the end of its question still in view.
-      const bounds = chatReadingBounds(chat)
-      chat.scrollTop = Math.max(
-        0,
-        Math.min(bounds.reply - chat.clientHeight * 0.25, bounds.end - chat.clientHeight)
-      )
-    }
-    sizeObserver.observe(aperture)
-    frame.srcdoc = assets.scene
-  })
+  const theme = stage.dataset.tone === 'dark' ? 'dark' : ''
+  openingWorkspace.srcdoc = assets.workspace.replace(
+    '<html lang="en">',
+    '<html lang="en" data-opening class="' + theme + '">'
+  )
   workspace.srcdoc = assets.workspace
 } else frame.srcdoc = assets.scene
 function awaitStartup() {

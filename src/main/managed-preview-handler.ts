@@ -201,11 +201,13 @@ const createManagedPreviewProtocolHandler = (
       if (resource.mimeType.split(';', 1)[0]?.trim().toLowerCase() === 'text/html') {
         headers.set(
           'content-security-policy',
-          resource.sceneVideo && options.isolatedDesktopOrigin
-            ? scenePlayerPolicy
+          resource.sceneVideo
+            ? options.isolatedDesktopOrigin
+              ? scenePlayerPolicy
+              : scenePlayerPolicy + '; sandbox allow-scripts'
             : HTML_PREVIEW_CSP
         )
-        // The backend HTTP response stays restricted. The desktop proxy translates this marker
+        // The HTTP sandbox also isolates direct visits. The desktop proxy translates this marker
         // only when serving the verified bytes on their dedicated custom-protocol origin.
         if (resource.sceneVideo && !options.isolatedDesktopOrigin)
           headers.set(scenePreviewHeader, '1')

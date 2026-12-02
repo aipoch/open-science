@@ -23,6 +23,16 @@
       [data-film-role] ol {
         margin: 0.4em 0;
       }
+      [data-opening] main {
+        display: flex;
+        overflow: hidden;
+      }
+      [data-opening] #left-panel {
+        flex: 0 0 25% !important;
+      }
+      [data-opening] [data-testid='conversation-composer-dock'] {
+        display: none;
+      }
       #labAperture {
         position: relative;
         overflow: hidden;
@@ -1644,24 +1654,105 @@
       </main>
     </div>
     <script>
-      const scene = document.getElementById('world')
-      window.addEventListener('message', (event) => {
-        const message = event.data
-        if (!message || !scene) return
-        if (event.source === parent && ['tour-frame', 'native-tour-frame'].includes(message.kind))
-          scene.contentWindow.postMessage(message, '*')
-        if (
-          event.source === scene.contentWindow &&
-          [
-            'tour-ready',
-            'tour-painted',
-            'tour-error',
-            'tour-waiting-for-size',
-            'tour-size-restored'
-          ].includes(message.kind)
-        )
-          parent.postMessage(message, '*')
-      })
+      function chatReadingBounds(chat) {
+        const top = chat.getBoundingClientRect().top - chat.scrollTop
+        const last = chat.querySelector('[data-film-role]:last-child > div')
+        const reply = chat.querySelector('[data-film-role="assistant"]')
+        return {
+          end: last ? last.getBoundingClientRect().bottom - top : 0,
+          reply: reply ? reply.getBoundingClientRect().top - top : 0
+        }
+      }
+
+      function startOpening() {
+        const panel = document.createElement('main')
+        panel.className = 'bg-bg-10 text-[13px] leading-normal text-text-000'
+        panel.append(document.getElementById('left-panel'), document.getElementById('main-content'))
+        document.body.replaceChildren(panel)
+        document.body.inert = true
+        const chat = panel.querySelector('.scrollbar-message')
+        let room = 0
+        function measure() {
+          panel.style.height = innerHeight + 'px'
+          const { end } = chatReadingBounds(chat)
+          if (!end) return
+          const reserve = Math.min(180, Math.max(0, end - 160), end * 0.25)
+          const excess = Math.max(0, chat.clientHeight - (end - reserve))
+          panel.style.height = Math.max(1, Math.floor(innerHeight - excess)) + 'px'
+          room = Math.max(0, Math.min(180, Math.min(end, chat.scrollHeight) - chat.clientHeight))
+        }
+        measure()
+        window.addEventListener('resize', measure)
+        document.fonts.ready.then(measure)
+        window.addEventListener('message', (event) => {
+          if (event.source !== parent || !event.data) return
+          const { kind, progress, travel } = event.data
+          if (kind === 'opening-scroll' && Number.isFinite(progress) && Number.isFinite(travel))
+            chat.scrollTo({ top: Math.min(room, travel) * progress, behavior: 'instant' })
+          if (kind === 'read-opening-scroll')
+            event.ports[0]?.postMessage({
+              hasAnswer: !!chat.querySelector('[data-film-role="assistant"]'),
+              top: chat.scrollTop,
+              room
+            })
+        })
+        parent.postMessage({ kind: 'opening-ready' }, '*')
+      }
+
+      function startWorkspace() {
+        const scene = document.getElementById('world')
+        const aperture = document.getElementById('labAperture')
+        const chat = document.querySelector('[data-slot="message-scroller-viewport"]')
+        if (chat) {
+          const bounds = chatReadingBounds(chat)
+          chat.scrollTop = Math.max(
+            0,
+            Math.min(bounds.reply - chat.clientHeight * 0.25, bounds.end - chat.clientHeight)
+          )
+        }
+        new ResizeObserver(() => {
+          const { left, top, width, height } = aperture.getBoundingClientRect()
+          parent.postMessage({ kind: 'workspace-layout', left, top, width, height }, '*')
+        }).observe(aperture)
+        window.addEventListener('message', (event) => {
+          const message = event.data
+          if (!message) return
+          if (event.source === parent) {
+            if (
+              message.kind === 'load-scene' &&
+              !scene.hasAttribute('srcdoc') &&
+              typeof message.html === 'string'
+            )
+              scene.srcdoc = message.html
+            if (
+              message.kind === 'scene-size' &&
+              [message.width, message.height, message.fit].every((n) => Number.isFinite(n) && n > 0)
+            ) {
+              scene.style.width = message.width + 'px'
+              scene.style.height = message.height + 'px'
+              scene.style.transform = 'scale(' + message.fit + ')'
+            }
+            if (['tour-frame', 'native-tour-frame'].includes(message.kind))
+              scene.contentWindow.postMessage(message, '*')
+          }
+          if (
+            event.source === scene.contentWindow &&
+            [
+              'tour-ready',
+              'tour-painted',
+              'tour-error',
+              'tour-waiting-for-size',
+              'tour-size-restored'
+            ].includes(message.kind)
+          ) {
+            if (message.kind === 'tour-painted') scene.style.opacity = '1'
+            parent.postMessage(message, '*')
+          }
+        })
+        parent.postMessage({ kind: 'workspace-ready' }, '*')
+      }
+      if (document.documentElement.hasAttribute('data-opening')) startOpening()
+      else startWorkspace()
 
       // The desktop file tab keeps the extension and as many complete words as fit.
       // Measure in the workspace's own font and layout, independent of the film zoom.

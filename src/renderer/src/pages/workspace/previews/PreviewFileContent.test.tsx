@@ -1579,6 +1579,7 @@ describe('PreviewFileContent', () => {
     const frame = container.querySelector('iframe')
     expect(frame?.getAttribute('src')).toBe(url)
     expect(frame?.getAttribute('sandbox')).toBe(sandbox)
+    expect(frame?.hasAttribute('allowfullscreen')).toBe(true)
     expect(registerPreviewFrameSpy).toHaveBeenLastCalledWith(
       expect.objectContaining({ frameUrl: url, enabled: true })
     )

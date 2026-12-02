@@ -126,10 +126,9 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
   )
   const renderedFrameUrl =
     mode === 'render' && resourceState.status === 'ready' ? resourceState.resource.url : ''
-  const sceneFilm =
-    resourceState.status === 'ready' &&
-    resourceState.resource.sceneVideo === true &&
-    resourceState.resource.url.startsWith('open-science-preview://')
+  const sceneFilm = resourceState.status === 'ready' && resourceState.resource.sceneVideo === true
+  const isolatedDesktopFilm =
+    sceneFilm && resourceState.resource.url.startsWith('open-science-preview://')
   useRegisterPreviewContextMenuFrame({
     id: `html-preview:${requestKey}`,
     frameUrl: renderedFrameUrl,
@@ -516,7 +515,7 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
       <iframe
         ref={iframeRef}
         title={t('Preview of {{name}}', { name: item.name })}
-        sandbox={sceneFilm ? 'allow-scripts allow-same-origin' : 'allow-scripts'}
+        sandbox={isolatedDesktopFilm ? 'allow-scripts allow-same-origin' : 'allow-scripts'}
         allowFullScreen={sceneFilm}
         referrerPolicy="no-referrer"
         src={resourceState.resource.url}
