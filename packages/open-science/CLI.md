@@ -403,11 +403,12 @@ started preparing to replace the environment, it must finish. After completion, 
 `get_setup_status` to verify language readiness. Setup, binding approval, and actual Notebook execution
 are separate checks.
 
-If direct `execute_notebook` returns `waiting_for_user`, keep the original `requestId`. Read the
-review with `get_interaction` using the same Project and Session and show it to the user. Relay
-their choice with `respond_permission` using `source: "user_relay"`, the review's option ID,
-revision, branch, and language. Then call `get_notebook_run` with the original `requestId` and
-scope. The service holds the pending review until the user decides or the review expires.
+Both `execute_notebook` and `get_notebook_run` can return `waiting_for_user`. A first runtime
+review can appear before a Run exists. A code-risk review can appear after the Run is admitted.
+Read the review with `get_interaction` using the same Project and Session. Show the selected
+runtime or the code risks to the user. Relay their choice with `respond_permission` using
+`source: "user_relay"`, the review's option ID, revision, branch, and language. Then call
+`get_notebook_run` with the original `requestId` and scope.
 
 After a service restart, the original ID returns the saved Run, a terminal admission failure, or
 `unconfirmed` if the request was recorded before a Run or final decision existed. Resubmitting the

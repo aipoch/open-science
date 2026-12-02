@@ -1685,6 +1685,18 @@ it('returns direct Notebook review and interrupted admission through stdio and C
   })
   expect(await agent.cli('get_notebook_run', lookup)).toEqual(submitted.structuredContent)
 
+  state = { ...pending, interactionId: 'direct-notebook-permission:code-review-2' }
+  const codeReview = await agent.mcp('get_notebook_run', lookup)
+  expect(codeReview.isError).not.toBe(true)
+  expect(codeReview.structuredContent).toMatchObject({
+    result: {
+      ...state,
+      requiresUser: true,
+      next: { action: 'get_interaction', arguments: { interactionId: state.interactionId } }
+    }
+  })
+  expect(await agent.cli('get_notebook_run', lookup)).toEqual(codeReview.structuredContent)
+
   state = unconfirmed
   const recovered = await agent.mcp('get_notebook_run', lookup)
   expect(recovered.isError).not.toBe(true)

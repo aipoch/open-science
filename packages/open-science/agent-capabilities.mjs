@@ -438,7 +438,7 @@ const withNotebookReview = (result, { projectId, sessionId }) =>
           action: 'get_interaction',
           arguments: { projectId, sessionId, interactionId: result.interactionId },
           message:
-            'Show the runtime review to the user, relay the one-time decision, then query this same requestId.'
+            'Show the Notebook review to the user, relay the one-time decision, then query this same requestId.'
         }
       }
     : result
@@ -446,7 +446,7 @@ const withNotebookReview = (result, { projectId, sessionId }) =>
 registerResource(
   'execute_notebook',
   'research',
-  'Execute bounded Python or R code in the current writable Notebook kernel. First-time runtime approval can return waiting_for_user before a Run exists. Relay the exact user decision and query get_notebook_run with the original requestId. A replay of an unconfirmed request returns its saved state without executing. Imported read-only Sessions must be Forked first.',
+  'Execute bounded Python or R code in the current writable Notebook kernel. First-time runtime approval can return waiting_for_user before a Run exists. Code review can become pending after admission. Relay the exact user decision and query get_notebook_run with the original requestId. A replay of an unconfirmed request returns its saved state without executing. Imported read-only Sessions must be Forked first.',
   {
     requestId,
     projectId,

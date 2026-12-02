@@ -39,7 +39,10 @@ export function bindNotebookApprovals(
     async (request) => {
       if ((await profileFor(request)) === 'full') return true
       if (request.permissionPrompts === 'none') return false
-      return runtime().requestAppApproval(request)
+      return (
+        directNotebookExecutionScope.getStore()?.approve(request) ??
+        runtime().requestAppApproval(request)
+      )
     },
     (sessionId) => runtimeForApproval()?.pendingNotebookReviews(sessionId) ?? []
   )
@@ -49,7 +52,7 @@ export function bindNotebookApprovals(
       return true
     if (request.permissionPrompts === 'none') return false
     return (
-      directNotebookExecutionScope.getStore()?.approveRuntime(request) ??
+      directNotebookExecutionScope.getStore()?.approve(request) ??
       runtime().requestAppApproval(request)
     )
   })

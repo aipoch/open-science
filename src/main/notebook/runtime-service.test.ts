@@ -7883,7 +7883,7 @@ describe('notebook runtime service', () => {
       const receipt = await directNotebookExecutionScope.run(
         {
           branchId,
-          approveRuntime: async () => true,
+          approve: async () => true,
           assertActiveBranch: async () => {
             if (activeBranchId !== branchId) throw new Error('Session branch changed.')
           }

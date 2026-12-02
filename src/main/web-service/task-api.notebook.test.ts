@@ -12,7 +12,9 @@ import {
   type NotebookBackgroundRunResult
 } from '../../shared/notebook'
 import { createTaskCallerContext } from '../caller-context'
+import { bindNotebookApprovals } from '../composition/notebook-approvals'
 import { directNotebookExecutionScope } from '../notebook/direct-execution-approval'
+import type { NotebookExecutionApproval } from '../notebook/runtime-service'
 import type { ApplicationCommandByNameDispatcher } from '../application-command-composition-contract'
 import { HeadlessTaskApi } from './task-api'
 
@@ -217,7 +219,7 @@ describe('HeadlessTaskApi Notebook execution', () => {
       const input = { ...scope, branchId, language: 'python', code: 'print(42)' }
       const executeBackground = vi.fn(async () => {
         if (
-          !(await directNotebookExecutionScope.getStore()?.approveRuntime({
+          !(await directNotebookExecutionScope.getStore()?.approve({
             ...scope,
             title: 'Confirm Notebook kernel and environment',
             rawInput: {
@@ -319,6 +321,129 @@ describe('HeadlessTaskApi Notebook execution', () => {
     }
   )
 
+  it.each([true, false])(
+    'relays a direct code review after the Notebook Run is admitted, approved=%s',
+    async (approve) => {
+      const current = session()
+      const scope = { projectId: current.projectId, sessionId: current.id }
+      const branchId = current.conversationGraph!.frames[0]!.activeBranchId
+      const requestId = receipt.submissionIdentity
+      const lookup = { ...scope, branchId, requestId }
+      const code = 'print(42)'
+      const input = { ...scope, branchId, language: 'python', code }
+      let approveCode!: NotebookExecutionApproval
+      const originalOwner = vi.fn(async () => false)
+      bindNotebookApprovals(
+        {
+          setExecutionApproval(approve) {
+            approveCode = approve
+          },
+          setRuntimeBindingApproval: vi.fn()
+        },
+        () => ({
+          getState: () => ({ permissionProfiles: {} }) as never,
+          requestAppApproval: originalOwner,
+          pendingNotebookReviews: () => []
+        })
+      )
+      const reviewStarted = Promise.withResolvers<void>()
+      const startReview = Promise.withResolvers<void>()
+      const kernelDispatch = vi.fn()
+      let result: Promise<boolean> | undefined
+      const executeBackground = vi.fn(async () => {
+        result = startReview.promise.then(async () => {
+          const allowed = approveCode({
+            ...scope,
+            title: 'Review potentially destructive code',
+            rawInput: {
+              code,
+              notebookCodeRisk: {
+                ...scope,
+                messageBranchId: branchId,
+                runId: receipt.runId,
+                language: 'python',
+                risks: [{ operation: 'test risk', source: code, line: 1 }]
+              }
+            }
+          })
+          reviewStarted.resolve()
+          if (!(await allowed)) return false
+          kernelDispatch()
+          return true
+        })
+        return receipt
+      })
+      const api = new HeadlessTaskApi({
+        commands: commands(current),
+        agent: {
+          withSessionAvailable: async (
+            _project: string,
+            _session: string,
+            operation: () => Promise<unknown>
+          ) => operation()
+        } as never,
+        notebook: {
+          executeBackground,
+          getBackgroundRun: async () => ({
+            receipt,
+            run: { ...completedRun, status: 'queued', messageBranchId: branchId }
+          })
+        } as never
+      })
+      try {
+        await api.runWithCallerContext(
+          createTaskCallerContext({ authenticatedLocalBearer: true }),
+          async () => {
+            await expect(api.executeNotebook(requestId, input)).resolves.toEqual(receipt)
+            startReview.resolve()
+            await reviewStarted.promise
+            const review = await vi.waitFor(async () => {
+              const current = await api.getNotebookRun(lookup)
+              expect(current).toMatchObject({ requestId, status: 'waiting_for_user' })
+              return current as { interactionId: string }
+            })
+            expect(kernelDispatch).not.toHaveBeenCalled()
+            expect(originalOwner).not.toHaveBeenCalled()
+            expect(await api.listInteractions(scope)).toEqual([
+              expect.objectContaining({
+                id: review.interactionId,
+                branchId,
+                notebookReview: { kind: 'code', language: 'python' }
+              })
+            ])
+            const detail = await api.getInteraction(review.interactionId, scope)
+            expect(detail).toMatchObject({
+              request: { input: { code, runId: receipt.runId, riskCount: 1 } }
+            })
+            await expect(api.executeNotebook(requestId, input)).resolves.toEqual(review)
+            const decision = {
+              optionId: detail.actions[approve ? 0 : 1],
+              expectedRevision: detail.revision,
+              expectedBranchId: branchId,
+              expectedLanguage: 'python' as const,
+              source: 'user_relay' as const
+            }
+            await expect(
+              api.respondPermission(review.interactionId, scope, {
+                ...decision,
+                expectedBranchId: 'other-branch'
+              })
+            ).rejects.toMatchObject({ code: 'interaction_revision_conflict' })
+            await expect(
+              api.respondPermission(review.interactionId, scope, decision)
+            ).resolves.toMatchObject({ changed: true, interaction: { state: 'responded' } })
+            await expect(result).resolves.toBe(approve)
+            expect(kernelDispatch).toHaveBeenCalledTimes(approve ? 1 : 0)
+            expect(executeBackground).toHaveBeenCalledOnce()
+            expect(await api.listInteractions(scope)).toEqual([])
+          }
+        )
+      } finally {
+        await api.dispose()
+      }
+    }
+  )
+
   it('recovers an interrupted Notebook admission without reopening the approval', async () => {
     const submissionRoot = await mkdtemp(join(tmpdir(), 'osci-notebook-admission-'))
     const current = session()
@@ -328,7 +453,7 @@ describe('HeadlessTaskApi Notebook execution', () => {
     const lookup = { ...scope, branchId, requestId }
     const input = { ...scope, branchId, language: 'python', code: 'print(42)' }
     const executeBackground = vi.fn(async () => {
-      await directNotebookExecutionScope.getStore()!.approveRuntime({
+      await directNotebookExecutionScope.getStore()!.approve({
         ...scope,
         title: 'Confirm Notebook kernel and environment',
         rawInput: {

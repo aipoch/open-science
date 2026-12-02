@@ -1458,7 +1458,7 @@ class HeadlessTaskApi {
         },
         (request) => {
           const preview = notebookPermissionPreview(request)
-          return preview?.notebookReview.kind === 'runtime'
+          return preview
             ? {
                 notebookReview: preview.notebookReview,
                 request: permissionPreview(request, preview)

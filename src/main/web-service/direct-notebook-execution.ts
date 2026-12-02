@@ -52,7 +52,11 @@ type Submission = {
   declined?: boolean
   failure?: DirectNotebookExecutionStatus['code']
   finished?: Promise<void>
-  review?: { interaction: DirectInteraction; decide: (allow: boolean) => void }
+}
+type PendingReview = {
+  entry: Submission
+  interaction: DirectInteraction
+  decide: (allow: boolean) => void
 }
 
 const sameBranch = (left: SessionBranch, right: SessionBranch): boolean =>
@@ -60,11 +64,11 @@ const sameBranch = (left: SessionBranch, right: SessionBranch): boolean =>
   left.sessionId === right.sessionId &&
   left.branchId === right.branchId
 
-const status = (entry: Submission): DirectNotebookExecutionStatus => ({
+const status = (entry: Submission, review?: PendingReview): DirectNotebookExecutionStatus => ({
   requestId: entry.scope.requestId,
-  status: entry.failure ? 'failed' : entry.review ? 'waiting_for_user' : 'starting',
+  status: entry.failure ? 'failed' : review ? 'waiting_for_user' : 'starting',
   ...(entry.failure ? { code: entry.failure } : {}),
-  ...(entry.review ? { interactionId: entry.review.interaction.id } : {})
+  ...(review ? { interactionId: review.interaction.id } : {})
 })
 
 const storedStatus = (record: AdmissionRecord): DirectNotebookExecutionStatus =>
@@ -74,6 +78,9 @@ const storedStatus = (record: AdmissionRecord): DirectNotebookExecutionStatus =>
 
 export class DirectNotebookExecutions {
   private readonly entries = new Map<string, Submission>()
+  // A code review can begin after the submission has returned the durable Run receipt.
+  private readonly reviews = new Map<string, PendingReview>()
+  private disposed = false
   private readonly directory?: string
 
   constructor(profile?: string) {
@@ -128,7 +135,7 @@ export class DirectNotebookExecutions {
   }
 
   hasPendingExecution(): boolean {
-    return [...this.entries.values()].some((entry) => !entry.failure)
+    return this.reviews.size > 0 || [...this.entries.values()].some((entry) => !entry.failure)
   }
 
   submit(
@@ -139,12 +146,18 @@ export class DirectNotebookExecutions {
     assertActiveBranch: () => Promise<void>,
     projectReview: (request: AcpPermissionRequest) => ReviewProjection | undefined
   ): Promise<SubmissionResult> {
+    if (this.disposed)
+      throw new TaskRunnerError(
+        'submission_unavailable',
+        'The Notebook execution service is stopping.'
+      )
     const id = scope.requestId
-    const live = this.entries.get(id)
+    const review = this.reviews.get(id)
+    const live = review?.entry ?? this.entries.get(id)
     if (live) {
       if (live.fingerprint !== fingerprint || !sameBranch(live.scope, scope))
         throw new TaskRunnerError('submission_conflict', 'This Notebook request ID is in use.')
-      return live.started ? Promise.resolve(status(live)) : live.initial.promise
+      return live.started ? Promise.resolve(status(live, review)) : live.initial.promise
     }
     if (this.entries.size >= maxEntries) {
       const settled = Array.from(this.entries).find(([, item]) => item.failure)
@@ -229,13 +242,14 @@ export class DirectNotebookExecutions {
       {
         branchId: scope.branchId,
         assertActiveBranch,
-        approveRuntime: async (request) => {
+        approve: async (request) => {
           if (
+            this.disposed ||
             request.projectId !== scope.projectId ||
             request.sessionId !== scope.sessionId ||
             request.signal?.aborted ||
             entry.controller.signal.aborted ||
-            entry.review
+            this.reviews.has(scope.requestId)
           )
             return false
           const requestId = randomUUID()
@@ -262,12 +276,13 @@ export class DirectNotebookExecutions {
           const decision = Promise.withResolvers<boolean>()
           const settle = (allow: boolean): void => {
             signal.removeEventListener('abort', expire)
-            entry.review = undefined
+            this.reviews.delete(scope.requestId)
             decision.resolve(allow)
           }
           const expire = (): void => settle(false)
           const { projectId, sessionId, branchId } = scope
-          entry.review = {
+          const review: PendingReview = {
+            entry,
             interaction: {
               id: `${directNotebookReviewPrefix}${requestId}`,
               kind: 'permission',
@@ -283,10 +298,11 @@ export class DirectNotebookExecutions {
             },
             decide: settle
           }
+          this.reviews.set(scope.requestId, review)
           entry.reviewed = true
           signal.addEventListener('abort', expire, { once: true })
           if (signal.aborted) expire()
-          entry.initial.resolve(status(entry))
+          entry.initial.resolve(status(entry, this.reviews.get(scope.requestId)))
           return decision.promise
         }
       },
@@ -295,13 +311,14 @@ export class DirectNotebookExecutions {
   }
 
   async observe(scope: Scope): Promise<DirectNotebookExecutionStatus | undefined> {
-    const live = this.entries.get(scope.requestId)
+    const review = this.reviews.get(scope.requestId)
+    const live = review?.entry ?? this.entries.get(scope.requestId)
     const saved = live ? undefined : await this.read(scope.requestId)
     const owner = live?.scope ?? saved
     if (owner && !sameBranch(owner, scope))
       throw new TaskRunnerError('notebook_run_not_found', 'Notebook Run was not found.')
     if (live) {
-      if (live.started) return status(live)
+      if (live.started) return status(live, review)
       const result = await live.initial.promise
       return 'requestId' in result ? result : undefined
     }
@@ -309,8 +326,8 @@ export class DirectNotebookExecutions {
   }
 
   permissions(scope: SessionBranch): DirectInteraction[] {
-    return Array.from(this.entries.values()).flatMap((entry) =>
-      entry.review && sameBranch(entry.scope, scope) ? [entry.review.interaction] : []
+    return Array.from(this.reviews.values()).flatMap(({ entry, interaction }) =>
+      sameBranch(entry.scope, scope) ? [interaction] : []
     )
   }
 
@@ -319,13 +336,12 @@ export class DirectNotebookExecutions {
     scope: SessionBranch,
     response: TaskPermissionResponse
   ): Promise<TaskPermissionInteraction> {
-    const entry = Array.from(this.entries.values()).find(
-      (entry) => entry.review?.interaction.id === id && sameBranch(entry.scope, scope)
+    const review = Array.from(this.reviews.values()).find(
+      ({ entry, interaction }) => interaction.id === id && sameBranch(entry.scope, scope)
     )
-    const review = entry?.review
-    if (!entry || !review)
+    if (!review)
       throw new TaskRunnerError('interaction_not_found', 'Notebook review is no longer pending.')
-    const { interaction } = review
+    const { entry, interaction } = review
     if (
       response.source !== 'user_relay' ||
       response.expectedBranchId !== interaction.branchId ||
@@ -338,9 +354,10 @@ export class DirectNotebookExecutions {
         'Relay the user decision for this exact Notebook review.'
       )
     const allow = response.optionId === interaction.actions[0]
-    entry.declined = !allow
+    const declinedBeforeRun = !allow && interaction.notebookReview?.kind === 'runtime'
+    entry.declined = declinedBeforeRun
     review.decide(allow)
-    if (!allow) {
+    if (declinedBeforeRun) {
       await entry.finished
       if (!entry.failure)
         throw new TaskRunnerError(
@@ -358,7 +375,9 @@ export class DirectNotebookExecutions {
   }
 
   dispose(): void {
+    this.disposed = true
     for (const entry of this.entries.values()) entry.controller.abort()
     this.entries.clear()
+    for (const review of this.reviews.values()) review.decide(false)
   }
 }

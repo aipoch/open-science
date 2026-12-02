@@ -11,6 +11,6 @@ type DirectApproval = (request: {
 // Only the authenticated external execution entry point installs this per-request scope.
 export const directNotebookExecutionScope = new AsyncLocalStorage<{
   branchId: string
-  approveRuntime: DirectApproval
+  approve: DirectApproval
   assertActiveBranch: () => Promise<void>
 }>()
