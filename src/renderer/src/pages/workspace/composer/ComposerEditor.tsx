@@ -1,4 +1,4 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CircleHelp } from 'lucide-react'
 
@@ -58,7 +58,12 @@ const composerEditorClassName =
 const composerPlaceholderClassName =
   'pointer-events-none absolute inset-x-0 top-0 truncate py-1.5 pr-7 text-[15px] leading-relaxed text-muted-foreground'
 
+export type ComposerEditorHandle = {
+  flush: () => ComposerDoc | undefined
+}
+
 type ComposerEditorProps = {
+  editorHandleRef?: React.Ref<ComposerEditorHandle>
   doc: ComposerDoc
   onDocChange: (doc: ComposerDoc, caret?: ComposerCaretPosition) => void
   onSubmit: () => void
@@ -453,6 +458,7 @@ const canReceiveFocus = (root: HTMLElement): boolean =>
 // A contenteditable composer driven by a pure ComposerDoc model. External doc changes flow into the
 // DOM via applyDocToDom; user edits flow out via domToDoc. A `/` mention trigger mounts a skill popup.
 export const ComposerEditor = ({
+  editorHandleRef,
   doc,
   onDocChange,
   onSubmit,
@@ -491,6 +497,11 @@ export const ComposerEditor = ({
   // Tracks IME composition synchronously for handlers and reactively for placeholder visibility.
   const composingRef = useRef(false)
   const [isComposing, setIsComposing] = useState(false)
+  const resetComposition = useCallback((): void => {
+    if (!composingRef.current) return
+    composingRef.current = false
+    setIsComposing(false)
+  }, [])
 
   // At most one skill per message: once a chip exists, suppress the trigger so a further `/` does nothing.
   const hasSkill = doc.nodes.some((node) => node.type === 'skill')
@@ -536,6 +547,7 @@ export const ComposerEditor = ({
 
   // Different Sessions can have identical draft text and therefore reuse the same DOM token.
   useLayoutEffect(() => {
+    resetComposition()
     cancelSkillMention()
     cancelArtifactMention()
     cancelSessionMention()
@@ -543,10 +555,15 @@ export const ComposerEditor = ({
     mentionPreviewContext?.sessionId,
     mentionPreviewContext?.projectId,
     activeProjectId,
+    resetComposition,
     cancelSkillMention,
     cancelArtifactMention,
     cancelSessionMention
   ])
+
+  useLayoutEffect(() => {
+    if (disabled) resetComposition()
+  }, [disabled, resetComposition])
 
   // Read the live DOM back into a doc and notify the parent.
   const emitDocFromDom = useCallback((): void => {
@@ -575,8 +592,10 @@ export const ComposerEditor = ({
     const shouldPreserveFocus =
       focusRequest !== undefined && canReceiveFocus(root) && document.activeElement === root
     const docChanged = !nodesEqual(domToDoc(root).nodes, doc.nodes)
-    if (docChanged) applyDocToDom(root, doc)
-    else syncPastedTextAnchors(root, doc)
+    if (docChanged) {
+      applyDocToDom(root, doc)
+      resetComposition()
+    } else syncPastedTextAnchors(root, doc)
     const hasCaretRequest =
       caretRequest !== undefined && handledCaretRequestRef.current !== caretRequest.key
     if (hasCaretRequest) {
@@ -587,7 +606,7 @@ export const ComposerEditor = ({
       restoreHistoryCaretRef.current = false
       moveCaretToEnd(root)
     }
-  }, [caretRequest, doc, focusRequest])
+  }, [caretRequest, doc, focusRequest, resetComposition])
 
   // Consume each request once, including while a blocking interaction covers the composer.
   // Removing the blocker must not replay focus and open a mobile software keyboard.
@@ -626,9 +645,44 @@ export const ComposerEditor = ({
     else moveCaretToEnd(root)
   }, [restoreFocusRequest])
 
-  const handleInput = useCallback((): void => {
-    if (!composingRef.current) emitDocFromDom()
-  }, [emitDocFromDom])
+  useImperativeHandle(
+    editorHandleRef,
+    () => ({
+      flush: () => {
+        const root = editorRef.current
+        if (!root || disabled) return undefined
+        const wasComposing = composingRef.current
+        if (wasComposing) {
+          composingRef.current = false
+          setIsComposing(false)
+        }
+        const liveDoc = domToDoc(root)
+        if (!wasComposing && nodesEqual(liveDoc.nodes, doc.nodes)) return undefined
+        emitDocFromDom()
+        return domToDoc(root)
+      }
+    }),
+    [disabled, doc.nodes, emitDocFromDom]
+  )
+
+  const handleInput = useCallback(
+    (event: React.FormEvent<HTMLDivElement>): void => {
+      const nativeEvent = event.nativeEvent
+      if (
+        composingRef.current &&
+        typeof InputEvent !== 'undefined' &&
+        nativeEvent instanceof InputEvent &&
+        nativeEvent.isComposing === false &&
+        nativeEvent.inputType !== 'insertCompositionText' &&
+        nativeEvent.inputType !== 'deleteCompositionText'
+      ) {
+        composingRef.current = false
+        setIsComposing(false)
+      }
+      if (!composingRef.current) emitDocFromDom()
+    },
+    [emitDocFromDom]
+  )
 
   // Clicking an `@` mention chip opens the file in the preview workbench, like the sent-message
   // pills do. The preview surface owns loading, errors and retry; do not gate it on a separate
@@ -917,6 +971,7 @@ export const ComposerEditor = ({
       range.collapse(true)
       selection.removeAllRanges()
       selection.addRange(range)
+      resetComposition()
       emitDocFromDom()
       return
     }
@@ -930,6 +985,7 @@ export const ComposerEditor = ({
         ? insertComposerClipboardFragmentAtCaret(root, internalFragment)
         : []
       if (root && pastedTextNodes.length > 0) {
+        resetComposition()
         onLongTextPaste(domToDoc(root), pastedTextNodes, undoCaretRef.current)
         undoCaretRef.current = undefined
       }
@@ -947,11 +1003,15 @@ export const ComposerEditor = ({
           text
         }
         if (root && insertPastedTextAtCaret(root, node)) {
+          resetComposition()
           onLongTextPaste(domToDoc(root), node, undoCaretRef.current)
           undoCaretRef.current = undefined
         }
       } else {
-        if (root && insertPlainTextAtCaret(root, text)) emitDocFromDom()
+        if (root && insertPlainTextAtCaret(root, text)) {
+          resetComposition()
+          emitDocFromDom()
+        }
       }
     }
   }
@@ -1078,6 +1138,12 @@ export const ComposerEditor = ({
           composingRef.current = false
           setIsComposing(false)
           emitDocFromDom()
+        }}
+        onBlur={() => {
+          if (!composingRef.current) return
+          composingRef.current = false
+          setIsComposing(false)
+          if (!disabled) emitDocFromDom()
         }}
       />
       <div
