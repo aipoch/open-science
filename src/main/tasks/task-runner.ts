@@ -19,6 +19,7 @@ import {
 import type { ArtifactVersionDescriptor } from '../../shared/artifact-provenance'
 import type {
   ArtifactFile,
+  ArtifactReference,
   FinalizeRunArtifactsRequest,
   FinalizeRunArtifactsResult,
   ResolveArtifactVersionDescriptorsRequest
@@ -38,6 +39,7 @@ import {
   PROJECT_DESCRIPTION_MAX_LENGTH,
   PROJECT_NAME_MAX_LENGTH,
   type Project,
+  type UpdateProjectArchiveRequest,
   type UpdateProjectRequest
 } from '../../shared/projects'
 import {
@@ -67,7 +69,9 @@ import {
   type PersistedArtifact,
   type PersistedChatMessage,
   type PersistedChatSession,
+  type UpdateSessionArchiveRequest,
   type PersistedMessageImage,
+  type SaveSessionOptions,
   type PersistedToolActivity,
   type SettleTaskSessionCompletionRequest,
   type StageTaskSessionCompletionRequest
@@ -112,6 +116,7 @@ import {
   type TaskContinuationTracker
 } from '../../shared/task-continuation'
 import { TaskRunnerError } from './task-runner-error'
+import { switchSessionBranch, type SwitchSessionBranchResult } from './session-branch'
 
 const log = createLogger('task-runner')
 
@@ -127,6 +132,7 @@ type TaskProjectPort = {
   list(): Promise<Project[]>
   create(request: CreateTaskProjectRequest): Promise<Project>
   update?(request: UpdateProjectRequest): Promise<Project>
+  updateArchive?(request: UpdateProjectArchiveRequest): Promise<Project>
 }
 
 type TaskSessionReadRequest = {
@@ -141,7 +147,7 @@ type TaskSessionPort = {
   ): Promise<{ session: PersistedChatSession; artifact: PersistedArtifact } | undefined>
   list(): Promise<PersistedChatSession[]>
   get?(request: TaskSessionReadRequest): Promise<PersistedChatSession | undefined>
-  save(session: PersistedChatSession): Promise<PersistedChatSession>
+  save(session: PersistedChatSession, options?: SaveSessionOptions): Promise<PersistedChatSession>
   bindSession(request: BindTaskSessionRequest): Promise<PersistedChatSession>
   admitTurn(request: AdmitTaskSessionTurnRequest): Promise<PersistedChatSession>
   stageCompletion(request: StageTaskSessionCompletionRequest): Promise<PersistedChatSession>
@@ -151,6 +157,7 @@ type TaskSessionPort = {
     session: PersistedChatSession,
     expectedRevision: number
   ): Promise<PersistedChatSession>
+  updateArchive?(request: UpdateSessionArchiveRequest): Promise<PersistedChatSession>
   setDelegationPolicy(projectId: string, sessionId: string, policy: DelegationPolicy): Promise<void>
 }
 
@@ -210,6 +217,7 @@ type TaskAgentCreateSessionRequest = {
 
 type TaskAgentResumeSessionRequest = {
   otelTraces?: true
+  resetContext?: true
   sessionId: string
   providerSessionId?: string
   providerContinuityToken?: string
@@ -234,6 +242,7 @@ type TaskAgentPromptRequest = {
   provenanceContext: AgentTurnProvenanceContext
   text: string
   notebookRuntime?: StartTaskRunRequest['notebookRuntime']
+  uploadReferences?: ArtifactReference[]
   notebookContinuation?: NotebookTaskContinuationOperation
   turnIntent?: 'plan-first'
   skillIds?: string[]
@@ -324,6 +333,10 @@ type TaskRunnerDependencies = {
   reviewer: TaskReviewerPort
   computePreferences: TaskComputePreferencePort
   settings: TaskSettingsPort
+  resolveUploadReference?(
+    projectId: string,
+    versionId: string
+  ): Promise<ArtifactReference | undefined>
   isSessionBusy?: (projectId: string, sessionId: string) => boolean
   runWithLifecycleContext<Result>(operation: () => Result): Result
   runJournal?: TaskRunJournal
@@ -640,7 +653,15 @@ const selectTaskHistoryMessages = (session: PersistedChatSession): PersistedChat
   for (const messageId of cutoffMessageIds) {
     const index = session.messages.findIndex((message) => message.id === messageId)
     // A stale recovery reference must not turn an interrupted prompt into replay history.
-    if (index < 0) return []
+    if (index < 0) {
+      // A confirmed branch change can leave a cutoff on the previous branch.
+      if (
+        session.branchContextResetRequired &&
+        session.conversationGraph?.messages.some(({ id }) => id === messageId)
+      )
+        continue
+      return []
+    }
     cutoffIndex = Math.min(cutoffIndex, index)
   }
 
@@ -687,6 +708,7 @@ const summarizeSession = (session: PersistedChatSession): TaskSessionSummary => 
   specialistId: session.specialistId,
   delegationPolicy: session.delegationPolicy === 'deny' ? 'deny' : 'allow',
   pinned: session.pinned === true,
+  ...(session.revision !== undefined ? { revision: session.revision } : {}),
   archivedAt: session.archivedAt,
   createdAt: session.createdAt,
   updatedAt: session.updatedAt,
@@ -707,6 +729,7 @@ const projectTaskProjection = (project: Project): TaskProject => ({
   isExample: project.isExample,
   ...(project.pinned ? { pinned: true } : {}),
   ...(project.archivedAt ? { archivedAt: project.archivedAt } : {}),
+  ...(project.archiveRevision !== undefined ? { archiveRevision: project.archiveRevision } : {}),
   createdAt: project.createdAt,
   updatedAt: project.updatedAt,
   hasAgentContext: Boolean(project.agentContext?.trim())
@@ -914,6 +937,10 @@ class TaskRunner {
     return () => this.progressListeners.delete(listener)
   }
 
+  hasActiveWork(): boolean {
+    return this.activeRunBySession.size > 0
+  }
+
   resolveActiveRun(sessionId: string, promptMessageId?: string): TaskRunIdentity | undefined {
     const runId = this.activeRunBySession.get(sessionId)
     const run = runId ? this.runs.get(runId) : undefined
@@ -922,8 +949,11 @@ class TaskRunner {
     return { runId: run.id, sessionId: run.sessionId, projectId: run.projectId }
   }
 
-  async listProjects(): Promise<TaskProject[]> {
-    return (await this.dependencies.projects.list()).map(projectTaskProjection)
+  async listProjects(options: { includeArchived?: boolean } = {}): Promise<TaskProject[]> {
+    const projects = await this.dependencies.projects.list()
+    return projects
+      .filter((project) => options.includeArchived === true || project.archivedAt === undefined)
+      .map(projectTaskProjection)
   }
 
   async createProject(request: CreateTaskProjectRequest): Promise<TaskProject> {
@@ -1027,15 +1057,108 @@ class TaskRunner {
     }
   }
 
-  async listSessions(projectId?: string): Promise<TaskSessionSummary[]> {
+  async updateProjectArchive(request: UpdateProjectArchiveRequest): Promise<TaskProject> {
+    if (
+      !request ||
+      typeof request.id !== 'string' ||
+      !request.id.trim() ||
+      typeof request.archived !== 'boolean' ||
+      !Number.isSafeInteger(request.expectedArchiveRevision) ||
+      request.expectedArchiveRevision < 0
+    ) {
+      throw new TaskRunnerError('invalid_request', 'Invalid Project archive update.')
+    }
+    if (!this.dependencies.projects.updateArchive) {
+      throw new Error('Project archive is unavailable.')
+    }
+    try {
+      return projectTaskProjection(await this.dependencies.projects.updateArchive(request))
+    } catch (error) {
+      if (error instanceof Error && error.message === 'Project archive state changed elsewhere.') {
+        throw new TaskRunnerError(
+          'project_conflict',
+          'Project archive state changed elsewhere. Refresh it and try again.'
+        )
+      }
+      if (error instanceof Error && error.message === 'Project not found.') {
+        throw new TaskRunnerError('project_not_found', error.message)
+      }
+      if (error instanceof Error && error.message.includes('Finish or stop')) {
+        throw new TaskRunnerError('project_conflict', error.message)
+      }
+      throw error
+    }
+  }
+
+  async listSessions(
+    projectId?: string,
+    options: { includeArchived?: boolean } = {}
+  ): Promise<TaskSessionSummary[]> {
     const sessions = await this.dependencies.sessions.list()
-    if (!projectId) return sessions.map(summarizeSession)
+    const visible = sessions.filter(
+      (session) => options.includeArchived === true || session.archivedAt === undefined
+    )
+    if (!projectId) return visible.map(summarizeSession)
     const resolved = await this.resolveProject(projectId)
-    return sessions.filter((session) => session.projectId === resolved.id).map(summarizeSession)
+    return visible.filter((session) => session.projectId === resolved.id).map(summarizeSession)
+  }
+
+  async updateSessionArchive(request: UpdateSessionArchiveRequest): Promise<TaskSessionSummary> {
+    if (
+      !request ||
+      typeof request.projectId !== 'string' ||
+      !request.projectId.trim() ||
+      typeof request.sessionId !== 'string' ||
+      !request.sessionId.trim() ||
+      typeof request.archived !== 'boolean' ||
+      !Number.isSafeInteger(request.expectedRevision) ||
+      request.expectedRevision < 0
+    ) {
+      throw new TaskRunnerError('invalid_request', 'Invalid Session archive update.')
+    }
+    const session = await this.findSession(request.sessionId, request.projectId)
+    if (session.packageOrigin) {
+      throw new TaskRunnerError('session_read_only', 'Imported Session is read-only.')
+    }
+    if (!this.dependencies.sessions.updateArchive) {
+      throw new Error('Session archive is unavailable.')
+    }
+    try {
+      return summarizeSession(await this.dependencies.sessions.updateArchive(request))
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('read-only')) {
+        throw new TaskRunnerError('session_read_only', error.message)
+      }
+      if (error instanceof Error && error.message.includes('revision conflict')) {
+        throw new TaskRunnerError('session_revision_conflict', error.message)
+      }
+      if (error instanceof Error && error.message.includes('Finish or stop')) {
+        throw new TaskRunnerError('session_busy', error.message)
+      }
+      if (error instanceof Error && error.message === 'Session not found.') {
+        throw new TaskRunnerError('session_not_found', error.message)
+      }
+      if (error instanceof Error && error.message.includes('archived Project')) {
+        throw new TaskRunnerError('project_archived', error.message)
+      }
+      throw error
+    }
   }
 
   async getSession(sessionId: string, projectId?: string): Promise<TaskSessionSummary> {
     return summarizeSession(await this.findSession(sessionId, projectId))
+  }
+
+  switchSessionBranch(request: unknown): Promise<SwitchSessionBranchResult> {
+    return switchSessionBranch(
+      (sessionId, projectId) => this.findSession(sessionId, projectId),
+      (session, options) => this.dependencies.sessions.save(session, options),
+      (session) =>
+        this.activeRunBySession.has(session.id) ||
+        this.dependencies.isSessionBusy?.(session.projectId, session.id) === true,
+      this.dependencies.now,
+      request
+    )
   }
 
   async ensureSessionAttached(sessionId: string): Promise<PersistedChatSession> {
@@ -1500,6 +1623,17 @@ class TaskRunner {
       request.cwd === undefined ? undefined : await canonicalizeTaskWorkingDirectory(request.cwd)
     let normalizedRequest: StartTaskRunRequest = cwd === undefined ? request : { ...request, cwd }
 
+    const versions = request.uploadVersionIds
+    if (
+      versions !== undefined &&
+      (!Array.isArray(versions) ||
+        versions.length < 1 ||
+        versions.length > 16 ||
+        versions.some((id) => typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,256}$/u.test(id)) ||
+        new Set(versions).size !== versions.length)
+    ) {
+      throw new TaskRunnerError('invalid_request', 'Supply 1–16 unique exact upload version IDs.')
+    }
     const project = await this.resolveProject(request.project)
     if (project.archivedAt !== undefined) {
       throw new TaskRunnerError('project_archived', archiveAvailabilityMessage('project-archived'))
@@ -1629,6 +1763,25 @@ class TaskRunner {
         )
       }
     }
+    const uploadReferences =
+      versions &&
+      (await Promise.all(
+        versions.map(async (versionId) => {
+          const resolve = this.dependencies.resolveUploadReference
+          if (!resolve)
+            throw new TaskRunnerError(
+              'unsupported_capability',
+              'Run upload inputs are unavailable.'
+            )
+          const reference = await resolve(project.id, versionId)
+          if (!reference)
+            throw new TaskRunnerError(
+              'invalid_request',
+              'An uploaded file version is unavailable in the selected Project.'
+            )
+          return reference
+        })
+      ))
     const userMessageId = this.dependencies.createId()
     const runId = this.dependencies.createId()
     if (existing) this.reserveSession(existing.id, runId)
@@ -1763,7 +1916,8 @@ class TaskRunner {
       prepared.contextReset,
       prepared.resumeFallback,
       prepared.persistOnPromptAdmission,
-      continuation
+      continuation,
+      uploadReferences
     ).finally(() => {
       this.releaseSession(session.id, runId)
       if (run.status !== 'running') this.publishProgress(run, run.status)
@@ -2307,11 +2461,13 @@ class TaskRunner {
     if (existing && request.computeHostIds !== undefined && !request.otelTraces) {
       existing = await this.dependencies.computePreferences.set(existing.id, request.computeHostIds)
     }
+    const branchContextReset = existing?.branchContextResetRequired === true
     let sessionInfo: TaskAgentSession
 
     if (existing) {
       const attachedSessionIds = await this.dependencies.agent.listAttachedSessionIds()
       if (
+        !branchContextReset &&
         attachedSessionIds.includes(existing.id) &&
         !existing.agentConfiguration &&
         !existing.agentBackendId
@@ -2336,6 +2492,7 @@ class TaskRunner {
       } else {
         sessionInfo = await this.dependencies.agent.resumeSession({
           ...(request.otelTraces ? { otelTraces: true } : {}),
+          ...(branchContextReset ? { resetContext: true } : {}),
           sessionId: existing.id,
           cwd: existing.cwd,
           projectId: project.id,
@@ -2392,7 +2549,8 @@ class TaskRunner {
       const providerContinuityToken = sessionInfo.providerContinuityToken
       const agentConfiguration = sessionInfo.agentConfiguration ?? existing.agentConfiguration
       const persistedPermissionProfile = request.permissionProfile ?? existing.permissionProfile
-      const needsHistoryReplay = sessionInfo.contextReset === true && !existing.pendingHistoryReplay
+      const reset = branchContextReset || sessionInfo.contextReset === true
+      const needsHistoryReplay = reset && !existing.pendingHistoryReplay
       const setupChanged =
         cwd !== existing.cwd ||
         persistedPermissionProfile !== existing.permissionProfile ||
@@ -2405,7 +2563,10 @@ class TaskRunner {
       if (setupChanged) {
         // Provider resume has already happened, even if prompt admission later rejects.
         // Persist only its binding onto the latest Session under the existing write queue.
-        existing = await this.dependencies.sessions.bindSession({
+        const selected =
+          existing.conversationGraph ??
+          materializeSessionConversationGraph(existing).conversationGraph
+        const bound = await this.dependencies.sessions.bindSession({
           session: {
             id: existing.id,
             projectId: existing.projectId,
@@ -2418,8 +2579,21 @@ class TaskRunner {
             agentConfiguration,
             updatedAt: now
           },
-          contextReset: sessionInfo.contextReset === true
+          contextReset: reset
         })
+        const current =
+          bound.conversationGraph ?? materializeSessionConversationGraph(bound).conversationGraph
+        if (
+          current.activeFrameId !== selected.activeFrameId ||
+          current.frames.find(({ id }) => id === current.activeFrameId)?.activeBranchId !==
+            selected.frames.find(({ id }) => id === selected.activeFrameId)?.activeBranchId
+        ) {
+          throw new TaskRunnerError(
+            'session_branch_conflict',
+            'The active conversation branch changed before Task prompt admission.'
+          )
+        }
+        existing = bound
       }
     }
 
@@ -2488,7 +2662,9 @@ class TaskRunner {
       delete session.resumeRecovery
     }
 
-    const contextReset = Boolean(sessionInfo.contextReset || existing?.pendingHistoryReplay)
+    const contextReset = Boolean(
+      branchContextReset || sessionInfo.contextReset || existing?.pendingHistoryReplay
+    )
     let sessionToCommit = session
     if (existing) {
       const currentGraph = materializeSessionConversationGraph(existing).conversationGraph
@@ -2545,7 +2721,8 @@ class TaskRunner {
     contextReset?: boolean,
     resumeFallback?: TaskAgentPromptRequest['resumeFallback'],
     persistOnPromptAdmission = false,
-    notebookContinuation?: Omit<NotebookTaskContinuationOperation, 'assertCurrent'>
+    notebookContinuation?: Omit<NotebookTaskContinuationOperation, 'assertCurrent'>,
+    uploadReferences?: ArtifactReference[]
   ): Promise<void> {
     let promptError: unknown
     let admissionPersistenceError: unknown
@@ -2568,6 +2745,7 @@ class TaskRunner {
           promptMessageId,
           provenanceContext,
           text: prompt,
+          ...(uploadReferences ? { uploadReferences } : {}),
           ...(request.notebookRuntime ? { notebookRuntime: request.notebookRuntime } : {}),
           ...(notebookContinuation
             ? {

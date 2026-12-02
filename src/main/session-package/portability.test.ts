@@ -2,7 +2,7 @@ import { initDataRoot } from '../storage-root'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { c as createTar } from 'tar'
+import { c as createTar, x as extractTar } from 'tar'
 import { afterEach, expect, it, vi } from 'vitest'
 import { sha256 } from '../artifacts/provenance-canonical'
 import { packageNativeTables } from './native-snapshot'
@@ -291,6 +291,13 @@ it.each([
       const origin = await service.readOrigin(imported)
       const forwarded = join(target.storageRoot, '再次 导出.science')
       await service.exportTo(imported, forwarded)
+      const forwardedDocs = join(target.storageRoot, 'forwarded-docs')
+      await mkdir(forwardedDocs)
+      await extractTar({ cwd: forwardedDocs, file: forwarded }, ['README.md'])
+      const forwardedReadme = await readFile(join(forwardedDocs, 'README.md'))
+      expect(forwardedReadme.toString('utf8')).toContain(
+        'https://github.com/aipoch/open-science#open-a-science-package-with-an-agent'
+      )
       const next = await createProvenanceTestFixture()
       const receiver = new SessionPackageService({
         storageRoot: next.storageRoot,
@@ -305,7 +312,11 @@ it.each([
           ...origin.sourceManifest,
           requiredFeatures: ['ro-crate'],
           inventory: [
-            ...origin.sourceManifest.inventory,
+            ...origin.sourceManifest.inventory.map((entry) =>
+              entry.path === 'README.md'
+                ? { ...entry, sizeBytes: forwardedReadme.length, checksum: sha256(forwardedReadme) }
+                : entry
+            ),
             expect.objectContaining({ path: 'ro-crate-metadata.json', kind: 'metadata' })
           ]
         })

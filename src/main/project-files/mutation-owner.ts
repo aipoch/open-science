@@ -197,11 +197,70 @@ class ProjectFilesMutationOwner {
           acceptedFiles.push(file)
         }
 
+        // Direct CLI/MCP publication creates a Project file without adding a conversation message.
+        // Preserve those active native rows across Session saves. Message-owned uploads still follow
+        // their references, and a deletion marker is never treated as an independent publication.
+        const independentCandidates = existingRows.filter(
+          (row) =>
+            row.source === 'upload' &&
+            row.messageId === null &&
+            row.deletedAt === null &&
+            row.deleteOperationId === null &&
+            !retainedSeqs.has(row.seq)
+        )
+        const independentIds = new Set<string>()
+        if (independentCandidates.length) {
+          const [origin, sync, deletion, uploads] = await Promise.all([
+            tx.fileOriginSession.findUnique({
+              where: {
+                projectId_sessionId: { projectId: session.projectId, sessionId: session.id }
+              }
+            }),
+            tx.managedFileSessionSync.findUnique({
+              where: {
+                projectId_sessionId: { projectId: session.projectId, sessionId: session.id }
+              }
+            }),
+            tx.projectDeletionIntent.findUnique({ where: { projectId: session.projectId } }),
+            tx.uploadFile.findMany({
+              where: {
+                projectId: session.projectId,
+                sessionId: session.id,
+                id: { in: independentCandidates.map((row) => row.sourceFileId) }
+              },
+              include: { currentVersion: true }
+            })
+          ])
+          if (
+            origin?.state === 'active' &&
+            !origin.deletedAt &&
+            !origin.deletionOperationId &&
+            !sync?.deletedAt &&
+            !sync?.deleteOperationId &&
+            !deletion
+          ) {
+            for (const upload of uploads) {
+              if (
+                upload.currentVersion?.state === 'ready' &&
+                upload.currentVersion.originKind !== 'legacy'
+              )
+                independentIds.add(`${upload.id}:${upload.currentVersion.id}`)
+            }
+          }
+        }
+
         // A partial scan cannot prove that an existing row was removed from the session. Preserve the
         // last readable projection while still committing newly readable files from this attempt.
-        const preservedRows = hasIncompleteFiles
-          ? existingRows.filter((row) => row.deletedAt === null && !retainedSeqs.has(row.seq))
-          : []
+        const preservedRows = existingRows.filter(
+          (row) =>
+            row.deletedAt === null &&
+            !retainedSeqs.has(row.seq) &&
+            (hasIncompleteFiles ||
+              (row.source === 'upload' &&
+                row.messageId === null &&
+                row.deleteOperationId === null &&
+                independentIds.has(`${row.sourceFileId}:${row.sourceVersionId}`)))
+        )
         for (const row of preservedRows) {
           retainedSeqs.add(row.seq)
           retainedSources.set(row.seq, row.source as ProjectFileSource)

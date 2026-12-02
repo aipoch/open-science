@@ -1355,6 +1355,7 @@ class NotebookShellProcessAdapter implements NotebookShellProcess {
       const processIdentity = session.monitoredProcess?.identity
       return {
         identity: session,
+        activeWorkIdentity: session.activeWorkIdentity,
         processIdentity,
         hasLiveProcess: () => session.hasLiveProcess(processIdentity),
         group: 'shell',

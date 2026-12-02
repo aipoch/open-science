@@ -19,6 +19,8 @@ import type { PrismaClient } from '@prisma/client'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { createProjectDbClient, migrateApplicationDatabase } from '../projects/prisma-client'
+import { ManagedFileIndexRepository } from '../project-files/repository'
+import { UploadRepository } from '../uploads/repository'
 import { ImmutableInputAuthority } from '../immutable-input-authority'
 import { ManagedFileVersionService } from '../managed-file-versions/service'
 import { ArtifactProvenanceRepository } from '../artifacts/provenance-repository'
@@ -186,16 +188,30 @@ const setup = async (): Promise<NotebookInputRegistry> => {
         getClient: () => Promise.resolve(client!)
       })
     }),
-    resolveArtifactVersionIdentity: async (projectId, versionId) => {
-      const version = await client!.artifactVersion.findFirst({
-        where: {
-          id: versionId,
-          state: 'finalized',
-          artifact: { is: { projectId } }
-        },
-        select: { artifactId: true }
+    resolveVersionIdentity: async (projectId, versionId) => {
+      const catalog = new ManagedFileIndexRepository(
+        () => Promise.resolve(client!),
+        storageRoot!,
+        new ManagedFileVersionService({
+          storageRoot: storageRoot!,
+          getClient: () => Promise.resolve(client!)
+        }),
+        new UploadRepository(storageRoot!, { getClient: () => Promise.resolve(client!) })
+      )
+      const [version] = await catalog.readHostArtifactCatalog({
+        projectId,
+        versionId,
+        finalizedArtifactsOnly: true
       })
-      return version ? { sourceFileId: version.artifactId } : undefined
+      return version
+        ? {
+            sourceFileId: version.sourceFileId,
+            sourceKind:
+              version.source === 'upload'
+                ? ('upload-version' as const)
+                : ('artifact-version' as const)
+          }
+        : undefined
     }
   })
 }
@@ -1072,6 +1088,78 @@ describe('NotebookInputRegistry', () => {
       }
     ])
   })
+
+  it('accepts an explicit native upload Version as immutable Notebook provenance', async () => {
+    const registry = await setup()
+    await createUpload({
+      projectId: 'project-1',
+      sessionId: 'source-session',
+      uploadFileId: 'csv',
+      versionId: 'csv-v1',
+      filename: 'input.csv',
+      content: 'x\n42\n'
+    })
+    const lease = await registry.openRun({
+      projectId: 'project-1',
+      appSessionId: 'active-session',
+      promptMessageId: 'prompt',
+      artifactVersionInputs: ['csv-v1', 'csv-v1']
+    })
+    expect(lease.getRunInputFiles()).toEqual([
+      expect.objectContaining({
+        sourceKind: 'upload-version',
+        sourceFileId: 'csv',
+        inputFileVersionId: 'csv-v1'
+      })
+    ])
+    const path = await lease.resolve({ sourceKind: 'upload-version', inputFileVersionId: 'csv-v1' })
+    await expect(readFile(path, 'utf8')).resolves.toBe('x\n42\n')
+    await lease.close()
+  })
+
+  it.each(['cross-project', 'deleted-session', 'unready-version', 'ambiguous-version'] as const)(
+    'rejects an explicit upload provenance input with %s ownership',
+    async (condition) => {
+      const registry = await setup()
+      await createUpload({
+        projectId: 'project-1',
+        sessionId: 'source-session',
+        uploadFileId: 'csv',
+        versionId: 'csv-v1',
+        filename: 'input.csv',
+        content: 'x\n42\n'
+      })
+      if (condition === 'deleted-session') {
+        await client!.fileOriginSession.update({
+          where: { projectId_sessionId: { projectId: 'project-1', sessionId: 'source-session' } },
+          data: { state: 'deleting', deletionOperationId: 'delete-1', retainedReviewIdsJson: '[]' }
+        })
+      }
+      if (condition === 'unready-version') {
+        await client!.uploadVersion.update({ where: { id: 'csv-v1' }, data: { state: 'staging' } })
+      }
+      if (condition === 'ambiguous-version') {
+        await createArtifact({
+          projectId: 'project-1',
+          sessionId: 'source-session',
+          artifactId: 'artifact',
+          versionId: 'csv-v1',
+          filename: 'other.csv',
+          content: 'x\n0\n'
+        })
+      }
+      await expect(
+        registry.openRun({
+          projectId: condition === 'cross-project' ? 'project-2' : 'project-1',
+          appSessionId: 'active-session',
+          promptMessageId: 'prompt',
+          artifactVersionInputs: ['csv-v1']
+        })
+      ).rejects.toThrow(
+        condition === 'ambiguous-version' ? 'ambiguous' : 'unavailable in this Project'
+      )
+    }
+  )
 
   it('fails closed when a workflow Artifact Version is unavailable in the Project', async () => {
     const registry = await setup()

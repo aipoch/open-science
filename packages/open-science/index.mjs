@@ -270,6 +270,22 @@ export class OpenScienceClient {
     })
   }
 
+  executeNotebook(requestId, input, options) {
+    return this.request(`/api/v1/notebook-executions/${encodeURIComponent(requestId)}`, {
+      ...options,
+      method: 'PUT',
+      body: input
+    })
+  }
+
+  getNotebookRun(requestId, { projectId, sessionId, branchId } = {}, options) {
+    const query = new URLSearchParams({ projectId, sessionId, branchId })
+    return this.request(
+      `/api/v1/notebook-runs/${encodeURIComponent(requestId)}?${query.toString()}`,
+      { ...options, method: 'GET' }
+    )
+  }
+
   startNotebookEnvironmentOperation({ language, operationId, action }, options) {
     return this.request(
       `/api/v1/notebook-environment/operations/${encodeURIComponent(operationId)}`,
@@ -298,6 +314,58 @@ export class OpenScienceClient {
 
   listRuntimes(options) {
     return this.request('/api/v1/runtimes', { ...options, method: 'GET' })
+  }
+
+  listComputeHosts(request = {}, options) {
+    const query = new URLSearchParams()
+    if (request.cursor !== undefined) query.set('cursor', request.cursor)
+    if (request.limit !== undefined) query.set('limit', String(request.limit))
+    const suffix = query.toString() ? `?${query.toString()}` : ''
+    return this.request(`/api/v1/compute/hosts${suffix}`, { ...options, method: 'GET' })
+  }
+
+  saveComputeHost(request, options) {
+    return this.request('/api/v1/compute/hosts', { ...options, method: 'PUT', body: request })
+  }
+
+  testComputeHost(providerId, options) {
+    return this.request(`/api/v1/compute/hosts/${encodeURIComponent(providerId)}/test`, {
+      ...options,
+      method: 'POST'
+    })
+  }
+
+  removeComputeHost(providerId, options) {
+    return this.request(`/api/v1/compute/hosts/${encodeURIComponent(providerId)}`, {
+      ...options,
+      method: 'DELETE'
+    })
+  }
+
+  setComputeHostPassword(request, options) {
+    return this.request('/api/v1/compute/hosts/password-handoff', {
+      ...options,
+      method: 'POST',
+      body: request
+    })
+  }
+
+  getComputeHostPasswordHandoff(handoffId, options) {
+    return this.request(`/api/v1/compute/hosts/password-handoff/${encodeURIComponent(handoffId)}`, {
+      ...options,
+      method: 'GET'
+    })
+  }
+
+  submitComputeHostPassword(handoffId, password, options) {
+    return this.request(
+      `/api/v1/compute/hosts/password-handoff/${encodeURIComponent(handoffId)}/password`,
+      {
+        ...options,
+        method: 'POST',
+        body: password === undefined ? { handoffId } : { handoffId, password }
+      }
+    )
   }
 
   listConnectors(options) {
@@ -361,8 +429,45 @@ export class OpenScienceClient {
     })
   }
 
-  listProjects(options) {
-    return this.request('/api/v1/projects', options)
+  listProjects({ includeArchived, ...options } = {}) {
+    const query = includeArchived === true ? '?includeArchived=true' : ''
+    return this.request(`/api/v1/projects${query}`, options)
+  }
+
+  listProjectFiles(
+    { projectId, collection = { kind: 'all' }, search, cursor, limit = 20 },
+    options
+  ) {
+    const path = `/api/v1/projects/${encodeURIComponent(projectId)}/files`
+    if (search?.excludedSessionIds?.length)
+      return this.request(path, {
+        ...options,
+        method: 'POST',
+        body: { collection, search, cursor, limit }
+      })
+    const query = new URLSearchParams({
+      collection: collection.kind,
+      limit: String(limit)
+    })
+    if (collection.kind === 'sessionArtifacts') query.set('sessionId', collection.sessionId)
+    if (search?.filenameContains !== undefined)
+      query.set('filenameContains', search.filenameContains)
+    if (cursor !== undefined) query.set('cursor', cursor)
+    return this.request(`${path}?${query.toString()}`, options)
+  }
+
+  readProjectFile(request, options) {
+    return this.request(`/api/v1/projects/${encodeURIComponent(request.projectId)}/files/read`, {
+      ...options,
+      method: 'POST',
+      body: {
+        source: request.source,
+        sourceFileId: request.sourceFileId,
+        sourceVersionId: request.sourceVersionId,
+        ...(request.offset === undefined ? {} : { offset: request.offset }),
+        ...(request.limit === undefined ? {} : { limit: request.limit })
+      }
+    })
   }
 
   createProject({ name, description, agentContext }, options) {
@@ -385,6 +490,14 @@ export class OpenScienceClient {
     })
   }
 
+  updateProjectArchive(projectId, request, options) {
+    return this.request(`/api/v1/projects/${encodeURIComponent(projectId)}/archive`, {
+      ...options,
+      method: 'PATCH',
+      body: request
+    })
+  }
+
   getProjectSessionDefaults(projectId, options) {
     return this.request(
       `/api/v1/projects/${encodeURIComponent(projectId)}/session-defaults`,
@@ -400,13 +513,134 @@ export class OpenScienceClient {
     })
   }
 
-  listSessions(projectId, options) {
-    const query = projectId ? `?project=${encodeURIComponent(projectId)}` : ''
-    return this.request(`/api/v1/sessions${query}`, options)
+  listSessions(projectId, { includeArchived, ...options } = {}) {
+    const query = new URLSearchParams()
+    if (projectId) query.set('project', projectId)
+    if (includeArchived === true) query.set('includeArchived', 'true')
+    const suffix = query.toString() ? `?${query.toString()}` : ''
+    return this.request(`/api/v1/sessions${suffix}`, options)
+  }
+
+  updateSessionArchive(sessionId, request, options) {
+    return this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}/archive`, {
+      ...options,
+      method: 'PATCH',
+      body: request
+    })
   }
 
   getSession(sessionId, options) {
     return this.#readSessionResource(sessionId, '', options)
+  }
+
+  getSessionUrl({ projectId, sessionId }, options) {
+    const query = new URLSearchParams({ projectId })
+    return this.request(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/url?${query.toString()}`,
+      options
+    )
+  }
+
+  uploadProjectFile(projectId, request, options) {
+    return this.request(`/api/v1/projects/${encodeURIComponent(projectId)}/files/upload`, {
+      ...options,
+      method: 'POST',
+      body: request
+    })
+  }
+
+  getProjectFileUpload(requestId, options) {
+    return this.request(`/api/v1/project-file-uploads/${encodeURIComponent(requestId)}`, options)
+  }
+
+  listSessionBranches(request, options) {
+    return this.#readSessionHistoryPage('branches', request, options)
+  }
+
+  listSessionHistory(request, options) {
+    return this.#readSessionHistoryPage('history', request, options)
+  }
+
+  listNotebookRuns({ sessionId, ...fields }, options) {
+    const query = new URLSearchParams()
+    for (const [key, value] of Object.entries(fields)) {
+      if (value !== undefined) query.set(key, value)
+    }
+    return this.request(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/notebook-runs?${query}`,
+      options
+    )
+  }
+
+  getNotebookRunDetail({ sessionId, runId, ...fields }, options) {
+    const query = new URLSearchParams(fields)
+    return this.request(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/notebook-runs/${encodeURIComponent(runId)}?${query}`,
+      options
+    )
+  }
+
+  readNotebookRunOutput({ sessionId, runId, ...fields }, options) {
+    const query = new URLSearchParams()
+    for (const [key, value] of Object.entries(fields)) {
+      if (value !== undefined) query.set(key, value)
+    }
+    return this.request(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/notebook-runs/${encodeURIComponent(runId)}/output?${query}`,
+      options
+    )
+  }
+
+  getNotebookResources({ projectId, sessionId, operationId }, options) {
+    const query = operationId ? `?operationId=${encodeURIComponent(operationId)}` : ''
+    return this.request(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}/notebook-resources${query}`,
+      options
+    )
+  }
+
+  releaseNotebookResources({ projectId, sessionId, revision, confirmation }, options) {
+    return this.request(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}/notebook-resources`,
+      {
+        ...options,
+        method: 'POST',
+        body: {
+          revision,
+          ...(confirmation === undefined ? {} : { confirmation })
+        }
+      }
+    )
+  }
+
+  switchSessionBranch({ sessionId, ...request }, options) {
+    return this.request(`/api/v1/sessions/${encodeURIComponent(sessionId)}/branch`, {
+      ...options,
+      method: 'PATCH',
+      body: request
+    })
+  }
+
+  async #readSessionHistoryPage(resource, { sessionId, projectId, ...fields }, options) {
+    const query = new URLSearchParams({ projectId })
+    for (const [key, value] of Object.entries(fields)) {
+      if (value !== undefined) query.set(key, value)
+    }
+    const data = await this.request(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/${resource}?${query}`,
+      options
+    )
+    if (
+      data?.projectId !== projectId ||
+      data.sessionId !== sessionId ||
+      (resource === 'history' && data.branchId !== fields.branchId)
+    ) {
+      throw new OpenScienceApiError('The page does not match the requested Session scope.', {
+        code: 'session_project_mismatch',
+        status: 409
+      })
+    }
+    return data
   }
 
   getSessionConfiguration(sessionId, options) {
@@ -502,7 +736,19 @@ export class OpenScienceClient {
     )
   }
 
-  getPackageOperation(options) {
+  async getPackageOperation({ operationId, correlationId, ...options } = {}) {
+    if (operationId || correlationId) {
+      try {
+        return await this.callRpc(
+          'sessions:package-operation',
+          [{ action: 'lookup-agent-operation', operationId, correlationId }],
+          options
+        )
+      } catch (error) {
+        if (error?.status !== 400 || error.code !== 'invalid-command-arguments') throw error
+        // Older backends can only expose their current snapshot.
+      }
+    }
     return this.callRpc('sessions:package-operation', [{ action: 'snapshot' }], options)
   }
 
@@ -520,6 +766,14 @@ export class OpenScienceClient {
       [{ action: 'agent-import', sourcePath, target, correlationId }],
       options
     )
+  }
+
+  checkAgentPackageSource(sourcePath, options) {
+    return this.request('/api/v1/session-package/import-readiness', {
+      ...options,
+      method: 'POST',
+      body: { sourcePath }
+    })
   }
 
   importSessionPackage(target, sourcePath, options, rpcOptions) {
@@ -656,6 +910,7 @@ export class OpenScienceClient {
         { code: 'unsupported_capability' }
       )
     }
+    if (request.uploadVersionIds !== undefined) this.#assertRunUploadInputs(bootstrap)
     return this.#putSubmission(
       'run-submissions',
       requestId,
@@ -747,6 +1002,14 @@ export class OpenScienceClient {
     }
   }
 
+  #assertRunUploadInputs(bootstrap) {
+    if (!bootstrap.taskCapabilities?.includes('run-upload-inputs'))
+      throw new OpenScienceApiError(
+        'This server cannot attach exact upload versions to a Run on this connection. Update or use the local service before submitting.',
+        { code: 'unsupported_capability' }
+      )
+  }
+
   async startRun(request, options) {
     const deadline = Date.now() + resolveRequestTimeout(this.requestTimeoutMs, options?.timeoutMs)
     if (request.otelTraces !== undefined && !options?.requestId) {
@@ -759,9 +1022,11 @@ export class OpenScienceClient {
       !options?.requestId &&
       (request.permissionPrompts === 'none' ||
         request.interactionMode === 'delegate' ||
-        request.notebookRuntime !== undefined)
+        request.notebookRuntime !== undefined ||
+        request.uploadVersionIds !== undefined)
     ) {
       const bootstrap = await this.health(beforeDeadline(options, deadline))
+      if (request.uploadVersionIds !== undefined) this.#assertRunUploadInputs(bootstrap)
       if (
         request.permissionPrompts === 'none' &&
         !bootstrap.taskCapabilities?.includes('permission-prompts-none')
@@ -1339,9 +1604,11 @@ export const connectToOpenScience = async ({
   env,
   fetch,
   requestTimeoutMs,
-  signal
+  signal,
+  validateService
 } = {}) => {
   let client
+  let connectedBootstrap
   let lastError
   await findServiceState({
     override: configRoot,
@@ -1355,7 +1622,8 @@ export const connectToOpenScience = async ({
           fetch,
           requestTimeoutMs
         })
-        await candidate.health({ signal })
+        const bootstrap = await candidate.health({ signal })
+        connectedBootstrap = bootstrap
         candidate.configRoot = state.configRoot
         client = candidate
         return true
@@ -1377,5 +1645,6 @@ export const connectToOpenScience = async ({
       }
     )
   }
+  await validateService?.(connectedBootstrap, client.configRoot)
   return client
 }

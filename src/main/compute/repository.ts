@@ -23,7 +23,7 @@ import type {
   ProbeResult,
   SshOverrides
 } from '@aipoch/compute'
-import type { CreateComputeHostRequest } from '../../shared/compute'
+import type { CreateComputeHostRequest, SaveComputeHostRequest } from '../../shared/compute'
 
 import { computeProviderId, DETAILS_DOC_MAX_LENGTH } from '@aipoch/compute'
 import type {
@@ -490,6 +490,60 @@ class ComputeHostRepository {
     })
 
     return toHost(row)
+  }
+
+  // Updates non-secret SSH profile fields for an existing host. Authentication material remains
+  // owned by the local credential flow; changing connection fields invalidates the last probe.
+  async updateProfile(providerId: string, request: SaveComputeHostRequest): Promise<ComputeHost> {
+    const client = await this.getClient()
+    const current = await client.computeHost.findUnique({ where: { providerId } })
+    if (!current) throw new Error(`No compute host found with provider id "${providerId}".`)
+
+    const existing = toHost(current)
+    const overrides: SshOverrides = {
+      ...(existing.sshOverrides ?? {}),
+      ...(request.user === undefined ? {} : { user: request.user }),
+      ...(request.port === undefined ? {} : { port: request.port }),
+      ...(request.identityFile === undefined ? {} : { identityFile: request.identityFile })
+    }
+    const profile = validateHostConnectionProfile({
+      sshAlias: existing.sshAlias,
+      displayName: request.displayName ?? existing.displayName,
+      user: overrides.user,
+      port: overrides.port,
+      identityFile: overrides.identityFile
+    })
+
+    const blockingJobs = await client.computeJob.count({
+      where: {
+        providerId,
+        OR: [
+          { status: { in: ['queued', 'submitted', 'running'] } },
+          { status: { in: ['success', 'failed', 'timeout'] }, harvestedAt: null },
+          { remoteCleanupDisposition: 'pending' }
+        ]
+      }
+    })
+    if (blockingJobs > 0) throw new ComputeConnectionError('credential_change_blocked_by_jobs')
+
+    const row = await client.computeHost.update({
+      where: { id: current.id },
+      data: {
+        displayName: profile.displayName,
+        sshOverrides: serializeOverrides({
+          user: profile.user,
+          port: profile.port,
+          identityFile: profile.identityFile
+        }),
+        ...(request.executionMode !== undefined
+          ? { executionMode: asExecutionMode(request.executionMode) }
+          : {}),
+        authenticationRevision: { increment: 1 },
+        lastVerifiedAt: null,
+        probeResult: null
+      }
+    })
+    return toHost(row, existing.authentication?.credentialStatus === 'configured')
   }
 
   // Validated password Hosts and their encrypted credential are committed together. The operation

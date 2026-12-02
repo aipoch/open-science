@@ -249,7 +249,9 @@ export class PackageImportRecoveryRequiredError extends Error {
 }
 
 const PACKAGE_README =
-  '# Open-Science Session package\n\nOpen-Science can inspect and import this archive as read-only research history. Import does not execute code or restore account credentials. Checksums verify bytes, not scientific claims or the identity of the sender.\n'
+  '# Open-Science Session package\n\n' +
+  'Open-Science can inspect and import this archive as read-only research history. Import does not execute code or restore account credentials. Checksums verify bytes, not scientific claims or the identity of the sender.\n\n' +
+  'For viewing, importing, or continuing this research with an agent, see [the official Open-Science guide](https://github.com/aipoch/open-science#open-a-science-package-with-an-agent).\n'
 
 type PackageOptions = {
   webEvidence?: Pick<PrepareWebEvidenceOptions, 'resolvePolicy'> & {
@@ -1222,6 +1224,9 @@ export class SessionPackageService {
         requiresPrivateAuthorityRemoval(sourceSessionEnvelope)
           ? JSON.stringify({ version: 2, session: forwardedSession })
           : undefined
+      const forwardedReadme = options.consumeSnapshot
+        ? undefined
+        : { sizeBytes: Buffer.byteLength(PACKAGE_README), checksum: sha256(PACKAGE_README) }
       const previousFilmKeys = new Set(researchFilmStorageKeys(packageFilms(records)))
       delete records.researchFilms
       delete records.operationReplayFilms
@@ -1281,7 +1286,14 @@ export class SessionPackageService {
           pdfNotesAvailable: !!records.pdfNotes?.length,
           metadataBytes: manifest.inventory
             .filter((entry) => !entry.storageKey)
-            .reduce((sum, entry) => sum + entry.sizeBytes, 0),
+            .reduce(
+              (sum, entry) =>
+                sum +
+                (entry.path === 'README.md' && forwardedReadme
+                  ? forwardedReadme.sizeBytes
+                  : entry.sizeBytes),
+              0
+            ),
           retainedFiles: manifest.inventory
             .filter(
               (entry) =>
@@ -1336,21 +1348,23 @@ export class SessionPackageService {
               !previousFilmKeys.has(entry.storageKey ?? '') &&
               (!entry.storageKey || !excluded.has(entry.storageKey))
           )
-          .map((entry) =>
-            entry.path === 'records.json'
-              ? {
-                  ...entry,
-                  sizeBytes: Buffer.byteLength(forwardedRecordsJson),
-                  checksum: sha256(forwardedRecordsJson)
-                }
-              : entry.path === 'session.json' && forwardedSessionJson
-                ? {
-                    ...entry,
-                    sizeBytes: Buffer.byteLength(forwardedSessionJson),
-                    checksum: sha256(forwardedSessionJson)
-                  }
-                : entry
-          ),
+          .map((entry) => {
+            if (entry.path === 'records.json')
+              return {
+                ...entry,
+                sizeBytes: Buffer.byteLength(forwardedRecordsJson),
+                checksum: sha256(forwardedRecordsJson)
+              }
+            if (entry.path === 'session.json' && forwardedSessionJson)
+              return {
+                ...entry,
+                sizeBytes: Buffer.byteLength(forwardedSessionJson),
+                checksum: sha256(forwardedSessionJson)
+              }
+            if (entry.path === 'README.md' && forwardedReadme)
+              return { ...entry, ...forwardedReadme }
+            return entry
+          }),
         excludedFiles: [...manifest.excludedFiles, ...additional]
       }
       assertNoExcludedContentCopies(records, forwarded.excludedFiles, forwarded.inventory)
@@ -1381,6 +1395,10 @@ export class SessionPackageService {
             }
             if (entry.path === 'session.json' && forwardedSessionJson) {
               await writeFile(join(staging, entry.path), forwardedSessionJson)
+              continue
+            }
+            if (entry.path === 'README.md' && forwardedReadme) {
+              await writeFile(join(staging, entry.path), PACKAGE_README)
               continue
             }
             if (!options.consumeSnapshot)

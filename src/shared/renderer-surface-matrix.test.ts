@@ -33,6 +33,7 @@ const TASK_RUN_REQUEST_FIELDS = {
   prompt: true,
   cwd: true,
   notebookRuntime: true,
+  uploadVersionIds: true,
   sessionId: true,
   permissionProfile: true,
   permissionPrompts: true,
@@ -349,7 +350,8 @@ describe('renderer surface compatibility matrix', () => {
       'sessionId',
       'skillIds',
       'specialist',
-      'turnIntent'
+      'turnIntent',
+      'uploadVersionIds'
     ])
   })
 

@@ -216,10 +216,11 @@ describe('Auto operation completeness against real tool registrations', () => {
         // notebook_restart describes starting fresh on the next execution. Its schema and dispatch are unchanged.
         // Reviewed: memory refusals carry a code and ask for a new message through the existing
         // tool schemas, RPC dispatch and authorization paths.
+        // Input guidance names Upload and Artifact Versions. Schema and dispatch are unchanged.
         // Reviewed: main-process connection activation can replace the prepared execution intent
         // for its dispatch. The registered tools, RPC methods and Auto dispositions are unchanged.
         'notebook/mcp-server.ts':
-          'bad00c9d2456dd2b1d306e3c34aaac4b250ef11b1a6b0a1e5e3f6b00cea8a212',
+          'c83221e08a2c38a3f4bdfa10b3bacbb900481cc24ee1fab6b691e7e2e69c5558',
 
         // Reviewed: explicit decisions take precedence over legacy approval and still reach
         // the existing Plan authorization checks. Decisions mixed with Plan content are rejected.
