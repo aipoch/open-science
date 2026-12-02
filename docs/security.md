@@ -140,8 +140,11 @@ update only with an app release. The built-in Agent performs no such download.
 Generating a research film from the local web app downloads a headless browser component on first
 use and caches it on the machine, in the same way a managed framework runtime is fetched; that
 download carries no session content. The finished film is rendered on the machine, and a paired
-browser receives it through a bridge that transfers the film into an isolated document which is
-allowed no network connections, frames, forms, or embedding.
+browser receives it through a bridge that transfers the film into a sandboxed document with its own
+opaque origin. That document runs the film's scripts, but it has no network connections, cannot
+submit forms, and cannot open windows or navigate the application. The viewer's own page comes from
+the application and admits only local nested documents, such as the scene frames a 3D film player
+uses.
 
 Enabling Agent tracing for a project exports trace spans for the built-in Agent's turns, model
 requests, and tool executions to an OTLP/HTTP receiver configured in the app's launch settings or
