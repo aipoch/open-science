@@ -74,6 +74,7 @@ vi.mock('../settings/service', () => ({
       fixture.settingsOptions = options
     }
     dispose = fixture.serviceDispose
+    initializeCodexAutoFallbackMigration = vi.fn(async () => {})
     initializeLab = fixture.initializeLab
     getNotebookNetwork = async (): Promise<NetworkSettings> => ({
       allowedDomains: [],
