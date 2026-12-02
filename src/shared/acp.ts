@@ -725,6 +725,11 @@ export type AcpResumeSessionRequest = {
   agentTarget?: AcpSessionAgentTarget
 }
 
+export type AcpResetSessionContextRequest = AcpResumeSessionRequest & {
+  // An explicit recovery must commit its replacement and replay intent before accepting a prompt.
+  persistAttachment?: true
+}
+
 export type AcpContinueInterruptedTurnRequest = {
   sessionId: string
   projectId: string

@@ -634,3 +634,42 @@ describe('ACP Session resume policy', () => {
     }
   })
 })
+
+describe('Codex provider match admission', () => {
+  const policy = new AcpSessionResumePolicy()
+  const context = { currentFrameworkId: 'codex' as const, providerSessionIdPersisted: true }
+
+  it.each([
+    {
+      code: -32603,
+      message: 'Internal error',
+      data: {
+        details:
+          'This chat uses openai, but your current provider is open-science-chatgpt-https. Switch to openai to continue.'
+      }
+    },
+    {
+      code: -32600,
+      message: 'Provider mismatch',
+      data: {
+        type: 'modelProviderMismatch',
+        modelProvider: 'openai',
+        currentModelProvider: 'open-science-chatgpt-https'
+      }
+    },
+    {
+      code: -32600,
+      message:
+        "failed to load configuration: Cannot change this thread's model provider from `openai` to `open-science-chatgpt-https` on resume."
+    }
+  ])('recognizes Codex mismatch details in $code without adopting', (error) => {
+    expect(policy.classifyFailure(error, context)).toEqual({
+      disposition: 'authoritative',
+      reason: 'codex-provider-mismatch',
+      providers: { savedProvider: 'openai', currentProvider: 'open-science-chatgpt-https' }
+    })
+    expect(policy.classifyFailure(error, { ...context, currentFrameworkId: 'pi' }).reason).not.toBe(
+      'codex-provider-mismatch'
+    )
+  })
+})

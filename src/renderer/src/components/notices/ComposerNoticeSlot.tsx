@@ -138,6 +138,8 @@ const ComposerFailureNoticeSlot = ({
     retry: t('Retry'),
     refresh: t('Refresh'),
     resume: t('Resume'),
+    'restore-codex-transport': t('Restore and retry'),
+    'continue-with-current-setup': t('Continue with current setup'),
     'open-provider-settings': t('Model settings'),
     'open-environment': t('Open Settings'),
     compact: t('Compact context'),
@@ -427,7 +429,7 @@ const ComposerFailureNoticeSlot = ({
                 errorCode={details}
                 diagnosticsLabel={t('Details')}
                 summaryContent={
-                  diagnosticFields.length > 0 ? (
+                  !presentation.diagnosticsInDetailsOnly && diagnosticFields.length > 0 ? (
                     <span className="flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-hidden tabular-nums border-r border-border pr-3">
                       {diagnosticFields.map(([key, value], index) => (
                         <Fragment key={key}>

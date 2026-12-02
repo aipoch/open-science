@@ -39,6 +39,7 @@ const expectedChannels = [
   'settings:logout-isolated-claude',
   'settings:codebuddy-account',
   'settings:login-isolated-codex',
+  'settings:restore-codex-subscription-transport',
   'settings:logout-isolated-codex',
   'settings:begin-xai-oauth-login',
   'settings:wait-xai-oauth-login',
@@ -117,6 +118,28 @@ const createDependencies = (): Readonly<{
 }
 
 describe('Settings runtime application commands', () => {
+  it('accepts only known local Codex transport recovery requests', async () => {
+    const { dependencies, workflowMethod } = createDependencies()
+    const restore = workflowMethod('restoreCodexSubscriptionTransport')
+    const router = createApplicationCommandRouter()
+    registerRuntimeSettingsApplicationCommands(router.registrar, dependencies)
+    const command = settingsRuntimeApplicationCommands.restoreCodexSubscriptionTransport
+    const request = { transport: 'auto', currentProvider: 'open-science-chatgpt-https' } as const
+
+    await expect(
+      router.dispatcher.invoke(command, invocation([request], 'remote'))
+    ).rejects.toThrow('only available from the local app')
+    await expect(
+      router.dispatcher.invoke(
+        command,
+        invocation([{ ...request, currentProvider: 'external-route' }])
+      )
+    ).rejects.toThrow('Invalid Codex subscription transport recovery request')
+    expect(restore).not.toHaveBeenCalled()
+    await router.dispatcher.invoke(command, invocation([request]))
+    expect(restore).toHaveBeenCalledWith(request)
+  })
+
   it('installs the exact command inventory and keeps Task-only routing off renderer IPC', async () => {
     const { dependencies, workflowMethod } = createDependencies()
     const selected = { activeProviderId: 'provider-1' }

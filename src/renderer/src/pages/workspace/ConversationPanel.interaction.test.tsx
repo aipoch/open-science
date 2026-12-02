@@ -758,6 +758,7 @@ const createPanelDefaults = (): PanelProps => ({
       sideChat: { start: vi.fn() },
       reportSessionSizeLimit: vi.fn(),
       resume: vi.fn().mockResolvedValue(undefined),
+      recoverCodexSession: vi.fn().mockResolvedValue(undefined),
       cancel: vi.fn(),
       delete: vi.fn()
     },
@@ -10482,6 +10483,55 @@ describe('ConversationPanel unified failure notices', () => {
     expect(slot()?.querySelector('pre')?.textContent).toContain(raw.message)
     act(() => clearWorkspaceOperationError(activeSession.id))
   })
+
+  it.each([
+    {
+      transport: 'auto',
+      actionId: 'restore-codex-transport',
+      mode: 'restore-transport',
+      title: 'This conversation uses a different connection mode'
+    },
+    {
+      transport: undefined,
+      actionId: 'continue-with-current-setup',
+      mode: 'continue-with-current-setup',
+      title: 'This conversation uses a different setup'
+    }
+  ] as const)(
+    'offers the matching recovery and keeps the draft ($mode)',
+    async ({ transport, actionId, mode, title }) => {
+      const activeSession = { ...errorSession, status: 'idle' as const, error: undefined }
+      const recoverCodexSession = vi.fn(async () => undefined)
+      const rawError = {
+        code: 'CODEX_SESSION_PROVIDER_MISMATCH',
+        message: 'Internal error for open-science-chatgpt-https',
+        parameters: {
+          savedProvider: 'openai',
+          currentProvider: transport ? 'open-science-chatgpt-https' : 'imported',
+          ...(transport ? { recoverableTransport: transport } : {})
+        }
+      }
+      act(() => reportWorkspaceOperationError(activeSession.id, title, { rawError }))
+      renderPanel({
+        view: { activeSession, actionError: title },
+        composer: { view: { doc: docFromText('Keep the draft') } },
+        conversation: { actions: { recoverCodexSession } }
+      })
+
+      expect(slot()?.querySelector('h2')?.textContent).toBe(title)
+      expect(slot()?.querySelector('h2')?.textContent).not.toContain('provider')
+      expect(slot()?.querySelector('summary')?.textContent).toBe('Details')
+      expect(slot()?.querySelector('details pre')?.textContent).toContain(
+        'CODEX_SESSION_PROVIDER_MISMATCH'
+      )
+      if (!transport) expect(slot()?.textContent).toContain('will send your chat history')
+      expect(action(actionId)).not.toBeNull()
+      await act(async () => action(actionId)?.click())
+      expect(recoverCodexSession).toHaveBeenCalledWith(mode)
+      expect(getComposerEditor().textContent).toBe('Keep the draft')
+      act(() => clearWorkspaceOperationError(activeSession.id))
+    }
+  )
 
   it.each([false, true])(
     'keeps full operation diagnostics, copy retry and optional export (%s)',

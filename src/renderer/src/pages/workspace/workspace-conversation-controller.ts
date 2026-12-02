@@ -50,6 +50,7 @@ type WorkspaceConversationRuntime = Pick<
   | 'resendEditedMessage'
   | 'cancelRun'
   | 'resumeInterruptedSession'
+  | 'recoverCodexSession'
   | 'ensureSessionReady'
 >
 
@@ -168,6 +169,9 @@ type WorkspaceConversationController = {
     sideChat: { start: (onAccepted?: () => void) => void }
     reportSessionSizeLimit: (sessionId: string) => void
     resume: () => Promise<void>
+    recoverCodexSession: (
+      action: 'restore-transport' | 'continue-with-current-setup'
+    ) => Promise<void>
     cancel: () => Promise<void>
     delete: () => void
   }
@@ -931,6 +935,11 @@ const useWorkspaceConversationController = (
         const current = optionsRef.current
         if (!canResume(current) || !current.activeSession) return
         await current.runtime.resumeInterruptedSession(current.activeSession.id)
+      },
+      recoverCodexSession: async (action): Promise<void> => {
+        const current = optionsRef.current
+        if (!canResume(current) || !current.activeSession) return
+        await current.runtime.recoverCodexSession(current.activeSession.id, action)
       },
       cancel: async (): Promise<void> => {
         const current = optionsRef.current

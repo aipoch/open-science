@@ -81,7 +81,10 @@ import {
   useWorkspaceRuntimeSelectionOwner,
   type WorkspaceSessionRuntimeSelection
 } from './workspace-runtime-selection-owner'
-import { createWorkspaceRuntimeSessionLifecycleOwner } from './workspace-runtime-session-lifecycle-owner'
+import {
+  recoverCodexWorkspaceSession,
+  createWorkspaceRuntimeSessionLifecycleOwner
+} from './workspace-runtime-session-lifecycle-owner'
 import {
   retryWorkspaceSessionCleanup,
   useWorkspaceSessionCleanups,
@@ -186,6 +189,10 @@ type WorkspaceAgentRuntime = {
     }
   ) => Promise<AcpSteerFollowUpResult>
   resumeInterruptedSession: (sessionId: string) => Promise<void>
+  recoverCodexSession: (
+    sessionId: string,
+    action: 'restore-transport' | 'continue-with-current-setup'
+  ) => Promise<void>
   respondToPermission: (requestId: string, optionId?: string) => Promise<void>
   setPermissionProfile: (sessionId: string, profile: PermissionProfileId) => Promise<boolean>
   setMemoryEnabled: (sessionId: string, enabled: boolean) => Promise<void>
@@ -494,6 +501,18 @@ const useOwnedWorkspaceAgentRuntime = (
       visionRelayAvailable
     ]
   )
+  const recoverCodexSession = useCallback<WorkspaceAgentRuntime['recoverCodexSession']>(
+    (sessionId, action) =>
+      recoverCodexWorkspaceSession(
+        runtime,
+        sessionId,
+        action,
+        getSessionAgentTarget(sessionId),
+        () => resumeInterruptedSession(sessionId),
+        handleSendPreparationStateChange
+      ),
+    [getSessionAgentTarget, handleSendPreparationStateChange, resumeInterruptedSession, runtime]
+  )
   const cancelRun = useCallback(
     (sessionId: string): Promise<void> => lifecycleOwner.cancel(runtime, sessionId),
     [lifecycleOwner, runtime]
@@ -658,6 +677,7 @@ const useOwnedWorkspaceAgentRuntime = (
     retrySessionCleanup: retryWorkspaceSessionCleanup,
     steerFollowUp,
     resumeInterruptedSession,
+    recoverCodexSession,
     respondToPermission,
     setPermissionProfile,
     revokePermissionGrant,

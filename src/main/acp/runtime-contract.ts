@@ -74,7 +74,7 @@ export type AcpRuntimeCallbacks = {
   // Fires after the provider prompt yields its first update/terminal response. Reaching this point
   // proves startup did not reject before the provider accepted the request.
   onProviderPromptAccepted?: (sessionId: string, promptAttemptId?: string) => void
-  onCodexWebSocketFallback?: () => void
+  onCodexWebSocketFallback?: (facts?: ResolvedAgentBackend['codexConnection']) => void
   onPromptEnded?: (sessionId: string, turnToken: string) => void
   onSkillImportAttachmentEligible?: (
     sessionId: string,

@@ -843,6 +843,7 @@ describe('preload bridge — public surface inventory', () => {
       'settings.respondConnectorApproval',
       'settings.respondConnectorCredentialRequest',
       'settings.respondSkillImportApproval',
+      'settings.restoreCodexSubscriptionTransport',
       'settings.retryConnectorProjection',
       'settings.retryCustomServer',
       'settings.reviewNotebookPrivateDestination',

@@ -19,7 +19,6 @@ export type AcpSettingsCapabilities = Pick<
   | 'getConnectors'
   | 'listSpecialistSkillCatalog'
   | 'provisionedConnectorSkillNames'
-  | 'rememberCodexAutoHttpsFallback'
 > &
   Partial<
     Pick<

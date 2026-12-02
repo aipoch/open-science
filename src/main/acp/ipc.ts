@@ -15,6 +15,7 @@ import type {
   AcpContinueInterruptedTurnRequest,
   AcpDeleteSessionRequest,
   AcpPromptRequest,
+  AcpResetSessionContextRequest,
   AcpSteerFollowUpRequest,
   AcpResumeSessionRequest,
   AcpSaveAsSkillRequest,
@@ -45,10 +46,10 @@ type AcpSessionMemoryPreferenceResolver = (request: {
   sessionId: string
 }) => Promise<boolean | undefined>
 
-const withDurableMemoryPreference = async (
-  request: AcpResumeSessionRequest,
+const withDurableMemoryPreference = async <Request extends AcpResumeSessionRequest>(
+  request: Request,
   resolveMemoryEnabled?: AcpSessionMemoryPreferenceResolver
-): Promise<AcpResumeSessionRequest> => {
+): Promise<Request> => {
   if (!resolveMemoryEnabled) return request
   const memoryEnabled = await resolveMemoryEnabled({ sessionId: request.sessionId })
   return { ...request, memoryEnabled: memoryEnabled ?? false }
@@ -85,10 +86,10 @@ const registerAcpIpcHandlerSet = (
     (_event, request: AcpContinueInterruptedTurnRequest) =>
       stateCommand(workflows.continueInterruptedTurn(request))
   )
-  ipcMainHandle('acp:reset-session-context', (_event, request: AcpResumeSessionRequest) =>
+  ipcMainHandle('acp:reset-session-context', (_event, request: AcpResetSessionContextRequest) =>
     withAgentAuthenticationRecovery(() =>
       sessionAdmission.withSessionAvailableById(request.sessionId, async (projectId) =>
-        runtime.resetSessionContext(
+        workflows.resetSessionContext(
           await withDurableMemoryPreference(
             bindResumeRequestToProject(request, projectId),
             resolveMemoryEnabled

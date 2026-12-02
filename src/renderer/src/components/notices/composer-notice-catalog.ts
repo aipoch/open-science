@@ -10,6 +10,8 @@ export type NoticeActionId =
   | 'retry'
   | 'refresh'
   | 'resume'
+  | 'restore-codex-transport'
+  | 'continue-with-current-setup'
   | 'open-provider-settings'
   | 'open-agent-settings'
   | 'export-diagnostics'
@@ -26,6 +28,7 @@ export type NoticePresentation = Readonly<{
   titleKey: string
   descriptionKey: string
   informationalOnly?: boolean
+  diagnosticsInDetailsOnly?: boolean
   primaryAction?: NoticeActionId
   secondaryActions: readonly NoticeActionId[]
   feedback: 'link' | 'primary' | 'none'
@@ -136,6 +139,24 @@ export const reasonCatalog: Partial<Record<FailureReason, NoticePresentation>> =
     descriptionKey: 'Check the model provider plan, quota or account balance, then retry.',
     primaryAction: 'open-provider-settings',
     secondaryActions: ['retry']
+  },
+  'configuration/codex-session-transport-mismatch': {
+    ...noticeCatalog.configuration,
+    titleKey: 'This conversation uses a different connection mode',
+    descriptionKey:
+      'Restore the original connection to continue. Your chat history and draft will be kept.',
+    diagnosticsInDetailsOnly: true,
+    primaryAction: 'restore-codex-transport',
+    secondaryActions: ['new-session']
+  },
+  'configuration/codex-session-provider-mismatch': {
+    ...noticeCatalog.configuration,
+    titleKey: 'This conversation uses a different setup',
+    descriptionKey:
+      'Continuing will send your chat history to the model service in your current setup. You can also start a new conversation.',
+    diagnosticsInDetailsOnly: true,
+    primaryAction: 'continue-with-current-setup',
+    secondaryActions: ['new-session', 'open-provider-settings']
   },
   'configuration/request-invalid': {
     ...noticeCatalog.configuration,

@@ -198,6 +198,7 @@ const options = (
       resendEditedMessage: vi.fn(() => Promise.resolve(true)),
       cancelRun: vi.fn(() => Promise.resolve()),
       resumeInterruptedSession: vi.fn(() => Promise.resolve()),
+      recoverCodexSession: vi.fn(async () => undefined),
       ensureSessionReady: vi.fn(() => Promise.resolve())
     },
     sideChatOpen: false,

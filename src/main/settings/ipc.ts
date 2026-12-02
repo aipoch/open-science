@@ -101,6 +101,7 @@ import {
   readShowNotificationContent,
   readProjectFilesFilter,
   readReasoningEffort,
+  readRestoreCodexSubscriptionTransport,
   readReviewerModel,
   readSessionDetailsModel,
   readSubagentModel,
@@ -363,6 +364,13 @@ const registerSettingsIpcHandlers = ({
   })
   ipcMainHandle('settings:login-isolated-codex', () =>
     snapshotCommits.projectAfter(workflows.runtime.loginIsolatedCodex())
+  )
+  ipcMainHandle('settings:restore-codex-subscription-transport', (_event, request) =>
+    snapshotCommits.currentSnapshotAfter(
+      workflows.runtime.restoreCodexSubscriptionTransport(
+        readRestoreCodexSubscriptionTransport(request)
+      )
+    )
   )
   ipcMainHandle('settings:logout-isolated-codex', () =>
     snapshotCommits.projectAfter(workflows.runtime.logoutIsolatedCodex())

@@ -1,3 +1,4 @@
+import { CODEX_SESSION_PROVIDER_MISMATCH } from '../../application-command-contract'
 import { CLAUDE_CLI_INCOMPATIBLE_MESSAGE } from '../../claude-runtime'
 import { CODEX_CLI_INCOMPATIBLE_MESSAGE, MINIMUM_CODEX_ACP_VERSION } from '../../codex-runtime'
 import {
@@ -25,6 +26,22 @@ export const recognizeAgentRuntime: Recognizer = ({ text = '', code, origin }) =
     return { category: 'session', reason: 'session/tool-outcome-unknown', diagnostics: {} }
   if (code === 'specialist-reconfigure-failed')
     return { category: 'internal', reason: 'internal/reconfigure', diagnostics: {} }
+  if (origin === 'operation') {
+    if (code === 'codex-session-transport-mismatch') {
+      return {
+        category: 'configuration',
+        reason: 'configuration/codex-session-transport-mismatch',
+        diagnostics: {}
+      }
+    }
+    if (code === CODEX_SESSION_PROVIDER_MISMATCH) {
+      return {
+        category: 'configuration',
+        reason: 'configuration/codex-session-provider-mismatch',
+        diagnostics: {}
+      }
+    }
+  }
   const message = text.trim()
   if (
     origin === 'operation' &&

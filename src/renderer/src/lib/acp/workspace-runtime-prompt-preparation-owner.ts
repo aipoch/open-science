@@ -29,7 +29,8 @@ import {
 import type { useAcpRuntime } from './useAcpRuntime'
 import {
   useWorkspaceOperationErrors,
-  reportWorkspaceOperationError
+  reportWorkspaceOperationError,
+  readCodexResumeRecovery
 } from './workspace-operation-error'
 import {
   acquireWorkspacePromptPreparation,
@@ -231,6 +232,12 @@ const shutdownNotebookForBranchChange = async (
 const RESUME_UNKNOWN_ERROR_MESSAGE = 'Agent session resume failed: Unknown error'
 
 const getResumeFailureMessage = (error: unknown): string => {
+  const codexRecovery = readCodexResumeRecovery(error)
+  if (codexRecovery) {
+    return codexRecovery.recoverableTransport
+      ? i18next.t('This conversation uses a different connection mode')
+      : i18next.t('This conversation uses a different setup')
+  }
   const message = error instanceof Error ? error.message : String(error)
 
   const failure = classifyFailure({ origin: 'operation', code: 'resume-operation', text: message })

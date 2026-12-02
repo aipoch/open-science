@@ -1,3 +1,6 @@
+import { codexSubscriptionTransportForProvider } from '../../shared/codex-runtime'
+import { isCodexSubscriptionProviderId } from '../../shared/settings-runtime'
+import { CodexSessionProviderMismatchError } from './session-resume-policy'
 import { assertTaskRunTracingReady, requiresTaskRunTracing } from './task-run-tracing'
 import { freshSessionAttachment } from './session-agent-target'
 import { HARNESS_OWNER } from '../harness-acp/config'
@@ -961,6 +964,9 @@ export class AcpProviderSessionResumer {
           currentModelRoute: backend.modelRoute,
           providerSessionIdPersisted
         })
+        const codex = backend.codexConnection
+        const mismatch =
+          failure.reason === 'codex-provider-mismatch' ? failure.providers : undefined
         startDiagnosticOperation(log, {
           operation: 'acp-provider-resume-rejection',
           fields: {
@@ -969,9 +975,35 @@ export class AcpProviderSessionResumer {
             modelRoute: backend.modelRoute,
             reason: failure.reason,
             disposition: failure.disposition,
-            contextReplacementAllowed: !compatibleOnly
+            contextReplacementAllowed: !compatibleOnly && failure.disposition === 'adoptable',
+            ...(backend.framework.id === 'codex'
+              ? {
+                  configuredTransport: codex?.configuredTransport,
+                  codexAutoUseHttps: codex?.codexAutoUseHttps,
+                  effectiveProviderId: mismatch?.currentProvider ?? codex?.effectiveProviderId,
+                  savedProviderId: mismatch?.savedProvider,
+                  codexCliVersion: codex?.codexCliVersion,
+                  codexAcpVersion: codex?.codexAcpVersion,
+                  policyDisposition: failure.disposition,
+                  policyReason: failure.reason
+                }
+              : {})
           }
         }).fail(error)
+        if (mismatch) {
+          const recoverableTransport =
+            backend.providerId &&
+            isCodexSubscriptionProviderId(backend.providerId) &&
+            codex?.hasExternalRoute === false &&
+            codexSubscriptionTransportForProvider(mismatch.currentProvider)
+              ? codexSubscriptionTransportForProvider(mismatch.savedProvider)
+              : undefined
+          throw new CodexSessionProviderMismatchError(
+            { ...mismatch, ...(recoverableTransport ? { recoverableTransport } : {}) },
+            codex,
+            error
+          )
+        }
         if (failure.disposition !== 'adoptable' || compatibleOnly) throw error
         try {
           identity.assertCurrent()

@@ -16,6 +16,7 @@ import type {
   AcpPromptRequest,
   AcpSteerFollowUpRequest,
   AcpSteerFollowUpResult,
+  AcpResetSessionContextRequest,
   AcpResumeSessionRequest,
   AcpRevokePermissionGrantRequest,
   AcpRuntimeEvent,
@@ -124,7 +125,10 @@ const useAcpRuntime = (): {
     cwd: AcpResumeSessionRequest['cwd'],
     projectId?: string,
     permissionProfile?: PermissionProfileId,
-    memoryEnabled?: boolean
+    memoryEnabled?: boolean,
+    agentTarget?: AcpSessionAgentTarget,
+    specialistId?: string,
+    options?: Pick<AcpResetSessionContextRequest, 'persistAttachment'>
   ) => Promise<AcpCreateSessionResponse>
   compactSession: (
     sessionId: string,
@@ -520,16 +524,25 @@ const useAcpRuntime = (): {
       cwd: AcpResumeSessionRequest['cwd'],
       projectId?: string,
       permissionProfile?: PermissionProfileId,
-      memoryEnabled = true
+      memoryEnabled = true,
+      agentTarget?: AcpSessionAgentTarget,
+      specialistId?: string,
+      options?: Pick<AcpResetSessionContextRequest, 'persistAttachment'>
     ) =>
-      runValueAction(setIsConnecting, () =>
-        window.api.acp.resetSessionContext({
-          sessionId,
-          cwd,
-          projectId,
-          permissionProfile,
-          memoryEnabled
-        })
+      runValueAction(
+        setIsConnecting,
+        () =>
+          window.api.acp.resetSessionContext({
+            sessionId,
+            cwd,
+            projectId,
+            permissionProfile,
+            memoryEnabled,
+            ...(agentTarget ? { agentTarget } : {}),
+            ...(specialistId ? { specialistId } : {}),
+            ...(options?.persistAttachment ? { persistAttachment: true } : {})
+          }),
+        !agentTarget
       ),
     [runValueAction]
   )

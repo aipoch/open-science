@@ -1,5 +1,11 @@
+import {
+  ApplicationCommandError,
+  CODEX_SESSION_PROVIDER_MISMATCH,
+  parseCodexSessionProviderMismatchParameters,
+  type CodexSessionProviderMismatchParameters
+} from '../../shared/application-command-contract'
 import type { AgentFrameworkId } from '../../shared/settings'
-import type { AgentModelRoute } from '../agent-framework'
+import type { AgentModelRoute, ResolvedAgentBackend } from '../agent-framework'
 
 type AcpSessionResumePolicyInput = Readonly<{
   appSessionId: string
@@ -77,6 +83,11 @@ type AcpSessionResumeFailureClassification =
       disposition: 'authoritative'
       reason: AcpSessionResumeAuthoritativeFailureReason
     }>
+  | Readonly<{
+      disposition: 'authoritative'
+      reason: 'codex-provider-mismatch'
+      providers: CodexSessionProviderMismatchParameters
+    }>
 
 type SafePropertyRead = Readonly<{ readable: true; value: unknown }> | Readonly<{ readable: false }>
 
@@ -89,6 +100,60 @@ const readProperty = (value: unknown, property: string): SafePropertyRead => {
     return { readable: true, value: Reflect.get(value, property) }
   } catch {
     return { readable: false }
+  }
+}
+
+const codexProviderMismatch = (
+  code: unknown,
+  message: unknown,
+  data: unknown
+): CodexSessionProviderMismatchParameters | undefined => {
+  const read = (field: string): unknown => {
+    const result = readProperty(data, field)
+    return result.readable ? result.value : undefined
+  }
+  if (code === -32600 && read('type') === 'modelProviderMismatch') {
+    return parseCodexSessionProviderMismatchParameters({
+      savedProvider: read('modelProvider'),
+      currentProvider: read('currentModelProvider')
+    })
+  }
+
+  const detail =
+    code === -32603 && message === 'Internal error'
+      ? read('details')
+      : code === -32600
+        ? message
+        : undefined
+  if (typeof detail !== 'string' || detail.length > 1024) return undefined
+  const text = detail.trim()
+  const match =
+    /^This chat uses ([^ ]+), but your current provider is ([^ ]+)\.(?: Switch to \1 to continue\.)?$/.exec(
+      text
+    ) ??
+    /^(?:failed to load configuration: )?Cannot change this thread's model provider from `([^`]+)` to `([^`]+)` on resume\.$/.exec(
+      text
+    )
+  return match
+    ? parseCodexSessionProviderMismatchParameters({
+        savedProvider: match[1],
+        currentProvider: match[2]
+      })
+    : undefined
+}
+
+export class CodexSessionProviderMismatchError extends ApplicationCommandError {
+  constructor(
+    parameters: CodexSessionProviderMismatchParameters,
+    readonly diagnostic: ResolvedAgentBackend['codexConnection'],
+    cause: unknown
+  ) {
+    super(
+      CODEX_SESSION_PROVIDER_MISMATCH,
+      `Codex could not resume this conversation. Saved provider: ${parameters.savedProvider}. Current provider: ${parameters.currentProvider}.`,
+      parameters,
+      { cause }
+    )
   }
 }
 
@@ -272,6 +337,18 @@ class AcpSessionResumePolicy {
 
     const message = readProperty(error, 'message')
     if (!message.readable) return authoritativeFailure('uninspectable-error')
+
+    if (
+      context?.currentFrameworkId === 'codex' &&
+      (code.value === -32603 || code.value === -32600)
+    ) {
+      const data = readProperty(error, 'data')
+      if (!data.readable) return authoritativeFailure('uninspectable-error')
+      const providers = codexProviderMismatch(code.value, message.value, data.value)
+      if (providers) {
+        return { disposition: 'authoritative', reason: 'codex-provider-mismatch', providers }
+      }
+    }
 
     if (
       context?.currentFrameworkId === 'pi' &&

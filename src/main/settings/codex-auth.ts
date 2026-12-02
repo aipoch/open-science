@@ -6,8 +6,13 @@ import { join } from 'node:path'
 import { Readable, Writable } from 'node:stream'
 
 import * as acp from '@agentclientprotocol/sdk'
+import { createLogger } from '@aipoch/diagnostics/node'
+import { isCodexModelProviderId } from '../../shared/application-command-contract'
 
-import { CODEX_IMPORT_FILE_MISSING_MESSAGE } from '../../shared/codex-runtime'
+import {
+  CODEX_IMPORT_FILE_MISSING_MESSAGE,
+  CODEX_SUBSCRIPTION_MODEL_PROVIDERS
+} from '../../shared/codex-runtime'
 import type { CodexSubscriptionTransport } from '../../shared/settings'
 import {
   createPosixProcessTreeOwnership,
@@ -20,6 +25,11 @@ import { spawnCodexWithInstallAdmission } from './managed-codex'
 import { codexSubscriptionStorageDir } from './codex-paths'
 import { augmentedPathEnv } from './shell-path'
 import { clearSystemProxyEnvironment, type SystemProxyEnvironment } from './system-proxy'
+
+const log = createLogger('settings:codex-transport')
+
+export type CodexTransportChangeReason =
+  'user-setting' | 'legacy-auto-cleanup' | 'one-click-recovery' | 'profile-sync'
 
 export type CodexAuthMode = 'shared' | 'isolated'
 
@@ -260,6 +270,19 @@ const extractCodexProviderRoute = (configToml: string): ImportedCodexProviderRou
   }
 }
 
+const readCodexModelProvider = (configToml: string): string | undefined => {
+  let activeProvider: string | undefined
+  for (const line of configToml.split(/\r?\n/)) {
+    if (/^\s*\[/.test(line)) break
+    const assignment = parseTomlScalarAssignment(line)
+    if (assignment?.key === 'model_provider' && typeof assignment.value === 'string') {
+      activeProvider = assignment.value
+      break
+    }
+  }
+  return activeProvider
+}
+
 // The built-in Agent uses HTTP Responses. Only the same sanitized loopback route accepted by
 // credential import may replace the fixed ChatGPT origin; an explicit WebSocket preference cannot
 // silently become HTTPS. Imported routes retain precedence over that preference, as in native Codex.
@@ -270,15 +293,7 @@ export const resolveCodexHarnessEndpoint = (
   const imported = extractCodexProviderRoute(configToml)
   if (imported) return `${imported.baseUrl.replace(/\/+$/, '')}/responses`
 
-  let activeProvider: string | undefined
-  for (const line of configToml.split(/\r?\n/)) {
-    if (/^\s*\[/.test(line)) break
-    const assignment = parseTomlScalarAssignment(line)
-    if (assignment?.key === 'model_provider' && typeof assignment.value === 'string') {
-      activeProvider = assignment.value
-      break
-    }
-  }
+  const activeProvider = readCodexModelProvider(configToml)
   if (activeProvider && !CODEX_TRANSPORT_PROVIDER_IDS.some((id) => id === activeProvider))
     throw new Error('The Codex profile route is not supported by the built-in Agent.')
   if (transport === 'websocket')
@@ -317,8 +332,8 @@ const TRANSPORT_ROUTE_SELECTION_END = '# Open-Science: end Codex transport route
 const TRANSPORT_ROUTE_PROVIDER_BEGIN = '# Open-Science: begin Codex transport provider'
 const TRANSPORT_ROUTE_PROVIDER_END = '# Open-Science: end Codex transport provider'
 const CODEX_TRANSPORT_PROVIDER_IDS = [
-  'open-science-chatgpt-https',
-  'open-science-chatgpt-websocket'
+  CODEX_SUBSCRIPTION_MODEL_PROVIDERS.https,
+  CODEX_SUBSCRIPTION_MODEL_PROVIDERS.websocket
 ] as const
 
 export const resolveEffectiveCodexSubscriptionTransport = (provider: {
@@ -496,7 +511,7 @@ const serializeCodexSubscriptionTransport = (
   }
 
   while (lines.at(-1) === '') lines.pop()
-  const providerId = `open-science-chatgpt-${transport}`
+  const providerId = CODEX_SUBSCRIPTION_MODEL_PROVIDERS[transport]
   const selectionIndex = lines.findIndex((line) => /^\s*\[/.test(line))
   lines.splice(
     selectionIndex < 0 ? lines.length : selectionIndex,
@@ -635,27 +650,75 @@ const writePrivateFileAtomically = async (
   }
 }
 
-const ensureCodexAuthConfigHome = async (
-  codexHome: string,
-  transport: CodexSubscriptionTransport
-): Promise<void> => {
-  const configPath = join(codexHome, 'config.toml')
-  await mkdir(codexHome, { recursive: true })
-
-  let existingConfigToml = ''
+const readCodexConfig = async (configPath: string): Promise<string> => {
   try {
-    existingConfigToml = await readFile(configPath, 'utf8')
+    return await readFile(configPath, 'utf8')
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    return ''
   }
+}
+
+const codexConfigHasExternalRoute = (configToml: string): boolean => {
+  if (
+    configToml.includes(IMPORTED_ROUTE_SELECTION_BEGIN) ||
+    configToml.includes(IMPORTED_ROUTE_PROVIDER_BEGIN)
+  )
+    return true
+  const lines = removeCodexTransportRoute(configToml).split(/\r?\n/)
+  const firstTableIndex = lines.findIndex((line) => /^\s*\[/.test(line))
+  return lines
+    .slice(0, firstTableIndex < 0 ? lines.length : firstTableIndex)
+    .some((line) => parseTomlAssignmentKey(line) === 'model_provider')
+}
+
+export const readCodexSubscriptionRoute = async (
+  storageRoot: string
+): Promise<{
+  effectiveProviderId?: string
+  hasExternalRoute: boolean
+}> => {
+  const configToml = await readCodexConfig(
+    join(codexSubscriptionStorageDir(storageRoot), 'config.toml')
+  )
+  const id = readCodexModelProvider(configToml) ?? CODEX_SUBSCRIPTION_MODEL_PROVIDERS.auto
+  return {
+    ...(isCodexModelProviderId(id) ? { effectiveProviderId: id } : {}),
+    hasExternalRoute: codexConfigHasExternalRoute(configToml)
+  }
+}
+
+const ensureCodexAuthConfigHome = async (
+  codexHome: string,
+  transport: CodexSubscriptionTransport,
+  reason: CodexTransportChangeReason = 'profile-sync',
+  requireAppOwnedRoute = false,
+  legacyAutoUseHttps = false
+): Promise<void> => {
+  const configPath = join(codexHome, 'config.toml')
+  const existingConfigToml = await readCodexConfig(configPath)
+  if (requireAppOwnedRoute && codexConfigHasExternalRoute(existingConfigToml))
+    throw new Error('The Codex subscription connection is controlled by an imported configuration.')
 
   const nextConfigToml = serializeCodexCredentialStore(
     serializeCodexSubscriptionTransport(existingConfigToml, transport),
     'file',
     true
   )
-  if (nextConfigToml !== existingConfigToml) {
-    await writePrivateFileAtomically(configPath, nextConfigToml)
+  if (nextConfigToml === existingConfigToml) return
+
+  await mkdir(codexHome, { recursive: true })
+  await writePrivateFileAtomically(configPath, nextConfigToml)
+  const previousProviderId = readCodexModelProvider(existingConfigToml) ?? 'openai'
+  const nextProviderId = readCodexModelProvider(nextConfigToml) ?? 'openai'
+  if (previousProviderId !== nextProviderId) {
+    log.info('Codex subscription model provider changed', {
+      previousProviderId: isCodexModelProviderId(previousProviderId) ? previousProviderId : 'other',
+      nextProviderId: isCodexModelProviderId(nextProviderId) ? nextProviderId : 'other',
+      configuredTransport: legacyAutoUseHttps ? 'auto' : transport,
+      codexAutoUseHttps: legacyAutoUseHttps,
+      reason
+    })
   }
 }
 
@@ -1136,9 +1199,18 @@ export type CodexAuthControllerPort = Pick<
 export const ensureCodexAuthHome = async (
   _mode: CodexAuthMode,
   storageRoot: string,
-  transport: CodexSubscriptionTransport = 'auto'
+  transport: CodexSubscriptionTransport = 'auto',
+  reason?: CodexTransportChangeReason,
+  requireAppOwnedRoute = false,
+  legacyAutoUseHttps = false
 ): Promise<void> => {
-  await ensureCodexAuthConfigHome(codexSubscriptionStorageDir(storageRoot), transport)
+  await ensureCodexAuthConfigHome(
+    codexSubscriptionStorageDir(storageRoot),
+    transport,
+    reason,
+    requireAppOwnedRoute,
+    legacyAutoUseHttps
+  )
 }
 
 export const openCodexAuthSession = async ({

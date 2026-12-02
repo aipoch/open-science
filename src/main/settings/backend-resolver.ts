@@ -43,7 +43,11 @@ import {
   type ExplicitAgentBackendTarget
 } from './backend-selection-owner'
 import type { ClaudeRuntimeModelConfig } from './claude-config-provision'
-import { ensureCodexAuthHome, resolveEffectiveCodexSubscriptionTransport } from './codex-auth'
+import {
+  ensureCodexAuthHome,
+  readCodexSubscriptionRoute,
+  resolveEffectiveCodexSubscriptionTransport
+} from './codex-auth'
 import type { ConnectorSettingsModule } from './connector-settings'
 import {
   CLAUDE_SHARED_DISCONNECTED_MESSAGE,
@@ -691,6 +695,9 @@ export class AgentBackendResolver {
     if (codexSubscriptionTransport) {
       await this.ensureCodexSubscriptionHome(codexSubscriptionTransport)
     }
+    const codexRoute = codexSubscriptionTransport
+      ? await readCodexSubscriptionRoute(this.storageRoot).catch(() => undefined)
+      : undefined
     const backendProviderId = plan.backendProviderId
     let skillDiscovery: Awaited<ReturnType<AgentRuntimeManager['prepareAgentSkillDiscovery']>> = {
       connectorSkillNames: [],
@@ -782,6 +789,21 @@ export class AgentBackendResolver {
           ? { codeBuddySharedSite: provider.codeBuddySite }
           : {}),
         ...(codexSubscriptionTransport ? { codexSubscriptionTransport } : {}),
+        ...(framework.id === 'codex'
+          ? {
+              codexConnection: {
+                codexCliVersion: codexNativeVersion,
+                codexAcpVersion: settings.codex?.version,
+                ...(codexSubscriptionTransport
+                  ? {
+                      configuredTransport: target.provider.codexTransport ?? 'auto',
+                      codexAutoUseHttps: target.provider.codexAutoUseHttps === true,
+                      ...codexRoute
+                    }
+                  : {})
+              }
+            }
+          : {}),
         backendId: `${framework.id}:${backendProviderId}`,
         modelRoute,
         ...(modelRoute === 'codex-bridge' && responsesConnection?.continuityToken

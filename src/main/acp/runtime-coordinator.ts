@@ -1075,9 +1075,18 @@ class AcpRuntimeCoordinator {
     await this.waitForInitialization()
     const owner = this.findRuntimeForSession(request.sessionId)
     const runtime =
-      owner && !this.retiredRuntimes.has(owner)
-        ? owner
-        : await this.runtimeForTarget(request.agentTarget, request.sessionId, request.cwd)
+      request.agentTarget || !owner || this.retiredRuntimes.has(owner)
+        ? await this.runtimeForTarget(request.agentTarget, request.sessionId, request.cwd)
+        : owner
+    const projectId = request.projectId ?? owner?.liveSessionProjectId(request.sessionId)
+    if (
+      owner &&
+      runtime !== owner &&
+      projectId &&
+      owner.hasLiveSession(projectId, request.sessionId)
+    ) {
+      throw new Error('The previous Agent connection is still attached to this conversation.')
+    }
     // A cold reset has no attached Session yet. Keep background workflow completion from
     // retiring its generation before reset commits ownership, and release failed allocations.
     this.claimRuntimeAdmission(runtime)
@@ -2866,8 +2875,8 @@ class AcpRuntimeCoordinator {
           }
           this.callbacks.onProviderPromptAccepted?.(sessionId, promptAttemptId)
         },
-        onCodexWebSocketFallback: () => {
-          this.callbacks.onCodexWebSocketFallback?.()
+        onCodexWebSocketFallback: (facts) => {
+          this.callbacks.onCodexWebSocketFallback?.(facts)
         },
         onPromptEnded: (sessionId, turnToken) => {
           const remaining = (this.activePromptCounts.get(sessionId) ?? 1) - 1
