@@ -1,0 +1,36 @@
+{
+  "ownerPaths": [
+    "src/main/manuscript-proposal/commands.test.ts",
+    "src/main/manuscript-proposal/commands.ts",
+    "src/main/manuscript-proposal/review.test.ts",
+    "src/main/manuscript-proposal/review.ts",
+    "src/shared/manuscript-proposal.test.ts",
+    "src/shared/manuscript-proposal.ts"
+  ],
+  "interfacePaths": [
+    "src/main/manuscript-proposal/commands.ts",
+    "src/main/manuscript-proposal/review.ts",
+    "src/shared/manuscript-proposal.ts"
+  ],
+  "consumerModules": [
+    "acp_runtime",
+    "ipc_surfaces",
+    "session_persistence",
+    "workspace_document_editor"
+  ],
+  "testFiles": {
+    "owner": [
+      "src/main/manuscript-proposal/commands.test.ts",
+      "src/main/manuscript-proposal/review.test.ts",
+      "src/shared/manuscript-proposal.test.ts"
+    ],
+    "contract": [
+      "src/main/data-content-application-commands.test.ts",
+      "src/main/acp/runtime-events.test.ts",
+      "src/preload/index.test.ts"
+    ],
+    "consumer": []
+  },
+  "capabilityOverlays": [],
+  "fallbackCapability": "main_runtime"
+}

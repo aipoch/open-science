@@ -139,6 +139,7 @@ import type { ActivityExpansionOverrides } from './workspace-tool-activity-group
 import { TranscriptEndSync, MessageScrollerFollowIntent } from './use-transcript-window'
 
 type WorkspaceMessageScrollerProps = {
+  allowThreadManuscripts?: boolean
   activeSession: ChatSession | undefined
   autoScroll?: boolean
   onScrollFollowingChange?: (following: boolean) => void
@@ -390,7 +391,8 @@ const findDurablePlanOwnerActivityId = (
 const previewArtifact = (
   artifact: MessageArtifact,
   sessionId: string,
-  projectId?: string
+  projectId: string | undefined,
+  allowManuscript: boolean
 ): void => {
   const previewItem = createPreviewFileItemFromArtifact(
     artifact,
@@ -399,7 +401,11 @@ const previewArtifact = (
   )
 
   // Generated files keep their artifact id so repeated clicks refresh the existing preview tab.
-  if (previewItem) usePreviewWorkbenchStore.getState().upsertAndActivateItem(previewItem)
+  if (!previewItem) return
+  const manuscript = allowManuscript && /\.(?:md|markdown|docx)$/iu.test(previewItem.name)
+  usePreviewWorkbenchStore
+    .getState()
+    .upsertAndActivateItem(manuscript ? { ...previewItem, fromThreadArtifact: true } : previewItem)
 }
 
 // Opens an artifact-backed Markdown image in the existing transient file-preview dialog.
@@ -536,6 +542,7 @@ const EditableWorkspaceMessageItem = (
 
 // Owns transcript scrolling and session-scoped expansion state for activity groups.
 const WorkspaceMessageScrollerImpl = ({
+  allowThreadManuscripts = false,
   activeSession,
   autoScroll = true,
   onScrollFollowingChange,
@@ -1599,9 +1606,10 @@ const WorkspaceMessageScrollerImpl = ({
   // These handlers stay referentially stable so memoized message items can skip re-rendering.
   const onPreviewArtifact = useCallback(
     (artifact: MessageArtifact): void => {
-      if (currentSessionId) previewArtifact(artifact, currentSessionId, currentProjectId)
+      if (currentSessionId)
+        previewArtifact(artifact, currentSessionId, currentProjectId, allowThreadManuscripts)
     },
-    [currentProjectId, currentSessionId]
+    [currentProjectId, currentSessionId, allowThreadManuscripts]
   )
 
   const onPreviewArtifactModal = useCallback(
@@ -2681,6 +2689,7 @@ const areWorkspaceMessageScrollerPropsEqual = (
   previous: WorkspaceMessageScrollerProps,
   next: WorkspaceMessageScrollerProps
 ): boolean =>
+  previous.allowThreadManuscripts === next.allowThreadManuscripts &&
   (previous.autoScroll ?? true) === (next.autoScroll ?? true) &&
   previous.onScrollFollowingChange === next.onScrollFollowingChange &&
   (previous.scrollIntentActive ?? true) === (next.scrollIntentActive ?? true) &&

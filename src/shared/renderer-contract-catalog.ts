@@ -56,6 +56,7 @@ export const RENDERER_API_CONTRACT = composeRendererApiContract(
   previews.officePreviewAttachFrameContracts,
   previews.pptxEditContracts,
   previews.pptxDraftContracts,
+  previews.manuscriptProposalContracts,
   permissions.contracts,
   files.platformContracts,
   sessionReplay.contracts,

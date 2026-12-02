@@ -20,6 +20,8 @@ export type TextAnnotationSource =
       projectId: string
       path: string
       name?: string
+      /** The quote is an editor snapshot, not evidence of the contents of a saved Version. */
+      quoteOrigin?: 'manuscript-editor'
       fileSource?: 'artifact' | 'upload'
       sourceFileId?: string
       versionId?: string

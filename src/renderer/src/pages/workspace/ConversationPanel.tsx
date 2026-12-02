@@ -2046,6 +2046,7 @@ const ConversationPanel = ({
           >
             <WorkspaceMessageEditStateProvider canEditMessage={canEditMessage}>
               <WorkspaceMessageScroller
+                allowThreadManuscripts={!isImported}
                 activeSession={activeSession}
                 sessionImport={sessionImport}
                 onStartResearch={

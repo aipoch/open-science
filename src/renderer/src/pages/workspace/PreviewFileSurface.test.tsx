@@ -99,6 +99,7 @@ vi.mock('./ManagedVersionDiffContent', () => ({
 
 import { PreviewFileSurface } from './PreviewFileSurface'
 import { PreviewPanelSurface } from './PreviewPanel'
+import { ManuscriptAskAIContext } from './previews/manuscript/ask-ai'
 import { createPreviewFileItemFromPdfContext } from './preview-file-item'
 import { FOCUS_COMPOSER_EVENT } from './composer-focus-events'
 
@@ -353,6 +354,226 @@ const managedInspect = {
   text: '# Current\n',
   textFormat: { hasUtf8Bom: false, newline: 'lf' as const, hasTrailingNewline: true }
 }
+
+describe('thread manuscript integration', () => {
+  const notebookFile: PreviewFileItem = {
+    id: 'notebook-file',
+    type: 'file',
+    source: 'local',
+    fromNotebookDataLink: true,
+    sessionId: 'session-1',
+    title: 'Draft.MARKDOWN',
+    name: 'Draft.MARKDOWN',
+    path: '/notebook/Draft.MARKDOWN',
+    format: 'markdown'
+  }
+
+  const button = (name: string): HTMLButtonElement | undefined =>
+    [...container.querySelectorAll('button')].find(
+      (node) => node.textContent === name || node.getAttribute('aria-label') === name
+    )
+
+  const openManuscript = async (surface = <PreviewPanelSurface />): Promise<HTMLElement> => {
+    const data = new TextEncoder().encode('# Source\n')
+    window.api.previewResources = {
+      ...window.api.previewResources,
+      acquire: vi
+        .fn()
+        .mockResolvedValue({ id: 'lease', url: 'preview://source', size: data.length }),
+      release: vi.fn().mockResolvedValue(undefined)
+    }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(data)))
+    usePreviewWorkbenchStore.getState().upsertAndActivateItem(notebookFile)
+    // Warm the lazy module so React's act() can drain the import and its commit without a timer.
+    await import('./previews/manuscript/ManuscriptEditor')
+    await act(async () => root.render(surface))
+    const editor = container.querySelector<HTMLElement>('[contenteditable="true"][role="textbox"]')
+    if (!editor) throw new Error('Editor not visible')
+    expect(editor.textContent).toBe('Source')
+    await act(async () => {
+      editor.textContent = 'Edited β'
+      editor.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    return editor
+  }
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('offers Ask AI only for a manuscript in the current project and session', async () => {
+    const appendQuote = vi.fn()
+    const surface = (projectId: string, sessionId: string): React.JSX.Element => (
+      <ManuscriptAskAIContext.Provider value={{ projectId, sessionId, appendQuote }}>
+        <PreviewPanelSurface />
+      </ManuscriptAskAIContext.Provider>
+    )
+    await openManuscript(surface('project-1', 'session-1'))
+    expect(button('Send to chat')).toBeDefined()
+    await act(async () => root.render(surface('project-2', 'session-1')))
+    expect(button('Send to chat')).toBeUndefined()
+    await act(async () => root.render(surface('project-1', 'session-2')))
+    expect(button('Send to chat')).toBeUndefined()
+  })
+
+  it('opens the original from the file header and has no manuscript export action', async () => {
+    const editor = await openManuscript()
+    expect(button('Show original preview')?.closest('header')?.dataset.testid).toBe(
+      'preview-card-header'
+    )
+    expect(button('Save Markdown copy')).toBeUndefined()
+    window.api.saveBlobFile = vi.fn()
+    await act(async () =>
+      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true }))
+    )
+    expect(window.api.saveBlobFile).not.toHaveBeenCalled()
+  })
+
+  it('keeps the managed manuscript save action in the version controls', async () => {
+    const artifactItem: PreviewFileItem = {
+      ...managedUploadItem,
+      id: 'artifact:artifact-file-1',
+      artifactId: 'artifact-file-1',
+      managedFileId: 'artifact-file-1',
+      source: 'artifact',
+      fromThreadArtifact: true,
+      selectedVersionId: 'upload-v2',
+      path: 'artifact-version:project-1/session-1/artifact-file-1/upload-v2'
+    }
+    const inspectValue = {
+      ...managedInspect,
+      source: 'artifact' as const,
+      fileId: 'artifact-file-1',
+      text: '# Source\n'
+    }
+    const savedVersion = {
+      ...inspectValue.versions[1],
+      id: 'artifact-v3',
+      versionNumber: 3,
+      basedOnVersionId: 'upload-v2'
+    }
+    window.api.managedFileVersions.inspect = vi
+      .fn()
+      .mockResolvedValue({ ok: true, value: inspectValue })
+    window.api.managedFileVersions.saveTextEdit = vi.fn().mockResolvedValue({
+      ok: true,
+      value: {
+        kind: 'created',
+        replayed: false,
+        version: savedVersion,
+        headVersionId: savedVersion.id
+      }
+    })
+    await import('./previews/manuscript/ManuscriptEditor')
+    await act(async () => {
+      root.render(<PreviewFileSurface item={artifactItem} onClose={vi.fn()} workbenchConnected />)
+      await Promise.resolve()
+    })
+
+    const editor = await vi.waitFor(() => {
+      const node = container.querySelector<HTMLElement>('[contenteditable="true"][role="textbox"]')
+      if (!node) throw new Error('Editor not visible')
+      return node
+    })
+    const navigation = container.querySelector('[data-testid="managed-preview-version-navigation"]')
+    expect(navigation).not.toBeNull()
+    const saveButton = await vi.waitFor(() => {
+      const node = navigation?.querySelector<HTMLButtonElement>('[data-testid="manuscript-save"]')
+      if (!node) throw new Error('Save action not visible')
+      return node
+    })
+    expect(saveButton.closest('.manuscript-editor')).toBeNull()
+
+    await act(async () => {
+      editor.firstElementChild!.textContent = 'Edited'
+      editor.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await click(saveButton)
+
+    await vi.waitFor(() =>
+      expect(window.api.managedFileVersions.saveTextEdit).toHaveBeenCalledWith(
+        expect.objectContaining({ content: '# Edited\n' })
+      )
+    )
+  })
+
+  it('guards a dirty manuscript when the same local document opens from the Files tool', async () => {
+    const editor = await openManuscript()
+    await act(async () =>
+      usePreviewWorkbenchStore
+        .getState()
+        .upsertAndActivateItem({ ...notebookFile, fromNotebookDataLink: undefined })
+    )
+    expect(discardConfirmation()).not.toBeNull()
+    await cancelDiscard()
+    expect(editor.isConnected).toBe(true)
+    expect(editor.textContent).toBe('Edited β')
+    await click(button('Show original preview') ?? null)
+    await confirmDiscard()
+    expect(container.querySelector('[data-testid="preview-content"]')).not.toBeNull()
+  })
+
+  it('falls back to the original renderer for historical selections', async () => {
+    const file = { ...managedUploadItem, source: 'artifact' as const, fromThreadArtifact: true }
+    vi.mocked(window.api.managedFileVersions.inspect).mockResolvedValue({
+      ok: true,
+      value: { ...managedInspect, source: 'artifact' }
+    })
+    await act(async () =>
+      root.render(<PreviewFileSurface item={file} onClose={vi.fn()} workbenchConnected />)
+    )
+    expect(button('Show original preview')).toBeDefined()
+    vi.mocked(window.api.managedFileVersions.inspect).mockResolvedValue({
+      ok: true,
+      value: { ...managedInspect, source: 'artifact', selectedVersionId: 'upload-v1' }
+    })
+    await act(async () =>
+      root.render(
+        <PreviewFileSurface
+          item={{ ...file, selectedVersionId: 'upload-v1' }}
+          onClose={vi.fn()}
+          workbenchConnected
+        />
+      )
+    )
+    expect(button('Show original preview')).toBeUndefined()
+    expect(container.querySelector('[data-testid="preview-content"]')).not.toBeNull()
+  })
+
+  it('keeps the original preview available after a malformed DOCX fails to import', async () => {
+    const bytes = new Uint8Array([1, 2, 3])
+    window.api.previewResources = {
+      ...window.api.previewResources,
+      acquire: vi.fn().mockResolvedValue({ id: 'docx', size: bytes.length, url: 'preview://docx' }),
+      release: vi.fn().mockResolvedValue(undefined)
+    }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(bytes)))
+    await import('./previews/manuscript/docx-import')
+    await act(async () =>
+      root.render(
+        <PreviewFileSurface
+          item={{ ...notebookFile, format: 'word', name: 'Draft.docx' }}
+          onClose={vi.fn()}
+          workbenchConnected
+        />
+      )
+    )
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'Could not open this file.'
+    )
+    await click(button('Show original preview') ?? null)
+    expect(container.querySelector('[data-testid="preview-content"]')).not.toBeNull()
+  })
+
+  it('offers the original preview for a thread manuscript without changing dialog previews', async () => {
+    await act(async () => root.render(<PreviewFileSurface item={notebookFile} onClose={vi.fn()} />))
+    expect(container.querySelector('[data-testid="preview-content"]')).not.toBeNull()
+    await act(async () =>
+      root.render(<PreviewFileSurface item={notebookFile} onClose={vi.fn()} workbenchConnected />)
+    )
+    expect(button('Show original preview')).toBeDefined()
+    await click(button('Show original preview') ?? null)
+    expect(container.querySelector('[data-testid="preview-content"]')).not.toBeNull()
+    expect(button('Open manuscript editor')).toBeDefined()
+  })
+})
 
 describe('PreviewFileSurface header', () => {
   it('shows the file type icon before the file name', async () => {

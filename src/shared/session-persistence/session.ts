@@ -48,6 +48,13 @@ export type PersistedSessionBranchSource = {
   headMessageId?: string
 }
 
+export type ManuscriptProposalResolution = Readonly<{
+  proposalId: string
+  outcome: 'accepted' | 'rejected'
+  resolvedAt: number
+  versionId?: string
+}>
+
 export const SESSION_DETAILS_TITLE_MAX_LENGTH = 80
 
 export const SESSION_DETAILS_DESCRIPTION_MAX_LENGTH = 1_000
@@ -226,6 +233,9 @@ export type PersistedChatSession = {
   // mutable Plan remains exclusively in runtimeContext.plan.
   planHistoryProjections?: ActivePlanProjection[]
   messages: PersistedChatMessage[]
+  // Main-owned immutable decisions for Agent manuscript proposals. The original proposal remains
+  // attached to its Agent message for auditability.
+  manuscriptProposalResolutions?: ManuscriptProposalResolution[]
   // Session JSON v2 authority. Flat messages/activities remain an active-Branch compatibility view.
   conversationGraph?: PersistedConversationGraph
   activities?: PersistedToolActivity[]

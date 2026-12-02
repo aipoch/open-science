@@ -12,6 +12,10 @@ import {
   type PersistedUploadedAttachment
 } from '../../../shared/session-persistence'
 import type { ChatArtifact, ChatMessage, ChatSession } from './session-store-contract'
+import {
+  sanitizeManuscriptProposal,
+  type ManuscriptProposal
+} from '../../../shared/manuscript-proposal'
 import type { AppendMessageResult } from './session-store-message-graph-helpers'
 import {
   createPersistedUpload,
@@ -45,6 +49,7 @@ export type AppendAgentMessageChunkInput = {
   promptMessageId?: string
   content?: string
   image?: AcpMessageImage
+  manuscriptProposal?: ManuscriptProposal
 }
 
 export type AttachRunArtifactsInput = {
@@ -278,8 +283,13 @@ export const projectAgentMessageChunks = (
 
   for (const prepared of preparedInputs) {
     const { input, content } = prepared
+    const manuscriptProposal = sanitizeManuscriptProposal(input.manuscriptProposal)
     let sanitizedImage = prepared.image
-    if (!input.streamId || !input.eventId || (content.length === 0 && !sanitizedImage)) {
+    if (
+      !input.streamId ||
+      !input.eventId ||
+      (content.length === 0 && !sanitizedImage && !manuscriptProposal)
+    ) {
       results.push(undefined)
       continue
     }
@@ -331,7 +341,7 @@ export const projectAgentMessageChunks = (
         : text
     }
 
-    if (existing && !sanitizedImage) {
+    if (existing && !sanitizedImage && !manuscriptProposal) {
       // Pure text growth: append into the streaming slice and leave Session identity untouched.
       setStreamingEntry(
         messageId,
@@ -363,6 +373,11 @@ export const projectAgentMessageChunks = (
                 { id: input.eventId, ...sanitizedImage }
               ])
             : existing.message.images,
+          ...(manuscriptProposal
+            ? { manuscriptProposal: manuscriptProposal }
+            : existing.message.manuscriptProposal
+              ? { manuscriptProposal: existing.message.manuscriptProposal }
+              : {}),
           eventIds: [...baseEventIds, input.eventId],
           updatedAt: now
         }
@@ -375,6 +390,7 @@ export const projectAgentMessageChunks = (
           responseToMessageId,
           eventIds: [...baseEventIds, input.eventId],
           images: sanitizedImage ? [{ id: input.eventId, ...sanitizedImage }] : undefined,
+          ...(manuscriptProposal ? { manuscriptProposal: manuscriptProposal } : {}),
           sortIndex: createSortIndex(),
           // Presentation may lag behind tools; preserve the runtime timeline on first materialization.
           createdAt: input.timestamp ?? now,

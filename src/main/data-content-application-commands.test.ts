@@ -354,6 +354,10 @@ const createDependencies = () => {
       accept: vi.fn(),
       reject: vi.fn()
     },
+    manuscriptProposalCommands: {
+      accept: vi.fn(),
+      reject: vi.fn()
+    },
     fileSaveCommands: {
       'file:artifact-save-progress': vi.fn(),
       'file:cancel-artifact-save': vi.fn(),
@@ -902,7 +906,9 @@ describe('Data and content application commands', () => {
         'pptx-edit:close',
         'pptx-draft:get',
         'pptx-draft:accept',
-        'pptx-draft:reject'
+        'pptx-draft:reject',
+        'manuscript-proposal:accept',
+        'manuscript-proposal:reject'
       ].map((name) => expect.objectContaining({ name }))
     )
   })
@@ -1003,6 +1009,18 @@ describe('Data and content application commands', () => {
         key: 'pptxDraftReject',
         args: [{ identity: { source: 'upload', projectId: 'p', fileId: 'f' }, draftId: 'd' }],
         owner: deps.dependencies.pptxDraftCommands.reject,
+        passInvocation: true
+      },
+      {
+        key: 'manuscriptProposalAccept',
+        args: [{ projectId: 'p', sessionId: 's', proposalId: 'proposal' }],
+        owner: deps.dependencies.manuscriptProposalCommands.accept,
+        passInvocation: true
+      },
+      {
+        key: 'manuscriptProposalReject',
+        args: [{ projectId: 'p', sessionId: 's', proposalId: 'proposal' }],
+        owner: deps.dependencies.manuscriptProposalCommands.reject,
         passInvocation: true
       },
       {

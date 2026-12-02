@@ -495,6 +495,7 @@ type AcpRuntimeEventPayloadMap = {
   message: AcpNonArtifactRuntimeFields & {
     role: 'assistant' | 'user'
     text: string
+    manuscriptProposal?: import('./manuscript-proposal').ManuscriptProposal
   }
   thought: AcpNonArtifactRuntimeFields & {
     text: string

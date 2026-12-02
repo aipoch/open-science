@@ -470,6 +470,8 @@ describe('preload bridge — public surface inventory', () => {
       'managedFileVersions.inspect',
       'managedFileVersions.saveBinaryEdit',
       'managedFileVersions.saveTextEdit',
+      'manuscriptProposal.accept',
+      'manuscriptProposal.reject',
       'memory.clearAll',
       'memory.createCategory',
       'memory.createEntry',

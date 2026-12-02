@@ -100,6 +100,7 @@ import { DownloadProjectArtifactsDialog } from './DownloadProjectArtifactsDialog
 import { DownloadSessionArtifactsDialog } from './DownloadSessionArtifactsDialog'
 import { SessionReproducibilityDialog } from './SessionReproducibilityDialog'
 import { FilePreviewDialog } from './FilePreviewDialog'
+import { ManuscriptAskAIContext, useManuscriptQuoteOwner } from './previews/manuscript/ask-ai'
 import { EditSessionDialog } from './EditSessionDialog'
 import { SessionNotebookDialog } from './SessionNotebookDialog'
 import { BookmarksProvider } from './bookmarks/BookmarksProvider'
@@ -856,6 +857,19 @@ const WorkspacePage = ({
         ? planProjectionRecoveryPorts
         : undefined
   })
+  const { appendManuscriptQuote } = composer.lifecycle
+  const canQuoteIntoDraft =
+    canEditLocalDraft &&
+    !storedActiveSession?.isPending &&
+    !composer.view.queuedEdit &&
+    !savingDiscussion &&
+    !sessionController.view.deletingIds.has(currentDraftKey)
+  const manuscriptAskAI = useManuscriptQuoteOwner(
+    isPreviewPresentationActive && !activeSessionLoadError && canQuoteIntoDraft
+      ? storedActiveSession
+      : undefined,
+    appendManuscriptQuote
+  )
   // "Request review" is disabled when:
   //   - there is no active session or no completed agent turn yet, OR
   //   - the last turn already has a NON-STALE review (no duplicate reviews), OR
@@ -2295,7 +2309,9 @@ const WorkspacePage = ({
       }
     >
       <LibraryPreviewNavigationContext.Provider value={onOpenLibraryMention}>
-        <ImageEditingProvider>{content}</ImageEditingProvider>
+        <ManuscriptAskAIContext.Provider value={manuscriptAskAI}>
+          <ImageEditingProvider>{content}</ImageEditingProvider>
+        </ManuscriptAskAIContext.Provider>
       </LibraryPreviewNavigationContext.Provider>
     </LibraryReferenceActionsContext.Provider>
   )

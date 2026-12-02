@@ -11,6 +11,8 @@ const shutdownCommands = new Set([
   'managed-file-versions:save-binary-edit',
   'pptx-edit:save',
   'pptx-draft:accept',
+  'manuscript-proposal:accept',
+  'manuscript-proposal:reject',
   'file:save-managed',
   'file:save-blob',
   'preview-resources:release',

@@ -9,6 +9,8 @@ import {
   useLibraryReferenceActions
 } from './previews/library-reference-actions'
 
+import { FOCUS_COMPOSER_EVENT } from './composer-focus-events'
+import { useManuscriptAskAI } from './previews/manuscript/ask-ai'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { previewLeaveGuards, workbenchPreviewGuardScope } from '@/stores/preview-leave-guard'
 import {
@@ -40,6 +42,13 @@ import {
 } from './workspace-page-test-fixtures'
 
 // Capture the props passed to the heavy child components so the test can drive selection and drafts.
+const manuscriptFile = {
+  sessionId: 'sess-a',
+  name: 'draft.md',
+  path: '/notebook/draft.md',
+  source: 'local' as const
+}
+let askFromManuscript: ((quote: string) => void) | undefined
 let openLibraryPreview: React.ContextType<typeof LibraryPreviewNavigationContext>
 let libraryActions: ReturnType<typeof useLibraryReferenceActions>
 let conversationProps: Parameters<(typeof import('./ConversationPanel'))['ConversationPanel']>[0]
@@ -128,6 +137,7 @@ vi.mock('./ConversationPanel', () => ({
 vi.mock('./PreviewPanel', () => ({
   PreviewPanel: (): React.JSX.Element => {
     libraryActions = useLibraryReferenceActions()
+    askFromManuscript = useManuscriptAskAI('proj-1', manuscriptFile)
     return <div data-testid="preview-panel" />
   }
 }))
@@ -1366,6 +1376,112 @@ describe('WorkspacePage draft preservation', () => {
       id: 'lit',
       name: 'Literature'
     })
+  })
+
+  it('attaches the selection as a removable quote card without modifying the composer body or sending', async () => {
+    await renderPage()
+    const attachment = createAttachment('private-draft')
+    await stageAttachment(attachment)
+    const draft: ComposerDoc = {
+      nodes: [
+        { type: 'text', text: 'My question for ' },
+        { type: 'skill', id: 'lit', name: 'Literature' }
+      ]
+    }
+    const annotation = createTextAnnotation()
+    const focus = vi.fn()
+    window.addEventListener(FOCUS_COMPOSER_EVENT, focus, { once: true })
+    expect(askFromManuscript).toBeTypeOf('function')
+    await act(async () => {
+      conversationProps.composer.actions.changeDoc(draft)
+      conversationProps.composer.actions.addAnnotation(annotation)
+      askFromManuscript!('First line\r\n\r\nSecond line')
+    })
+    expect(focus).toHaveBeenCalledOnce()
+    expect(runtime.sendMessage).not.toHaveBeenCalled()
+    expect(conversationProps.composer.view.doc).toEqual(draft)
+    const card = conversationProps.composer.view.annotations[1]!
+    expect(card).toMatchObject({
+      kind: 'text',
+      quote: 'First line\r\n\r\nSecond line',
+      source: {
+        kind: 'project-file',
+        quoteOrigin: 'manuscript-editor',
+        path: '/notebook/draft.md',
+        projectId: 'proj-1',
+        sessionId: 'sess-a'
+      }
+    })
+    expect(card).not.toHaveProperty('anchor')
+    expect(conversationProps.composer.view.annotations).toEqual([annotation, card])
+    await act(async () => conversationProps.composer.actions.removeAnnotation(card.id))
+    expect(conversationProps.composer.view.attachments).toEqual([attachment])
+    expect(conversationProps.composer.view.annotations).toEqual([annotation])
+  })
+
+  it('restores the manuscript quote with its draft and sends the full selection separately from text', async () => {
+    await renderPage()
+    const attachment = createAttachment('supporting-file')
+    await stageAttachment(attachment)
+    const text = 'What does this mean?'
+    const quote = 'Selected first paragraph.\n\nSelected second paragraph.'
+    await act(async () => {
+      conversationProps.composer.actions.changeDoc(textDoc(text))
+      askFromManuscript!(quote)
+    })
+    await openSession('sess-b')
+    expect(conversationProps.composer.view.annotations).toEqual([])
+    await openSession('sess-a')
+    await act(async () => {
+      conversationProps.conversation.actions.submit.draft({ forcedSkillIds: [] })
+    })
+    expect(runtime.sendMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text,
+        annotations: [expect.objectContaining({ quote })],
+        attachments: [attachment]
+      })
+    )
+    expect(conversationProps.composer.view.annotations).toEqual([])
+  })
+
+  it('revokes Ask AI across session switches, including before the preview re-renders', async () => {
+    await renderPage()
+    const original = askFromManuscript!
+    expect(original).toBeTypeOf('function')
+    await act(async () => {
+      sidebarProps.onOpenSession('sess-b')
+      original('stale selection')
+    })
+    expect(askFromManuscript).toBeUndefined()
+    expect(conversationProps.composer.view.doc).toEqual(emptyDoc)
+    expect(conversationProps.composer.view.annotations).toEqual([])
+    await openSession('sess-a')
+    expect(askFromManuscript).toBeTypeOf('function')
+    await act(async () => original('selection from before navigation'))
+    expect(conversationProps.composer.view.doc).toEqual(emptyDoc)
+    expect(conversationProps.composer.view.annotations).toEqual([])
+    expect(runtime.sendMessage).not.toHaveBeenCalled()
+  })
+
+  it('ignores blank selections and withholds Ask AI for a non-editable draft', async () => {
+    await renderPage()
+    const original = askFromManuscript!
+    await act(async () => original(' \n '))
+    await act(async () =>
+      root.render(
+        <WorkspacePage
+          isSessionPersistenceHydrated
+          isSessionPersistenceReady={false}
+          canDeleteConversations
+        />
+      )
+    )
+    expect(askFromManuscript).toBeUndefined()
+    await act(async () => original('do not append'))
+    expect(conversationProps.composer.view.doc).toEqual(emptyDoc)
+    expect(conversationProps.composer.view.annotations).toEqual([])
+    expect(runtime.sendMessage).not.toHaveBeenCalled()
   })
 
   it('preserves staged attachments per session without deleting files on switch', async () => {

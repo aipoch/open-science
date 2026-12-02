@@ -34,7 +34,7 @@ import {
   pendingPdfContextSelections,
   usePreviewWorkbenchStore
 } from '@/stores/preview-workbench-store'
-import type { Annotation } from '../../../../shared/annotation-contract'
+import type { Annotation, TextAnnotation } from '../../../../shared/annotation-contract'
 import { validateAnnotations, type AnnotationValidationError } from '../../../../shared/annotations'
 import type {
   SessionPdfBinding,
@@ -321,6 +321,7 @@ type WorkspaceComposerController = {
     dismissAutomaticReading: () => void
   }
   lifecycle: {
+    appendManuscriptQuote: (draftKey: string, annotation: TextAnnotation) => boolean
     discussionDraftConflict: (projectId: string, sourceId: string) => boolean
     captureSend: (includeReadingContext?: boolean) => ComposerSendSnapshot
     consumePdfProseReading: (snapshot: ComposerSendSnapshot) => void
@@ -1958,6 +1959,15 @@ const useWorkspaceComposerController = ({
         }))
       : []
 
+  const appendManuscriptQuote = useCallback(
+    (draftKey: string, annotation: TextAnnotation): boolean => {
+      if (activeDraftKeyRef.current !== draftKey || queuedEditRef.current) return false
+      const error = addAnnotation(annotation)
+      if (error) setError(annotationValidationMessage(error, t))
+      return !error
+    },
+    [addAnnotation, setError, t]
+  )
   const visionModelMissing = error === VISION_MODEL_NOT_CONFIGURED_MESSAGE
   return {
     view: {
@@ -2026,6 +2036,7 @@ const useWorkspaceComposerController = ({
       dismissAutomaticReading
     },
     lifecycle: {
+      appendManuscriptQuote,
       discussionDraftConflict: (projectId, sourceId) => {
         const targets = annotationsRef.current.map(replayAnnotationTarget).filter(Boolean)
         if (targets.length)

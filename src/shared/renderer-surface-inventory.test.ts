@@ -128,6 +128,8 @@ const GENERATED_SOURCE_OMISSIONS = [
   'pptxDraft.accept',
   'pptxDraft.get',
   'pptxDraft.reject',
+  'manuscriptProposal.accept',
+  'manuscriptProposal.reject',
   'pptxEdit.apply',
   'pptxEdit.close',
   'pptxEdit.open',

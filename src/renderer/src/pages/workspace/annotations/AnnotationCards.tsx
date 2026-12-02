@@ -1,5 +1,5 @@
 import type { TFunction } from 'i18next'
-import { FileText, Image, Pencil, Quote, Trash2 } from 'lucide-react'
+import { FileText, Image, Pencil, Quote, Trash2, X } from 'lucide-react'
 import type { HTMLAttributes } from 'react'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -270,6 +270,46 @@ const AnnotationDraftCards = ({
             className="flex max-h-[132px] flex-wrap gap-1.5 overflow-y-auto border-b border-border-200 pb-2"
           >
             {ordinaryAnnotations.map((annotation) => {
+              if (
+                annotation.kind === 'text' &&
+                annotation.source.kind === 'project-file' &&
+                annotation.source.quoteOrigin === 'manuscript-editor'
+              ) {
+                return (
+                  <DraggableAnnotationCard
+                    key={annotation.id}
+                    annotation={annotation}
+                    className="flex min-h-8 w-full min-w-0 items-center gap-2 rounded-lg bg-muted ps-2 pe-1 text-sm text-muted-foreground"
+                  >
+                    <span
+                      className="h-3.5 w-0.5 shrink-0 rounded-full bg-muted-foreground/55"
+                      aria-hidden="true"
+                    />
+                    <button
+                      type="button"
+                      data-annotation-quote="true"
+                      className="min-w-0 flex-1 truncate rounded-sm text-start focus-visible:keyboard-focus"
+                      aria-label={t('Show annotation source')}
+                      aria-description={annotation.quote}
+                      title={annotation.quote}
+                      onClick={() => onReveal?.(annotation)}
+                    >
+                      {annotation.quote}
+                    </button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      disabled={disabled}
+                      aria-label={t('Remove annotation')}
+                      title={t('Remove annotation')}
+                      onClick={() => onRemove(annotation.id)}
+                    >
+                      <X aria-hidden="true" />
+                    </Button>
+                  </DraggableAnnotationCard>
+                )
+              }
               const imagePoint = imagePoints.get(annotation.id)
               const hoverSourceLabel =
                 annotation.kind === 'text' && annotation.source.kind === 'agent-message'

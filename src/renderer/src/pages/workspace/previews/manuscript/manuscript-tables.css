@@ -1,0 +1,39 @@
+/* Keep the horizontal scrollbar on the table, not on the entire manuscript sidebar. */
+.ms-editor-body table {
+  display: block;
+  max-width: 100%;
+  margin-block: 0.75em;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 0.9375em;
+  line-height: 1.5;
+}
+
+.ms-editor-body :is(th, td) {
+  min-width: 4.5em;
+  padding: 0.35em 0.65em;
+  border: 1px solid var(--border);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.ms-editor-body th {
+  background: var(--muted);
+  font-weight: 600;
+}
+
+.ms-editor-body :is(th, td):not([align]) {
+  text-align: start;
+}
+
+.ms-editor-body :is(th, td)[align='left'] {
+  text-align: left;
+}
+
+.ms-editor-body :is(th, td)[align='center'] {
+  text-align: center;
+}
+
+.ms-editor-body :is(th, td)[align='right'] {
+  text-align: right;
+}

@@ -12,6 +12,7 @@ import {
   MAX_ACP_SESSION_IMAGE_BYTES
 } from './acp-image-contract'
 import { getActivityGroupTitleFromToolEvent, isActivityGroupToolEvent } from './activity-groups'
+import { sanitizeManuscriptProposal } from './manuscript-proposal'
 import { artifactCreatedAtMs, type ArtifactFile } from './artifacts'
 import {
   projectConversationMessage,
@@ -543,9 +544,10 @@ const applyRuntimeSessionEventsWithCollector = (
     }
     if (event.kind === 'message' && event.role === 'assistant') {
       const text = getAcpRuntimeEventText(event) ?? ''
+      const manuscriptProposal = sanitizeManuscriptProposal(event.manuscriptProposal)
       let image = getAcpRuntimeEventImage(event)
       const hasImage = Boolean(image) || event.image !== undefined
-      if (!text && !image) continue
+      if (!text && !image && !manuscriptProposal) continue
       completeGroups(graph.activityGroups, scope, event.timestamp, changes)
       const streamId = event.messageId ?? event.id
       const id = createRuntimeAgentMessageId(session.id, streamId, scope.promptMessageId)
@@ -588,7 +590,8 @@ const applyRuntimeSessionEventsWithCollector = (
           agentFrameId: scope.agentFrameId,
           introducedOnBranchId: scope.messageBranchId,
           parentMessageId: branch.headMessageId,
-          runtimeSegmentId: scope.runtimeSegmentId
+          runtimeSegmentId: scope.runtimeSegmentId,
+          ...(manuscriptProposal ? { manuscriptProposal } : {})
         }
         graph.messages.push(message)
         branch.headMessageId = id
@@ -617,6 +620,9 @@ const applyRuntimeSessionEventsWithCollector = (
         }
       }
       if (image) message.images = [...(message.images ?? []), { id: event.id, ...image }]
+      if (manuscriptProposal && message.manuscriptProposal === undefined) {
+        message.manuscriptProposal = manuscriptProposal
+      }
       message.eventIds.push(event.id)
       message.updatedAt = Math.max(message.updatedAt, event.timestamp)
       branch.updatedAt = Math.max(branch.updatedAt, event.timestamp)

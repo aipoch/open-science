@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test'
+import type { Locator } from 'playwright'
 import { realpathSync } from 'node:fs'
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -10,6 +11,18 @@ import type { ManagedFileVersionInspectResult } from '../src/shared/managed-file
 const name = 'publication-policy.md'
 const original = '# Publication report\n\nOriginal result.\n'
 const edited = '# Publication report\n\nManually corrected result.\n'
+
+// Thread Markdown opens in the manuscript editor by default. Source editing remains available
+// through the header's original-preview toggle and is what this publication-policy journey covers.
+const startSourceEdit = async (preview: Locator): Promise<void> => {
+  const showOriginal = preview.getByRole('button', {
+    name: 'Show original preview',
+    exact: true
+  })
+  if (await showOriginal.isVisible()) await showOriginal.click()
+  await preview.getByRole('button', { name: `Edit ${name}`, exact: true }).click()
+}
+
 test.use({ windowMode: 'normal' })
 
 test('new Markdown publications replace the head while edits, restoration and drafts survive @pr-mainline-files', async ({
@@ -203,7 +216,7 @@ test('new Markdown publications replace the head while edits, restoration and dr
   let provenance = page.getByTestId('artifact-provenance')
   await expect(provenance.getByRole('button', { name: 'Generate script' })).toBeEnabled()
   await provenance.evaluate((element) => element.setAttribute('data-continuously-open', 'true'))
-  await preview.getByRole('button', { name: `Edit ${name}`, exact: true }).click()
+  await startSourceEdit(preview)
   let editor = preview.getByRole('textbox', { name: `Edit ${name} source` })
   await expect(editor).toHaveValue(original)
   await editor.fill(edited)
@@ -268,7 +281,7 @@ test('new Markdown publications replace the head while edits, restoration and dr
   await expect(tooltip).toBeHidden()
   await preview.getByRole('button', { name: 'Previous file version' }).click()
   await expect(preview.getByText('Manually corrected result.', { exact: true })).toBeVisible()
-  await preview.getByRole('button', { name: `Edit ${name}`, exact: true }).click()
+  await startSourceEdit(preview)
   await expect(editor).toHaveValue(edited)
   await expect(preview.getByRole('button', { name: 'Save changes' })).toHaveText(
     'Restore as new version'
@@ -297,7 +310,7 @@ test('new Markdown publications replace the head while edits, restoration and dr
   await expect(provenance.locator('[data-notice-level="info"]')).toContainText(
     'v4 contains manual edits'
   )
-  await preview.getByRole('button', { name: `Edit ${name}`, exact: true }).click()
+  await startSourceEdit(preview)
   await expect(provenance.locator('[data-notice-level="info"]')).toContainText(
     'v4 contains manual edits'
   )
@@ -455,7 +468,7 @@ test('legacy Markdown v3 opens from an old message card as current after restart
     await page.screenshot({ path: testInfo.outputPath('legacy-opened-v3.png') })
     await preview.getByRole('button', { name: 'Previous file version' }).click()
     await expect(preview.getByText('Manually corrected result.', { exact: true })).toBeVisible()
-    await preview.getByRole('button', { name: `Edit ${name}`, exact: true }).click()
+    await startSourceEdit(preview)
     await preview.getByRole('button', { name: 'Save changes' }).click()
     await expect(page.getByTestId('artifact-provenance')).toContainText('v4 contains manual edits')
     await page.screenshot({ path: testInfo.outputPath('legacy-restored-v4.png') })

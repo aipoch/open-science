@@ -1,0 +1,41 @@
+/*
+ * The proposal review and the editor are one document flow. When a proposal is present the
+ * preview surface owns the scrollbar; otherwise the editor's own scroll viewport does. Keeping
+ * these two modes separate avoids an outer scrollbar wrapping an inner editor scrollbar.
+ */
+.thread-manuscript-surface {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.thread-manuscript-surface[data-thread-proposal] {
+  height: auto;
+  min-height: 100%;
+}
+
+.thread-manuscript-surface-editor {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.thread-manuscript-surface[data-thread-proposal] .thread-manuscript-surface-editor {
+  flex: none;
+}
+
+.thread-manuscript-surface[data-thread-proposal] .manuscript-editor {
+  height: auto;
+  flex: none;
+}
+
+.thread-manuscript-surface[data-thread-proposal] .ms-editor-viewport {
+  flex: none;
+}
+
+.thread-manuscript-surface[data-thread-proposal] .ms-editor-scroll {
+  height: auto;
+  overflow: visible;
+}

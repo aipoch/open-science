@@ -17,6 +17,8 @@ import {
   Eye,
   ExternalLink,
   FileDiff,
+  FileDown,
+  FilePenLine,
   GitBranch,
   Link2,
   Link2Off,
@@ -94,6 +96,13 @@ import {
   resolveArtifactVersionDescriptor
 } from './preview-file-item'
 import { PreviewFileContent } from './previews/PreviewFileContent'
+import {
+  ThreadManuscriptSurface,
+  type ThreadManuscriptSaveState,
+  type ThreadManuscriptSurfaceHandle
+} from './ThreadManuscriptSurface'
+import type { ManuscriptProposal } from './previews/manuscript/manuscript-proposal'
+import { useProjectStore } from '@/stores/project-store'
 import { getFileExtension } from './preview-support'
 import type { PreviewDownloadVersionContext } from './previews/preview-runtime-context'
 import type {
@@ -138,6 +147,8 @@ type PreviewFileSurfaceProps = PreviewInteractionPort & {
   workbenchConnected?: boolean
   retryResolutionEnabled?: boolean
   onItemChange?: (item: PreviewFileItem) => void
+  manuscriptProposal?: ManuscriptProposal
+  onDismissManuscriptProposal?: (proposalId: string) => void
 }
 
 type LineageLoadState =
@@ -268,6 +279,8 @@ const PreviewFileHeader = ({
   provenanceEntry = 'menu',
   tooltipClassName,
   managedControls,
+  manuscriptAction,
+  docxSaveAction,
   managedControlsOnly = false,
   checkingVersion,
   downloadVersionContext,
@@ -288,6 +301,8 @@ const PreviewFileHeader = ({
 > & {
   onViewInContext?: () => void
   viewInContextDisabled?: boolean
+  manuscriptAction?: { editing: boolean; toggle: () => void }
+  docxSaveAction?: { saving: boolean; run: () => void }
   managedControls?: React.ReactNode
   checkingVersion: boolean
   managedControlsOnly?: boolean
@@ -458,6 +473,45 @@ const PreviewFileHeader = ({
             </Tooltip>
           </TooltipProvider>
         )
+      ) : null}
+      {manuscriptAction && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          className={previewHeaderActionClassName}
+          aria-label={
+            manuscriptAction.editing ? t('Show original preview') : t('Open manuscript editor')
+          }
+          title={
+            manuscriptAction.editing ? t('Show original preview') : t('Open manuscript editor')
+          }
+          onClick={manuscriptAction.toggle}
+        >
+          {manuscriptAction.editing ? (
+            <Eye aria-hidden="true" />
+          ) : (
+            <FilePenLine aria-hidden="true" />
+          )}
+        </Button>
+      )}
+      {docxSaveAction ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="shrink-0 px-2 text-primary hover:bg-primary/10 hover:text-primary"
+          disabled={docxSaveAction.saving}
+          aria-label={t('Save')}
+          onClick={docxSaveAction.run}
+        >
+          {docxSaveAction.saving ? (
+            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <FileDown className="size-3.5" aria-hidden="true" />
+          )}
+          {t('Save')}
+        </Button>
       ) : null}
       {/* A local file has no managed provenance or origin Session, so it takes the reload/copy/open
         actions in place of the whole managed action row. */}
@@ -711,10 +765,12 @@ const ArtifactVersionNavigation = ({
 
 const ManagedVersionNavigation = ({
   inspect,
-  onSelect
+  onSelect,
+  actions
 }: {
   inspect: ManagedFileVersionInspectResult
   onSelect: (versionId: string) => void
+  actions?: React.ReactNode
 }): React.JSX.Element => {
   const { t } = useTranslation()
   const selectedIndex = inspect.versions.findIndex(
@@ -763,6 +819,7 @@ const ManagedVersionNavigation = ({
       >
         <ChevronRight aria-hidden="true" />
       </Button>
+      {actions ? <div className="ml-auto flex min-w-0 items-center gap-2">{actions}</div> : null}
     </div>
   )
 }
@@ -798,7 +855,9 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
       onAnnotationError,
       onPdfContextError,
       onLinkReadingContext,
-      onUnlinkReadingContext
+      onUnlinkReadingContext,
+      manuscriptProposal,
+      onDismissManuscriptProposal
     },
     ref
   ): React.JSX.Element => {
@@ -1290,7 +1349,56 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
 
     // Copy feedback is transient and must not outlive a closed or replaced preview.
     useEffect(() => () => clearTimeout(copiedTimer.current), [])
+    const [originalPreviewKey, setOriginalPreviewKey] = useState<string>()
+    const [dirtyManuscriptKey, setDirtyManuscriptKey] = useState<string>()
+    const manuscriptRef = useRef<ThreadManuscriptSurfaceHandle>(null)
+    const [manuscriptSaveEntry, setManuscriptSaveEntry] = useState<{
+      key: string
+      state: ThreadManuscriptSaveState
+    }>()
+    const manuscriptDirty = dirtyManuscriptKey === itemIdentityKey
+    const reportManuscriptDirty = useCallback(
+      (dirty: boolean) => {
+        setDirtyManuscriptKey(dirty ? itemIdentityKey : undefined)
+      },
+      [itemIdentityKey]
+    )
+    const reportManuscriptSaveState = useCallback(
+      (state: ThreadManuscriptSaveState) => {
+        setManuscriptSaveEntry({ key: itemIdentityKey, state })
+      },
+      [itemIdentityKey]
+    )
+    const manuscriptSave =
+      manuscriptSaveEntry?.key === itemIdentityKey ? manuscriptSaveEntry.state : undefined
+    const projectReadOnly = useProjectStore((state) =>
+      Boolean(
+        state.projects.find((project) => project.id === projectId)?.archivedAt ||
+        (projectId && state.projectDeletionRequests.has(projectId))
+      )
+    )
+    const packageSession = useSessionStore((state) =>
+      Boolean(state.sessions.find((session) => session.id === previewItem.sessionId)?.packageOrigin)
+    )
+    const threadManuscript =
+      workbenchConnected &&
+      !originSessionArchived &&
+      !projectReadOnly &&
+      !packageSession &&
+      (!previewItem.originSession || previewItem.originSession.state === 'active') &&
+      /\.(md|markdown|docx)$/iu.test(contentItem.name) &&
+      ((previewItem.fromNotebookDataLink && previewItem.source === 'local') ||
+        (previewItem.fromThreadArtifact &&
+          (manuscriptDirty ||
+            (managedNavigationInspect &&
+              managedNavigationInspect.selectedVersionId ===
+                managedNavigationInspect.headVersionId &&
+              (managedNavigationInspect.canEdit ||
+                managedNavigationInspect.unavailableReason === 'NOT_EDITABLE_EXTENSION')))))
+    const showManuscript =
+      threadManuscript && mode === 'view' && originalPreviewKey !== itemIdentityKey
     const isDirty =
+      manuscriptDirty ||
       (mode === 'edit' && editBaseline !== undefined && draft !== editBaseline.text) ||
       (pptxEditing && pptxSession.dirty)
     useEffect(() => {
@@ -1304,6 +1412,8 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
       return () => window.removeEventListener('beforeunload', preventUnload)
     }, [isDirty])
     const discardEdit = useCallback((): void => {
+      setDirtyManuscriptKey(undefined)
+      if (manuscriptDirty) setReloadToken((token) => token + 1)
       saveGenerationRef.current += 1
       pendingSaveRef.current = undefined
       setSaving(false)
@@ -1312,7 +1422,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
       setEditBaseline(undefined)
       setEditError(undefined)
       setConflictHead(undefined)
-    }, [])
+    }, [manuscriptDirty])
     const invalidateSave = (): void => {
       saveGenerationRef.current += 1
       pendingSaveRef.current = undefined
@@ -1442,6 +1552,36 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
       retryGenerationRef.current += 1
       onApplied?.()
       return true
+    }
+
+    const onManuscriptSaved = (version: ManagedFileVersionDescriptor): void => {
+      if (!projectId || !managedInspect) return
+      applyVersionItem(
+        {
+          ...createPreviewFileItemForManagedVersion({
+            item: previewItem,
+            version,
+            projectId,
+            sessionId: managedInspect.sessionId
+          }),
+          selectedVersionId: undefined
+        },
+        true
+      )
+      managedWorkflow.refreshInspect()
+    }
+    const onManuscriptConflict = (head: ManagedFileVersionDescriptor): void => {
+      if (!projectId || !managedInspect) return
+      const nextItem = createPreviewFileItemForManagedVersion({
+        item: previewItem,
+        version: head,
+        projectId,
+        sessionId: managedInspect.sessionId
+      })
+      applyVersionItem(nextItem, false, () => {
+        setConflictHead(undefined)
+        setDirtyManuscriptKey(undefined)
+      })
     }
 
     const managedRetryRequest = createProjectFileResolveRequest(resolvedPreviewItem, projectId)
@@ -1924,7 +2064,8 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
             bindings={previewActionBindings}
             invocation={undefined}
             resolveInvocation={(event) => {
-              if (provenanceFocused || !renderContent || mode === 'edit') return null
+              if (provenanceFocused || !renderContent || mode === 'edit' || showManuscript)
+                return null
               if (
                 !(event.target instanceof Element) ||
                 !event.target.closest('[data-preview-action-menu-content]')
@@ -1944,10 +2085,29 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
               className="relative flex size-full min-h-0 flex-col overflow-hidden"
             >
               <PreviewFileHeader
+                manuscriptAction={
+                  threadManuscript && mode === 'view' && !provenanceFocused
+                    ? {
+                        editing: Boolean(showManuscript),
+                        toggle: () =>
+                          requestLeave(() =>
+                            setOriginalPreviewKey(showManuscript ? itemIdentityKey : undefined)
+                          )
+                      }
+                    : undefined
+                }
+                docxSaveAction={
+                  showManuscript && manuscriptSave?.canSaveAsDocx
+                    ? {
+                        saving: manuscriptSave.savingAsDocx,
+                        run: () => void manuscriptRef.current?.saveAsDocx()
+                      }
+                    : undefined
+                }
                 item={actionItem}
                 onClose={closePreview}
                 onOpenFullScreen={onOpenFullScreen}
-                onReload={() => setReloadToken((token) => token + 1)}
+                onReload={() => requestLeave(() => setReloadToken((token) => token + 1))}
                 pdfContextAction={visiblePdfContextAction}
                 saveAsArtifactState={saveAsArtifactState}
                 managedDownload={managedDownload}
@@ -2007,7 +2167,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                             : t('Save')}
                       </Button>
                     </div>
-                  ) : managedWorkflow.showTextTools && managedControlsInspect ? (
+                  ) : !showManuscript && managedWorkflow.showTextTools && managedControlsInspect ? (
                     <>
                       {managedInspect?.canEdit ? (
                         <TooltipProvider>
@@ -2127,6 +2287,40 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                   <ManagedVersionNavigation
                     inspect={managedNavigationInspect}
                     onSelect={selectManagedVersion}
+                    actions={
+                      showManuscript && manuscriptSave?.canSave ? (
+                        <div className="flex min-w-0 items-center gap-2">
+                          {manuscriptSave.saveError ? (
+                            <span
+                              role="alert"
+                              title={manuscriptSave.saveError}
+                              className="min-w-0 max-w-64 truncate text-xs text-destructive"
+                            >
+                              {manuscriptSave.saveError}
+                            </span>
+                          ) : null}
+                          {manuscriptSave.hasConflict ? (
+                            <button
+                              type="button"
+                              className="shrink-0 text-xs underline"
+                              onClick={() => manuscriptRef.current?.viewLatest()}
+                            >
+                              {t('View latest version')}
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            data-testid="manuscript-save"
+                            aria-label={t('Save changes')}
+                            className="shrink-0 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-50"
+                            disabled={manuscriptSave.saving}
+                            onClick={() => void manuscriptRef.current?.save()}
+                          >
+                            {manuscriptSave.saving ? t('Saving…') : t('Save changes')}
+                          </button>
+                        </div>
+                      ) : undefined
+                    }
                   />
                   <VersionHistoryLoadButton history={managedWorkflow.history} />
                 </>
@@ -2365,6 +2559,26 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                       base={pptxCompare.base}
                       target={pptxCompare.target}
                       onClose={() => setPptxCompare(undefined)}
+                    />
+                  ) : renderContent && showManuscript ? (
+                    <ThreadManuscriptSurface
+                      key={`${itemIdentityKey}:${reloadToken}`}
+                      ref={manuscriptRef}
+                      item={contentItem}
+                      projectId={projectId}
+                      managedInspect={managedNavigationInspect}
+                      proposal={manuscriptProposal}
+                      reviewEnabled={Boolean(
+                        manuscriptProposal?.target.fileId &&
+                        manuscriptProposal.target.projectId &&
+                        manuscriptProposal.target.source !== 'local' &&
+                        manuscriptProposal.base.versionId
+                      )}
+                      onDismissProposal={onDismissManuscriptProposal}
+                      onSaved={onManuscriptSaved}
+                      onConflict={onManuscriptConflict}
+                      onDirtyChange={reportManuscriptDirty}
+                      onSaveStateChange={reportManuscriptSaveState}
                     />
                   ) : renderContent ? (
                     <PptxDraftFrame

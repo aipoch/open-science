@@ -99,6 +99,31 @@ describe('preview workbench store', () => {
     expect(usePreviewWorkbenchStore.getState().items[0].fileViewState).toBeUndefined()
   })
 
+  it('keeps a live thread manuscript editable when the same file tab is restored', () => {
+    const store = usePreviewWorkbenchStore.getState()
+    const file: PreviewItemInput = {
+      id: 'file',
+      projectId: 'project',
+      sessionId: 'session',
+      type: 'file',
+      artifactId: 'artifact',
+      title: 'Draft.md',
+      name: 'Draft.md',
+      path: '/Draft.md',
+      format: 'markdown'
+    }
+    store.activateProject('project')
+    store.upsertAndActivateItem({ ...file, fromThreadArtifact: true })
+    store.activateProject('project', { items: [file], activeItemId: file.id, panelState: 'open' })
+    expect(usePreviewWorkbenchStore.getState().items[0]).toMatchObject({ fromThreadArtifact: true })
+    // Explicitly opening the ordinary file preview still switches away from the editor.
+    store.upsertAndActivateItem(file)
+    expect(usePreviewWorkbenchStore.getState().items[0]).not.toHaveProperty(
+      'fromThreadArtifact',
+      true
+    )
+  })
+
   it('resets file view selection if a tab identity is reused for a different Artifact', () => {
     const store = usePreviewWorkbenchStore.getState()
     store.activateProject('project-1')

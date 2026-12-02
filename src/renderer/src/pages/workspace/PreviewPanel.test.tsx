@@ -18,6 +18,7 @@ import { useProjectStore } from '@/stores/project-store'
 import { useSessionStore, type ChatSession } from '@/stores/session-store'
 import type { LiteratureItemView } from '@aipoch/literature-library/contracts'
 import type { Annotation } from '../../../../shared/annotations'
+import type { ManuscriptProposal } from '../../../../shared/manuscript-proposal'
 import { SOURCE_PREVIEW_PARTITION } from '../../../../shared/source-preview'
 import { literatureReadingDocument } from '../literature/workflows/literature-reading'
 import { FOCUS_COMPOSER_EVENT } from './composer-focus-events'
@@ -137,6 +138,7 @@ describe('PreviewPanel', () => {
     window.api = {
       saveManagedFile: vi.fn().mockResolvedValue({ saved: true }),
       managedFileVersions: {},
+      artifacts: { getLineage: vi.fn().mockResolvedValue(undefined) },
       getRuntimeVersions: () => ({ electron: '39.8.10' }),
       sourcePreview: { onContextMenu: () => () => {} },
       uploads: { stageLocalPath: vi.fn().mockResolvedValue({ id: 'attachment-1' }) }
@@ -251,6 +253,146 @@ describe('PreviewPanel', () => {
         })
       })
     }
+  })
+
+  it('renders the selected session manuscript proposal in its matching preview', async () => {
+    const item = createFileItem({
+      projectId: 'project-1',
+      sessionId: 'session-1',
+      source: 'artifact',
+      managedFileId: 'file-1',
+      artifactId: 'file-1',
+      fromThreadArtifact: true,
+      path: 'artifact-version:project-1/session-1/file-1/version-1',
+      name: 'Draft.md',
+      title: 'Draft.md',
+      format: 'markdown'
+    })
+    const proposal: ManuscriptProposal = {
+      id: 'proposal-1',
+      target: {
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        source: 'artifact',
+        fileId: 'file-1',
+        path: item.path,
+        name: item.name
+      },
+      origin: { kind: 'agent', messageId: 'message-1' },
+      base: { content: '# Source\\n', versionId: 'version-1' },
+      proposedContent: '# Proposed\\n',
+      createdAt: 1
+    }
+    useSessionStore.setState({
+      sessions: [
+        {
+          id: 'session-1',
+          projectId: 'project-1',
+          title: 'Session',
+          cwd: '/workspace',
+          status: 'idle',
+          messages: [
+            {
+              id: 'message-1',
+              eventIds: [],
+              role: 'agent',
+              content: '',
+              status: 'complete',
+              createdAt: 1,
+              updatedAt: 1,
+              manuscriptProposal: proposal
+            }
+          ],
+          createdAt: 1,
+          updatedAt: 1
+        } as ChatSession
+      ],
+      selectedSessionId: 'session-1'
+    })
+    window.api.managedFileVersions = {
+      inspect: vi.fn().mockResolvedValue({
+        ok: true,
+        value: {
+          source: 'artifact',
+          projectId: 'project-1',
+          fileId: 'file-1',
+          sessionId: 'session-1',
+          displayName: 'Draft.md',
+          headVersionId: 'version-1',
+          selectedVersionId: 'version-1',
+          versions: [],
+          canEdit: true,
+          canDiff: true,
+          text: '# Source\\n'
+        }
+      }),
+      saveTextEdit: vi.fn()
+    } as unknown as Window['api']['managedFileVersions']
+    usePreviewWorkbenchStore.getState().activateProject('project-1')
+    usePreviewWorkbenchStore.getState().upsertAndActivateItem(item)
+    await renderPanel()
+
+    expect(container.querySelector('[data-manuscript-proposal]')).not.toBeNull()
+    expect(container.querySelector('[data-manuscript-proposal]')?.textContent).toContain('Proposed')
+  })
+
+  it('does not show a proposal for a different file', async () => {
+    const item = createFileItem({
+      projectId: 'project-1',
+      sessionId: 'session-1',
+      source: 'artifact',
+      managedFileId: 'file-1',
+      fromThreadArtifact: true,
+      path: 'artifact-version:project-1/session-1/file-1/version-1',
+      name: 'Draft.md',
+      title: 'Draft.md',
+      format: 'markdown'
+    })
+    useSessionStore.setState({
+      sessions: [
+        {
+          id: 'session-1',
+          projectId: 'project-1',
+          title: 'Session',
+          cwd: '/workspace',
+          status: 'idle',
+          messages: [
+            {
+              id: 'message-1',
+              eventIds: [],
+              role: 'agent',
+              content: '',
+              status: 'complete',
+              createdAt: 1,
+              updatedAt: 1,
+              manuscriptProposal: {
+                id: 'proposal-1',
+                target: {
+                  projectId: 'project-1',
+                  sessionId: 'session-1',
+                  source: 'artifact',
+                  fileId: 'other-file',
+                  path: item.path,
+                  name: item.name
+                },
+                origin: { kind: 'agent', messageId: 'message-1' },
+                base: { content: '# Source\\n', versionId: 'version-1' },
+                proposedContent: '# Proposed\\n',
+                createdAt: 1
+              }
+            }
+          ],
+          createdAt: 1,
+          updatedAt: 1
+        } as ChatSession
+      ],
+      selectedSessionId: 'session-1'
+    })
+    usePreviewWorkbenchStore.getState().activateProject('project-1')
+    usePreviewWorkbenchStore.getState().upsertAndActivateItem(item)
+    await renderPanel()
+
+    expect(container.querySelector('[data-manuscript-proposal]')).toBeNull()
   })
 
   it('forwards one annotation port through the desktop and fullscreen file surface', async () => {

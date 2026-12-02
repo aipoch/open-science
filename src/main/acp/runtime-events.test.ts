@@ -35,6 +35,47 @@ describe('ACP runtime event normalization', () => {
     })
   })
 
+  it('extracts only a valid app-owned manuscript proposal from assistant metadata', () => {
+    const proposal = {
+      id: 'proposal-1',
+      target: {
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        source: 'artifact',
+        fileId: 'file-1',
+        path: 'artifact-version:project-1/session-1/file-1/version-1',
+        name: 'Draft.md'
+      },
+      origin: { kind: 'agent', messageId: 'message-1' },
+      base: { content: '# Before\\n', versionId: 'version-1' },
+      proposedContent: '# After\\n',
+      createdAt: 1
+    }
+    const notification: SessionNotification = {
+      sessionId: 'session-1',
+      update: {
+        sessionUpdate: 'agent_message_chunk',
+        messageId: 'message-1',
+        content: { type: 'text', text: 'Review this' },
+        _meta: { 'open-science/manuscript-proposal': proposal }
+      }
+    }
+    expect(toAcpRuntimeEvent(notification, 'event-proposal', 1)).toMatchObject({
+      kind: 'message',
+      manuscriptProposal: proposal
+    })
+    expect(
+      toAcpRuntimeEvent(
+        {
+          ...notification,
+          update: { ...notification.update, _meta: { wrong: proposal } }
+        },
+        'event-invalid-proposal',
+        1
+      )
+    ).not.toHaveProperty('manuscriptProposal')
+  })
+
   it('rewrites Claude Code policy attribution only for assistant messages', () => {
     const text =
       'API Error: Claude Code is unable to respond to this request, which appears to violate our Usage Policy (https://www.anthropic.com/legal/aup). Try rephrasing the request in a new session or change your model.'
