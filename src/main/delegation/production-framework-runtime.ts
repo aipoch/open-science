@@ -304,21 +304,7 @@ const createProductionDelegatedFrameworkRuntime = (
               let spawnInput: AgentSpawnInput
               if (config.frameworkId === 'opencode') {
                 prepared = await prepareOpenCodeRuntime(config.backend, config.home)
-                if (config.specialist) {
-                  const specialist = await prepareSharedOpenCodeSpecialist(
-                    prepared.backend,
-                    config.home,
-                    config.specialist
-                  )
-                  backend = specialist.backend
-                  preparedSkills = specialist.preparedSkills
-                } else backend = prepared.backend
-                spawnInput = {
-                  executablePath: backend.executablePath,
-                  args: backend.args ?? [],
-                  env: backend.env,
-                  proxyEnvironmentMode: backend.proxyEnvironmentMode
-                }
+                backend = prepared.backend
               } else if (config.frameworkId === 'pi' || config.frameworkId === 'codex') {
                 const prepare = config.backend.framework.prepareDelegatedSpawn
                 if (!prepare)
@@ -336,6 +322,25 @@ const createProductionDelegatedFrameworkRuntime = (
                 else assertCodexLaunchIsolated(spawnInput, config.home, SHARED_CODEX_IDENTITY)
               } else {
                 throw new Error(`Framework ${config.frameworkId} cannot share a delegated runtime.`)
+              }
+              if (config.specialist) {
+                const specialist = await prepareSharedSpecialist(
+                  backend,
+                  config.home,
+                  config.frameworkId,
+                  config.specialist
+                )
+                backend = specialist.backend
+                preparedSkills = specialist.preparedSkills
+              }
+              // OpenCode's launch carries the provider and Skill configuration in its environment.
+              if (config.frameworkId === 'opencode') {
+                spawnInput = {
+                  executablePath: backend.executablePath,
+                  args: backend.args ?? [],
+                  env: backend.env,
+                  proxyEnvironmentMode: backend.proxyEnvironmentMode
+                }
               }
               const sessions = new DelegateSessionRegistry()
               const sharedId = `shared-runtime-${key.slice(0, 32)}`
@@ -439,23 +444,56 @@ const createProductionDelegatedFrameworkRuntime = (
           prepareSkills
         }
       }
-      const prepareSharedOpenCodeSpecialist = async (
+      // Materializes a Specialist's Skill projection once in the pooled home. A shared runtime's
+      // Session options are runtime-wide, so an Attempt home would never be read by the loader.
+      const prepareSharedSpecialist = async (
         backend: ResolvedAgentBackend,
         home: string,
+        frameworkId: string,
         scope: SharedSpecialistScope
       ): Promise<{
         backend: ResolvedAgentBackend
         preparedSkills: NonNullable<AcpRuntimeCompositionOptions['preparedSkills']>
       }> => {
-        const configRoot = join(home, 'config', 'opencode')
+        const root =
+          frameworkId === 'opencode'
+            ? join(home, 'config', 'opencode')
+            : frameworkId === 'codex'
+              ? home
+              : join(home, 'skill-runtime')
         const preparedSkills = await scope.prepareSkills.call(
           options.runtime.settingsService,
-          configRoot,
+          root,
           scope.skillIds,
           scope.connectorSkills
         )
         const allowed = new Set([...scope.frameworkNames, ...scope.connectorSkills])
         const catalog = preparedSkills.catalog.filter(({ name }) => allowed.has(name))
+        const sessionOptions = backend.sessionOptions ?? {}
+        if (frameworkId !== 'opencode') {
+          const skillRuntime = sessionOptions[OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION] as
+            Record<string, unknown> | undefined
+          if (
+            frameworkId === 'codex' &&
+            (typeof skillRuntime?.command !== 'string' ||
+              typeof skillRuntime.entryPath !== 'string')
+          )
+            throw new Error('Delegated Specialist Skill loader is unavailable.')
+          return {
+            preparedSkills: { ...preparedSkills, skillIds: [...scope.skillIds], catalog },
+            backend: {
+              ...backend,
+              sessionOptions: {
+                ...sessionOptions,
+                [OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]: {
+                  ...skillRuntime,
+                  root,
+                  skillsDirectory: join(root, 'skills')
+                }
+              }
+            }
+          }
+        }
         const config = JSON.parse(backend.env.OPENCODE_CONFIG_CONTENT ?? '{}')
         return {
           // The pool removes the entire private projection after confirming process exit.
@@ -593,9 +631,9 @@ const createProductionDelegatedFrameworkRuntime = (
               ? undefined
               : await backend.framework.prepareDelegatedSpawn?.(backend, runtimeHome)
           let runtimeBackend = openCodeRuntime?.backend ?? backend
-          // OpenCode bakes the Specialist scope into the pooled process; Codex and Pi scope Skills
-          // per Session, so a shared Attempt still materializes its own Skill projection.
-          if (specialistScope && (!sharedRuntimeKey || frameworkId !== 'opencode')) {
+          // A pooled runtime materializes the Specialist projection in the shared home, because a
+          // shared runtime's Session options are runtime-wide and cannot point at this Attempt.
+          if (specialistScope && !sharedRuntimeKey) {
             const { skillIds, frameworkNames, connectorSkills, prepareSkills } = specialistScope
             const root =
               frameworkId === 'opencode'

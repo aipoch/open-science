@@ -2547,3 +2547,143 @@ it('shares one pooled Pi runtime and audits the shared launch once', async () =>
     await rm(dataRoot, { recursive: true, force: true })
   }
 })
+
+it('materializes a pooled Codex Specialist projection in the shared home', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'delegated-codex-shared-specialist-'))
+  const admitted = backend('codex')
+  admitted.sessionOptions = {
+    [OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]: {
+      root: join(dataRoot, 'main-projection'),
+      command: process.execPath,
+      entryPath: '/skill-runtime.js'
+    }
+  }
+  let runtimeCreations = 0
+  let sessionCount = 0
+  const fixedBackends: ResolvedAgentBackend[] = []
+  const spy = vi.spyOn(runtimeComposition, 'createAcpRuntime').mockImplementation((options) => {
+    runtimeCreations += 1
+    fixedBackends.push(options.fixedBackend!)
+    return {
+      createSession: async () => {
+        sessionCount += 1
+        return { sessionId: `shared-codex-specialist-${sessionCount}` }
+      },
+      sendAppContinuation: async (request: { sessionId: string }) => {
+        options.delegateSessions
+          ?.lookup(request.sessionId)
+          ?.callbacks?.onProviderPromptAccepted?.(request.sessionId)
+        return { stopReason: 'end_turn' }
+      },
+      deleteSession: async () => undefined,
+      cancelPrompt: async () => undefined,
+      setPermissionProfile: async () => undefined,
+      respondToPermission: async () => undefined,
+      respondTaskPermission: async () => false,
+      shutdownForQuit: async () => ({ reaped: true })
+    } as never
+  })
+  const prepareDelegatedSkills = vi.fn(async (configRoot: string, skillIds: readonly string[]) => {
+    const path = join(configRoot, 'skills', 'research')
+    await mkdir(path, { recursive: true })
+    await writeFile(join(path, 'SKILL.md'), 'POOLED_CODEX_SKILL')
+    return {
+      skillIds: [...skillIds],
+      catalog: [{ name: 'research', path }],
+      dispose: async () => undefined
+    }
+  })
+  try {
+    const frameworks = createProductionDelegatedFrameworkRuntime({
+      capacity: 2,
+      dataRoot,
+      shareDelegateRuntimes: true,
+      runtime: {
+        settingsService: {
+          prepareDelegatedSkills,
+          listSpecialistSkillCatalog: async () => [
+            {
+              id: 'research',
+              frameworkName: 'research',
+              displayName: 'Research',
+              source: 'featured',
+              mainEnabled: true,
+              available: true
+            }
+          ],
+          provisionedConnectorSkillNames: async () => [],
+          getConnectors: async () => ({ customMcpServers: [] })
+        },
+        specialistService: {
+          resolveRunnableById: async () => ({
+            id: 'specialist-1',
+            revision: 1,
+            enabled: true,
+            capabilityMode: 'selected',
+            selectedCapabilities: { skillIds: ['research'], connectorIds: [] },
+            fullAccess: { excludedSkillIds: [], excludedConnectorIds: [] }
+          })
+        }
+      } as never,
+      notebookRpcServer: () =>
+        ({
+          issueDelegatedNotebookConnection: async () => ({
+            endpoint: 'http://127.0.0.1:1',
+            token: `codex-specialist-notebook-${Math.random()}`,
+            release: () => undefined,
+            revoke: async () => undefined
+          })
+        }) as never,
+      readSession: async () => delegatedSession('codex')
+    })
+    const selected = await frameworks.forSession(session('codex'))
+    const reservation = await selected.execution.reserve(2)
+    const attempt = async (
+      attemptId: string,
+      slotId: string
+    ): Promise<RunningDelegateExecution> => {
+      const workspace = join(dataRoot, attemptId)
+      await mkdir(workspace, { recursive: true })
+      return selected.execution.run(
+        {
+          session: { projectId: 'project-1', sessionId: 'session-codex' },
+          frameId: 'child-frame',
+          attemptId,
+          runtimeSegmentId: `segment-${attemptId}`,
+          executionModel: {
+            frameworkId: 'codex',
+            providerId: 'provider',
+            backendId: 'codex:provider',
+            modelRoute: 'codex-responses',
+            model: 'admitted-model',
+            reasoningEffort: 'default'
+          },
+          executionBackend: admitted,
+          task: 'Investigate',
+          inputs: [],
+          workspaceCwd: workspace,
+          continuation: false,
+          profile: 'specialist-1'
+        },
+        slotId
+      )
+    }
+    const first = await attempt('codex-specialist-a', reservation.slotIds[0])
+    const second = await attempt('codex-specialist-b', reservation.slotIds[1])
+    await expect(first.completion).resolves.toMatchObject({ status: 'completed' })
+    await expect(second.completion).resolves.toMatchObject({ status: 'completed' })
+    expect(runtimeCreations).toBe(1)
+    expect(prepareDelegatedSkills).toHaveBeenCalledOnce()
+    const runtimeOptions = fixedBackends[0]!.sessionOptions?.[
+      OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION
+    ] as { root?: string; skillsDirectory?: string }
+    expect(runtimeOptions.root).toContain('shared-runtimes')
+    expect(runtimeOptions.skillsDirectory).toBe(join(runtimeOptions.root!, 'skills'))
+    await expect(
+      readFile(join(runtimeOptions.skillsDirectory!, 'research', 'SKILL.md'), 'utf8')
+    ).resolves.toBe('POOLED_CODEX_SKILL')
+  } finally {
+    spy.mockRestore()
+    await rm(dataRoot, { recursive: true, force: true })
+  }
+})
