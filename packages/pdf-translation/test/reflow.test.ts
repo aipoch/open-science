@@ -1060,25 +1060,29 @@ it('drops only unresolved navigation on copied pages and prunes dangling named d
   pdf.catalog.set(PDFName.of('OpenAction'), pdf.context.obj(lost))
   link(pdf, 2, [40, 435, 70, 455], { Dest: lostName })
   link(pdf, 2, [72, 435, 100, 455], { Dest: good })
-  const root = pdf.context.obj({ Type: 'Outlines', Count: 3 }),
+  const root = pdf.context.obj({ Type: 'Outlines', Count: 4 }),
     rootRef = pdf.context.register(root)
   const parent = pdf.context.obj({
       Title: PDFString.of('Group'),
       Parent: rootRef,
       Dest: lost,
-      Count: 2
+      Count: 3
     }),
     pr = pdf.context.register(parent)
   root.set(PDFName.of('First'), pr)
   root.set(PDFName.of('Last'), pr)
-  const a = pdf.context.obj({ Title: PDFString.of('Old leaf'), Parent: pr, Dest: lost }),
+  const group = pdf.context.obj({ Title: PDFString.of('Becomes empty'), Parent: pr, Count: 1 }),
+    groupRef = pdf.context.register(group),
+    a = pdf.context.obj({ Title: PDFString.of('Old leaf'), Parent: groupRef, Dest: lost }),
     b = pdf.context.obj({ Title: PDFString.of('Good leaf'), Parent: pr, Dest: good }),
     ar = pdf.context.register(a),
     br = pdf.context.register(b)
-  parent.set(PDFName.of('First'), ar)
+  group.set(PDFName.of('First'), ar)
+  group.set(PDFName.of('Last'), ar)
+  parent.set(PDFName.of('First'), groupRef)
   parent.set(PDFName.of('Last'), br)
-  a.set(PDFName.of('Next'), br)
-  b.set(PDFName.of('Prev'), ar)
+  group.set(PDFName.of('Next'), br)
+  b.set(PDFName.of('Prev'), groupRef)
   pdf.catalog.set(PDFName.of('Outlines'), rootRef)
   const out = await generate(
     pdf,

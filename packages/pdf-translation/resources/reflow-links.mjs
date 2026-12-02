@@ -1153,7 +1153,7 @@ export function mapReflowLinks(
     for (let i = mappedOutlines.length - 1; i >= 0; i--) {
       const o = mappedOutlines[i],
         children = visible.get(i) ?? 0
-      if (o.destination && !o.target && !children) continue
+      if (!o.target && !children) continue
       kept.add(i)
       const closed = o.style.Count?.asNumber() < 0
       o.style = { ...o.style }
