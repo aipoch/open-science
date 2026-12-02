@@ -65,6 +65,8 @@
 - **自行送達的 Notebook 結果不再擋住下一則提示。** 當本機 Notebook 執行或遠端計算任務在您離開期間結束時，自動投遞可能無法認出該結果屬於哪一輪；這項拒絕之後可能成為工作階段的目前狀態，使該工作階段無法再執行任何事情。現在結果的來源可以被可靠地認出，無法證實來源的結果仍然可以檢視，而不會擋住工作階段。(#4853)
 - **排程任務的時間選擇器重新可以捲動了。** 在排程任務編輯器中，「選擇時間」浮層裡的「小時」與「分鐘」清單無法用滑鼠滾輪、觸控板或觸控捲動，而且在每次重繪後都會彈回頂端。現在它們可以在對話方塊內捲動，切換小時時清單也會保留目前位置。(#4857)
 - **無法點擊的「匯入」按鈕現在會說明原因。** 在某個案例仍在下載時開啟另一個案例，介面只會給出一個無法點擊的「匯入」按鈕，卻不說明原因。現在當另一個案例擁有這次匯入時，按鈕會顯示「其他案例正在匯入」，而發起下載的案例仍保留自己的進度與後續操作。(#4860)
+- **帶有原生記錄的工作階段包在長時間使用後仍能匯入和匯出。** 用於校驗包的一次性資料庫種子會在一天後被清理，而長時間執行的應用程式仍會繼續使用已被刪除的路徑，導致下一次匯入或匯出帶原生記錄的套件時在校驗之前就失敗。現在種子會被重新建立，操作也會重試一次。(#4861)
+- **譯過的 PDF 會保留譯文。** 當連結、書籤或目標在重新分頁後無法安放時，整頁已經翻譯好的正文會被原文取代，譯文看起來像是英文。現在譯文會保留，只去掉無法到達的點擊目標，能夠核實位置的連結與書籤仍留在原處。(#4862)
 - **放錯位置的圖註不會再撐大 Notebook 圖片。** 放在圖形之外的註記曾可能把裁剪緊湊的 PNG 撐到數十億像素，而 Notebook 會在任何尺寸限制生效之前就嘗試分配這塊畫布。現在每次算繪前都會先檢查像素尺寸，過大的圖片會被拒絕並說明尺寸、所需記憶體與超出的上限，同一儲存格中的其他圖形仍會保留。(#4863)
 
 ## 🙏 致謝
@@ -81,6 +83,6 @@
 - 感謝 [@kvlshah](https://github.com/kvlshah) 貢獻 Anthropic Messages 目標的提示快取 ([#4810](https://github.com/aipoch/open-science/pull/4810))。
 - 感謝 [@octo-patch](https://github.com/octo-patch) 貢獻將 MiniMax H3 Image Highspeed 加入地區圖片目錄 ([#4820](https://github.com/aipoch/open-science/pull/4820))。
 - 感謝 [@aloneangel45](https://github.com/aloneangel45) 貢獻操作重播播放器中的場景切換 ([#4765](https://github.com/aipoch/open-science/pull/4765))。
-- 感謝 [@Windy9796](https://github.com/Windy9796) 貢獻保留閱讀順序的 PDF 翻譯寫回 ([#4836](https://github.com/aipoch/open-science/pull/4836))。
+- 感謝 [@Windy9796](https://github.com/Windy9796) 貢獻保留閱讀順序的 PDF 翻譯寫回，以及在連結無法安放時仍保留譯文的改進 ([#4836](https://github.com/aipoch/open-science/pull/4836), [#4862](https://github.com/aipoch/open-science/pull/4862))。
 - 感謝 [@daanveer-tech](https://github.com/daanveer-tech) 貢獻更新後的首次啟動設定說明文件 ([#4797](https://github.com/aipoch/open-science/pull/4797))。
 - 感謝 [@nasus2002](https://github.com/nasus2002) 貢獻以原文為依據的文獻速覽心智圖 ([#4840](https://github.com/aipoch/open-science/pull/4840))。

@@ -65,6 +65,8 @@
 - **自行送达的 Notebook 结果不再挡住下一条提示。** 当本地 Notebook 运行或远程计算任务在你离开期间结束时，自动投递可能无法认出该结果属于哪一轮；这一拒绝随后可能成为工作阶段的当前状态，使该工作阶段无法再执行任何事情。现在结果的去向可以被可靠地认出，无法证实来源的结果仍然可以查看，而不会挡住工作阶段。(#4853)
 - **定时任务的时间选择器重新可以滚动了。** 在定时任务编辑器中，「选择时间」浮层里的「小时」与「分钟」列表无法用鼠标滚轮、触控板或触摸滚动，而且在每次重绘后都会弹回顶部。现在它们可以在对话框内滚动，切换小时时列表也会保留当前位置。(#4857)
 - **无法点击的「导入」按钮现在会说明原因。** 在某个案例仍在下载时打开另一个案例，界面只会给出一个无法点击的「导入」按钮，却不说明原因。现在当另一个案例拥有这次导入时，按钮会显示「其他用例正在导入」，而发起下载的案例仍保留自己的进度和后续操作。(#4860)
+- **带有原生记录的工作阶段包在长时间使用后仍能导入和导出。** 用于校验包的一次性数据库种子会在一天后被清理，而长时间运行的应用仍会继续使用已被删除的路径，导致下一次导入或导出带原生记录的包时在校验之前就失败。现在种子会被重新构建，操作也会重试一次。(#4861)
+- **译过的 PDF 会保留译文。** 当链接、书签或目标在重新分页后无法安放时，整页已经翻译好的正文会被原文替换，译文看上去像是英文。现在译文会保留，只去掉无法到达的点击目标，能够核实位置的链接和书签仍留在原处。(#4862)
 - **放错位置的图注不会再撑大 Notebook 图片。** 放在图形之外的注记曾可能把裁剪紧凑的 PNG 撑到数十亿像素，而 Notebook 会在任何尺寸限制生效之前就尝试分配这块画布。现在每次渲染前都会先检查像素尺寸，过大的图片会被拒绝并说明尺寸、所需内存与超出的上限，同一单元中的其他图形仍会保留。(#4863)
 
 ## 🙏 致谢
@@ -81,6 +83,6 @@
 - 感谢 [@kvlshah](https://github.com/kvlshah) 贡献 Anthropic Messages 目标上的提示缓存（[#4810](https://github.com/aipoch/open-science/pull/4810)）。
 - 感谢 [@octo-patch](https://github.com/octo-patch) 贡献将 MiniMax H3 Image Highspeed 加入区域图像目录（[#4820](https://github.com/aipoch/open-science/pull/4820)）。
 - 感谢 [@aloneangel45](https://github.com/aloneangel45) 贡献操作回放播放器中的场景切换（[#4765](https://github.com/aipoch/open-science/pull/4765)）。
-- 感谢 [@Windy9796](https://github.com/Windy9796) 贡献保留阅读顺序的 PDF 翻译写回（[#4836](https://github.com/aipoch/open-science/pull/4836)）。
+- 感谢 [@Windy9796](https://github.com/Windy9796) 贡献保留阅读顺序的 PDF 翻译写回，以及在链接无法安放时仍保留译文的改进（[#4836](https://github.com/aipoch/open-science/pull/4836)、[#4862](https://github.com/aipoch/open-science/pull/4862)）。
 - 感谢 [@daanveer-tech](https://github.com/daanveer-tech) 贡献更新后的首次设置文档（[#4797](https://github.com/aipoch/open-science/pull/4797)）。
 - 感谢 [@nasus2002](https://github.com/nasus2002) 贡献有原文支撑的文献综述思维导图（[#4840](https://github.com/aipoch/open-science/pull/4840)）。
