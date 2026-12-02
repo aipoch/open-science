@@ -9250,6 +9250,34 @@ describe('ConversationPanel fix loop lock', () => {
     ).toContain('Specialist A')
   })
 
+  it('offers Stop while a follow-up message is preparing for dispatch', () => {
+    const cancel = vi.fn()
+    const view = { activeSession: idleSession, sendPreparing: true, canEditDraft: false }
+    // Other operations, such as a memory change, also hold the preparation lock.
+    renderPanel({ view })
+    expect(container.querySelector('[aria-label="Cancel run"]')).toBeNull()
+
+    renderPanel({
+      view,
+      conversation: {
+        optimisticMessage: {
+          id: 'optimistic-follow-up',
+          role: 'user',
+          content: 'Find related papers',
+          status: 'complete',
+          eventIds: [],
+          createdAt: 0,
+          updatedAt: 0
+        },
+        actions: { cancel }
+      }
+    })
+    const stop = container.querySelector<HTMLButtonElement>('[aria-label="Cancel run"]')
+    expect(stop).not.toBeNull()
+    act(() => stop!.click())
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
   it('cancel button is visible when session is running and calls onCancelRun', () => {
     const onCancelRun = vi.fn()
     const runningSession: ChatSession = {
