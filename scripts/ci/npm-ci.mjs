@@ -17,7 +17,10 @@ export function shouldForceGitHubElectronMirrors(env = process.env) {
 }
 
 export function npmCiAttemptCount({ platform = process.platform, env = process.env } = {}) {
-  return (platform === 'win32' || platform === 'linux') && env.GITHUB_ACTIONS === 'true'
+  // Every GitHub-hosted runner platform has hit a transient registry or
+  // download failure, so the retry covers all of them.
+  return (platform === 'win32' || platform === 'linux' || platform === 'darwin') &&
+    env.GITHUB_ACTIONS === 'true'
     ? CI_ATTEMPTS
     : 1
 }

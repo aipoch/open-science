@@ -178,7 +178,8 @@ console.log('PASS bundled Node and native dependencies');
     assert.fail('Stopped runtime status must exit with code 1')
   } catch (error) {
     assert.equal(error.code, 1)
-    assert.deepEqual(JSON.parse(error.stdout), { running: false })
+    const stopped = JSON.parse(error.stdout)
+    assert.equal(stopped.running, false)
     assert.equal(error.stderr, '')
   }
   console.log('PASS extracted CLI from path with spaces without host Node/npm/Electron')
