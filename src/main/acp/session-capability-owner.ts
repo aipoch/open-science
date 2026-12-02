@@ -567,20 +567,24 @@ export class AcpSessionCapabilityOwner {
         const skillServer = servers.find((server) => server.name === SKILL_RUNTIME_MCP_SERVER_NAME)
         if (skillServer && isOwnedSkillRuntimeAcpServer(skillServer)) ownedSkillServer = skillServer
 
-        if (
-          (!request.framework.acceptsStdioMcp || built.descriptor.transport === 'http') &&
-          ownedSkillServer &&
-          servers.includes(ownedSkillServer)
-        ) {
+        // The Skill loader is a stdio Node process per Session. Whenever the in-process host is
+        // available, serve it from there instead: the framework already accepts HTTP MCP servers
+        // (the built-in tools use the same host), and no Session tool then needs its own process.
+        // Without the host it stays stdio, which only a framework that spawns stdio MCP can use.
+        if (ownedSkillServer && servers.includes(ownedSkillServer)) {
           const host = this.options.mcpHttpHost
-          if (!host) throw new Error('Skill HTTP host is unavailable')
-          const converted = host.registerSkillRuntime(ownedSkillServer)
-          skillRuntimeRoutingId = converted.routingId
-          skillRuntimeRelease?.()
-          skillRuntimeRelease = converted.release
-          servers = servers.map((server) =>
-            server === ownedSkillServer ? converted.server : server
-          )
+          if (!host && !request.framework.acceptsStdioMcp) {
+            throw new Error('Skill HTTP host is unavailable')
+          }
+          if (host) {
+            const converted = host.registerSkillRuntime(ownedSkillServer)
+            skillRuntimeRoutingId = converted.routingId
+            skillRuntimeRelease?.()
+            skillRuntimeRelease = converted.release
+            servers = servers.map((server) =>
+              server === ownedSkillServer ? converted.server : server
+            )
+          }
         }
 
         const modelFacingNames = [...built.descriptor.modelFacingMcpServerNames, ...addedNames]
