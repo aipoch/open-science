@@ -34,12 +34,15 @@ export class ProviderAcpValidator {
       taskOnly: true,
       preserveModelRoute: true,
       resolveTarget: async (_target, context) => {
-        const backend = await this.resolveBackend(
-          provider,
-          settings,
-          context.storageRoot,
-          codexAuthenticationHome
-        )
+        const backend =
+          codexAuthenticationHome === undefined
+            ? await this.resolveBackend(provider, settings, context.storageRoot)
+            : await this.resolveBackend(
+                provider,
+                settings,
+                context.storageRoot,
+                codexAuthenticationHome
+              )
         testedTarget = { model: provider.model, frameworkId, route: backend.modelRoute }
         return backend
       }
