@@ -222,6 +222,8 @@ export async function composeAgentWorkflows({
     taskNotifications,
     archiveCoordinator,
     {
+      sessionProjectId: (id) => sessionPersistenceCoordinator.sessionProjectId(id),
+      resolveSessionAgentTarget,
       loadSession: (projectId, sessionId) => sessionRepository.loadSession(projectId, sessionId),
       prepareRuntimeResume: (projectId, sessionId) =>
         sessionPersistenceCoordinator.prepareRuntimeResume(projectId, sessionId),
