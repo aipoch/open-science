@@ -9,6 +9,8 @@ import type { AcpRuntimeEvent } from '../../../../shared/acp'
 import {
   reportWorkspaceOperationError,
   clearWorkspaceOperationError,
+  confirmWorkspaceSendAdmission,
+  type WorkspaceSendCheck,
   useWorkspaceOperationErrors
 } from '../acp/workspace-operation-error'
 import { isRuntimeWriter, runtimeWriterSaveOptions } from '../acp/runtime-writer-client'
@@ -827,6 +829,24 @@ const isSessionWriteSatisfied = (
       ? Boolean(intent.session.pinned) === Boolean(authority.pinned)
       : sessionFieldValuesEqual(key, intent.session[key], authority[key])
   )
+}
+
+// Read the durable admission for this attempt. An absent or pruned receipt proves nothing.
+export async function checkWorkspaceSendStatus(
+  displaySessionId: string,
+  check: WorkspaceSendCheck
+): Promise<void> {
+  const session = await window.api.sessions.loadOne({
+    projectId: check.projectId,
+    sessionId: check.sessionId
+  })
+  if (
+    session?.projectId !== check.projectId ||
+    session.id !== check.sessionId ||
+    !hasNewPromptAdmission(session, check.promptMessageId, check.previousAdmissionIds)
+  )
+    return
+  confirmWorkspaceSendAdmission(displaySessionId, check)
 }
 
 const confirmedPromptPreparationForRollback = (

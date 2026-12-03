@@ -4,7 +4,6 @@ import {
 } from '../../../../shared/application-command-contract'
 import { classifyFailure } from '../../../../shared/failure/classify'
 import type { ClassifiedFailure } from '../../../../shared/failure/contract'
-import { hasNewPromptAdmission } from '../session-persistence/session-write-recovery'
 import { create } from 'zustand'
 
 import {
@@ -142,28 +141,17 @@ const reportWorkspaceOperationError = (
   )
 }
 
-// Read the durable admission for this attempt. An absent or pruned receipt proves nothing.
-export async function checkWorkspaceSendStatus(
+export function confirmWorkspaceSendAdmission(
   displaySessionId: string,
   check: WorkspaceSendCheck
-): Promise<void> {
-  const session = await window.api.sessions.loadOne({
-    projectId: check.projectId,
-    sessionId: check.sessionId
-  })
-  if (
-    session?.projectId !== check.projectId ||
-    session.id !== check.sessionId ||
-    !hasNewPromptAdmission(session, check.promptMessageId, check.previousAdmissionIds)
-  )
-    return
+): void {
   useWorkspaceOperationErrors.setState((state) => {
     const failure = state.failures[displaySessionId]
     if (failure?.sendCheck !== check) return state
     return {
       failures: {
         ...state.failures,
-        [displaySessionId]: { ...failure, sendCheck: undefined, acceptedSessionId: session.id }
+        [displaySessionId]: { ...failure, sendCheck: undefined, acceptedSessionId: check.sessionId }
       }
     }
   })
