@@ -1,3 +1,4 @@
+import { useLocalizedProviders } from '@/lib/provider-display-name'
 import { AlertTriangle, Brain, Check, ChevronDown, ChevronRight, Cpu } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
@@ -95,7 +96,7 @@ const ComposerModelPicker = ({
 }: ComposerModelPickerProps): React.JSX.Element | null => {
   const { t } = useTranslation()
   const { t: tCommon } = useTranslation()
-  const providers = useSettingsStore((state) => state.providers)
+  const providers = useLocalizedProviders()
   const labModels = useSettingsStore((state) => state.lab?.models)
   const activeProviderId = useSettingsStore((state) => state.activeProviderId)
   const claudeSubscriptionProviderId = useSettingsStore(

@@ -1,3 +1,4 @@
+import { useLocalizedProviders } from '@/lib/provider-display-name'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -30,7 +31,7 @@ const mainModelLabel = (option: ConfiguredModelCatalogEntry): string =>
 // changing it here changes what the composer shows and vice versa. Hidden until a model exists.
 const ActiveModelSelect = (): React.JSX.Element | null => {
   const { t } = useTranslation()
-  const providers = useSettingsStore((state) => state.providers)
+  const providers = useLocalizedProviders()
   const activeProviderId = useSettingsStore((state) => state.activeProviderId)
   const claudeSubscriptionProviderId = useSettingsStore(
     (state) => state.claudeSubscriptionProviderId

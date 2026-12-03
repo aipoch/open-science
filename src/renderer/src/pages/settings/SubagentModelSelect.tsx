@@ -1,3 +1,4 @@
+import { useLocalizedProviders } from '@/lib/provider-display-name'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -78,7 +79,7 @@ const ModelPolicySelect = (props: ModelPolicySelectProps): React.JSX.Element => 
   const isSessionDetails = props.variant === 'session-details'
   const disabledLabel = isSessionDetails ? props.disabledLabel : undefined
   const defaultReasoningEffort = isSessionDetails ? 'low' : 'default'
-  const providers = useSettingsStore((state) => state.providers)
+  const providers = useLocalizedProviders()
   const activeProviderId = useSettingsStore((state) => state.activeProviderId)
   const claudeSubscriptionProviderId = useSettingsStore(
     (state) => state.claudeSubscriptionProviderId

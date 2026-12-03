@@ -861,16 +861,14 @@ export const PackageFileSelection = ({
           {canUploadToOrg && orgCaseOpen ? (
             <section
               ref={orgPanelRef}
-              aria-label={t('Organization case details')}
+              aria-label={t('team case details')}
               className="space-y-3 rounded-lg border border-border bg-muted/30 p-3.5"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="space-y-0.5">
-                  <p className="text-sm font-medium text-foreground">
-                    {t('Upload to organization')}
-                  </p>
+                  <p className="text-sm font-medium text-foreground">{t('Upload to team')}</p>
                   <p className="text-xs text-muted-foreground">
-                    {t('Share directly with your Lab organization without saving locally.')}
+                    {t('Share directly with your team without saving locally.')}
                   </p>
                 </div>
                 <Button

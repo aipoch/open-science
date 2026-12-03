@@ -74,7 +74,7 @@ export const isXaiSubscriptionProvider = (type: ProviderType): type is 'xai-subs
 // its models and base URL are derived from GET /api/me/bootstrap and never edited by hand.
 export const labProviderIdentity = (): { id: string; name: string } => ({
   id: LAB_PROVIDER_ID,
-  name: 'Lab'
+  name: 'team'
 })
 
 export const isLabProvider = (type: ProviderType): type is 'lab' => type === 'lab'

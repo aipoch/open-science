@@ -9,37 +9,39 @@ const LAB_STATUS_LABEL_KEYS: Record<LabConnectionState, string> = {
   signingIn: 'Waiting for browser confirmation…',
   authenticated: 'Signed in',
   expired: 'Session expired — sign in again',
-  unreachable: 'Lab server unreachable',
-  blocked: 'Lab access blocked'
+  unreachable: 'Connection failed',
+  blocked: 'team access blocked'
 }
 
 export const labStatusLabelKey = (state: LabConnectionState): string => LAB_STATUS_LABEL_KEYS[state]
 
 const LAB_ERROR_COPY_KEYS: Record<LabErrorCode, string> = {
-  'server-url-missing': 'Enter a Lab server address.',
-  'server-url-invalid': 'Lab server address must be a valid HTTP or HTTPS URL.',
-  'server-url-insecure': 'Use HTTPS for a Lab server that is not on this computer.',
-  'server-url-credentials': 'Remove credentials from the Lab server address.',
-  'server-url-query': 'Lab server address must not include query parameters or fragments.',
-  cancelled: 'Lab sign-in was cancelled.',
+  'server-url-missing': 'Enter a team server address.',
+  'server-url-invalid': 'team server address must be a valid HTTP or HTTPS URL.',
+  'server-url-insecure': 'Use HTTPS for a team server that is not on this computer.',
+  'server-url-credentials': 'Remove credentials from the team server address.',
+  'server-url-query': 'team server address must not include query parameters or fragments.',
+  cancelled: 'team sign-in was cancelled.',
   expired: 'The sign-in request expired. Start sign-in again.',
-  unauthorized: 'Lab sign-in failed. Try again.',
-  'license-inactive': "Your organization's Lab license is inactive.",
-  'seat-required': 'A Lab seat is required for this account.',
-  'org-inactive': 'Your organization is inactive.',
+  unauthorized: 'team sign-in failed. Try again.',
+  'license-inactive': 'Your team license is inactive.',
+  'seat-required': 'A team seat is required for this account.',
+  'org-inactive': 'Your team is inactive.',
   'account-disabled': 'This account is disabled.',
   'device-limit':
-    'This account already uses the maximum number of Lab devices. Choose a device to replace in the browser, then retry.',
-  'rate-limited': 'Too many Lab requests. Try again in a moment.',
-  timeout: 'The Lab server did not respond in time.',
-  'server-error': 'Lab server unreachable',
-  network: 'Lab server unreachable',
-  'invalid-response': 'The Lab server returned an invalid response.',
-  unknown: 'The Lab server rejected the request.'
+    'This account already uses the maximum number of team devices. Choose a device to replace in the browser, then retry.',
+  'rate-limited': 'Too many team requests. Try again in a moment.',
+  timeout: 'The team server took too long to respond. Check your connection and try again.',
+  'server-error':
+    'The team server returned an error. Try again shortly. If the problem persists, contact your team administrator.',
+  network:
+    'Could not connect to the team server. Check the server address and your network connection, then try again.',
+  'invalid-response':
+    'The team server returned an unexpected response. Check the server address or ask your team administrator to verify the service.',
+  unknown: 'Could not complete the team request. Try again.'
 }
 
-export const labErrorCopyKey = (code: LabErrorCode | undefined): string | undefined =>
-  code === undefined ? undefined : LAB_ERROR_COPY_KEYS[code]
+export const labErrorCopyKey = (code: LabErrorCode): string => LAB_ERROR_COPY_KEYS[code]
 
 const LAB_PROTOCOL_LABELS: Record<string, string> = {
   'chat-completions': 'Chat Completions',

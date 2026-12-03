@@ -11,7 +11,7 @@ import { getCustomProviderBaseUrlError } from './provider-url-policy'
 
 export const LAB_PROVIDER_ID = 'builtin-lab'
 export const LAB_CLIENT_ID = 'open-science-desktop'
-export const LAB_MODEL_ID_PREFIX = 'lab:'
+export const LAB_MODEL_ID_PREFIX = 'team:'
 export const LAB_CALLBACK_PATH = '/oauth/callback'
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -228,10 +228,10 @@ export const joinLabBaseUrl = (serverUrl: string, modelBaseUrl: string | undefin
       ? new URL(base)
       : new URL(base.replace(/^\/+/, ''), `${server}/`)
   } catch {
-    throw new Error('Lab model_base_url must stay on the configured deployment.')
+    throw new Error('team model_base_url must stay on the configured deployment.')
   }
   if (!isLabDeploymentUrl(server, resolved.toString())) {
-    throw new Error('Lab model_base_url must stay on the configured deployment.')
+    throw new Error('team model_base_url must stay on the configured deployment.')
   }
   return resolved.toString().replace(/\/+$/u, '')
 }
@@ -347,28 +347,28 @@ export const mapLabGatewayError = (
   if (code === 'authentication_error' || code === 'invalid_api_key') {
     return {
       code,
-      message: 'The upstream credential is invalid. Check the Lab channel configuration.'
+      message: 'The upstream credential is invalid. Check the team channel configuration.'
     }
   }
   if (status === 401) {
-    return { code: 'unauthorized', message: 'Your Lab sign-in expired. Sign in again.' }
+    return { code: 'unauthorized', message: 'Your team sign-in expired. Sign in again.' }
   }
   switch (code) {
     case 'LICENSE_INACTIVE':
-      return { code, message: "Your organization's Lab license is inactive." }
+      return { code, message: 'Your team license is inactive.' }
     case 'SEAT_REQUIRED':
-      return { code, message: 'A Lab seat is required for this account.' }
+      return { code, message: 'A team seat is required for this account.' }
     case 'ORG_INACTIVE':
-      return { code, message: 'Your organization is inactive.' }
+      return { code, message: 'Your team is inactive.' }
     case 'ACCOUNT_DISABLED':
       return { code, message: 'This account is disabled.' }
     case 'MODEL_NOT_ALLOWED':
-      return { code, message: 'The Lab server did not allow this model.' }
+      return { code, message: 'The team server did not allow this model.' }
     case 'MODEL_PROTOCOL_NOT_SUPPORTED':
-      return { code, message: 'This Lab model does not support the selected protocol.' }
+      return { code, message: 'This team model does not support the selected protocol.' }
     case 'MODEL_NOT_AVAILABLE':
     case 'MODEL_NOT_CONFIGURED':
-      return { code, message: 'This Lab model is not available right now.' }
+      return { code, message: 'This team model is not available right now.' }
     case 'model_not_found':
       return {
         code,
@@ -376,11 +376,11 @@ export const mapLabGatewayError = (
           'The model has no available upstream channel right now (it may not be published or its channel may be disabled).'
       }
     case 'INSUFFICIENT_POINTS':
-      return { code, message: 'Your organization has insufficient Lab points.' }
+      return { code, message: 'Your team has insufficient points.' }
     case 'MEMBER_LIMIT_REACHED':
-      return { code, message: 'You have reached your Lab points allowance for this period.' }
+      return { code, message: 'You have reached your team points allowance for this period.' }
     case 'MODEL_NOT_PRICED':
-      return { code, message: 'This Lab model does not have pricing configured.' }
+      return { code, message: 'This team model does not have pricing configured.' }
     case 'insufficient_quota':
       return { code, message: 'The upstream subscription or quota is exhausted.' }
     case 'context_length_exceeded':
@@ -393,11 +393,12 @@ export const mapLabGatewayError = (
       }
     case 'RATE_LIMITED':
     case 'UPSTREAM_RATE_LIMITED':
-      return { code, message: 'Too many Lab requests. Try again in a moment.' }
+      return { code, message: 'Too many team requests. Try again in a moment.' }
     case 'UPSTREAM_ERROR':
       return {
         code,
-        message: 'The Lab server could not reach the model provider. Check the Lab channel status.'
+        message:
+          'The team server could not reach the model provider. Check the team channel status.'
       }
     default:
       return undefined

@@ -1,9 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { createServer, type Server } from 'node:http'
+import { createServer, type Server, type ServerResponse } from 'node:http'
 
 import type { LabSignInChallenge } from '../../shared/lab'
 import { LAB_CALLBACK_PATH } from '../../shared/lab'
+import { DEFAULT_LOCALE, htmlLang, resolveLocaleFromTags, type Locale } from '../../shared/locale'
 import { desktopShellInteraction } from '../desktop-interaction'
+import { translateNativeMessage } from '../locale/main-process-messages'
 import openScienceLogoSvg from '../remote-access/open-science-logo.svg?raw'
 import { runtimeMetadataIfConfigured } from '../runtime-metadata'
 import { LabApi, LabApiError, type LabTokenResponse } from './lab-api'
@@ -15,13 +17,15 @@ import { LAB_RESOURCE_LIMITS } from './lab-resource-limits'
 // 127.0.0.1 port, PKCE S256, state matching and a five-minute window. The tokens are exchanged and
 // stored entirely in main; the renderer only sees the authorization URL and the resulting status.
 
-const callbackPage = (accepted: boolean): string => {
-  const title = accepted ? 'Return to Open-Science' : 'Sign-in failed'
+const callbackPage = (accepted: boolean, locale: Locale): string => {
+  const translate = (key: string): string =>
+    locale === DEFAULT_LOCALE ? key : translateNativeMessage(locale, key)
+  const title = accepted ? translate('Return to Open-Science') : translate('Sign-in failed')
   const message = accepted
-    ? 'Authorization received. You can close this tab.'
-    : 'Return to Lab settings in Open-Science and try signing in again.'
+    ? translate('Authorization received. You can close this tab.')
+    : translate('Return to team settings in Open-Science and try signing in again.')
   return `<!doctype html>
-<html lang="en">
+<html lang="${htmlLang(locale)}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -72,6 +76,31 @@ const callbackPage = (accepted: boolean): string => {
 </html>`
 }
 
+const respondWithCallbackPage = (
+  response: ServerResponse,
+  accepted: boolean,
+  acceptLanguage: string | undefined
+): void => {
+  const languages = (acceptLanguage ?? '').split(',').flatMap((range) => {
+    const match = /^\s*([\w-]+)\s*(?:;\s*q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?\s*$/iu.exec(
+      range
+    )
+    if (!match) return []
+    const quality = Number(match[2] ?? '1')
+    return quality > 0 ? [{ tag: match[1], quality }] : []
+  })
+  languages.sort((left, right) => right.quality - left.quality)
+  const locale = resolveLocaleFromTags(languages.map(({ tag }) => tag))
+  let page: string
+  try {
+    page = callbackPage(accepted, locale)
+  } catch {
+    page = callbackPage(accepted, DEFAULT_LOCALE)
+  }
+  response.writeHead(accepted ? 200 : 400, { 'content-type': 'text/html; charset=utf-8' })
+  response.end(page)
+}
+
 const base64Url = (bytes: number): string => randomBytes(bytes).toString('base64url')
 
 const codeChallengeFor = (verifier: string): string =>
@@ -108,20 +137,18 @@ class LabLoopbackCallbackHost {
         return
       }
       const state = url.searchParams.get('state') ?? ''
+      const acceptLanguage = request.headers['accept-language']
       const pending = this.pending
       if (!pending || pending.state !== state) {
-        response.writeHead(400, { 'content-type': 'text/html; charset=utf-8' })
-        response.end(callbackPage(false))
+        respondWithCallbackPage(response, false, acceptLanguage)
         return
       }
       this.pending = undefined
       if (pending.timer) clearTimeout(pending.timer)
       const error = url.searchParams.get('error') ?? undefined
       const code = url.searchParams.get('code')?.trim() || undefined
-      const accepted = Boolean(code && !error)
-      response.writeHead(accepted ? 200 : 400, { 'content-type': 'text/html; charset=utf-8' })
-      response.end(callbackPage(accepted))
       pending.resolve({ ...(code ? { code } : {}), ...(error ? { error } : {}) })
+      respondWithCallbackPage(response, Boolean(code && !error), acceptLanguage)
     })
     this.server = server
     await new Promise<void>((resolve, reject) => {
@@ -131,18 +158,18 @@ class LabLoopbackCallbackHost {
     const address = server.address()
     if (!address || typeof address === 'string') {
       await this.close()
-      throw new LabApiError('server-error', 'The Lab sign-in callback could not start.')
+      throw new LabApiError('unknown', 'The team sign-in callback could not start.')
     }
     this.redirectUri = `http://127.0.0.1:${address.port}${LAB_CALLBACK_PATH}`
     return this.redirectUri
   }
 
   waitFor(state: string, timeoutMs: number): Promise<CallbackResult> {
-    if (this.pending) throw new Error('A Lab sign-in callback is already pending.')
+    if (this.pending) throw new Error('A team sign-in callback is already pending.')
     return new Promise<CallbackResult>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending = undefined
-        reject(new LabApiError('expired', 'The Lab sign-in request expired.'))
+        reject(new LabApiError('expired', 'The team sign-in request expired.'))
       }, timeoutMs)
       timer.unref?.()
       this.pending = { state, resolve, reject, timer }
@@ -154,7 +181,7 @@ class LabLoopbackCallbackHost {
     this.pending = undefined
     if (pending) {
       if (pending.timer) clearTimeout(pending.timer)
-      pending.reject(new LabApiError('cancelled', 'Lab sign-in was cancelled.'))
+      pending.reject(new LabApiError('cancelled', 'team sign-in was cancelled.'))
     }
     const server = this.server
     this.server = undefined
@@ -249,14 +276,17 @@ export class LabOAuthController {
         authorizationUrl.protocol !== 'https:' &&
         !(authorizationUrl.protocol === 'http:' && server.protocol === 'http:')
       ) {
-        throw new LabApiError('invalid-response', 'Lab returned an insecure authorization address.')
+        throw new LabApiError(
+          'invalid-response',
+          'team returned an insecure authorization address.'
+        )
       }
       if (authorizationUrl.origin !== server.origin) {
-        throw new LabApiError('invalid-response', 'Lab returned an unexpected authorization host.')
+        throw new LabApiError('invalid-response', 'team returned an unexpected authorization host.')
       }
       const expiresAt = Math.min(attempt.expiresAt, this.now() + LAB_RESOURCE_LIMITS.loginWindowMs)
       if (!Number.isFinite(expiresAt) || expiresAt <= this.now()) {
-        throw new LabApiError('expired', 'The Lab sign-in request expired.')
+        throw new LabApiError('expired', 'The team sign-in request expired.')
       }
       // Register the callback waiter before opening the browser: a fast browser callback must find
       // the pending attempt, and a cancel during this window must find and close it too.
@@ -281,13 +311,13 @@ export class LabOAuthController {
   }
 
   private assertPending(pending: PendingLogin): void {
-    if (this.pending !== pending) throw new LabApiError('cancelled', 'Lab sign-in was cancelled.')
+    if (this.pending !== pending) throw new LabApiError('cancelled', 'team sign-in was cancelled.')
   }
 
   async waitForLogin(): Promise<LabStoredSession> {
     this.assertOpen()
     const pending = this.pending
-    if (!pending?.completion) throw new LabApiError('cancelled', 'No Lab sign-in is pending.')
+    if (!pending?.completion) throw new LabApiError('cancelled', 'No team sign-in is pending.')
     try {
       return await pending.completion
     } finally {
@@ -319,11 +349,11 @@ export class LabOAuthController {
       const result = await pending.host.waitFor(pending.state, timeoutMs)
       if (result.error) {
         throw result.error === 'access_denied'
-          ? new LabApiError('cancelled', 'Lab sign-in was cancelled.')
-          : new LabApiError('unauthorized', 'Lab sign-in failed.')
+          ? new LabApiError('cancelled', 'team sign-in was cancelled.')
+          : new LabApiError('unauthorized', 'team sign-in failed.')
       }
       if (!result.code)
-        throw new LabApiError('invalid-response', 'Lab returned no authorization code.')
+        throw new LabApiError('invalid-response', 'team returned no authorization code.')
       const tokens = await this.api.exchangeCode({
         serverUrl: pending.serverUrl,
         code: result.code,
@@ -333,7 +363,8 @@ export class LabOAuthController {
       })
       // Cancellation (or a server switch) while the code was being exchanged must not persist a
       // credential pair for an attempt that is no longer current.
-      if (this.pending !== pending) throw new LabApiError('cancelled', 'Lab sign-in was cancelled.')
+      if (this.pending !== pending)
+        throw new LabApiError('cancelled', 'team sign-in was cancelled.')
       const session = toStoredSession(tokens)
       await this.credentials.saveSession(session, pending.serverUrl)
       return session
@@ -343,7 +374,7 @@ export class LabOAuthController {
   }
 
   private assertOpen(): void {
-    if (this.disposed) throw new LabApiError('unknown', 'Lab authentication is disposed.')
+    if (this.disposed) throw new LabApiError('unknown', 'team authentication is disposed.')
   }
 }
 

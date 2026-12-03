@@ -609,10 +609,10 @@ describe('ProtocolForwardingBridge', () => {
           ? {
               status: 401,
               code: 'unauthorized',
-              message: 'Your Lab sign-in expired. Sign in again.'
+              message: 'Your team sign-in expired. Sign in again.'
             }
           : undefined,
-      privateCredentialsErrorMessage: 'The Lab request failed.'
+      privateCredentialsErrorMessage: 'The team request failed.'
     }
     const bridge = new ProtocolForwardingBridge([target], target.id)
     bridges.push(bridge)
@@ -631,7 +631,7 @@ describe('ProtocolForwardingBridge', () => {
       error: {
         type: 'authentication_error',
         code: 'unauthorized',
-        message: 'Your Lab sign-in expired. Sign in again.'
+        message: 'Your team sign-in expired. Sign in again.'
       }
     })
   })
@@ -645,7 +645,7 @@ describe('ProtocolForwardingBridge', () => {
       resolveConnection: async () => {
         throw new Error('secret network diagnostic')
       },
-      privateCredentialsErrorMessage: 'The Lab request failed.'
+      privateCredentialsErrorMessage: 'The team request failed.'
     }
     const bridge = new ProtocolForwardingBridge([target], target.id)
     bridges.push(bridge)
@@ -661,7 +661,7 @@ describe('ProtocolForwardingBridge', () => {
 
     expect(response.status).toBe(502)
     await expect(response.json()).resolves.toEqual({
-      error: { type: 'api_error', message: 'The Lab request failed.' }
+      error: { type: 'api_error', message: 'The team request failed.' }
     })
   })
 

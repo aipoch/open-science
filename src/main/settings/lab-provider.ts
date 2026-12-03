@@ -25,7 +25,7 @@ export const buildLabProviderRecord = (
     /^https?:\/\//iu.test(bootstrap.model_base_url.trim()) &&
     !isLabDeploymentUrl(serverUrl, bootstrap.model_base_url.trim())
   ) {
-    throw new Error('Lab model_base_url must stay on the configured deployment.')
+    throw new Error('team model_base_url must stay on the configured deployment.')
   }
   const models = labAvailableModels(bootstrap.models)
     .slice(0, LAB_RESOURCE_LIMITS.maxModels)

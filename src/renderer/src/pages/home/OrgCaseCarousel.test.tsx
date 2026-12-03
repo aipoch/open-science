@@ -138,14 +138,14 @@ describe('UseCaseCarousel organization cases source', () => {
 
     await waitFor(() => expect(screen.getByText('Proteomics Run')).toBeTruthy())
     expect(screen.getByText('7Q2M9X4B')).toBeTruthy()
-    expect(screen.getByText('Showing 1 of 2 organization cases')).toBeTruthy()
+    expect(screen.getByText('Showing 1 of 2 team cases')).toBeTruthy()
 
     // Pagination
     fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
     await waitFor(() => expect(screen.getByText('Metabolomics Run')).toBeTruthy())
 
     // Explicit search submit by share code
-    const searchInput = screen.getByRole('textbox', { name: 'Search organization cases' })
+    const searchInput = screen.getByRole('textbox', { name: 'Search team cases' })
     fireEvent.change(searchInput, { target: { value: '7Q2M9X4B' } })
     fireEvent.keyDown(searchInput, { key: 'Enter' })
 
@@ -177,7 +177,7 @@ describe('UseCaseCarousel organization cases source', () => {
     fireEvent.click(screen.getByTestId('use-case-source-organization'))
 
     await waitFor(() => expect(screen.getByText('Case sharing is not configured')).toBeTruthy())
-    expect(screen.queryByText('No organization cases yet')).toBeNull()
+    expect(screen.queryByText('No team cases yet')).toBeNull()
 
     await act(async () => {
       useSettingsStore.setState({
@@ -262,7 +262,7 @@ describe('UseCaseCarousel organization cases source', () => {
     fireEvent.click(screen.getByTestId('use-case-source-organization'))
     expect(await screen.findByText(oldCase.name)).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh organization cases' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh team cases' }))
     expect(orgCasesList).toHaveBeenCalledTimes(2)
     fireEvent.click(screen.getByRole('button', { name: 'Details' }))
     const dialog = await screen.findByRole('dialog')
@@ -306,7 +306,7 @@ describe('UseCaseCarousel organization cases source', () => {
     await waitFor(() => expect(screen.getByText('RNA-seq Differential Expression')).toBeTruthy())
 
     fireEvent.click(screen.getByRole('button', { name: 'Details' }))
-    const detailsRegion = await screen.findByRole('region', { name: 'Organization case details' })
+    const detailsRegion = await screen.findByRole('region', { name: 'team case details' })
     expect(within(detailsRegion).getByText('Package summary')).toBeTruthy()
     await waitFor(() => expect(sessions.orgCaseDetail).toHaveBeenCalledWith('case_1'))
 
@@ -314,7 +314,7 @@ describe('UseCaseCarousel organization cases source', () => {
     await waitFor(() => expect(sessions.orgCaseImport).toHaveBeenCalledWith('case_1'))
 
     fireEvent.click(within(detailsRegion).getByRole('button', { name: 'Back to list' }))
-    expect(screen.queryByRole('region', { name: 'Organization case details' })).toBeNull()
+    expect(screen.queryByRole('region', { name: 'team case details' })).toBeNull()
   })
 
   it('deduplicates debounced Marketplace search, clears query on org switch, guards double-import, and closes details before Lab Settings', async () => {
@@ -344,7 +344,7 @@ describe('UseCaseCarousel organization cases source', () => {
     await waitFor(() => expect(orgCasesList).toHaveBeenCalledTimes(1))
 
     // Debounced Marketplace search should fire once (not duplicated by OrgCaseSectionContent).
-    const searchInput = screen.getByRole('textbox', { name: 'Search organization cases' })
+    const searchInput = screen.getByRole('textbox', { name: 'Search team cases' })
     fireEvent.change(searchInput, { target: { value: 'RNA' } })
     await waitFor(() =>
       expect(orgCasesList).toHaveBeenCalledWith({ q: 'RNA', page: 1, pageSize: 20 })
@@ -363,7 +363,7 @@ describe('UseCaseCarousel organization cases source', () => {
     // Opening details with forbidden detail error shows Open Lab Settings and closes dialog on click.
     fireEvent.click(screen.getByRole('button', { name: 'Details' }))
     const dialog = await screen.findByRole('dialog')
-    const settingsBtn = await within(dialog).findByRole('button', { name: 'Open Lab Settings' })
+    const settingsBtn = await within(dialog).findByRole('button', { name: 'Open team Settings' })
     fireEvent.click(settingsBtn)
     expect(openSettingsToPanel).toHaveBeenCalledWith('lab')
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -381,8 +381,7 @@ describe('UseCaseCarousel organization cases source', () => {
     })
     await waitFor(() =>
       expect(
-        (screen.getByRole('textbox', { name: 'Search organization cases' }) as HTMLInputElement)
-          .value
+        (screen.getByRole('textbox', { name: 'Search team cases' }) as HTMLInputElement).value
       ).toBe('')
     )
   })
@@ -404,13 +403,13 @@ describe('UseCaseCarousel organization cases source', () => {
 
     act(() => useSettingsStore.setState({ lab: authenticatedLab }))
     expect(screen.getByRole('tab', { name: 'Official', selected: true })).toBeTruthy()
-    fireEvent.click(screen.getByRole('tab', { name: 'Organization' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'team' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Details' }))
-    expect(await screen.findByRole('region', { name: 'Organization case details' })).toBeTruthy()
+    expect(await screen.findByRole('region', { name: 'team case details' })).toBeTruthy()
 
     act(() => useSettingsStore.setState({ lab: { state: 'expired' } }))
     expect(screen.queryByRole('tablist', { name: 'Case source' })).toBeNull()
-    expect(screen.queryByRole('region', { name: 'Organization case details' })).toBeNull()
+    expect(screen.queryByRole('region', { name: 'team case details' })).toBeNull()
     expect(screen.getByRole('article', { name: 'Official Case' })).toBeTruthy()
     expect(screen.getByRole('textbox', { name: 'Search examples' })).toHaveProperty(
       'value',
@@ -419,11 +418,11 @@ describe('UseCaseCarousel organization cases source', () => {
 
     act(() => useSettingsStore.setState({ lab: authenticatedLab }))
     expect(screen.getByRole('tab', { name: 'Official', selected: true })).toBeTruthy()
-    fireEvent.click(screen.getByRole('tab', { name: 'Organization' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'team' }))
     expect(
       await screen.findByRole('article', { name: 'RNA-seq Differential Expression' })
     ).toBeTruthy()
-    expect(screen.queryByRole('region', { name: 'Organization case details' })).toBeNull()
+    expect(screen.queryByRole('region', { name: 'team case details' })).toBeNull()
   })
 
   it('keeps the home carousel hidden when signed out and the official catalog is empty', async () => {
@@ -473,10 +472,10 @@ describe('UseCaseCarousel organization cases source', () => {
       } as LabView
     })
     const compactView = render(<UseCaseCarousel variant="marketplace" compact />)
-    fireEvent.click(screen.getByRole('tab', { name: 'Organization' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'team' }))
     await waitFor(() => expect(screen.getByText('RNA-seq Differential Expression')).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: 'Details' }))
-    expect(await screen.findByRole('region', { name: 'Organization case details' })).toBeTruthy()
+    expect(await screen.findByRole('region', { name: 'team case details' })).toBeTruthy()
     compactView.unmount()
 
     render(<UseCaseCarousel variant="home" />)
@@ -507,20 +506,20 @@ describe('UseCaseCarousel organization cases source', () => {
 
     // Fail append on page 2 -> Retry must request page: 2 (not reset to page 1)
     fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
-    await waitFor(() => expect(screen.getByText('Could not connect to Lab')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('Could not connect to team')).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(orgCasesList).toHaveBeenNthCalledWith(3, { page: 2, pageSize: 20 }))
     await waitFor(() => expect(screen.getByText('Page 2 Item')).toBeTruthy())
 
     // Non-empty list error with forbidden exposes Open Lab Settings CTA
-    const refreshBtn = screen.getByRole('button', { name: 'Refresh organization cases' })
+    const refreshBtn = screen.getByRole('button', { name: 'Refresh team cases' })
     fireEvent.click(refreshBtn)
     await waitFor(() => expect(screen.getByText('Permission denied')).toBeTruthy())
-    expect(screen.getByRole('button', { name: 'Open Lab Settings' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Open team Settings' })).toBeTruthy()
 
     // Non-append catch rejection clears stale items cleanly
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh organization cases' }))
-    await waitFor(() => expect(screen.getByText('Could not load organization cases')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh team cases' }))
+    await waitFor(() => expect(screen.getByText('Could not load team cases')).toBeTruthy())
     expect(screen.queryByText('Page 1 Item')).toBeNull()
   })
 })

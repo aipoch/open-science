@@ -1201,9 +1201,7 @@ export const SessionPackageOperation = ({
                             {operation.state === 'succeeded' && operation.result?.uploadedCase ? (
                               <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/30 p-3">
                                 <div className="min-w-0 flex-1 space-y-0.5">
-                                  <p className="text-xs text-muted-foreground">
-                                    {t('Organization case')}
-                                  </p>
+                                  <p className="text-xs text-muted-foreground">{t('team case')}</p>
                                   <p className="break-words text-sm font-medium text-foreground">
                                     {operation.result.uploadedCase.name}
                                   </p>

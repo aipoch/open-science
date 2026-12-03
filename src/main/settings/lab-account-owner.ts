@@ -259,17 +259,17 @@ export class LabAccountOwner {
     try {
       const document = await this.credentials.readDocument()
       if (this.activeLoginAttempt !== attempt) {
-        throw new LabApiError('cancelled', 'Lab sign-in was cancelled.')
+        throw new LabApiError('cancelled', 'team sign-in was cancelled.')
       }
       serverUrl = document.serverUrl
       if (!serverUrl) {
-        throw new LabApiError('server-url-missing', 'Configure the Lab server address first.')
+        throw new LabApiError('server-url-missing', 'Configure the team server address first.')
       }
       const challenge = await this.oauth.beginLogin(serverUrl)
       // Cancel covers the whole attempt, including the window where a fast browser callback has
       // already saved a session but openExternal has not returned yet.
       if (this.activeLoginAttempt !== attempt) {
-        throw new LabApiError('cancelled', 'Lab sign-in was cancelled.')
+        throw new LabApiError('cancelled', 'team sign-in was cancelled.')
       }
       this.publish({ state: 'signingIn', serverUrl })
       return challenge
@@ -294,7 +294,7 @@ export class LabAccountOwner {
     try {
       const session = await this.oauth.waitForLogin()
       if (attempt !== undefined && this.activeLoginAttempt !== attempt) {
-        throw new LabApiError('cancelled', 'Lab sign-in was cancelled.')
+        throw new LabApiError('cancelled', 'team sign-in was cancelled.')
       }
       this.access = {
         token: session.accessToken,
@@ -306,7 +306,7 @@ export class LabAccountOwner {
       await this.credentials.clearPreviousSelection().catch(() => undefined)
       const bootstrap = await this.bootstrapWithAuth()
       if (attempt !== undefined && this.activeLoginAttempt !== attempt) {
-        throw new LabApiError('cancelled', 'Lab sign-in was cancelled.')
+        throw new LabApiError('cancelled', 'team sign-in was cancelled.')
       }
       return await this.applyBootstrap(serverUrl!, bootstrap, generation)
     } catch (error) {
@@ -414,28 +414,28 @@ export class LabAccountOwner {
     execute: (serverUrl: string, accessToken: string) => Promise<T>
   ): Promise<T> {
     if (signal?.aborted) {
-      throw new LabApiError('cancelled', 'The Lab request was cancelled.')
+      throw new LabApiError('cancelled', 'The team request was cancelled.')
     }
     const expectedServerUrl = this.view.serverUrl
     const startGeneration = this.refreshGeneration
     if (!expectedServerUrl || this.view.state !== 'authenticated') {
-      throw new LabApiError('unauthorized', 'Sign in to Lab first.')
+      throw new LabApiError('unauthorized', 'Sign in to team first.')
     }
     const token = await this.getAccessToken(false, expectedServerUrl)
     if (signal?.aborted) {
-      throw new LabApiError('cancelled', 'The Lab request was cancelled.')
+      throw new LabApiError('cancelled', 'The team request was cancelled.')
     }
     if (this.refreshGeneration !== startGeneration || this.view.serverUrl !== expectedServerUrl) {
-      throw new LabApiError('cancelled', 'The Lab session changed.')
+      throw new LabApiError('cancelled', 'The team session changed.')
     }
     try {
       return await execute(expectedServerUrl, token)
     } catch (error) {
       if (signal?.aborted || (error instanceof LabApiError && error.code === 'cancelled')) {
-        throw new LabApiError('cancelled', 'The Lab request was cancelled.')
+        throw new LabApiError('cancelled', 'The team request was cancelled.')
       }
       if (this.refreshGeneration !== startGeneration || this.view.serverUrl !== expectedServerUrl) {
-        throw new LabApiError('cancelled', 'The Lab session changed.')
+        throw new LabApiError('cancelled', 'The team session changed.')
       }
       if (!(error instanceof LabApiError) || error.code !== 'unauthorized') {
         throw error
@@ -451,10 +451,10 @@ export class LabAccountOwner {
         ? latest.token
         : await this.getAccessToken(true, expectedServerUrl)
       if (signal?.aborted) {
-        throw new LabApiError('cancelled', 'The Lab request was cancelled.')
+        throw new LabApiError('cancelled', 'The team request was cancelled.')
       }
       if (this.refreshGeneration !== startGeneration || this.view.serverUrl !== expectedServerUrl) {
-        throw new LabApiError('cancelled', 'The Lab session changed.')
+        throw new LabApiError('cancelled', 'The team session changed.')
       }
       try {
         return await execute(expectedServerUrl, refreshed)
@@ -463,13 +463,13 @@ export class LabAccountOwner {
           signal?.aborted ||
           (retryError instanceof LabApiError && retryError.code === 'cancelled')
         ) {
-          throw new LabApiError('cancelled', 'The Lab request was cancelled.')
+          throw new LabApiError('cancelled', 'The team request was cancelled.')
         }
         if (
           this.refreshGeneration !== startGeneration ||
           this.view.serverUrl !== expectedServerUrl
         ) {
-          throw new LabApiError('cancelled', 'The Lab session changed.')
+          throw new LabApiError('cancelled', 'The team session changed.')
         }
         if (retryError instanceof LabApiError && retryError.code === 'unauthorized') {
           await this.expire('unauthorized', startGeneration)
@@ -485,12 +485,12 @@ export class LabAccountOwner {
       this.view.serverUrl ??
       (await this.credentials.readDocument().catch(() => undefined))?.serverUrl
     if (!resolvedServerUrl) {
-      throw new LabApiError('unauthorized', 'The Lab connection changed. Sign in again.')
+      throw new LabApiError('unauthorized', 'The team connection changed. Sign in again.')
     }
     const expected = normalizeLabServerUrl(resolvedServerUrl)
     const current = this.view.serverUrl ? normalizeLabServerUrl(this.view.serverUrl) : undefined
     if (current !== undefined && current !== expected) {
-      throw new LabApiError('unauthorized', 'The Lab connection changed. Sign in again.')
+      throw new LabApiError('unauthorized', 'The team connection changed. Sign in again.')
     }
     if (current === undefined) this.view = { ...this.view, serverUrl: resolvedServerUrl }
     if (!this.access) {
@@ -555,13 +555,13 @@ export class LabAccountOwner {
     const snapshot = await this.credentials.readCredentialSnapshot()
     if (!snapshot.serverUrl || !snapshot.session) {
       this.expire('unauthorized', generation)
-      throw new LabApiError('unauthorized', 'Sign in to Lab to continue.')
+      throw new LabApiError('unauthorized', 'Sign in to team to continue.')
     }
     if (
       normalizeLabServerUrl(snapshot.serverUrl) !== expectedServerUrl ||
       generation !== this.refreshGeneration
     ) {
-      throw new LabApiError('unauthorized', 'The Lab connection changed. Sign in again.')
+      throw new LabApiError('unauthorized', 'The team connection changed. Sign in again.')
     }
     try {
       const tokens = await this.api.refreshToken(snapshot.serverUrl, snapshot.session.refreshToken)
@@ -573,7 +573,7 @@ export class LabAccountOwner {
         !after.serverUrl ||
         normalizeLabServerUrl(after.serverUrl) !== expectedServerUrl
       ) {
-        throw new StaleLabConnectionError('The Lab connection changed while refreshing.')
+        throw new StaleLabConnectionError('The team connection changed while refreshing.')
       }
       await this.credentials.saveSession(
         {
@@ -592,7 +592,7 @@ export class LabAccountOwner {
       return tokens.accessToken
     } catch (error) {
       if (error instanceof StaleLabConnectionError) {
-        throw new LabApiError('unauthorized', 'The Lab connection changed. Sign in again.')
+        throw new LabApiError('unauthorized', 'The team connection changed. Sign in again.')
       }
       const current = await this.credentials.readCredentialSnapshot()
       if (
@@ -600,12 +600,12 @@ export class LabAccountOwner {
         !current.serverUrl ||
         normalizeLabServerUrl(current.serverUrl) !== expectedServerUrl
       ) {
-        throw new LabApiError('unauthorized', 'The Lab connection changed. Sign in again.')
+        throw new LabApiError('unauthorized', 'The team connection changed. Sign in again.')
       }
       // A failed refresh for the current connection (including a lost response) requires a fresh
       // browser sign-in. A stale refresh must not clear a newer session.
       this.expire(error instanceof LabApiError ? error.code : 'unauthorized', generation)
-      throw new LabApiError('unauthorized', 'Sign in to Lab again.')
+      throw new LabApiError('unauthorized', 'Sign in to team again.')
     }
   }
 
@@ -630,7 +630,7 @@ export class LabAccountOwner {
   private async bootstrapWithAuth(): Promise<LabBootstrap> {
     const document = await this.credentials.readDocument()
     if (!document.serverUrl)
-      throw new LabApiError('server-url-missing', 'No Lab server configured.')
+      throw new LabApiError('server-url-missing', 'No team server configured.')
     const token = await this.getAccessToken(false, document.serverUrl)
     try {
       return await this.api.bootstrap(document.serverUrl, token)

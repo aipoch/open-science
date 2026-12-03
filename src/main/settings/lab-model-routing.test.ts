@@ -9,10 +9,10 @@ import type { StoredProvider } from './types'
 const labProvider = (): StoredProvider => ({
   id: LAB_PROVIDER_ID,
   type: 'lab',
-  name: 'Lab',
+  name: 'team',
   baseUrl: 'https://lab.example.com/v1',
   apiEndpoints: ['chat-completions', 'responses'],
-  fetchedModels: ['lab:research-default', 'lab:research-fast']
+  fetchedModels: ['team:research-default', 'team:research-fast']
 })
 
 const personalProvider: StoredProvider = {
@@ -27,7 +27,7 @@ const personalProvider: StoredProvider = {
 describe('Lab provider model routing', () => {
   it('strips the renderer namespace before the model reaches the gateway', () => {
     const projection = new ProviderRuntimeProjectionOwner()
-    const resolved = projection.resolveProvider(labProvider(), 'lab:research-default')
+    const resolved = projection.resolveProvider(labProvider(), 'team:research-default')
     expect(resolved.type).toBe('lab')
     expect(resolved.model).toBe('research-default')
     expect(resolved.baseUrl).toBe('https://lab.example.com/v1')
@@ -39,7 +39,7 @@ describe('Lab provider model routing', () => {
     const projection = new ProviderRuntimeProjectionOwner()
     const lab = projection.toProviderView(labProvider())
     const personal = projection.toProviderView(personalProvider)
-    expect(lab.models).toEqual(['lab:research-default', 'lab:research-fast'])
+    expect(lab.models).toEqual(['team:research-default', 'team:research-fast'])
     expect(personal.models).toEqual(['research-default'])
 
     const catalog = buildConfiguredModelCatalog({
@@ -50,12 +50,12 @@ describe('Lab provider model routing', () => {
     })
     expect(catalog.filter((entry) => entry.providerType === 'lab')).toEqual([
       expect.objectContaining({
-        model: 'lab:research-default',
+        model: 'team:research-default',
         label: 'research-default',
         selectable: true
       }),
       expect.objectContaining({
-        model: 'lab:research-fast',
+        model: 'team:research-fast',
         label: 'research-fast',
         selectable: true
       })
@@ -68,15 +68,15 @@ describe('Lab provider model routing', () => {
     const provider = {
       ...labProvider(),
       modelProtocols: {
-        'lab:research-default': ['chat-completions' as const],
-        'lab:research-fast': ['responses' as const]
+        'team:research-default': ['chat-completions' as const],
+        'team:research-fast': ['responses' as const]
       }
     }
     const projection = new ProviderRuntimeProjectionOwner()
-    expect(projection.resolveProvider(provider, 'lab:research-default').apiEndpoints).toEqual([
+    expect(projection.resolveProvider(provider, 'team:research-default').apiEndpoints).toEqual([
       'chat-completions'
     ])
-    expect(projection.resolveProvider(provider, 'lab:research-fast').apiEndpoints).toEqual([
+    expect(projection.resolveProvider(provider, 'team:research-fast').apiEndpoints).toEqual([
       'responses'
     ])
 
@@ -93,8 +93,8 @@ describe('Lab provider model routing', () => {
       frameworkEndpoints: ['responses']
     })
     expect(codexCatalog).toEqual([
-      expect.objectContaining({ model: 'lab:research-default', selectable: false }),
-      expect.objectContaining({ model: 'lab:research-fast', selectable: true })
+      expect.objectContaining({ model: 'team:research-default', selectable: false }),
+      expect.objectContaining({ model: 'team:research-fast', selectable: true })
     ])
 
     const codeBuddyCatalog = buildConfiguredModelCatalog({
@@ -103,8 +103,8 @@ describe('Lab provider model routing', () => {
       frameworkEndpoints: ['chat-completions']
     })
     expect(codeBuddyCatalog).toEqual([
-      expect.objectContaining({ model: 'lab:research-default', selectable: true }),
-      expect.objectContaining({ model: 'lab:research-fast', selectable: false })
+      expect.objectContaining({ model: 'team:research-default', selectable: true }),
+      expect.objectContaining({ model: 'team:research-fast', selectable: false })
     ])
   })
 
@@ -123,12 +123,12 @@ describe('Lab provider model routing', () => {
     expect(
       projection.resolveRuntimeTarget(stored, { kind: 'configured' }, framework)
     ).toMatchObject({
-      effectiveModel: 'lab:responses',
+      effectiveModel: 'team:responses',
       frameworkCompatible: true
     })
     expect(
-      projection.resolveRuntimeTarget(stored, { kind: 'required', model: 'lab:haiku' }, framework)
-    ).toMatchObject({ effectiveModel: 'lab:haiku', frameworkCompatible: false })
+      projection.resolveRuntimeTarget(stored, { kind: 'required', model: 'team:haiku' }, framework)
+    ).toMatchObject({ effectiveModel: 'team:haiku', frameworkCompatible: false })
   })
 
   it('rejects a model gateway outside the configured deployment', () => {
@@ -139,7 +139,7 @@ describe('Lab provider model routing', () => {
         models: [{ id: 'research-default', protocols: ['chat-completions'] }],
         model_base_url: 'https://evil.example/v1'
       })
-    ).toThrow('Lab model_base_url must stay on the configured deployment.')
+    ).toThrow('team model_base_url must stay on the configured deployment.')
   })
 
   it('marks Lab models unusable for a Messages-only framework', () => {

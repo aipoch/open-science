@@ -29,7 +29,7 @@ const buttonWithText = (label: string): HTMLButtonElement | undefined =>
   [...container.querySelectorAll('button')].find((button) => button.textContent === label)
 
 const changeInput = (value: string): void => {
-  const input = container.querySelector('input[aria-label="Lab server address"]')
+  const input = container.querySelector('input[aria-label="team server address"]')
   expect(input).toBeInstanceOf(HTMLInputElement)
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
   setter?.call(input, value)
@@ -74,7 +74,7 @@ describe('Lab settings panel', () => {
 
     expect(container.querySelector('[data-settings-anchor="lab.connection"]')).not.toBeNull()
     expect(container.textContent).toContain('Not configured')
-    expect(container.textContent).toContain('Enter a Lab server address.')
+    expect(container.textContent).toContain('Enter a team server address.')
     for (const method of Object.values(settingsApi)) expect(method).not.toHaveBeenCalled()
   })
 
@@ -111,27 +111,27 @@ describe('Lab settings panel', () => {
       modelCount: 4,
       models: [
         {
-          id: 'lab:model-a',
+          id: 'team:model-a',
           name: 'Model A',
           protocols: ['messages'],
           streaming: true,
           pricing: { multiplier: 0.22, free: false }
         },
         {
-          id: 'lab:model-b',
+          id: 'team:model-b',
           name: 'Model B',
           protocols: ['responses', 'gemini', 'chat-completions'],
           streaming: false,
           pricing: { multiplier: 0, free: true }
         },
         {
-          id: 'lab:model-c',
+          id: 'team:model-c',
           name: 'Model C',
           protocols: ['responses'],
           streaming: true,
           pricing: { multiplier: 0.0001, free: false }
         },
-        { id: 'lab:legacy', name: 'Legacy Model', protocols: ['responses'], streaming: true }
+        { id: 'team:legacy', name: 'Legacy Model', protocols: ['responses'], streaming: true }
       ]
     })
 
@@ -163,7 +163,7 @@ describe('Lab settings panel', () => {
     const points = container.querySelector('[data-settings-anchor="lab.usage"]')
     expect([...points!.querySelectorAll('dt')].map((node) => node.textContent)).toEqual([
       'Available points',
-      'Organization balance',
+      'team points balance',
       'Remaining member allowance'
     ])
     expect([...points!.querySelectorAll('dd')].map((node) => node.textContent)).toEqual([
@@ -190,7 +190,7 @@ describe('Lab settings panel', () => {
   it('shows that points are unavailable after a failed request', async () => {
     await renderPanel({ state: 'authenticated', usage: null })
 
-    expect(container.textContent).toContain('Could not load Lab points.')
+    expect(container.textContent).toContain('Could not load team points.')
     expect(buttonWithText('Refresh models')).toBeDefined()
   })
 
@@ -201,10 +201,10 @@ describe('Lab settings panel', () => {
       error: { code: 'seat-required' }
     })
 
-    expect(container.textContent).toContain('Lab access blocked')
-    expect(container.textContent).toContain('A Lab seat is required for this account.')
+    expect(container.textContent).toContain('team access blocked')
+    expect(container.textContent).toContain('A team seat is required for this account.')
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-      'A Lab seat is required for this account.'
+      'A team seat is required for this account.'
     )
 
     await click('Retry')
@@ -213,24 +213,55 @@ describe('Lab settings panel', () => {
 
   it('tests the draft address without saving the deployment', async () => {
     await renderPanel({ state: 'signedOut', serverUrl: 'https://lab.example.com' })
-    const input = container.querySelector('input[aria-label="Lab server address"]')
+    const input = container.querySelector('input[aria-label="team server address"]')
     expect(input).toBeInstanceOf(HTMLInputElement)
     changeInput('https://draft.example.com')
 
     await click('Test connection')
     expect(settingsApi.labCheck).toHaveBeenCalledWith({ serverUrl: 'https://draft.example.com' })
     expect(settingsApi.labSetServer).not.toHaveBeenCalled()
-    expect(container.textContent).toContain('Lab server address is reachable.')
+    expect(container.textContent).toContain('team server address is reachable.')
+  })
+
+  it.each([
+    [
+      'network',
+      'Could not connect to the team server. Check the server address and your network connection, then try again.'
+    ],
+    ['timeout', 'The team server took too long to respond. Check your connection and try again.'],
+    [
+      'server-error',
+      'The team server returned an error. Try again shortly. If the problem persists, contact your team administrator.'
+    ],
+    [
+      'invalid-response',
+      'The team server returned an unexpected response. Check the server address or ask your team administrator to verify the service.'
+    ]
+  ] as const)('explains a connection failure with code %s', async (code, message) => {
+    await renderPanel({
+      state: 'unreachable',
+      serverUrl: 'https://team.example.com',
+      error: { code }
+    })
+
+    expect(container.querySelector('[role="status"]')?.textContent).toBe('Connection failed')
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(message)
+
+    await renderPanel({ state: 'signedOut', serverUrl: 'https://team.example.com' })
+    changeInput('https://draft.example.com')
+    settingsApi.labCheck.mockResolvedValueOnce({ state: 'unreachable', error: { code } })
+    await click('Test connection')
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(message)
   })
 
   it('fills the saved address when it arrives after the panel mounted', async () => {
     await renderPanel({ state: 'unconfigured' })
-    expect(container.querySelector('input[aria-label="Lab server address"]')).toHaveProperty(
+    expect(container.querySelector('input[aria-label="team server address"]')).toHaveProperty(
       'value',
       ''
     )
     await renderPanel({ state: 'signedOut', serverUrl: 'https://late.example.com' })
-    expect(container.querySelector('input[aria-label="Lab server address"]')).toHaveProperty(
+    expect(container.querySelector('input[aria-label="team server address"]')).toHaveProperty(
       'value',
       'https://late.example.com'
     )
@@ -246,7 +277,7 @@ describe('Lab settings panel', () => {
 
     await click('Test connection')
     expect(settingsApi.labCheck).toHaveBeenCalledWith({ serverUrl: '' })
-    expect(container.textContent).not.toContain('Lab server address is reachable.')
+    expect(container.textContent).not.toContain('team server address is reachable.')
   })
 
   it('drops a probe error when the input changes while it is in flight', async () => {
@@ -262,7 +293,7 @@ describe('Lab settings panel', () => {
     await act(async () => button!.click())
     changeInput('https://other.example.com')
     await act(async () => rejectCheck?.(new Error('local config read failed')))
-    expect(container.textContent).not.toContain('The Lab server rejected the request.')
+    expect(container.textContent).not.toContain('Could not complete the team request. Try again.')
   })
 
   it('drops a probe result when the input changes while it is in flight', async () => {
@@ -278,7 +309,7 @@ describe('Lab settings panel', () => {
     await act(async () => button!.click())
     changeInput('https://other.example.com')
     await act(async () => resolveCheck?.({ state: 'signedOut' }))
-    expect(container.textContent).not.toContain('Lab server address is reachable.')
+    expect(container.textContent).not.toContain('team server address is reachable.')
   })
 
   it('shows the browser wait state and cancels the attempt', async () => {

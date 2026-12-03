@@ -86,7 +86,7 @@ const createCaseMultipartBody = (
   const epilogue = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8')
 
   const iterator = (async function* (): AsyncGenerator<Uint8Array> {
-    if (signal.aborted) throw new LabApiError('cancelled', 'The Lab request was cancelled.')
+    if (signal.aborted) throw new LabApiError('cancelled', 'The team request was cancelled.')
     const fileStream = createReadStream(input.archivePath, {
       highWaterMark: 256 * 1024
     })
@@ -100,7 +100,7 @@ const createCaseMultipartBody = (
     try {
       yield preamble
       for await (const rawChunk of fileStream) {
-        if (signal.aborted) throw new LabApiError('cancelled', 'The Lab request was cancelled.')
+        if (signal.aborted) throw new LabApiError('cancelled', 'The team request was cancelled.')
         const chunk = rawChunk as Uint8Array
         completedBytes = Math.min(fileSize, completedBytes + chunk.byteLength)
         const now = Date.now()
@@ -110,7 +110,7 @@ const createCaseMultipartBody = (
         }
         yield chunk
       }
-      if (signal.aborted) throw new LabApiError('cancelled', 'The Lab request was cancelled.')
+      if (signal.aborted) throw new LabApiError('cancelled', 'The team request was cancelled.')
       yield epilogue
     } finally {
       signal.removeEventListener('abort', onAbort)
@@ -164,7 +164,7 @@ const withDeadline = async <T>(
   try {
     return await work(signal)
   } catch (error) {
-    if (parent?.aborted) throw new LabApiError('cancelled', 'The Lab request was cancelled.')
+    if (parent?.aborted) throw new LabApiError('cancelled', 'The team request was cancelled.')
     if (controller.signal.aborted) throw new LabApiError('timeout', timeoutMessage)
     throw error
   } finally {
@@ -289,7 +289,7 @@ export class LabApi {
       typeof body.expires_at !== 'string' ||
       Number.isNaN(Date.parse(body.expires_at))
     ) {
-      throw new LabApiError('invalid-response', 'Lab returned an invalid sign-in challenge.')
+      throw new LabApiError('invalid-response', 'team returned an invalid sign-in challenge.')
     }
     return {
       requestId: body.request_id,
@@ -346,7 +346,7 @@ export class LabApi {
     if (body.service !== 'open-science-lab' || typeof body.protocol_version !== 'string') {
       throw new LabApiError(
         'invalid-response',
-        'The address did not return an Open-Science Lab service identity.'
+        'The address did not return an Open-Science team service identity.'
       )
     }
   }
@@ -358,7 +358,7 @@ export class LabApi {
       LAB_RESOURCE_LIMITS.usageTimeoutMs
     )
     const usage = readLabUsage(body)
-    if (!usage) throw new LabApiError('invalid-response', 'Lab returned invalid usage data.')
+    if (!usage) throw new LabApiError('invalid-response', 'team returned invalid usage data.')
     return usage
   }
 
@@ -380,7 +380,7 @@ export class LabApi {
     const user = isRecord(body.user) ? body.user : undefined
     const device = isRecord(body.device) ? body.device : undefined
     if (typeof user?.id !== 'string' || !user.id.trim() || typeof device?.id !== 'string') {
-      throw new LabApiError('invalid-response', 'Lab returned an invalid bootstrap response.')
+      throw new LabApiError('invalid-response', 'team returned an invalid bootstrap response.')
     }
     const models: LabBootstrapModel[] = Array.isArray(body.models)
       ? body.models.flatMap((candidate): LabBootstrapModel[] => {
@@ -432,7 +432,7 @@ export class LabApi {
       typeof body.refresh_token !== 'string' ||
       !body.refresh_token
     ) {
-      throw new LabApiError('invalid-response', 'Lab returned an invalid token response.')
+      throw new LabApiError('invalid-response', 'team returned an invalid token response.')
     }
     const expiresIn =
       typeof body.expires_in === 'number' && Number.isFinite(body.expires_in)
@@ -487,7 +487,7 @@ export class LabApi {
     )
     const parsed = parseOrgCasesPage(body)
     if (!parsed) {
-      throw new LabApiError('invalid-response', 'Lab returned invalid organization cases data.')
+      throw new LabApiError('invalid-response', 'team returned invalid team cases data.')
     }
     return parsed
   }
@@ -499,7 +499,7 @@ export class LabApi {
     signal?: AbortSignal
   ): Promise<OrgCaseDetail> {
     if (!isValidOrgCaseId(caseId)) {
-      throw new LabApiError('invalid-response', 'Invalid organization case identifier.')
+      throw new LabApiError('invalid-response', 'Invalid team case identifier.')
     }
     const body = await this.request(
       `${serverUrl}/api/cases/${encodeURIComponent(caseId)}`,
@@ -509,7 +509,7 @@ export class LabApi {
     )
     const parsed = parseOrgCaseDetailResponse(body)
     if (!parsed) {
-      throw new LabApiError('invalid-response', 'Lab returned invalid organization case details.')
+      throw new LabApiError('invalid-response', 'team returned invalid team case details.')
     }
     return parsed
   }
@@ -521,7 +521,7 @@ export class LabApi {
     signal?: AbortSignal
   ): Promise<OrgCaseDownloadTicket> {
     if (!isValidOrgCaseId(caseId)) {
-      throw new LabApiError('invalid-response', 'Invalid organization case identifier.')
+      throw new LabApiError('invalid-response', 'Invalid team case identifier.')
     }
     const body = await this.request(
       `${serverUrl}/api/cases/${encodeURIComponent(caseId)}/download`,
@@ -533,7 +533,7 @@ export class LabApi {
     if (!parsed) {
       throw new LabApiError(
         'invalid-response',
-        'Lab returned an invalid organization case download ticket.'
+        'team returned an invalid team case download ticket.'
       )
     }
     return parsed
@@ -546,7 +546,7 @@ export class LabApi {
     signal?: AbortSignal
   ): Promise<OrgCaseDetail> {
     if (!CLIENT_UPLOAD_ID_REGEX.test(input.clientUploadId)) {
-      throw new LabApiError('invalid-response', 'Invalid organization case upload identifier.')
+      throw new LabApiError('invalid-response', 'Invalid team case upload identifier.')
     }
     const parsedMeta = orgCaseUploadMetadataSchema.safeParse({
       name: input.name,
@@ -555,7 +555,7 @@ export class LabApi {
     if (!parsedMeta.success) {
       throw new LabApiError(
         'invalid-response',
-        parsedMeta.error.issues[0]?.message ?? 'Invalid organization case metadata.',
+        parsedMeta.error.issues[0]?.message ?? 'Invalid team case metadata.',
         400,
         'INVALID_REQUEST'
       )
@@ -592,12 +592,12 @@ export class LabApi {
       this.caseUploadTimeoutMs,
       {
         signal,
-        timeoutMessage: 'Uploading the organization case timed out.'
+        timeoutMessage: 'Uploading the team case timed out.'
       }
     )
     const parsed = parseOrgCaseDetailResponse(body)
     if (!parsed) {
-      throw new LabApiError('invalid-response', 'Lab returned invalid organization case details.')
+      throw new LabApiError('invalid-response', 'team returned invalid team case details.')
     }
     return parsed
   }
@@ -625,7 +625,7 @@ export class LabApi {
     return withDeadline(
       async (signal) => {
         if (signal.aborted) {
-          throw new LabApiError('cancelled', 'The Lab request was cancelled.')
+          throw new LabApiError('cancelled', 'The team request was cancelled.')
         }
         let response: Response
         try {
@@ -633,20 +633,23 @@ export class LabApi {
         } catch (error) {
           if (error instanceof LabApiError) throw error
           if (error instanceof TypeError && /redirect/i.test(error.message)) {
-            throw new LabApiError('server-error', 'The Lab server returned an unexpected redirect.')
+            throw new LabApiError(
+              'server-error',
+              'The team server returned an unexpected redirect.'
+            )
           }
-          throw new LabApiError('network', 'The Lab server could not be reached.')
+          throw new LabApiError('network', 'The team server could not be reached.')
         }
         if (response.status >= 300 && response.status < 400) {
           await response.body?.cancel()
-          throw new LabApiError('server-error', 'The Lab server returned an unexpected redirect.')
+          throw new LabApiError('server-error', 'The team server returned an unexpected redirect.')
         }
         let text: string
         try {
           text = await readBoundedResponseText(
             response,
             options.maxResponseBytes ?? LAB_RESOURCE_LIMITS.maxResponseBytes,
-            'Lab response',
+            'team response',
             undefined,
             signal
           )
@@ -654,9 +657,9 @@ export class LabApi {
           if (signal.aborted)
             throw new LabApiError(
               'timeout',
-              options.timeoutMessage ?? 'The Lab server did not respond in time.'
+              options.timeoutMessage ?? 'The team server did not respond in time.'
             )
-          throw new LabApiError('invalid-response', 'Lab returned an unreadable response.')
+          throw new LabApiError('invalid-response', 'team returned an unreadable response.')
         }
         if (!response.ok) {
           let parsed: unknown
@@ -666,7 +669,7 @@ export class LabApi {
             parsed = undefined
           }
           const { code, reason } = errorCodeFrom(response.status, parsed)
-          throw new LabApiError(code, 'The Lab request failed.', response.status, reason)
+          throw new LabApiError(code, 'The team request failed.', response.status, reason)
         }
         if (!text && options.allowEmpty) return {}
         try {
@@ -674,11 +677,11 @@ export class LabApi {
           if (!isRecord(parsed)) throw new Error('not an object')
           return parsed
         } catch {
-          throw new LabApiError('invalid-response', 'Lab returned an invalid response.')
+          throw new LabApiError('invalid-response', 'team returned an invalid response.')
         }
       },
       timeoutMs,
-      options.timeoutMessage ?? 'The Lab request timed out.',
+      options.timeoutMessage ?? 'The team request timed out.',
       options.signal
     )
   }

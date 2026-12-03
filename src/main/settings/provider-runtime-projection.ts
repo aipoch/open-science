@@ -437,7 +437,7 @@ class ProviderRuntimeProjectionOwner {
     }
     if (isLabProvider(provider.type)) {
       const model = modelOverride ?? this.resolveActiveModel(provider)
-      if (!provider.baseUrl) throw new Error('The Lab provider has no server address.')
+      if (!provider.baseUrl) throw new Error('The team provider has no server address.')
       const capabilities = readLabModelCapabilities(provider.modelCapabilities?.[model ?? ''])
       return {
         type: 'lab',

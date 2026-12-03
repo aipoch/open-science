@@ -40,7 +40,7 @@ export const UseCaseSourceToggle = ({
       {(
         [
           { id: 'official', label: t('Official') },
-          { id: 'organization', label: t('Organization') }
+          { id: 'organization', label: t('team') }
         ] as const
       ).map((option) => {
         const selected = source === option.id

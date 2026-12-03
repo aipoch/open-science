@@ -190,7 +190,7 @@ describe('Lab account owner', () => {
     expect(lab?.type).toBe('lab')
     expect(lab?.baseUrl).toBe(`${SERVER}/v1`)
     expect(lab?.apiEndpoints).toEqual(['chat-completions'])
-    expect(lab?.fetchedModels).toEqual(['lab:research-default'])
+    expect(lab?.fetchedModels).toEqual(['team:research-default'])
   })
 
   it('loads the usage snapshot after an authenticated bootstrap', async () => {
@@ -333,11 +333,11 @@ describe('Lab account owner', () => {
     await owner.check()
 
     await owner.capturePreviousSelection({ providerId: 'p1', model: 'personal-model' })
-    await repository.setActiveProvider(LAB_PROVIDER_ID, 'lab:research-default')
+    await repository.setActiveProvider(LAB_PROVIDER_ID, 'team:research-default')
     await repository.setSubagentModel({
       mode: 'fixed',
       providerId: LAB_PROVIDER_ID,
-      model: 'lab:research-default',
+      model: 'team:research-default',
       reasoningEffort: 'default'
     })
 
@@ -352,7 +352,7 @@ describe('Lab account owner', () => {
     expect(settings.subagentModel).toEqual({
       mode: 'fixed',
       providerId: LAB_PROVIDER_ID,
-      model: 'lab:research-default',
+      model: 'team:research-default',
       reasoningEffort: 'default'
     })
     expect(await credentials.readSession()).toBeUndefined()
@@ -368,7 +368,7 @@ describe('Lab account owner', () => {
     await repository.setSubagentModel({
       mode: 'fixed',
       providerId: LAB_PROVIDER_ID,
-      model: 'lab:research-default',
+      model: 'team:research-default',
       reasoningEffort: 'default'
     })
 
@@ -847,7 +847,7 @@ describe('Lab account owner', () => {
       providerId: 'builtin-codex-subscription',
       model: defaultVendorModel('openai')
     })
-    await repository.setActiveProvider(LAB_PROVIDER_ID, 'lab:research-default')
+    await repository.setActiveProvider(LAB_PROVIDER_ID, 'team:research-default')
     await owner.logout()
     const settings = await repository.getSettings()
     expect(settings.activeProviderId).toBe('builtin-codex-subscription')
@@ -881,7 +881,7 @@ describe('Lab account owner', () => {
     await seedSession(credentials)
     await owner.check()
     await owner.capturePreviousSelection({ providerId: 'p1', model: 'm2' })
-    await repository.setActiveProvider(LAB_PROVIDER_ID, 'lab:research-default')
+    await repository.setActiveProvider(LAB_PROVIDER_ID, 'team:research-default')
 
     await owner.logout()
     const settings = await repository.getSettings()
@@ -977,7 +977,7 @@ describe('Lab account owner', () => {
     const credentials = new LabCredentialStore(dir)
     await seedSession(credentials)
     await owner.check()
-    await repository.setActiveProvider(LAB_PROVIDER_ID, 'lab:research-default')
+    await repository.setActiveProvider(LAB_PROVIDER_ID, 'team:research-default')
     await repository.updateProviderValidationIfTargetMatches(
       LAB_PROVIDER_ID,
       () => true,
@@ -1001,9 +1001,9 @@ describe('Lab account owner', () => {
     const settings = await repository.getSettings()
     const record = settings.providers.find((provider) => provider.id === LAB_PROVIDER_ID)
     expect(settings.activeProviderId).toBe(LAB_PROVIDER_ID)
-    expect(settings.activeModel).toBe('lab:research-default')
-    expect(record?.model).toBe('lab:research-fast')
-    expect(record?.fetchedModels).toEqual(['lab:research-default', 'lab:research-fast'])
+    expect(settings.activeModel).toBe('team:research-default')
+    expect(record?.model).toBe('team:research-fast')
+    expect(record?.fetchedModels).toEqual(['team:research-default', 'team:research-fast'])
     expect(record?.lastValidatedAt).toBeGreaterThan(0)
     expect(record?.lastValidationFailure).toBeUndefined()
     const view = new ProviderRuntimeProjectionOwner().toProviderView(record!)
@@ -1013,7 +1013,7 @@ describe('Lab account owner', () => {
         frameworkId: 'open-science-agent',
         frameworkEndpoints: ['responses', 'chat-completions', 'messages']
       }).map((entry) => entry.model)
-    ).toContain('lab:research-fast')
+    ).toContain('team:research-fast')
   })
 
   it('drops the previous server model catalog when the address changes', async () => {

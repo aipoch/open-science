@@ -76,7 +76,7 @@ export const OrgCaseSectionContent = ({
             <Input
               value={query}
               maxLength={ORG_CASE_MAX_QUERY_LENGTH}
-              aria-label={t('Search organization cases')}
+              aria-label={t('Search team cases')}
               placeholder={t('Search by name or share code')}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
@@ -105,7 +105,7 @@ export const OrgCaseSectionContent = ({
               size="sm"
               className="h-8 gap-1.5 text-xs"
               disabled={loading}
-              aria-label={t('Refresh organization cases')}
+              aria-label={t('Refresh team cases')}
               onClick={refresh}
             >
               <RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} />
@@ -129,20 +129,18 @@ export const OrgCaseSectionContent = ({
           className="flex items-center gap-2 rounded-xl border border-border/70 bg-muted/20 px-4 py-6 text-sm text-muted-foreground"
         >
           <LoaderCircle className="h-4 w-4 animate-spin" />
-          <span>{t('Loading organization cases…')}</span>
+          <span>{t('Loading team cases…')}</span>
         </div>
       ) : items.length === 0 && hasLoadedOnce ? (
         <div className="flex flex-col items-start justify-between gap-3 rounded-xl border border-dashed border-border/80 bg-muted/15 px-4 py-5 sm:flex-row sm:items-center">
           <div className="space-y-1">
             <p className="text-sm font-medium text-foreground">
-              {committedQuery
-                ? t('No matching organization cases')
-                : t('No organization cases yet')}
+              {committedQuery ? t('No matching team cases') : t('No team cases yet')}
             </p>
             <p className="text-xs text-muted-foreground">
               {committedQuery
                 ? t('Try a different case name or 8-character share code.')
-                : t('Cases shared by members of your Lab organization will appear here.')}
+                : t('Cases shared by members of your team will appear here.')}
             </p>
           </div>
           {committedQuery ? (
@@ -197,7 +195,7 @@ export const OrgCaseSectionContent = ({
           {variant === 'marketplace' || hasMore ? (
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
               <p className="text-xs text-muted-foreground">
-                {t('Showing {{shown}} of {{total}} organization cases', {
+                {t('Showing {{shown}} of {{total}} team cases', {
                   shown: items.length,
                   total
                 })}

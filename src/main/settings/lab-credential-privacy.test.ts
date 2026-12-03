@@ -76,10 +76,10 @@ describe('Lab credential privacy', () => {
     const providerView = new ProviderRuntimeProjectionOwner().toProviderView({
       id: 'builtin-lab',
       type: 'lab',
-      name: 'Lab',
+      name: 'team',
       baseUrl: 'https://lab.example.com/v1',
       apiEndpoints: ['chat-completions'],
-      fetchedModels: ['lab:research-default']
+      fetchedModels: ['team:research-default']
     })
     const providerJson = JSON.stringify(providerView)
     expect(providerJson).not.toContain('at_secret_value')

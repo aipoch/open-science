@@ -115,14 +115,14 @@ it('routes Lab authentication recovery to the Lab settings panel', () => {
     ...provider,
     id: 'builtin-lab',
     type: 'lab',
-    name: 'Lab',
-    models: ['lab:research-default'],
+    name: 'team',
+    models: ['team:research-default'],
     modelCapabilities: {
-      'lab:research-default': { modalities: { input: ['text'] } }
+      'team:research-default': { modalities: { input: ['text'] } }
     }
   }
   hook.providers([lab])
-  hook.select('builtin-lab', 'lab:research-default')
+  hook.select('builtin-lab', 'team:research-default')
   hook.session(failedSession('builtin-lab'))
   expect(hook.result.provider?.id).toBe('builtin-lab')
   expect(hook.result.required).toBe(true)

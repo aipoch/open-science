@@ -161,7 +161,7 @@ export const OrgCaseDetailsContent = ({
         inline
         level="info"
         description={t(
-          'Organization cases may include prompts, files, and outputs shared by teammates. Review the package summary and destination project carefully before importing.'
+          'team cases may include prompts, files, and outputs shared by teammates. Review the package summary and destination project carefully before importing.'
         )}
       />
     </div>

@@ -48,7 +48,7 @@ const labErrorCodeFrom = (error: unknown): LabErrorCode | undefined => {
 }
 
 const errorCopyKey = (error: unknown): string =>
-  labErrorCopyKey(labErrorCodeFrom(error)) ?? 'The Lab server rejected the request.'
+  labErrorCopyKey(labErrorCodeFrom(error) ?? 'unknown')
 
 export function LabPanel(): React.JSX.Element {
   const { t, i18n } = useTranslation()
@@ -128,7 +128,7 @@ export function LabPanel(): React.JSX.Element {
       // Ignore a result if the user edited the address while the probe was in flight.
       if (serverUrlRef.current.trim() !== testedServerUrl.trim()) return
       if (view.error?.code) setActionErrorKey(labErrorCopyKey(view.error.code))
-      else setActionSuccessKey('Lab server address is reachable.')
+      else setActionSuccessKey('team server address is reachable.')
     } catch (error) {
       if (serverUrlRef.current.trim() === testedServerUrl.trim()) {
         setActionErrorKey(errorCopyKey(error))
@@ -230,7 +230,7 @@ export function LabPanel(): React.JSX.Element {
             inline
             level="error"
             role="alert"
-            description={t('Lab is not available in the browser version.')}
+            description={t('team is not available in the browser version.')}
           />
         ) : (
           <div className="space-y-4">
@@ -333,8 +333,8 @@ export function LabPanel(): React.JSX.Element {
               >
                 <SettingsField label={t('Server address')} className="min-w-0 flex-1 basis-56">
                   <Input
-                    aria-label={t('Lab server address')}
-                    placeholder={t('https://lab.example.com')}
+                    aria-label={t('team server address')}
+                    placeholder={t('https://team.example.com')}
                     value={serverUrl}
                     disabled={busyAction === 'save' || state === 'signingIn'}
                     onChange={(event) => {
@@ -370,7 +370,7 @@ export function LabPanel(): React.JSX.Element {
             </div>
 
             {state === 'unconfigured' ? (
-              <p className="text-sm text-muted-foreground">{t('Enter a Lab server address.')}</p>
+              <p className="text-sm text-muted-foreground">{t('Enter a team server address.')}</p>
             ) : null}
 
             {state === 'authenticated' ? (
@@ -386,7 +386,7 @@ export function LabPanel(): React.JSX.Element {
                         </dd>
                       </div>
                       <div className="flex flex-wrap items-baseline justify-between gap-x-4 py-2">
-                        <dt className="text-muted-foreground">{t('Organization balance')}</dt>
+                        <dt className="text-muted-foreground">{t('team points balance')}</dt>
                         <dd className="tabular-nums">{formatNumber(usage.organizationBalance)}</dd>
                       </div>
                       <div className="flex flex-wrap items-baseline justify-between gap-x-4 py-2">
@@ -403,7 +403,7 @@ export function LabPanel(): React.JSX.Element {
                     </dl>
                   ) : (
                     <p className="text-muted-foreground">
-                      {usage === null ? t('Could not load Lab points.') : t('Loading…')}
+                      {usage === null ? t('Could not load team points.') : t('Loading…')}
                     </p>
                   )}
                 </div>
@@ -447,7 +447,7 @@ export function LabPanel(): React.JSX.Element {
                     </ul>
                   ) : (
                     <p className="text-sm text-muted-foreground">
-                      {t('No Lab models are assigned to this account.')}
+                      {t('No team models are assigned to this account.')}
                     </p>
                   )}
                 </div>

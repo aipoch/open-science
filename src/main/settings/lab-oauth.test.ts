@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import * as nativeMessages from '../locale/main-process-messages'
 import type { ExchangeCodeInput, LabApi } from './lab-api'
 import { LabApiError } from './lab-api'
 import type { LabCredentialStore } from './lab-credential-store'
@@ -61,16 +62,49 @@ describe('Lab loopback callback host', () => {
     await expect(pending).resolves.toEqual({ code: 'code_1' })
 
     const missingCode = host.waitFor('state-empty', 5_000)
-    const invalid = await fetch(`${redirectUri}?state=state-empty`)
+    const invalid = await fetch(`${redirectUri}?state=state-empty`, {
+      headers: { 'Accept-Language': 'en;q=0,fr;q=0.3,zh-TW;q=0.9' }
+    })
     expect(invalid.status).toBe(400)
-    expect(await invalid.text()).not.toContain('window.close()')
+    const invalidPage = await invalid.text()
+    expect(invalidPage).toContain('lang="zh-Hant"')
+    expect(invalidPage).toContain('Open-Science 的「團隊」設定')
+    expect(invalidPage).not.toContain('window.close()')
     await expect(missingCode).resolves.toEqual({})
 
     const wrong = host.waitFor('state-2', 5_000)
-    const rejected = await fetch(`${redirectUri}?code=code_2&state=state-wrong`)
+    const rejected = await fetch(`${redirectUri}?code=code_2&state=state-wrong`, {
+      headers: { 'Accept-Language': 'zh-TW;q=0' }
+    })
     expect(rejected.status).toBe(400)
+    expect(await rejected.text()).toContain('lang="en"')
     await host.close()
     await expect(wrong).rejects.toMatchObject({ code: 'cancelled' })
+  })
+
+  it('completes the callback and serves English when the requested catalog is unavailable', async () => {
+    const translate = vi.spyOn(nativeMessages, 'translateNativeMessage').mockImplementation(() => {
+      throw new Error('Native catalog could not be read.')
+    })
+    const host = new LabLoopbackCallbackHost()
+    try {
+      const redirectUri = await host.start()
+      const pending = host.waitFor('state', 5_000)
+      const [response, result] = await Promise.all([
+        fetch(`${redirectUri}?code=code_1&state=state`, {
+          headers: { 'Accept-Language': 'zh-TW' }
+        }),
+        pending
+      ])
+      expect(response.status).toBe(200)
+      const page = await response.text()
+      expect(page).toContain('lang="en"')
+      expect(page).toContain('Authorization received. You can close this tab.')
+      expect(translate).toHaveBeenCalledWith('zh-Hant', 'Return to Open-Science')
+      expect(result).toEqual({ code: 'code_1' })
+    } finally {
+      await host.close()
+    }
   })
 })
 

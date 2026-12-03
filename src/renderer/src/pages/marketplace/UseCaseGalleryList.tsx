@@ -250,7 +250,7 @@ export const UseCaseGalleryList = ({
                     <Input
                       className="h-8 pl-8 pr-8"
                       maxLength={ORG_CASE_MAX_QUERY_LENGTH}
-                      aria-label={t('Search organization cases')}
+                      aria-label={t('Search team cases')}
                       placeholder={t('Search by name or share code')}
                       value={orgQuery}
                       onChange={(event) => setOrgQuery(event.target.value)}
@@ -278,8 +278,8 @@ export const UseCaseGalleryList = ({
                     variant="outline"
                     size="icon-sm"
                     className="shrink-0"
-                    aria-label={t('Refresh organization cases')}
-                    title={t('Refresh organization cases')}
+                    aria-label={t('Refresh team cases')}
+                    title={t('Refresh team cases')}
                     aria-busy={orgLoading}
                     disabled={orgLoading}
                     onClick={refreshOrg}

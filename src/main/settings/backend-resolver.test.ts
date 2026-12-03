@@ -504,7 +504,7 @@ describe('AgentBackendResolver configured and explicit targets', () => {
       )
 
       await expect(harness.resolver.resolveActiveBackend()).rejects.toThrow(
-        'Lab has no models compatible with the current agent.'
+        'team has no models compatible with the current agent.'
       )
       await expect(harness.resolver.resolveActiveModelChangeTarget()).resolves.toBeUndefined()
       expectRuntimeNotStarted(harness.runtime)

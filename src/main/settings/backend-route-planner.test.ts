@@ -146,7 +146,7 @@ describe('BackendRoutePlanner route matrix', () => {
       id: 'builtin-lab',
       type: 'lab',
       baseUrl: 'https://lab.example.com/v1',
-      model: 'lab:research-default',
+      model: 'team:research-default',
       labServerUrl: 'https://lab.example.com',
       apiEndpoints: ['chat-completions']
     })
@@ -157,14 +157,14 @@ describe('BackendRoutePlanner route matrix', () => {
     const labTarget = makeTarget(lab, {
       providerId: 'builtin-lab',
       providerType: 'lab',
-      effectiveModel: 'lab:research-default',
+      effectiveModel: 'team:research-default',
       apiEndpoints: ['chat-completions'],
       provider: {
         type: 'lab',
         baseUrl: 'https://lab.example.com/v1',
         chatCompletionsBaseUrl: 'https://lab.example.com/v1',
         labServerUrl: 'https://lab.example.com',
-        model: 'lab:research-default',
+        model: 'team:research-default',
         apiEndpoints: ['chat-completions']
       }
     })

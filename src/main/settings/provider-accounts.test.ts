@@ -24,6 +24,7 @@ import { getAgentFramework } from '../agent-framework'
 import { codexSubscriptionStorageDir } from '../agent-framework/codex'
 import { buildConfiguredModelCatalog } from '../../shared/configured-model-catalog'
 import { buildLabProviderRecord } from './lab-provider'
+import { DeviceCredentialStore } from './device-credentials'
 
 vi.mock('electron', () => ({
   net: {
@@ -1680,6 +1681,22 @@ describe('ProviderAccountsModule', () => {
       models: [{ id: 'research', protocols: ['chat-completions'] }]
     })
     await repository.upsertProvider(lab)
+    await expect(
+      module.bootstrapApiProvider({ action: 'provider-options' }, new DeviceCredentialStore(dir))
+    ).resolves.toMatchObject({
+      ok: true,
+      providerOptions: {
+        providers: [
+          {
+            id: LAB_PROVIDER_ID,
+            name: 'team',
+            type: 'lab',
+            models: [{ id: 'team:research' }],
+            authentication: 'app-managed'
+          }
+        ]
+      }
+    })
     const before = await repository.getSettings()
     const fetchProvider = vi.fn()
     vi.stubGlobal('fetch', fetchProvider)
@@ -1690,7 +1707,7 @@ describe('ProviderAccountsModule', () => {
       baseUrl: 'https://api.example.com/v1',
       model: 'replacement'
     }
-    const managed = 'The Lab provider is managed in Settings → Lab.'
+    const managed = 'Manage the team provider in Settings → team.'
     await expect(module.upsertProvider({ type: 'lab' })).rejects.toThrow(managed)
     await expect(module.upsertProvider(custom)).rejects.toThrow(managed)
     await expect(module.saveValidatedProvider(custom)).rejects.toThrow(managed)
@@ -1706,7 +1723,7 @@ describe('ProviderAccountsModule', () => {
     const managed = {
       ok: false,
       category: 'unknown',
-      message: 'The Lab provider is managed in Settings → Lab.',
+      message: 'Manage the team provider in Settings → team.',
       applied: false
     }
     await expect(module.validateProvider({ providerId: LAB_PROVIDER_ID })).resolves.toEqual(managed)
@@ -1722,7 +1739,7 @@ describe('ProviderAccountsModule', () => {
     const before = await repository.getSettings()
     await expect(module.validateProvider({ providerId: LAB_PROVIDER_ID })).resolves.toEqual(managed)
     await expect(
-      module.validateProvider({ providerId: LAB_PROVIDER_ID, model: 'lab:lab:research' })
+      module.validateProvider({ providerId: LAB_PROVIDER_ID, model: 'team:lab:research' })
     ).resolves.toEqual(managed)
     await expect(module.validateProvider({ providerId: 'legacy-lab' })).resolves.toEqual(managed)
     expect(fetchProvider).not.toHaveBeenCalled()

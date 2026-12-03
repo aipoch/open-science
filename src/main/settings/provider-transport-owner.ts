@@ -889,7 +889,7 @@ class ProviderTransportOwner {
                     wire === 'chat-completions'
                       ? resolveChatCompletionsUrl(candidate.provider)
                       : resolveMessagesUrl(candidate.provider.baseUrl ?? '')
-                  if (!endpoint) throw new Error('The OpenCode Lab target is incomplete.')
+                  if (!endpoint) throw new Error('The OpenCode team target is incomplete.')
                   return this.createProtocolForwardingBridge(
                     [
                       this.labForwardingTarget(targetId, wire, endpoint, candidate, {
@@ -1020,11 +1020,11 @@ class ProviderTransportOwner {
     const { effectiveModel, provider } = target
     const { labServerUrl } = provider
     if (labServerUrl && !isLabDeploymentUrl(labServerUrl, endpoint)) {
-      throw new Error('The Lab gateway endpoint left the configured deployment.')
+      throw new Error('The team gateway endpoint left the configured deployment.')
     }
     // Projection has already decoded provider.model. Only effectiveModel is namespaced.
     const model = effectiveModel === undefined ? provider.model : labModelWireId(effectiveModel)
-    if (!model) throw new Error('The Lab gateway model is missing.')
+    if (!model) throw new Error('The team gateway model is missing.')
     const expectedServerUrl = labServerUrl ?? new URL(endpoint).origin
     return Object.freeze({
       endpoint,
@@ -1058,11 +1058,11 @@ class ProviderTransportOwner {
           ? {
               status: 401,
               code: 'unauthorized',
-              message: 'Your Lab sign-in expired. Sign in again.'
+              message: 'Your team sign-in expired. Sign in again.'
             }
           : undefined,
       mapUpstreamError: mapLabGatewayError,
-      privateCredentialsErrorMessage: 'The Lab request failed.',
+      privateCredentialsErrorMessage: 'The team request failed.',
       ...extra
     })
   }
@@ -1071,7 +1071,7 @@ class ProviderTransportOwner {
     forceRefresh?: boolean,
     expectedServerUrl?: string
   ): Promise<string> {
-    if (!this.getLabAccessToken) throw new Error('Lab sign-in is unavailable.')
+    if (!this.getLabAccessToken) throw new Error('team sign-in is unavailable.')
     return this.getLabAccessToken(forceRefresh, expectedServerUrl)
   }
 
@@ -1095,7 +1095,7 @@ class ProviderTransportOwner {
               transport.targets.map(({ id, runtimeTarget }) => {
                 const baseUrl = runtimeTarget?.provider.baseUrl
                 if (!runtimeTarget || !baseUrl)
-                  throw new Error('The Claude Lab target is incomplete.')
+                  throw new Error('The Claude team target is incomplete.')
                 return this.labForwardingTarget(
                   id,
                   'messages',

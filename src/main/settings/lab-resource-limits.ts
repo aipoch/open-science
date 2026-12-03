@@ -37,12 +37,12 @@ export const assertLabModelCatalog = (
     throw new Error(`Lab returned more than ${LAB_RESOURCE_LIMITS.maxModels} models.`)
   }
   for (const model of models) {
-    if (!model.id.trim()) throw new Error('Lab returned a model without an id.')
+    if (!model.id.trim()) throw new Error('team returned a model without an id.')
     if (utf8Bytes(model.id) > LAB_RESOURCE_LIMITS.maxModelIdCharacters) {
-      throw new Error('Lab returned a model id that is too long.')
+      throw new Error('team returned a model id that is too long.')
     }
     if (model.name && utf8Bytes(model.name) > LAB_RESOURCE_LIMITS.maxModelNameCharacters) {
-      throw new Error('Lab returned a model name that is too long.')
+      throw new Error('team returned a model name that is too long.')
     }
   }
 }

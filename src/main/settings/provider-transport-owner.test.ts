@@ -974,13 +974,13 @@ describe('ProviderTransportOwner generations', () => {
       ...base,
       providerId: 'builtin-lab',
       providerType: 'lab',
-      effectiveModel: 'lab:research-default',
+      effectiveModel: 'team:research-default',
       provider: {
         ...base.provider,
         type: 'lab',
         baseUrl: 'https://lab.example.com/v1',
         chatCompletionsBaseUrl: 'https://lab.example.com/v1',
-        model: 'lab:research-default',
+        model: 'team:research-default',
         key: undefined,
         labServerUrl: 'https://lab.example.com',
         apiEndpoints: ['chat-completions']
@@ -1003,7 +1003,7 @@ describe('ProviderTransportOwner generations', () => {
     expect(createResponsesToChatCompletionsBridge).toHaveBeenCalledWith(
       expect.objectContaining({
         baseUrl: 'http://127.0.0.1:44000/v1',
-        model: 'lab:research-default'
+        model: 'team:research-default'
       }),
       { skillSelectorFailureMode: 'throw' }
     )
@@ -1290,7 +1290,7 @@ describe('ProviderTransportOwner generations', () => {
       ...makeTarget(),
       providerId: 'builtin-lab',
       providerType: 'lab',
-      effectiveModel: 'lab:research-default',
+      effectiveModel: 'team:research-default',
       apiEndpoints: ['responses'],
       needsChatResponsesToChatCompletionsBridge: false,
       needsNativeResponsesCompatibility: true,
@@ -1299,7 +1299,7 @@ describe('ProviderTransportOwner generations', () => {
         baseUrl: 'https://lab.example.com/v1',
         chatCompletionsBaseUrl: 'https://lab.example.com/v1',
         labServerUrl: 'https://lab.example.com',
-        model: 'lab:research-default',
+        model: 'team:research-default',
         apiEndpoints: ['responses']
       }
     }

@@ -85,10 +85,7 @@ export const OrgCaseDetailsPage = ({
   const downloadErrorPresentation = downloadError ? describeOrgCaseError(downloadError, t) : null
 
   return (
-    <section
-      aria-label={t('Organization case details')}
-      className="flex h-full flex-col overflow-hidden"
-    >
+    <section aria-label={t('team case details')} className="flex h-full flex-col overflow-hidden">
       <div className="flex items-center justify-between gap-3 border-b border-border/80 px-5 py-3">
         <Button
           ref={backRef}

@@ -42,7 +42,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const decodeDocument = (contents: string): LabCredentialDocument => {
   const value: unknown = JSON.parse(contents)
   if (!isRecord(value) || value.version !== 1)
-    throw new Error('Lab credential document is corrupt.')
+    throw new Error('team credential document is corrupt.')
   const previous = value.previousSelection
   return Object.freeze({
     version: 1,
@@ -171,7 +171,7 @@ export class LabCredentialStore {
     const credentialRef = encryptKey(JSON.stringify(session))
     await this.mutate((document) => {
       if (expectedServerUrl && document.serverUrl !== expectedServerUrl) {
-        throw new Error('The Lab connection changed before the sign-in completed.')
+        throw new Error('The team connection changed before the sign-in completed.')
       }
       return { ...document, credentialRef }
     })

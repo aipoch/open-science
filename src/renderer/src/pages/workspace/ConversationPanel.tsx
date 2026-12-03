@@ -1228,19 +1228,19 @@ const ConversationPanel = ({
       },
       {
         id: 'lab-auth-expired',
-        message: labSignInExpired ? t('Lab sign-in expired. Sign in again.') : undefined,
+        message: labSignInExpired ? t('team sign-in expired. Sign in again.') : undefined,
         blocksSend: true,
         ...(labSignInExpired
           ? {
               summary: {
                 title: t('Model provider error'),
-                description: t('Lab sign-in expired. Sign in again.')
+                description: t('team sign-in expired. Sign in again.')
               },
               failure: {
                 category: 'configuration' as const,
                 reason: 'configuration/auth-failed' as const,
                 diagnostics: {},
-                responseMessage: t('Lab sign-in expired. Sign in again.')
+                responseMessage: t('team sign-in expired. Sign in again.')
               }
             }
           : {})

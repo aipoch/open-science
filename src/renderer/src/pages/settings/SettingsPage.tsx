@@ -32,8 +32,8 @@ import {
   BrainCircuit,
   ChartNoAxesCombined,
   Cloud,
-  FlaskConical,
   Globe,
+  Handshake,
   KeyRound,
   LockKeyhole,
   Maximize2,
@@ -373,7 +373,7 @@ const SETTINGS_GROUPS: ReadonlyArray<SettingsGroup> = [
       { id: 'connectors', labelKey: 'Connectors', Icon: ConnectorsNavIcon },
       { id: 'network', labelKey: 'Network', Icon: Globe },
       { id: 'remote-control', labelKey: 'Remote', Icon: MonitorSmartphone },
-      { id: 'lab', labelKey: 'Lab', Icon: FlaskConical },
+      { id: 'lab', labelKey: 'Team', Icon: Handshake },
       { id: 'credentials', labelKey: 'Credentials', Icon: KeyRound },
       { id: 'compute', labelKey: 'Compute', Icon: Zap }
     ]
@@ -1268,6 +1268,10 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
   }
 
   const openEdit = (provider: ProviderView): void => {
+    if (provider.type === 'lab') {
+      navigatePanel('lab')
+      return
+    }
     postSaveValidationGeneration.current += 1
     postSaveValidationProviderId.current = undefined
     setBusyProviderId(undefined)

@@ -113,14 +113,14 @@ describe('Lab end-to-end model routing', () => {
             available: true
           },
           {
-            id: 'lab:research-default',
+            id: 'team:research-default',
             name: 'Prefixed Research',
             protocols: ['chat-completions']
           },
           { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', protocols: ['messages'] },
           { id: 'gemini', name: 'Gemini', protocols: ['gemini'] }
         ],
-        default_model_id: 'lab:research-default',
+        default_model_id: 'team:research-default',
         model_base_url: '/v1'
       })),
       refreshToken: vi.fn(),
@@ -147,17 +147,17 @@ describe('Lab end-to-end model routing', () => {
     })
     expect(catalog).toEqual([
       expect.objectContaining({
-        model: 'lab:research-default',
+        model: 'team:research-default',
         label: 'research-default',
         selectable: true
       }),
       expect.objectContaining({
-        model: 'lab:lab:research-default',
-        label: 'lab:research-default',
+        model: 'team:team:research-default',
+        label: 'team:research-default',
         selectable: true
       }),
-      expect.objectContaining({ model: 'lab:claude-haiku-5-5', selectable: true }),
-      expect.objectContaining({ model: 'lab:gemini', selectable: false })
+      expect.objectContaining({ model: 'team:claude-haiku-5-5', selectable: true }),
+      expect.objectContaining({ model: 'team:gemini', selectable: false })
     ])
 
     const framework = {
@@ -169,10 +169,10 @@ describe('Lab end-to-end model routing', () => {
       { kind: 'configured' },
       framework
     )
-    expect(defaultTarget.effectiveModel).toBe('lab:lab:research-default')
+    expect(defaultTarget.effectiveModel).toBe('team:team:research-default')
     const explicitTarget = projection.resolveRuntimeTarget(
       labRecord,
-      { kind: 'required', model: 'lab:research-default' },
+      { kind: 'required', model: 'team:research-default' },
       framework
     )
     const transports = new ProviderTransportOwner({
@@ -180,7 +180,7 @@ describe('Lab end-to-end model routing', () => {
       createProtocolForwardingBridge: (targets, targetId, options) =>
         new ProtocolForwardingBridge(targets, targetId, fetch, options)
     })
-    const haikuModel = 'lab:claude-haiku-5-5'
+    const haikuModel = 'team:claude-haiku-5-5'
     const haikuTarget = projection.resolveRuntimeTarget(
       labRecord,
       { kind: 'required', model: haikuModel },
@@ -202,9 +202,9 @@ describe('Lab end-to-end model routing', () => {
       })
 
     for (const [target, expectedId] of [
-      [defaultTarget, 'lab:research-default'],
+      [defaultTarget, 'team:research-default'],
       [explicitTarget, 'research-default'],
-      [{ ...defaultTarget, effectiveModel: undefined }, 'lab:research-default'],
+      [{ ...defaultTarget, effectiveModel: undefined }, 'team:research-default'],
       [haikuTarget, 'claude-haiku-5-5']
     ] as const) {
       const lease = await transports.acquireHarness(target, new AbortController().signal)

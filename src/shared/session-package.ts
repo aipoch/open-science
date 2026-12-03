@@ -365,7 +365,7 @@ export const packageOperationRequestSchema = z
       (request.destination === 'org-case'
         ? request.orgCase !== undefined
         : request.orgCase === undefined),
-    'Organization case metadata is required only for organization uploads.'
+    'team case metadata is required only for uploads to a team.'
   )
 export type PackageOperationRequest = z.infer<typeof packageOperationRequestSchema>
 

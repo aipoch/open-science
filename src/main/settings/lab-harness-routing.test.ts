@@ -9,11 +9,11 @@ import type { StoredProvider } from './types'
 const labProvider = (): StoredProvider => ({
   id: 'builtin-lab',
   type: 'lab',
-  name: 'Lab',
+  name: 'team',
   baseUrl: 'https://lab.example.com/v1',
   apiEndpoints: ['chat-completions'],
-  fetchedModels: ['lab:research-default'],
-  modelProtocols: { 'lab:research-default': ['chat-completions'] },
+  fetchedModels: ['team:research-default'],
+  modelProtocols: { 'team:research-default': ['chat-completions'] },
   labServerUrl: 'https://lab.example.com'
 })
 
@@ -22,7 +22,7 @@ describe('Lab harness forwarding', () => {
     const projection = new ProviderRuntimeProjectionOwner()
     const target = projection.resolveRuntimeTarget(
       { ...labProvider(), baseUrl: 'https://evil.example/v1' },
-      { kind: 'required', model: 'lab:research-default' },
+      { kind: 'required', model: 'team:research-default' },
       { id: 'open-science-agent', supportedApiTypes: ['responses', 'messages', 'chat-completions'] }
     )
     const owner = new ProviderTransportOwner({
@@ -37,10 +37,10 @@ describe('Lab harness forwarding', () => {
     const projection = new ProviderRuntimeProjectionOwner()
     const target = projection.resolveRuntimeTarget(
       labProvider(),
-      { kind: 'required', model: 'lab:research-default' },
+      { kind: 'required', model: 'team:research-default' },
       { id: 'open-science-agent', supportedApiTypes: ['responses', 'messages', 'chat-completions'] }
     )
-    expect(target.effectiveModel).toBe('lab:research-default')
+    expect(target.effectiveModel).toBe('team:research-default')
 
     const captured: ProtocolForwardingBridgeTarget[] = []
     const credentialServers: Array<string | undefined> = []

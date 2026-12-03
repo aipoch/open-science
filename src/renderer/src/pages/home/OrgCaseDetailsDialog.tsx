@@ -87,7 +87,7 @@ export const OrgCaseDetailsDialog = ({
       <Dialog.Portal>
         <Dialog.Overlay className={dialogOverlayClassName} />
         <Dialog.Content
-          aria-label={t('Organization case details')}
+          aria-label={t('team case details')}
           onEscapeKeyDown={(event) => {
             if (isDownloading) event.preventDefault()
           }}
@@ -107,10 +107,10 @@ export const OrgCaseDetailsDialog = ({
           <div className={dialogHeaderClassName}>
             <div className="min-w-0">
               <Dialog.Title className={dialogTitleClassName}>
-                {activeItem?.name ?? t('Organization case details')}
+                {activeItem?.name ?? t('team case details')}
               </Dialog.Title>
               <Dialog.Description className={dialogDescriptionClassName}>
-                {t('Organization case details and package summary')}
+                {t('team case details and package summary')}
               </Dialog.Description>
             </div>
             <Dialog.Close asChild>

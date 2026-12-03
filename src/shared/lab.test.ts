@@ -33,12 +33,12 @@ describe('Lab shared contract', () => {
   })
 
   it('namespaces model ids without changing the wire id', () => {
-    expect(labModelIdFromBootstrap('research-default')).toBe('lab:research-default')
-    expect(labModelIdFromBootstrap('lab:research-default')).toBe('lab:lab:research-default')
-    expect(labModelWireId('lab:research-default')).toBe('research-default')
-    expect(labModelWireId('lab:lab:research-default')).toBe('lab:research-default')
+    expect(labModelIdFromBootstrap('research-default')).toBe('team:research-default')
+    expect(labModelIdFromBootstrap('lab:research-default')).toBe('team:lab:research-default')
+    expect(labModelWireId('team:research-default')).toBe('research-default')
+    expect(labModelWireId('team:lab:research-default')).toBe('lab:research-default')
     expect(labModelWireId('research-default')).toBe('research-default')
-    expect(labModelLabel('lab:research-default')).toBe('research-default')
+    expect(labModelLabel('team:research-default')).toBe('research-default')
   })
 
   it('maps bootstrap protocols to desktop routes', () => {
@@ -78,10 +78,10 @@ describe('Lab shared contract', () => {
       { id: 'gemini', protocols: ['gemini', 'future'] }
     ])
     expect(models.map((model) => model.id)).toEqual([
-      'lab:a',
-      'lab:lab:a',
-      'lab:haiku',
-      'lab:gemini'
+      'team:a',
+      'team:lab:a',
+      'team:haiku',
+      'team:gemini'
     ])
     expect(models[0]?.protocols).toEqual(['chat-completions'])
     expect(models[2]?.protocols).toEqual(['messages'])
@@ -183,9 +183,9 @@ describe('mapLabGatewayError', () => {
       'The model has no available upstream channel right now (it may not be published or its channel may be disabled).'
     ],
     [402, 'insufficient_quota', 'The upstream subscription or quota is exhausted.'],
-    [402, 'INSUFFICIENT_POINTS', 'Your organization has insufficient Lab points.'],
-    [402, 'MEMBER_LIMIT_REACHED', 'You have reached your Lab points allowance for this period.'],
-    [403, 'MODEL_NOT_PRICED', 'This Lab model does not have pricing configured.'],
+    [402, 'INSUFFICIENT_POINTS', 'Your team has insufficient points.'],
+    [402, 'MEMBER_LIMIT_REACHED', 'You have reached your team points allowance for this period.'],
+    [403, 'MODEL_NOT_PRICED', 'This team model does not have pricing configured.'],
     [400, 'context_length_exceeded', 'The context exceeds the model context window.'],
     [
       402,
@@ -195,18 +195,18 @@ describe('mapLabGatewayError', () => {
     [
       401,
       'authentication_error',
-      'The upstream credential is invalid. Check the Lab channel configuration.'
+      'The upstream credential is invalid. Check the team channel configuration.'
     ],
     [
       403,
       'invalid_api_key',
-      'The upstream credential is invalid. Check the Lab channel configuration.'
+      'The upstream credential is invalid. Check the team channel configuration.'
     ],
-    [429, 'UPSTREAM_RATE_LIMITED', 'Too many Lab requests. Try again in a moment.'],
+    [429, 'UPSTREAM_RATE_LIMITED', 'Too many team requests. Try again in a moment.'],
     [
       502,
       'UPSTREAM_ERROR',
-      'The Lab server could not reach the model provider. Check the Lab channel status.'
+      'The team server could not reach the model provider. Check the team channel status.'
     ]
   ] as const)('maps Lab gateway code %s to an actionable error', (status, code, message) => {
     expect(mapLabGatewayError(status, { error: { code } })).toEqual({ code, message })
@@ -215,7 +215,7 @@ describe('mapLabGatewayError', () => {
   it('keeps the Lab sign-in fallback and leaves unknown codes unmapped', () => {
     expect(mapLabGatewayError(401, { error: { message: 'expired' } })).toEqual({
       code: 'unauthorized',
-      message: 'Your Lab sign-in expired. Sign in again.'
+      message: 'Your team sign-in expired. Sign in again.'
     })
     expect(mapLabGatewayError(502, { error: { code: 'UNKNOWN_CODE' } })).toBeUndefined()
     expect(mapLabGatewayError(502, 'not-an-object')).toBeUndefined()

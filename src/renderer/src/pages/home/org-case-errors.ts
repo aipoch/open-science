@@ -39,9 +39,9 @@ export function describeOrgCaseError(
     case 'unconfigured':
       return {
         level: 'info',
-        title: t('Connect to your Lab organization'),
+        title: t('Connect to your team'),
         description: t(
-          'Configure and sign in to a Lab server in Settings to browse and import organization cases.'
+          'Configure and sign in to a team server in Settings to browse and import team cases.'
         ),
         canOpenLabSettings: true,
         canRetry: false
@@ -49,9 +49,9 @@ export function describeOrgCaseError(
     case 'signed-out':
       return {
         level: 'info',
-        title: t('Sign in to Lab'),
+        title: t('Sign in to team'),
         description: t(
-          'Sign in to your Lab account in Settings to view cases shared in your organization.'
+          'Sign in to your team account in Settings to view cases shared in your team.'
         ),
         canOpenLabSettings: true,
         canRetry: false
@@ -59,9 +59,9 @@ export function describeOrgCaseError(
     case 'expired':
       return {
         level: 'warning',
-        title: t('Your Lab session expired'),
+        title: t('Your team session expired'),
         description: t(
-          'Sign in again in Lab Settings to continue searching and importing organization cases.'
+          'Sign in again in team Settings to continue searching and importing team cases.'
         ),
         canOpenLabSettings: true,
         canRetry: true
@@ -71,7 +71,7 @@ export function describeOrgCaseError(
         level: 'warning',
         title: t('Case sharing is not configured'),
         description: t(
-          'Object storage for organization case sharing is not configured on this Lab server yet.'
+          'Object storage for team case sharing is not configured on this team server yet.'
         ),
         canOpenLabSettings: false,
         canRetry: true
@@ -81,7 +81,7 @@ export function describeOrgCaseError(
         level: 'warning',
         title: t('Case storage is temporarily unavailable'),
         description: t(
-          'The organization case storage service could not be reached. Please try again shortly.'
+          'The team case storage service could not be reached. Please try again shortly.'
         ),
         canOpenLabSettings: false,
         canRetry: true
@@ -89,36 +89,32 @@ export function describeOrgCaseError(
     case 'not-found':
       return {
         level: 'warning',
-        title: t('Organization case not found'),
-        description: t(
-          'This case may have been deleted or may no longer be visible in your organization.'
-        ),
+        title: t('team case not found'),
+        description: t('This case may have been deleted or may no longer be visible to your team.'),
         canOpenLabSettings: false,
         canRetry: false
       }
     case 'license-inactive':
       return {
         level: 'error',
-        title: t('Lab license inactive'),
-        description: t('Your Lab organization does not have an active license for case sharing.'),
+        title: t('team license inactive'),
+        description: t('Your team does not have an active license for case sharing.'),
         canOpenLabSettings: true,
         canRetry: false
       }
     case 'seat-required':
       return {
         level: 'error',
-        title: t('Lab seat required'),
-        description: t(
-          'An assigned Lab seat is required before you can access organization cases.'
-        ),
+        title: t('team seat required'),
+        description: t('An assigned team seat is required before you can access team cases.'),
         canOpenLabSettings: true,
         canRetry: false
       }
     case 'org-inactive':
       return {
         level: 'error',
-        title: t('Organization inactive'),
-        description: t('Your Lab organization is currently inactive. Contact your administrator.'),
+        title: t('team inactive'),
+        description: t('Your team is currently inactive. Contact your administrator.'),
         canOpenLabSettings: true,
         canRetry: false
       }
@@ -126,15 +122,17 @@ export function describeOrgCaseError(
       return {
         level: 'error',
         title: t('Account disabled'),
-        description: t('Your Lab account is disabled. Contact your Lab administrator for access.'),
+        description: t(
+          'Your team account is disabled. Contact your team administrator for access.'
+        ),
         canOpenLabSettings: true,
         canRetry: false
       }
     case 'no-organization':
       return {
         level: 'warning',
-        title: t('No Lab organization assigned'),
-        description: t('Join an organization in Lab before browsing or importing shared cases.'),
+        title: t('No team assigned'),
+        description: t('Join a team before browsing or importing shared cases.'),
         canOpenLabSettings: true,
         canRetry: false
       }
@@ -142,7 +140,7 @@ export function describeOrgCaseError(
       return {
         level: 'error',
         title: t('Permission denied'),
-        description: t('Your Lab role does not have permission to access organization cases.'),
+        description: t('Your role does not have permission to access team cases.'),
         canOpenLabSettings: true,
         canRetry: false
       }
@@ -159,7 +157,7 @@ export function describeOrgCaseError(
         level: 'error',
         title: t('Package exceeds upload limit'),
         description: t(
-          'This Session package exceeds the maximum upload size allowed by your Lab server.'
+          'This Session package exceeds the maximum upload size allowed by your team server.'
         ),
         canOpenLabSettings: false,
         canRetry: false
@@ -169,7 +167,7 @@ export function describeOrgCaseError(
         level: 'error',
         title: t('Invalid package or case details'),
         description: t(
-          'Lab rejected the package or case details. Check the case name and try again.'
+          'team rejected the package or case details. Check the case name and try again.'
         ),
         canOpenLabSettings: false,
         canRetry: true
@@ -179,7 +177,7 @@ export function describeOrgCaseError(
         level: 'error',
         title: t('Unsupported package format'),
         description: t(
-          'This Lab server rejected the package format as unsupported. Check the server version or package contents.'
+          'This team server rejected the package format as unsupported. Check the server version or package contents.'
         ),
         canOpenLabSettings: false,
         canRetry: false
@@ -189,7 +187,7 @@ export function describeOrgCaseError(
         level: 'warning',
         title: t('Upload still processing'),
         description: t(
-          'Lab is still processing this upload. Wait a moment and refresh organization cases before retrying.'
+          'team is still processing this upload. Wait a moment and refresh team cases before retrying.'
         ),
         canOpenLabSettings: false,
         canRetry: true
@@ -199,7 +197,7 @@ export function describeOrgCaseError(
         level: 'warning',
         title: t('Upload timed out'),
         description: t(
-          'Uploading or validating the organization case timed out. Check your connection and try again.'
+          'Uploading or validating the team case timed out. Check your connection and try again.'
         ),
         canOpenLabSettings: false,
         canRetry: true
@@ -229,7 +227,7 @@ export function describeOrgCaseError(
         level: 'error',
         title: t('Not enough disk space'),
         description: t(
-          'Free up disk space or check package size limits before importing this organization case.'
+          'Free up disk space or check package size limits before importing this team case.'
         ),
         canOpenLabSettings: false,
         canRetry: false
@@ -247,7 +245,7 @@ export function describeOrgCaseError(
         level: 'warning',
         title: t('Request timed out'),
         description: t(
-          'The Lab server took too long to respond. Check your connection and try again.'
+          'The team server took too long to respond. Check your connection and try again.'
         ),
         canOpenLabSettings: false,
         canRetry: true
@@ -255,9 +253,9 @@ export function describeOrgCaseError(
     case 'network':
       return {
         level: 'warning',
-        title: t('Could not connect to Lab'),
+        title: t('Could not connect to team'),
         description: t(
-          'Check your network connection and Lab server address in Settings, then try again.'
+          'Check your network connection and team server address in Settings, then try again.'
         ),
         canOpenLabSettings: true,
         canRetry: true
@@ -265,8 +263,8 @@ export function describeOrgCaseError(
     case 'invalid-response':
       return {
         level: 'error',
-        title: t('Unexpected response from Lab'),
-        description: t('The Lab server returned an invalid organization case response.'),
+        title: t('Unexpected response from team'),
+        description: t('The team server returned an invalid team case response.'),
         canOpenLabSettings: false,
         canRetry: true
       }
@@ -274,15 +272,15 @@ export function describeOrgCaseError(
       return {
         level: 'info',
         title: t('Operation cancelled'),
-        description: t('The organization case request was cancelled.'),
+        description: t('The team case request was cancelled.'),
         canOpenLabSettings: false,
         canRetry: true
       }
     default:
       return {
         level: 'error',
-        title: t('Could not load organization cases'),
-        description: t('An unexpected error occurred while communicating with Lab.'),
+        title: t('Could not load team cases'),
+        description: t('An unexpected error occurred while communicating with team.'),
         canOpenLabSettings: false,
         canRetry: true
       }
@@ -302,7 +300,7 @@ export function orgCaseErrorNoticeActions(
 } {
   const settingsButton =
     presentation.canOpenLabSettings && options.onOpenLabSettings
-      ? { label: t('Open Lab Settings'), onClick: options.onOpenLabSettings }
+      ? { label: t('Open team Settings'), onClick: options.onOpenLabSettings }
       : undefined
   const retryButton =
     presentation.canRetry && options.onRetry

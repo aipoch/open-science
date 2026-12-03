@@ -10427,8 +10427,8 @@ describe('ConversationPanel unified failure notices', () => {
         {
           id: 'builtin-lab',
           type: 'lab',
-          name: 'Lab',
-          models: ['lab:research-default'],
+          name: 'team',
+          models: ['team:research-default'],
           supportsImageInput: false,
           hasKey: false,
           needsKey: false,
@@ -10450,7 +10450,7 @@ describe('ConversationPanel unified failure notices', () => {
       agentControls: {
         modelConfiguration: {
           providerId: 'builtin-lab',
-          model: 'lab:research-default',
+          model: 'team:research-default',
           reasoningEffort: 'default'
         }
       }

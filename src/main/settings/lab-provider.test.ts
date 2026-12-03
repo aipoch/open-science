@@ -31,28 +31,28 @@ describe('buildLabProviderRecord', () => {
   it('stores raw capabilities under the namespaced model id', () => {
     const record = buildLabProviderRecord('https://lab.example.com', BOOTSTRAP)
     expect(record.modelCapabilities).toEqual({
-      'lab:research-default': {
+      'team:research-default': {
         reasoning_options: [{ type: 'effort', values: ['low', 'high', 'max'] }],
         modalities: { input: ['text', 'image'] },
         limit: { context: 1_000_000, output: 64_000 }
       }
     })
     expect(record.fetchedModels).toEqual([
-      'lab:research-default',
-      'lab:plain-chat',
-      'lab:lab:research-default',
-      'lab:haiku',
-      'lab:unsupported-model'
+      'team:research-default',
+      'team:plain-chat',
+      'team:lab:research-default',
+      'team:haiku',
+      'team:unsupported-model'
     ])
     expect(record.modelProtocols).toMatchObject({
-      'lab:research-default': ['chat-completions'],
-      'lab:plain-chat': ['chat-completions'],
-      'lab:lab:research-default': ['responses'],
-      'lab:haiku': ['messages'],
-      'lab:unsupported-model': []
+      'team:research-default': ['chat-completions'],
+      'team:plain-chat': ['chat-completions'],
+      'team:lab:research-default': ['responses'],
+      'team:haiku': ['messages'],
+      'team:unsupported-model': []
     })
     expect(record.apiEndpoints).toEqual(['chat-completions', 'responses', 'messages'])
-    expect(record.modelStreaming).toEqual({ 'lab:lab:research-default': false })
+    expect(record.modelStreaming).toEqual({ 'team:lab:research-default': false })
   })
 
   it.each([null, 'disabled-model', 'unavailable-model', 'unsupported-model', 'unknown-model'])(
@@ -65,7 +65,7 @@ describe('buildLabProviderRecord', () => {
       expect(record.model).toBeUndefined()
       expect(
         resolveProviderEffectiveModel({ ...record, models: record.fetchedModels }, undefined)
-      ).toBe('lab:research-default')
+      ).toBe('team:research-default')
     }
   )
 
@@ -74,8 +74,8 @@ describe('buildLabProviderRecord', () => {
       ...BOOTSTRAP,
       models: [{ id: 'unsupported', protocols: ['gemini'] }]
     })
-    expect(record.fetchedModels).toEqual(['lab:unsupported'])
-    expect(record.modelProtocols).toEqual({ 'lab:unsupported': [] })
+    expect(record.fetchedModels).toEqual(['team:unsupported'])
+    expect(record.modelProtocols).toEqual({ 'team:unsupported': [] })
     expect(record.apiEndpoints).toEqual([])
   })
 
@@ -89,7 +89,7 @@ describe('buildLabProviderRecord', () => {
     })
     expect(
       resolveProviderEffectiveModel({ ...record, models: record.fetchedModels }, undefined)
-    ).toBe('lab:haiku')
+    ).toBe('team:haiku')
   })
 
   it('omits the map when no model advertises capabilities', () => {

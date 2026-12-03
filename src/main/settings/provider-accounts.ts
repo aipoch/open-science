@@ -179,7 +179,7 @@ type TaskProviderDraft = Extract<
 
 const log = createLogger('settings:provider-connection')
 
-const LAB_PROVIDER_MANAGED_MESSAGE = 'The Lab provider is managed in Settings → Lab.'
+const LAB_PROVIDER_MANAGED_MESSAGE = 'Manage the team provider in Settings → team.'
 
 // Owns durable provider records and every provider-specific validation/authentication lifecycle;
 // executable installation, runtime spawn, live ACP reconnect, and transports remain outside.
