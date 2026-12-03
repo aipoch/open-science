@@ -322,12 +322,13 @@ const createProductionDelegatedFrameworkRuntime = (
                 retryDelay: 100
               })
             }
+            // The home path is deterministic per configuration, so an interrupted run (crash or
+            // failed cleanup) can leave its profile and session files behind. Settle any process
+            // still recorded for this scope first. If that cannot be proven, keep the home and the
+            // ownership receipt so cleanup can be retried; deleting it could strand a live process.
+            await ownership.recover(processScope, true)
+            ownership.assertClear(processScope)
             try {
-              // The home path is deterministic per configuration, so an interrupted run (crash or
-              // failed cleanup) can leave its profile and session files behind. Settle any process
-              // still recorded for this scope, then start from an empty home.
-              await ownership.recover(processScope, true)
-              ownership.assertClear(processScope)
               await releasePreparation()
               await mkdir(config.home, { recursive: true, mode: 0o700 })
               // OpenCode reads its provider, model and agent configuration once at start, so a

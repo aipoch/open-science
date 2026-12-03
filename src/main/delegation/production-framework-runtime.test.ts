@@ -46,7 +46,7 @@ import * as fsPromises from 'node:fs/promises'
 import * as processTree from '../process-tree'
 import * as openCodePreparation from './opencode-runtime-preparation'
 import { createDelegateExecutionBackendLease } from './execution-backend-lease'
-import type { RunningDelegateExecution } from './execution-port'
+import type { DelegateExecutionOutcome, RunningDelegateExecution } from './execution-port'
 import {
   createProductionDelegatedFrameworkRuntime,
   DELEGATED_CHILD_SYSTEM_PROMPT_APPEND,
@@ -2963,9 +2963,10 @@ it('starts a pooled process from an empty home after an interrupted run left one
     })
   const runOnce = async (
     frameworks: ReturnType<typeof createProductionDelegatedFrameworkRuntime>,
-    attemptId: string
-  ): Promise<void> => {
-    const selected = await frameworks.forSession(session('pi'))
+    attemptId: string,
+    ownership?: DelegatedProcessOwnership
+  ): Promise<DelegateExecutionOutcome> => {
+    const selected = await frameworks.forSession(session('pi'), ownership)
     const reservation = await selected.execution.reserve(1)
     const workspace = join(dataRoot, attemptId)
     await mkdir(workspace, { recursive: true })
@@ -2991,19 +2992,42 @@ it('starts a pooled process from an empty home after an interrupted run left one
       },
       reservation.slotIds[0]
     )
-    await expect(running.completion).resolves.toMatchObject({ status: 'completed' })
+    try {
+      return await running.completion
+    } finally {
+      await reservation.releaseAll()
+    }
   }
   try {
     const sharedRoot = join(dataRoot, 'delegation', 'project-1', 'session-pi', 'shared-runtimes')
-    await runOnce(compose(), 'stale-home-first')
+    await expect(runOnce(compose(), 'stale-home-first')).resolves.toMatchObject({
+      status: 'completed'
+    })
     const [home] = await readdir(sharedRoot)
     expect(home).toBeDefined()
     // The first run is abandoned without shutdown; a previous Attempt's session file remains.
     const leftover = join(sharedRoot, home!, 'pi', 'sessions', 'previous-attempt.jsonl')
     await mkdir(dirname(leftover), { recursive: true })
     await writeFile(leftover, 'previous Attempt transcript')
+
+    // While the leftover process cannot be proven gone, its home and receipt must survive so the
+    // cleanup can be retried; deleting the profile could strand a live process.
+    const unconfirmed = new DelegatedProcessOwnership(dataRoot)
+    const recover = unconfirmed.recover.bind(unconfirmed)
+    vi.spyOn(unconfirmed, 'recover').mockImplementation(async (scope, stopLive) => {
+      if (scope?.attemptId?.startsWith('shared-runtime-'))
+        throw new Error('previous pooled process recovery unconfirmed')
+      return recover(scope, stopLive)
+    })
+    await expect(runOnce(compose(), 'stale-home-blocked', unconfirmed)).rejects.toThrow(
+      'previous pooled process recovery unconfirmed'
+    )
+    await expect(readFile(leftover, 'utf8')).resolves.toBe('previous Attempt transcript')
+
     const restarted = compose()
-    await runOnce(restarted, 'stale-home-second')
+    await expect(runOnce(restarted, 'stale-home-second')).resolves.toMatchObject({
+      status: 'completed'
+    })
     await expect(stat(leftover)).rejects.toMatchObject({ code: 'ENOENT' })
     // The new process still received its own isolated profile.
     await expect(
