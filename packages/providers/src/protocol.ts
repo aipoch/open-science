@@ -48,5 +48,7 @@ export {
 export {
   ResponsesStreamError,
   responsesStreamToChatCompletionsStream,
-  type ResponsesToChatCompletionsStreamOptions
+  responsesStreamToMessagesStream,
+  type ResponsesToChatCompletionsStreamOptions,
+  type ResponsesToMessagesStreamOptions
 } from './protocols/responses/stream'
