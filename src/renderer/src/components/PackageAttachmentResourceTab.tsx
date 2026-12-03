@@ -40,6 +40,7 @@ export function PackageAttachmentResourceTab({
       <div className="shrink-0 p-2">
         <Button
           type="button"
+          size="sm"
           className="w-full"
           disabled={disabled}
           onClick={() => input.current?.click()}
@@ -78,17 +79,22 @@ export function PackageAttachmentResourceTab({
         <ul className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain px-2 pb-2">
           {resources.map((resource) => {
             const key = packageResourceKey(resource)
+            const included = !excluded.has(key)
             return (
-              <li key={key} className="flex min-h-8 items-center rounded-md bg-background">
-                <label className="flex min-h-8 min-w-0 flex-1 items-center gap-2 px-2 py-1 text-xs">
+              <li
+                key={key}
+                data-included={included}
+                className="flex min-w-0 items-center rounded-md pe-1 transition-colors motion-reduce:transition-none data-[included=false]:hover:bg-background data-[included=false]:focus-within:bg-background data-[included=true]:bg-primary/10"
+              >
+                <label className="flex min-h-8 min-w-0 flex-1 cursor-pointer items-center gap-2.5 px-2 text-xs has-[:disabled]:cursor-default [@media(pointer:coarse)]:min-h-11">
                   <input
                     type="checkbox"
-                    className="accent-primary"
-                    checked={!excluded.has(key)}
+                    className="size-3.5 shrink-0 accent-primary disabled:opacity-50"
+                    checked={included}
                     disabled={disabled}
                     onChange={(event) => onToggle(key, event.currentTarget.checked)}
                   />
-                  <span className="min-w-0 truncate" title={resource.name}>
+                  <span className="min-w-0 truncate font-medium" title={resource.name}>
                     {resource.name}
                   </span>
                 </label>
@@ -97,12 +103,12 @@ export function PackageAttachmentResourceTab({
                     type="button"
                     variant="ghost"
                     size="icon-xs"
-                    className="mr-1"
+                    className="text-muted-foreground [@media(pointer:coarse)]:size-11"
                     aria-label={t('Remove {{name}}', { name: resource.name })}
                     disabled={disabled}
                     onClick={() => onRemoveUpload(key)}
                   >
-                    <X aria-hidden="true" />
+                    <X className="size-3.5" aria-hidden="true" />
                   </Button>
                 )}
               </li>

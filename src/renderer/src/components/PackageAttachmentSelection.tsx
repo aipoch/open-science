@@ -16,6 +16,11 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import * as Dialog from './ui/dialog'
 import { Button } from './ui/button'
+import {
+  dialogSectionChevronClassName,
+  dialogSectionClassName,
+  dialogSectionTriggerClassName
+} from './ui/dialog-chrome'
 import { Input } from './ui/input'
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from './ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger } from './ui/select'
@@ -49,8 +54,9 @@ type Intake = { file: File; folder?: string; replaceNote?: boolean }
 export type PackageAttachmentSize = { operationId: string; bytes: number }
 const MIN_PANE_HEIGHT = 176
 const DEFAULT_PANE_HEIGHT = 280
-const MAX_PANE_HEIGHT = 560
+const MAX_PANE_HEIGHT = 800
 const PANE_RESIZE_STEP = 32
+const ATTACHMENT_TOP_INSET = 8
 const UNCATEGORIZED_VALUE = 'uncategorized'
 const ATTACHMENT_DRAG_TYPE = 'application/x-package-attachment'
 const DROP_OUTLINE = 'outline-2 outline-dashed -outline-offset-2 outline-primary'
@@ -335,31 +341,35 @@ export function PackageAttachmentSelection({
   const [expanded, setExpanded] = useState(false)
   const [paneHeight, setPaneHeight] = useState(DEFAULT_PANE_HEIGHT)
   const panesRef = useRef<HTMLDivElement>(null)
-  const fittedDefaultHeight = useRef(false)
   useLayoutEffect(() => {
     const panes = panesRef.current
-    if (!expanded || fittedDefaultHeight.current || !panes) return
-    const content = panes.closest<HTMLElement>('[data-workflow-content]')
+    if (!expanded || !panes) return
+    const firstPane = panes.firstElementChild
+    const lastPane = panes.lastElementChild
+    if (!(firstPane instanceof HTMLElement) || !(lastPane instanceof HTMLElement)) return
+    const section = panes.closest('section')
     const body = panes.closest<HTMLElement>('[data-workflow-body]')
     const dialog = body?.closest<HTMLElement>('[role="dialog"]')
-    if (!content || !body || !dialog) return
+    if (!section || !body || !dialog) return
 
     const maximum = parseFloat(getComputedStyle(dialog).maxHeight)
     if (!Number.isFinite(maximum)) return
-    const bodyStyle = getComputedStyle(body)
-    const layoutHeight =
+    const occupiedHeight =
       dialog.offsetHeight -
       body.offsetHeight +
-      content.offsetHeight +
-      parseFloat(bodyStyle.paddingTop) +
-      parseFloat(bodyStyle.paddingBottom)
-    const stacked =
-      panes.firstElementChild?.getBoundingClientRect().top !==
-      panes.lastElementChild?.getBoundingClientRect().top
-
-    fittedDefaultHeight.current = true
-    const availableHeight = DEFAULT_PANE_HEIGHT + (maximum - layoutHeight) / (stacked ? 2 : 1)
+      section.offsetHeight +
+      ATTACHMENT_TOP_INSET +
+      parseFloat(getComputedStyle(body).paddingBottom)
+    const stacked = firstPane.offsetTop !== lastPane.offsetTop
+    const availableHeight = firstPane.offsetHeight + (maximum - occupiedHeight) / (stacked ? 2 : 1)
     setPaneHeight(clampPaneHeight(Math.floor(availableHeight)))
+    const frame = requestAnimationFrame(() => {
+      body.scrollTop +=
+        section.getBoundingClientRect().top -
+        body.getBoundingClientRect().top -
+        ATTACHMENT_TOP_INSET
+    })
+    return () => cancelAnimationFrame(frame)
   }, [expanded])
   const resizeDrag = useRef<{
     pointerId: number
@@ -694,10 +704,18 @@ export function PackageAttachmentSelection({
       (c) => packageAttachmentKey(c.name) === packageAttachmentKey(categoryName)
     )
   const uploadLabel = t('Upload files')
-  const attachmentTabs = [
+  const resourceTabs = [
     { kind: 'skill' as const, label: t('Skills') },
     { kind: 'connector' as const, label: t('Connectors') },
     { kind: 'specialist' as const, label: t('Specialists') }
+  ].map(({ kind, label }) => ({
+    kind,
+    label,
+    resources: [...resourceRows.values()].filter((resource) => resource.kind === kind)
+  }))
+  const attachmentTabs = [
+    { kind: 'files', label: t('Files'), count: files.length + Number(!!draft.markdown) },
+    ...resourceTabs.map(({ kind, label, resources }) => ({ kind, label, count: resources.length }))
   ]
   const replaceNoteLabel = t('Choose a local .md file to replace the contents of attachment.md')
   const resizePanes = (height: number): void => {
@@ -705,25 +723,19 @@ export function PackageAttachmentSelection({
   }
 
   return (
-    <section className="@container rounded-lg border border-border text-sm">
+    <section className={dialogSectionClassName}>
       <h3>
         <Button
           type="button"
           variant="ghost"
-          className="h-auto min-h-10 w-full justify-start gap-2 rounded-[calc(var(--radius-lg)-1px)] bg-clip-border px-3 py-2 text-start whitespace-normal aria-expanded:rounded-b-none aria-expanded:border-b-border aria-expanded:bg-transparent aria-expanded:hover:bg-muted dark:aria-expanded:hover:bg-muted/50"
+          className={dialogSectionTriggerClassName}
           aria-expanded={expanded}
           aria-controls={attachmentsId}
           onClick={() => setExpanded((value) => !value)}
         >
           <Paperclip className="size-4 text-muted-foreground" aria-hidden="true" />
           <span className="min-w-0 flex-1">{t('Attachments (optional)')}</span>
-          <span className="text-xs text-muted-foreground tabular-nums">
-            {files.length + Number(!!draft.markdown)}/50
-          </span>
-          <ChevronDown
-            className="size-4 text-muted-foreground transition-transform group-aria-expanded/button:rotate-180"
-            aria-hidden="true"
-          />
+          <ChevronDown className={dialogSectionChevronClassName} aria-hidden="true" />
         </Button>
       </h3>
       {error && (
@@ -877,13 +889,18 @@ export function PackageAttachmentSelection({
               aria-label={t('Attachments (optional)')}
               className="flex shrink-0 gap-1 overflow-x-auto rounded-lg bg-muted/40 p-1"
             >
-              {[{ kind: 'files', label: t('Files') }, ...attachmentTabs].map(({ kind, label }) => (
+              {attachmentTabs.map(({ kind, label, count }) => (
                 <Tabs.Trigger
                   key={kind}
                   value={kind}
-                  className="min-w-fit flex-1 rounded-md px-2 py-1 text-xs font-medium text-muted-foreground focus-visible:keyboard-focus data-[state=active]:bg-primary/15 data-[state=active]:font-semibold data-[state=active]:text-primary data-[state=inactive]:hover:bg-muted data-[state=inactive]:hover:text-foreground"
+                  aria-label={label}
+                  aria-describedby={`${panesId}-${kind}-count`}
+                  className="flex min-w-fit flex-1 items-baseline justify-center gap-1.5 rounded-md px-2 py-1 text-xs leading-4 font-medium whitespace-nowrap text-muted-foreground focus-visible:keyboard-focus data-[state=active]:bg-primary/15 data-[state=active]:font-semibold data-[state=active]:text-primary data-[state=inactive]:hover:bg-muted data-[state=inactive]:hover:text-foreground"
                 >
                   {label}
+                  <span id={`${panesId}-${kind}-count`} className="tabular-nums opacity-75">
+                    {count}
+                  </span>
                 </Tabs.Trigger>
               ))}
             </Tabs.List>
@@ -1162,7 +1179,7 @@ export function PackageAttachmentSelection({
                 />
               </fieldset>
             </Tabs.Content>
-            {attachmentTabs.map(({ kind }) => (
+            {resourceTabs.map(({ kind, resources }) => (
               <Tabs.Content
                 key={kind}
                 value={kind}
@@ -1170,9 +1187,7 @@ export function PackageAttachmentSelection({
               >
                 <PackageAttachmentResourceTab
                   kind={kind}
-                  resources={[...resourceRows.values()].filter(
-                    (resource) => resource.kind === kind
-                  )}
+                  resources={resources}
                   excluded={excludedResources}
                   disabled={editingDisabled}
                   onToggle={(key, included) => {

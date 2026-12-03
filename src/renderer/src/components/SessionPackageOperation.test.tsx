@@ -64,7 +64,10 @@ const snapshot: PackageOperationSnapshot = {
   ]
 }
 const button = (text: string): HTMLButtonElement => {
-  const result = [...document.querySelectorAll('button')].find((item) => item.textContent === text)
+  const buttons = [...document.querySelectorAll('button')]
+  const result =
+    buttons.find((item) => item.textContent === text) ??
+    buttons.find((item) => item.getAttribute('aria-label') === text)
   expect(result).toBeDefined()
   return result!
 }
@@ -778,10 +781,23 @@ it('starts with a simple export summary and reveals optional controls on request
     excludedStorageKeys: snapshot.files!.map((file) => file.storageKey)
   })
   act(() => button('Customize contents').click())
-  const filters = [...document.querySelectorAll('details')].find(
-    (element) => element.querySelector('summary')?.textContent === 'File filters'
-  )
-  expect(filters?.open).toBe(false)
+  const settings = [...document.querySelectorAll('h4')]
+    .find((element) => element.textContent === 'Transfer settings')
+    ?.closest('section')
+  expect(settings?.querySelector('[role="combobox"]')?.textContent).toContain('Auto')
+  expect(settings?.closest('details')).toBeNull()
+  const optionalFiles = [...document.querySelectorAll('h4')]
+    .find((element) => element.textContent === 'Optional files')
+    ?.closest('section')
+  expect(optionalFiles?.querySelector('[aria-label="Search optional files"]')).not.toBeNull()
+  const filters = button('File filters')
+  expect(filters.closest('section')).toBe(optionalFiles)
+  expect(filters.textContent).toBe('')
+  expect(filters.getAttribute('aria-expanded')).toBe('false')
+  const filterContent = document.getElementById(filters.getAttribute('aria-controls')!)
+  expect(filterContent?.hidden).toBe(true)
+  act(() => filters.click())
+  expect(filterContent?.hidden).toBe(false)
   expect(
     [...document.querySelectorAll('details')]
       .filter(
@@ -1315,7 +1331,10 @@ it('lets the user inspect retained files beyond the first page', async () => {
     )
   )
   act(() => button('Customize contents').click())
-  act(() => button('View files').click())
+  const requiredFiles = button('Required files')
+  expect(requiredFiles.getAttribute('aria-expanded')).toBe('false')
+  act(() => requiredFiles.click())
+  expect(requiredFiles.getAttribute('aria-expanded')).toBe('true')
   expect(document.querySelector('[title="retained-29.csv"]')).not.toBeNull()
   expect(document.querySelector('[title="retained-0.csv"]')).toBeNull()
   act(() => button('Next').click())
@@ -2673,7 +2692,7 @@ it('can hide a cancelled receipt while its cleanup is pending', async () => {
   expect(usePackageOperationStore.getState().open).toBe(false)
 })
 
-it('groups verified duplicate evidence and retains expandable source paths', async () => {
+it('groups verified duplicate evidence and shows all source paths on hover', async () => {
   const checksum = 'a'.repeat(64)
   const paths = [
     'execution-file-evidence/p/s/activity-a/blobs/sha256-a',
@@ -2708,19 +2727,21 @@ it('groups verified duplicate evidence and retains expandable source paths', asy
     )
   )
   act(() => button('Customize contents').click())
-  act(() => button('View files').click())
-  const details = document.querySelector('details')!
-  expect(details).not.toBeNull()
-  expect(details.querySelector('summary')?.textContent).toContain('×3')
-  for (const path of paths) expect(details.textContent).toContain(path)
+  const requiredFiles = button('Required files')
+  act(() => requiredFiles.click())
+  const fileList = document.getElementById(requiredFiles.getAttribute('aria-controls')!)!
+  expect(fileList.querySelector('li')?.textContent).toContain('×3')
+  expect(fileList.querySelector('details')).toBeNull()
   expect(document.body.textContent).toContain('1.0 MiB')
   expect(document.body.textContent).not.toContain('2.0 MiB')
-  for (const category of ['Artifacts1', 'Execution evidence1', 'All1']) {
+  for (const category of ['All1', 'Artifacts1', 'Execution evidence1']) {
     act(() => button(category).click())
-    const requiredFiles = button(category).closest('section')!
-    expect(requiredFiles.querySelectorAll('details')).toHaveLength(1)
-    for (const path of paths)
-      expect(requiredFiles.querySelector('details')?.textContent).toContain(path)
+    expect(fileList.querySelectorAll('li')).toHaveLength(1)
+    const description = [...fileList.querySelectorAll('[title]')].find(
+      (element) => element.getAttribute('title') === paths.join('\n')
+    )
+    expect(description?.textContent).toBe(paths.join(' · '))
+    expect(description?.classList.contains('truncate')).toBe(true)
   }
 })
 
