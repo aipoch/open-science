@@ -5,7 +5,7 @@ import { resolveEffectiveSpecialistSkills } from '@aipoch/specialists'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-constants'
 import { DelegatedProcessOwnership } from './process-ownership'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
-import { chmod, lstat, mkdir, readdir, rm } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { filterSpecialistConnectorSkills } from '../../shared/specialist'
 import {
@@ -20,6 +20,7 @@ import {
   releaseResolvedAgentBackendLeases,
   type AgentModelConfig,
   type AgentProcessSpawner,
+  type AgentSpawnInput,
   type ResolvedAgentBackend,
   type SessionSetup
 } from '../agent-framework'
@@ -37,6 +38,9 @@ import type {
   PreparedDelegateExecution
 } from './acp-execution'
 import { DelegateRuntimePool } from './delegate-runtime-pool'
+import { assertCodexLaunchIsolated } from './codex-execution'
+import { assertPiNativeDelegationDisabled } from './pi-execution'
+import { CODEX_ACP_VERSION, CODEX_VERSION } from '../settings/managed-codex'
 import type { DelegateExecutionInput } from './execution-port'
 import {
   prepareOpenCodeRuntime,
@@ -69,7 +73,8 @@ type ProductionFrameworkRuntimeOptions = Readonly<{
   readSession(key: SessionKey): Promise<PersistedChatSession | undefined>
   resolvePermissionProfile?(sessionId: string): PermissionProfileId | undefined
   /**
-   * Share one OpenCode process between Attempts that resolve the same process configuration.
+   * Share one framework process between Attempts that resolve the same process configuration.
+   * Supported for OpenCode, Codex and Pi; other frameworks cannot reuse one process.
    * Off by default: the shared runtime changes Attempt isolation and cleanup guarantees.
    */
   shareDelegateRuntimes?: boolean
@@ -86,15 +91,22 @@ const DELEGATED_CHILD_SYSTEM_PROMPT_APPEND = [
 // An idle shared runtime is closed after this long. Delegated Attempts arrive in bursts, so the
 // window only has to cover the next fan-out of the same configuration.
 const SHARED_RUNTIME_IDLE_MS = 3 * 60 * 1000
+
+// A shared Codex process is audited against the reviewed runtime identities, the same defaults the
+// delegated execution wrapper certifies when no installed identity is supplied.
+const SHARED_CODEX_IDENTITY = Object.freeze({
+  nativeVersion: CODEX_VERSION,
+  adapterVersion: CODEX_ACP_VERSION
+})
 const log = createLogger('delegation:framework-runtime')
 
-type SharedOpenCodeRuntime = Readonly<{
+type SharedDelegateRuntime = Readonly<{
   runtime: ReturnType<typeof createAcpRuntime>
   sessions: DelegateSessionRegistry
   home: string
 }>
 
-type SharedOpenCodeRuntimeConfig = Readonly<{
+type SharedDelegateRuntimeConfig = Readonly<{
   backend: ResolvedAgentBackend
   home: string
   projectId: string
@@ -104,7 +116,10 @@ type SharedOpenCodeRuntimeConfig = Readonly<{
   specialist?: SharedSpecialistScope
 }>
 
-type SharedOpenCodePool = DelegateRuntimePool<SharedOpenCodeRuntime, SharedOpenCodeRuntimeConfig>
+type SharedDelegateRuntimePool = DelegateRuntimePool<
+  SharedDelegateRuntime,
+  SharedDelegateRuntimeConfig
+>
 
 // Everything OpenCode reads once at process start, plus the delegated Session the pool belongs to.
 // Credentials are hashed rather than stored in the key.
@@ -131,10 +146,11 @@ const canonicalSessionOptions = (value: unknown): unknown => {
   )
 }
 
-const sharedOpenCodeRuntimeKey = (
+const sharedDelegateRuntimeKey = (
   backend: ResolvedAgentBackend,
   session: Readonly<{ projectId: string; sessionId: string }>,
-  specialist?: SharedSpecialistScope
+  specialist?: SharedSpecialistScope,
+  launchFiles: ReadonlyArray<readonly [string, string]> = []
 ): string => {
   const args = backend.args ?? []
   // prepareOpenCodeRuntime replaces the 1.x usage listener with a pool-owned one.
@@ -159,12 +175,19 @@ const sharedOpenCodeRuntimeKey = (
         env: processEnv.sort(([left], [right]) => left.localeCompare(right)),
         ownsUsageListener,
         backendId: backend.backendId,
+        providerId: backend.providerId,
         modelRoute: backend.modelRoute,
         sessionModel: backend.sessionModel,
+        // Initialize-time launch inputs: a pooled process keeps the credential, provider route and
+        // transport it was started with, so any change must start a fresh process.
+        authentication: backend.authentication ?? null,
+        providerConfiguration: backend.providerConfiguration ?? null,
+        codexSubscriptionTransport: backend.codexSubscriptionTransport ?? null,
         sessionOptions: canonicalSessionOptions(backend.sessionOptions ?? {}),
         proxyEnvironmentMode: backend.proxyEnvironmentMode,
         majorVersion: backend.opencodeMajorVersion,
         files: (backend.opencodeConfigFiles ?? []).map((file) => [file.path, file.content]),
+        launchFiles,
         projectId: session.projectId,
         sessionId: session.sessionId,
         ...(specialist
@@ -181,6 +204,18 @@ const sharedOpenCodeRuntimeKey = (
       })
     )
     .digest('hex')
+}
+
+// Pi reads its model catalog from the admitted agent directory, which the pool copies once into its
+// shared home. Key on that file's content so a changed catalog never reuses a stale process.
+const piLaunchFiles = async (
+  backend: ResolvedAgentBackend
+): Promise<ReadonlyArray<readonly [string, string]>> => {
+  const args = backend.args ?? []
+  const agentDirectory = args[0] === '--agent-dir' ? args[1] : undefined
+  if (!agentDirectory) return []
+  const models = join(agentDirectory, 'models.json')
+  return [[models, await readFile(models, 'utf8')]]
 }
 const withDelegatedChildContext = (backend: ResolvedAgentBackend): ResolvedAgentBackend => ({
   ...backend,
@@ -227,7 +262,7 @@ const createProductionDelegatedFrameworkRuntime = (
   shutdownScope(scope: { projectId: string; sessionId?: string }): Promise<void>
 } => {
   let standaloneOwnership: DelegatedProcessOwnership | undefined
-  const pools = new Map<SessionKey, SharedOpenCodePool>()
+  const pools = new Map<SessionKey, SharedDelegateRuntimePool>()
   let draining: Promise<void> | undefined
   const frameworks = createProductionDelegatedFrameworks({
     capacity: options.capacity,
@@ -241,7 +276,7 @@ const createProductionDelegatedFrameworkRuntime = (
         string,
         Readonly<{
           backend: ResolvedAgentBackend
-          sharedConfig?: SharedOpenCodeRuntimeConfig
+          sharedConfig?: SharedDelegateRuntimeConfig
           connection: NotebookRpcConnection
           preparedSkills?: AcpRuntimeCompositionOptions['preparedSkills']
           assertProcessAdmission(): void
@@ -253,13 +288,13 @@ const createProductionDelegatedFrameworkRuntime = (
       // Specialists carry their own prepared Skills and configuration, so they keep a distinct
       // runtime until Agent selection is expressible per Session.
       const poolId = { projectId: session.projectId, sessionId: session.id }
-      const getPool = (): SharedOpenCodePool => {
+      const getPool = (): SharedDelegateRuntimePool => {
         if (draining) throw new Error('Shared delegate runtimes are shutting down.')
         const existing = pools.get(poolId)
         if (existing) return existing
         const sharedRuntimes = new DelegateRuntimePool<
-          SharedOpenCodeRuntime,
-          SharedOpenCodeRuntimeConfig
+          SharedDelegateRuntime,
+          SharedDelegateRuntimeConfig
         >({
           idleMs: SHARED_RUNTIME_IDLE_MS,
           onEmpty: () => {
@@ -269,6 +304,14 @@ const createProductionDelegatedFrameworkRuntime = (
             log.warn('Shared delegate runtime cleanup failed.', diagnosticErrorFields(error)),
           async create(key, config) {
             let prepared: PreparedOpenCodeRuntime | undefined
+            const sharedId = `shared-runtime-${key.slice(0, 32)}`
+            const processScope = {
+              projectId: config.projectId,
+              sessionId: config.sessionId,
+              frameId: sharedId,
+              attemptId: sharedId,
+              frameworkId: config.frameworkId
+            }
             const releasePreparation = async (): Promise<void> => {
               prepared?.dispose()
               await makeRuntimeCopyRemovable(config.home)
@@ -279,26 +322,62 @@ const createProductionDelegatedFrameworkRuntime = (
                 retryDelay: 100
               })
             }
+            // The home path is deterministic per configuration, so an interrupted run (crash or
+            // failed cleanup) can leave its profile and session files behind. Settle any process
+            // still recorded for this scope first. If that cannot be proven, keep the home and the
+            // ownership receipt so cleanup can be retried; deleting it could strand a live process.
+            await ownership.recover(processScope, true)
+            ownership.assertClear(processScope)
             try {
+              await releasePreparation()
               await mkdir(config.home, { recursive: true, mode: 0o700 })
-              prepared = await prepareOpenCodeRuntime(config.backend, config.home)
-              const specialist = config.specialist
-                ? await prepareSharedOpenCodeSpecialist(
-                    prepared.backend,
-                    config.home,
-                    config.specialist
+              // OpenCode reads its provider, model and agent configuration once at start, so a
+              // pooled process bakes the Specialist scope in. Codex and Pi scope Skills per
+              // Session instead and only need the isolated profile in the shared home.
+              let backend = config.backend
+              let preparedSkills: AcpRuntimeCompositionOptions['preparedSkills']
+              let spawnInput: AgentSpawnInput
+              if (config.frameworkId === 'opencode') {
+                prepared = await prepareOpenCodeRuntime(config.backend, config.home)
+                backend = prepared.backend
+              } else if (config.frameworkId === 'pi' || config.frameworkId === 'codex') {
+                const prepare = config.backend.framework.prepareDelegatedSpawn
+                if (!prepare)
+                  throw new Error(
+                    `Shared ${config.frameworkId} delegation cannot prepare an isolated launch.`
                   )
-                : undefined
-              const backend = specialist?.backend ?? prepared.backend
-              const sessions = new DelegateSessionRegistry()
-              const sharedId = `shared-runtime-${key.slice(0, 32)}`
-              const processScope = {
-                projectId: config.projectId,
-                sessionId: config.sessionId,
-                frameId: sharedId,
-                attemptId: sharedId,
-                frameworkId: config.frameworkId
+                spawnInput = await prepare.call(
+                  config.backend.framework,
+                  config.backend,
+                  config.home
+                )
+                // The shared process must satisfy the same certification guard as a per-Attempt
+                // launch; the Attempt no longer spawns one to be audited.
+                if (config.frameworkId === 'pi') assertPiNativeDelegationDisabled(spawnInput)
+                else assertCodexLaunchIsolated(spawnInput, config.home, SHARED_CODEX_IDENTITY)
+              } else {
+                throw new Error(`Framework ${config.frameworkId} cannot share a delegated runtime.`)
               }
+              if (config.specialist) {
+                const specialist = await prepareSharedSpecialist(
+                  backend,
+                  config.home,
+                  config.frameworkId,
+                  config.specialist
+                )
+                backend = specialist.backend
+                preparedSkills = specialist.preparedSkills
+              }
+              // OpenCode's launch carries the provider and Skill configuration in its environment.
+              if (config.frameworkId === 'opencode') {
+                spawnInput = {
+                  executablePath: backend.executablePath,
+                  args: backend.args ?? [],
+                  env: backend.env,
+                  proxyEnvironmentMode: backend.proxyEnvironmentMode
+                }
+              }
+              const sessions = new DelegateSessionRegistry()
               const spawnProcess = ownership.createProcessSpawner(processScope)
               const storeReleases = new Set<() => void>()
               const runtime = createAcpRuntime({
@@ -306,26 +385,27 @@ const createProductionDelegatedFrameworkRuntime = (
                 // A lost connection makes the process unusable for later Attempts; never hand it out
                 // again. Attempts still attached fail through their own runtime callbacks.
                 onDisconnected: () => {
+                  log.warn('shared delegate runtime lost its connection', {
+                    framework: config.frameworkId
+                  })
                   void sharedRuntimes.evict(key, value)
                   options.runtime.onDisconnected?.()
                 },
                 notebookRpcServer: options.notebookRpcServer(),
                 fixedBackend: withDelegatedChildContext(backend),
-                preparedSkills: specialist?.preparedSkills,
+                preparedSkills,
                 delegateSessions: sessions,
                 delegatedRuntimeHome: config.home,
                 registerOpenCodeStoreRelease: (release) => storeReleases.add(release),
                 spawnProcess,
-                spawnAgent: () =>
-                  backend.framework.spawn({
-                    executablePath: backend.executablePath,
-                    args: backend.args ?? [],
-                    env: backend.env,
-                    proxyEnvironmentMode: backend.proxyEnvironmentMode,
-                    spawnProcess
-                  })
+                spawnAgent: () => backend.framework.spawn({ ...spawnInput, spawnProcess })
               })
-              const value: SharedOpenCodeRuntime = { runtime, sessions, home: config.home }
+              const value: SharedDelegateRuntime = { runtime, sessions, home: config.home }
+              // Pool reuse and cold starts are the inputs for tuning the idle window.
+              log.info('shared delegate runtime started', {
+                framework: config.frameworkId,
+                specialist: config.specialist !== undefined
+              })
               let shutdown: Promise<boolean> | undefined
               let recordedOwnership = false
               return {
@@ -399,23 +479,56 @@ const createProductionDelegatedFrameworkRuntime = (
           prepareSkills
         }
       }
-      const prepareSharedOpenCodeSpecialist = async (
+      // Materializes a Specialist's Skill projection once in the pooled home. A shared runtime's
+      // Session options are runtime-wide, so an Attempt home would never be read by the loader.
+      const prepareSharedSpecialist = async (
         backend: ResolvedAgentBackend,
         home: string,
+        frameworkId: string,
         scope: SharedSpecialistScope
       ): Promise<{
         backend: ResolvedAgentBackend
         preparedSkills: NonNullable<AcpRuntimeCompositionOptions['preparedSkills']>
       }> => {
-        const configRoot = join(home, 'config', 'opencode')
+        const root =
+          frameworkId === 'opencode'
+            ? join(home, 'config', 'opencode')
+            : frameworkId === 'codex'
+              ? home
+              : join(home, 'skill-runtime')
         const preparedSkills = await scope.prepareSkills.call(
           options.runtime.settingsService,
-          configRoot,
+          root,
           scope.skillIds,
           scope.connectorSkills
         )
         const allowed = new Set([...scope.frameworkNames, ...scope.connectorSkills])
         const catalog = preparedSkills.catalog.filter(({ name }) => allowed.has(name))
+        const sessionOptions = backend.sessionOptions ?? {}
+        if (frameworkId !== 'opencode') {
+          const skillRuntime = sessionOptions[OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION] as
+            Record<string, unknown> | undefined
+          if (
+            frameworkId === 'codex' &&
+            (typeof skillRuntime?.command !== 'string' ||
+              typeof skillRuntime.entryPath !== 'string')
+          )
+            throw new Error('Delegated Specialist Skill loader is unavailable.')
+          return {
+            preparedSkills: { ...preparedSkills, skillIds: [...scope.skillIds], catalog },
+            backend: {
+              ...backend,
+              sessionOptions: {
+                ...sessionOptions,
+                [OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]: {
+                  ...skillRuntime,
+                  root,
+                  skillsDirectory: join(root, 'skills')
+                }
+              }
+            }
+          }
+        }
         const config = JSON.parse(backend.env.OPENCODE_CONFIG_CONTENT ?? '{}')
         return {
           // The pool removes the entire private projection after confirming process exit.
@@ -518,9 +631,22 @@ const createProductionDelegatedFrameworkRuntime = (
           const specialistScope = input.profile
             ? await resolveSpecialistScope(input.profile)
             : undefined
+          const shareableFramework =
+            frameworkId === 'opencode' || frameworkId === 'pi' || frameworkId === 'codex'
+          // Codex keeps Skill roots in one process-wide registry, so a Session that grants extra
+          // directories would race every other Session in the pool. Keep those Attempts separate.
+          const extraRootsBlockSharing =
+            frameworkId === 'codex' &&
+            Array.isArray(backend.sessionOptions?.additionalDirectories) &&
+            backend.sessionOptions.additionalDirectories.length > 0
           const sharedRuntimeKey =
-            frameworkId === 'opencode' && options.shareDelegateRuntimes === true
-              ? sharedOpenCodeRuntimeKey(backend, input.session, specialistScope)
+            shareableFramework && options.shareDelegateRuntimes === true && !extraRootsBlockSharing
+              ? sharedDelegateRuntimeKey(
+                  backend,
+                  input.session,
+                  specialistScope,
+                  frameworkId === 'pi' ? await piLaunchFiles(backend) : []
+                )
               : undefined
           const sharedConfig = sharedRuntimeKey
             ? {
@@ -544,11 +670,15 @@ const createProductionDelegatedFrameworkRuntime = (
           }
           // Spawn preparation copies authentication/configuration first; project Skills afterwards
           // so copied Main configuration cannot overwrite the Attempt-owned bound packages.
-          const delegatedSpawn = await backend.framework.prepareDelegatedSpawn?.(
-            backend,
-            runtimeHome
-          )
+          // A pooled Codex or Pi process isolates its profile in the shared home instead, and the
+          // pool audits that launch before it is shared.
+          const delegatedSpawn =
+            sharedRuntimeKey && frameworkId !== 'opencode'
+              ? undefined
+              : await backend.framework.prepareDelegatedSpawn?.(backend, runtimeHome)
           let runtimeBackend = openCodeRuntime?.backend ?? backend
+          // A pooled runtime materializes the Specialist projection in the shared home, because a
+          // shared runtime's Session options are runtime-wide and cannot point at this Attempt.
           if (specialistScope && !sharedRuntimeKey) {
             const { skillIds, frameworkNames, connectorSkills, prepareSkills } = specialistScope
             const root =
@@ -704,6 +834,7 @@ const createProductionDelegatedFrameworkRuntime = (
             runtimeHome,
             frameworkId,
             runtimeConstructionIsProcessFree:
+              Boolean(sharedRuntimeKey) ||
               frameworkId === 'claude-code' ||
               frameworkId === 'opencode' ||
               frameworkId === 'open-science-agent',
@@ -771,6 +902,7 @@ const createProductionDelegatedFrameworkRuntime = (
             return { ...base, sessionSetup: sessionSetup(runtimeBackend) }
           }
           if (sharedRuntimeKey) {
+            if (frameworkId !== 'opencode') return { ...base, sharedRuntimeKey }
             // The admission audit needs the exact project and overlay configuration, but the pool
             // owns the materialized copy; describe it from the admitted snapshot instead.
             const modelConfig: AgentModelConfig = {
@@ -820,10 +952,10 @@ const createProductionDelegatedFrameworkRuntime = (
           const key = scope.sharedRuntimeKey
           const config = owned.sharedConfig
           if (!config) throw new Error('Shared delegate runtime configuration is unavailable.')
-          let pool: SharedOpenCodePool | undefined
-          let shared: SharedOpenCodeRuntime | undefined
+          let pool: SharedDelegateRuntimePool | undefined
+          let shared: SharedDelegateRuntime | undefined
           let leaseReleased = false
-          const attached = (): SharedOpenCodeRuntime => {
+          const attached = (): SharedDelegateRuntime => {
             if (!shared) throw new Error('Shared delegate runtime is not attached.')
             return shared
           }
