@@ -299,6 +299,7 @@ describe('renderer contract catalog', () => {
         parameterCodec.web !== 'surface-native'
     )
     expect(explicitEquivalentTransforms).toEqual([
+      'packageAttachments.expandDroppedPaths',
       'runtime.describeUsage',
       'runtime.getEnablement',
       'runtime.listPackageCounts',
