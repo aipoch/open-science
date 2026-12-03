@@ -644,12 +644,11 @@ class ProjectFilesMutationOwner {
     else this.isReconciliationIncomplete = true
   }
 
-  isIndexComplete(projectId: string): boolean {
-    return (
-      !this.isReconciliationIncomplete &&
-      !this.incompleteProjects.has(projectId) &&
-      ![...this.incompleteSessions.keys()].some((key) => key.startsWith(`${projectId}:`))
-    )
+  isIndexComplete(projectId: string, sessionId?: string): boolean {
+    if (this.isReconciliationIncomplete || this.incompleteProjects.has(projectId)) return false
+    if (sessionId !== undefined)
+      return !this.incompleteSessions.has(sessionKey(projectId, sessionId))
+    return ![...this.incompleteSessions.keys()].some((key) => key.startsWith(`${projectId}:`))
   }
 }
 
