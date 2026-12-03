@@ -1,4 +1,4 @@
-import { registerPackageAttachmentReceiver } from './package-attachment-actions'
+import { registerPackageAttachmentReceiver } from './project-file-mention-transfer'
 import { MAX_COMPOSER_ATTACHMENTS } from '../../../../shared/uploads'
 import {
   captureProviderValidationSnapshot,

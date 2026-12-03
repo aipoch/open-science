@@ -696,19 +696,7 @@ const ProjectFilesViewContent = ({
             ) : null}
           </div>
           <div className="shrink-0 text-[11px] tabular-nums text-text-000">
-            {formatFileCount(
-              effectiveFilterId === 'package-attachments'
-                ? queryModel.packageAttachments.groups.reduce(
-                    (n, g) =>
-                      n +
-                      g.index.files.filter((f) =>
-                        f.originalName.toLowerCase().includes(searchQuery.toLowerCase())
-                      ).length,
-                    0
-                  )
-                : visibleFileCount,
-              t
-            )}
+            {formatFileCount(visibleFileCount, t)}
           </div>
         </div>
       ) : null}
@@ -719,7 +707,7 @@ const ProjectFilesViewContent = ({
           requestedPath={localRequestedPath}
         />
       ) : effectiveFilterId === 'package-attachments' ? (
-        <PackageAttachmentList {...queryModel.packageAttachments} query={searchQuery} />
+        <PackageAttachmentList {...queryModel.packageAttachments} />
       ) : (
         <div data-testid="project-files-scroll" className="min-h-0 flex-1 overflow-y-auto pb-4">
           {warning ? (

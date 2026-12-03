@@ -27,8 +27,7 @@
     "workspace_conversation",
     "workspace_file_presentation",
     "workspace_composer",
-    "workspace_preview_composition",
-    "project_file_mentions"
+    "workspace_preview_composition"
   ],
   "testFiles": {
     "owner": [

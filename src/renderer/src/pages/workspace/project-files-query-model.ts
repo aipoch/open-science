@@ -534,9 +534,25 @@ const useProjectFilesQueryModel = (activeProjectId: string | undefined): Project
       selectedFilterOption.originSession
     ]
   )
+  const attachmentQuery = searchQuery.toLowerCase()
+  const visibleAttachmentGroups = useMemo(
+    () =>
+      effectiveFilterId === 'package-attachments' && attachmentQuery
+        ? packageAttachments.groups.map((group) => ({
+            ...group,
+            index: {
+              ...group.index,
+              files: group.index.files.filter((file) =>
+                file.originalName.toLowerCase().includes(attachmentQuery)
+              )
+            }
+          }))
+        : packageAttachments.groups,
+    [attachmentQuery, effectiveFilterId, packageAttachments.groups]
+  )
   // Catalog counts remain authoritative even when a collapsed section has not loaded its file page.
   // Search counts come from the scoped search index because they describe matches, not the catalog.
-  const visibleFileCount = isSearchActive
+  const indexedFileCount = isSearchActive
     ? isAllFilter
       ? index.overview.totalCount
       : isUploadsFilter
@@ -637,7 +653,7 @@ const useProjectFilesQueryModel = (activeProjectId: string | undefined): Project
     (index.uploads.totalCount > 0 || Boolean(index.uploads.error))
 
   return {
-    packageAttachments,
+    packageAttachments: { ...packageAttachments, groups: visibleAttachmentGroups },
     indexes: { catalogIndex, index, sessionOptionsIndex },
     filter: {
       effectiveFilterId,
@@ -667,7 +683,10 @@ const useProjectFilesQueryModel = (activeProjectId: string | undefined): Project
       showsUploadsSection,
       visibleArtifactFiles,
       visibleArtifactGroups,
-      visibleFileCount,
+      visibleFileCount:
+        effectiveFilterId === 'package-attachments'
+          ? visibleAttachmentGroups.reduce((count, group) => count + group.index.files.length, 0)
+          : indexedFileCount,
       visibleUploadFiles
     }
   }

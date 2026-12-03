@@ -8,11 +8,11 @@ import type {
   PackageAttachmentGroup,
   PackageAttachmentReference
 } from '../../../../shared/package-attachment'
+import { openPackageAttachment } from './package-attachment-actions'
 import {
   addPackageAttachmentToChat,
-  openPackageAttachment,
   PACKAGE_ATTACHMENT_DRAG
-} from './package-attachment-actions'
+} from './project-file-mention-transfer'
 const catalog = {
   preview: { labelKey: 'Preview', icon: Eye },
   chat: { labelKey: 'Add to chat', icon: MessageSquarePlus },
@@ -20,12 +20,10 @@ const catalog = {
 }
 export function PackageAttachmentList({
   groups,
-  query,
   refresh,
   error
 }: {
   groups: PackageAttachmentGroup[]
-  query: string
   refresh: () => void
   error?: string
 }): React.JSX.Element {
@@ -37,10 +35,7 @@ export function PackageAttachmentList({
       <div className="min-h-0 flex-1 overflow-auto px-4">
         {(failure || error) && <ErrorNotice inline role="alert" description={failure || error} />}
         {groups.map((group) => {
-          const { projectId, sessionId } = group.index
-          const files = group.index.files.filter((f) =>
-            f.originalName.toLowerCase().includes(query.toLowerCase())
-          )
+          const { projectId, sessionId, files } = group.index
           if (!files.length) return null
           return (
             <section key={sessionId} className="space-y-2 py-2">

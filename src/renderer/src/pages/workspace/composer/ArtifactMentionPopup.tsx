@@ -1,5 +1,5 @@
 import { usePackageAttachments } from '../use-package-attachments'
-import { addPackageAttachmentToChat } from '../package-attachment-actions'
+import { addPackageAttachmentToChat } from '../project-file-mention-transfer'
 import type { PackageAttachmentReference } from '../../../../../shared/package-attachment'
 import {
   getDesktopRuntimeEpoch,

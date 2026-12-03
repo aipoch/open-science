@@ -1,8 +1,9 @@
-import { addPackageAttachmentToChat, PACKAGE_ATTACHMENT_DRAG } from './package-attachment-actions'
 import { packageAttachmentReferenceSchema } from '../../../../shared/package-attachment'
 import { useState, type DragEventHandler } from 'react'
 import {
+  addPackageAttachmentToChat,
   FILE_MENTION_DRAG_TYPE,
+  PACKAGE_ATTACHMENT_DRAG,
   projectFileMentionTransfers,
   type ProjectFileMentionTransfer
 } from './project-file-mention-transfer'

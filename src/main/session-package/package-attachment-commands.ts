@@ -9,21 +9,25 @@ import {
   type PackageAttachmentApi,
   type PackageAttachmentGroup
 } from '../../shared/package-attachment'
+import type { PersistedChatSession } from '../../shared/session-persistence'
 import { assertRegularStoragePath } from '../artifacts/provenance-storage'
 import { readBoundedManagedFilePreview } from '../managed-file-preview'
-import type { composeSessionPackageSurfaces } from '../composition/session-packages'
+import type { ProjectRepository } from '../projects/repository'
+import type { SessionRepository } from '../session-persistence/repository'
 import type { UploadRepository } from '../uploads/repository'
 import { fileChecksum } from './archive'
+import type { SessionPackageService } from './service'
 
 export function createPackageAttachmentCommands(
-  surfaces: ReturnType<typeof composeSessionPackageSurfaces>,
+  surfaces: {
+    projectRepository: Pick<ProjectRepository, 'get'>
+    sessionRepository: Pick<SessionRepository, 'loadSession'>
+    sessionPackageService: Pick<SessionPackageService, 'options' | 'packageAttachments'>
+  },
   uploads: Pick<UploadRepository, 'stageLocalFile' | 'deleteUpload'>,
   onDeleted: (projectId: string) => void
 ): PackageAttachmentApi {
-  const session = async (
-    projectId: string,
-    sessionId: string
-  ): Promise<NonNullable<Awaited<ReturnType<typeof surfaces.sessionRepository.loadSession>>>> => {
+  const session = async (projectId: string, sessionId: string): Promise<PersistedChatSession> => {
     const project = await surfaces.projectRepository.get(projectId)
     if (!project || project.archivedAt !== undefined) throw new Error('Project unavailable.')
     const source = await surfaces.sessionRepository.loadSession(projectId, sessionId)

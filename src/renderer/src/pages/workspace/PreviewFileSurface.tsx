@@ -1,4 +1,4 @@
-import { addPackageAttachmentToChat } from './package-attachment-actions'
+import { addPackageAttachmentToChat } from './project-file-mention-transfer'
 import { PdfExportProvider } from './pdf-annotations/PdfExportProvider'
 import { useVersionHistoryPages } from './use-version-history-pages'
 import { VersionHistoryLoadButton } from './VersionHistoryLoadButton'
