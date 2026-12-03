@@ -671,6 +671,9 @@ const planRecoveryJourney = async (context, prompt) => {
       content: { type: 'text', text }
     })
   if (prompt.includes('Continue the interrupted turn from where it stopped.')) {
+    const result = controlResultValue(
+      await executeControlCode(sessionId, 'return { value: 6 * 7 }')
+    )
     await notify({
       sessionUpdate: 'tool_call',
       toolCallId: 'e2e-plan-recovery-continued',
@@ -684,7 +687,7 @@ const planRecoveryJourney = async (context, prompt) => {
       toolCallId: 'e2e-plan-recovery-continued',
       status: 'completed'
     })
-    await say('Plan recovery: continued the pending execution without repeating the checkpoint.')
+    await say(`Plan recovery: Notebook returned ${result.value} after Resume.`)
     return { stopReason: 'end_turn' }
   }
   if (prompt.includes('The user rejected the pending Session Plan.')) {
@@ -692,6 +695,9 @@ const planRecoveryJourney = async (context, prompt) => {
     return { stopReason: 'end_turn' }
   }
   if (prompt.includes('The user approved the pending Session Plan.')) {
+    const result = controlResultValue(
+      await executeControlCode(sessionId, 'return { value: 6 * 6 }')
+    )
     await notify({
       sessionUpdate: 'tool_call',
       toolCallId: 'e2e-plan-recovery-checkpoint',
@@ -713,7 +719,7 @@ const planRecoveryJourney = async (context, prompt) => {
       status: 'in_progress',
       rawInput: { checkpoint: 'after-completed-tool' }
     })
-    await say('Plan recovery: the checkpoint is complete and execution is running; ready for Stop.')
+    await say(`Plan recovery: Notebook returned ${result.value} before Stop.`)
     await waitForSessionCancellation(sessionId)
     return { stopReason: 'cancelled' }
   }

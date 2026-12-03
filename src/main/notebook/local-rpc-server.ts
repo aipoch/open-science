@@ -147,6 +147,7 @@ import {
   notebookExecutionIntent,
   markNotebookExecutionIntent,
   NotebookExecutionIntent,
+  type NotebookExecutionOriginScope,
   type NotebookExecutionIntentScope
 } from './execution-intent'
 
@@ -1617,7 +1618,7 @@ class NotebookLocalRpcServer {
   }
 
   rememberExecutionIntent(
-    scope: NotebookExecutionIntentScope,
+    scope: NotebookExecutionOriginScope,
     promptId: string,
     intent: NotebookExecutionIntent
   ): void {
@@ -1797,11 +1798,7 @@ class NotebookLocalRpcServer {
       drainWaiters: new Set()
     }
     let intent =
-      scope.executionIntent ??
-      this.service.resolveExecutionIntent?.(
-        { projectId: scope.projectId, sessionId: scope.sessionId },
-        scope.promptMessageId
-      )
+      scope.executionIntent ?? this.service.resolveExecutionIntent?.(scope, scope.promptMessageId)
     if (!intent && this.service.createExecutionIntent) {
       intent = new NotebookExecutionIntent({
         projectId: scope.projectId,
@@ -1812,12 +1809,7 @@ class NotebookLocalRpcServer {
         originMessageId: scope.promptMessageId
       })
     }
-    if (intent)
-      this.service.rememberExecutionIntent?.(
-        { projectId: scope.projectId, sessionId: scope.sessionId },
-        scope.promptMessageId,
-        intent
-      )
+    if (intent) this.service.rememberExecutionIntent?.(scope, scope.promptMessageId, intent)
     const binding: NotebookRpcSessionBinding = {
       sessionId: scope.sessionId,
       projectId: scope.projectId,

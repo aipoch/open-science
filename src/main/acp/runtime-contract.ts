@@ -41,6 +41,7 @@ import type { LiteratureReadDocumentRequest } from '../literature/mcp-contract'
 import type { NotebookRpcConnection } from '../notebook/mcp-server'
 import type {
   NotebookExecutionIntent,
+  NotebookExecutionOriginScope,
   NotebookExecutionIntentScope
 } from '../notebook/execution-intent'
 import type { NotebookHandoffContext } from '../notebook/session-read-model'
@@ -381,7 +382,7 @@ export type AcpRuntimeNotebookOptions = {
     scope: NotebookExecutionIntentScope
   ) => NotebookExecutionIntent | undefined
   rememberExecutionIntent?: (
-    scope: NotebookExecutionIntentScope,
+    scope: NotebookExecutionOriginScope,
     promptId: string,
     intent: NotebookExecutionIntent
   ) => void

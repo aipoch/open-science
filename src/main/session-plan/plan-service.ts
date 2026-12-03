@@ -121,7 +121,7 @@ type PlanDecisionCommitPrecondition = Readonly<{
 }>
 
 type PlanFeedbackCommitPrecondition = Readonly<{
-  beforeFeedbackPersist?: () => void
+  beforeFeedbackPersist?: (session?: PersistedChatSession) => void
   decisionSource?: TaskInteractionDecisionSource
   beforeExternalCommit?: (session?: PersistedChatSession) => void
 }>
@@ -395,7 +395,7 @@ class PlanService {
           ? {
               beforePersist: (session?: PersistedChatSession) => {
                 input.beforeExternalCommit?.(session)
-                input.beforeFeedbackPersist?.()
+                input.beforeFeedbackPersist?.(session)
               }
             }
           : {}),

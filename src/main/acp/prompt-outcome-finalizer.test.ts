@@ -198,12 +198,19 @@ describe('AcpPromptOutcomeFinalizer', () => {
       })
       await h.interactions.cancelPrompt({
         sessionId: 's1',
+        notify: async () => {},
+        onAccepted: () => {},
+        onTimeout: () => {}
+      })
+      await h.interactions.cancelPrompt({
+        sessionId: 's1',
         userInitiated: true,
         notify: async () => {},
         onAccepted: () => {},
         onTimeout: () => {}
       })
       h.interactions.captureTerminal(h.interaction, 'stop')
+      expect(h.interactions.isCancellationAccepted(h.interaction, 'runtime')).toBe(true)
       h.interactions.supersede(h.interaction)
       const replacement = h.interactions.claim({ sessionId: 's1', kind: 'prompt' })
       expect(h.interactions.isCancellationAccepted(replacement, 'user')).toBe(false)
@@ -222,7 +229,7 @@ describe('AcpPromptOutcomeFinalizer', () => {
         await expect(final).rejects.toBe(failure)
       }
       expect(h.events.map((event) => event.kind)).toEqual([clean ? 'stop' : 'error'])
-      expect(h.events[0].interruptionCause).toBeUndefined()
+      expect(h.events[0].interruptionCause).toBe(clean ? 'notebook-authority-lost' : undefined)
       expect(h.handles.disposeArtifact).toHaveBeenCalledOnce()
     }
   )

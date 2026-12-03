@@ -34097,6 +34097,7 @@ it.each([
   'task',
   'task-relay',
   'task-invalid-runtime',
+  'plan-feedback',
   'schedule',
   'schedule-without-origin'
 ] as const)(
@@ -34165,12 +34166,14 @@ it.each([
       beforePrompt.push(await call('state'), await call('executeControl'))
     }
     let promptResult: string | undefined
+    let stopApprovedPlan: ReturnType<typeof createDeferred<PromptResponse>> | undefined
     const agent = startFakeAgent(child, [scope.sessionId], {
       supportsResume: true,
       onNewSession: bootstrap,
       onResumeRequest: bootstrap,
       onPrompt: async () => {
         promptResult = await call('executeControl')
+        return stopApprovedPlan?.promise
       }
     })
     const runtime = new AcpRuntime({
@@ -34213,6 +34216,49 @@ it.each([
       expect(execute).not.toHaveBeenCalled()
       expect(service.currentExecutionIntent(scope)).toBeUndefined()
 
+      if (entry === 'plan-feedback') {
+        const branch = { ...scope, messageBranchId: 'review-branch' }
+        await runtime.sendPrompt(
+          withNotebookUserOperation(
+            {
+              sessionId: scope.sessionId,
+              text: 'Plan the analysis.',
+              provenanceContext: { ...branch, promptMessageId: 'A' }
+            },
+            { assertCurrent: () => undefined }
+          )
+        )
+        const original = service.resolveExecutionIntent(branch, 'A')!
+        // The Plan response committed B against A. Exercise both downstream dispatches.
+        service.rememberExecutionIntent({ ...branch, restrictToMessageBranch: true }, 'B', original)
+        const run = (text: string): Promise<PromptResponse> =>
+          runtime.sendAppContinuation({
+            sessionId: scope.sessionId,
+            text,
+            suppressUserMessage: true,
+            provenanceContext: { ...branch, promptMessageId: 'B', messageAncestry: ['A', 'B'] }
+          })
+        stopApprovedPlan = createDeferred<PromptResponse>()
+        promptResult = undefined
+        const approved = run('Execute the approved revision.')
+        try {
+          await vi.waitFor(() => expect(promptResult).toContain('"status":"completed"'))
+          await runtime.cancelPrompt({ sessionId: scope.sessionId })
+        } finally {
+          stopApprovedPlan.resolve({ stopReason: 'cancelled' })
+          stopApprovedPlan = undefined
+          await approved
+        }
+        promptResult = undefined
+        await run('Continue the interrupted turn from where it stopped.')
+        expect(promptResult).toContain('"status":"completed"')
+        expect(service.currentExecutionIntent(scope)).toBe(original)
+        expect(
+          service.resolveExecutionIntent({ ...branch, messageBranchId: 'sibling' }, 'B')
+        ).toBeUndefined()
+        expect(execute).toHaveBeenCalledTimes(3)
+        return
+      }
       if (entry === 'schedule' || entry === 'schedule-without-origin') {
         const scheduledPrompt = (promptMessageId?: string): Promise<unknown> =>
           runtime.sendApplicationPrompt(
