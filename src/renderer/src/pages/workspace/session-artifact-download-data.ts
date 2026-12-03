@@ -28,11 +28,19 @@ const listAllSessionArtifacts = async ({
   sessionId
 }: ListAllSessionArtifactsOptions): Promise<ProjectFileItem[]> => {
   const scope = { projectId, sessionId }
-  let overview = await getOverview(scope)
+  const overview = await getOverview(scope)
   if (!overview.isIndexComplete) {
-    await repairIndex({ projectId })
-    overview = await getOverview(scope)
-    if (!overview.isIndexComplete) {
+    let repairFailure: { error: unknown } | undefined
+    try {
+      await repairIndex({ projectId })
+    } catch (error) {
+      repairFailure = { error }
+    }
+
+    // The global repair can report another Session's failure after this Session has recovered.
+    const repairedOverview = await getOverview(scope)
+    if (!repairedOverview.isIndexComplete) {
+      if (repairFailure) throw repairFailure.error
       throw new Error('Some Session Artifacts could not be indexed yet.')
     }
   }
