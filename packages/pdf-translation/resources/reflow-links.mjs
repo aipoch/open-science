@@ -230,6 +230,7 @@ export function readReflowLinks(
     unsafePages = new Set(),
     unsupportedPages = new Set(),
     originalTextRegions = [],
+    brokenHotspots = [],
     provenShearRuns = new Map(),
     markup = []
   const sourcePageNumbers = new Map(
@@ -511,6 +512,35 @@ export function readReflowLinks(
                     : border instanceof PDFArray && border.lookup(2)?.asNumber?.() === 0)
                 )
               }
+              // Permission to lose clickability is separate from permission to
+              // lose visible appearance or an unknown PDF action.
+              const bestEffort =
+                input.reportReflowNavigation === true &&
+                input.navigationPolicy === 'content-first-best-effort'
+              entry.passive =
+                bestEffort &&
+                omitBrokenHotspot() &&
+                raw.lookup(PDFName.of('Subtype')) === PDFName.of('Link') &&
+                !(rawAction && raw.has(PDFName.of('Dest'))) &&
+                (!rawAction ||
+                  (rawAction instanceof PDFDict &&
+                    rawAction
+                      .keys()
+                      .every((k) => ['Type', 'S', 'D', 'URI'].includes(k.decodeText()))))
+              if (bestEffort && !entry.passive) unsupportedPages.add(number)
+              const discardBroken = () => {
+                if (bestEffort) {
+                  if (!entry.passive || !p.FPDFAnnot_GetRect(annotation, at)) {
+                    markUnsupported()
+                    return
+                  }
+                  if (brokenHotspots.length + result.length > 10000)
+                    throw Error('Reflow link limit')
+                  const rect = [...m.HEAPF32.slice(at / 4, at / 4 + 4)]
+                  brokenHotspots.push({ pageNumber: number, index, rect })
+                }
+                result.pop()
+              }
               if (
                 p.FPDFAnnot_HasKey(annotation, 'AA') ||
                 ![0, 1, 3].includes(kind) ||
@@ -542,7 +572,7 @@ export function readReflowLinks(
                           : 'utf-8'
                     entry.uri = new TextDecoder(encoding, { fatal: true }).decode(bytes)
                   } catch {
-                    if (omitBrokenHotspot()) result.pop()
+                    if (omitBrokenHotspot()) discardBroken()
                     else markUnsupported()
                     continue
                   }
@@ -554,7 +584,7 @@ export function readReflowLinks(
                       entry.uri = new URL(entry.uri, value?.decodeText()).href
                     } catch {
                       if (omitBrokenHotspot()) {
-                        result.pop()
+                        discardBroken()
                         continue
                       }
                       markUnsupported()
@@ -573,7 +603,7 @@ export function readReflowLinks(
                   !knownDestinations.has(rawDestination.decodeText()) &&
                   omitBrokenHotspot()
                 ) {
-                  result.pop()
+                  discardBroken()
                   continue
                 }
                 markUnsupported()
@@ -678,6 +708,7 @@ export function readReflowLinks(
       unsafePages,
       unsupportedPages,
       originalTextRegions,
+      brokenHotspots,
       provenShearRuns,
       markup,
       // A one-page document has no independent page left to reflow. Preserve
@@ -719,7 +750,9 @@ export function mapReflowLinks(
     showOutlines,
     catalogDestinations = [],
     blankPageAnchors = new Map(),
-    headingAnchors = new Map()
+    headingAnchors = new Map(),
+    brokenHotspots = [],
+    unsupportedPages
   },
   input,
   {
@@ -730,12 +763,43 @@ export function mapReflowLinks(
     sourcePages,
     firstContent,
     outputPageHeight,
+    exactCrops = false,
     footnoteHits
   },
   measure
 ) {
   const failed = new Set(),
+    missingRegions = [],
     mapped = []
+  const bestEffort =
+    input.reportReflowNavigation === true &&
+    input.navigationPolicy === 'content-first-best-effort' &&
+    input.allowLinkOmission === true
+  // Unknown annotations can depend on named destinations in ways we cannot inspect.
+  const optionalTargets = bestEffort && !unsupportedPages?.size
+  const omitted = bestEffort ? [...brokenHotspots] : []
+  let omittedNavigationTargets = 0
+  const missingTarget = (d) => {
+    failed.add(d.pageNumber)
+    if (
+      missingRegions.length > 512 ||
+      d.mode !== 1 ||
+      d.params.length !== 3 ||
+      d.params[2] !== null ||
+      !d.params.slice(0, 2).every(Number.isFinite)
+    )
+      return
+    const g = geometry[d.pageNumber - 1]
+    missingRegions.push({
+      pageNumber: d.pageNumber,
+      rect: {
+        x: (d.params[0] - g.left) / g.width,
+        y: (g.top - d.params[1]) / g.height,
+        width: 0,
+        height: 0
+      }
+    })
+  }
   // The native destination parser exposes single-precision operands. Match an
   // actual catalog identity at that exact precision, never a nearby coordinate.
   const nativePointKey = (dest) =>
@@ -899,7 +963,15 @@ export function mapReflowLinks(
     const result = []
     for (const [i, rect] of link.regions.entries()) {
       const images = cropFor(link.pageNumber, rect)
-      if (images.length === 1) {
+      if (
+        images.length === 1 &&
+        (!exactCrops ||
+          (!images[0].turn &&
+            rect.x >= images[0].source.x &&
+            rect.y >= images[0].source.y &&
+            rect.x + rect.width <= images[0].source.x + images[0].source.width &&
+            rect.y + rect.height <= images[0].source.y + images[0].source.height))
+      ) {
         result.push(affine(rect, images[0]))
         continue
       }
@@ -1011,7 +1083,17 @@ export function mapReflowLinks(
       unit.fragments.some((f) => f.pageNumber === dest.pageNumber && owns(f.rect)) ? [index] : []
     )
     let target
-    if (images.length === 1)
+    if (
+      images.length === 1 &&
+      (!exactCrops ||
+        (!images[0].turn &&
+          (point.x === null ||
+            (point.x >= images[0].source.x &&
+              point.x <= images[0].source.x + images[0].source.width)) &&
+          (point.y === null ||
+            (point.y >= images[0].source.y &&
+              point.y <= images[0].source.y + images[0].source.height))))
+    )
       target = affine(
         { x: point.x ?? images[0].source.x, y: point.y ?? images[0].source.y, width: 0, height: 0 },
         images[0]
@@ -1039,17 +1121,54 @@ export function mapReflowLinks(
     const regions = origin(link),
       target = link.destination ? destination(link.destination) : undefined
     if (!regions || (link.destination && !target)) {
-      // Proven broken invisible hotspots have already been removed by the reader.
-      // Every remaining link must survive, even when its translated label cannot be located.
-      if (!regions) failed.add(link.pageNumber)
-      if (link.destination && !target) failed.add(link.destination.pageNumber)
+      if (bestEffort && link.passive && !link.unsupported) {
+        omitted.push({ pageNumber: link.pageNumber, index: link.index, rect: link.rawRect })
+        continue
+      }
+      // Visible or unrecognised annotations still require strict page recovery.
+      if (!regions) {
+        failed.add(link.pageNumber)
+        for (const rect of link.regions) {
+          if (missingRegions.length > 512) break
+          missingRegions.push({ pageNumber: link.pageNumber, rect })
+        }
+      }
+      if (link.destination && !target) missingTarget(link.destination)
     } else mapped.push({ link, regions, target })
   }
-  const mappedOutlines = outlines.map((outline) => {
+  let mappedOutlines = outlines.map((outline) => {
     const target = outline.destination ? destination(outline.destination) : undefined
-    if (outline.destination && !target) failed.add(outline.destination.pageNumber)
+    if (outline.destination && !target) {
+      if (optionalTargets) omittedNavigationTargets++
+      else missingTarget(outline.destination)
+    }
     return { ...outline, target }
   })
+  // Keep a failed bookmark as a non-clickable group only when it has a
+  // surviving child. Recompute indices and visible-descendant counts after pruning.
+  if (optionalTargets && mappedOutlines.some((o) => o.destination && !o.target)) {
+    const kept = new Set(),
+      originalParents = new Set(mappedOutlines.map((o) => o.parent)),
+      visible = new Map(),
+      indices = new Map()
+    for (let i = mappedOutlines.length - 1; i >= 0; i--) {
+      const o = mappedOutlines[i],
+        children = visible.get(i) ?? 0
+      if (!o.target && !children && (o.destination || originalParents.has(i))) continue
+      kept.add(i)
+      const closed = o.style.Count?.asNumber() < 0
+      o.style = { ...o.style }
+      delete o.style.Count
+      if (children) o.style.Count = PDFNumber.of(closed ? -children : children)
+      visible.set(o.parent, (visible.get(o.parent) ?? 0) + 1 + (closed ? 0 : children))
+    }
+    mappedOutlines = mappedOutlines.flatMap((o, i) => {
+      if (!kept.has(i)) return []
+      indices.set(i, indices.size)
+      return [{ ...o, parent: o.parent < 0 ? -1 : indices.get(o.parent) }]
+    })
+    outlineCount = visible.get(-1) ?? 0
+  }
   const mappedCatalog = catalogDestinations.map((entry) => {
     // The opening view at the top of the first page follows the page edge, not a paragraph.
     const { pageNumber, mode, params } = entry.destination
@@ -1076,16 +1195,22 @@ export function mapReflowLinks(
         lines,
         input.units
       )
-    if (!target) failed.add(entry.destination.pageNumber)
+    if (!target) {
+      if (optionalTargets) omittedNavigationTargets++
+      else missingTarget(entry.destination)
+    }
     return { ...entry, target }
   })
   return {
     failed,
+    missingRegions,
     mapped,
     outlines: mappedOutlines,
     outlineCount,
     showOutlines,
-    catalogDestinations: mappedCatalog
+    catalogDestinations: optionalTargets ? mappedCatalog.filter((e) => e.target) : mappedCatalog,
+    omitted,
+    omittedNavigationTargets
   }
 }
 
@@ -1202,6 +1327,22 @@ export function writeReflowLinks(document, navigation, originals) {
       })
       page.node.addAnnot(document.context.register(annotation))
     }
+  }
+  // A copied page already has its source annotations. Resolve all retained
+  // indices above before removing hotspots in descending source-index order.
+  for (const link of [...(navigation.omitted ?? [])].sort((a, b) => b.index - a.index)) {
+    const number = originals.get(link.pageNumber)
+    if (!number) continue
+    const annotations = document.getPage(number - 1).node.Annots()
+    const copied = annotations?.lookup(link.index)
+    if (
+      !(copied instanceof PDFDict) ||
+      copied.lookup(PDFName.of('Subtype')) !== PDFName.of('Link') ||
+      copied.has(PDFName.of('AP')) ||
+      copied.has(PDFName.of('AA'))
+    )
+      throw Error('Copied link identity changed')
+    annotations.remove(link.index)
   }
   if (!outlines.length) return
   const root = document.context.obj({

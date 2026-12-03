@@ -1479,6 +1479,59 @@ w.save(sys.argv[1])`,
     }
   }, 60_000)
 
+  it('bounds tight PNG exports and previews before Agg allocates the canvas', async () => {
+    const figuresDir = mkdtempSync(join(tmpdir(), 'os-kernel-png-budget-'))
+    const { child, send } = startLoop(pyBin!, {
+      MPLBACKEND: 'Agg',
+      OPEN_SCIENCE_KERNEL_FIGURES_DIR: figuresDir
+    })
+    try {
+      expect((await send('import sys\n"matplotlib" in sys.modules')).result).toBe('False')
+      const failed = await send(`import io
+import matplotlib.pyplot as plt
+from matplotlib.backends import backend_agg
+native_renderer = backend_agg._RendererAgg
+def checked_renderer(w, h, dpi):
+    if w * h * 4 > 128 * 1024**2:
+        raise AssertionError("oversized request reached the native allocator")
+    return native_renderer(w, h, dpi)
+backend_agg._RendererAgg = checked_renderer
+fig, ax = plt.subplots(figsize=(4, 3))
+label = ax.text(2000, 0.5, "era")
+fig.savefig(io.BytesIO(), format="png", dpi=100, bbox_inches="tight")`)
+      expect(failed.error).toMatch(/PNG canvas [\d,]+ × [\d,]+ px.*128 MiB/)
+      expect(failed.error).toContain('annotation coordinates')
+      expect(failed.stderr).not.toContain('PNG preview skipped')
+
+      const corrected = await send(`label.set_x(0.5)
+image = io.BytesIO()
+fig.savefig(image, format="png", dpi=100, bbox_inches="tight")
+image.getvalue().startswith(b"\\x89PNG")`)
+      expect(corrected.error).toBeNull()
+      expect(corrected.result).toBe('True')
+
+      // This figure exceeds the budget before tight cropping measures any artists.
+      const initial = await send(`large = plt.figure(figsize=(8193 / 128, 32), dpi=128)
+large.savefig(io.BytesIO(), format="png", dpi=128, bbox_inches="tight")`)
+      expect(initial.error).toMatch(/PNG canvas 8,193 × 4,096 px.*128 MiB/)
+
+      const preview = await send(`_, bad = plt.subplots(figsize=(4, 3), dpi=100)
+bad.text(2000, 0.5, "era")
+_, good = plt.subplots()
+good.plot([1, 2])
+42`)
+      expect(preview.error).toBeNull()
+      expect(preview.result).toBe('42')
+      expect(preview.stderr).toMatch(/PNG preview skipped.*128 MiB/)
+      expect(preview.output_truncated).toBe(true)
+      expect(preview.figures).toHaveLength(1)
+      expect((await send('plt.get_fignums()')).result).toBe('[]')
+    } finally {
+      child.kill()
+      rmSync(figuresDir, { recursive: true, force: true })
+    }
+  }, 60_000)
+
   it('allows reading pyvenv.cfg metadata but still blocks writing it', async () => {
     const runtimeRoot = mkdtempSync(join(tmpdir(), 'os-python-runtime-guard-'))
     const workspace = mkdtempSync(join(tmpdir(), 'os-python-pyvenv-read-'))

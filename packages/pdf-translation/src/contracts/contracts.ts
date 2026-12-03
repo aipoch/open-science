@@ -286,6 +286,8 @@ export type PdfTranslationPdfRequest = Readonly<{
   /** Leave unmatched source objects untouched instead of rejecting the entire PDF. Requires preserveUnsupported. */
   preserveUnmatched?: boolean
   allowLinkOmission?: boolean
+  /** Opt in to reporting and omitting unmappable passive navigation in a reading copy. */
+  navigationPolicy?: 'content-first-best-effort'
   /** Source links whose moved hit areas failed preview verification. */
   dropLinks?: readonly PdfTranslationLinkLocation[]
   /** Reuse only this saved edition; permission and content checks remain main-owned. */
@@ -337,6 +339,7 @@ export type PdfTranslationPdfResult = Readonly<{
   cacheToken?: string
   cacheHit?: boolean
   omittedLinks?: readonly PdfTranslationLinkLocation[]
+  omittedNavigationTargets?: number
   layoutFailures: readonly (PdfTranslationLayoutFailure & { unitIndex: number })[]
 }>
 export const pdfTranslationReflowLayoutSchema = z

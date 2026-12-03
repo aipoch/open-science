@@ -390,6 +390,6 @@ ci(review): unify automated AI reviews
 
 - `packages/` содержит независимые предметные пакеты и нативные помощники. Изолированные проверки устанавливают объявленные tarball в чистые проекты-потребители; по умолчанию используется сеть, а `--offline` требует полного кеша. Стабильные релизы публикуют пять автономных CLI-архивов; автоматическая публикация npm пока отложена.
 
-- Нужны все восемь переводов: de, es, fr, zh-Hans, zh-Hant, ja, ko и ru. Термины и контексты описаны в [AGENTS.md](../../AGENTS.md) и [глоссарии](../i18n-glossary.md).
+- Нужны все восемь переводов: de, es, fr, zh-Hans, zh-Hant, ja, ko и ru. Термины и контексты описаны в [глоссарии](../i18n-glossary.md).
 
 [Package workflows](../package-workflows.md) · [Development](development-quick-reference.md)

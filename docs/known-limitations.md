@@ -8,16 +8,17 @@ for suspected vulnerabilities; do not add undisclosed exploit details here.
 
 ## Review baseline
 
-The entries below were reviewed against source and documentation at [`v1.3.5`](https://github.com/aipoch/open-science/tree/v1.3.5)
-(commit `448321d90b1c`, application version **1.3.5**) on **2026-11-29**. Each entry's scope applies to that
+The entries below were reviewed against source and documentation at [`v1.4.0`](https://github.com/aipoch/open-science/tree/v1.4.0)
+(commit `3c7ac38a5`, application version **1.4.0**) on **2026-12-01**. Each entry's scope applies to that
 baseline; historical affected ranges and later fixes must be established separately. Independent
 packages retain their own versions. This review does not constitute new runtime testing, a security
 certification, or a claim that every release/platform combination has been exercised.
 
-All entries share that review date unless an entry records a newer one. **Documented boundary** means
-the limitation remains relevant at this baseline, not that a fix is scheduled. **Verification gap**
-means the stated assurance has not been established by this review. Release-specific changes belong
-in the [release notes](../release-notes/1.3.5/en.md).
+All entries share that review date unless an entry records a newer one. An entry that covers a
+feature added after that baseline names the release it was reviewed against and links that
+release's notes. **Documented boundary** means the limitation remains relevant at this baseline, not
+that a fix is scheduled. **Verification gap** means the stated assurance has not been established by
+this review. Release-specific changes belong in the [release notes](../release-notes/1.4.0/en.md).
 
 ## Source risk detection is bounded
 
@@ -121,6 +122,39 @@ in the [release notes](../release-notes/1.3.5/en.md).
   Retain original inputs and report the exact evidence and comparison performed.
 - **Details:** [Research use](usage-scope.md#research-judgment-and-high-consequence-uses) and
   [traceability and replay](ROADMAP.md#traceability-replay-and-scientific-validity).
+
+## Research films present a recorded session
+
+- **Scope / status:** Research film generation, 3D scene videos, web export, and paired-browser
+  playback, reviewed against the **v1.4.1** sources on **2026-12-02**; documented boundary.
+- **Trigger and impact:** A film is prepared from a recorded conversation branch; it does not
+  re-execute the work and it adds no new evidence. Producing one needs a scene that is ready to
+  render, a rendering component that the browser build downloads on first use, and the locally
+  configured narration model. Playback in a paired browser runs in a sandboxed document, so the film
+  cannot reach the network or navigate to another page, and cannot be enriched while it plays.
+- **Precautions:** Present a film as a summary of the record and keep the session and its
+  verification records with it. Prepare the first export on a connected machine, and review the
+  exported player before sharing it.
+- **Details:** [Research use](usage-scope.md#research-judgment-and-high-consequence-uses),
+  [data recipients](security.md#data-recipients), and the
+  [v1.4.1 release notes](../release-notes/1.4.1/en.md).
+
+## An imported session package is material, not authority
+
+- **Scope / status:** Agent-driven `.science` package import, fork and export through the command
+  line and MCP, reviewed against the **v1.4.1** sources on **2026-12-02**; documented boundary.
+- **Trigger and impact:** An agent can now import a package into a profile on your request. The
+  package text is research material: receiving it does not authorize installing software, signing
+  in, forking, running code, exporting data, or uploading files. The imported session is read-only,
+  and continuing the work needs a fork you approve. The import copies no provider, model, API key,
+  or OAuth session into the receiving profile, and an installation that predates a package feature
+  may not read it.
+- **Precautions:** Check a package's origin before handing it to an agent, keep the sending
+  installation's provider and credentials out of the receiving profile, approve a fork before the
+  agent continues the work, and check the compatibility policy when a package is meant for an older
+  installation.
+- **Details:** [Public interfaces](compatibility.md#public-interfaces) and the
+  [v1.4.1 release notes](../release-notes/1.4.1/en.md).
 
 ## Extensions and remote work retain their granted authority
 

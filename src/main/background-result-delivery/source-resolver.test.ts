@@ -187,9 +187,8 @@ describe('resolveBackgroundResultSources', () => {
     }
   )
   it('loads each Notebook Session once and resolves exact Run identities', async () => {
-    const loadNotebookRuns = vi.fn(
-      async ({ sources }: { sources: readonly BackgroundResultDelivery[] }) =>
-        sources.map(({ sourceId }) => run(sourceId, 'completed'))
+    const loadNotebookRuns = vi.fn(async ({ runIds }: { runIds: readonly string[] }) =>
+      runIds.map((runId) => run(runId, 'completed'))
     )
     const resolved = await resolveBackgroundResultSources([row('run-1'), row('run-2')], {
       loadNotebookRuns,
@@ -219,9 +218,8 @@ describe('resolveBackgroundResultSources', () => {
 
   it('batches exact Notebook lookups within the authority query limit', async () => {
     const deliveries = Array.from({ length: 21 }, (_, index) => row(`run-${index + 1}`))
-    const loadNotebookRuns = vi.fn(
-      async ({ sources }: { sources: readonly BackgroundResultDelivery[] }) =>
-        sources.map(({ sourceId }) => run(sourceId, 'completed'))
+    const loadNotebookRuns = vi.fn(async ({ runIds }: { runIds: readonly string[] }) =>
+      runIds.map((runId) => run(runId, 'completed'))
     )
 
     const resolved = await resolveBackgroundResultSources(deliveries, {
@@ -230,7 +228,7 @@ describe('resolveBackgroundResultSources', () => {
     })
 
     expect(loadNotebookRuns).toHaveBeenCalledTimes(2)
-    expect(loadNotebookRuns.mock.calls.map(([group]) => group.sources.length)).toEqual([20, 1])
+    expect(loadNotebookRuns.mock.calls.map(([group]) => group.runIds.length)).toEqual([20, 1])
     expect(resolved).toHaveLength(21)
     expect(resolved.every(({ availability }) => availability === 'terminal')).toBe(true)
   })

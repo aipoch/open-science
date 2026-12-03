@@ -521,6 +521,33 @@ describe('AcpProviderSessionResumer', () => {
       expect(harness.providerSession.dispose).not.toHaveBeenCalled()
     }
   )
+  it('waits for the closed Codex thread before refreshing Notebook credentials', async () => {
+    const harness = createHarness({ attached: true, initialBackend: codexResponsesBackend })
+    const sessionId = harness.providerSession.sessionId
+    harness.request
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(
+        acp.RequestError.internalError({
+          details: `thread ${sessionId} is closing; retry thread/resume after the thread is closed`
+        })
+      )
+      .mockResolvedValueOnce({ sessionId })
+
+    await harness.refreshNotebookConnection({
+      sessionId: 'stable-app-session',
+      cwd: '/workspace',
+      mcpServers: [],
+      assertCurrent: () => undefined
+    })
+
+    expect(harness.request.mock.calls.map(([method]) => method)).toEqual([
+      acp.methods.agent.session.close,
+      acp.methods.agent.session.resume,
+      acp.methods.agent.session.resume
+    ])
+    expect(harness.providerSession.dispose).not.toHaveBeenCalled()
+  })
+
   it('detaches a closed writer when Notebook resume fails so retry can recover it', async () => {
     const harness = createHarness({
       attached: true,

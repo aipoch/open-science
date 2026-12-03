@@ -3,7 +3,9 @@
 # Node -> loop:  { "req_id", "code" }
 # loop -> Node:  { "req_id", "stdout", "stderr", "error", "result", "cwd", "figures":[{"mime","path"}] }
 import ast
+import functools
 import hashlib
+from importlib.machinery import PathFinder
 import io
 import json
 import os
@@ -117,6 +119,7 @@ _diagnostic_limit = min(16 * 1024, max(0, _text_limit))
 _figure_limit = int(os.environ.get("OPEN_SCIENCE_NOTEBOOK_FIGURE_LIMIT_BYTES", int(3.5 * 1024 * 1024)))
 _figure_count_limit = int(os.environ.get("OPEN_SCIENCE_NOTEBOOK_FIGURE_COUNT_LIMIT", 12))
 _figure_total_limit = int(os.environ.get("OPEN_SCIENCE_NOTEBOOK_FIGURE_TOTAL_LIMIT_BYTES", 8 * 1024 * 1024))
+_png_canvas_limit = 128 * 1024**2
 _namespace_variable_limit = int(os.environ.get("OPEN_SCIENCE_NOTEBOOK_NAMESPACE_VARIABLE_LIMIT", 500))
 _namespace_preview_limit = int(os.environ.get("OPEN_SCIENCE_NOTEBOOK_NAMESPACE_PREVIEW_LIMIT_BYTES", 512))
 _namespace_response_limit = int(os.environ.get("OPEN_SCIENCE_NOTEBOOK_NAMESPACE_RESPONSE_LIMIT_BYTES", 256 * 1024))
@@ -732,19 +735,76 @@ def _inspect_namespace(include_private=False):
     }
 
 
+class _PngCanvasLimitError(ValueError):
+    def __init__(self, figure, width, height, size):
+        self.figure = figure
+        amount = f"{size / 1024**3:.2f} GiB" if size >= 1024**3 else f"{size / 1024**2:.2f} MiB"
+        super().__init__(
+            f"PNG canvas {width:,} × {height:,} px requires {amount} of RGBA memory "
+            f"(limit {_png_canvas_limit // 1024**2} MiB). Check annotation coordinates and "
+            "axis limits, especially with tight cropping. If this size is intentional, split "
+            "the figure or use vector output when the requested format permits."
+        )
+
+
+def _guard_agg_png(module):
+    original = module.FigureCanvasAgg.print_png
+
+    @functools.wraps(original)
+    def print_png(canvas, *args, **kwargs):
+        # With tight cropping Matplotlib calls this again after it applies the final bbox.
+        if hasattr(canvas, "device_pixel_ratio"):
+            width, height = canvas.get_width_height(physical=True)
+        else:
+            # Older Agg versions read the physical figure bbox directly.
+            width, height = map(int, canvas.figure.bbox.size)
+        size = width * height * 4
+        if size > _png_canvas_limit:
+            raise _PngCanvasLimitError(canvas.figure, width, height, size)
+        return original(canvas, *args, **kwargs)
+
+    module.FigureCanvasAgg.print_png = print_png
+
+
+class _AggLoader:
+    def __init__(self, loader):
+        self.loader = loader
+
+    def __getattr__(self, name):
+        return getattr(self.loader, name)
+
+    def exec_module(self, module):
+        self.loader.exec_module(module)
+        _guard_agg_png(module)
+
+
+class _AggFinder:
+    module_name = "matplotlib.backends.backend_agg"
+
+    @classmethod
+    def find_spec(cls, fullname, path, target=None):
+        if fullname != cls.module_name:
+            return None
+        spec = PathFinder.find_spec(fullname, path, target)
+        if spec is not None and hasattr(spec.loader, "exec_module"):
+            spec.loader = _AggLoader(spec.loader)
+        return spec
+
+
 # Renders every open matplotlib figure to a content-addressed PNG (inline-backend semantics), then
 # closes them. No-op when matplotlib was never imported, so a pure-compute cell pays nothing.
-def _capture_figures():
+def _capture_figures(failed_png_figure=None):
     figures = []
     total_bytes = 0
     truncated = False
+    warning = ""
     module = sys.modules.get("matplotlib")
     if module is None or not _figures_dir:
-        return figures, truncated
+        return figures, truncated, warning
     try:
         from matplotlib._pylab_helpers import Gcf
     except Exception:
-        return figures, truncated
+        return figures, truncated, warning
     for manager in list(Gcf.get_all_fig_managers()):
         try:
             buf = io.BytesIO()
@@ -760,6 +820,10 @@ def _capture_figures():
                 handle.write(data)
             figures.append({"mime": "image/png", "path": path})
             total_bytes += len(data)
+        except _PngCanvasLimitError as exc:
+            truncated = True
+            if not warning and exc.figure is not failed_png_figure:
+                warning = f"PNG preview skipped (figure {manager.num}): {exc}\n"
         except Exception:
             continue
     try:
@@ -768,8 +832,8 @@ def _capture_figures():
     except Exception:
         # Best-effort cleanup only: figures were already captured above, so if matplotlib is
         # unimportable or close() fails there is nothing more to do.
-        return figures, truncated
-    return figures, truncated
+        pass
+    return figures, truncated, warning
 
 
 def _capture_execution_context():
@@ -946,6 +1010,7 @@ def _run(code, replay_random_state=None):
     error = None
     result = None
     execution_started = False
+    failed_png_figure = None
     try:
         parsed = ast.parse(code, mode="exec")
         body = parsed.body
@@ -968,12 +1033,18 @@ def _run(code, replay_random_state=None):
         # A cell calling sys.exit()/exit() raises SystemExit (a BaseException, not Exception). Report
         # it as a normal cell error so the kernel survives instead of the process exiting.
         error = diagnostic_budget.take_tail(_safe_format_exception())
-    except Exception:
+    except Exception as exc:
+        if isinstance(exc, _PngCanvasLimitError):
+            failed_png_figure = exc.figure
         error = diagnostic_budget.take_tail(_safe_format_exception())
     finally:
         sys.stdout, sys.stderr = old_out, old_err
-    figures, figures_truncated = _capture_figures()
-    return {"stdout": out.getvalue(), "stderr": err.getvalue(), "error": error,
+    figures, figures_truncated, preview_warning = _capture_figures(failed_png_figure)
+    stderr = err.getvalue()
+    if preview_warning:
+        separator = "\n" if stderr and not stderr.endswith("\n") else ""
+        stderr += diagnostic_budget.take(separator + preview_warning)
+    return {"stdout": out.getvalue(), "stderr": stderr, "error": error,
             "execution_started": execution_started,
             "result": result, "cwd": os.getcwd(), "figures": figures,
             "output_truncated": output_budget.truncated or diagnostic_budget.truncated or figures_truncated,
@@ -982,6 +1053,12 @@ def _run(code, replay_random_state=None):
 
 
 def main():
+    # Keep Matplotlib optional and its imports attributable to the cell that uses it.
+    if PathFinder in sys.meta_path:
+        sys.meta_path.insert(sys.meta_path.index(PathFinder), _AggFinder)
+    loaded_agg = sys.modules.get(_AggFinder.module_name)
+    if loaded_agg is not None:
+        _guard_agg_png(loaded_agg)
     # Install read-protection hooks before producer code can run, then remove the factory from the
     # producer namespace. Every update registers a new immutable root snapshot; no mutable policy
     # state or updater is retained in producer globals, function defaults, or an exposed closure.

@@ -79,6 +79,37 @@ const isCodexWriterConflict = (error: unknown, threadId: string): boolean => {
   )
 }
 
+const isCodexThreadClosing = (error: unknown, threadId: string): boolean =>
+  error instanceof acp.RequestError &&
+  error.code === -32603 &&
+  typeof error.data === 'object' &&
+  error.data !== null &&
+  'details' in error.data &&
+  error.data.details ===
+    `thread ${threadId} is closing; retry thread/resume after the thread is closed`
+
+// ACP close acknowledges unsubscribe before Codex finishes releasing the thread.
+// Retry only a rejected resume, and revalidate ownership before each new request.
+const resumeProviderThread = async (
+  connection: ClientConnection,
+  params: acp.ResumeSessionRequest,
+  signal: AbortSignal,
+  shouldRetry: (error: unknown) => boolean,
+  assertCurrent: () => void
+): Promise<unknown> => {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await connection.agent.request(acp.methods.agent.session.resume, params, {
+        cancellationSignal: signal
+      })
+    } catch (error) {
+      if (attempt >= 5 || !shouldRetry(error)) throw error
+      await delay(100 * 2 ** attempt, undefined, { signal })
+      assertCurrent()
+    }
+  }
+}
+
 type ResumeEvent = AcpRuntimeEventInput
 
 type AcpProviderSessionResumerDependencies = Readonly<{
@@ -237,8 +268,8 @@ export class AcpProviderSessionResumer {
           let response: unknown
           try {
             checkpoint()
-            response = await connection.agent.request(
-              acp.methods.agent.session.resume,
+            response = await resumeProviderThread(
+              connection,
               {
                 sessionId: attachment.providerSessionId,
                 cwd: input.cwd,
@@ -256,7 +287,11 @@ export class AcpProviderSessionResumer {
                     }
                   : {})
               },
-              { cancellationSignal: signal }
+              signal,
+              (error) =>
+                backend.framework.id === 'codex' &&
+                isCodexThreadClosing(error, attachment.providerSessionId),
+              checkpoint
             )
           } catch (error) {
             if (closeBeforeResume && this.deps.registry.detach(attachment, 'connection'))
@@ -917,44 +952,32 @@ export class AcpProviderSessionResumer {
 
       let resumeResponse: unknown
       try {
-        const resumeThread = (): Promise<unknown> =>
-          connection.agent.request(
-            acp.methods.agent.session.resume,
-            {
-              sessionId: providerSessionId,
-              cwd,
-              mcpServers: sessionCapabilities.mcpServers,
-              ...specialistProjection.setup.metaArg,
-              ...(backend.framework.id === 'open-science-agent'
-                ? {
-                    _meta: {
-                      ...specialistProjection.setup.metaArg._meta,
-                      [HARNESS_OWNER]: { projectId, sessionId: request.sessionId }
-                    }
+        resumeResponse = await resumeProviderThread(
+          connection,
+          {
+            sessionId: providerSessionId,
+            cwd,
+            mcpServers: sessionCapabilities.mcpServers,
+            ...specialistProjection.setup.metaArg,
+            ...(backend.framework.id === 'open-science-agent'
+              ? {
+                  _meta: {
+                    ...specialistProjection.setup.metaArg._meta,
+                    [HARNESS_OWNER]: { projectId, sessionId: request.sessionId }
                   }
-                : {})
-            },
-            { cancellationSignal }
-          )
-        // ACP close acknowledges unsubscribe. Even with immediate unloading, the old app-server
-        // can still be releasing its writer. Only retry our confirmed handoff of this exact thread.
-        for (let attempt = 0; ; attempt++) {
-          try {
-            resumeResponse = await resumeThread()
-            break
-          } catch (error) {
-            if (
-              !releasedWriter ||
-              backend.framework.id !== 'codex' ||
-              !isCodexWriterConflict(error, providerSessionId) ||
-              attempt >= 5
-            )
-              throw error
-            await delay(100 * 2 ** attempt, undefined, { signal: cancellationSignal })
+                }
+              : {})
+          },
+          cancellationSignal,
+          (error) =>
+            Boolean(releasedWriter) &&
+            backend.framework.id === 'codex' &&
+            isCodexWriterConflict(error, providerSessionId),
+          () => {
             this.deps.assertCurrentConnection(connection)
             identity.assertCurrent()
           }
-        }
+        )
       } catch (error) {
         const failure = this.policy.classifyFailure(error, {
           currentFrameworkId: backend.framework.id,

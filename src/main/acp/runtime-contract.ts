@@ -402,6 +402,7 @@ export type AcpRuntimeNotebookOptions = {
     projectId: string
     memoryTools: boolean
     executionIntent?: NotebookExecutionIntent
+    preserveSessionIntent?: boolean
   }) => Promise<NotebookRpcConnection>
   registerSessionAlias?: (aliasSessionId: string, sessionId: string) => void
   releaseSessionCapabilities?: (sessionId: string, capabilityTokens: readonly string[]) => void

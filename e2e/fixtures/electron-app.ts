@@ -7,6 +7,7 @@ import {
 import { expect, test as base, type TestInfo } from '@playwright/test'
 import { buildShellProcessEnvironment } from '@aipoch/environment'
 import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import {
   appendFile,
   chmod,
@@ -2427,6 +2428,7 @@ class ElectronAppHarness implements ElectronApp {
     this.currentPage = undefined
     let windowsTree: Map<number, string> | undefined
     let captureError: unknown
+    let windowsClose: Promise<void> | undefined
     let service: Awaited<ReturnType<typeof observeFixtureService>>
     try {
       await runFixtureCleanup([
@@ -2468,9 +2470,24 @@ class ElectronAppHarness implements ElectronApp {
                       : gracefulTimeoutMs / 2
                   )
                 }
-                await application.close()
+                const closing = application.close()
+                if (process.platform === 'win32' && service?.verified) {
+                  // Playwright waits for stdio to close. A retained background service can
+                  // outlive Desktop, so clean it up once the captured Desktop process exits.
+                  if (child.exitCode === null && child.signalCode === null)
+                    await Promise.race([closing, once(child, 'exit')])
+                  if (child.exitCode === 0) {
+                    windowsClose = closing
+                    return
+                  }
+                }
+                await closing
               },
               forceClose: async () => {
+                if (requireGraceful)
+                  process.stderr.write(
+                    `Electron before forced cleanup (exitCode=${child.exitCode}, signal=${child.signalCode}, verifiedService=${Boolean(service?.verified)}).\n`
+                  )
                 if (windowsTree && child.pid) {
                   const birth = windowsTree.get(child.pid)
                   if (birth && windowsProcessIdentityMatches(child.pid, birth))
@@ -2503,7 +2520,11 @@ class ElectronAppHarness implements ElectronApp {
               requireGraceful
             }
           ),
-        () => cleanupObservedFixtureService(service)
+        () => cleanupObservedFixtureService(service),
+        async () => {
+          if (windowsClose && !(await settlesWithin(windowsClose, CLEANUP_FORCED_TIMEOUT_MS)))
+            throw new Error('Electron exited but Playwright did not close after service cleanup.')
+        }
       ])
     } finally {
       this.stopFlushDiagnostics?.()

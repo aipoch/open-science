@@ -332,7 +332,7 @@ it('projects admitted Film work for both modes and clears it on completion or ca
     expect((await owner.status(replay)).blockingSession).toBeUndefined()
     expect(onOutcome).toHaveBeenCalledExactlyOnceWith({
       ...request,
-      invocationId: expect.any(String),
+      originId: (await owner.status(request)).result!.id,
       outcome: 'completed'
     })
 
@@ -388,7 +388,7 @@ it('clears the Film activity projection when authoring fails', async () => {
     expect(changes.at(-1)).toEqual([])
     expect(onOutcome).toHaveBeenCalledExactlyOnceWith({
       ...request,
-      invocationId: expect.any(String),
+      originId: expect.any(String),
       outcome: 'failed'
     })
   } finally {

@@ -5490,6 +5490,21 @@ describe('translated PDF writer', () => {
         allowLinkOmission: true
       })
     ).toBe(true)
+    const navigationPolicy = 'content-first-best-effort' as const
+    expect(
+      writer.valid({ ...input, layout: 'reflow', navigationPolicy, allowLinkOmission: true })
+    ).toBe(true)
+    expect(
+      writer.valid({ ...input, layout: 'reflow', navigationPolicy, allowLinkOmission: false })
+    ).toBe(false)
+    expect(
+      writer.valid({
+        ...input,
+        preserveUnsupported: true,
+        navigationPolicy,
+        allowLinkOmission: true
+      })
+    ).toBe(false)
   })
 
   it('writes a single-page translation after the optional form pass exhausts the worker heap', async () => {

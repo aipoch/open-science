@@ -799,19 +799,51 @@ test('chooses an exact time without a native popup or submitting the editor', as
   await choose.click()
   const picker = page.getByRole('dialog', { name: 'Choose time', exact: true })
   await expect(picker).toBeInViewport()
-  await expect(
-    picker
-      .getByRole('radiogroup', { name: 'Hours', exact: true })
-      .getByRole('radio', { checked: true })
-  ).toHaveText('09')
-  await picker
-    .getByRole('radiogroup', { name: 'Hours', exact: true })
-    .getByRole('radio', { name: '23', exact: true })
-    .click()
-  await picker
-    .getByRole('radiogroup', { name: 'Minutes', exact: true })
-    .getByRole('radio', { name: '37', exact: true })
-    .click()
+  expect(
+    await editor.evaluate((node) => {
+      const style = getComputedStyle(node)
+      return { transform: style.transform, translate: style.translate }
+    })
+  ).toEqual({ transform: 'none', translate: 'none' })
+  const chooseBounds = await choose.boundingBox()
+  const pickerBounds = await picker.boundingBox()
+  expect(chooseBounds).not.toBeNull()
+  expect(pickerBounds).not.toBeNull()
+  expect(
+    Math.abs(pickerBounds!.x + pickerBounds!.width - (chooseBounds!.x + chooseBounds!.width))
+  ).toBeLessThanOrEqual(2)
+  expect(pickerBounds!.y).toBeGreaterThanOrEqual(0)
+  expect(pickerBounds!.y + pickerBounds!.height).toBeLessThanOrEqual(600)
+  const hours = picker.getByRole('radiogroup', { name: 'Hours', exact: true })
+  const minutes = picker.getByRole('radiogroup', { name: 'Minutes', exact: true })
+  await expect(hours.getByRole('radio', { checked: true })).toHaveText('09')
+
+  const hoursBox = await hours.boundingBox()
+  const minutesBox = await minutes.boundingBox()
+  expect(hoursBox).not.toBeNull()
+  expect(minutesBox).not.toBeNull()
+
+  const hoursScrollBefore = await hours.evaluate((node) => node.scrollTop)
+  await page.mouse.move(hoursBox!.x + hoursBox!.width / 2, hoursBox!.y + hoursBox!.height / 2)
+  await page.mouse.wheel(0, 240)
+  await expect
+    .poll(() => hours.evaluate((node) => node.scrollTop))
+    .toBeGreaterThan(hoursScrollBefore)
+
+  const minutesScrollBefore = await minutes.evaluate((node) => node.scrollTop)
+  await page.mouse.move(
+    minutesBox!.x + minutesBox!.width / 2,
+    minutesBox!.y + minutesBox!.height / 2
+  )
+  await page.mouse.wheel(0, 240)
+  await expect
+    .poll(() => minutes.evaluate((node) => node.scrollTop))
+    .toBeGreaterThan(minutesScrollBefore)
+  const scrolledMinutesTop = await minutes.evaluate((node) => node.scrollTop)
+
+  await hours.getByRole('radio', { name: '23', exact: true }).click()
+  expect(await minutes.evaluate((node) => node.scrollTop)).toBe(scrolledMinutesTop)
+  await minutes.getByRole('radio', { name: '37', exact: true }).click()
   await expect(editor.locator('input[type=time]')).toHaveValue('23:37')
   await page.keyboard.press('ArrowDown')
   await expect(editor.locator('input[type=time]')).toHaveValue('23:38')
@@ -826,6 +858,73 @@ test('chooses an exact time without a native popup or submitting the editor', as
     return window.api.schedules.get({ ...task.target, scheduleId: task.id })
   })
   expect(saved?.draft.rule).toMatchObject({ time: '06:07' })
+})
+
+test('aligns time and conversation pickers to their triggers on a wide centered viewport', async ({
+  page
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/session-schedules.html?many-sessions&banner')
+  await page.getByTestId('session-schedule-banner').getByRole('button').click()
+  await page.getByRole('button', { name: 'New task', exact: true }).click()
+  const editor = page.getByRole('dialog', { name: 'Schedule a task', exact: true })
+  const editorBounds = await editor.boundingBox()
+  expect(editorBounds).not.toBeNull()
+  expect(Math.abs(editorBounds!.x + editorBounds!.width / 2 - 720)).toBeLessThanOrEqual(2)
+  expect(
+    await editor.evaluate((node) => {
+      const style = getComputedStyle(node)
+      return { transform: style.transform, translate: style.translate }
+    })
+  ).toEqual({ transform: 'none', translate: 'none' })
+
+  const choose = editor.getByRole('button', { name: 'Choose time', exact: true })
+  await choose.click()
+  const picker = page.getByRole('dialog', { name: 'Choose time', exact: true })
+  await expect(picker).toBeInViewport()
+  const chooseBounds = await choose.boundingBox()
+  const pickerBounds = await picker.boundingBox()
+  expect(chooseBounds).not.toBeNull()
+  expect(pickerBounds).not.toBeNull()
+  expect(
+    Math.abs(pickerBounds!.x + pickerBounds!.width - (chooseBounds!.x + chooseBounds!.width))
+  ).toBeLessThanOrEqual(2)
+  expect(pickerBounds!.y).toBeGreaterThanOrEqual(0)
+  expect(pickerBounds!.y + pickerBounds!.height).toBeLessThanOrEqual(900)
+  const hours = picker.getByRole('radiogroup', { name: 'Hours', exact: true })
+  const hoursBox = await hours.boundingBox()
+  const hoursScrollBefore = await hours.evaluate((node) => node.scrollTop)
+  await page.mouse.move(hoursBox!.x + hoursBox!.width / 2, hoursBox!.y + hoursBox!.height / 2)
+  await page.mouse.wheel(0, 240)
+  await expect
+    .poll(() => hours.evaluate((node) => node.scrollTop))
+    .toBeGreaterThan(hoursScrollBefore)
+  await page.keyboard.press('Escape')
+  await expect(picker).toHaveCount(0)
+
+  const target = editor.getByRole('combobox', { name: 'Target conversation', exact: true })
+  await target.click()
+  const listbox = page.getByRole('listbox', { name: 'Conversations', exact: true })
+  const conversationPopover = listbox.locator('xpath=ancestor::*[@role="dialog"][1]')
+  await expect(conversationPopover).toBeInViewport()
+  const targetBounds = await target.boundingBox()
+  const conversationPopoverBounds = await conversationPopover.boundingBox()
+  expect(targetBounds).not.toBeNull()
+  expect(conversationPopoverBounds).not.toBeNull()
+  expect(Math.abs(conversationPopoverBounds!.x - targetBounds!.x)).toBeLessThanOrEqual(2)
+  expect(Math.abs(conversationPopoverBounds!.width - targetBounds!.width)).toBeLessThanOrEqual(2)
+  expect(conversationPopoverBounds!.y).toBeGreaterThanOrEqual(0)
+  expect(conversationPopoverBounds!.y + conversationPopoverBounds!.height).toBeLessThanOrEqual(900)
+  const listboxBounds = await listbox.boundingBox()
+  const listboxScrollBefore = await listbox.evaluate((node) => node.scrollTop)
+  await page.mouse.move(
+    listboxBounds!.x + listboxBounds!.width / 2,
+    listboxBounds!.y + listboxBounds!.height / 2
+  )
+  await page.mouse.wheel(0, 240)
+  await expect
+    .poll(() => listbox.evaluate((node) => node.scrollTop))
+    .toBeGreaterThan(listboxScrollBefore)
 })
 
 test('starts a similar task from a closed task without reopening or duplicating it immediately', async ({

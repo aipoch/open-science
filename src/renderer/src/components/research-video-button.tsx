@@ -50,6 +50,10 @@ import { useNavigationStore } from '@/stores/navigation-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 
+import { researchFilmReadyNotificationId } from '../../../shared/notifications'
+import { useNotificationInboxStore } from '@/stores/notification-inbox-store'
+import { runNotificationTask } from './notification-safety'
+
 export type ResearchVideoTriggerState = { label: string; disabledReason?: string }
 
 const missingModel = 'Select a model in Settings before generating a research film.'
@@ -732,6 +736,13 @@ function ResearchVideoModeButton({
     setMode(mode)
     setOpen(true)
   }
+  const visibleFilmId = filmAvailable && open ? playableResult?.id : undefined
+  useEffect(() => {
+    if (!visibleFilmId) return
+    const id = researchFilmReadyNotificationId(projectId, sessionId, visibleFilmId)
+    runNotificationTask(() => useNotificationInboxStore.getState().markRead([id]))
+  }, [projectId, sessionId, visibleFilmId])
+
   if (!filmAvailable) return renderTrigger ? <>{renderTrigger(undefined, triggerState)}</> : null
   return (
     <>

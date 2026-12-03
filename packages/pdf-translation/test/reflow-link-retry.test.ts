@@ -77,6 +77,40 @@ it('stops when a copied endpoint still fails instead of retrying without progres
   expect(control.failures).toEqual([])
 })
 
+it('recovers the connected pages if a second local crop retry stalls', async () => {
+  control.failures = [[2], [2]]
+  control.attempts = []
+  const output = await generateReflow(await source(), new Set([1]), 1, 1)
+  expect(control.attempts).toEqual([[1], [1, 2], [1, 2, 3]])
+  expect(output.reflow.originalPageNumbers).toEqual([1, 2, 3])
+})
+
+it('retains the continuation page of a joined unit even during a local crop retry', async () => {
+  control.failures = []
+  control.attempts = []
+  const input = await source()
+  const [first, second, independent] = input.units
+  const joined = {
+    ...first,
+    source: `${first.source} ${second.source}`,
+    translation: 'Joined translation.',
+    fragments: [...first.fragments, ...second.fragments]
+  }
+  const output = await generateReflow(
+    { ...input, units: [joined, independent] },
+    new Set([1]),
+    1,
+    1
+  )
+  expect(output.reflow.originalPageNumbers).toEqual([1, 2])
+  expect(output.layoutFailures).toEqual([
+    expect.objectContaining({ unitIndex: 0, pageNumbers: [1, 2] })
+  ])
+  expect(output.reflow.units.find((u) => u.unitIndex === 1)?.fragments[0].text).toBe(
+    independent.translation
+  )
+})
+
 it('reports each retained unit fragment count independently of the document link count', async () => {
   control.failures = []
   control.attempts = []

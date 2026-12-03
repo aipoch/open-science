@@ -493,6 +493,7 @@ test('continues on the branch selected through Research MCP while Desktop is att
     expect(reply.isError, JSON.stringify(reply.structuredContent)).not.toBe(true)
     return (reply.structuredContent as { result: Record<string, unknown> }).result
   }
+  let target: string
   try {
     for (const [group, client] of [
       ['core', core],
@@ -509,7 +510,7 @@ test('continues on the branch selected through Research MCP while Desktop is att
     const prior = await call('list_session_branches', scope)
     const branches = prior.items as Array<{ branchId: string; active: boolean }>
     expect(branches).toHaveLength(2)
-    const target = branches.find(({ active }) => !active)!.branchId
+    target = branches.find(({ active }) => !active)!.branchId
     const previous = branches.find(({ active }) => active)!.branchId
     const switched = await call('switch_session_branch', {
       ...scope,
@@ -532,8 +533,10 @@ test('continues on the branch selected through Research MCP while Desktop is att
           string,
           unknown
         >)
-    const waited = await call('wait_run', { runId: receipt.runId, timeoutMs: 20000 })
-    expect(waited.run).toMatchObject({ status: 'completed' })
+    // wait_run can return early for Notebook attention. This text-only turn must finish
+    // on the selected branch without continuing Notebook execution.
+    const getRun = (): Promise<Record<string, unknown>> => call('get_run', { runId: receipt.runId })
+    await expect.poll(getRun, { timeout: 20_000 }).toMatchObject({ status: 'completed' })
     const targetHistory = await call('list_session_history', { ...scope, branchId: target })
     const previousHistory = await call('list_session_history', { ...scope, branchId: previous })
     const contents = (history: Record<string, unknown>): string[] =>
@@ -545,32 +548,32 @@ test('continues on the branch selected through Research MCP while Desktop is att
       'Branch replay: original=true edited=false'
     ])
     expect(contents(previousHistory)).toEqual([revised, AGENT_REPLY])
-    const restarted = await app.restart()
-    const saved = await restarted.evaluate(async () => {
-      const session = (await window.api.sessions.loadAll()).sessions[0]
-      const graph = session.conversationGraph!
-      return {
-        activeBranchId: graph.frames.find(({ id }) => id === graph.activeFrameId)?.activeBranchId,
-        providerSessionId: session.providerSessionId
-      }
-    })
-    expect(saved.activeBranchId).toBe(target)
-    expect(saved.providerSessionId).toBeTruthy()
-    expect(saved.providerSessionId).not.toBe(previousProviderSession)
     await testInfo.attach('branch-continuation', {
       contentType: 'application/json',
       body: JSON.stringify({
         switched,
         requestId,
-        run: waited.run,
+        run: await getRun(),
         targetHistory,
-        previousHistory,
-        saved
+        previousHistory
       })
     })
   } finally {
     await Promise.allSettled([core.close(), research.close()])
   }
+
+  const restarted = await app.restart()
+  const saved = await restarted.evaluate(async () => {
+    const session = (await window.api.sessions.loadAll()).sessions[0]
+    const graph = session.conversationGraph!
+    return {
+      activeBranchId: graph.frames.find(({ id }) => id === graph.activeFrameId)?.activeBranchId,
+      providerSessionId: session.providerSessionId
+    }
+  })
+  expect(saved.activeBranchId).toBe(target)
+  expect(saved.providerSessionId).toBeTruthy()
+  expect(saved.providerSessionId).not.toBe(previousProviderSession)
 })
 
 test('persists Memory toggles after idle provider release and restart', async ({
@@ -1515,14 +1518,14 @@ test.describe('New conversation transition', () => {
     await composer.fill('Study the relationship between dose and response.')
     await expect(start).toBeVisible()
     expect(Math.abs((await composer.boundingBox())!.y - initialTop)).toBeLessThan(2)
-    await page.getByRole('button', { name: 'Analyze data', exact: true }).click()
-    await expect(composer).toContainText('Study the relationship between dose and response.')
-    await expect(composer).toContainText('Analyze my data and explain the main findings.')
+    await start.getByRole('button', { name: 'Statistical analysis', exact: true }).click()
+    await expect(composer).not.toContainText('Study the relationship between dose and response.')
+    await expect(composer).toContainText('select appropriate statistical methods')
     await expect(composer).toBeFocused()
     await composer.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z')
     await expect(composer).toHaveText('Study the relationship between dose and response.')
     await composer.press(process.platform === 'darwin' ? 'Meta+Shift+z' : 'Control+Shift+z')
-    await expect(composer).toContainText('Analyze my data and explain the main findings.')
+    await expect(composer).toContainText('select appropriate statistical methods')
     await expect(dock).toHaveAttribute('data-placement', 'start')
     await capture('02-draft-and-starters.png')
     const rail = page.getByTestId('research-scenario-rail')
@@ -1538,8 +1541,15 @@ test.describe('New conversation transition', () => {
     await page.keyboard.press('Tab')
     const nextIdeas = page.getByRole('button', { name: 'Next research ideas' })
     await nextIdeas.focus()
-    await nextIdeas.press('Enter')
-    await expect(nextIdeas).toHaveAttribute('aria-disabled', 'true')
+    await expect
+      .poll(
+        async () => {
+          await nextIdeas.press('Enter')
+          return nextIdeas.getAttribute('aria-disabled')
+        },
+        { intervals: [500] }
+      )
+      .toBe('true')
     await expect(nextIdeas).toBeFocused()
     await expect(nextIdeas).toBeVisible()
     await page.getByRole('button', { name: 'Draft a report', exact: true }).focus()

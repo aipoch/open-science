@@ -32,6 +32,13 @@ export type NotificationSource =
 
 export const RESEARCH_FILM_NOTIFICATION_PREFIX = 'research-film:'
 
+// Scope the published film to its owning conversation, including for imported copies.
+export const researchFilmReadyNotificationId = (
+  projectId: string,
+  sessionId: string,
+  filmId: string
+): string => RESEARCH_FILM_NOTIFICATION_PREFIX + JSON.stringify([projectId, sessionId, filmId])
+
 export type NotificationAttentionReason =
   | SessionWaitReason
   | 'task-max-tokens'

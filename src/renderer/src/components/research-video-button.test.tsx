@@ -34,6 +34,7 @@ let snapshot: LocalModelSnapshot
 let status: ResearchVideoPresentationStatus
 const request = { projectId: 'p', sessionId: 'imported', branchId: 'branch' }
 const api = {
+  notifications: { markRead: vi.fn(async () => {}) },
   previewResources: { release: vi.fn(async () => {}) },
   researchVideo: {
     acquirePreview: vi.fn(async () => ({
@@ -468,8 +469,12 @@ it('hides the previous replay during regeneration and plays the new result on co
   }
   status = { result: previous }
   await act(async () => vi.advanceTimersByTimeAsync(30_000))
+  expect(api.notifications.markRead).not.toHaveBeenCalled()
   await click('View research film')
   await click('Operation replay')
+  expect(api.notifications.markRead).toHaveBeenCalledWith({
+    ids: ['research-film:["p","imported","previous"]']
+  })
   expect(document.querySelector('[aria-label="Research film ready"]')?.textContent).toContain(
     previous.title
   )
@@ -500,6 +505,9 @@ it('hides the previous replay during regeneration and plays the new result on co
   expect(document.querySelector('[aria-label="Research film ready"]')?.textContent).toContain(
     'New operation replay'
   )
+  expect(api.notifications.markRead).toHaveBeenLastCalledWith({
+    ids: ['research-film:["p","imported","new"]']
+  })
   await click('Play research film')
   expect(openPreview).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ path: '/new.html' })

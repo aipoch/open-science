@@ -403,7 +403,7 @@ inside `SplitButton`. Labels arrive translated from the caller.
 - Examples: [QuestionSkipButton](../src/renderer/src/pages/workspace/QuestionSkipButton.tsx)
   for actions, [PermissionScopeButton](../src/renderer/src/pages/workspace/PermissionScopeButton.tsx)
   for radio choices, and [LibraryChatButton](../src/renderer/src/pages/workspace/previews/LibraryChatButton.tsx)
-  for search and hover/pinning. Preserve the Tooltip focus guard described in `AGENTS.md`.
+  for search and hover/pinning. Preserve the [Tooltip focus guard](#tooltip-on-menu-and-dialog-triggers).
 
 ### External Link
 
@@ -472,6 +472,54 @@ inside `SplitButton`. Labels arrive translated from the caller.
 - Select trigger: `h-8 rounded-lg border border-border bg-card px-2.5`; hover and `data-state=open` use `bg-muted`, and keyboard focus uses the shared 3px ring.
 - Select content uses the same overscroll containment, surface, border, radius, and shadow as DropdownMenu. Options are `min-h-8 rounded-lg`; keyboard highlight uses `bg-muted text-foreground`.
 - Menus do not use a page scrim.
+
+### Shared context menus
+
+Renderer context menus integrate through `src/renderer/src/components/action-menu/`; do not build a
+surface-specific Radix menu. Define actions in a capability catalog, order them in recipes, keep
+effects in owner-provided bindings, mount one `ActionMenuProvider`, and register each region with
+`ActionMenuTarget`. Use a stable resource identity for `identityKey`; the provider owns menu
+snapshots, pending-action deduplication, dismissal, error handling, and focus restoration.
+
+Preview integrations extend
+`src/renderer/src/pages/workspace/preview-actions/preview-action-model.ts` and use
+`PreviewActionMenuAdapterProvider`. Iframe previews register through
+`useRegisterPreviewContextMenuFrame`; retain the main-process protocol/frame/editability checks,
+stale-frame rejection, and `[data-preview-context-menu-passthrough]` behavior. Electron supplies
+child-frame coordinates in the root viewport: normalize DIP `x`/`y` by zoom exactly once in the main
+bridge, then anchor with the resulting renderer CSS pixels. Keep the original `frame` reference,
+add no iframe offset or coordinate heuristic, and keep the pointer menu portal under `document.body`.
+
+Cover catalog/recipe/binding resolution and target lifecycle with unit tests. For iframe changes,
+also use a real Playwright right-click at non-100% Electron zoom and verify passthrough; a synthetic
+`webContents.emit()` event is not sufficient as the only regression test.
+
+### Tooltip on menu and dialog triggers
+
+Radix `Tooltip.Trigger` opens on **focus** as well as hover, and `DropdownMenu`/`Dialog` return
+focus to their trigger on close. Dismissing the menu by clicking elsewhere therefore reopens the
+tooltip even though the pointer is elsewhere (upstream: radix-ui/primitives#2248; no React-side prop
+exists — `ignoreNonKeyboardFocus` was only merged into Radix Vue).
+
+Guard `TooltipTrigger`'s `onFocus` with a `:focus-visible` check on every `Tooltip` +
+`DropdownMenuTrigger` (or `DialogTrigger`) combination. Keyboard Tab can still expose hints, and
+Radix's composed event handlers skip the internal open logic when the event is default-prevented.
+
+```tsx
+<TooltipTrigger
+  asChild
+  onFocus={(event) => {
+    if (!event.currentTarget.matches(':focus-visible')) event.preventDefault()
+  }}
+>
+```
+
+This guard is a mitigation, not a universal modality proof: Chromium can retain `:focus-visible`
+during pointer-origin modal focus restoration, so that case needs a real-browser regression and
+input-modality handling. Avoid the alternatives: `onCloseAutoFocus={(e) => e.preventDefault()}`
+breaks focus return for keyboard/screen reader users, and fully controlled `open` state is more code
+for the same behavior. Reference implementation: `ConversationPanel.tsx` (composer "+" and
+split-send triggers, commit `b363657fd`, PR #798).
 
 ### Tabs / ToggleGroup
 
@@ -1262,6 +1310,37 @@ expanded state and controls the diagnostic region; the copy action belongs in th
 and appears only while expanded. Keep diagnostics selectable, keyboard-scrollable, and bounded in
 height. Report copy success inline and copy failures next to the diagnostic text. The error summary's
 alert region excludes the diagnostic payload so opening it does not announce the entire JSON blob.
+
+### ErrorNotice API
+
+`src/renderer/src/components/error-notice.tsx` is the generic error facade over `Notice`. Optional
+presentation props are `fullPage`, `inline`, `role`, `level`, `content`, `children`,
+`diagnosticsLabel`, and `dismissButton`. Levels are `info`, `success`, `warning`, and `error`; an
+explicit level overrides the legacy tone. Other sections render only when provided:
+
+- `icon` + `tone` — `teal` (update the app), `amber` (transient / retryable), `red` (data or
+  installation integrity). Tones resolve to the `status-info` / `status-warning` /
+  `status-failure` token families registered in `main.css`; do not reintroduce inline
+  `oklch()`/hex values.
+- `title`, `description`, `errorCode`
+- `help` — `{ whyLabel, why, howLabel, how }`
+- `issueLink` — `{ label, tooltip, onClick }`
+- `secondaryButton` / `primaryButton` — `{ label, onClick, disabled?, loading? }`; `loading` shows
+  a spinner and disables the button.
+
+The component holds no user-visible copy of its own. Consumers include `DatabaseStartupGate`,
+Settings, previews, and conversation recovery.
+
+### Startup issue drafts
+
+`src/renderer/src/lib/startup-issue.ts` provides:
+
+- `buildStartupIssueUrl(error, diagnostics?)` — GitHub `issues/new` URL with a prefilled title and
+  body (What happened / Environment / Steps to reproduce / Error stack). Oversized stacks are
+  trimmed by binary search against the real percent-encoded URL length (~7800-char budget).
+- `StartupIssueDialog` owns the editable diagnostics preview and exact-payload consent. Keep the
+  external GitHub link disabled until the user has reviewed the current URL; editing diagnostics
+  invalidates prior consent.
 
 ## Clickable Area Guidelines
 

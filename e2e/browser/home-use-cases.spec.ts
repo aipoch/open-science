@@ -425,7 +425,13 @@ test('downloads inside the detail dialog and keeps cancellation and progress on 
   await expect(dialog.getByRole('progressbar')).toHaveCount(0)
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(card.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '35')
+  const otherCase = page.getByRole('article').nth(1).getByRole('button').first()
+  await otherCase.click()
+  await expect(dialog.getByRole('button', { name: 'Importing another case' })).toBeDisabled()
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await card.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await otherCase.click()
+  await expect(dialog.getByRole('button', { name: 'Import', exact: true })).toBeEnabled()
 })
 
 test('continues the existing import from the card at project selection and confirmation', async ({

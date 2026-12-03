@@ -2,7 +2,6 @@ import type {
   BackgroundResultDelivery,
   ProjectBackgroundActivityChangedEvent
 } from '../../shared/background-result-delivery'
-import type { JobSummary } from '../../shared/compute'
 import { createAcpRuntime } from '../acp/runtime-composition'
 import {
   shouldPersistSessionAgentConfiguration,
@@ -14,13 +13,14 @@ import { type ApplicationModuleBuilder } from '../application-runtime'
 import { ComputeJobResultDeliveryAdapter } from '../background-result-delivery/compute-adapter'
 import {
   buildAgentResultContinuationPrompt,
-  hasSavedAgentResultContinuation
+  readSavedAgentResultContinuation
 } from '../background-result-delivery/continuation'
 import { NotebookRunResultDeliveryAdapter } from '../background-result-delivery/notebook-adapter'
 import { BackgroundResultDeliveryOwner } from '../background-result-delivery/owner'
 import { BackgroundResultDeliveryRepository } from '../background-result-delivery/repository'
 import {
   resolveBackgroundResultSources,
+  type BackgroundResultOrigin,
   type ResolvedBackgroundResultSource
 } from '../background-result-delivery/source-resolver'
 import { toJobSummary } from '../compute/ipc'
@@ -86,7 +86,8 @@ export async function composeBackgroundResults({
           projectId: group.projectId,
           sessionId: group.sessionId,
           workspaceCwd: '',
-          runIds: group.sources.map(({ sourceId }) => sourceId)
+          runIds: [...group.runIds],
+          deferImages: true
         })
         return state.runs
       },
@@ -105,11 +106,18 @@ export async function composeBackgroundResults({
                   .catch(() => null)
                 return [
                   sourceId,
-                  await toJobSummary(job, host?.displayName ?? job.provider_id, resolveDataRoot())
+                  {
+                    ...(await toJobSummary(
+                      job,
+                      host?.displayName ?? job.provider_id,
+                      resolveDataRoot()
+                    )),
+                    producerRunId: job.producer_run_id
+                  }
                 ] as const
               })
             )
-          ).filter((entry): entry is readonly [string, JobSummary] => entry !== undefined)
+          ).filter((entry) => entry !== undefined)
         )
     })
   const backgroundResultDelivery: BackgroundResultDeliveryOwner = await modules.add(
@@ -135,6 +143,7 @@ export async function composeBackgroundResults({
         text: string
         deliveryIds: readonly string[]
         continuationMessageId: string
+        origin?: BackgroundResultOrigin
       }) => {
         let settleAdmitted!: () => void
         let rejectAdmission!: (error: unknown) => void
@@ -200,11 +209,7 @@ export async function composeBackgroundResults({
               })
             }
             const response = await runtime.sendApplicationPrompt(
-              buildAgentResultContinuationPrompt(session, {
-                sessionId: request.sessionId,
-                text: request.text,
-                continuationMessageId: request.continuationMessageId
-              }),
+              buildAgentResultContinuationPrompt(session, request),
               {
                 kind: 'application',
                 feature: 'background-results',
@@ -230,21 +235,30 @@ export async function composeBackgroundResults({
         })()
         return { admitted, result }
       },
-      isContinuationSaved: async (request: {
-        sessionId: string
-        continuationMessageId: string
-        deliveryIds: readonly string[]
-      }) => {
-        const projectId = await getSessionPersistenceCoordinator().sessionProjectId(
-          request.sessionId
-        )
-        if (!projectId) return false
+      loadContinuation: async (sessionId: string, continuationMessageId: string) => {
+        const projectId = await getSessionPersistenceCoordinator().sessionProjectId(sessionId)
+        if (!projectId) return undefined
         const saved = await getSessionPersistenceCoordinator().loadSessionForContinuation(
           projectId,
-          request.sessionId
+          sessionId
         )
-        const messages = [...(saved.conversationGraph?.messages ?? []), ...saved.messages]
-        return hasSavedAgentResultContinuation(messages, request)
+        const graph = saved.conversationGraph
+        const frame = graph?.frames.find(({ id }) => id === graph.activeFrameId)
+        const segment = graph?.runtimeSegments.findLast(
+          ({ agentFrameId }) => agentFrameId === frame?.id
+        )
+        const messages = [...(graph?.messages ?? []), ...saved.messages]
+        return readSavedAgentResultContinuation(
+          messages,
+          continuationMessageId,
+          frame && segment
+            ? {
+                agentFrameId: frame.id,
+                branchId: frame.activeBranchId,
+                runtimeSegmentId: segment.id
+              }
+            : undefined
+        )
       },
       canStartSessionTurn: (sessionId: string) => {
         const runtime = runtimeRef.current

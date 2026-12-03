@@ -252,14 +252,17 @@ describe('NotebookInputRegistry', () => {
       const dataRoot = getNotebookDataRoot(storageRoot!, request.projectId, request.appSessionId)
       const workingPath = join(dataRoot, input!.notebookPath)
       const originalPath = join(storageRoot!, storageKey)
-      const original = await stat(originalPath)
-      const working = await stat(workingPath)
+      const original = await stat(originalPath, { bigint: true })
+      const working = await stat(workingPath, { bigint: true })
+      // The worker can share an upload only when its numeric identity survives transport.
+      const maxSafeId = BigInt(Number.MAX_SAFE_INTEGER)
+      const canShareUpload = original.dev <= maxSafeId && original.ino <= maxSafeId
       expect([working.dev, working.ino]).not.toEqual([original.dev, original.ino])
       await expect(
         stat(getNotebookInputRoot(storageRoot!, request.projectId, request.appSessionId))
       ).rejects.toMatchObject({ code: 'ENOENT' })
       await registry.registerTurn({ ...request, promptMessageId: 'prompt-2' })
-      expect((await stat(workingPath)).ino).toBe(working.ino)
+      expect((await stat(workingPath, { bigint: true })).ino).toBe(working.ino)
       const location = getNotebookFileEvidenceLocation(
         storageRoot!,
         request.projectId,
@@ -306,10 +309,7 @@ describe('NotebookInputRegistry', () => {
         )
         const evidencePath = join(storageRoot!, sidecar.relations[0].generation.contentStorageKey)
         evidencePaths.push(evidencePath)
-        const evidence = await stat(evidencePath)
-        expect([evidence.dev, evidence.ino]).toEqual([original.dev, original.ino])
       }
-      // Count physical identities, not the number of activity names or their logical sizes.
       const poolPath = join(
         storageRoot!,
         'execution-file-evidence',
@@ -317,17 +317,17 @@ describe('NotebookInputRegistry', () => {
         'blobs',
         `sha256-${checksum(content)}`
       )
-      const uniqueBytes = new Map<string, number>()
-      for (const path of [originalPath, workingPath, poolPath, ...evidencePaths]) {
-        const file = await stat(path)
-        uniqueBytes.set(`${file.dev}:${file.ino}`, file.size)
+      const pool = await stat(poolPath, { bigint: true })
+      expect(pool.dev === original.dev && pool.ino === original.ino).toBe(canShareUpload)
+      expect([pool.dev, pool.ino]).not.toEqual([working.dev, working.ino])
+      for (const path of evidencePaths) {
+        const evidence = await stat(path, { bigint: true })
+        expect([evidence.dev, evidence.ino]).toEqual([pool.dev, pool.ino])
       }
-      expect([...uniqueBytes.values()].reduce((sum, size) => sum + size, 0)).toBe(
-        2 * content.length
-      )
       await chmod(workingPath, 0o644)
       await writeFile(workingPath, 'changed working input')
       await expect(readFile(originalPath, 'utf8')).resolves.toBe(content)
+      await expect(readFile(poolPath, 'utf8')).resolves.toBe(content)
       if (cleanup === 'unlink') {
         await rm(originalPath)
         for (const path of evidencePaths)
@@ -341,11 +341,13 @@ describe('NotebookInputRegistry', () => {
         expect(await client!.uploadVersion.count()).toBe(0)
         await expect(stat(originalPath)).rejects.toMatchObject({ code: 'ENOENT' })
         for (const path of [poolPath, ...evidencePaths]) {
-          expect((await stat(path)).size).toBe(0)
+          expect((await stat(path)).size).toBe(canShareUpload ? 0 : content.length)
         }
       }
       await deleteWorkingFileEvidenceProject(storageRoot!, request.projectId)
-      await expect(stat(poolPath)).rejects.toMatchObject({ code: 'ENOENT' })
+      for (const path of [poolPath, ...evidencePaths]) {
+        await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' })
+      }
       await expect(readFile(workingPath, 'utf8')).resolves.toBe('changed working input')
     }
   )

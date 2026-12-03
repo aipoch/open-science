@@ -79,9 +79,12 @@ type NotebookRpcConnection = LocalRpcTransport & {
   // must not revoke a newer token issued under the same stable app Session id.
   release?: () => void
   // Main-only preparation fence. The returned owner callback activates only this concrete token.
-  deferExecution?: () => () => void
+  deferExecution?: () => (intent?: NotebookExecutionIntent) => void
   // Main-only activation of the connection already installed by session/new or resume.
-  prepareInitialExecution?: (intent: NotebookExecutionIntent) => { commit(): void; release(): void }
+  prepareInitialExecution?: (
+    intent: NotebookExecutionIntent,
+    preserveSessionIntent?: boolean
+  ) => { commit(intent?: NotebookExecutionIntent): void; release(): void }
 }
 
 type NotebookMcpEnvironment = NotebookRpcConnection &

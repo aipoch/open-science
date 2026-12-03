@@ -356,7 +356,9 @@ export const UseCaseCarousel = ({
                 ? t('Verifying download…')
                 : t('Downloading {{percent}}%', { percent })
             : t('Importing…')
-        : t('Import')
+        : pending || (operationActive && useCaseSlug)
+          ? t('Importing another case')
+          : t('Import')
     return (
       <>
         <Button

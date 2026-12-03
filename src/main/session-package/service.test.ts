@@ -5824,6 +5824,13 @@ it.each([false, true])(
     try {
       await exporter.exportTo({ projectId: 'project-1', sessionId: 'session-1' }, archive)
       await expect(importer.inspect(archive)).resolves.toMatchObject({ title: 'Research' })
+      if (withArtifact) {
+        const root = importer.packageTemporaryRoot
+        const seed = (await readdir(root)).find((name) =>
+          name.startsWith('open-science-package-validation-seed-')
+        )!
+        await fsPromises.utimes(join(root, seed), new Date(0), new Date(0))
+      }
       const imported = await importer.importFrom(archive)
       expect(
         await readFile(
