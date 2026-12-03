@@ -69,7 +69,7 @@ const states: Record<string, readonly string[]> = {
   ],
   cause: ['app-restart', 'cancelled', 'connection-lost'],
   originBindingState: ['root', 'validated', 'legacy-unavailable'],
-  toolDisposition: ['declined', 'permission-closed'],
+  toolDisposition: ['declined', 'permission-closed', 'cancelled'],
   agentFrameworkId: AGENT_FRAMEWORK_ID_VALUES,
   frameworkId: AGENT_FRAMEWORK_ID_VALUES,
   previousFrameworkId: AGENT_FRAMEWORK_ID_VALUES,
