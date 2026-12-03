@@ -16,7 +16,6 @@ import {
   readFile,
   readdir,
   rename,
-  rm,
   writeFile
 } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -317,17 +316,6 @@ const toolResult = (name, result, { allowToolError = false } = {}) => {
 }
 
 const frameworkServerName = (name) => name.replaceAll('-', '_')
-
-const delegatedArtifactHandoff = async (mcpServers) => {
-  const currentRunFile = mcpServers
-    .flatMap((server) => server.env ?? [])
-    .find((entry) => entry.name === 'OPEN_SCIENCE_ARTIFACT_CURRENT_RUN_FILE')?.value
-  if (!currentRunFile) return {}
-  const executionId = await readFile(currentRunFile, 'utf8')
-    .then((content) => JSON.parse(content).executionId)
-    .catch(() => undefined)
-  return { artifactCurrentRunFile: currentRunFile, artifactExecutionId: executionId }
-}
 
 const submitReviewerPass = async (sessionId, prompt = '') => {
   const server = sessionRoutes
@@ -683,6 +671,9 @@ const planRecoveryJourney = async (context, prompt) => {
       content: { type: 'text', text }
     })
   if (prompt.includes('Continue the interrupted turn from where it stopped.')) {
+    const result = controlResultValue(
+      await executeControlCode(sessionId, 'return { value: 6 * 7 }')
+    )
     await notify({
       sessionUpdate: 'tool_call',
       toolCallId: 'e2e-plan-recovery-continued',
@@ -696,7 +687,7 @@ const planRecoveryJourney = async (context, prompt) => {
       toolCallId: 'e2e-plan-recovery-continued',
       status: 'completed'
     })
-    await say('Plan recovery: continued the pending execution without repeating the checkpoint.')
+    await say(`Plan recovery: Notebook returned ${result.value} after Resume.`)
     return { stopReason: 'end_turn' }
   }
   if (prompt.includes('The user rejected the pending Session Plan.')) {
@@ -704,6 +695,9 @@ const planRecoveryJourney = async (context, prompt) => {
     return { stopReason: 'end_turn' }
   }
   if (prompt.includes('The user approved the pending Session Plan.')) {
+    const result = controlResultValue(
+      await executeControlCode(sessionId, 'return { value: 6 * 6 }')
+    )
     await notify({
       sessionUpdate: 'tool_call',
       toolCallId: 'e2e-plan-recovery-checkpoint',
@@ -725,7 +719,7 @@ const planRecoveryJourney = async (context, prompt) => {
       status: 'in_progress',
       rawInput: { checkpoint: 'after-completed-tool' }
     })
-    await say('Plan recovery: the checkpoint is complete and execution is running; ready for Stop.')
+    await say(`Plan recovery: Notebook returned ${result.value} before Stop.`)
     await waitForSessionCancellation(sessionId)
     return { stopReason: 'cancelled' }
   }
@@ -789,49 +783,13 @@ const planRecoveryJourney = async (context, prompt) => {
   throw new Error('The Plan regression fixture expected an explicit review decision.')
 }
 
-const captureDelegatedHandoff = async (sessionId, task) => {
-  const captureRoot = process.env.OPEN_SCIENCE_E2E_HANDOFF_CAPTURE_ROOT
-  if (!captureRoot) throw new Error('The delegated handoff capture root is unavailable.')
-  const route = sessionRoutes.get(sessionId)
-  const currentRunFile = route?.artifactCurrentRunFile
-  if (!currentRunFile)
-    throw new Error('The delegated Artifact handoff was not routed to the Agent.')
-  await mkdir(captureRoot, { recursive: true })
-  const delegateName = task.includes(DELEGATED_BRANCH_B_TASK_TWO)
-    ? DELEGATED_BRANCH_B_NAME_TWO
-    : task.includes(DELEGATED_BRANCH_B_TASK)
-      ? DELEGATED_BRANCH_B_NAME
-      : task.includes(DELEGATED_BRANCH_A_TASK)
-        ? DELEGATED_BRANCH_A_NAME
-        : task.includes(DELEGATED_WAIT_TASK_TWO)
-          ? DELEGATED_WAIT_NAME_TWO
-          : task.includes(DELEGATED_WAIT_TASK)
-            ? DELEGATED_WAIT_NAME
-            : task
-  const captureKey = Buffer.from(delegateName).toString('base64url')
-  const sabotagePlan = join(captureRoot, `${captureKey}.sabotage`)
-  const shouldSabotage = await readFile(sabotagePlan, 'utf8')
-    .then(() => true)
-    .catch(() => false)
-  if (!shouldSabotage) return
-  await rm(sabotagePlan, { force: true })
-  await writeFile(
-    join(captureRoot, `${captureKey}.json`),
-    JSON.stringify({ executionId: route.artifactExecutionId, handoffPath: currentRunFile })
-  )
-}
-
 const captureProviderPrompt = async (sessionId, prompt) => {
   const captureRoot = process.env.OPEN_SCIENCE_E2E_HANDOFF_CAPTURE_ROOT
   if (!captureRoot) return
   await mkdir(captureRoot, { recursive: true })
   await appendFile(
     join(captureRoot, 'provider-prompts.jsonl'),
-    `${JSON.stringify({
-      sessionId,
-      role: sessionRoutes.get(sessionId)?.artifactCurrentRunFile ? 'delegate' : 'main',
-      prompt
-    })}\n`,
+    `${JSON.stringify({ sessionId, prompt })}\n`,
     'utf8'
   )
 }
@@ -1787,8 +1745,7 @@ if (process.argv.includes('--version')) {
       sessionRoutes.set(sessionId, {
         cwd: context.params.cwd,
         createGateClosedFile,
-        mcpServers,
-        ...(await delegatedArtifactHandoff(mcpServers))
+        mcpServers
       })
       return { sessionId, configOptions: inlineThinkingModelOptions() }
     })
@@ -1800,8 +1757,7 @@ if (process.argv.includes('--version')) {
       const mcpServers = context.params.mcpServers ?? []
       sessionRoutes.set(context.params.sessionId, {
         cwd: context.params.cwd,
-        mcpServers,
-        ...(await delegatedArtifactHandoff(mcpServers))
+        mcpServers
       })
       return {}
     })
@@ -2125,10 +2081,6 @@ if (process.argv.includes('--version')) {
       }
 
       if (prompt.includes(DELEGATED_WAIT_MARKER)) {
-        await captureDelegatedHandoff(
-          context.params.sessionId,
-          prompt.includes(DELEGATED_BRANCH_B_TASK_TWO) ? DELEGATED_BRANCH_B_TASK_TWO : prompt
-        )
         await waitForSessionCancellation(context.params.sessionId)
         return { stopReason: 'cancelled' }
       }
@@ -3126,17 +3078,27 @@ if (process.argv.includes('--version')) {
           })
           reply = 'Background execution submitted.'
         } else if (prompt.includes('Verify SSH background completion delivery.')) {
-          const providerId = `ssh:${process.env.COMPUTE_TEST_SSH_ALIAS}`
           await withMcpClient(context.params.sessionId, 'open-science-notebook', async (client) => {
-            toolResult(
-              'repl_execute',
-              await client.callTool({
-                name: 'repl_execute',
-                arguments: {
-                  code: `console.log(JSON.stringify(await host.compute.create(${JSON.stringify(providerId)}).submitJob('background-completion-e2e', "sleep 3; printf 'background-completion-e2e\\n'", { timeoutSeconds: 30 })))`
-                }
-              })
+            const submitted = controlResultValue(
+              toolResult(
+                'repl_execute',
+                await client.callTool({
+                  name: 'repl_execute',
+                  arguments: {
+                    code: `
+                    const hosts = await host.compute.listHosts();
+                    if (hosts.length !== 1) throw new Error('Expected one enabled SSH test host');
+                    return await host.compute.create(hosts[0].provider_id).submitJob(
+                      'background-completion-e2e',
+                      "sleep 3; printf 'background-completion-e2e\\n'",
+                      { timeoutSeconds: 30 }
+                    );
+                  `
+                  }
+                })
+              )
             )
+            if (!submitted?.job_id) throw new Error('SSH background submission has no job ID')
           })
           reply = 'Background execution submitted.'
         } else if (prompt.includes('Verify background completion delivery.')) {

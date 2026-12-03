@@ -173,6 +173,7 @@ export type SessionCapabilityNotebookOptions = {
     projectId: string
     memoryTools: boolean
     executionIntent?: NotebookExecutionIntent
+    preserveSessionIntent?: boolean
   }) => Promise<NotebookRpcConnection>
   registerSessionAlias?: (aliasSessionId: string, sessionId: string) => void
   releaseSessionCapabilities?: (sessionId: string, capabilityTokens: readonly string[]) => void
@@ -566,20 +567,24 @@ export class AcpSessionCapabilityOwner {
         const skillServer = servers.find((server) => server.name === SKILL_RUNTIME_MCP_SERVER_NAME)
         if (skillServer && isOwnedSkillRuntimeAcpServer(skillServer)) ownedSkillServer = skillServer
 
-        if (
-          (!request.framework.acceptsStdioMcp || built.descriptor.transport === 'http') &&
-          ownedSkillServer &&
-          servers.includes(ownedSkillServer)
-        ) {
+        // The Skill loader is a stdio Node process per Session. Whenever the in-process host is
+        // available, serve it from there instead: the framework already accepts HTTP MCP servers
+        // (the built-in tools use the same host), and no Session tool then needs its own process.
+        // Without the host it stays stdio, which only a framework that spawns stdio MCP can use.
+        if (ownedSkillServer && servers.includes(ownedSkillServer)) {
           const host = this.options.mcpHttpHost
-          if (!host) throw new Error('Skill HTTP host is unavailable')
-          const converted = host.registerSkillRuntime(ownedSkillServer)
-          skillRuntimeRoutingId = converted.routingId
-          skillRuntimeRelease?.()
-          skillRuntimeRelease = converted.release
-          servers = servers.map((server) =>
-            server === ownedSkillServer ? converted.server : server
-          )
+          if (!host && !request.framework.acceptsStdioMcp) {
+            throw new Error('Skill HTTP host is unavailable')
+          }
+          if (host) {
+            const converted = host.registerSkillRuntime(ownedSkillServer)
+            skillRuntimeRoutingId = converted.routingId
+            skillRuntimeRelease?.()
+            skillRuntimeRelease = converted.release
+            servers = servers.map((server) =>
+              server === ownedSkillServer ? converted.server : server
+            )
+          }
         }
 
         const modelFacingNames = [...built.descriptor.modelFacingMcpServerNames, ...addedNames]
@@ -1678,13 +1683,14 @@ export class AcpSessionCapabilityOwner {
     projectId: string
     cwd: string
     executionIntent: NotebookExecutionIntent
+    preserveSessionIntent?: boolean
   }): Promise<{
     mcpServers: readonly McpServer[]
     providerRefreshRequired: boolean
-    commit(): void
+    commit(intent?: NotebookExecutionIntent): void
     release(): void
   }> {
-    const { appSessionId, projectId, cwd, executionIntent } = request
+    const { appSessionId, projectId, cwd, executionIntent, preserveSessionIntent } = request
     const previous = this.mcpServers.get(appSessionId)
     const old = previous?.servers.find(
       (server) => canonicalAppMcpServerName(server.name) === NOTEBOOK_MCP_SERVER_NAME
@@ -1695,24 +1701,24 @@ export class AcpSessionCapabilityOwner {
       throw new Error('Notebook capability is unavailable.')
     const initial = this.initialNotebookConnections.get(appSessionId)
     if (initial?.prepareInitialExecution) {
-      const preparation = initial.prepareInitialExecution(executionIntent)
+      const preparation = initial.prepareInitialExecution(executionIntent, preserveSessionIntent)
       return {
         mcpServers: previous.servers,
         providerRefreshRequired: false,
-        commit: () => {
+        commit: (intent = executionIntent) => {
           if (
             this.initialNotebookConnections.get(appSessionId) !== initial ||
             this.mcpServers.get(appSessionId) !== previous
           )
             throw new Error('Notebook execution preparation was superseded.')
-          preparation.commit()
-          this.notebookIntents.set(appSessionId, executionIntent)
+          preparation.commit(intent)
+          this.notebookIntents.set(appSessionId, intent)
         },
         release: preparation.release
       }
     }
     let connection: NotebookRpcConnection | undefined
-    let commitExecution: (() => void) | undefined
+    let commitExecution: ((intent?: NotebookExecutionIntent) => void) | undefined
     let rollbackHttpRoute: (() => void) | undefined
     try {
       const environment = await this.buildNotebookEnvironment(
@@ -1727,7 +1733,8 @@ export class AcpSessionCapabilityOwner {
         },
         (await this.options.wslSetupSessions?.isBound(appSessionId)) === true,
         executionIntent,
-        this.delegateContexts.get(appSessionId)
+        this.delegateContexts.get(appSessionId),
+        preserveSessionIntent
       )
       if (!environment || !connection) throw new Error('Notebook capability is unavailable.')
       const ownedConnection = connection
@@ -1746,7 +1753,10 @@ export class AcpSessionCapabilityOwner {
         const host = this.options.mcpHttpHost
         if (!host) throw new Error('Notebook HTTP host is unavailable.')
         const { token } = await host.ensureStarted()
-        rollbackHttpRoute = host.registerNotebook(routingId, environment)
+        rollbackHttpRoute = host.registerNotebook(routingId, {
+          ...environment,
+          memoryTools: notebook.memoryTools ?? true
+        })
         replacement = {
           type: 'http',
           name: old.name,
@@ -1761,11 +1771,11 @@ export class AcpSessionCapabilityOwner {
       return {
         mcpServers,
         providerRefreshRequired: true,
-        commit: () => {
+        commit: (intent = executionIntent) => {
           if (finalized) throw new Error('Notebook capability refresh is already finalized.')
           if (this.mcpServers.get(appSessionId) !== previous)
             throw new Error('Notebook capability refresh was superseded.')
-          commitExecution?.()
+          commitExecution?.(intent)
           const oldToken = this.notebookTokens.get(appSessionId)
           const tokens = this.sessionCapabilityTokens.get(appSessionId) ?? []
           this.sessionCapabilityTokens.set(appSessionId, [
@@ -1773,7 +1783,7 @@ export class AcpSessionCapabilityOwner {
             ownedConnection.token
           ])
           this.notebookTokens.set(appSessionId, ownedConnection.token)
-          this.notebookIntents.set(appSessionId, executionIntent)
+          this.notebookIntents.set(appSessionId, intent)
           this.mcpServers.set(appSessionId, {
             ...previous,
             servers: mcpServers,
@@ -1913,7 +1923,8 @@ export class AcpSessionCapabilityOwner {
     onConnection?: (connection: NotebookRpcConnection) => void,
     wslSetupEnabled = false,
     executionIntent?: NotebookExecutionIntent,
-    delegate?: DelegateSessionContext
+    delegate?: DelegateSessionContext,
+    preserveSessionIntent?: boolean
   ): Promise<NotebookMcpEnvironment | undefined> {
     if (!this.options.notebook || !routingId) return undefined
     if (!this.options.notebook.getRpcConnection) {
@@ -1929,7 +1940,8 @@ export class AcpSessionCapabilityOwner {
           sessionId: routingId,
           projectId: projectId,
           memoryTools,
-          ...(executionIntent ? { executionIntent } : {})
+          ...(executionIntent ? { executionIntent } : {}),
+          ...(preserveSessionIntent ? { preserveSessionIntent } : {})
         })
     onConnection?.(connection)
     return {

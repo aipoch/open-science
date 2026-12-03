@@ -24,7 +24,7 @@ export const APP = {
     githubApi: `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}`,
     githubIssues: `${GITHUB_REPO_URL}/issues`,
     githubFeedback: `${GITHUB_REPO_URL}/issues/new?template=feature_request.yml`,
-    discord: 'https://discord.gg/85dKfuGM9',
+    discord: 'https://discord.gg/zxQAYjReRv',
     x: 'https://x.com/aipoch_ai'
   },
   copyright: '© 2026 AIPOCH',

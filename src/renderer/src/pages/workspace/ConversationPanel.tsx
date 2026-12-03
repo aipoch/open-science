@@ -1,4 +1,5 @@
 import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
+import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
 import { useImageComposerHost } from './image-edit/image-composer-bridge'
 import { imageEditorScope } from './image-edit/image-editor-state'
 import { usePromptOptimization } from './composer/use-prompt-optimization'
@@ -26,7 +27,9 @@ import {
   pendingWorkspaceElicitations,
   useWorkspaceElicitationFailures
 } from '@/lib/acp/useWorkspaceElicitation'
+import { useDesktopRuntimeRecoveryStore } from '@/stores/desktop-runtime-recovery-store'
 import { useWorkspaceOperationErrors } from '@/lib/acp/workspace-operation-error'
+import { checkWorkspaceSendStatus } from '@/lib/session-persistence/session-persistence'
 import {
   PackageExportProgressButton,
   PackageOperationIndicator
@@ -968,7 +971,9 @@ const ConversationPanel = ({
   )
   const promptId =
     run?.promptMessageId ?? activeSession?.messages.findLast(({ role }) => role === 'user')?.id
+  const preparingMessage = view.sendPreparing ? optimisticMessage : undefined
   if (run) runTargets.push(JSON.stringify(['run', run.promptMessageId, run.startedAt]))
+  else if (preparingMessage) runTargets.push(preparingMessage.id)
   else if (
     conversation.runtimeInteractionInFlight ||
     activeSession?.status === 'running' ||
@@ -1107,15 +1112,59 @@ const ConversationPanel = ({
       ? state.failures?.[activeSession.id]
       : undefined
   )
+  // An acknowledged first send belongs to the durable conversation, not its draft placeholder.
+  const confirmedDestination = activeSession?.isPending
+    ? operationFailure?.acceptedSessionId
+    : undefined
+  const openedDestination = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (!confirmedDestination || !openSourceSession) {
+      openedDestination.current = undefined
+      return
+    }
+    if (openedDestination.current === confirmedDestination) return
+    openedDestination.current = confirmedDestination
+    openSourceSession(confirmedDestination)
+  }, [confirmedDestination, openSourceSession])
+  const sendCheck = operationFailure?.sendCheck
+  const displaySessionId = activeSession?.id
+  const runtimePhase = useDesktopRuntimeRecoveryStore((state) => state.phase)
+  const runtimeEpoch = useDesktopRuntimeRecoveryStore((state) => state.epoch)
+  const [finishedCheck, setFinishedCheck] = useState<{
+    check: typeof sendCheck
+    epoch: number
+  }>()
+  useEffect(() => {
+    if (!sendCheck || !displaySessionId || runtimePhase !== 'connected') return
+    let current = true
+    void checkWorkspaceSendStatus(displaySessionId, sendCheck)
+      .catch(() => {
+        // A failed read leaves the send unconfirmed and the read-only action available.
+      })
+      .finally(() => {
+        if (current) setFinishedCheck({ check: sendCheck, epoch: runtimeEpoch })
+      })
+    return () => {
+      current = false
+    }
+  }, [displaySessionId, sendCheck, runtimePhase, runtimeEpoch])
+  const checkingSend =
+    sendCheck &&
+    (runtimePhase === 'reconnecting' ||
+      runtimePhase === 'reconciling' ||
+      runtimePhase === 'disconnected' ||
+      (runtimePhase === 'connected' &&
+        (finishedCheck?.check !== sendCheck || finishedCheck.epoch !== runtimeEpoch)))
   const optimizationProjectId = useNavigationStore((state) => state.activeProjectId)
   const promptOptimizationModel = useSettingsStore((state) => state.promptOptimizationModel)
-  const labStateExpired = useSettingsStore((state) => state.lab?.state === 'expired')
+  const teamStateExpired = useSettingsStore((state) => state.team?.state === 'expired')
   const providers = useSettingsStore((state) => state.providers)
-  const labSignInExpired =
-    labStateExpired &&
+  const teamSignInExpired =
+    teamStateExpired &&
     Boolean(
       modelConfiguration?.providerId &&
-      providers.find((provider) => provider.id === modelConfiguration.providerId)?.type === 'lab'
+      providers.find((provider) => provider.id === modelConfiguration.providerId)?.type ===
+        TEAM_PROVIDER_TYPE
     )
   const optimizationModelConfiguration =
     promptOptimizationModel.mode === 'fixed'
@@ -1147,7 +1196,7 @@ const ConversationPanel = ({
   const fileDropError = fileMentionDrop.error ? t('Could not resolve file version.') : undefined
   const composerNotices = useComposerNotices({
     sessionId: activeSession?.id,
-    authenticationResolved: !labSignInExpired && view.authenticationRecovery?.required === false,
+    authenticationResolved: !teamSignInExpired && view.authenticationRecovery?.required === false,
     compacting: activeSession?.compacting,
     turn: isImported ? undefined : currentTurnOutcome,
     recovery: showSessionRecovery ? (sessionRecovery ?? {}) : undefined,
@@ -1184,7 +1233,12 @@ const ConversationPanel = ({
       {
         id: 'action',
         code: actionErrorCode,
-        message: attachmentNotice && actionError === composerError ? undefined : actionError,
+        message:
+          checkingSend ||
+          operationFailure?.acceptedSessionId ||
+          (attachmentNotice && actionError === composerError)
+            ? undefined
+            : actionError,
         failure: operationFailure ?? (actionError === composerError ? composerFailure : undefined),
         detail:
           operationDiagnostic?.message === actionError ? operationDiagnostic.detail : undefined,
@@ -1231,20 +1285,20 @@ const ConversationPanel = ({
         blocksSend: true
       },
       {
-        id: 'lab-auth-expired',
-        message: labSignInExpired ? t('Lab sign-in expired. Sign in again.') : undefined,
+        id: 'team-auth-expired',
+        message: teamSignInExpired ? t('team sign-in expired. Sign in again.') : undefined,
         blocksSend: true,
-        ...(labSignInExpired
+        ...(teamSignInExpired
           ? {
               summary: {
                 title: t('Model provider error'),
-                description: t('Lab sign-in expired. Sign in again.')
+                description: t('team sign-in expired. Sign in again.')
               },
               failure: {
                 category: 'configuration' as const,
                 reason: 'configuration/auth-failed' as const,
                 diagnostics: {},
-                responseMessage: t('Lab sign-in expired. Sign in again.')
+                responseMessage: t('team sign-in expired. Sign in again.')
               }
             }
           : {})
@@ -1488,6 +1542,7 @@ const ConversationPanel = ({
     }
   }, [canEditDraft, ordinaryComposerBlocked])
   const rootTurnBusy = Boolean(
+    preparingMessage ||
     conversation.runtimeInteractionInFlight ||
     blockingInteraction ||
     actionability?.activity === 'running' ||
@@ -1542,6 +1597,14 @@ const ConversationPanel = ({
     await submissions.submitResume(activeSession.id, () => onRecoverCodexSession(action))
   }
 
+  const deliveryOwnsStorageNotice =
+    persistenceBlocked &&
+    Boolean(sendCheck) &&
+    persistenceIssue?.sessionId === sendCheck?.sessionId &&
+    (persistenceIssue?.kind === 'storage' || persistenceIssue?.kind === 'connection') &&
+    (checkingSend ||
+      (composerNotices.notices[0]?.operation === 'action' &&
+        Boolean(sessionTools.reviewPersistence)))
   const noticeHandlers: NoticeActionHandlers = {
     'restore-codex-transport': {
       available: () => !isRemoteWebSurface(),
@@ -1551,6 +1614,37 @@ const ConversationPanel = ({
     'continue-with-current-setup': {
       run: () => handleCodexRecovery('continue-with-current-setup'),
       disabled: () => codexRecoveryBlocked
+    },
+    'review-storage': {
+      available: (notice) =>
+        notice.operation === 'action' &&
+        !checkingSend &&
+        Boolean(
+          deliveryOwnsStorageNotice ||
+          (activeSession?.isPending && sendCheck && sessionTools.reviewPersistence)
+        ),
+      run: () => sessionTools.reviewPersistence?.()
+    },
+    'check-send': {
+      available: (notice) => notice.operation === 'action' && Boolean(sendCheck),
+      disabled: () => Boolean(checkingSend) || runtimePhase !== 'connected',
+      run: () =>
+        displaySessionId && sendCheck
+          ? checkWorkspaceSendStatus(displaySessionId, sendCheck)
+          : undefined
+    },
+    'send-again': {
+      available: (notice) =>
+        notice.operation === 'action' &&
+        operationFailure?.reason === 'internal/payload-prompt-not-sent',
+      disabled: () =>
+        !canEditDraft ||
+        !effectiveCanSend ||
+        authenticationRequired ||
+        ordinaryComposerBlocked ||
+        persistenceBlocked ||
+        submitMode === 'queue',
+      run: () => handleSubmit()
     },
     resume: {
       run: () => handleResume(),
@@ -1595,8 +1689,8 @@ const ConversationPanel = ({
     },
     'open-provider-settings': {
       run: (notice) => {
-        if (labSignInExpired) {
-          openSettingsToPanel('lab')
+        if (teamSignInExpired) {
+          openSettingsToPanel('team')
           return
         }
         if (notice.failure.reason === 'configuration/auth-failed' && view.authenticationRecovery)
@@ -1606,8 +1700,8 @@ const ConversationPanel = ({
             .getState()
             .providers.find((provider) => provider.id === modelConfiguration?.providerId)
           openSettingsToPanel(
-            failedProvider?.type === 'lab'
-              ? 'lab'
+            failedProvider?.type === TEAM_PROVIDER_TYPE
+              ? 'team'
               : notice.failure.reason === 'configuration/claude-cli' ||
                   notice.failure.reason === 'configuration/codex-cli' ||
                   notice.failure.reason === 'configuration/codex-adapter'
@@ -2160,7 +2254,7 @@ const ConversationPanel = ({
                   handlers={noticeHandlers}
                   onDismiss={composerNotices.dismiss}
                   persistence={
-                    persistenceBlocked
+                    persistenceBlocked && !deliveryOwnsStorageNotice
                       ? {
                           role: persistenceChecking ? 'status' : 'alert',
                           level: persistenceChecking ? 'info' : 'error',
@@ -2673,12 +2767,13 @@ const ConversationPanel = ({
                                 context={activeSession.runtimeContext}
                               />
                             ) : null}
-                            {pdfContext.bindings.length > 0 ? (
+                            {pdfContext.bindings.length > 0 ||
+                            pdfContext.automaticAttachmentCount > 0 ? (
                               <div
                                 data-testid="pdf-context-bar"
                                 className={composerContextRowClassName}
                               >
-                                {activeSession ? (
+                                {activeSession && pdfContext.bindings.length > 0 ? (
                                   <ReadingContextPicker
                                     projectId={activeSession.projectId}
                                     linkedSources={pdfContext.bindings.flatMap((binding) =>
@@ -2737,7 +2832,7 @@ const ConversationPanel = ({
                                       return (
                                         <span
                                           key={binding.bindingId}
-                                          className="flex min-w-0 max-w-56 shrink items-center rounded-lg bg-bg-200 text-text-100"
+                                          className="flex min-w-0 max-w-56 shrink-0 items-center rounded-lg bg-bg-200 text-text-100"
                                         >
                                           <Tooltip>
                                             <TooltipTrigger asChild>
@@ -2811,98 +2906,85 @@ const ConversationPanel = ({
                                         </span>
                                       )
                                     })}
+                                    {pdfContext.automaticAttachmentCount > 0 ? (
+                                      <div
+                                        data-testid="automatic-reading-suggestion"
+                                        className="flex shrink-0 items-center gap-1 rounded-lg border border-dashed border-primary/40 bg-primary/5 px-1 text-text-100"
+                                      >
+                                        {pdfContext.automaticAttachments.map((attachment) => (
+                                          <Tooltip key={attachment.id}>
+                                            <TooltipTrigger asChild>
+                                              <span
+                                                tabIndex={0}
+                                                className="flex min-w-0 max-w-56 shrink-0 items-center gap-1.5 rounded-md px-1 py-1 focus-visible:keyboard-focus focus-visible:-outline-offset-2"
+                                              >
+                                                <FileTypeIcon
+                                                  name={attachment.name}
+                                                  mimeType="application/pdf"
+                                                  className="size-4 rounded-none border-0 bg-transparent p-0"
+                                                />
+                                                <ExtensionPreservingFileName
+                                                  name={attachment.name}
+                                                  className="min-w-0 text-[12px] font-medium leading-4"
+                                                />
+                                              </span>
+                                            </TooltipTrigger>
+                                            <TooltipContent side="top">
+                                              {attachment.name}
+                                              <p>
+                                                {pdfContext.isPending
+                                                  ? t('Linking PDFs…')
+                                                  : t('{{count}} PDFs will be linked when sent', {
+                                                      count: pdfContext.automaticAttachmentCount,
+                                                      defaultValue_one:
+                                                        '{{count}} PDF will be linked when sent'
+                                                    })}
+                                              </p>
+                                            </TooltipContent>
+                                          </Tooltip>
+                                        ))}
+                                        <span
+                                          role="status"
+                                          className="flex shrink-0 items-center gap-1.5 px-1 text-[11px] leading-4 text-text-300"
+                                        >
+                                          {pdfContext.isPending ? (
+                                            <Loader2
+                                              className="size-3 animate-spin motion-reduce:animate-none"
+                                              aria-hidden="true"
+                                            />
+                                          ) : null}
+                                          {pdfContext.isPending
+                                            ? t('Linking PDFs…')
+                                            : t('Link on send')}
+                                        </span>
+
+                                        <Tooltip>
+                                          <TooltipTrigger asChild>
+                                            <button
+                                              type="button"
+                                              aria-label={t('Keep as attachments')}
+                                              disabled={pdfContext.isPending}
+                                              onClick={dismissAutomaticReading}
+                                              className={cn(
+                                                'flex size-6 shrink-0 items-center justify-center rounded-md text-text-300 hover:bg-bg-200 hover:text-text-000 active:translate-y-px focus-visible:keyboard-focus motion-reduce:active:translate-y-0',
+                                                composerInteractiveTransitionClassName
+                                              )}
+                                            >
+                                              <X
+                                                className="size-3.5"
+                                                strokeWidth={2.2}
+                                                aria-hidden="true"
+                                              />
+                                            </button>
+                                          </TooltipTrigger>
+                                          <TooltipContent side="top">
+                                            {t('Keep as attachments')}
+                                          </TooltipContent>
+                                        </Tooltip>
+                                      </div>
+                                    ) : null}
                                   </TooltipProvider>
                                 </div>
-                              </div>
-                            ) : null}
-                            {pdfContext.automaticAttachmentCount > 0 ? (
-                              <div
-                                data-testid="automatic-reading-suggestion"
-                                className={composerContextRowClassName}
-                              >
-                                <div className="flex h-7 shrink-0 items-center gap-1 px-1.5">
-                                  <BookOpen
-                                    className="size-4 shrink-0 text-primary"
-                                    strokeWidth={2}
-                                    aria-hidden="true"
-                                  />
-                                  <span className="text-[12px] font-medium leading-4 text-text-000">
-                                    {t('Reading')}
-                                  </span>
-                                </div>
-                                <TooltipProvider>
-                                  <div className="flex min-w-0 flex-1 gap-1 overflow-x-auto">
-                                    {pdfContext.automaticAttachments.map((attachment) => (
-                                      <Tooltip key={attachment.id}>
-                                        <TooltipTrigger asChild>
-                                          <span
-                                            tabIndex={0}
-                                            className="flex min-w-0 max-w-56 shrink-0 items-center gap-1.5 rounded-lg bg-bg-200 px-2 py-1 text-text-300 focus-visible:keyboard-focus"
-                                          >
-                                            <FileTypeIcon
-                                              name={attachment.name}
-                                              mimeType="application/pdf"
-                                              className="size-4 rounded-none border-0 bg-transparent p-0"
-                                            />
-                                            <ExtensionPreservingFileName
-                                              name={attachment.name}
-                                              className="min-w-0 text-[12px] font-medium leading-4"
-                                            />
-                                          </span>
-                                        </TooltipTrigger>
-                                        <TooltipContent side="top">
-                                          {attachment.name}
-                                          <p>
-                                            {pdfContext.isPending
-                                              ? t('Linking PDFs…')
-                                              : t('{{count}} PDFs will be linked when sent', {
-                                                  count: pdfContext.automaticAttachmentCount,
-                                                  defaultValue_one:
-                                                    '{{count}} PDF will be linked when sent'
-                                                })}
-                                          </p>
-                                        </TooltipContent>
-                                      </Tooltip>
-                                    ))}
-                                  </div>
-                                </TooltipProvider>
-                                <span
-                                  role="status"
-                                  className="flex shrink-0 items-center gap-1.5 px-1 text-[11px] leading-4 text-text-300"
-                                >
-                                  {pdfContext.isPending ? (
-                                    <Loader2
-                                      className="size-3 animate-spin motion-reduce:animate-none"
-                                      aria-hidden="true"
-                                    />
-                                  ) : null}
-                                  {pdfContext.isPending ? t('Linking PDFs…') : t('Link on send')}
-                                </span>
-                                <TooltipProvider>
-                                  <Tooltip>
-                                    <TooltipTrigger asChild>
-                                      <button
-                                        type="button"
-                                        aria-label={t('Keep as attachments')}
-                                        disabled={pdfContext.isPending}
-                                        onClick={dismissAutomaticReading}
-                                        className={cn(
-                                          'relative flex size-7 shrink-0 items-center justify-center rounded-lg text-text-300 before:absolute before:-inset-2 hover:bg-bg-200 hover:text-text-000 active:translate-y-px focus-visible:keyboard-focus motion-reduce:active:translate-y-0',
-                                          composerInteractiveTransitionClassName
-                                        )}
-                                      >
-                                        <X
-                                          className="size-3.5"
-                                          strokeWidth={2.2}
-                                          aria-hidden="true"
-                                        />
-                                      </button>
-                                    </TooltipTrigger>
-                                    <TooltipContent side="top">
-                                      {t('Keep as attachments')}
-                                    </TooltipContent>
-                                  </Tooltip>
-                                </TooltipProvider>
                               </div>
                             ) : null}
                           </div>

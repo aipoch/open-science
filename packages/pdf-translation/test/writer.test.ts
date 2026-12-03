@@ -5490,6 +5490,21 @@ describe('translated PDF writer', () => {
         allowLinkOmission: true
       })
     ).toBe(true)
+    const navigationPolicy = 'content-first-best-effort' as const
+    expect(
+      writer.valid({ ...input, layout: 'reflow', navigationPolicy, allowLinkOmission: true })
+    ).toBe(true)
+    expect(
+      writer.valid({ ...input, layout: 'reflow', navigationPolicy, allowLinkOmission: false })
+    ).toBe(false)
+    expect(
+      writer.valid({
+        ...input,
+        preserveUnsupported: true,
+        navigationPolicy,
+        allowLinkOmission: true
+      })
+    ).toBe(false)
   })
 
   it('writes a single-page translation after the optional form pass exhausts the worker heap', async () => {
@@ -6290,19 +6305,31 @@ describe('translated PDF writer', () => {
     }
   )
 
-  it('cancels only the owning caller and reaps its worker before resolving', async () => {
-    const owner = lease(),
-      foreign = lease(),
-      writer = new PdfTranslationWriter(entry),
-      input = await fixture()
-    const active = writer.generate(input, owner.lease)
-    writer.cancel(input.id, foreign.lease)
-    owner.release()
-    expect(await active).toBeNull()
-    // The same ID/slot is available after cancellation has resolved.
-    expect(await writer.generate(input, foreign.lease)).toBeInstanceOf(Uint8Array)
-    foreign.release()
-  })
+  it.each(['parent cancel', 'scoped abort'] as const)(
+    'cancels only the owning caller and reaps its worker on %s',
+    async (reason) => {
+      const owner = lease(),
+        foreign = lease(),
+        writer = new PdfTranslationWriter(entry),
+        input = await fixture()
+      const execution = new AbortController()
+      const scoped = {
+        ...owner.lease,
+        owner: owner.lease,
+        signal: AbortSignal.any([owner.lease.signal, execution.signal])
+      }
+      const active = writer.generate(input, scoped)
+      writer.cancel(input.id, foreign.lease)
+      if (reason === 'parent cancel') writer.cancel(input.id, owner.lease)
+      else execution.abort()
+      expect(await active).toBeNull()
+      expect(owner.lease.signal.aborted).toBe(false)
+      // The same ID/slot is available after cancellation has resolved.
+      expect(await writer.generate(input, foreign.lease)).toBeInstanceOf(Uint8Array)
+      owner.release()
+      foreign.release()
+    }
+  )
 
   it('rejects malformed IPC and already-disconnected callers without starting workers', async () => {
     const owner = lease(),

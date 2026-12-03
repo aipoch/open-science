@@ -23,6 +23,7 @@ export type ManagedFileDownloadInput = Readonly<{
   latestVersionId?: string
   latestVersionNumber?: number
   suggestedName: string
+  compactResearchFilm?: true
 }>
 
 export type ManagedFileDownloadController = Readonly<{
@@ -40,7 +41,8 @@ export const useManagedFileDownload = ({
   versionNumber,
   latestVersionId,
   latestVersionNumber,
-  suggestedName
+  suggestedName,
+  compactResearchFilm
 }: ManagedFileDownloadInput): ManagedFileDownloadController => {
   // The object token changes even when navigation later returns to the same request key, so an
   // older completion can never revive Saved/Error state for a newly selected preview identity.
@@ -55,10 +57,12 @@ export const useManagedFileDownload = ({
         versionNumber,
         latestVersionId,
         latestVersionNumber,
-        suggestedName
+        suggestedName,
+        compactResearchFilm
       ])
     }),
     [
+      compactResearchFilm,
       fileId,
       latestVersionId,
       latestVersionNumber,
@@ -119,6 +123,8 @@ export const useManagedFileDownload = ({
     } else {
       request = { source, path, suggestedName }
     }
+
+    if (compactResearchFilm) request.compactResearchFilm = true
 
     const attempt = Symbol('managed-file-save')
     if (resetTimerRef.current !== undefined) window.clearTimeout(resetTimerRef.current)

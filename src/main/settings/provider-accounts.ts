@@ -81,7 +81,7 @@ import {
   CLAUDE_ISOLATED_PROVIDER_ID,
   CLAUDE_SHARED_PROVIDER_ID,
   ENDPOINT_PATHS,
-  LAB_PROVIDER_ID,
+  TEAM_PROVIDER_ID,
   XAI_SUBSCRIPTION_PROVIDER_ID,
   claudeIsolatedProviderIdentity,
   claudeSharedProviderIdentity,
@@ -90,7 +90,7 @@ import {
   isCodexSubscriptionProvider,
   isProviderUsableByFramework,
   subscriptionFrameworks,
-  isLabProvider,
+  isTeamProvider,
   isXaiSubscriptionProvider,
   DEFAULT_ENDPOINT_ORDER,
   preferredEndpoint,
@@ -177,8 +177,8 @@ type ProviderAccountsModuleOptions = {
   claudeIsolatedAuth?: ClaudeIsolatedAuthControllerPort
   claudeSharedAuth?: ClaudeSharedAuthControllerPort
   xaiOAuth?: XaiOAuthControllerPort
-  // The optional Lab account owner; supplies the "signed in" probe without owning provider records.
-  lab?: { isUsable: () => Promise<boolean> }
+  // The optional Team account owner; supplies the "signed in" probe without owning provider records.
+  team?: { isUsable: () => Promise<boolean> }
 }
 type PreparedProvider = {
   provider: StoredProvider
@@ -203,7 +203,7 @@ type TaskProviderDraft = Extract<
 
 const log = createLogger('settings:provider-connection')
 
-const LAB_PROVIDER_MANAGED_MESSAGE = 'The Lab provider is managed in Settings → Lab.'
+const TEAM_PROVIDER_MANAGED_MESSAGE = 'Manage the team provider in Settings → team.'
 
 // Owns durable provider records and every provider-specific validation/authentication lifecycle;
 // executable installation, runtime spawn, live ACP reconnect, and transports remain outside.
@@ -626,7 +626,7 @@ class ProviderAccountsModule {
         authentication:
           provider.type === 'official' || provider.type === 'custom'
             ? 'api'
-            : isLabProvider(provider.type)
+            : isTeamProvider(provider.type)
               ? 'app-managed'
               : 'user-sign-in'
       })),
@@ -959,8 +959,8 @@ class ProviderAccountsModule {
   }
 
   private async prepareProvider(request: UpsertProviderRequest): Promise<PreparedProvider> {
-    if (isLabProvider(request.type) || request.id === LAB_PROVIDER_ID) {
-      throw new Error(LAB_PROVIDER_MANAGED_MESSAGE)
+    if (isTeamProvider(request.type) || request.id === TEAM_PROVIDER_ID) {
+      throw new Error(TEAM_PROVIDER_MANAGED_MESSAGE)
     }
     assertProviderDraftLimits(request)
     const settings = await this.repository.getSettings()
@@ -1417,8 +1417,10 @@ class ProviderAccountsModule {
     scenarioModelHandling?: ProviderDeletionScenarioModelHandling
   ): Promise<void> {
     const settings = await this.repository.getSettings()
-    if (settings.providers.some((provider) => provider.id === id && isLabProvider(provider.type))) {
-      throw new Error(LAB_PROVIDER_MANAGED_MESSAGE)
+    if (
+      settings.providers.some((provider) => provider.id === id && isTeamProvider(provider.type))
+    ) {
+      throw new Error(TEAM_PROVIDER_MANAGED_MESSAGE)
     }
     if (settings.providers.some((provider) => provider.id === id && isXaiRecord(provider))) {
       await this.xai.logout()
@@ -1672,7 +1674,7 @@ class ProviderAccountsModule {
       return result
     }
     if (request.draft) {
-      if (isLabProvider(request.draft.type)) throw new Error(LAB_PROVIDER_MANAGED_MESSAGE)
+      if (isTeamProvider(request.draft.type)) throw new Error(TEAM_PROVIDER_MANAGED_MESSAGE)
       assertProviderDraftLimits(request.draft)
       if (request.draft.type === 'custom') {
         const baseUrlError = getCustomProviderBaseUrlError(request.draft.baseUrl?.trim() ?? '', {
@@ -1684,11 +1686,11 @@ class ProviderAccountsModule {
     assertProviderModelLimit(request.model)
     const settings = await this.repository.getSettings()
     const stored = settings.providers.find((provider) => provider.id === request.providerId)
-    if (request.providerId === LAB_PROVIDER_ID || (stored && isLabProvider(stored.type))) {
+    if (request.providerId === TEAM_PROVIDER_ID || (stored && isTeamProvider(stored.type))) {
       return {
         ok: false,
         category: 'unknown',
-        message: LAB_PROVIDER_MANAGED_MESSAGE,
+        message: TEAM_PROVIDER_MANAGED_MESSAGE,
         applied: false
       }
     }
@@ -2051,7 +2053,7 @@ class ProviderAccountsModule {
       )
     }
     if (isXaiSubscriptionProvider(provider.type)) return this.xai.isUsable()
-    if (isLabProvider(provider.type)) return (await this.options.lab?.isUsable()) ?? false
+    if (isTeamProvider(provider.type)) return (await this.options.team?.isUsable()) ?? false
     if (!isCodexSubscriptionProvider(provider.type)) return this.auth.isProviderKeyUsable(provider)
     return this.auth.isProviderKeyUsable(
       provider,

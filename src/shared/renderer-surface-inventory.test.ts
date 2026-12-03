@@ -150,6 +150,7 @@ const GENERATED_SOURCE_OMISSIONS = [
   'settings.onConnectorCredentialRequest',
   'settings.onConnectorCredentialSettled',
   'settings.onWslSetupChanged',
+  'settings.organizationSkill',
   'settings.previewCustomServerTemplateExport',
   'settings.replayPendingConnectorCredentialRequests',
   'settings.resolveSkillDocument',

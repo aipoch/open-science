@@ -41,6 +41,7 @@ import type { LiteratureReadDocumentRequest } from '../literature/mcp-contract'
 import type { NotebookRpcConnection } from '../notebook/mcp-server'
 import type {
   NotebookExecutionIntent,
+  NotebookExecutionOriginScope,
   NotebookExecutionIntentScope
 } from '../notebook/execution-intent'
 import type { NotebookHandoffContext } from '../notebook/session-read-model'
@@ -386,7 +387,7 @@ export type AcpRuntimeNotebookOptions = {
     scope: NotebookExecutionIntentScope
   ) => NotebookExecutionIntent | undefined
   rememberExecutionIntent?: (
-    scope: NotebookExecutionIntentScope,
+    scope: NotebookExecutionOriginScope,
     promptId: string,
     intent: NotebookExecutionIntent
   ) => void
@@ -407,6 +408,7 @@ export type AcpRuntimeNotebookOptions = {
     projectId: string
     memoryTools: boolean
     executionIntent?: NotebookExecutionIntent
+    preserveSessionIntent?: boolean
   }) => Promise<NotebookRpcConnection>
   registerSessionAlias?: (aliasSessionId: string, sessionId: string) => void
   releaseSessionCapabilities?: (sessionId: string, capabilityTokens: readonly string[]) => void

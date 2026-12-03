@@ -143,11 +143,11 @@ describe('settings record codec', () => {
       type: 'lab',
       name: 'Lab',
       modelCapabilities: {
-        'lab:research-default': capabilities,
-        'lab:malformed': 'not-an-object'
+        'team:research-default': capabilities,
+        'team:malformed': 'not-an-object'
       }
     })
-    expect(provider?.modelCapabilities).toEqual({ 'lab:research-default': capabilities })
+    expect(provider?.modelCapabilities).toEqual({ 'team:research-default': capabilities })
   })
 
   it('retains per-model streaming flags and drops malformed entries', () => {
@@ -156,12 +156,12 @@ describe('settings record codec', () => {
       type: 'lab',
       name: 'Lab',
       modelStreaming: {
-        'lab:stream': true,
-        'lab:batch': false,
-        'lab:invalid': 'no'
+        'team:stream': true,
+        'team:batch': false,
+        'team:invalid': 'no'
       }
     })
-    expect(provider?.modelStreaming).toEqual({ 'lab:stream': true, 'lab:batch': false })
+    expect(provider?.modelStreaming).toEqual({ 'team:stream': true, 'team:batch': false })
   })
 
   it('rejects unusable provider identities and invalid compute grants', () => {

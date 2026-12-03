@@ -1,3 +1,4 @@
+import { useLocalizedProviders } from '@/lib/provider-display-name'
 import { useMemo } from 'react'
 import { PDF_TRANSLATION_LANGUAGES } from '@aipoch/pdf-translation/text'
 import { selectFrameworkApiEndpoints, useSettingsStore } from '@/stores/settings-store'
@@ -53,7 +54,7 @@ export function rememberSelectionTargetLanguage(language: string): void {
 }
 
 function useAvailableApiModels(): ReturnType<typeof pdfTranslationApiModels> {
-  const providers = useSettingsStore((store) => store.providers)
+  const providers = useLocalizedProviders()
   return useMemo(() => pdfTranslationApiModels(providers), [providers])
 }
 
@@ -65,7 +66,7 @@ function useAgentModels(overrideFramework?: AgentFrameworkId): {
   activeProviderId?: string
   frameworkName: string
 } {
-  const providers = useSettingsStore((store) => store.providers)
+  const providers = useLocalizedProviders()
   const activeProviderId = useSettingsStore((store) => store.activeProviderId)
   const claudeSubscriptionProviderId = useSettingsStore(
     (store) => store.claudeSubscriptionProviderId

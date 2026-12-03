@@ -53,6 +53,10 @@ export const classifyFailure = (facts: FailureFacts): ClassifiedFailure => {
       : facts.origin === 'provider'
         ? { reason: 'service/provider-error' as const }
         : {}),
+    ...(recognized?.reason === 'input/context-overflow' &&
+    (facts.origin === 'operation' || facts.origin === 'provider')
+      ? { contextOverflowSource: facts.origin === 'operation' ? 'local' : 'provider' }
+      : {}),
     diagnostics: {
       ...(facts.status === undefined ? {} : { status: facts.status }),
       ...(facts.code === undefined || (facts.protocol && !readProviderErrorCode(facts.code))

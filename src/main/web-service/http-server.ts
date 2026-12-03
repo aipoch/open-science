@@ -1,3 +1,5 @@
+import { assertResearchVideoPlayerSize } from '@aipoch/research-film/contracts'
+import { compactResearchFilmHtml } from '../research-video/shareable-html'
 import { projectSessionEventPayload } from '../session-event-payload'
 import { RUNTIME_PAYLOAD_CAPABILITY } from '../../shared/runtime-payload-transfer'
 import { isProviderSetupAction } from '../../shared/bootstrap'
@@ -1110,7 +1112,9 @@ const streamPreview = async (
     response,
     fetchPreview,
     `open-science-preview://${encodeURIComponent(resourceId)}${suffix}`,
-    authorization
+    authorization,
+    {},
+    !authorization && request.headers['x-open-science-film-download'] === 'flac'
   )
 }
 
@@ -1120,7 +1124,8 @@ const streamPreviewResource = async (
   fetchPreview: WebServerOptions['fetchPreview'],
   resourceUrl: string,
   authorization?: ExternalWebAccessAuthorization,
-  responseOverrides: Record<string, string> = {}
+  responseOverrides: Record<string, string> = {},
+  compactFilm = false
 ): Promise<void> => {
   const abortController = new AbortController()
   const abortOnDisconnect = (): void => {
@@ -1154,6 +1159,33 @@ const streamPreviewResource = async (
         responseHeaders[key] = value
     })
     Object.assign(responseHeaders, responseOverrides)
+    if (
+      compactFilm &&
+      request.method === 'GET' &&
+      upstream.status === 200 &&
+      upstream.headers.get('content-type') === 'application/octet-stream'
+    ) {
+      try {
+        // The managed preview protocol pins its source and sets an exact Content-Length.
+        const length = upstream.headers.get('content-length')
+        if (!length || !/^\d+$/.test(length)) throw new Error('Missing film download size')
+        assertResearchVideoPlayerSize(Number(length))
+      } catch (error) {
+        await upstream.body?.cancel()
+        throw error
+      }
+      const html = Buffer.from(await upstream.arrayBuffer())
+      const compact = await compactResearchFilmHtml(html, abortController.signal)
+      abortController.signal.throwIfAborted()
+      response.writeHead(200, {
+        ...responseHeaders,
+        'content-length': compact.length,
+        'cache-control': 'no-store',
+        'accept-ranges': 'none'
+      })
+      response.end(compact)
+      return
+    }
     response.writeHead(upstream.status, responseHeaders)
     if (!upstream.body || request.method === 'HEAD') {
       response.end()

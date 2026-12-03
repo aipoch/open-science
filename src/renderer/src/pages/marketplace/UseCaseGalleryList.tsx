@@ -12,14 +12,14 @@ import { useTranslation } from 'react-i18next'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { ErrorNotice } from '@/components/error-notice'
-import { ORG_CASE_MAX_QUERY_LENGTH } from '../../../../shared/org-cases'
-import { UseCaseSourceToggle } from '../home/OrgCaseCard'
-import { OrgCaseSectionContent } from '../home/OrgCaseSectionContent'
+import { TEAM_CASE_MAX_QUERY_LENGTH } from '../../../../shared/team-cases'
+import { UseCaseSourceToggle } from '../home/TeamCaseCard'
+import { TeamCaseSectionContent } from '../home/TeamCaseSectionContent'
 import {
-  useOrgCaseSearchActions,
-  useOrgCaseStore,
+  useTeamCaseSearchActions,
+  useTeamCaseStore,
   type UseCaseSourceKind
-} from '@/stores/org-cases-store'
+} from '@/stores/team-cases-store'
 import { ResourceCatalogHeader, ResourceCatalogToolbar } from './ResourceCenterModeTabs'
 import { useNoticeCountdown } from '@/components/use-notice-countdown'
 import { cn } from '@/lib/utils'
@@ -68,7 +68,7 @@ export const UseCaseGalleryList = ({
   onRefresh,
   source,
   onChangeSource,
-  onOpenOrgCase,
+  onOpenTeamCase,
   onOpenMarketplace,
   onFiltersChange,
   initialState
@@ -82,19 +82,19 @@ export const UseCaseGalleryList = ({
   onRefresh: () => void
   source: UseCaseSourceKind
   onChangeSource?: (source: UseCaseSourceKind) => void
-  onOpenOrgCase?: (caseId: string, opener?: HTMLElement | null) => void
+  onOpenTeamCase?: (caseId: string, opener?: HTMLElement | null) => void
   onOpenMarketplace?: (snapshot: MarketplaceListSnapshot) => void
   onFiltersChange?: (snapshot: MarketplaceListSnapshot) => void
   initialState?: MarketplaceListSnapshot
 }): React.JSX.Element => {
   const { t } = useTranslation()
-  const orgLoading = useOrgCaseStore((state) => state.loading)
+  const teamLoading = useTeamCaseStore((state) => state.loading)
   const {
-    query: orgQuery,
-    setQuery: setOrgQuery,
-    submitSearch: submitOrgSearch,
-    refresh: refreshOrg
-  } = useOrgCaseSearchActions(source === 'organization')
+    query: teamQuery,
+    setQuery: setTeamQuery,
+    submitSearch: submitTeamSearch,
+    refresh: refreshTeam
+  } = useTeamCaseSearchActions(source === 'team')
   const compact = Boolean(onOpenMarketplace)
   useNoticeCountdown(
     refreshCompletion === null ? undefined : 2000,
@@ -239,7 +239,7 @@ export const UseCaseGalleryList = ({
             )
           }
           toolbar={
-            source === 'organization' ? (
+            source === 'team' ? (
               <ResourceCatalogToolbar
                 search={
                   <div className="relative min-w-0">
@@ -249,23 +249,23 @@ export const UseCaseGalleryList = ({
                     />
                     <Input
                       className="h-8 pl-8 pr-8"
-                      maxLength={ORG_CASE_MAX_QUERY_LENGTH}
-                      aria-label={t('Search organization cases')}
+                      maxLength={TEAM_CASE_MAX_QUERY_LENGTH}
+                      aria-label={t('Search team cases')}
                       placeholder={t('Search by name or share code')}
-                      value={orgQuery}
-                      onChange={(event) => setOrgQuery(event.target.value)}
+                      value={teamQuery}
+                      onChange={(event) => setTeamQuery(event.target.value)}
                       onKeyDown={(event) => {
                         if (event.key === 'Enter') {
                           event.preventDefault()
-                          submitOrgSearch()
+                          submitTeamSearch()
                         }
                       }}
                     />
-                    {orgQuery ? (
+                    {teamQuery ? (
                       <button
                         type="button"
                         aria-label={t('Clear search')}
-                        onClick={() => submitOrgSearch('')}
+                        onClick={() => submitTeamSearch('')}
                         className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground"
                       >
                         <X className="size-3.5" aria-hidden="true" />
@@ -278,16 +278,16 @@ export const UseCaseGalleryList = ({
                     variant="outline"
                     size="icon-sm"
                     className="shrink-0"
-                    aria-label={t('Refresh organization cases')}
-                    title={t('Refresh organization cases')}
-                    aria-busy={orgLoading}
-                    disabled={orgLoading}
-                    onClick={refreshOrg}
+                    aria-label={t('Refresh team cases')}
+                    title={t('Refresh team cases')}
+                    aria-busy={teamLoading}
+                    disabled={teamLoading}
+                    onClick={refreshTeam}
                   >
                     <RefreshCw
                       className={cn(
                         'size-4',
-                        orgLoading &&
+                        teamLoading &&
                           'animate-spin [animation-duration:600ms] motion-reduce:animate-none'
                       )}
                       aria-hidden="true"
@@ -378,12 +378,12 @@ export const UseCaseGalleryList = ({
         className={cn('min-h-0 flex-1 overflow-y-auto p-4', !compact && 'p-5')}
         data-use-case-browser-scroll
       >
-        {source === 'organization' ? (
-          <OrgCaseSectionContent
+        {source === 'team' ? (
+          <TeamCaseSectionContent
             variant="marketplace"
             showInlineToolbar={false}
             importDisabled={!sessionPackageImportAvailable()}
-            onOpenDetails={(caseId, opener) => onOpenOrgCase?.(caseId, opener)}
+            onOpenDetails={(caseId, opener) => onOpenTeamCase?.(caseId, opener)}
           />
         ) : (
           <>

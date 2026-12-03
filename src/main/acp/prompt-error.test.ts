@@ -1,5 +1,6 @@
 import { recordModelHttpDenial } from '../settings/provider-failure-observation'
 import { classifyFailure } from '../../shared/failure/classify'
+import { readPersistedFailure } from '../../shared/session-persistence/turn-outcome'
 import { describe, expect, it } from 'vitest'
 import { RequestError } from '@agentclientprotocol/sdk'
 
@@ -554,9 +555,23 @@ describe('compatibility bridge upstream status preservation', () => {
                 `400 Bad Request: ${payload}`
               )
             : agentError(`Internal error: API Error: 400 ${payload}`, { errorKind: 'unknown' })
-        const facts = collectPromptFailureFacts(error)
+        const facts = collectPromptFailureFacts(error, {
+          model: 'example-model',
+          providerName: 'Example Provider'
+        })
         expect(facts.status).toBe(status)
-        expect(classifyFailure(facts).category).toBe(category)
+        const failure = classifyFailure(facts)
+        expect(failure.category).toBe(category)
+        if (status === 413) {
+          expect(failure).toMatchObject({
+            reason: 'input/context-overflow',
+            contextOverflowSource: 'provider',
+            diagnostics: { status, model: 'example-model', provider: 'Example Provider' }
+          })
+          expect(readPersistedFailure({ failure: JSON.parse(JSON.stringify(failure)) })).toEqual(
+            failure
+          )
+        }
       }
     )
   }

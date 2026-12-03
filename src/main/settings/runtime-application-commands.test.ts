@@ -77,8 +77,8 @@ const createDependencies = (): Readonly<{
   workflowMethod: (
     name: keyof RuntimeSettingsApplicationCommandDependencies['workflows']
   ) => ReturnType<typeof vi.fn>
-  labMethod: (
-    name: keyof RuntimeSettingsApplicationCommandDependencies['lab']
+  teamMethod: (
+    name: keyof RuntimeSettingsApplicationCommandDependencies['team']
   ) => ReturnType<typeof vi.fn>
 }> => {
   const methods = new Map<PropertyKey, ReturnType<typeof vi.fn>>()
@@ -95,25 +95,25 @@ const createDependencies = (): Readonly<{
       }
     }
   ) as RuntimeSettingsApplicationCommandDependencies['workflows']
-  const labMethods = new Map<PropertyKey, ReturnType<typeof vi.fn>>()
-  const lab = new Proxy(
+  const teamMethods = new Map<PropertyKey, ReturnType<typeof vi.fn>>()
+  const team = new Proxy(
     {},
     {
       get: (_target, property) => {
-        let method = labMethods.get(property)
+        let method = teamMethods.get(property)
         if (!method) {
           method = vi.fn()
-          labMethods.set(property, method)
+          teamMethods.set(property, method)
         }
         return method
       }
     }
-  ) as RuntimeSettingsApplicationCommandDependencies['lab']
+  ) as RuntimeSettingsApplicationCommandDependencies['team']
 
   return {
-    dependencies: { workflows, lab, snapshotCommits: passThroughSnapshotCommits },
+    dependencies: { workflows, team, snapshotCommits: passThroughSnapshotCommits },
     workflowMethod: (name) => workflows[name] as ReturnType<typeof vi.fn>,
-    labMethod: (name) => lab[name] as ReturnType<typeof vi.fn>
+    teamMethod: (name) => team[name] as ReturnType<typeof vi.fn>
   }
 }
 
@@ -237,7 +237,7 @@ describe('Settings runtime application commands', () => {
   })
 
   it('rejects all twenty-two local-only commands before a runtime workflow can run', async () => {
-    const { dependencies, workflowMethod, labMethod } = createDependencies()
+    const { dependencies, workflowMethod, teamMethod } = createDependencies()
     const router = createApplicationCommandRouter()
     registerRuntimeSettingsApplicationCommands(router.registrar, dependencies)
 
@@ -257,13 +257,13 @@ describe('Settings runtime application commands', () => {
       [settingsRuntimeApplicationCommands.waitXaiOAuthLogin, []],
       [settingsRuntimeApplicationCommands.cancelXaiOAuthLogin, []],
       [settingsRuntimeApplicationCommands.logoutXaiOAuth, []],
-      [settingsRuntimeApplicationCommands.setLabServer, [{ serverUrl: 'https://lab.example' }]],
-      [settingsRuntimeApplicationCommands.checkLab, []],
-      [settingsRuntimeApplicationCommands.beginLabLogin, []],
-      [settingsRuntimeApplicationCommands.waitLabLogin, []],
-      [settingsRuntimeApplicationCommands.cancelLabLogin, []],
-      [settingsRuntimeApplicationCommands.refreshLab, []],
-      [settingsRuntimeApplicationCommands.logoutLab, []]
+      [settingsRuntimeApplicationCommands.setTeamServer, [{ serverUrl: 'https://lab.example' }]],
+      [settingsRuntimeApplicationCommands.checkTeam, []],
+      [settingsRuntimeApplicationCommands.beginTeamLogin, []],
+      [settingsRuntimeApplicationCommands.waitTeamLogin, []],
+      [settingsRuntimeApplicationCommands.cancelTeamLogin, []],
+      [settingsRuntimeApplicationCommands.refreshTeam, []],
+      [settingsRuntimeApplicationCommands.logoutTeam, []]
     ] as const
 
     for (const [command, args] of attempts) {
@@ -284,17 +284,17 @@ describe('Settings runtime application commands', () => {
     expect(workflowMethod('waitXaiOAuthLogin')).not.toHaveBeenCalled()
     expect(workflowMethod('cancelXaiOAuthLogin')).not.toHaveBeenCalled()
     expect(workflowMethod('logoutXaiOAuth')).not.toHaveBeenCalled()
-    expect(labMethod('setLabServer')).not.toHaveBeenCalled()
-    expect(labMethod('checkLab')).not.toHaveBeenCalled()
-    expect(labMethod('beginLabLogin')).not.toHaveBeenCalled()
-    expect(labMethod('waitLabLogin')).not.toHaveBeenCalled()
-    expect(labMethod('cancelLabLogin')).not.toHaveBeenCalled()
-    expect(labMethod('refreshLab')).not.toHaveBeenCalled()
-    expect(labMethod('logoutLab')).not.toHaveBeenCalled()
+    expect(teamMethod('setTeamServer')).not.toHaveBeenCalled()
+    expect(teamMethod('checkTeam')).not.toHaveBeenCalled()
+    expect(teamMethod('beginTeamLogin')).not.toHaveBeenCalled()
+    expect(teamMethod('waitTeamLogin')).not.toHaveBeenCalled()
+    expect(teamMethod('cancelTeamLogin')).not.toHaveBeenCalled()
+    expect(teamMethod('refreshTeam')).not.toHaveBeenCalled()
+    expect(teamMethod('logoutTeam')).not.toHaveBeenCalled()
   })
 
   it('delegates local runtime and authentication requests without taking effect ownership', async () => {
-    const { dependencies, workflowMethod, labMethod } = createDependencies()
+    const { dependencies, workflowMethod, teamMethod } = createDependencies()
     const router = createApplicationCommandRouter()
     registerRuntimeSettingsApplicationCommands(router.registrar, dependencies)
 
@@ -359,31 +359,31 @@ describe('Settings runtime application commands', () => {
       invocation([] as const)
     )
     await router.dispatcher.invoke(
-      settingsRuntimeApplicationCommands.setLabServer,
+      settingsRuntimeApplicationCommands.setTeamServer,
       invocation([{ serverUrl: 'https://lab.example' }] as const)
     )
     await router.dispatcher.invoke(
-      settingsRuntimeApplicationCommands.checkLab,
+      settingsRuntimeApplicationCommands.checkTeam,
       invocation([] as const)
     )
     await router.dispatcher.invoke(
-      settingsRuntimeApplicationCommands.beginLabLogin,
+      settingsRuntimeApplicationCommands.beginTeamLogin,
       invocation([] as const)
     )
     await router.dispatcher.invoke(
-      settingsRuntimeApplicationCommands.waitLabLogin,
+      settingsRuntimeApplicationCommands.waitTeamLogin,
       invocation([] as const)
     )
     await router.dispatcher.invoke(
-      settingsRuntimeApplicationCommands.cancelLabLogin,
+      settingsRuntimeApplicationCommands.cancelTeamLogin,
       invocation([] as const)
     )
     await router.dispatcher.invoke(
-      settingsRuntimeApplicationCommands.refreshLab,
+      settingsRuntimeApplicationCommands.refreshTeam,
       invocation([] as const)
     )
     await router.dispatcher.invoke(
-      settingsRuntimeApplicationCommands.logoutLab,
+      settingsRuntimeApplicationCommands.logoutTeam,
       invocation([] as const)
     )
 
@@ -404,13 +404,13 @@ describe('Settings runtime application commands', () => {
     expect(workflowMethod('waitXaiOAuthLogin')).toHaveBeenCalledOnce()
     expect(workflowMethod('cancelXaiOAuthLogin')).toHaveBeenCalledOnce()
     expect(workflowMethod('logoutXaiOAuth')).toHaveBeenCalledOnce()
-    expect(labMethod('setLabServer')).toHaveBeenCalledWith({ serverUrl: 'https://lab.example' })
-    expect(labMethod('checkLab')).toHaveBeenCalledWith(undefined)
-    expect(labMethod('beginLabLogin')).toHaveBeenCalledOnce()
-    expect(labMethod('waitLabLogin')).toHaveBeenCalledOnce()
-    expect(labMethod('cancelLabLogin')).toHaveBeenCalledOnce()
-    expect(labMethod('refreshLab')).toHaveBeenCalledOnce()
-    expect(labMethod('logoutLab')).toHaveBeenCalledOnce()
+    expect(teamMethod('setTeamServer')).toHaveBeenCalledWith({ serverUrl: 'https://lab.example' })
+    expect(teamMethod('checkTeam')).toHaveBeenCalledWith(undefined)
+    expect(teamMethod('beginTeamLogin')).toHaveBeenCalledOnce()
+    expect(teamMethod('waitTeamLogin')).toHaveBeenCalledOnce()
+    expect(teamMethod('cancelTeamLogin')).toHaveBeenCalledOnce()
+    expect(teamMethod('refreshTeam')).toHaveBeenCalledOnce()
+    expect(teamMethod('logoutTeam')).toHaveBeenCalledOnce()
   })
 
   it('preserves reasoning and isolated-token transport validation before workflow delegation', async () => {

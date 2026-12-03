@@ -85,22 +85,22 @@ describe('configured model catalog', () => {
   })
 
   it("derives Lab image support from each model's capability profile", () => {
-    const lab = provider('builtin-lab', ['lab:vision', 'lab:text'], {
+    const team = provider('builtin-lab', ['team:vision', 'team:text'], {
       type: 'lab',
-      model: 'lab:vision',
+      model: 'team:vision',
       modelCapabilities: {
-        'lab:vision': { modalities: { input: ['text', 'image'] } },
-        'lab:text': { modalities: { input: ['text'] } }
+        'team:vision': { modalities: { input: ['text', 'image'] } },
+        'team:text': { modalities: { input: ['text'] } }
       }
     })
     const entries = buildConfiguredModelCatalog({
-      providers: [lab],
+      providers: [team],
       frameworkId: 'open-science-agent',
       frameworkEndpoints: ['chat-completions']
     })
     expect(entries).toEqual([
-      expect.objectContaining({ model: 'lab:vision', supportsImageInput: true }),
-      expect.objectContaining({ model: 'lab:text', supportsImageInput: false })
+      expect.objectContaining({ model: 'team:vision', supportsImageInput: true }),
+      expect.objectContaining({ model: 'team:text', supportsImageInput: false })
     ])
   })
 
@@ -164,22 +164,22 @@ describe('configured model catalog', () => {
   })
 
   it.each(['open-science-agent', 'opencode'] as const)(
-    'marks a non-streaming Lab model unavailable to streaming framework %s',
+    'marks a non-streaming Team model unavailable to streaming framework %s',
     (frameworkId) => {
-      const lab = provider('builtin-lab', ['lab:stream', 'lab:batch'], {
+      const team = provider('builtin-lab', ['team:stream', 'team:batch'], {
         type: 'lab',
-        model: 'lab:stream',
-        modelStreaming: { 'lab:stream': true, 'lab:batch': false }
+        model: 'team:stream',
+        modelStreaming: { 'team:stream': true, 'team:batch': false }
       })
       const entries = buildConfiguredModelCatalog({
-        providers: [lab],
+        providers: [team],
         frameworkId,
         frameworkEndpoints: ['chat-completions']
       })
       expect(entries).toEqual([
-        expect.objectContaining({ model: 'lab:stream', selectable: true }),
+        expect.objectContaining({ model: 'team:stream', selectable: true }),
         expect.objectContaining({
-          model: 'lab:batch',
+          model: 'team:batch',
           selectable: false,
           unavailableReason: 'streaming-unsupported'
         })
@@ -188,13 +188,13 @@ describe('configured model catalog', () => {
   )
 
   it('does not synthesize a default entry for an empty Lab catalog', () => {
-    const lab = provider('builtin-lab', [], {
+    const team = provider('builtin-lab', [], {
       type: 'lab',
-      model: 'lab:removed'
+      model: 'team:removed'
     })
     expect(
       buildConfiguredModelCatalog({
-        providers: [lab],
+        providers: [team],
         frameworkId: 'open-science-agent',
         frameworkEndpoints: ['chat-completions']
       })

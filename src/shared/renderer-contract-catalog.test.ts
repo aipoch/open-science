@@ -57,6 +57,20 @@ describe('renderer contract catalog', () => {
       })
     }
   })
+  it('restricts organization Skill operations to the Electron preload', () => {
+    expect(
+      RENDERER_CONTRACT_CATALOG.find(
+        ({ publicPath }) => publicPath === 'settings.organizationSkill'
+      )
+    ).toMatchObject({
+      surfaceInstallation: {
+        electron: 'preload',
+        localWeb: 'unavailable',
+        remoteWeb: 'unavailable'
+      }
+    })
+    expect(Object.values(WEB_INVOKE_CHANNELS)).not.toContain('settings:organization-skill')
+  })
   it('exposes managed file inspection to remote Web without exposing edits', () => {
     const contracts = new Map(
       RENDERER_CONTRACT_CATALOG.map((contract) => [contract.publicPath, contract])

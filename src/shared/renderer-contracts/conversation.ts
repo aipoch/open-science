@@ -206,17 +206,17 @@ export const sessionsDeleteSessionContracts = {
   ]),
   'sessions.orgCasesList': callable<
     (
-      query?: import('../org-cases').ListOrgCasesQuery
-    ) => Promise<import('../org-cases').ListOrgCasesResult>
+      query?: import('../team-cases').ListTeamCasesQuery
+    ) => Promise<import('../team-cases').ListTeamCasesResult>
   >()('sessions', ['sessions:org-cases-list', LOCAL, undefined, undefined, RUNTIME_VALIDATED]),
   'sessions.orgCaseDetail': callable<
-    (caseId: string) => Promise<import('../org-cases').GetOrgCaseDetailResult>
+    (caseId: string) => Promise<import('../team-cases').GetTeamCaseDetailResult>
   >()('sessions', ['sessions:org-case-detail', LOCAL, undefined, undefined, RUNTIME_VALIDATED]),
   'sessions.orgCaseImport': callable<
-    (caseId: string) => Promise<import('../org-cases').ImportOrgCaseResult>
+    (caseId: string) => Promise<import('../team-cases').ImportTeamCaseResult>
   >()('sessions', ['sessions:org-case-import', LOCAL, undefined, undefined, RUNTIME_VALIDATED]),
   'sessions.orgCaseCancelImport': callable<
-    (caseId?: string) => Promise<import('../org-cases').CancelOrgCaseImportResult>
+    (caseId?: string) => Promise<import('../team-cases').CancelTeamCaseImportResult>
   >()('sessions', [
     'sessions:org-case-cancel-import',
     LOCAL,
@@ -226,7 +226,7 @@ export const sessionsDeleteSessionContracts = {
   ]),
   'sessions.onOrgCaseDownload': callable<
     (
-      listener: (snapshot: import('../org-cases').OrgCaseDownloadSnapshot | null) => void
+      listener: (snapshot: import('../team-cases').TeamCaseDownloadSnapshot | null) => void
     ) => RemoveListener
   >()('sessions', ['sessions:org-case-download-changed', EVENT]),
   'sessions.list': callable<() => Promise<ListSessionSummariesResult>>()('sessions', [

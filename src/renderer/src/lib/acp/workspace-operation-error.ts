@@ -9,11 +9,20 @@ import {
 import { classifyFailure } from '../../../../shared/failure/classify'
 import type { ClassifiedFailure } from '../../../../shared/failure/contract'
 import { create } from 'zustand'
+
 import {
   captureProviderValidationSnapshot,
   type ProviderValidationSnapshot
 } from '@/lib/provider-validation-snapshot'
 import { errorDetail } from '@/lib/error-detail'
+
+export type WorkspaceSendCheck = {
+  projectId: string
+  sessionId: string
+  promptMessageId: string
+  id: string
+  previousAdmissionIds: ReadonlySet<string>
+}
 
 // Keep structured RPC fields in the local disclosure; message normalization is separate.
 const capturedErrorDetail = (raw: unknown): string => {
@@ -63,7 +72,10 @@ const reportWorkspaceElicitationFailure = (
 const useWorkspaceOperationErrors = create<{
   contextResets: Record<string, boolean>
   codexResumeRecoveries: Record<string, CodexResumeRecovery>
-  failures: Record<string, ClassifiedFailure>
+  failures: Record<
+    string,
+    ClassifiedFailure & { sendCheck?: WorkspaceSendCheck; acceptedSessionId?: string }
+  >
   errors: Record<string, string>
   providerValidations: Record<string, ProviderValidationSnapshot>
   providerTargets: Record<string, ProviderTarget | undefined>
@@ -89,7 +101,7 @@ const readCodexResumeRecovery = (error: unknown): CodexResumeRecovery | undefine
 const reportWorkspaceOperationError = (
   sessionId: string,
   error: string,
-  context?: { providerTarget?: ProviderTarget } & (
+  context?: { providerTarget?: ProviderTarget; sendCheck?: WorkspaceSendCheck } & (
     { operation: 'resume'; rawError: unknown } | { operation?: undefined; rawError?: unknown }
   )
 ): void => {
@@ -104,6 +116,11 @@ const reportWorkspaceOperationError = (
       diagnostics,
       codexResumeRecoveries
     }) => {
+      const rawCode = commandError?.code
+      const code =
+        context?.sendCheck && rawCode === 'desktop-runtime-disconnected'
+          ? 'payload-write-unconfirmed'
+          : rawCode
       const next = { ...diagnostics }
       const operation = context?.operation ?? (recovery ? 'resume' : undefined)
       if (operation) {
@@ -123,21 +140,26 @@ const reportWorkspaceOperationError = (
         errors: { ...errors, [sessionId]: error },
         failures: {
           ...failures,
-          [sessionId]: classifyFailure({
-            origin: 'operation',
-            code: recovery
-              ? recovery.recoverableTransport
-                ? 'codex-session-transport-mismatch'
-                : CODEX_SESSION_PROVIDER_MISMATCH
-              : commandError?.code === MODEL_HTTP_DESTINATION_NOT_ALLOWED
-                ? MODEL_HTTP_DESTINATION_NOT_ALLOWED
-                : operation === 'resume'
-                  ? 'resume-operation'
-                  : undefined,
-            text:
-              context?.operation === 'resume' ? (errorDetail(context.rawError) ?? error) : error,
-            model: context?.providerTarget?.model
-          })
+          [sessionId]: {
+            ...classifyFailure({
+              origin: 'operation',
+              code: recovery
+                ? recovery.recoverableTransport
+                  ? 'codex-session-transport-mismatch'
+                  : CODEX_SESSION_PROVIDER_MISMATCH
+                : code === MODEL_HTTP_DESTINATION_NOT_ALLOWED || code?.startsWith('payload-')
+                  ? code
+                  : operation === 'resume'
+                    ? 'resume-operation'
+                    : undefined,
+              text:
+                context?.operation === 'resume' ? (errorDetail(context.rawError) ?? error) : error,
+              model: context?.providerTarget?.model
+            }),
+            ...(code === 'payload-write-unconfirmed' && context?.sendCheck
+              ? { sendCheck: context.sendCheck }
+              : {})
+          }
         },
         providerValidations: {
           ...providerValidations,
@@ -153,6 +175,39 @@ const reportWorkspaceOperationError = (
       }
     }
   )
+}
+
+export function confirmWorkspaceSendAdmission(
+  displaySessionId: string,
+  check: WorkspaceSendCheck
+): void {
+  useWorkspaceOperationErrors.setState((state) => {
+    const failure = state.failures[displaySessionId]
+    if (failure?.sendCheck !== check) return state
+    return {
+      failures: {
+        ...state.failures,
+        [displaySessionId]: { ...failure, sendCheck: undefined, acceptedSessionId: check.sessionId }
+      }
+    }
+  })
+}
+
+export function confirmWorkspaceSendRollback(preparationId: string): void {
+  const store = useWorkspaceOperationErrors.getState()
+  for (const [key, failure] of Object.entries(store.failures)) {
+    if (failure.sendCheck?.id !== preparationId) continue
+    useWorkspaceOperationErrors.setState(({ failures }) => ({
+      failures: {
+        ...failures,
+        [key]: {
+          ...failure,
+          sendCheck: undefined,
+          reason: 'internal/payload-prompt-not-sent'
+        }
+      }
+    }))
+  }
 }
 
 const clearWorkspaceOperationError = (sessionId: string): void => {

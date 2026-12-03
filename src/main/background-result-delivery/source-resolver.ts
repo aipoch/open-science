@@ -18,24 +18,35 @@ const NOTEBOOK_SOURCE_BATCH_LIMIT = 20
 
 type BackgroundResultPromptOutcome = Readonly<Record<string, unknown>>
 
+type BackgroundResultOrigin = Readonly<{
+  projectId: string
+  sessionId: string
+  agentFrameId: string
+  messageBranchId: string
+  promptMessageId: string
+}>
+
 type ResolvedBackgroundResultSource = Readonly<{
   delivery: BackgroundResultDelivery
   availability: 'terminal' | 'not-ready' | 'missing' | 'unavailable'
   activity: BackgroundResultActivityItem
   outcome?: BackgroundResultPromptOutcome
+  origin?: BackgroundResultOrigin
 }>
 
 type NotebookSourceGroup = Readonly<{
   projectId: string
   sessionId: string
-  sources: readonly BackgroundResultDelivery[]
+  runIds: readonly string[]
 }>
+
+type BackgroundResultComputeJob = JobSummary & { producerRunId?: string }
 
 type BackgroundResultSourceResolverDeps = Readonly<{
   loadNotebookRuns(group: NotebookSourceGroup): Promise<readonly NotebookRunRecord[]>
   loadComputeJobs(
     sources: readonly BackgroundResultDelivery[]
-  ): Promise<ReadonlyMap<string, JobSummary>>
+  ): Promise<ReadonlyMap<string, BackgroundResultComputeJob>>
 }>
 
 const truncate = (value: string, limit = SUMMARY_LIMIT): string =>
@@ -111,6 +122,16 @@ const notebookPresentation = (
           : 'shell'
         : (run.environment ?? (run.kernelKind === 'r' ? 'R' : 'Python'))
 })
+
+const notebookRunOrigin = (
+  { projectId, sessionId }: BackgroundResultDelivery,
+  run: NotebookRunRecord
+): BackgroundResultOrigin | undefined => {
+  const { agentFrameId, messageBranchId, promptMessageId } = run
+  if (run.source !== 'agent' || !agentFrameId || !messageBranchId || !promptMessageId)
+    return undefined
+  return { projectId, sessionId, agentFrameId, messageBranchId, promptMessageId }
+}
 
 const mapNotebookSource = (
   delivery: BackgroundResultDelivery,
@@ -323,61 +344,94 @@ const resolveBackgroundResultSources = async (
   deps: BackgroundResultSourceResolverDeps
 ): Promise<ResolvedBackgroundResultSource[]> => {
   const resolved = new Map<string, ResolvedBackgroundResultSource>()
-  const notebookGroups = new Map<string, BackgroundResultDelivery[]>()
-  for (const delivery of deliveries.filter(({ sourceKind }) => sourceKind === 'local-run')) {
-    const key = `${delivery.projectId}\0${delivery.sessionId}`
+  const notebookGroups = new Map<string, { source: BackgroundResultDelivery; runId: string }[]>()
+  const requestRun = (source: BackgroundResultDelivery, runId: string): void => {
+    const key = JSON.stringify([source.projectId, source.sessionId])
     const group = notebookGroups.get(key) ?? []
-    group.push(delivery)
+    group.push({ source, runId })
     notebookGroups.set(key, group)
   }
-  const notebookBatches = [...notebookGroups.values()].flatMap((sources) =>
-    Array.from({ length: Math.ceil(sources.length / NOTEBOOK_SOURCE_BATCH_LIMIT) }, (_, index) =>
-      sources.slice(index * NOTEBOOK_SOURCE_BATCH_LIMIT, (index + 1) * NOTEBOOK_SOURCE_BATCH_LIMIT)
-    )
-  )
-  await Promise.all(
-    notebookBatches.map(async (sources) => {
-      try {
-        const runs = await deps.loadNotebookRuns({
-          projectId: sources[0]!.projectId,
-          sessionId: sources[0]!.sessionId,
-          sources
-        })
-        for (const source of sources) {
-          const run = runs.find(
-            (candidate) =>
-              candidate.runId === source.sourceId &&
-              (!source.agentFrameId || candidate.agentFrameId === source.agentFrameId)
-          )
-          resolved.set(source.id, mapNotebookSource(source, run))
-        }
-      } catch {
-        for (const source of sources) resolved.set(source.id, unavailable(source))
-      }
-    })
-  )
+  for (const delivery of deliveries) {
+    if (delivery.sourceKind === 'local-run') requestRun(delivery, delivery.sourceId)
+  }
+
   const compute = deliveries.filter(
     ({ sourceKind }) => sourceKind === 'compute-job' || sourceKind === 'compute-cancellation'
   )
   if (compute.length > 0) {
     try {
       const jobs = await deps.loadComputeJobs(compute)
-      for (const source of compute)
-        resolved.set(
-          source.id,
-          source.sourceKind === 'compute-cancellation'
-            ? mapComputeCancellationSource(source, jobs.get(source.sourceId))
-            : mapComputeSource(source, jobs.get(source.sourceId))
-        )
+      for (const source of compute) {
+        const job = jobs.get(source.sourceId)
+        if (source.sourceKind === 'compute-cancellation') {
+          resolved.set(source.id, mapComputeCancellationSource(source, job))
+          continue
+        }
+        const ownedJob =
+          job?.job_id === source.sourceId &&
+          job.project_id === source.projectId &&
+          job.session_id === source.sessionId
+            ? job
+            : undefined
+        const result = mapComputeSource(source, ownedJob)
+        resolved.set(source.id, result)
+        if (result.availability === 'terminal' && ownedJob?.producerRunId) {
+          requestRun(source, ownedJob.producerRunId)
+        }
+      }
     } catch {
       for (const source of compute) resolved.set(source.id, unavailable(source))
     }
   }
+
+  const notebookBatches = [...notebookGroups.values()].flatMap((group) =>
+    Array.from({ length: Math.ceil(group.length / NOTEBOOK_SOURCE_BATCH_LIMIT) }, (_, index) =>
+      group.slice(index * NOTEBOOK_SOURCE_BATCH_LIMIT, (index + 1) * NOTEBOOK_SOURCE_BATCH_LIMIT)
+    )
+  )
+  await Promise.all(
+    notebookBatches.map(async (requests) => {
+      const { projectId, sessionId } = requests[0]!.source
+      try {
+        const runs = await deps.loadNotebookRuns({
+          projectId,
+          sessionId,
+          runIds: [...new Set(requests.map(({ runId }) => runId))]
+        })
+        for (const { source, runId } of requests) {
+          const matches = runs.filter(
+            (candidate) =>
+              candidate.runId === runId &&
+              (!source.agentFrameId || candidate.agentFrameId === source.agentFrameId)
+          )
+          const run = matches[0]
+          const result =
+            source.sourceKind === 'local-run'
+              ? mapNotebookSource(source, run)
+              : resolved.get(source.id)!
+          const origin =
+            matches.length === 1 &&
+            run &&
+            result.availability === 'terminal' &&
+            (source.sourceKind === 'local-run' || run.kernelKind === 'repl')
+              ? notebookRunOrigin(source, run)
+              : undefined
+          resolved.set(source.id, origin ? { ...result, origin } : result)
+        }
+      } catch {
+        // Compute delivery remains available if its Notebook producer cannot be read.
+        for (const { source } of requests) {
+          if (source.sourceKind === 'local-run') resolved.set(source.id, unavailable(source))
+        }
+      }
+    })
+  )
   return deliveries.map((delivery) => resolved.get(delivery.id) ?? unavailable(delivery))
 }
 
 export { mapComputeSource, mapNotebookSource, resolveBackgroundResultSources }
 export type {
+  BackgroundResultOrigin,
   BackgroundResultPromptOutcome,
   BackgroundResultSourceResolverDeps,
   NotebookSourceGroup,

@@ -7,7 +7,7 @@ import type { DesktopRuntimeClient } from './desktop-runtime-client'
 import type { ServiceLifetimeRecord } from './local-service-lifetime'
 import { DesktopBackendStartupError } from './backend-startup'
 
-const recoveryLog = vi.hoisted(() => ({ warn: vi.fn() }))
+const recoveryLog = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn() }))
 vi.mock('@aipoch/diagnostics/node', () => ({ createLogger: () => recoveryLog }))
 
 vi.mock('./runtime-stop-confirmation', () => ({ isRuntimeProcessAlive: vi.fn(() => true) }))
@@ -125,6 +125,7 @@ describe('same-backend desktop recovery', () => {
     })
   })
   it('deduplicates concurrent attempts, waits for reconciliation, ignores old disconnects', async () => {
+    recoveryLog.info.mockClear()
     const old = client()
     const next = client()
     const hydration = deferred<void>()
@@ -143,11 +144,15 @@ describe('same-backend desktop recovery', () => {
     const b = recovery.reconnect()
     expect(a).toBe(b)
     await vi.waitFor(() => expect(recovery.state().phase).toBe('reconciling'))
+    expect(recoveryLog.info).not.toHaveBeenCalled()
     hydration.resolve()
     await a
     recovery.disconnect(old)
     expect(recovery.state().phase).toBe('connected')
     expect(connect).toHaveBeenCalledTimes(1)
+    expect(recoveryLog.info).toHaveBeenCalledExactlyOnceWith('desktop runtime reconnected', {
+      epoch: recovery.state().epoch
+    })
   })
   it('preserves owned authority only while the original retained child is alive', async () => {
     const old = client(7, true)

@@ -53,17 +53,17 @@
 
 > Este documento es una traducción del `README.md` en inglés. En caso de discrepancia, prevalece la [versión en inglés](../../README.md).
 
-### 💡 AIPOCH Open-Science v1.4.0 — Novedades
+### 💡 AIPOCH Open-Science v1.4.1 — Novedades
 
-_29 de noviembre de 2026_
+_2 de diciembre de 2026_
 
-- **Una configuración inicial renovada**: Las nuevas instalaciones se abren con una animación de bienvenida y luego le guían para conectar un proveedor y realizar una configuración avanzada opcional hasta una confirmación de que todo está listo para explorar.
-- **Encuentre sesiones más rápido**: La barra lateral de sesiones gana las opciones de contraer/expandir todo, ordenación por última actualización o por título, y búsqueda por título en proyectos largos.
-- **Un lector de PDF más rápido y capaz**: Busque el texto que seleccionó con Cmd/Ctrl+F —incluso entre saltos de línea—, con renderizado de páginas densas más rápido y figuras más gestión de modelos en el acceso web remoto.
-- **Destinos de modelos compartidos para Notebooks**: Un proveedor personalizado guardado con una URL base HTTP remota ahora puede conceder al código de Notebook acceso al mismo destino, con una advertencia sobre texto sin cifrar y revocación explícita.
-- **Sesiones y actualizaciones más estables**: Los Notebooks se recuperan mientras la limpieza anterior aún está pendiente, los modelos de Anthropic descubiertos vuelven a informar sus ventanas de contexto, y las notificaciones de actualización no quedan ocultas bajo la barra de título de Windows.
+- **Vídeos de investigación en 3D**: Convierta una rama de conversación completada en un vídeo de escena 3D narrado, con una nueva habilidad de creación que prepara los recursos de la exposición.
+- **Vídeos de investigación en el navegador**: Genere y exporte vídeos de sesión desde la aplicación web local y reprodúzcalas en un navegador emparejado mediante un visor aislado.
+- **Un taller para cada sesión**: Una nueva pestaña de artefactos enumera lo que produjo una sesión, agrupado por turno, en vista de cuadrícula o de lista, con una descarga de todo.
+- **Tareas rápidas con vista previa**: Las tareas rápidas de investigación llevan ahora plantillas de prompt: apunte con el cursor para verlas, rellene los marcadores y ajuste el texto antes de enviarlo.
+- **Vea y detenga sus Notebooks**: Los recursos locales de Notebook se agrupan por proyecto y sesión, ofrecen controles de apertura y parada, y una sesión cerrada se reanuda con un clic.
 
-[Notas completas v1.4.0](https://github.com/aipoch/open-science/releases/tag/v1.4.0)
+[Notas completas v1.4.1](https://github.com/aipoch/open-science/releases/tag/v1.4.1)
 
 <a id="share-your-research"></a>
 
