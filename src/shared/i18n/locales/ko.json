@@ -6162,7 +6162,7 @@
     "Fork Session": "세션 복제",
     "Fork to continue": "복제하여 계속",
     "Could not fork Session": "세션을 복제할 수 없습니다",
-    "Fork is available in the desktop app.": "복제 기능은 데스크톱 앱에서 사용할 수 있습니다.",
+    "Open this Session in the desktop app or the local Web interface to fork it.": "이 세션을 복제하려면 데스크톱 앱이나 로컬 웹 인터페이스에서 여세요.",
     "Wait for the current transfer to finish before forking a Session.": "현재 전송이 완료된 후 세션을 복제하세요.",
     "Fork creates an independent Session with all branches and research data. No code runs automatically.": "모든 분기와 연구 데이터를 포함하는 독립적인 세션을 만듭니다. 코드는 자동으로 실행되지 않습니다.",
     "Preparing fork…": "복제 준비 중…",
