@@ -1,6 +1,6 @@
 import { configureTestElectronHost } from '../../../test/runtime-host'
 import { createHash } from 'node:crypto'
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -35,13 +35,15 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
 })
 const content = Buffer.from('model fixture')
-const revision = (name: string): LocalModelRevision => ({
+// Distinct bytes for updates that must download instead of reusing an installed identical asset.
+const updated = Buffer.from('updated model fixture')
+const revision = (name: string, body = content): LocalModelRevision => ({
   revision: name,
   assets: ['detection.onnx', 'structure.onnx'].map((file) => ({
     file,
     url: `https://example.invalid/${name}/${file}`,
-    size: content.length,
-    sha256: createHash('sha256').update(content).digest('hex')
+    size: body.length,
+    sha256: createHash('sha256').update(body).digest('hex')
   }))
 })
 const prepare = async (): Promise<string> => {
@@ -213,12 +215,12 @@ describe('local model use leases', () => {
         await new Promise<void>((resolve) => {
           finishDownload = resolve
         })
-      await writeFile(path, content)
+      await writeFile(path, updated)
       return path
     })
     const owner = createLocalModelOwner({
       dataRoot: () => root,
-      revisions: [revision('v2'), revision('v1')],
+      revisions: [revision('v2', updated), revision('v1')],
       download
     })
     await owner.install()
@@ -275,12 +277,12 @@ describe('local model use leases', () => {
       await new Promise<void>((resolve) => {
         finishDownload = resolve
       })
-      await writeFile(path, content)
+      await writeFile(path, updated)
       return path
     })
     const owner = createLocalModelOwner({
       dataRoot: () => root,
-      revisions: [revision('v2'), revision('v1')],
+      revisions: [revision('v2', updated), revision('v1')],
       download
     })
     await owner.install()
@@ -397,12 +399,12 @@ describe('local model use leases', () => {
         await new Promise<void>((resolve) => {
           finishDownload = resolve
         })
-      await writeFile(path, content)
+      await writeFile(path, updated)
       return path
     })
     const owner = createLocalModelOwner({
       dataRoot: () => root,
-      revisions: [revision('v2'), revision('v1')],
+      revisions: [revision('v2', updated), revision('v1')],
       download
     })
     const old = await owner.acquireUse()
@@ -697,8 +699,11 @@ describe('local model lifecycle', () => {
           await expect(readFile(join(staging, asset.file))).rejects.toMatchObject({
             code: 'ENOENT'
           })
+          // The superseded revision is reclaimed once the update is active and unused.
           if (update)
-            expect(await readFile(join(base, 'revisions', 'v1', asset.file))).toEqual(content)
+            await expect(readFile(join(base, 'revisions', 'v1', asset.file))).rejects.toMatchObject(
+              { code: 'ENOENT' }
+            )
         }
       } finally {
         await owner.close()
@@ -855,7 +860,7 @@ describe('local model lifecycle', () => {
     }
     const next = createLocalModelOwner({
       ...shared,
-      revisions: [revision('v2'), revision('v1')],
+      revisions: [revision('v2', updated), revision('v1')],
       download: async () => {
         throw new DownloadChecksumError()
       }
@@ -994,6 +999,218 @@ describe('local model lifecycle', () => {
     })
     expect((await owner.install()).error).toBe('storage')
     expect(download).not.toHaveBeenCalled()
+  })
+})
+
+describe('local model revision reuse and reclamation', () => {
+  const extra = Buffer.from('extra runtime asset')
+  const sha = (body: Buffer): string => createHash('sha256').update(body).digest('hex')
+  // v2 renames the shared weight and adds one new asset, so reuse must match by hash, not name.
+  const sharedUpdate: LocalModelRevision = {
+    revision: 'v2',
+    assets: [
+      {
+        file: 'shared.onnx',
+        url: 'https://example.invalid/v2/shared.onnx',
+        size: content.length,
+        sha256: sha(content)
+      },
+      {
+        file: 'extra.bin',
+        url: 'https://example.invalid/v2/extra.bin',
+        size: extra.length,
+        sha256: sha(extra)
+      }
+    ]
+  }
+  const bodies: Record<string, Buffer> = {
+    [sharedUpdate.assets[0].url]: content,
+    [sharedUpdate.assets[1].url]: extra
+  }
+  const downloadBody = vi.fn(async (url: string, path: string): Promise<string> => {
+    await writeFile(path, bodies[url] ?? content)
+    return path
+  })
+  const exists = (path: string): Promise<boolean> =>
+    stat(path).then(
+      () => true,
+      () => false
+    )
+  const uuid = '0f8fad5b-d9cb-469f-a165-70867728950e'
+  const owner = (root: string): ReturnType<typeof createLocalModelOwner> =>
+    createLocalModelOwner({
+      dataRoot: () => root,
+      revisions: [sharedUpdate, revision('v1')],
+      download: downloadBody,
+      acquireWriter: () => () => undefined
+    })
+
+  it('links a verified identical asset from an installed revision instead of downloading it', async () => {
+    const root = await prepare()
+    await seed(root, 'v1')
+    const models = owner(root)
+    const base = join(root, 'models', 'pdf-tables')
+    const old = await models.acquireUse()
+    try {
+      await models.install()
+      await waitForIdle(models)
+      expect(await models.getSnapshot()).toMatchObject({
+        installedRevision: 'v2',
+        error: undefined
+      })
+      expect(downloadBody.mock.calls.map(([url]) => url)).toEqual([sharedUpdate.assets[1].url])
+      const [linked, source] = await Promise.all([
+        stat(join(base, 'revisions', 'v2', 'shared.onnx')),
+        stat(join(base, 'revisions', 'v1', 'detection.onnx'))
+      ])
+      expect(linked.ino).toBe(source.ino)
+      expect(linked.nlink).toBe(2)
+      expect(await exists(join(base, 'staging', 'v2'))).toBe(false)
+    } finally {
+      old.release()
+      await models.close()
+    }
+  })
+
+  it('downloads instead of reusing an installed asset that fails verification', async () => {
+    const root = await prepare()
+    await seed(root, 'v1')
+    const base = join(root, 'models', 'pdf-tables')
+    await writeFile(join(base, 'revisions', 'v1', 'detection.onnx'), 'model fixturX')
+    await writeFile(join(base, 'revisions', 'v1', 'structure.onnx'), 'model fixturX')
+    const models = owner(root)
+    try {
+      await models.install()
+      await waitForIdle(models)
+      expect(await models.getSnapshot()).toMatchObject({
+        installedRevision: 'v2',
+        error: undefined
+      })
+      expect(downloadBody.mock.calls.map(([url]) => url)).toEqual(
+        sharedUpdate.assets.map((asset) => asset.url)
+      )
+      expect(await readFile(join(base, 'revisions', 'v2', 'shared.onnx'))).toEqual(content)
+    } finally {
+      await models.close()
+    }
+  })
+
+  it('reclaims superseded revisions after the switch but keeps unknown files and revisions', async () => {
+    const root = await prepare()
+    await seed(root, 'v1')
+    const base = join(root, 'models', 'pdf-tables')
+    await writeFile(join(base, 'revisions', 'v1', 'notes.txt'), 'user notes')
+    await mkdir(join(base, 'revisions', 'future'))
+    await writeFile(join(base, 'revisions', 'future', 'detection.onnx'), 'future')
+    await mkdir(join(base, 'staging', 'v1'), { recursive: true })
+    const staleTemp = join(base, 'staging', 'v1', `detection.onnx.part.meta.${uuid}.tmp`)
+    const unrelatedTemp = join(base, 'staging', 'v1', 'detection.onnx.part.meta.backup.tmp')
+    await writeFile(staleTemp, '{}')
+    await writeFile(unrelatedTemp, 'keep')
+    const models = owner(root)
+    try {
+      await models.install()
+      await waitForIdle(models)
+      for (const file of ['detection.onnx', 'structure.onnx'])
+        expect(await exists(join(base, 'revisions', 'v1', file))).toBe(false)
+      expect(await readFile(join(base, 'revisions', 'v1', 'notes.txt'), 'utf8')).toBe('user notes')
+      expect(await readFile(join(base, 'revisions', 'future', 'detection.onnx'), 'utf8')).toBe(
+        'future'
+      )
+      expect(await exists(staleTemp)).toBe(false)
+      expect(await readFile(unrelatedTemp, 'utf8')).toBe('keep')
+      expect(await exists(join(base, 'staging', 'v2'))).toBe(false)
+      // The active revision keeps the shared bytes after the old name is unlinked.
+      const use = await models.acquireUse()
+      expect(await readFile(use.assets[0].path)).toEqual(content)
+      use.release()
+    } finally {
+      await models.close()
+    }
+  })
+
+  it('defers reclamation while an old revision is in use until its last release', async () => {
+    const root = await prepare()
+    await seed(root, 'v1')
+    const base = join(root, 'models', 'pdf-tables')
+    const models = owner(root)
+    const first = await models.acquireUse()
+    const second = await models.acquireUse()
+    try {
+      await models.install()
+      await waitForIdle(models)
+      expect((await models.getSnapshot()).installedRevision).toBe('v2')
+      first.release()
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      for (const use of [first, second]) expect(use.revision).toBe('v1')
+      expect(await readFile(second.assets[0].path)).toEqual(content)
+      expect(await readFile(second.assets[1].path)).toEqual(content)
+      second.release()
+      await vi.waitFor(async () => expect(await exists(join(base, 'revisions', 'v1'))).toBe(false))
+      expect(await readFile(join(base, 'revisions', 'v2', 'shared.onnx'))).toEqual(content)
+    } finally {
+      first.release()
+      second.release()
+      await models.close()
+    }
+  })
+
+  it('reclaims revisions left by an earlier install when the owner initializes', async () => {
+    const root = await prepare()
+    await seed(root, 'v1')
+    const base = join(root, 'models', 'pdf-tables')
+    await mkdir(join(base, 'revisions', 'v2'))
+    for (const asset of sharedUpdate.assets)
+      await writeFile(join(base, 'revisions', 'v2', asset.file), bodies[asset.url])
+    await writeFile(
+      join(base, 'active.json'),
+      JSON.stringify({ schemaVersion: 1, revision: 'v2', installedAt: 2 })
+    )
+    const models = owner(root)
+    try {
+      expect(await models.getSnapshot()).toMatchObject({ installedRevision: 'v2' })
+      expect(await exists(join(base, 'revisions', 'v1'))).toBe(false)
+      expect(await readFile(join(base, 'revisions', 'v2', 'extra.bin'))).toEqual(extra)
+    } finally {
+      await models.close()
+    }
+  })
+
+  it('keeps an older active revision and its files when the update is not installed', async () => {
+    const root = await prepare()
+    await seed(root, 'v1')
+    const models = owner(root)
+    try {
+      expect(await models.getSnapshot()).toMatchObject({
+        installedRevision: 'v1',
+        updateAvailable: true
+      })
+      expect(
+        await exists(join(root, 'models', 'pdf-tables', 'revisions', 'v1', 'detection.onnx'))
+      ).toBe(true)
+    } finally {
+      await models.close()
+    }
+  })
+
+  it('removes resume metadata temp files and empty staging folders', async () => {
+    const root = await prepare()
+    const staging = join(root, 'models', 'pdf-tables', 'staging', 'v1')
+    await mkdir(staging, { recursive: true })
+    await writeFile(join(staging, 'detection.onnx.part'), 'partial')
+    await writeFile(join(staging, 'detection.onnx.part.meta'), '{}')
+    await writeFile(join(staging, `structure.onnx.part.meta.${uuid}.tmp`), '{}')
+    const models = createLocalModelOwner({
+      dataRoot: () => root,
+      revisions: [revision('v1')],
+      acquireWriter: () => () => undefined
+    })
+    try {
+      expect((await models.remove()).hasFiles).toBe(false)
+      expect(await exists(staging)).toBe(false)
+    } finally {
+      await models.close()
+    }
   })
 })
 
