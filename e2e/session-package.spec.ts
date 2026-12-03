@@ -1378,9 +1378,35 @@ test('validates local resources and exports selected session resources flat', as
 
   const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
   await dialog.getByRole('button', { name: /^Attachments \(optional\)/ }).click()
-  await expect(dialog.getByRole('tab', { name: 'Files', exact: true })).toHaveAttribute(
-    'aria-selected',
-    'true'
+  for (const name of ['Upload files', 'New category']) {
+    const button = dialog.getByRole('button', { name, exact: true })
+    expect(await button.evaluate((element) => element.getBoundingClientRect().height)).toBe(28)
+  }
+  const tabs = dialog.getByRole('tablist', { name: 'Attachments (optional)' })
+  const filesTab = tabs.getByRole('tab', { name: 'Files', exact: true })
+  const skillsTab = tabs.getByRole('tab', { name: 'Skills', exact: true })
+  for (const colorScheme of ['dark', 'light'] as const) {
+    await page.emulateMedia({ colorScheme })
+    const root = page.locator('html')
+    if (colorScheme === 'dark') await expect(root).toHaveClass(/\bdark\b/)
+    else await expect(root).not.toHaveClass(/\bdark\b/)
+    await expect(tabs.getByRole('tab', { selected: true })).toHaveText('Files')
+    await expect(filesTab).toHaveCSS('font-weight', '600')
+    const primary = await filesTab.evaluate((tab) => getComputedStyle(tab).color)
+    expect(await filesTab.evaluate((tab) => getComputedStyle(tab).borderBottomWidth)).toBe('0px')
+    const inactiveBackground = await skillsTab.evaluate(
+      (tab) => getComputedStyle(tab).backgroundColor
+    )
+    await expect(filesTab).not.toHaveCSS('background-color', inactiveBackground)
+    await expect(skillsTab).not.toHaveCSS('color', primary)
+  }
+  await filesTab.press('ArrowRight')
+  await expect(skillsTab).toBeFocused()
+  await expect(tabs.getByRole('tab', { selected: true })).toHaveText('Skills')
+  await expect(skillsTab).toHaveCSS('font-weight', '600')
+  await expect(skillsTab).toHaveCSS('border-bottom-width', '0px')
+  await expect(dialog.getByRole('tabpanel', { name: 'Skills' })).toContainText(
+    'No skills recorded in this session.'
   )
   await dialog.getByRole('tab', { name: 'Connectors', exact: true }).click()
   const connectors = dialog.getByRole('tabpanel', { name: 'Connectors', exact: true })
@@ -1412,6 +1438,7 @@ test('validates local resources and exports selected session resources flat', as
   await dialog.getByRole('tab', { name: 'Specialists', exact: true }).click()
   const specialists = dialog.getByRole('tabpanel', { name: 'Specialists', exact: true })
   await expect(specialists.getByRole('button', { name: 'Upload local file' })).toBeVisible()
+  await expect(specialists).toContainText('No specialists recorded in this session.')
   await specialists.locator('input[type=file]').setInputFiles({
     name: 'invalid.zip',
     mimeType: 'application/zip',

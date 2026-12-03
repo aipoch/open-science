@@ -881,7 +881,7 @@ export function PackageAttachmentSelection({
                 <Tabs.Trigger
                   key={kind}
                   value={kind}
-                  className="min-w-fit flex-1 rounded-md px-2 py-1 text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:keyboard-focus data-[state=active]:bg-background data-[state=active]:text-foreground"
+                  className="min-w-fit flex-1 rounded-md px-2 py-1 text-xs font-medium text-muted-foreground focus-visible:keyboard-focus data-[state=active]:bg-primary/15 data-[state=active]:font-semibold data-[state=active]:text-primary data-[state=inactive]:hover:bg-muted data-[state=inactive]:hover:text-foreground"
                 >
                   {label}
                 </Tabs.Trigger>
@@ -910,7 +910,8 @@ export function PackageAttachmentSelection({
                     <TooltipTrigger asChild>
                       <Button
                         type="button"
-                        className="relative h-auto min-h-8 max-w-full border-0 whitespace-normal"
+                        size="sm"
+                        className="relative h-auto min-h-7 max-w-full border-0 whitespace-normal"
                         disabled={editingDisabled}
                         onClick={() => input.current?.click()}
                       >
@@ -934,7 +935,8 @@ export function PackageAttachmentSelection({
                     <Button
                       type="button"
                       variant="secondary"
-                      className="h-auto min-h-8 max-w-full border-0 whitespace-normal"
+                      size="sm"
+                      className="h-auto min-h-7 max-w-full border-0 whitespace-normal"
                       disabled={editingDisabled || draft.categories.length >= 50}
                     >
                       <FolderPlus aria-hidden="true" />

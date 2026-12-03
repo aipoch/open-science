@@ -111,7 +111,13 @@ export function PackageAttachmentResourceTab({
         </ul>
       ) : (
         <p className="px-3 py-2 text-xs text-muted-foreground">
-          {t('No resources for this Session.')}
+          {
+            {
+              skill: t('No skills recorded in this session.'),
+              connector: t('No connectors recorded in this session.'),
+              specialist: t('No specialists recorded in this session.')
+            }[kind]
+          }
         </p>
       )}
     </>
