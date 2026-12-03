@@ -1870,10 +1870,16 @@ it.each(['normal', 'delete failed', 'recovery pending'] as const)(
     const dataRoot = await mkdtemp(join(tmpdir(), 'delegated-opencode-shared-'))
     const failDelete = scenario !== 'normal'
     let recoveryPending = scenario === 'recovery pending'
+    let runtimeCreations = 0
     const ownership = new DelegatedProcessOwnership(dataRoot)
     const recover = ownership.recover.bind(ownership)
     vi.spyOn(ownership, 'recover').mockImplementation(async (scope, stopLive) => {
-      if (recoveryPending && scope?.attemptId?.startsWith('shared-runtime-'))
+      // Only a started pooled process can have an unconfirmed cleanup.
+      if (
+        recoveryPending &&
+        runtimeCreations > 0 &&
+        scope?.attemptId?.startsWith('shared-runtime-')
+      )
         throw new Error('shared process recovery unconfirmed')
       return recover(scope, stopLive)
     })
@@ -1898,7 +1904,6 @@ it.each(['normal', 'delete failed', 'recovery pending'] as const)(
       await providerExited
       return { reaped: true }
     })
-    let runtimeCreations = 0
     let sessionCount = 0
     const spy = vi.spyOn(runtimeComposition, 'createAcpRuntime').mockImplementation((options) => {
       runtimeCreations += 1
