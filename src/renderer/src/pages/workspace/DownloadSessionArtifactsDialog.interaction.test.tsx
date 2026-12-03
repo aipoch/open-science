@@ -86,6 +86,39 @@ afterEach(() => {
 })
 
 describe('DownloadSessionArtifactsDialog', () => {
+  it('loads the scoped Artifact selection and reports an incomplete Session on the same dialog', async () => {
+    const repairIndex = vi.fn().mockResolvedValue(undefined)
+    let sessionIndexComplete = true
+    const getOverview = async ({
+      sessionId
+    }: {
+      sessionId?: string
+    }): Promise<{ isIndexComplete: boolean }> => ({
+      isIndexComplete: sessionId === session.id && sessionIndexComplete
+    })
+    Object.assign(window.api.projectFiles, { getOverview, repairIndex })
+    const render = (value: ChatSession | undefined): Promise<void> =>
+      act(async () =>
+        root.render(<DownloadSessionArtifactsDialog session={value} onClose={vi.fn()} />)
+      )
+
+    await render(session)
+    expect(document.body.textContent).toContain('2 of 2 selected')
+    expect(repairIndex).not.toHaveBeenCalled()
+
+    await render(undefined)
+    sessionIndexComplete = false
+    await render(session)
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
+      'Some Session Artifacts could not be indexed yet.'
+    )
+    expect(repairIndex).toHaveBeenCalledExactlyOnceWith({ projectId: session.projectId })
+    expect(readExportFiles).toHaveBeenCalledExactlyOnceWith({
+      projectId: session.projectId,
+      sessionId: session.id
+    })
+  })
+
   it('blocks stale version submission while a reopened session refreshes', async () => {
     const render = async (value: ChatSession | undefined): Promise<void> => {
       await act(async () => {

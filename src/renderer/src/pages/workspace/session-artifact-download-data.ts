@@ -27,16 +27,17 @@ const listAllSessionArtifacts = async ({
   projectId,
   sessionId
 }: ListAllSessionArtifactsOptions): Promise<ProjectFileItem[]> => {
-  let overview = await getOverview({ projectId })
+  const scope = { projectId, sessionId }
+  let overview = await getOverview(scope)
   if (!overview.isIndexComplete) {
     await repairIndex({ projectId })
-    overview = await getOverview({ projectId })
+    overview = await getOverview(scope)
     if (!overview.isIndexComplete) {
       throw new Error('Some Session Artifacts could not be indexed yet.')
     }
   }
 
-  return readExportFiles({ projectId, sessionId })
+  return readExportFiles(scope)
 }
 
 export { listAllSessionArtifacts }
