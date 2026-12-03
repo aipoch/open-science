@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Check } from 'lucide-react'
-import { Checkbox } from 'radix-ui'
 import * as AlertDialog from '@/components/ui/alert-dialog'
 import { useTranslation } from 'react-i18next'
+import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
 import {
   dialogOverlayClassName,
@@ -13,21 +12,39 @@ import {
 } from '@/components/ui/dialog-chrome'
 import { previewCloseGuards } from '@/stores/preview-close-guard'
 import { sideChatTabId } from '@/stores/preview-workbench-store'
-import {
-  setSideChatCloseConfirmation,
-  shouldConfirmSideChatClose
-} from './side-chat-close-preferences'
+
+const sideChatCloseDismissedKey = 'open-science:side-chat-close-confirmation-dismissed'
+
+function shouldConfirmSideChatClose(): boolean {
+  try {
+    return window.localStorage.getItem(sideChatCloseDismissedKey) !== 'true'
+  } catch {
+    return true
+  }
+}
+
+function setSideChatCloseConfirmation(enabled: boolean): boolean {
+  try {
+    if (enabled) window.localStorage.removeItem(sideChatCloseDismissedKey)
+    else window.localStorage.setItem(sideChatCloseDismissedKey, 'true')
+    return true
+  } catch {
+    return false
+  }
+}
 
 export function SideChatCloseConfirmation({ sessionId }: { sessionId: string }): React.JSX.Element {
   const { t } = useTranslation()
   const [approve, setApprove] = useState<(() => void) | undefined>()
   const [remember, setRemember] = useState(false)
+  const [saveError, setSaveError] = useState<string | undefined>()
   useEffect(
     () =>
       previewCloseGuards.register(
         sideChatTabId(sessionId),
         (action) => {
           setRemember(false)
+          setSaveError(undefined)
           setApprove(() => action)
         },
         shouldConfirmSideChatClose
@@ -41,6 +58,7 @@ export function SideChatCloseConfirmation({ sessionId }: { sessionId: string }):
         if (!open) {
           setApprove(undefined)
           setRemember(false)
+          setSaveError(undefined)
         }
       }}
     >
@@ -58,33 +76,39 @@ export function SideChatCloseConfirmation({ sessionId }: { sessionId: string }):
             )}
           </AlertDialog.Description>
           <label className="mt-4 mb-4 flex cursor-pointer select-none items-center gap-2 text-sm text-muted-foreground">
-            <Checkbox.Root
+            <input
+              type="checkbox"
               checked={remember}
-              onCheckedChange={(checked) => setRemember(checked === true)}
-              className="flex size-4 shrink-0 items-center justify-center rounded border border-border-300 bg-bg-000 data-[state=checked]:border-primary data-[state=checked]:bg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <Checkbox.Indicator>
-                <Check className="size-3 text-primary-foreground" aria-hidden="true" />
-              </Checkbox.Indicator>
-            </Checkbox.Root>
+              onChange={(event) => {
+                setRemember(event.target.checked)
+                setSaveError(undefined)
+              }}
+              className="size-4 shrink-0 accent-primary"
+            />
             <span>{t("Don't ask again")}</span>
           </label>
+          {saveError ? (
+            <ErrorNotice tone="red" inline role="alert" className="mb-4" title={saveError} />
+          ) : null}
           <div className={dialogFooterClassName}>
             <AlertDialog.Cancel asChild>
               <Button variant="outline">{t('Cancel')}</Button>
             </AlertDialog.Cancel>
-            <AlertDialog.Action asChild>
-              <Button
-                onClick={() => {
-                  if (remember) setSideChatCloseConfirmation(false)
-                  setRemember(false)
-                  setApprove(undefined)
-                  approve?.()
-                }}
-              >
-                {t('Close Side chat')}
-              </Button>
-            </AlertDialog.Action>
+            <Button
+              type="button"
+              onClick={() => {
+                if (remember && !setSideChatCloseConfirmation(false)) {
+                  setSaveError(t('Settings could not be saved'))
+                  return
+                }
+                setRemember(false)
+                setSaveError(undefined)
+                setApprove(undefined)
+                approve?.()
+              }}
+            >
+              {t('Close Side chat')}
+            </Button>
           </div>
         </AlertDialog.Content>
       </AlertDialog.Portal>

@@ -21,7 +21,8 @@ import {
   useSideChatController,
   useSideChatTransfers
 } from './use-side-chat-controller'
-import { setSideChatCloseConfirmation } from './side-chat-close-preferences'
+
+const sideChatCloseDismissedKey = 'open-science:side-chat-close-confirmation-dismissed'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -61,7 +62,7 @@ const sideChatParent = (
   ]
 })
 beforeEach(() => {
-  setSideChatCloseConfirmation(true)
+  window.localStorage.removeItem(sideChatCloseDismissedKey)
   useSessionStore.setState({
     sessions: [
       ...[
@@ -85,7 +86,7 @@ afterEach(() => {
   act(() => {
     for (const root of roots) root.unmount()
   })
-  setSideChatCloseConfirmation(true)
+  window.localStorage.removeItem(sideChatCloseDismissedKey)
   window.api = originalApi
 })
 
@@ -1259,17 +1260,18 @@ it('remembers "Don\'t ask again" only after confirming Side chat close', async (
   const firstId = sideChatTabId('saved-first')
   const secondId = sideChatTabId('saved-second')
   const dialog = (): Element | null => document.querySelector('[role="alertdialog"]')
-  const checkbox = (): HTMLElement => dialog()!.querySelector('[role="checkbox"]') as HTMLElement
+  const checkbox = (): HTMLInputElement =>
+    dialog()!.querySelector('input[type="checkbox"]') as HTMLInputElement
 
   // Checking "Don't ask again" and cancelling does not persist the preference.
   act(() => {
     expect(usePreviewWorkbenchStore.getState().removeItem(firstId)).toBe(false)
   })
-  expect(checkbox().getAttribute('data-state')).toBe('unchecked')
+  expect(checkbox().checked).toBe(false)
   act(() => {
     checkbox().click()
   })
-  expect(checkbox().getAttribute('data-state')).toBe('checked')
+  expect(checkbox().checked).toBe(true)
   act(() => {
     ;[...dialog()!.querySelectorAll('button')]
       .find((button) => button.textContent === 'Cancel')!
@@ -1282,11 +1284,11 @@ it('remembers "Don\'t ask again" only after confirming Side chat close', async (
   act(() => {
     expect(usePreviewWorkbenchStore.getState().removeItem(firstId)).toBe(false)
   })
-  expect(checkbox().getAttribute('data-state')).toBe('unchecked')
+  expect(checkbox().checked).toBe(false)
   act(() => {
     checkbox().click()
   })
-  expect(checkbox().getAttribute('data-state')).toBe('checked')
+  expect(checkbox().checked).toBe(true)
   await act(async () => {
     ;[...dialog()!.querySelectorAll('button')]
       .find((button) => button.textContent === 'Close Side chat')!
@@ -1307,6 +1309,92 @@ it('remembers "Don\'t ask again" only after confirming Side chat close', async (
   act(() => root.unmount())
   container.remove()
   usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
+})
+
+it('keeps the dialog open and shows an error when saving "Don\'t ask again" fails', async () => {
+  const { usePreviewWorkbenchStore, createInitialPreviewWorkbenchState, sideChatTabId } =
+    await import('@/stores/preview-workbench-store')
+  usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
+  usePreviewWorkbenchStore.getState().activateProject('saved-project')
+  const saved = {
+    revision: 1,
+    parentSessionId: 'saved-parent',
+    projectId: 'saved-project',
+    sideSessionId: 'saved-fail',
+    entries: [
+      {
+        id: 'saved-message',
+        kind: 'message' as const,
+        role: 'user' as const,
+        text: 'Persist failure test'
+      }
+    ],
+    running: false
+  }
+  const close = vi.fn(async () => undefined)
+  window.api = {
+    sideChat: {
+      list: vi.fn(async () => ({ revision: 1, chats: [saved] })),
+      close,
+      start: vi.fn(),
+      send: vi.fn(),
+      cancel: vi.fn(),
+      onEvent: vi.fn(() => () => undefined)
+    }
+  } as unknown as Window['api']
+  const setItemSpy = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+    throw new Error('QuotaExceededError')
+  })
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  try {
+    await act(async () => root.render(createElement(SideChatProvider, null)))
+    const tabId = sideChatTabId('saved-fail')
+    const dialog = (): Element | null => document.querySelector('[role="alertdialog"]')
+    const checkbox = (): HTMLInputElement =>
+      dialog()!.querySelector('input[type="checkbox"]') as HTMLInputElement
+
+    act(() => {
+      expect(usePreviewWorkbenchStore.getState().removeItem(tabId)).toBe(false)
+    })
+    act(() => {
+      checkbox().click()
+    })
+    expect(checkbox().checked).toBe(true)
+
+    await act(async () => {
+      ;[...dialog()!.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Close Side chat')!
+        .click()
+    })
+    expect(dialog()).not.toBeNull()
+    expect(dialog()!.querySelector('[role="alert"]')?.textContent).toContain(
+      'Settings could not be saved'
+    )
+    expect(close).not.toHaveBeenCalled()
+    expect(usePreviewWorkbenchStore.getState().items.some((item) => item.id === tabId)).toBe(true)
+
+    // Unchecking clears the error and allows closing without saving the preference.
+    act(() => {
+      checkbox().click()
+    })
+    expect(checkbox().checked).toBe(false)
+    expect(dialog()!.querySelector('[role="alert"]')).toBeNull()
+    await act(async () => {
+      ;[...dialog()!.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Close Side chat')!
+        .click()
+    })
+    expect(dialog()).toBeNull()
+    expect(close).toHaveBeenCalledExactlyOnceWith({ sideSessionId: 'saved-fail' })
+    expect(usePreviewWorkbenchStore.getState().items.some((item) => item.id === tabId)).toBe(false)
+  } finally {
+    setItemSpy.mockRestore()
+    act(() => root.unmount())
+    container.remove()
+    usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
+  }
 })
 
 describe('Side chat model choices', () => {
