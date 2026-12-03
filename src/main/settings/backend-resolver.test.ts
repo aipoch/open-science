@@ -1,3 +1,4 @@
+import * as codeBuddyProfile from './codebuddy-profile'
 import { codeBuddyAccounts } from '../../shared/codebuddy-subscription'
 import { ProviderRuntimeProjectionOwner } from './provider-runtime-projection'
 import { CODEX_BRIDGE_MODEL } from '../agent-framework/codex'
@@ -435,6 +436,66 @@ describe('AgentBackendResolver construction and selection', () => {
         if (frameworkId === 'claude-code')
           expect(resolved.env.CLAUDE_CONFIG_DIR.startsWith(root)).toBe(true)
       } finally {
+        if (resolved) await releaseResolvedAgentBackendLeases(resolved)
+        await rm(root, { recursive: true, force: true })
+      }
+    }
+  )
+
+  it('validates a Codex subscription with its app-owned account and exact model', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'subscription-validation-'))
+    const settings = makeSettings({ agentFrameworkId: 'codex' })
+    const harness = makeHarness({ settings, storageRoot: join(root, 'profile') })
+    let resolved: ResolvedAgentBackend | undefined
+    try {
+      resolved = await harness.resolver.resolveValidationTarget(
+        {
+          type: 'codex-isolated',
+          codexAuthMode: 'imported',
+          model: 'gpt-5.4',
+          apiEndpoints: ['responses']
+        },
+        settings,
+        join(root, 'probe')
+      )
+      expect(resolved.providerId).toBe('builtin-codex-subscription')
+      expect(resolved.contextUsageModel).toBe('gpt-5.4')
+      expect(resolved.env.CODEX_HOME).toBe(join(root, 'profile', 'codex-subscription'))
+      expect(harness.runtime.prepareAgentSkillDiscovery).not.toHaveBeenCalled()
+      expect(harness.readSettings).not.toHaveBeenCalled()
+    } finally {
+      if (resolved) await releaseResolvedAgentBackendLeases(resolved)
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['internal', 'external'] as const)(
+    'validates the explicitly selected shared CodeBuddy site %s',
+    async (site) => {
+      const root = await mkdtemp(join(tmpdir(), 'subscription-validation-'))
+      const siteCheck = vi
+        .spyOn(codeBuddyProfile, 'sharedCodeBuddySiteMatches')
+        .mockReturnValue(true)
+      const settings = makeSettings({ agentFrameworkId: 'codebuddy' })
+      const harness = makeHarness({ settings, storageRoot: root })
+      let resolved: ResolvedAgentBackend | undefined
+      try {
+        resolved = await harness.resolver.resolveValidationTarget(
+          {
+            type: 'codebuddy-subscription',
+            codeBuddyAuthMode: 'shared',
+            codeBuddySite: site,
+            model: 'glm-4.7',
+            apiEndpoints: ['chat-completions']
+          },
+          settings,
+          join(root, 'probe')
+        )
+        expect(resolved.providerId).toBe(codeBuddyAccounts[site].id)
+        expect(resolved.contextUsageModel).toBe('glm-4.7')
+        expect(harness.runtime.prepareAgentSkillDiscovery).not.toHaveBeenCalled()
+      } finally {
+        siteCheck.mockRestore()
         if (resolved) await releaseResolvedAgentBackendLeases(resolved)
         await rm(root, { recursive: true, force: true })
       }

@@ -52,7 +52,8 @@ export class LabApiError extends Error {
     readonly code: LabErrorCode,
     message: string,
     readonly status?: number,
-    readonly reason?: string
+    readonly reason?: string,
+    readonly details?: Record<string, unknown>
   ) {
     super(message)
     this.name = 'LabApiError'

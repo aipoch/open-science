@@ -164,6 +164,7 @@ export async function startDesktopRuntimeTransport(options: {
 }): Promise<
   Awaited<ReturnType<typeof listenForDesktop>> & {
     isConnected(): boolean
+    hasLifecycleController(): boolean
     hasActiveDocuments(): boolean
     reportOfficePreviewState(clientId: string, state: OfficePreviewRuntimeState): void
     reportMarketplaceProgress(clientId: string, progress: MarketplaceDownloadProgress): void
@@ -949,6 +950,7 @@ export async function startDesktopRuntimeTransport(options: {
           ([socket, documents]) => socket.readyState === WebSocket.OPEN && documents.size > 0
         ),
       isConnected: () => activeSocket() !== undefined,
+      hasLifecycleController: () => controller !== undefined,
       reportOfficePreviewState: (clientId, payload) =>
         reportDocument(clientId, 'office-preview:state', payload),
       reportMarketplaceProgress: (clientId, payload) =>

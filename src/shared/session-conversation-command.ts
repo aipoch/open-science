@@ -17,6 +17,7 @@ import type { PersistedChatSession } from './session-persistence'
 export { type SessionConversationCommand } from './conversation-command-contract'
 
 const identity = z.string().min(1).max(256)
+const selectedBranchId = z.string().min(1).max(512)
 const commandBase = {
   id: identity,
   timestamp: z.number().finite().nonnegative(),
@@ -71,8 +72,8 @@ const wireCommands = z
       z.object({
         ...commandBase,
         kind: z.literal('select-branch'),
-        branchId: identity,
-        previousBranchId: identity
+        branchId: selectedBranchId,
+        previousBranchId: selectedBranchId
       }),
       z.object({ ...commandBase, kind: z.literal('open-segment'), segment: segmentSchema }),
       z.object({
@@ -296,7 +297,14 @@ export const applySessionConversationCommands = (
           throw new Error('Cannot select a running or changed conversation Branch.')
         }
         graph = activateConversationBranch(graph, command.branchId)
-        result = { ...result, branchContextResetRequired: true }
+        result = {
+          ...result,
+          status: 'idle',
+          error: undefined,
+          failure: undefined,
+          branchContextResetRequired: true,
+          filesRevision: (result.filesRevision ?? 0) + 1
+        }
         break
       case 'open-segment':
         {

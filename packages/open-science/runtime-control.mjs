@@ -193,6 +193,29 @@ export async function requestExistingRuntimeWeb(options, fetch = globalThis.fetc
       if (!ownerResponse.ok) continue
       const owner = await ownerResponse.json()
       if (owner.generation !== record.generation || owner.pid !== record.pid) continue
+      if (
+        options.expectedVersion &&
+        owner.appVersion &&
+        owner.appVersion !== options.expectedVersion
+      ) {
+        throw Object.assign(
+          new Error(
+            `The running Open-Science backend is ${owner.appVersion}, but this installation is ${options.expectedVersion}. Restart the matching Profile before continuing.`
+          ),
+          {
+            code: 'service_version_mismatch',
+            details: {
+              code: 'service_version_mismatch',
+              category: 'deployment',
+              message:
+                'The running backend does not match the selected installation. Check the Profile and restart it when safe.',
+              requiresUser: true,
+              retryable: false,
+              next: [{ action: 'restart_service', profile: configRoot }]
+            }
+          }
+        )
+      }
       await verifyOwnerRoot(owner, record, configRoot)
       if (options.credentialStore === undefined) {
         const response = await fetch(
@@ -208,7 +231,8 @@ export async function requestExistingRuntimeWeb(options, fetch = globalThis.fetc
         const result = await response.json()
         if (result.generation !== record.generation || result.pid !== record.pid) continue
       }
-    } catch {
+    } catch (error) {
+      if (error?.code === 'service_version_mismatch') throw error
       continue
     }
     if (options.credentialStore !== undefined)
@@ -240,7 +264,9 @@ const validLifetime = (lifetime, generation) =>
 export async function requestServiceLifetime(
   configRoot,
   operation = 'status',
-  fetch = globalThis.fetch
+  fetch = globalThis.fetch,
+  signal,
+  expected
 ) {
   let record
   try {
@@ -267,13 +293,36 @@ export async function requestServiceLifetime(
     authorization: `Bearer ${await readWebToken(configRoot)}`,
     'x-open-science-runtime-generation': record.generation
   }
-  const invoke = async (path, method) => {
+  const guarded = ['stop-if-idle', 'stop-for-restart'].includes(operation)
+  const generationBound = guarded || operation === 'force-stop'
+  const invoke = async (path, method, serviceGeneration) => {
+    const timeout = AbortSignal.timeout(5000)
     const response = await fetch(`http://127.0.0.1:${record.port}${path}`, {
       method,
-      headers,
-      signal: AbortSignal.timeout(5000),
+      headers: serviceGeneration
+        ? { ...headers, 'x-open-science-service-generation': serviceGeneration }
+        : headers,
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       redirect: 'error'
     })
+    if (generationBound && serviceGeneration && response.status === 409) {
+      const refusal = await response.json()
+      if (
+        refusal.generation === record.generation &&
+        refusal.pid === record.pid &&
+        [
+          'service_busy',
+          'service_activity_unknown',
+          'service_desktop_owned',
+          'service_installation_busy',
+          'state_conflict'
+        ].includes(refusal.code)
+      )
+        throw Object.assign(new Error('The local service refused the bound shutdown request.'), {
+          code: refusal.code,
+          status: 409
+        })
+    }
     if (!response.ok)
       throw new Error(`The local service refused ${operation} (HTTP ${response.status}).`)
     const result = await response.json()
@@ -288,7 +337,7 @@ export async function requestServiceLifetime(
   }
   const owner = await invoke('/owner', 'GET')
   if (owner.lifetime === undefined) {
-    if (operation !== 'status') await verifyOwnerRoot(owner, record, configRoot)
+    if (operation !== 'status' && !guarded) await verifyOwnerRoot(owner, record, configRoot)
     if (operation === 'start')
       throw new Error(
         'This older service cannot establish persistent running. Stop it from its App and start a compatible service.'
@@ -308,9 +357,35 @@ export async function requestServiceLifetime(
     version: record.desktop.version
   }
   if (operation === 'status') return { ...owner, identity }
-  if (!['start', 'stop', 'force-stop'].includes(operation))
+  if (!guarded && !['start', 'stop', 'force-stop'].includes(operation))
     throw new Error('Invalid service operation.')
-  const result = await invoke(`/service/${operation}`, 'POST')
+  if (
+    generationBound &&
+    (!expected ||
+      expected.pid !== owner.pid ||
+      expected.generation !== owner.lifetime.generation ||
+      expected.ownerGeneration !== owner.generation)
+  )
+    throw Object.assign(new Error('The observed service instance is no longer current.'), {
+      code: 'state_conflict',
+      status: 409
+    })
+  if (guarded && owner.restartAdmission === undefined) return undefined
+  let result
+  try {
+    result = await invoke(
+      `/service/${operation}`,
+      'POST',
+      generationBound ? owner.lifetime.generation : undefined
+    )
+  } catch (error) {
+    if (!generationBound || error?.status === 409) throw error
+    throw Object.assign(new Error('The stop outcome could not be confirmed.'), {
+      code: 'service_stop_unconfirmed',
+      completionStatus: 'unconfirmed',
+      cause: error
+    })
+  }
   if (!result.lifetime || result.lifetime.generation !== owner.lifetime.generation)
     throw new Error('The local service lifetime identity changed.')
   return { ...result, identity }

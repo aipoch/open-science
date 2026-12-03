@@ -2193,6 +2193,9 @@ if (process.argv.includes('--version')) {
       if (prompt.includes('Prompt optimization cancellation fixture.')) await delay(3000)
 
       let reply = 'Deterministic reply: Summarize the deterministic fixture.'
+      if (prompt.includes('Continue the newly selected branch.')) {
+        reply = `Branch replay: original=${prompt.includes('Original branch acceptance prompt.')} edited=${prompt.includes('Edited branch acceptance prompt.')}`
+      }
       try {
         const handoffReply = await permissionHandoffTask(context, prompt)
         if (
@@ -3123,17 +3126,27 @@ if (process.argv.includes('--version')) {
           })
           reply = 'Background execution submitted.'
         } else if (prompt.includes('Verify SSH background completion delivery.')) {
-          const providerId = `ssh:${process.env.COMPUTE_TEST_SSH_ALIAS}`
           await withMcpClient(context.params.sessionId, 'open-science-notebook', async (client) => {
-            toolResult(
-              'repl_execute',
-              await client.callTool({
-                name: 'repl_execute',
-                arguments: {
-                  code: `console.log(JSON.stringify(await host.compute.create(${JSON.stringify(providerId)}).submitJob('background-completion-e2e', "sleep 3; printf 'background-completion-e2e\\n'", { timeoutSeconds: 30 })))`
-                }
-              })
+            const submitted = controlResultValue(
+              toolResult(
+                'repl_execute',
+                await client.callTool({
+                  name: 'repl_execute',
+                  arguments: {
+                    code: `
+                    const hosts = await host.compute.listHosts();
+                    if (hosts.length !== 1) throw new Error('Expected one enabled SSH test host');
+                    return await host.compute.create(hosts[0].provider_id).submitJob(
+                      'background-completion-e2e',
+                      "sleep 3; printf 'background-completion-e2e\\n'",
+                      { timeoutSeconds: 30 }
+                    );
+                  `
+                  }
+                })
+              )
             )
+            if (!submitted?.job_id) throw new Error('SSH background submission has no job ID')
           })
           reply = 'Background execution submitted.'
         } else if (prompt.includes('Verify background completion delivery.')) {

@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import type { PrismaClient } from '@prisma/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { BackgroundResultDeliveryOwner } from './owner'
+import { BackgroundResultDeliveryOwner, type BackgroundResultDeliveryOwnerOptions } from './owner'
+import { readSavedAgentResultContinuation } from './continuation'
 
 import type {
   BackgroundResultDelivery,
@@ -81,13 +82,15 @@ describe('BackgroundResultDeliveryRepository', () => {
       await resumed
       return count
     })
-    const sendContinuation = vi.fn((request: { continuationMessageId: string }) => ({
-      admitted: Promise.resolve(),
-      result: Promise.resolve({
-        stopReason: 'end_turn',
-        continuationMessageId: request.continuationMessageId
+    const sendContinuation = vi.fn<BackgroundResultDeliveryOwnerOptions['sendContinuation']>(
+      (request) => ({
+        admitted: Promise.resolve(),
+        result: Promise.resolve({
+          stopReason: 'end_turn',
+          continuationMessageId: request.continuationMessageId
+        })
       })
-    }))
+    )
     const options = {
       repository,
       resolveSources: async (rows: readonly BackgroundResultDelivery[]) =>
@@ -99,7 +102,10 @@ describe('BackgroundResultDeliveryRepository', () => {
         })),
       waitForAuthoritiesReady: async (): Promise<void> => undefined,
       sendContinuation,
-      isContinuationSaved: async (): Promise<boolean> => sendContinuation.mock.calls.length > 0,
+      loadContinuation: async () => {
+        const request = sendContinuation.mock.calls[0]?.[0]
+        return request && { text: request.text, deliveryIds: request.deliveryIds, complete: true }
+      },
       canStartSessionTurn: (): boolean => true,
       createId: (): string => 'continuation-dispose'
     }
@@ -132,6 +138,205 @@ describe('BackgroundResultDeliveryRepository', () => {
       vi.restoreAllMocks()
     }
   })
+
+  it.each([
+    { sameOrigin: false, promptWritten: false },
+    { sameOrigin: true, promptWritten: false },
+    { sameOrigin: false, promptWritten: true },
+    { sameOrigin: true, promptWritten: true, legacy: true },
+    { sameOrigin: false, promptWritten: true, sameBatchPath: 'current' },
+    { sameOrigin: false, promptWritten: true, sameBatchPath: 'previous' }
+  ])(
+    'recovers interrupted delivery with the correct prompt and source (%j)',
+    async ({ sameOrigin, promptWritten, legacy, sameBatchPath }) => {
+      const remaining = localRun('run-remaining')
+      const observed = localRun('run-observed')
+      await repository.enqueue(remaining)
+      await repository.enqueue(observed)
+      const origin = {
+        projectId: remaining.projectId,
+        sessionId: remaining.sessionId,
+        agentFrameId: 'frame-1',
+        messageBranchId: 'branch-1',
+        promptMessageId: 'user-prompt'
+      }
+      let writtenMessageId: string | undefined
+      const sendContinuation = vi.fn<BackgroundResultDeliveryOwnerOptions['sendContinuation']>(
+        (request) => ({
+          admitted: Promise.resolve(),
+          // The runtime also rejects an unchanged prompt from a previous path or segment.
+          result:
+            request.continuationMessageId === writtenMessageId && sameBatchPath !== 'current'
+              ? Promise.reject(new Error('Application prompt conflicts with its durable message'))
+              : Promise.resolve({
+                  stopReason: 'end_turn',
+                  continuationMessageId: request.continuationMessageId
+                })
+        })
+      )
+      sendContinuation.mockImplementationOnce((request) => {
+        if (promptWritten) writtenMessageId = request.continuationMessageId
+        return {
+          admitted: Promise.resolve(),
+          result: Promise.reject(
+            new Error(
+              promptWritten ? 'Provider stopped before replying' : 'Could not save the message'
+            )
+          )
+        }
+      })
+      const options: BackgroundResultDeliveryOwnerOptions = {
+        repository,
+        resolveSources: async (rows: readonly BackgroundResultDelivery[]) =>
+          rows.map((row) => ({
+            delivery: row,
+            availability: 'terminal' as const,
+            activity: { ...row, active: false, needsAttention: false },
+            outcome: { runId: row.sourceId },
+            ...(row.sourceId === remaining.sourceId || sameOrigin ? { origin } : {})
+          })),
+        waitForAuthoritiesReady: async () => undefined,
+        sendContinuation,
+        loadContinuation: async (_, continuationMessageId) => {
+          const retry = sendContinuation.mock.calls[1]?.[0]
+          if (retry?.continuationMessageId === continuationMessageId)
+            return { text: retry.text, deliveryIds: retry.deliveryIds, complete: true }
+          if (writtenMessageId !== continuationMessageId) return undefined
+          const original = sendContinuation.mock.calls[0][0]
+          return {
+            text: original.text,
+            deliveryIds: original.deliveryIds,
+            complete: false,
+            reusable: sameBatchPath !== 'previous'
+          }
+        },
+        canStartSessionTurn: () => true
+      }
+      let owner = new BackgroundResultDeliveryOwner(options)
+      try {
+        await expect(owner.drainSession(remaining.sessionId)).resolves.toBe('queued')
+        expect(sendContinuation.mock.calls[0][0].origin).toEqual(sameOrigin ? origin : undefined)
+        if (legacy) {
+          owner.dispose()
+          owner = new BackgroundResultDeliveryOwner(options)
+        }
+        if (!sameBatchPath) {
+          await expect(owner.acknowledgeObserved(observed)).resolves.toBe('suppressed')
+          await expect(owner.acknowledgeObserved(observed)).resolves.toBe('suppressed')
+        }
+        await expect(owner.drainSession(remaining.sessionId)).resolves.toBe('consumed')
+        const retry = sendContinuation.mock.calls[1][0]
+        expect(retry.deliveryIds).toEqual(
+          sameBatchPath
+            ? sendContinuation.mock.calls[0][0].deliveryIds
+            : ['local-run:run-remaining']
+        )
+        expect(retry.origin).toEqual(sameOrigin && !legacy ? origin : undefined)
+        if (promptWritten && sameBatchPath !== 'current')
+          expect(retry.continuationMessageId).not.toBe(writtenMessageId)
+        if (sameBatchPath === 'current') expect(retry.continuationMessageId).toBe(writtenMessageId)
+      } finally {
+        owner.dispose()
+      }
+    }
+  )
+
+  it.each([
+    'before recovery',
+    'during source resolution',
+    'after the first recovery scan'
+  ] as const)(
+    'settles the surviving batch member when the original reply was saved %s',
+    async (savedAt) => {
+      const observed = localRun('observed')
+      const remaining = localRun('remaining')
+      await repository.enqueue(observed)
+      await repository.enqueue(remaining)
+      let now = Date.now()
+      let replySaved = false
+      let finishFirst!: () => void
+      const firstResult = new Promise<void>((resolve) => {
+        finishFirst = resolve
+      })
+      const sendContinuation = vi.fn<BackgroundResultDeliveryOwnerOptions['sendContinuation']>(
+        ({ continuationMessageId }) => ({
+          admitted: Promise.resolve(),
+          result: Promise.resolve({ continuationMessageId, stopReason: 'end_turn' })
+        })
+      )
+      sendContinuation.mockImplementationOnce(({ continuationMessageId }) => ({
+        admitted: Promise.resolve(),
+        result: firstResult.then(() => ({ continuationMessageId, stopReason: 'end_turn' }))
+      }))
+      const owner = new BackgroundResultDeliveryOwner({
+        repository,
+        now: () => now,
+        claimLeaseMs: 1000,
+        resolveSources: async (rows) => {
+          if (rows.length === 1 && savedAt === 'during source resolution') replySaved = true
+          return rows.map((row) => ({
+            delivery: row,
+            availability: 'terminal',
+            activity: { ...row, active: false, needsAttention: false },
+            outcome: { runId: row.sourceId }
+          }))
+        },
+        sendContinuation,
+        waitForAuthoritiesReady: async () => undefined,
+        canStartSessionTurn: () => true,
+        loadContinuation: async (_, continuationMessageId) => {
+          if (!replySaved) return undefined
+          const original = sendContinuation.mock.calls[0][0]
+          return readSavedAgentResultContinuation(
+            [
+              {
+                id: original.continuationMessageId,
+                role: 'user',
+                status: 'complete',
+                content: original.text,
+                attribution: {
+                  kind: 'application',
+                  feature: 'background-results',
+                  purpose: 'agent-result-delivery',
+                  deliveryKey: `agent-result-delivery:${original.continuationMessageId}`,
+                  deliveryIds: original.deliveryIds
+                }
+              },
+              {
+                id: 'reply',
+                role: 'agent',
+                status: 'complete',
+                content: 'Result explained.',
+                responseToMessageId: original.continuationMessageId
+              }
+            ],
+            continuationMessageId
+          )
+        }
+      })
+      const first = owner.drainSession(observed.sessionId)
+      try {
+        await vi.waitFor(() => expect(sendContinuation).toHaveBeenCalledTimes(1))
+        now += 1001
+        await expect(repository.recoverExpiredClaims(now)).resolves.toBe(2)
+        await expect(owner.acknowledgeObserved(observed)).resolves.toBe('suppressed')
+        if (savedAt === 'before recovery') replySaved = true
+        if (savedAt === 'after the first recovery scan') {
+          await expect(owner.drainSession(remaining.sessionId)).resolves.toBe('queued')
+          expect(sendContinuation).toHaveBeenCalledTimes(1)
+          replySaved = true
+          finishFirst()
+          await first
+        }
+        await expect(owner.drainSession(remaining.sessionId)).resolves.toBe('consumed')
+        expect(sendContinuation).toHaveBeenCalledTimes(1)
+      } finally {
+        finishFirst()
+        await first
+        owner.dispose()
+      }
+    }
+  )
 
   it('settles a local admission and terminal enqueue race as one pending fact', async () => {
     const source = localRun('run-race')

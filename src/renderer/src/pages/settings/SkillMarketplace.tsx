@@ -1,3 +1,6 @@
+import { OrgSkillMarket } from './org-skills/OrgSkillMarket'
+import { useOrgSkillConnection, useOrgSkillContext } from './org-skills/org-skill-api'
+import { OrgSkillUpdateBadge } from './org-skills/OrgSkillProvider'
 import { ResourceDetailActions, ResourceDetailHeader } from '../marketplace/ResourceDetailLayout'
 import { ScrollText } from 'lucide-react'
 import type { SkillMarketplaceView } from '../../lib/settings-navigation'
@@ -537,14 +540,85 @@ function MarketplaceInstallControls({
   )
 }
 
-export function SkillMarketplace({
+export function SkillMarketplace(
+  props: Omit<Parameters<typeof OfficialSkillMarketplace>[0], 'sourceSwitch'>
+): React.JSX.Element {
+  const { t } = useTranslation()
+  const connection = useOrgSkillConnection()
+  const { marketIntent } = useOrgSkillContext()
+  const [source, setSource] = useState({ connection, organization: false, intentKey: 0 })
+  const [orgBatchActive, setOrgBatchActive] = useState(false)
+  if (source.connection !== connection) {
+    setSource({ connection, organization: false, intentKey: marketIntent?.key ?? 0 })
+    if (orgBatchActive) setOrgBatchActive(false)
+  } else if (marketIntent && marketIntent.key !== source.intentKey) {
+    setSource({ connection, organization: true, intentKey: marketIntent.key })
+  }
+  const showOrganization =
+    source.connection === connection && source.organization && props.view.kind === 'marketplace'
+  const sourceSwitch =
+    connection && props.view.kind === 'marketplace' ? (
+      <div
+        role="group"
+        aria-label={t('Marketplace source')}
+        className="inline-flex h-8 items-center rounded-lg border border-border/70 bg-muted/60 p-0.5"
+      >
+        <button
+          type="button"
+          aria-pressed={!showOrganization}
+          disabled={showOrganization && orgBatchActive}
+          onClick={() =>
+            setSource({ connection, organization: false, intentKey: source.intentKey })
+          }
+          className={`inline-flex h-7 cursor-pointer items-center rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 ${
+            !showOrganization
+              ? 'bg-background text-foreground shadow-xs'
+              : 'text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          {t('Official')}
+        </button>
+        <button
+          type="button"
+          aria-pressed={showOrganization}
+          onClick={() => setSource({ connection, organization: true, intentKey: source.intentKey })}
+          className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+            showOrganization
+              ? 'bg-background text-foreground shadow-xs'
+              : 'text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          <span>{t('Organization')}</span>
+          <OrgSkillUpdateBadge />
+        </button>
+      </div>
+    ) : undefined
+  return showOrganization ? (
+    <OrgSkillMarket
+      key={connection}
+      sourceSwitch={sourceSwitch}
+      addAction={props.addAction}
+      onImportFromGitHub={props.onImportFromGitHub}
+      onInstalled={props.onInstallationChanged}
+      localRevisionKey={props.localRevisionKey}
+      onManageLocal={props.onManageLocal}
+      onInstalledTab={() => props.onManageLocal?.()}
+      onBatchActiveChange={setOrgBatchActive}
+    />
+  ) : (
+    <OfficialSkillMarketplace {...props} sourceSwitch={sourceSwitch} />
+  )
+}
+
+function OfficialSkillMarketplace({
   view,
   onNavigate,
   onImportFromGitHub,
   localRevisionKey = 0,
   onInstallationChanged,
   addAction,
-  onManageLocal
+  onManageLocal,
+  sourceSwitch
 }: {
   view: SkillMarketplaceView
   onNavigate: (view: SkillMarketplaceView) => void
@@ -553,6 +627,7 @@ export function SkillMarketplace({
   onInstallationChanged?: () => void
   addAction?: React.ReactNode
   onImportFromGitHub?: () => void
+  sourceSwitch?: React.ReactNode
 }): React.JSX.Element {
   const { t, i18n } = useTranslation()
   const installedCount = useSettingsStore(
@@ -1082,13 +1157,16 @@ export function SkillMarketplace({
                 selectionBar={selectionControls}
                 toolbar={renderCatalogToolbar(toolbarActions)}
               >
-                <ResourceCenterModeTabs
-                  count={installedCount}
-                  value="marketplace"
-                  onChange={(value) => {
-                    if (value === 'installed') onManageLocal?.()
-                  }}
-                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <ResourceCenterModeTabs
+                    count={installedCount}
+                    value="marketplace"
+                    onChange={(value) => {
+                      if (value === 'installed') onManageLocal?.()
+                    }}
+                  />
+                  {sourceSwitch}
+                </div>
               </ResourceCatalogHeader>
             ) : null}
             {view.kind !== 'marketplace-detail' ? (

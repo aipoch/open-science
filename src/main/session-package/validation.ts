@@ -83,6 +83,23 @@ const getValidationDatabaseSeed = (temporaryRoot: string): Promise<string> => {
   return pending
 }
 
+// A long-lived process can outlive its on-disk seed when temporary storage is pruned.
+const copyValidationDatabase = async (
+  temporaryRoot: string,
+  destination: string
+): Promise<void> => {
+  const pending = getValidationDatabaseSeed(temporaryRoot)
+  const source = await pending
+  try {
+    await copyFile(source, destination)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    if (validationDatabaseSeeds.get(temporaryRoot) === pending)
+      validationDatabaseSeeds.delete(temporaryRoot)
+    await copyFile(await getValidationDatabaseSeed(temporaryRoot), destination)
+  }
+}
+
 export const assertPortablePackageStorageKey = (key: string): void => {
   if (/^notebooks\/[^/]+\/[^/]+\/(?:frames\/[^/]+\/)?\.pending-runs(?:\/|$)/iu.test(key))
     throw new Error('Reserved Notebook pending Run path.')
@@ -288,7 +305,7 @@ export const validatePackageRecords = async (
       if (records.imageTasks?.length) throw new Error('Image task source Version is missing.')
       return
     }
-    await copyFile(await getValidationDatabaseSeed(temporaryRoot), join(root, 'open-science.db'))
+    await copyValidationDatabase(temporaryRoot, join(root, 'open-science.db'))
     client = createProjectDbClient(root)
     reportValidation(0.6)
     const projectIds = new Set([manifest.source.projectId])

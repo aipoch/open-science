@@ -429,6 +429,7 @@ describe('Compute service architecture', () => {
         'probe',
         'replaceDetails',
         'retryJobHarvest',
+        'save',
         'setConcurrencyLimit',
         'setExecutionMode',
         'setScratchRoot',

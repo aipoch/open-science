@@ -248,7 +248,12 @@ export class PdfTranslationWriter {
     let worker: Worker
     try {
       worker = new Worker(this.entry(), {
-        workerData: { ...input, skipFormLabels },
+        workerData: {
+          ...input,
+          skipFormLabels,
+          reportReflowNavigation:
+            input.layout === 'reflow' && input.navigationPolicy === 'content-first-best-effort'
+        },
         resourceLimits: { maxOldGenerationSizeMb: 256 }
       })
     } catch (error) {
@@ -264,6 +269,7 @@ export class PdfTranslationWriter {
       let layoutFailures: PdfTranslationPdfResult['layoutFailures'] = []
       let reflow: PdfTranslationPdfResult['reflow']
       let omittedLinks: PdfTranslationPdfResult['omittedLinks']
+      let omittedNavigationTargets: number | undefined
       let measurements: Omit<z.infer<typeof workerDiagnostics>, 'retained'> | undefined
       let settled = false
       const finish = (
@@ -305,6 +311,7 @@ export class PdfTranslationWriter {
                       data,
                       layoutFailures,
                       ...(reflow ? { reflow } : {}),
+                      ...(omittedNavigationTargets ? { omittedNavigationTargets } : {}),
                       ...(omittedLinks?.length ? { omittedLinks } : {})
                     }
                   : null
@@ -367,6 +374,19 @@ export class PdfTranslationWriter {
           return
         }
         omittedLinks = omitted.data
+        if (value?.omittedNavigationTargets !== undefined) {
+          const count = value.omittedNavigationTargets
+          if (
+            input.navigationPolicy !== 'content-first-best-effort' ||
+            !Number.isSafeInteger(count) ||
+            count < 0 ||
+            count > 100000
+          ) {
+            finish(null, { code: 'worker-failed' })
+            return
+          }
+          omittedNavigationTargets = count
+        }
 
         const diagnostic = workerDiagnostics.safeParse(value?.diagnostics)
         if (diagnostic.success) {
@@ -408,6 +428,10 @@ export class PdfTranslationWriter {
     if (
       !input ||
       (input.layout !== undefined && input.layout !== 'reflow') ||
+      (input.navigationPolicy !== undefined &&
+        (input.layout !== 'reflow' ||
+          !input.allowLinkOmission ||
+          input.navigationPolicy !== 'content-first-best-effort')) ||
       (input.layout === 'reflow' && input.incremental !== undefined) ||
       (input.originalRegions !== undefined &&
         (input.layout !== 'reflow' ||

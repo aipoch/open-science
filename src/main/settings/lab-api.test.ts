@@ -576,3 +576,58 @@ describe('Lab API client', () => {
     }
   })
 })
+
+describe('Organization Skill Lab endpoints', () => {
+  it('sends bearer-authenticated list, dictionary and lookup requests', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => jsonResponse(200, {}))
+    const api = new LabApi({ fetch: fetchMock })
+    const signal = new AbortController().signal
+    await api.organizationSkill(
+      SERVER,
+      'lab-token',
+      { kind: 'list', filters: { q: 'ABCD1234', category: 'Local category', page: 2 } },
+      signal
+    )
+    await api.organizationSkill(SERVER, 'lab-token', { kind: 'categories' }, signal)
+    await api.organizationSkill(SERVER, 'lab-token', { kind: 'lookup', ids: ['skl_1'] }, signal)
+    expect(fetchMock.mock.calls.map(([url]) => String(url).replace(SERVER, ''))).toEqual([
+      '/api/skills?q=ABCD1234&category=Local+category&page=2',
+      '/api/dictionaries/skill_category',
+      '/api/skills/lookup'
+    ])
+    expect(requestBody(fetchMock, 2)).toEqual({ ids: ['skl_1'] })
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer lab-token')
+      expect(init).toMatchObject({ credentials: 'omit', redirect: 'error' })
+    }
+  })
+
+  it('streams the reviewed bytes in a version-conditional multipart update and reports progress', async () => {
+    const archive = new TextEncoder().encode('fixture bytes')
+    const onProgress = vi.fn()
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (url, init) => {
+      expect(url).toBe(SERVER + '/api/skills/skl_example')
+      expect(init?.method).toBe('PUT')
+      const fields = await new Response(init?.body, { headers: init?.headers }).formData()
+      expect(fields.has('category')).toBe(false)
+      expect(fields.get('expected_version')).toBe('2.1.0')
+      expect(fields.get('description')).toBe('')
+      expect(await (fields.get('file') as File).text()).toBe('fixture bytes')
+      return jsonResponse(200, { skill: {} })
+    })
+    const api = new LabApi({ fetch: fetchMock })
+    await api.organizationSkill(
+      SERVER,
+      'lab-token',
+      {
+        kind: 'publish',
+        id: 'skl_example',
+        fields: { expected_version: '2.1.0', description: '' },
+        archive,
+        onProgress
+      },
+      new AbortController().signal
+    )
+    expect(onProgress).toHaveBeenLastCalledWith(archive.length, archive.length)
+  })
+})

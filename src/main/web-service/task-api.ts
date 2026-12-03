@@ -3,10 +3,19 @@ import { isDeepStrictEqual } from 'node:util'
 import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { DiscoveredInterpreter } from '@aipoch/environment/contracts'
+import type { ComputeHost } from '@aipoch/compute'
+import { readEffectiveConfig, resolveSshBinary } from '@aipoch/compute/node'
 import type { BootstrapRequest, BootstrapResult } from '../../shared/bootstrap'
 import type { CliLauncherStatus } from '../../shared/cli'
 import type { NotebookLanguage } from '../../shared/notebook-language-contract'
 import { isEnvEnabled, type RuntimeEnablement } from '../../shared/notebook-runtime'
+import { DirectNotebookExecutions, directNotebookReviewPrefix } from './direct-notebook-execution'
+import {
+  NotebookBackgroundRunError,
+  type DirectNotebookExecutionStatus,
+  type NotebookBackgroundRunReceipt,
+  type NotebookBackgroundRunResult
+} from '../../shared/notebook'
 
 import type { AcpRuntimeEvent } from '../../shared/acp'
 import {
@@ -34,6 +43,7 @@ import type {
   ManagedFileVersionIpcResult
 } from '../../shared/managed-file-versions'
 import type { Project } from '../../shared/projects'
+import type { UpdateProjectArchiveRequest } from '../../shared/projects'
 import type { ReviewRunResult, ReviewWithChecks } from '../../shared/reviewer'
 import type {
   UpdateProjectSessionDefaultsRequest,
@@ -70,6 +80,24 @@ import type {
   UpdateDeviceCredentialRequest
 } from '../../shared/settings'
 import type {
+  ListProjectFilesRequest,
+  ProjectFilesPage,
+  ReadProjectFileRequest,
+  ReadProjectFileResult,
+  UploadProjectFileRequest,
+  UploadProjectFileResult,
+  ProjectFileUploadOperation
+} from '../../shared/project-files'
+import type {
+  ComputeHostPage,
+  ComputeHostAgentView,
+  ComputeHostRemovalResult,
+  ComputeHostTestResult,
+  ComputeHostPasswordHandoffStatus,
+  SaveComputeHostRequest
+} from '../../shared/compute'
+import type { NotebookRunRecord } from '../../shared/notebook'
+import type {
   CreateTaskProjectRequest,
   StartTaskRunRequest,
   SubmitTaskRunRequest,
@@ -80,6 +108,11 @@ import type {
   TaskNotebookEnvironmentOperation,
   TaskNotebookEnvironmentRequest,
   TaskNotebookEnvironmentTarget,
+  TaskNotebookResources,
+  TaskNotebookRunDetail,
+  TaskNotebookRunOutputPage,
+  TaskNotebookRunResult,
+  TaskNotebookRunPage,
   TaskNotebookRuntime,
   TaskPlanResponseRequest,
   TaskProject,
@@ -90,6 +123,7 @@ import type {
   TaskSubmission,
   TaskSessionConfiguration,
   TaskSessionSummary,
+  UpdateSessionArchiveRequest,
   UpdateTaskAgentRoutingRequest,
   UpdateTaskProjectRequest
 } from '../../shared/task-api'
@@ -113,11 +147,23 @@ import {
   type ManagedNotebookSetup
 } from '../notebook/environment-lifecycle-workflows'
 import type { NotebookRuntimeService } from '../notebook/runtime-service'
+import {
+  listNotebookRuns as projectNotebookRuns,
+  projectNotebookRunDetail,
+  projectNotebookRunOutput
+} from '../tasks/notebook-history'
 import type { RuntimeWorkflows } from '../notebook/runtime-workflows'
 import { containsSecretBearingMaterial } from '../permission-grants/capability'
 import type { TaskControlPorts } from '../tasks/task-control-ports'
 import { TaskSubmissions, taskContinuationRequestId } from '../tasks/task-submissions'
 import type { TaskRunJournal } from '../tasks/task-run-journal'
+import {
+  listSessionBranches,
+  listSessionHistory,
+  requireSessionHistoryBranch,
+  sessionHistoryStorageId
+} from '../tasks/session-history'
+import type { SwitchSessionBranchResult } from '../tasks/session-branch'
 import {
   TaskRunner,
   TaskRunnerError,
@@ -132,6 +178,15 @@ import type {
 } from '../../shared/task-continuation'
 import { readTaskNotebookReadiness } from './task-notebook-readiness'
 import { taskQuestionAnswer, taskQuestionRevision } from '../acp/elicitation-owner'
+import { MAX_PROJECT_FILE_READ_BYTES } from '../tasks/project-files'
+import { ProjectFileUploadJournal } from './project-file-upload-journal'
+import {
+  claimComputePasswordHandoff,
+  computePasswordHandoffId,
+  createComputePasswordHandoff,
+  finishComputePasswordHandoff,
+  readComputePasswordHandoffStatus
+} from './compute-password-handoff'
 
 const TASK_CALLER_CONTEXT = createTaskCallerContext()
 const log = createLogger('web-service:task-api')
@@ -147,6 +202,166 @@ const notebookContinuationRequest = z.strictObject({
 }) satisfies z.ZodType<TaskNotebookContinuationRequest>
 
 const notebookLanguage = z.enum(['python', 'r'])
+const projectFileSource = z.enum(['artifact', 'upload'])
+const projectFileSearch = z
+  .strictObject({
+    filenameContains: z.string().max(256),
+    excludedSessionIds: z.array(z.string().trim().min(1).max(512)).max(1000).optional()
+  })
+  .optional()
+const projectFileCollection = z.union([
+  z.strictObject({ kind: z.literal('all') }),
+  z.strictObject({ kind: z.literal('uploads') }),
+  z.strictObject({ kind: z.literal('sessionArtifacts'), sessionId: z.string().trim().min(1) })
+])
+const projectFileListRequest = z.strictObject({
+  projectId: z.string().trim().min(1).max(512),
+  collection: projectFileCollection,
+  search: projectFileSearch,
+  cursor: z.string().min(1).max(2048).optional(),
+  limit: z.number().int().min(1).max(100)
+})
+const projectFileReadRequest = z.strictObject({
+  projectId: z.string().trim().min(1).max(512),
+  source: projectFileSource,
+  sourceFileId: z.string().trim().min(1).max(512),
+  sourceVersionId: z.string().trim().min(1).max(512),
+  offset: z.number().int().nonnegative().optional(),
+  limit: z.number().int().min(1).max(MAX_PROJECT_FILE_READ_BYTES).optional()
+})
+const projectFileUploadRequest = z.strictObject({
+  projectId: z.string().trim().min(1).max(512),
+  sessionId: z.string().trim().min(1).max(512),
+  sourcePath: z.string().trim().min(1).max(4096),
+  requestId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u),
+  fileName: z.string().trim().min(1).max(255).optional()
+})
+const computeHostSaveRequest = z
+  .strictObject({
+    providerId: z.string().trim().min(1).max(512).optional(),
+    sshAlias: z.string().trim().min(1).max(256).optional(),
+    address: z.string().trim().min(1).max(256).optional(),
+    displayName: z.string().trim().min(1).max(256).optional(),
+    username: z.string().trim().min(1).max(256).optional(),
+    user: z.string().trim().min(1).max(256).optional(),
+    port: z.number().int().min(1).max(65535).optional(),
+    identityFile: z.string().trim().min(1).max(4096).optional(),
+    executionMode: z.enum(['direct_ssh', 'slurm']).optional()
+  })
+  .refine(
+    (value) =>
+      (value.providerId !== undefined ? 1 : 0) +
+        (value.sshAlias !== undefined ? 1 : 0) +
+        (value.address !== undefined ? 1 : 0) ===
+      1
+  )
+const computeHostIdRequest = z.strictObject({
+  providerId: z.string().trim().min(1).max(512)
+})
+const computeHostListRequest = z.strictObject({
+  cursor: z.string().regex(/^\d+$/).optional(),
+  limit: z.number().int().min(1).max(100).default(20)
+})
+const computeHostPasswordHandoffRequest = z.strictObject({
+  handoffId: z.string().uuid()
+})
+const computeHostPasswordBeginRequest = z.discriminatedUnion('action', [
+  z.strictObject({
+    action: z.literal('create'),
+    handoffId: z.string().uuid(),
+    sshAlias: z.string().trim().min(1).max(256),
+    displayName: z.string().trim().min(1).max(256).optional(),
+    executionMode: z.enum(['direct_ssh', 'slurm']).optional(),
+    username: z.string().trim().min(1).max(256),
+    port: z.number().int().min(1).max(65535),
+    operationId: z.string().trim().min(1).max(255)
+  }),
+  z.strictObject({
+    action: z.literal('reset'),
+    handoffId: z.string().uuid(),
+    providerId: z.string().trim().min(1).max(512),
+    operationId: z.string().trim().min(1).max(255),
+    expectedRevision: z.number().int().nonnegative()
+  }),
+  z.strictObject({
+    action: z.literal('change'),
+    handoffId: z.string().uuid(),
+    providerId: z.string().trim().min(1).max(512),
+    expectedRevision: z.number().int().nonnegative(),
+    operationId: z.string().trim().min(1).max(255),
+    authenticationMode: z.enum(['ssh_config', 'password']),
+    username: z.string().trim().min(1).max(256).optional(),
+    port: z.number().int().min(1).max(65535).optional(),
+    identityFile: z.string().trim().min(1).max(4096).optional()
+  })
+])
+const computeHostPasswordSubmitRequest = z.strictObject({
+  handoffId: z.string().uuid(),
+  password: z.string().min(1).max(8192).optional()
+})
+type ComputeHostConnectionSummary = Pick<ComputeHostAgentView, 'address' | 'username' | 'port'>
+
+type EffectiveSshConfigReader = (
+  alias: string,
+  sshBinary: string
+) => Promise<Readonly<Record<string, string>>>
+
+const normalizedSshConfigValue = (value: string | undefined): string | undefined => {
+  const normalized = value?.trim()
+  return normalized && normalized.toLowerCase() !== 'none' ? normalized : undefined
+}
+
+const validSshPort = (value: string | number | undefined): number | undefined => {
+  const port = typeof value === 'number' ? value : Number(value)
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : undefined
+}
+
+export const resolveComputeHostConnectionSummary = async (
+  host: ComputeHost,
+  readConfig: EffectiveSshConfigReader = readEffectiveConfig,
+  sshBinary = resolveSshBinary()
+): Promise<ComputeHostConnectionSummary> => {
+  let effectiveConfig: Readonly<Record<string, string>> = {}
+  try {
+    effectiveConfig = (await readConfig(host.sshAlias, sshBinary)) ?? {}
+  } catch {
+    // A missing or invalid local ssh_config must not hide the persisted alias.
+  }
+
+  const address = normalizedSshConfigValue(effectiveConfig.hostname) ?? host.sshAlias
+  const username =
+    normalizedSshConfigValue(host.sshOverrides?.user) ??
+    normalizedSshConfigValue(effectiveConfig.user)
+  const port = validSshPort(host.sshOverrides?.port) ?? validSshPort(effectiveConfig.port) ?? 22
+
+  return {
+    address,
+    ...(username === undefined ? {} : { username }),
+    port
+  }
+}
+
+const projectComputeHost = (
+  host: ComputeHost,
+  connectionSummary?: ComputeHostConnectionSummary
+): ComputeHostAgentView => ({
+  providerId: host.providerId,
+  displayName: host.displayName,
+  sshAlias: host.sshAlias,
+  ...(connectionSummary?.address === undefined ? {} : { address: connectionSummary.address }),
+  ...(connectionSummary?.username === undefined ? {} : { username: connectionSummary.username }),
+  ...(connectionSummary?.port === undefined ? {} : { port: connectionSummary.port }),
+  shape: host.shape,
+  executionMode: host.executionMode === 'slurm' ? 'slurm' : 'direct_ssh',
+  ...(host.sshOverrides ? { sshOverrides: host.sshOverrides } : {}),
+  ...(host.authentication ? { authentication: host.authentication } : {}),
+  ...(host.probeResult ? { probeResult: host.probeResult } : {})
+})
+
+const projectComputeHostWithConnectionSummary = async (
+  host: ComputeHost
+): Promise<ComputeHostAgentView> =>
+  projectComputeHost(host, await resolveComputeHostConnectionSummary(host))
 const notebookRuntimeMutation = z.discriminatedUnion('action', [
   z.strictObject({
     action: z.literal('register'),
@@ -159,6 +374,32 @@ const notebookRuntimeMutation = z.discriminatedUnion('action', [
     runtimeId: z.string().min(1).max(4096)
   })
 ])
+
+const notebookExecutionRequest = z.strictObject({
+  projectId: z.string().trim().min(1).max(512),
+  sessionId: z.string().trim().min(1).max(512),
+  branchId: z.string().trim().min(1).max(512),
+  code: z
+    .string()
+    .min(1)
+    .max(4 * 1024 * 1024),
+  language: z.enum(['python', 'r']),
+  environment: z.string().trim().min(1).max(512).optional(),
+  timeoutMs: z
+    .number()
+    .int()
+    .positive()
+    .max(30 * 60 * 1_000 + 15_000)
+    .optional(),
+  helperModules: z.array(z.string().trim().min(1).max(512)).max(64).optional()
+})
+
+const notebookRunLookupRequest = z.strictObject({
+  projectId: z.string().trim().min(1).max(512),
+  sessionId: z.string().trim().min(1).max(512),
+  branchId: z.string().trim().min(1).max(512),
+  requestId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
+})
 
 const taskNotebookRuntime = (
   env: DiscoveredInterpreter,
@@ -288,13 +529,80 @@ type TaskNotebookRuntimes = Pick<
 type TaskApiPorts = {
   commands: ApplicationCommandByNameDispatcher
   agent: TaskAgentPort
-  notebook?: Pick<NotebookRuntimeService, 'inspectTaskExecution'>
+  compute?: Pick<
+    import('../compute/handler-contract').ComputeHandlers,
+    'list' | 'save' | 'probe' | 'delete' | 'deletionStatus'
+  > &
+    Partial<
+      Pick<
+        import('../compute/handler-contract').ComputeHandlers,
+        'createPassword' | 'resetPassword' | 'changeAuthentication'
+      >
+    >
+  notebook?: Pick<
+    NotebookRuntimeService,
+    'inspectTaskExecution' | 'readAgentRunIndex' | 'readAgentRun'
+  > &
+    Partial<
+      Pick<
+        NotebookRuntimeService,
+        | 'getProjectResources'
+        | 'releaseSessionResources'
+        | 'getResourceRelease'
+        | 'executeBackground'
+        | 'getBackgroundRun'
+      >
+    >
   notebookEnvironment?: ManagedNotebookSetup
   notebookRuntimes?: TaskNotebookRuntimes
   controls?: TaskControlPorts
   computePreferences?: TaskComputePreferencePort
   detectActiveSessions?: () => ReadonlyArray<{ projectId: string; sessionId: string }>
 }
+
+const notebookHistoryScope = z.strictObject({
+  projectId: z.string().trim().pipe(sessionHistoryStorageId),
+  sessionId: z.string().trim().pipe(sessionHistoryStorageId),
+  branchId: z.string().trim().min(1).max(512)
+})
+const notebookRunListRequest = notebookHistoryScope.extend({
+  cursor: z.string().min(1).max(2048).optional(),
+  limit: z.number().int().min(1).max(100).optional()
+})
+const notebookRunDetailRequest = notebookHistoryScope.extend({
+  runId: z.string().trim().min(1).max(512)
+})
+const notebookRunOutputScope = notebookRunDetailRequest.extend({
+  offset: z.number().int().nonnegative().default(0)
+})
+const notebookRunOutputRequest = z.union([
+  notebookRunOutputScope.extend({ field: z.enum(['script', 'stdout', 'stderr', 'traceback']) }),
+  notebookRunOutputScope.extend({
+    field: z.literal('output'),
+    outputIndex: z.number().int().nonnegative(),
+    mimeType: z.string().trim().min(1).max(128).optional()
+  })
+])
+const notebookResourceScope = z.strictObject({
+  projectId: z.string().trim().min(1).max(512),
+  sessionId: z.string().trim().min(1).max(512)
+})
+const notebookResourcesRequest = notebookResourceScope.extend({
+  operationId: z.string().uuid().optional()
+})
+const notebookResourceReleaseRequest = notebookResourceScope.extend({
+  revision: z.string().trim().min(1).max(128),
+  confirmation: z
+    .strictObject({
+      accepted: z.literal(true),
+      resourceIds: z.array(z.string().trim().min(1).max(128)).max(1000),
+      activityRevision: z
+        .string()
+        .regex(/^[a-f0-9]{64}$/u)
+        .optional()
+    })
+    .optional()
+})
 
 type TaskApiDependencies = {
   createId: () => string
@@ -398,16 +706,32 @@ const delegatedAttempt = (
 
 class HeadlessTaskApi {
   private readonly callerContexts = new AsyncLocalStorage<CallerContext>()
+  private readonly historyServiceId = randomUUID()
   private readonly commandClient = createApplicationCommandClient()
   private readonly runner: TaskRunner
   private readonly submissions?: TaskSubmissions
   private readonly pendingQuestionResponses = new Map<string, Promise<unknown>>()
+  private readonly directNotebookExecutions: DirectNotebookExecutions
+  private readonly projectFileUploads?: ProjectFileUploadJournal
   private readonly releaseContinuationTracker?: () => void
+  private readonly submissionRoot?: string
+
+  hasActiveWork(): boolean {
+    return (
+      this.runner.hasActiveWork() ||
+      this.submissions?.hasPendingPreparation() === true ||
+      this.directNotebookExecutions.hasPendingExecution()
+    )
+  }
 
   constructor(
     private readonly ports: TaskApiPorts,
     dependencies: Partial<TaskApiDependencies> = {}
   ) {
+    this.submissionRoot = dependencies.submissionRoot
+    this.directNotebookExecutions = new DirectNotebookExecutions(this.submissionRoot)
+    if (this.submissionRoot)
+      this.projectFileUploads = new ProjectFileUploadJournal(this.submissionRoot)
     const subscribeEvents = dependencies.subscribeEvents ?? (() => () => undefined)
     // Non-Agent compatibility channels remain temporary façade adapters. Agent execution crosses a
     // direct, narrow port so Task never impersonates an Electron caller for runtime operations.
@@ -421,7 +745,9 @@ class HeadlessTaskApi {
               ? 'projects:update'
               : 'projects:update-session-defaults',
             request
-          ) as Promise<Project>
+          ) as Promise<Project>,
+        updateArchive: (request) =>
+          this.invoke('projects:update-archive', request) as Promise<Project>
       },
       sessions: {
         findArtifact: async (artifactId) => {
@@ -443,8 +769,12 @@ class HeadlessTaskApi {
         },
         get: (request) =>
           this.invoke('sessions:load-one', request) as Promise<PersistedChatSession | undefined>,
-        save: async (session) => {
-          return this.invoke('sessions:save-session', session) as Promise<PersistedChatSession>
+        save: async (session, options) => {
+          return (
+            options === undefined
+              ? this.invoke('sessions:save-session', session)
+              : this.invoke('sessions:save-session', session, options)
+          ) as Promise<PersistedChatSession>
         },
         bindSession: (request) =>
           this.invoke('sessions:bind-task-session', request) as Promise<PersistedChatSession>,
@@ -462,6 +792,8 @@ class HeadlessTaskApi {
             session,
             expectedRevision
           ) as Promise<PersistedChatSession>,
+        updateArchive: (request) =>
+          this.invoke('sessions:update-archive', request) as Promise<PersistedChatSession>,
         setDelegationPolicy: async (projectId, sessionId, policy) => {
           await this.invoke('sessions:set-delegation-policy', projectId, sessionId, policy)
         }
@@ -507,6 +839,7 @@ class HeadlessTaskApi {
         finalizeRun: (request: FinalizeRunArtifactsRequest) =>
           this.invoke('artifacts:finalize-run', request) as Promise<FinalizeRunArtifactsResult>
       },
+      resolveUploadReference: this.ports.controls?.projectFiles?.resolveUploadReference,
       previewResources: {
         acquire: (request) => this.acquirePreviewResource(request)
       },
@@ -570,6 +903,7 @@ class HeadlessTaskApi {
   }
 
   async dispose(): Promise<void> {
+    this.directNotebookExecutions.dispose()
     this.releaseContinuationTracker?.()
     try {
       await Promise.all([this.submissions?.dispose(), this.runner.dispose()])
@@ -699,8 +1033,299 @@ class HeadlessTaskApi {
     return this.callerContexts.run(context, operation)
   }
 
-  listProjects(): Promise<TaskProject[]> {
-    return this.runner.listProjects()
+  listProjects(options: { includeArchived?: boolean } = {}): Promise<TaskProject[]> {
+    return this.runner.listProjects(options)
+  }
+
+  async listComputeHosts(request: unknown = {}): Promise<ComputeHostPage> {
+    this.requireLocalComputeHostCaller()
+    const compute = this.ports.compute
+    if (!compute)
+      throw new TaskRunnerError('unsupported_capability', 'Compute Hosts are unavailable.')
+    const parsed = computeHostListRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError(
+        'invalid_request',
+        'Specify a numeric cursor and a limit from 1 to 100.'
+      )
+    const offset = parsed.data.cursor === undefined ? 0 : Number(parsed.data.cursor)
+    const hosts = await Promise.all(
+      (await compute.list()).map(projectComputeHostWithConnectionSummary)
+    )
+    const page = hosts.slice(offset, offset + parsed.data.limit)
+    return {
+      hosts: page,
+      ...(offset + page.length < hosts.length ? { nextCursor: String(offset + page.length) } : {})
+    }
+  }
+
+  async saveComputeHost(request: unknown): Promise<ComputeHostAgentView> {
+    this.requireLocalComputeHostCaller()
+    const compute = this.ports.compute
+    if (!compute)
+      throw new TaskRunnerError('unsupported_capability', 'Compute Hosts are unavailable.')
+    const parsed = computeHostSaveRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError(
+        'invalid_request',
+        'Specify an SSH alias for a new Compute Host or a providerId for an existing host.'
+      )
+    const { address, username, ...parsedRequest } = parsed.data
+    const requestedAlias = parsedRequest.sshAlias ?? address
+    const existingProviderId =
+      parsedRequest.providerId ??
+      (requestedAlias === undefined
+        ? undefined
+        : (await compute.list()).find((host) => host.sshAlias === requestedAlias)?.providerId)
+    const host = await compute.save({
+      ...parsedRequest,
+      ...(existingProviderId === undefined ? {} : { providerId: existingProviderId }),
+      ...(address === undefined ? {} : { sshAlias: address }),
+      ...(username === undefined ? {} : { user: username }),
+      ...(address === undefined ? {} : { port: parsedRequest.port ?? 22 })
+    } as SaveComputeHostRequest)
+    return projectComputeHostWithConnectionSummary(host)
+  }
+
+  async testComputeHost(request: unknown): Promise<ComputeHostTestResult> {
+    this.requireLocalComputeHostCaller()
+    const compute = this.ports.compute
+    if (!compute)
+      throw new TaskRunnerError('unsupported_capability', 'Compute Hosts are unavailable.')
+    const parsed = computeHostIdRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError('invalid_request', 'Specify the Compute Host providerId to test.')
+    const probe = await compute.probe(parsed.data.providerId)
+    return { providerId: parsed.data.providerId, probe }
+  }
+
+  async removeComputeHost(request: unknown): Promise<ComputeHostRemovalResult> {
+    this.requireLocalComputeHostCaller()
+    const compute = this.ports.compute
+    if (!compute)
+      throw new TaskRunnerError('unsupported_capability', 'Compute Hosts are unavailable.')
+    const parsed = computeHostIdRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError('invalid_request', 'Specify the Compute Host providerId to remove.')
+    const status = await compute.deletionStatus(parsed.data.providerId)
+    if (status.blockedByJobs) {
+      return {
+        providerId: parsed.data.providerId,
+        removed: false,
+        blockedByJobs: true,
+        ...(status.blockingJobs ? { blockingJobs: status.blockingJobs } : {})
+      }
+    }
+    await compute.delete(parsed.data.providerId, { allowPasswordCredentialDeletion: true })
+    return { providerId: parsed.data.providerId, removed: true, blockedByJobs: false }
+  }
+
+  async setComputeHostPassword(request: unknown): Promise<ComputeHostPasswordHandoffStatus> {
+    this.requireLocalComputeHostCaller()
+    const parsed = computeHostPasswordBeginRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError('invalid_request', 'Specify a valid Compute Host password handoff.')
+    if (!this.submissionRoot)
+      throw new TaskRunnerError('unsupported_capability', 'Compute Host handoffs are unavailable.')
+    const now = Date.now()
+    const status = {
+      version: 1 as const,
+      ...parsed.data,
+      status: 'pending' as const,
+      createdAt: now,
+      updatedAt: now
+    }
+    return createComputePasswordHandoff(this.submissionRoot, status)
+  }
+
+  async submitComputeHostPassword(request: unknown): Promise<ComputeHostPasswordHandoffStatus> {
+    this.requireLocalComputeHostCaller()
+    const parsed = computeHostPasswordSubmitRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError('invalid_request', 'Specify a handoffId and hidden password.')
+    const compute = this.ports.compute
+    if (!compute?.createPassword || !compute.resetPassword || !compute.changeAuthentication) {
+      throw new TaskRunnerError(
+        'unsupported_capability',
+        'Compute Host password operations are unavailable.'
+      )
+    }
+    if (!this.submissionRoot)
+      throw new TaskRunnerError('unsupported_capability', 'Compute Host handoffs are unavailable.')
+    const profile = this.submissionRoot
+    const { handoffId } = parsed.data
+    const { status: processing, claimed } = await claimComputePasswordHandoff(profile, handoffId)
+    if (!claimed) return processing
+    try {
+      const passwordRequired =
+        processing.action !== 'change' || processing.authenticationMode === 'password'
+      if (passwordRequired && parsed.data.password === undefined)
+        throw new TaskRunnerError('invalid_request', 'This handoff requires a hidden password.')
+      let result:
+        | Awaited<ReturnType<NonNullable<typeof compute.createPassword>>>
+        | Awaited<ReturnType<NonNullable<typeof compute.resetPassword>>>
+        | Awaited<ReturnType<NonNullable<typeof compute.changeAuthentication>>>
+      if (processing.action === 'create') {
+        if (!processing.sshAlias || !processing.username || processing.port === undefined)
+          throw new TaskRunnerError('invalid_request', 'The create handoff is incomplete.')
+        result = await compute.createPassword({
+          authenticationMode: 'password',
+          sshAlias: processing.sshAlias,
+          ...(processing.displayName === undefined ? {} : { displayName: processing.displayName }),
+          ...(processing.executionMode === undefined
+            ? {}
+            : { executionMode: processing.executionMode }),
+          username: processing.username,
+          port: processing.port,
+          password: parsed.data.password!,
+          operationId: processing.operationId
+        })
+      } else if (processing.action === 'reset') {
+        if (!processing.providerId || processing.expectedRevision === undefined)
+          throw new TaskRunnerError('invalid_request', 'The reset handoff is incomplete.')
+        result = await compute.resetPassword({
+          providerId: processing.providerId,
+          password: parsed.data.password!,
+          operationId: processing.operationId,
+          expectedAuthenticationRevision: processing.expectedRevision
+        })
+      } else {
+        if (
+          !processing.providerId ||
+          processing.expectedRevision === undefined ||
+          !processing.authenticationMode
+        )
+          throw new TaskRunnerError('invalid_request', 'The change handoff is incomplete.')
+        result = await compute.changeAuthentication({
+          providerId: processing.providerId,
+          expectedRevision: processing.expectedRevision,
+          operationId: processing.operationId,
+          authenticationMode: processing.authenticationMode,
+          ...(processing.username === undefined ? {} : { username: processing.username }),
+          ...(processing.port === undefined ? {} : { port: processing.port }),
+          ...(processing.identityFile === undefined
+            ? {}
+            : { identityFile: processing.identityFile }),
+          ...(processing.authenticationMode === 'password'
+            ? { password: parsed.data.password! }
+            : {})
+        })
+      }
+      if (!result.ok) {
+        return finishComputePasswordHandoff(profile, handoffId, {
+          status: 'failed',
+          errorCode: result.errorCode
+        })
+      }
+      const host = projectComputeHost(result.host)
+      return finishComputePasswordHandoff(profile, handoffId, {
+        status: 'completed',
+        providerId: host.providerId,
+        resultRevision: host.authentication?.revision
+      })
+    } catch (error) {
+      return finishComputePasswordHandoff(profile, handoffId, {
+        status: 'failed',
+        errorCode:
+          error instanceof TaskRunnerError && /^[a-z][a-z0-9_]{1,63}$/.test(error.code)
+            ? error.code
+            : 'request_failed'
+      })
+    }
+  }
+
+  async getComputeHostPasswordHandoff(request: unknown): Promise<ComputeHostPasswordHandoffStatus> {
+    this.requireLocalComputeHostCaller()
+    const parsed = computeHostPasswordHandoffRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError('invalid_request', 'Specify a valid Compute Host handoffId.')
+    if (!this.submissionRoot)
+      throw new TaskRunnerError('unsupported_capability', 'Compute Host handoffs are unavailable.')
+    // Validate the id before reading from disk and return only the secret-free status record.
+    computePasswordHandoffId.parse(parsed.data.handoffId)
+    return readComputePasswordHandoffStatus(this.submissionRoot, parsed.data.handoffId)
+  }
+
+  listProjectFiles(request: unknown): Promise<ProjectFilesPage> {
+    const projectFiles = this.ports.controls?.projectFiles
+    if (!projectFiles)
+      throw new TaskRunnerError('unsupported_capability', 'Project Files are unavailable.')
+    const parsed = projectFileListRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError(
+        'invalid_request',
+        'Supply a valid Project Files collection and page.'
+      )
+    return projectFiles.listFiles(parsed.data as ListProjectFilesRequest)
+  }
+
+  readProjectFile(request: unknown): Promise<ReadProjectFileResult> {
+    const projectFiles = this.ports.controls?.projectFiles
+    if (!projectFiles)
+      throw new TaskRunnerError('unsupported_capability', 'Project Files are unavailable.')
+    const parsed = projectFileReadRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError('invalid_request', 'Supply an exact Project file version.')
+    return projectFiles.readFile(parsed.data as ReadProjectFileRequest)
+  }
+
+  async uploadProjectFile(request: unknown): Promise<UploadProjectFileResult> {
+    if (!canRelayTaskInteraction(this.currentCallerContext()))
+      throw new TaskRunnerError(
+        'task_relay_required',
+        'Project file uploads require a local CLI or MCP connection.'
+      )
+    const projectFiles = this.ports.controls?.projectFiles
+    if (!projectFiles?.uploadFile)
+      throw new TaskRunnerError('unsupported_capability', 'Project file uploads are unavailable.')
+    const parsed = projectFileUploadRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError(
+        'invalid_request',
+        'Supply projectId, a writable sessionId, an absolute sourcePath and requestId.'
+      )
+    const value = parsed.data as UploadProjectFileRequest
+    if (!this.projectFileUploads)
+      throw new TaskRunnerError(
+        'unsupported_capability',
+        'Durable upload receipts are unavailable.'
+      )
+    const uploaded = await this.projectFileUploads.submit(value, (startPublication) =>
+      projectFiles.uploadFile!(value, startPublication)
+    )
+    return this.withUploadInputNext(uploaded)
+  }
+
+  private withUploadInputNext(upload: UploadProjectFileResult): UploadProjectFileResult {
+    if (!this.supportsRunUploadInputs()) return upload
+    return {
+      ...upload,
+      next: [
+        {
+          action: 'start_run',
+          arguments: {
+            projectId: upload.projectId,
+            sessionId: upload.sessionId,
+            uploadVersionIds: [upload.sourceVersionId]
+          },
+          message:
+            'If the user requested analysis, pass uploadVersionIds as a start_run tool argument. Add a new research requestId and the user’s prompt. The service will prepare the exact upload for Notebook access.'
+        }
+      ]
+    }
+  }
+
+  async getProjectFileUpload(requestId: string): Promise<ProjectFileUploadOperation> {
+    if (!canRelayTaskInteraction(this.currentCallerContext()))
+      throw new TaskRunnerError('task_relay_required', 'Upload status requires a local connection.')
+    if (!/^[A-Za-z0-9_-]{1,128}$/u.test(requestId))
+      throw new TaskRunnerError('invalid_request', 'Specify a valid upload requestId.')
+    const operation = await this.projectFileUploads?.get(requestId)
+    if (!operation)
+      throw new TaskRunnerError('submission_not_found', 'The upload request was not found.')
+    return operation.result
+      ? { ...operation, result: this.withUploadInputNext(operation.result) }
+      : operation
   }
 
   async bootstrap(request: BootstrapRequest): Promise<BootstrapResult> {
@@ -777,6 +1402,175 @@ class HeadlessTaskApi {
       enabled: true
     })
     return taskNotebookRuntime(env, enablement)
+  }
+
+  /**
+   * Admit one direct Python/R Notebook execution under a durable caller request ID. The runtime
+   * service owns memory admission, code review, kernel reuse and durable Run terminalization; this
+   * adapter only binds the external request to the current writable Session branch.
+   */
+  async executeNotebook(
+    requestId: string,
+    input: unknown
+  ): Promise<NotebookBackgroundRunReceipt | DirectNotebookExecutionStatus> {
+    this.requireTaskRelay()
+    if (!/^[A-Za-z0-9_-]{1,128}$/u.test(requestId))
+      throw new TaskRunnerError('invalid_request', 'Notebook request ID is invalid.')
+    const parsed = notebookExecutionRequest.safeParse(input)
+    if (!parsed.success)
+      throw new TaskRunnerError(
+        'invalid_request',
+        'Supply projectId, sessionId, branchId, language and code for Notebook execution.'
+      )
+    const session = await this.writableNotebookSession(parsed.data)
+    if (!this.ports.notebook?.executeBackground)
+      throw new TaskRunnerError('notebook_setup_failed', 'Notebook execution is unavailable.')
+    this.requireTaskRelay()
+    try {
+      return await this.directNotebookExecutions.submit(
+        {
+          projectId: session.projectId,
+          sessionId: session.id,
+          branchId: parsed.data.branchId,
+          requestId
+        },
+        createHash('sha256').update(JSON.stringify(parsed.data)).digest('hex'),
+        async () => (await this.findNotebookRun(session, { ...parsed.data, requestId }))?.receipt,
+        (signal) =>
+          this.ports.notebook!.executeBackground!(
+            {
+              ...parsed.data,
+              projectId: session.projectId,
+              sessionId: session.id,
+              workspaceCwd: session.cwd,
+              executionInvocationId: requestId,
+              source: 'agent',
+              inputKind: 'cell',
+              background: true
+            },
+            signal
+          ),
+        // An admitted execution can reach dispatch after the submitting HTTP lease closes.
+        async () => {
+          await this.callerContexts.run(TASK_CALLER_CONTEXT, () =>
+            this.writableNotebookSession(parsed.data)
+          )
+        },
+        (request) => {
+          const preview = notebookPermissionPreview(request)
+          return preview
+            ? {
+                notebookReview: preview.notebookReview,
+                request: permissionPreview(request, preview)
+              }
+            : undefined
+        }
+      )
+    } catch (error) {
+      if (error instanceof Error && error.name === 'NotebookRunSubmissionConflictError')
+        throw new TaskRunnerError(
+          'submission_conflict',
+          'This request ID was already used with different Notebook code.'
+        )
+      throw error
+    }
+  }
+
+  private async writableNotebookSession({
+    sessionId,
+    projectId,
+    branchId
+  }: {
+    sessionId: string
+    projectId: string
+    branchId: string
+  }): Promise<PersistedChatSession> {
+    const session = await this.runner.findSession(sessionId, projectId)
+    if (session.packageOrigin)
+      throw new TaskRunnerError(
+        'session_read_only',
+        'Imported Session history is read-only. Fork it before executing Notebook code.'
+      )
+    if (session.archivedAt !== undefined)
+      throw new TaskRunnerError('session_archived', 'The Session is archived.')
+    const graph = session.conversationGraph
+    const activeFrame = graph?.frames.find(({ id }) => id === graph.activeFrameId)
+    if (!activeFrame || activeFrame.activeBranchId !== branchId)
+      throw new TaskRunnerError(
+        'session_branch_conflict',
+        'The requested Message Branch is no longer active. Read the Session and retry.'
+      )
+    return session
+  }
+
+  async getNotebookRun(
+    input: unknown
+  ): Promise<TaskNotebookRunResult | DirectNotebookExecutionStatus> {
+    this.requireTaskRelay()
+    const parsed = notebookRunLookupRequest.safeParse(input)
+    if (!parsed.success)
+      throw new TaskRunnerError(
+        'invalid_request',
+        'Supply projectId, sessionId, branchId and the original Notebook requestId.'
+      )
+    const session = await this.runner.findSession(parsed.data.sessionId, parsed.data.projectId)
+    const graph = session.conversationGraph
+    const activeFrame = graph?.frames.find(({ id }) => id === graph.activeFrameId)
+    if (!activeFrame || activeFrame.activeBranchId !== parsed.data.branchId)
+      throw new TaskRunnerError(
+        'session_branch_conflict',
+        'The requested Message Branch is no longer active. Read the Session and retry.'
+      )
+    const admission = await this.directNotebookExecutions.observe(parsed.data)
+    if (
+      admission?.status === 'starting' ||
+      admission?.status === 'waiting_for_user' ||
+      admission?.code === 'notebook_review_declined'
+    )
+      return admission
+    const found = await this.findNotebookRun(session, parsed.data)
+    if (!found) {
+      if (admission) return admission
+      throw new TaskRunnerError('notebook_run_not_found', 'Notebook Run was not found.')
+    }
+    const { receipt, run, followUpDelivery } = found
+    const detail = projectNotebookRunDetail(
+      session.projectId,
+      session.id,
+      parsed.data.branchId,
+      run
+    )
+    if (!detail) throw new TaskRunnerError('notebook_run_not_found', 'Notebook Run was not found.')
+    const { stdout, stderr, traceback, ...summary } = detail
+    return {
+      receipt,
+      run: { ...summary, text: { stdout, stderr, traceback } },
+      ...(followUpDelivery ? { followUpDelivery } : {})
+    }
+  }
+
+  private async findNotebookRun(
+    session: PersistedChatSession,
+    scope: { branchId: string; requestId: string }
+  ): Promise<NotebookBackgroundRunResult | undefined> {
+    if (!this.ports.notebook?.getBackgroundRun)
+      throw new TaskRunnerError('notebook_setup_failed', 'Notebook lookup is unavailable.')
+    try {
+      return await this.ports.notebook.getBackgroundRun({
+        projectId: session.projectId,
+        sessionId: session.id,
+        workspaceCwd: session.cwd,
+        branchId: scope.branchId,
+        submissionIdentity: scope.requestId
+      })
+    } catch (error) {
+      if (
+        error instanceof NotebookBackgroundRunError &&
+        error.detail.code === 'BACKGROUND_RUN_NOT_FOUND'
+      )
+        return undefined
+      throw error
+    }
   }
 
   private taskNotebookRuntimes(): TaskNotebookRuntimes {
@@ -950,8 +1744,19 @@ class HeadlessTaskApi {
     return this.runner.updateProject(projectId, request)
   }
 
-  listSessions(projectId?: string): Promise<TaskSessionSummary[]> {
-    return this.runner.listSessions(projectId)
+  updateProjectArchive(request: UpdateProjectArchiveRequest): Promise<TaskProject> {
+    return this.runner.updateProjectArchive(request)
+  }
+
+  listSessions(
+    projectId?: string,
+    options: { includeArchived?: boolean } = {}
+  ): Promise<TaskSessionSummary[]> {
+    return this.runner.listSessions(projectId, options)
+  }
+
+  updateSessionArchive(request: UpdateSessionArchiveRequest): Promise<TaskSessionSummary> {
+    return this.runner.updateSessionArchive(request)
   }
 
   async getSession(sessionId: string, projectId?: string): Promise<TaskSessionSummary> {
@@ -962,6 +1767,235 @@ class HeadlessTaskApi {
       promptMessageId: session.activeRun?.promptMessageId ?? latestOutcomePrompt(session)?.id,
       includeSessionRefusal: 'latest'
     })
+  }
+
+  listSessionBranches(request: unknown): ReturnType<typeof listSessionBranches> {
+    return listSessionBranches(
+      (sessionId, projectId) => this.runner.findSession(sessionId, projectId),
+      this.historyServiceId,
+      request
+    )
+  }
+
+  listSessionHistory(request: unknown): ReturnType<typeof listSessionHistory> {
+    return listSessionHistory(
+      (sessionId, projectId) => this.runner.findSession(sessionId, projectId),
+      this.historyServiceId,
+      request
+    )
+  }
+
+  async listNotebookRuns(request: unknown): Promise<TaskNotebookRunPage> {
+    const parsed = notebookRunListRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError('invalid_request', 'Specify Project, Session, branch and page.')
+    const notebook = this.ports.notebook
+    if (!notebook)
+      throw new TaskRunnerError('unsupported_capability', 'Notebook history is unavailable.')
+    const session = await this.runner.findSession(parsed.data.sessionId, parsed.data.projectId)
+    requireSessionHistoryBranch(session, parsed.data.branchId)
+    try {
+      const runs = await notebook.readAgentRunIndex({
+        projectId: session.projectId,
+        sessionId: session.id
+      })
+      return projectNotebookRuns(
+        parsed.data.projectId,
+        parsed.data.sessionId,
+        parsed.data.branchId,
+        runs,
+        parsed.data
+      )
+    } catch (error) {
+      if (error instanceof TaskRunnerError) throw error
+      if (error instanceof Error && 'code' in error && error.code === 'notebook_run_cursor_stale')
+        throw new TaskRunnerError('notebook_run_cursor_stale', error.message)
+      throw error
+    }
+  }
+
+  async getNotebookRunDetail(request: unknown): Promise<TaskNotebookRunDetail> {
+    const parsed = notebookRunDetailRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError('invalid_request', 'Specify Project, Session, branch and runId.')
+    const { projectId, sessionId, branchId } = parsed.data
+    const run = await this.readScopedNotebookRun(parsed.data)
+    const detail = projectNotebookRunDetail(projectId, sessionId, branchId, run)
+    if (!detail) throw new TaskRunnerError('notebook_run_not_found', 'Notebook Run was not found.')
+    return detail
+  }
+
+  async readNotebookRunOutput(request: unknown): Promise<TaskNotebookRunOutputPage> {
+    const parsed = notebookRunOutputRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError(
+        'invalid_request',
+        'Specify Project, Session, branch, runId and an output selection.'
+      )
+    const { projectId, sessionId, branchId, runId, offset, ...selection } = parsed.data
+    const scope = { projectId, sessionId, branchId, runId }
+    const run = await this.readScopedNotebookRun(scope)
+    const page = projectNotebookRunOutput(scope, run, selection, offset)
+    if (!page)
+      throw new TaskRunnerError('notebook_output_not_found', 'Notebook output was not found.')
+    return page
+  }
+
+  private async readScopedNotebookRun(
+    scope: z.infer<typeof notebookRunDetailRequest>
+  ): Promise<NotebookRunRecord> {
+    const notebook = this.ports.notebook
+    if (!notebook)
+      throw new TaskRunnerError('unsupported_capability', 'Notebook history is unavailable.')
+    const session = await this.runner.findSession(scope.sessionId, scope.projectId)
+    requireSessionHistoryBranch(session, scope.branchId)
+    const run = await notebook.readAgentRun({
+      projectId: session.projectId,
+      sessionId: session.id,
+      runId: scope.runId
+    })
+    if (!run || (run.messageBranchId !== undefined && run.messageBranchId !== scope.branchId))
+      throw new TaskRunnerError('notebook_run_not_found', 'Notebook Run was not found.')
+    return run
+  }
+
+  async getNotebookResources(request: unknown): Promise<TaskNotebookResources> {
+    const parsed = notebookResourcesRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError(
+        'invalid_request',
+        'Specify Project and Session for Notebook resources.'
+      )
+    const notebook = this.ports.notebook
+    if (!notebook?.getProjectResources || !notebook.getResourceRelease)
+      throw new TaskRunnerError(
+        'unsupported_capability',
+        'Notebook resource management is unavailable.'
+      )
+    await this.runner.findSession(parsed.data.sessionId, parsed.data.projectId)
+    if (parsed.data.operationId) {
+      try {
+        const release = notebook.getResourceRelease({
+          projectId: parsed.data.projectId,
+          sessionId: parsed.data.sessionId,
+          operationId: parsed.data.operationId
+        })
+        return {
+          projectId: parsed.data.projectId,
+          sessionId: parsed.data.sessionId,
+          revision: release.revision,
+          pendingDecisions: release.continuations,
+          operationId: release.operationId,
+          release
+        }
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          'code' in error &&
+          error.code === 'notebook_release_receipt_missing'
+        ) {
+          const { projectId, sessionId, operationId } = parsed.data
+          return {
+            projectId,
+            sessionId,
+            operationId,
+            status: 'unconfirmed',
+            pendingDecisions: [],
+            next: [{ action: 'get_notebook_resources', arguments: { projectId, sessionId } }]
+          }
+        }
+        if (
+          error instanceof Error &&
+          'code' in error &&
+          error.code === 'notebook_release_scope_mismatch'
+        )
+          throw new TaskRunnerError(
+            'notebook_release_not_found',
+            'Notebook release operation is unavailable for this Session.'
+          )
+        throw new TaskRunnerError(
+          'notebook_resource_release_unavailable',
+          error instanceof Error ? error.message : 'Notebook release operation is unavailable.'
+        )
+      }
+    }
+    const view = await notebook.getProjectResources(
+      { projectId: parsed.data.projectId },
+      parsed.data.sessionId
+    )
+    const group = view.groups.find(({ sessionId }) => sessionId === parsed.data.sessionId)
+    return {
+      projectId: parsed.data.projectId,
+      sessionId: parsed.data.sessionId,
+      ...(group
+        ? {
+            revision: group.revision,
+            activityRevision: group.activityRevision,
+            resources: group.resources,
+            ...(group.releaseBlockedReason
+              ? { releaseBlockedReason: group.releaseBlockedReason }
+              : {}),
+            ...(group.operationId ? { operationId: group.operationId } : {})
+          }
+        : {}),
+      pendingDecisions: view.pendingDecisions.filter(
+        ({ sessionId }) => sessionId === parsed.data.sessionId
+      ),
+      releases: view.releases.filter(({ sessionId }) => sessionId === parsed.data.sessionId)
+    } as TaskNotebookResources
+  }
+
+  async releaseNotebookResources(request: unknown): Promise<TaskNotebookResources> {
+    const parsed = notebookResourceReleaseRequest.safeParse(request)
+    if (!parsed.success)
+      throw new TaskRunnerError(
+        'invalid_request',
+        'Specify Project, Session and resource revision.'
+      )
+    const notebook = this.ports.notebook
+    if (!notebook?.getProjectResources || !notebook.releaseSessionResources)
+      throw new TaskRunnerError(
+        'unsupported_capability',
+        'Notebook resource management is unavailable.'
+      )
+    const session = await this.runner.findSession(parsed.data.sessionId, parsed.data.projectId)
+    if (session.packageOrigin)
+      throw new TaskRunnerError('session_read_only', 'Imported Session resources are read-only.')
+    try {
+      const release = await notebook.releaseSessionResources(
+        {
+          projectId: parsed.data.projectId,
+          sessionId: parsed.data.sessionId,
+          revision: parsed.data.revision
+        },
+        () => undefined,
+        { confirmation: parsed.data.confirmation }
+      )
+      return {
+        projectId: parsed.data.projectId,
+        sessionId: parsed.data.sessionId,
+        revision: release.revision,
+        pendingDecisions: release.continuations,
+        operationId: release.operationId,
+        release
+      }
+    } catch (error) {
+      if (error instanceof TaskRunnerError) throw error
+      if (
+        error instanceof Error &&
+        'code' in error &&
+        error.code === 'notebook_resource_confirmation_required'
+      )
+        throw new TaskRunnerError(error.code, error.message)
+      throw new TaskRunnerError(
+        'notebook_resource_release_unavailable',
+        error instanceof Error ? error.message : 'Notebook resources could not be released.'
+      )
+    }
+  }
+
+  switchSessionBranch(request: unknown): Promise<SwitchSessionBranchResult> {
+    return this.runner.switchSessionBranch(request)
   }
 
   getSessionConfiguration(
@@ -1492,13 +2526,28 @@ class HeadlessTaskApi {
     }
   }
 
+  private directNotebookPermissions(
+    session: PersistedChatSession
+  ): ReturnType<DirectNotebookExecutions['permissions']> {
+    const graph = session.conversationGraph
+    const branchId = graph?.frames.find(({ id }) => id === graph.activeFrameId)?.activeBranchId
+    return !branchId || session.packageOrigin || session.archivedAt !== undefined
+      ? []
+      : this.directNotebookExecutions.permissions({
+          projectId: session.projectId,
+          sessionId: session.id,
+          branchId
+        })
+  }
+
   async listInteractions(scope: TaskInteractionScope): Promise<TaskInteractionReference[]> {
     this.requireTaskRelay()
     const { session, run } = await this.interactionSession(scope)
     const interaction = await this.planInteraction(session, run)
     const permissions = [
       ...(await this.permissionInteractions(session, run)),
-      ...(await this.childPermissionInteractions(session, run))
+      ...(await this.childPermissionInteractions(session, run)),
+      ...('runId' in scope ? [] : this.directNotebookPermissions(session))
     ]
       .filter(({ state }) => state === 'pending')
       .map(({ request, response, recovery, ...reference }) => {
@@ -1532,6 +2581,17 @@ class HeadlessTaskApi {
   async getInteraction(id: string, scope: TaskInteractionScope): Promise<TaskInteraction> {
     this.requireTaskRelay()
     const { session, run } = await this.interactionSession(scope)
+    if (id.startsWith(directNotebookReviewPrefix)) {
+      const review =
+        !('runId' in scope) &&
+        this.directNotebookPermissions(session).find((item) => item.id === id)
+      if (!review)
+        throw new TaskRunnerError(
+          'interaction_not_found',
+          'No matching Notebook review in this Session.'
+        )
+      return review
+    }
     if (id.startsWith(childQuestionPrefix)) {
       const child = this.childQuestions(session, run, id)[0]
       if (!child)
@@ -1568,6 +2628,23 @@ class HeadlessTaskApi {
   ): Promise<{ changed: boolean; interaction: TaskPermissionInteraction }> {
     this.requireTaskRelay()
     const current = await this.getInteraction(id, scope)
+    if (id.startsWith(directNotebookReviewPrefix) && current.kind === 'permission') {
+      const { projectId, sessionId } = current
+      return this.ports.agent.withSessionAvailable(projectId, sessionId, async () => {
+        const session = await this.runner.findSession(sessionId, projectId)
+        const review = this.directNotebookPermissions(session).find((item) => item.id === id)
+        this.requireTaskRelay()
+        if (!review)
+          throw new TaskRunnerError(
+            'interaction_revision_conflict',
+            'The Notebook review or active branch changed.'
+          )
+        return {
+          changed: true,
+          interaction: await this.directNotebookExecutions.respond(id, review, response)
+        }
+      })
+    }
     if (current.kind !== 'permission' || !current.runId || !current.promptMessageId) {
       throw new TaskRunnerError(
         'interaction_not_found',
@@ -2476,6 +3553,10 @@ class HeadlessTaskApi {
     )
   }
 
+  supportsRunUploadInputs(): boolean {
+    return this.ports.controls?.projectFiles?.resolveUploadReference !== undefined
+  }
+
   supportsSubmissions(): boolean {
     return this.submissions !== undefined
   }
@@ -2523,7 +3604,11 @@ class HeadlessTaskApi {
     requestId: string,
     request: SubmitTaskRunRequest
   ): Promise<import('../../shared/task-api').TaskSubmission> {
-    if (request?.interactionMode === 'delegate' || request?.notebookRuntime !== undefined)
+    if (
+      request?.interactionMode === 'delegate' ||
+      request?.notebookRuntime !== undefined ||
+      request?.uploadVersionIds !== undefined
+    )
       this.requireTaskRelay()
     if (!this.submissions)
       throw new TaskRunnerError('submission_unavailable', 'Durable submissions are unavailable.')
@@ -2537,7 +3622,11 @@ class HeadlessTaskApi {
   }
 
   startRun(request: StartTaskRunRequest): Promise<TaskRun> {
-    if (request?.interactionMode === 'delegate' || request?.notebookRuntime !== undefined)
+    if (
+      request?.interactionMode === 'delegate' ||
+      request?.notebookRuntime !== undefined ||
+      request?.uploadVersionIds !== undefined
+    )
       this.requireTaskRelay()
     return this.runner.startRun(request)
   }
@@ -2749,6 +3838,15 @@ class HeadlessTaskApi {
 
   private currentCallerContext(): CallerContext {
     return this.callerContexts.getStore() ?? TASK_CALLER_CONTEXT
+  }
+
+  private requireLocalComputeHostCaller(): void {
+    if (this.currentCallerContext().location !== 'local') {
+      throw new TaskRunnerError(
+        'task_relay_required',
+        'Compute Host management requires a local CLI or MCP connection.'
+      )
+    }
   }
 
   private withCurrentCaller<Result>(operation: () => Promise<Result>): Promise<Result> {

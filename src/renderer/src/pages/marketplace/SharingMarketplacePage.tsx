@@ -1,3 +1,8 @@
+import {
+  OrgSkillProvider,
+  OrgSkillShareButton,
+  OrgSkillUpdateBadge
+} from '../settings/org-skills/OrgSkillProvider'
 import { ConnectorsNavIcon } from '../settings/connector-icons'
 import { ResourceDetailActions, ResourceDetailActionsProvider } from './ResourceDetailLayout'
 import { SkillUsageAgents } from '../settings/SkillUsageAgents'
@@ -131,6 +136,22 @@ const RetainedResourceCatalogs = ({
         )
       })}
     </>
+  )
+}
+
+function ResourceCenterContexts({
+  navigation,
+  skillsActive,
+  children
+}: {
+  navigation: ReactNode
+  skillsActive: boolean
+  children: ReactNode
+}): React.JSX.Element {
+  return (
+    <ResourceNavigationProvider navigation={navigation}>
+      <OrgSkillProvider active={skillsActive}>{children}</OrgSkillProvider>
+    </ResourceNavigationProvider>
   )
 }
 
@@ -710,6 +731,7 @@ export const SharingMarketplacePage = ({
             ) : undefined
           }
         >
+          {previewSkill ? <OrgSkillShareButton id={previewSkill.id} /> : null}
           {canEditPreview ? <Button onClick={editPreview}>{t('Edit')}</Button> : null}
         </ResourceDetailActions>
       )}
@@ -724,7 +746,7 @@ export const SharingMarketplacePage = ({
   // Resource center keeps discovery and installed-resource lifecycle actions in one surface. The
   // existing panels remain the owners of their stores, IPC mutations, and detail flows.
   return (
-    <ResourceNavigationProvider navigation={resourceNavigation}>
+    <ResourceCenterContexts navigation={resourceNavigation} skillsActive>
       <div
         className={cn(
           'isolate flex min-h-0 overflow-hidden bg-bg-10 text-text-000',
@@ -809,6 +831,7 @@ export const SharingMarketplacePage = ({
                       >
                         <Icon className="size-4 shrink-0" aria-hidden="true" />
                         {!collapsed && <span className="hidden truncate sm:inline">{label}</span>}
+                        {id === 'skills' ? <OrgSkillUpdateBadge compact={collapsed} /> : null}
                       </button>
                     </li>
                   )
@@ -1117,6 +1140,6 @@ export const SharingMarketplacePage = ({
           loading={leaveState?.busy === true}
         />
       </div>
-    </ResourceNavigationProvider>
+    </ResourceCenterContexts>
   )
 }

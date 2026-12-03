@@ -31,6 +31,7 @@ type SkillIntegrationWorkflows = Pick<
   | 'importSkill'
   | 'importSkillZip'
   | 'installSkillMarketplace'
+  | 'executeOrganizationSkill'
   | 'startSkillMarketplaceBatch'
   | 'importSkillZipBatch'
   | 'importAgentHomeSkills'
@@ -198,6 +199,14 @@ const settingsIntegrationApplicationCommands = Object.freeze({
     OwnerArgs<SkillIntegrationWorkflows, 'installSkillMarketplace'>,
     OwnerResult<SkillIntegrationWorkflows, 'installSkillMarketplace'>
   >('settings:install-skill-marketplace'),
+  organizationSkill: defineApplicationCommand<
+    'settings:organization-skill',
+    readonly [
+      Parameters<SkillIntegrationWorkflows['executeOrganizationSkill']>[0],
+      Parameters<SkillIntegrationWorkflows['executeOrganizationSkill']>[1]
+    ],
+    OwnerResult<SkillIntegrationWorkflows, 'executeOrganizationSkill'>
+  >('settings:organization-skill'),
   startSkillMarketplaceBatch: defineApplicationCommand<
     'settings:start-skill-marketplace-batch',
     OwnerArgs<SkillIntegrationWorkflows, 'startSkillMarketplaceBatch'>,
@@ -323,7 +332,8 @@ const settingsSkillApplicationCommandGroup = defineApplicationCommandGroup('sett
   settingsIntegrationApplicationCommands.startSkillMarketplaceBatch,
   settingsIntegrationApplicationCommands.importSkillZipBatch,
   settingsIntegrationApplicationCommands.importAgentHomeSkills,
-  settingsIntegrationApplicationCommands.exportSkill
+  settingsIntegrationApplicationCommands.exportSkill,
+  settingsIntegrationApplicationCommands.organizationSkill
 ] as const)
 
 const settingsConnectorApplicationCommandGroup = defineApplicationCommandGroup(
@@ -389,6 +399,10 @@ const registerIntegrationSettingsApplicationCommands = (
   try {
     scope.registerGroup(settingsSkillApplicationCommandGroup, {
       'settings:export-skill': (invocation) => dependencies.files.exportSkill(invocation),
+      'settings:organization-skill': ({ args, callerContext, callerLease }) => {
+        requireDesktopCaller(callerContext)
+        return dependencies.skills.executeOrganizationSkill(args[0], args[1], callerLease.signal)
+      },
       'settings:import-agent-home-skills': ({ args, callerContext }) => {
         requireDesktopCaller(callerContext)
         return dependencies.skills.importAgentHomeSkills(args[0])

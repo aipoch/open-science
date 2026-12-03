@@ -1522,6 +1522,17 @@ const registerDataContentApplicationCommands = (
         return dependencies.orgCases.cancelImport(invocation.args[0])
       },
       'sessions:package-operation': (invocation) => {
+        if (invocation.args[0].action === 'lookup-agent-operation') {
+          if (
+            !canRelayTaskInteraction(invocation.callerContext) ||
+            !invocation.callerLease.isCurrent()
+          )
+            throw new ApplicationCommandError(
+              'command-unavailable',
+              'Looking up a package receipt requires the authenticated local Agent interface.'
+            )
+          return dependencies.electron.sessionPackageOperation(invocation)
+        }
         if (invocation.args[0].action === 'respond-export-review') {
           if (
             !canRelayTaskInteraction(invocation.callerContext) ||

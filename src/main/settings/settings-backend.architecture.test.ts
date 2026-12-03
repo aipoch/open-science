@@ -508,7 +508,7 @@ describe('Settings backend ownership architecture', () => {
         addCustomServer addManualInterpreter addOnboardingKiloProvider admitReviewerExecutionModel admitSessionDetailsExecutionTarget admitSubagentExecutionModel admitVisionModel allowNotebookNetworkDestination allowNotebookNetworkDomain authenticateCustomServer authenticateDeviceCredential bootstrap buildCustomServerTemplateExport
         buildSkillExport beginLabLogin beginXaiOAuthLogin cancelClaudeIsolatedLogin cancelClaudeLogin cancelCodexLogin cancelLabLogin checkLab cancelCustomServerAuthentication cancelDeviceCredentialAuthentication cancelXaiOAuthLogin captureActiveAgentBackendSelection captureActiveExplicitAgentBackendTarget checkEnvironment classification clearGrantedLocalRoots codeBuddySkillCatalog codexSkillCatalog
         codexSkillDescriptorsForIds createDeviceCredential createSkill deleteProvider deleteSkill detectClaude detectCodeBuddy detectCodex
-        detectOpencode deviceCredentialConsumerIds deviceCredentialIdForServer disconnectCustomServer disconnectDeviceCredential dismissLegacyDataMovePrompt getActiveInstallId getAgentEnvironmentCreationEnabled getAppIconVariant getClosePreference
+        detectOpencode deviceCredentialConsumerIds deviceCredentialIdForServer disconnectCustomServer disconnectDeviceCredential dismissLegacyDataMovePrompt executeOrganizationSkill getActiveInstallId getAgentEnvironmentCreationEnabled getAppIconVariant getClosePreference
         getComputeBookmarks getConnectorDetail getConnectors getConversationSkillImportEnabled getGitHubTokenStatus getGrantedLocalRoots getLocalShellRuntimePreference getManualInterpreters getComputePythonRuntime getNotebookFolderRestrictionEnabled getNotebookNetwork getNotebookNetworkStatus getNotificationsEnabled getPackageMirror
         getPreflight getRuntimeEnablement getSettingsView getShowNotificationContent getSkillDetail getSkillMarketplaceBatch getSkillMarketplaceDetail getWslSetupStatus getWsl2BashPreviewStatus hasActiveInstall holdInstallAdmission quiesceAuthentication
         getLabCase getLabCaseDownload getLabView getStoredSettings importAgentHomeSkills importSkill importSkillArchiveBatch importSkillZip
@@ -799,8 +799,8 @@ describe('Settings backend ownership architecture', () => {
     const handoff = readSource(resolve(projectRoot, 'src/main/composition/handoff.ts'))
     const compute = readSource(resolve(projectRoot, 'src/main/composition/compute.ts'))
     const nodeEntry = readSource(resolve(projectRoot, 'src/main/node-entry.ts'))
-    expect(nodeEntry).toContain(
-      'const { settingsStore, repository } = await prepareApplicationLocations(configRoot)'
+    expect(nodeEntry).toMatch(
+      /const \{ settingsStore, repository \} = await prepareApplicationLocations\(\s*configRoot,\s*process\.env\.OPEN_SCIENCE_RESTART_DATA_ROOT\s*\)/u
     )
     expect(nodeEntry).toContain('const existingSettings = await settingsStore.readExisting()')
     expect(nodeEntry).toContain(

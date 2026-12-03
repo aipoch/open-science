@@ -2390,8 +2390,7 @@ describe('ConversationPanel composer intake', () => {
     })
 
     const suggestion = container.querySelector('[data-testid="automatic-reading-suggestion"]')
-    expect(suggestion?.textContent).toContain('Reading')
-    expect(suggestion?.querySelector('svg.lucide-book-open[aria-hidden="true"]')).not.toBeNull()
+    expect(suggestion?.closest('[data-testid="pdf-context-bar"]')?.textContent).toContain('Reading')
     expect(suggestion?.textContent).toContain('1 PDF will be linked when sent')
     expect(suggestion?.textContent).toContain('paper.pdf')
     expect(suggestion?.querySelector('[role="status"]')?.textContent).toBe('Link on send')
@@ -2427,7 +2426,7 @@ describe('ConversationPanel composer intake', () => {
     expect(suggestion.textContent).not.toContain('will be linked when sent')
   })
 
-  it('shows automatic Reading follow-ups alongside linked PDF context', () => {
+  it('groups linked PDFs and automatic follow-ups in a single Reading row', () => {
     const dismissAutomaticReading = vi.fn()
     renderPanel({
       view: {
@@ -2468,8 +2467,12 @@ describe('ConversationPanel composer intake', () => {
       }
     })
 
-    expect(container.querySelector('[data-testid="pdf-context-bar"]')).not.toBeNull()
-    const suggestion = container.querySelector('[data-testid="automatic-reading-suggestion"]')
+    const header = container.querySelector('[data-testid="composer-context-header"]')!
+    expect(header.children).toHaveLength(1)
+    const row = header.querySelector('[data-testid="pdf-context-bar"]')!
+    expect(row.querySelector('[aria-label="Open PDF context first.pdf"]')).not.toBeNull()
+    const suggestion = row.querySelector('[data-testid="automatic-reading-suggestion"]')
+    expect(suggestion?.textContent).toContain('second.pdf')
     expect(suggestion?.textContent).toContain('1 PDF will be linked when sent')
     act(() =>
       suggestion?.querySelector<HTMLButtonElement>('[aria-label="Keep as attachments"]')?.click()
@@ -9246,6 +9249,34 @@ describe('ConversationPanel fix loop lock', () => {
         .querySelector('[data-testid="composer-specialist-picker-trigger"]')
         ?.getAttribute('aria-label')
     ).toContain('Specialist A')
+  })
+
+  it('offers Stop while a follow-up message is preparing for dispatch', () => {
+    const cancel = vi.fn()
+    const view = { activeSession: idleSession, sendPreparing: true, canEditDraft: false }
+    // Other operations, such as a memory change, also hold the preparation lock.
+    renderPanel({ view })
+    expect(container.querySelector('[aria-label="Cancel run"]')).toBeNull()
+
+    renderPanel({
+      view,
+      conversation: {
+        optimisticMessage: {
+          id: 'optimistic-follow-up',
+          role: 'user',
+          content: 'Find related papers',
+          status: 'complete',
+          eventIds: [],
+          createdAt: 0,
+          updatedAt: 0
+        },
+        actions: { cancel }
+      }
+    })
+    const stop = container.querySelector<HTMLButtonElement>('[aria-label="Cancel run"]')
+    expect(stop).not.toBeNull()
+    act(() => stop!.click())
+    expect(cancel).toHaveBeenCalledOnce()
   })
 
   it('cancel button is visible when session is running and calls onCancelRun', () => {

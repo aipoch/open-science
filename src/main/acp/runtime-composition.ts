@@ -1091,7 +1091,13 @@ const createAcpRuntime = ({
           memoryTools: !delegateMode,
           isMemoryEnabled: () => memory?.isEnabled?.() ?? Promise.resolve(false),
           getShellRuntimeBinding,
-          getRpcConnection: async ({ sessionId, projectId, memoryTools, executionIntent }) => {
+          getRpcConnection: async ({
+            sessionId,
+            projectId,
+            memoryTools,
+            executionIntent,
+            preserveSessionIntent
+          }) => {
             if (delegateMode) {
               const connection = delegateNotebookFor(sessionId)
               if (!connection) throw new Error('Delegated Notebook connection is unavailable.')
@@ -1104,7 +1110,8 @@ const createAcpRuntime = ({
               projectId,
               `root-frame-${sessionId}`,
               memoryTools,
-              executionIntent
+              executionIntent,
+              { preserveSessionIntent, dispatchScoped: true }
             )
           },
           ...(delegateMode

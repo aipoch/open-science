@@ -1,3 +1,4 @@
+import type { OrgSkillsRequest } from '../../../shared/org-skills'
 import type {
   CreateSkillRequest,
   DeleteSkillRequest,
@@ -27,6 +28,7 @@ type SkillSettingsWorkflowStore = Pick<
   | 'importSkill'
   | 'importSkillZip'
   | 'installSkillMarketplace'
+  | 'executeOrganizationSkill'
   | 'startSkillMarketplaceBatch'
   | 'importSkillZipBatch'
   | 'importAgentHomeSkills'
@@ -100,6 +102,22 @@ class SkillSettingsWorkflows {
         this.effects.notifySkillCatalogChanged()
       } catch {
         return { ok: true, value: { ...result.value, refreshFailed: true } }
+      }
+    }
+    return result
+  }
+
+  async executeOrganizationSkill(
+    request: OrgSkillsRequest,
+    connection: string,
+    signal: AbortSignal
+  ): WorkflowResult<'executeOrganizationSkill'> {
+    const result = await this.settings.executeOrganizationSkill(request, connection, signal)
+    if (result.ok && request.action === 'install') {
+      try {
+        this.effects.notifySkillCatalogChanged()
+      } catch {
+        return { ok: true, value: { ...(result.value as { id: string }), refreshFailed: true } }
       }
     }
     return result

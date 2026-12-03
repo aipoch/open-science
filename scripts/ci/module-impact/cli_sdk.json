@@ -8,12 +8,15 @@
     "packages/open-science/agent-artifacts.mjs",
     "packages/open-science/agent-capabilities.mjs",
     "packages/open-science/agent-delivery-directory.mjs",
+    "packages/open-science/agent-model-handoff.mjs",
+    "packages/open-science/agent-model-handoff.test.ts",
     "packages/open-science/agent-mcp-groups.mjs",
     "packages/open-science/agent-mcp-readiness.mjs",
     "packages/open-science/agent-mcp-readiness.test.ts",
     "packages/open-science/agent-notebook-readiness.mjs",
     "packages/open-science/agent-package-capabilities.mjs",
     "packages/open-science/agent-setup-action.mjs",
+    "packages/open-science/agent-upgrade-plan.mjs",
     "packages/open-science/local-file-delivery.mjs",
     "packages/open-science/cli.mjs",
     "packages/open-science/cli.test.ts",
@@ -33,6 +36,8 @@
     "packages/open-science/launch-log.d.mts",
     "packages/open-science/runtime-control.mjs",
     "packages/open-science/runtime-control.d.mts",
+    "packages/open-science/service-control.mjs",
+    "packages/open-science/upgrade-diagnostics.mjs",
     "packages/open-science/appimage-launcher.mjs",
     "packages/open-science/appimage-launcher.test.ts",
     "packages/open-science/runtime-package.mjs",
@@ -52,7 +57,8 @@
     "packages/open-science/mcp-repair.mjs",
     "packages/open-science/mcp-repair.test.ts",
     "packages/open-science/reasoning-effort.mjs",
-    "packages/open-science/runtime-control.test.ts"
+    "packages/open-science/runtime-control.test.ts",
+    "packages/open-science/service-control.test.ts"
   ],
   "interfacePaths": [
     "packages/open-science/agent-adapter.mjs",
@@ -75,7 +81,8 @@
     "packages/open-science/installation-startup.d.cts",
     "packages/open-science/browser-import.mjs",
     "packages/open-science/browser-import.d.ts",
-    "packages/open-science/mcp.mjs"
+    "packages/open-science/mcp.mjs",
+    "packages/open-science/upgrade-diagnostics.mjs"
   ],
   "consumerModules": [],
   "testFiles": {
@@ -91,6 +98,7 @@
       "packages/open-science/locate-backend.test.ts",
       "packages/open-science/browser-import.test.ts",
       "packages/open-science/agent-mcp-readiness.test.ts",
+      "packages/open-science/agent-model-handoff.test.ts",
       "packages/open-science/mcp-archive-repair.test.ts",
       "packages/open-science/mcp-repair.test.ts",
       "packages/open-science/runtime-control.test.ts"
