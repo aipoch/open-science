@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { createReadStream, createWriteStream, type BigIntStats } from 'node:fs'
-import { open, rm, type FileHandle } from 'node:fs/promises'
+import { constants, createReadStream, createWriteStream, type BigIntStats } from 'node:fs'
+import { chmod, copyFile, lstat, open, rm, stat, type FileHandle } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import { Readable, Transform } from 'node:stream'
 import { paceFileIo, pacedFileTransform } from './file-io-pacing'
@@ -84,7 +84,100 @@ const countingHashTransform = (
   })
 }
 
+const isFileExistsError = (error: unknown): boolean =>
+  (error as NodeJS.ErrnoException | undefined)?.code === 'EEXIST'
+
+// Mode a fresh `createWriteStream(path, { flags: 'wx' })` target receives. `copyFile` copies the
+// source mode instead (and on macOS `copyfile(COPYFILE_ALL)` its metadata), so normalize it back.
+// Read the umask once: a no-argument `process.umask()` briefly resets it, which races other threads.
+let cachedCreatedFileMode: number | undefined
+const createdFileMode = (): number => (cachedCreatedFileMode ??= 0o666 & ~process.umask())
+
+// libuv ignores COPYFILE_FICLONE on Windows and always performs a full CopyFileW copy, so the
+// clone path there would only add a second read pass for hashing. Keep the single-pass stream.
+const canCloneFiles = (): boolean => process.platform !== 'win32'
+
+/**
+ * Clone-first copy: `copyFile(EXCL | FICLONE)` shares extents on APFS/btrfs/XFS (reflink) and
+ * falls back to an in-kernel copy elsewhere. The digest is taken from the written target, so it
+ * describes exactly the bytes the caller will publish, and the budget applies to both the source
+ * observed before copying and the bytes actually written.
+ */
+const cloneFileWithinBudget = async (
+  sourcePath: string,
+  targetPath: string,
+  maxBytes: number,
+  sourceSizeBytes: number,
+  signal?: AbortSignal,
+  onProgress?: (sizeBytes: number) => void
+): Promise<FileDigest> => {
+  assertWithinResourceBudget('file', sourceSizeBytes, maxBytes)
+  signal?.throwIfAborted()
+  // copyFile can fail on the source (e.g. ENOENT) before EXCL inspects the target, so the error
+  // code alone cannot prove the target is ours. Never remove an entry that predates this copy.
+  const targetPreexisted = await lstat(targetPath).then(
+    () => true,
+    () => false
+  )
+  try {
+    await copyFile(sourcePath, targetPath, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
+  } catch (error) {
+    if (!targetPreexisted && !isFileExistsError(error)) {
+      await rm(targetPath, { force: true }).catch(() => undefined)
+    }
+    signal?.throwIfAborted()
+    // copyFile reports `path` = source for every failure, including target-side ones (EEXIST,
+    // ENOTDIR, EACCES), and callers attribute errors by `error.path`. Replay through the stream
+    // copy, which fails on the side that is actually broken (or succeeds where copyFile cannot).
+    return streamFileWithinBudget(sourcePath, targetPath, maxBytes, signal, onProgress)
+  }
+  try {
+    await chmod(targetPath, createdFileMode())
+    const hash = createHash('sha256')
+    let sizeBytes = 0
+    for await (const chunk of createReadStream(targetPath, { signal }) as AsyncIterable<Buffer>) {
+      // The stream path charges read + write bytes per chunk; keep the same long-run transfer rate.
+      await paceFileIo(chunk.byteLength * 2, signal)
+      sizeBytes += chunk.byteLength
+      assertWithinResourceBudget('file', sizeBytes, maxBytes)
+      hash.update(chunk)
+      onProgress?.(sizeBytes)
+    }
+    signal?.throwIfAborted()
+    return { sizeBytes, checksum: hash.digest('hex') }
+  } catch (error) {
+    await rm(targetPath, { force: true }).catch(() => undefined)
+    throw error
+  }
+}
+
 const copyFileWithinBudget = async (
+  sourcePath: string,
+  targetPath: string,
+  maxBytes: number,
+  signal?: AbortSignal,
+  onProgress?: (sizeBytes: number) => void,
+  onChunk?: (chunk: Buffer) => void
+): Promise<FileDigest> => {
+  // `onChunk` observes source bytes as they stream, which a clone cannot provide.
+  if (canCloneFiles() && !onChunk) {
+    signal?.throwIfAborted()
+    const source = await stat(sourcePath)
+    if (source.isFile()) {
+      return cloneFileWithinBudget(
+        sourcePath,
+        targetPath,
+        maxBytes,
+        source.size,
+        signal,
+        onProgress
+      )
+    }
+  }
+  return streamFileWithinBudget(sourcePath, targetPath, maxBytes, signal, onProgress, onChunk)
+}
+
+const streamFileWithinBudget = async (
   sourcePath: string,
   targetPath: string,
   maxBytes: number,
