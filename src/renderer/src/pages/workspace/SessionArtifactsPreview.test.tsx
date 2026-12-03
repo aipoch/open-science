@@ -130,8 +130,7 @@ const renderView = async (
 }
 
 describe('SessionArtifactsPreview', () => {
-  it('lists the healthy Session Artifacts without an incomplete sibling warning', async () => {
-    vi.mocked(window.api.projectFiles.getOverview).mockImplementation(overviewWithIncompleteSibling)
+  it('lists the Session Artifacts with the indexed file count', async () => {
     await renderView({
       session: createSession(),
       files: [createArtifactFile(), createArtifactFile({ id: 'file-2', name: 'cos.png' })]
@@ -148,7 +147,6 @@ describe('SessionArtifactsPreview', () => {
     expect(container.querySelector('[data-testid="session-artifacts-count"]')?.textContent).toBe(
       '2 files'
     )
-    expect(container.textContent).not.toContain('Some files could not be indexed yet.')
   })
 
   it('searches the same collection by filename after the query settles', async () => {

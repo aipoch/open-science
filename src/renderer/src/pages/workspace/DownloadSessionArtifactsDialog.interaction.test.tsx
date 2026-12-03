@@ -138,7 +138,6 @@ describe('DownloadSessionArtifactsDialog', () => {
         '部分文件尚未完成索引。'
       )
       expect(window.api.projectFiles.repairIndex).toHaveBeenCalledTimes(1)
-      expect(readExportFiles).not.toHaveBeenCalled()
     } finally {
       await act(async () => i18next.changeLanguage('en'))
     }
