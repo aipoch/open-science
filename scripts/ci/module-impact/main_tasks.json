@@ -1,11 +1,19 @@
 {
   "ownerPaths": [
     "src/main/tasks/task-control-ports.ts",
+    "src/main/tasks/notebook-history.test.ts",
+    "src/main/tasks/notebook-history.ts",
+    "src/main/tasks/project-files.test.ts",
+    "src/main/tasks/project-files.ts",
     "src/main/tasks/task-run-journal.test.ts",
     "src/main/tasks/task-run-journal.ts",
     "src/main/tasks/task-runner-error.ts",
     "src/main/tasks/task-runner.test.ts",
     "src/main/tasks/task-runner.ts",
+    "src/main/tasks/session-branch.test.ts",
+    "src/main/tasks/session-branch.ts",
+    "src/main/tasks/session-history.test.ts",
+    "src/main/tasks/session-history.ts",
     "src/main/tasks/task-submissions.test.ts",
     "src/main/tasks/task-submissions.ts"
   ],
@@ -18,8 +26,12 @@
   "consumerModules": [],
   "testFiles": {
     "owner": [
+      "src/main/tasks/notebook-history.test.ts",
+      "src/main/tasks/project-files.test.ts",
       "src/main/tasks/task-run-journal.test.ts",
       "src/main/tasks/task-runner.test.ts",
+      "src/main/tasks/session-branch.test.ts",
+      "src/main/tasks/session-history.test.ts",
       "src/main/tasks/task-submissions.test.ts"
     ],
     "contract": [

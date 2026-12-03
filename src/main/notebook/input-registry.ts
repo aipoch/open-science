@@ -68,10 +68,10 @@ type NotebookInputRegistryOptions = {
     ImmutableInputAuthority,
     'openContent' | 'resolveVersion' | 'stageContent' | 'validateVersion'
   >
-  resolveArtifactVersionIdentity?: (
+  resolveVersionIdentity?: (
     projectId: string,
     versionId: string
-  ) => Promise<{ sourceFileId: string } | undefined>
+  ) => Promise<{ sourceFileId: string; sourceKind: NotebookRunInputFile['sourceKind'] } | undefined>
 }
 
 type RegisteredTurn = {
@@ -289,14 +289,14 @@ class NotebookInputRegistry {
     const producerInputs = new Set<string>()
     const workflowArtifacts = await Promise.all(
       [...new Set(request.artifactVersionInputs ?? [])].map(async (inputFileVersionId) => {
-        const identity = await this.options.resolveArtifactVersionIdentity?.(
+        const identity = await this.options.resolveVersionIdentity?.(
           request.projectId,
           inputFileVersionId
         )
         if (!identity && request.producerScope) producerInputs.add(inputFileVersionId)
         return this.resolveVersion({
           projectId: request.projectId,
-          sourceKind: 'artifact-version',
+          sourceKind: identity?.sourceKind ?? 'artifact-version',
           inputFileVersionId,
           expectedSourceFileId: identity?.sourceFileId,
           producerScope: !identity ? request.producerScope : undefined

@@ -10,6 +10,10 @@ import {
   retainEnvironmentChildCleanup,
   RuntimeOperationJournal
 } from '@aipoch/environment'
+import type {
+  NotebookProjectResources,
+  NotebookResourceRelease
+} from '../../shared/notebook-resources'
 import { NotebookRuntimeService } from './runtime-service'
 import { getRuntimeRoot } from './repository'
 import { healthyNotebookMemoryPolicy } from './memory-policy.test-support'
@@ -23,6 +27,59 @@ import {
   waitForDataRootWriters
 } from '../storage/migration-state'
 import { SessionReproducibilityBatches } from '../artifacts/session-reproducibility'
+
+it.skipIf(process.platform === 'win32')(
+  'returns an empty Session receipt without affecting newly created or other Sessions’ resources',
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), 'notebook-empty-receipt-'))
+    const service = new NotebookRuntimeService({
+      configRoot: root,
+      dataRoot: root,
+      projectId: 'project',
+      memoryPolicy: healthyNotebookMemoryPolicy()
+    })
+    const scope = { projectId: 'project', sessionId: 'session', workspaceCwd: root }
+    const other = { ...scope, sessionId: 'other' }
+    try {
+      const read = async (): Promise<NotebookProjectResources['groups'][number]> =>
+        (await service.getProjectResources(scope, scope.sessionId)).groups[0]
+      const empty = await read()
+      expect(empty).toMatchObject({
+        projectId: scope.projectId,
+        sessionId: scope.sessionId,
+        resources: [],
+        revision: expect.any(String),
+        activityRevision: expect.any(String)
+      })
+      expect((await service.getProjectResources(scope)).groups).toEqual([])
+      expect(await read()).toEqual(empty)
+      const request = { ...scope, revision: empty.revision }
+      const release = (): Promise<NotebookResourceRelease> =>
+        service.releaseSessionResources(request, () => undefined, {})
+      const receipt = await release()
+      expect(receipt).toMatchObject({
+        status: 'released',
+        resources: [],
+        operationId: expect.any(String)
+      })
+      expect(await release()).toEqual(receipt)
+      expect(service.getResourceRelease({ ...scope, operationId: receipt.operationId })).toEqual(
+        receipt
+      )
+      expect(() =>
+        service.getResourceRelease({ ...other, operationId: receipt.operationId })
+      ).toThrow(expect.objectContaining({ code: 'notebook_release_scope_mismatch' }))
+      await service.executeControl({ ...scope, code: 'globalThis.kept = 41' })
+      await expect(release()).rejects.toThrow(/resources changed/i)
+      await expect(
+        service.executeControl({ ...scope, code: 'console.log(kept)' })
+      ).resolves.toMatchObject({ status: 'completed', stdout: expect.stringContaining('41') })
+    } finally {
+      await service.dispose()
+      await rm(root, { recursive: true, force: true })
+    }
+  }
+)
 
 it.skipIf(process.platform === 'win32')(
   'requires a fresh confirmation when another original resource appears and preserves both trees',

@@ -1,3 +1,4 @@
+import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
 import type { ScheduleSummary } from '../../../../shared/session-schedules'
 import { ScheduleStarterPanel } from './schedules/ScheduleStarterPanel'
 import { ScheduleRunPanel } from './schedules/ScheduleRunPanel'
@@ -782,15 +783,16 @@ const WorkspacePage = ({
       actionTarget: authenticationOperationTarget
     }
   )
-  const labSignInExpired = useSettingsStore((state) => {
-    if (state.lab?.state !== 'expired') return false
+  const teamSignInExpired = useSettingsStore((state) => {
+    if (state.team?.state !== 'expired') return false
     const providerId = activeAgentConfiguration?.providerId
     return Boolean(
-      providerId && state.providers.find((provider) => provider.id === providerId)?.type === 'lab'
+      providerId &&
+      state.providers.find((provider) => provider.id === providerId)?.type === TEAM_PROVIDER_TYPE
     )
   })
   const conversation = useWorkspaceConversationController({
-    cancelInFlightRun: labSignInExpired,
+    cancelInFlightRun: teamSignInExpired,
     activeSession,
     projectId: scopedProjectId,
     currentDraftKey,

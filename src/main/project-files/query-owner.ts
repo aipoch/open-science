@@ -35,7 +35,7 @@ import {
 } from './query-support'
 import { normalizeArtifactFilename } from '../artifacts/provenance-version-writer'
 
-type ProjectFilesIndexCompletenessReader = (projectId: string) => boolean
+type ProjectFilesIndexCompletenessReader = (projectId: string, sessionId?: string) => boolean
 
 const isExplicitVersionVisible = async (
   client: ProjectFilesClient,
@@ -108,20 +108,28 @@ class ProjectFilesQueryOwner {
   async getOverview(
     request: string | GetProjectFilesOverviewRequest
   ): Promise<ProjectFilesOverview> {
-    const { projectId, search: rawSearch } =
-      typeof request === 'string' ? { projectId: request, search: undefined } : request
+    const {
+      projectId,
+      sessionId,
+      search: rawSearch
+    } = typeof request === 'string' ? { projectId: request } : request
     requireIdentifier(projectId, 'projectId')
+    if (sessionId !== undefined) requireIdentifier(sessionId, 'sessionId')
     const search = normalizeSearch(rawSearch)
     const client = await this.getClient()
     const [totalCount, uploadCount, artifactCount, artifactGroupCount] =
-      await getAuthoritativeOverviewCounts(client, projectId, search)
+      await getAuthoritativeOverviewCounts(client, projectId, {
+        source: sessionId === undefined ? undefined : 'artifact',
+        sessionId,
+        search
+      })
 
     return {
       totalCount,
       uploadCount,
       artifactCount,
       artifactGroupCount,
-      isIndexComplete: this.readIndexComplete(projectId)
+      isIndexComplete: this.readIndexComplete(projectId, sessionId)
     }
   }
 
@@ -195,7 +203,7 @@ class ProjectFilesQueryOwner {
     requireIdentifier(request.projectId, 'projectId')
     if (request.sessionId !== undefined) requireIdentifier(request.sessionId, 'sessionId')
     const client = await this.getClient()
-    if (!this.readIndexComplete(request.projectId)) {
+    if (!this.readIndexComplete(request.projectId, request.sessionId)) {
       throw new Error('Some Project Files could not be indexed yet.')
     }
     // A single SQL statement fixes both membership and immutable Version IDs. Never traverse live

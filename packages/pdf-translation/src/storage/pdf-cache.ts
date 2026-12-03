@@ -17,6 +17,7 @@ import {
 } from '../contracts/contracts.js'
 import type { TranslationCallerLease as ApplicationCallerLease } from '../contracts/ports.js'
 import {
+  sameTranslationCaller,
   silentDiagnostics,
   standaloneWriteAdmission,
   type TranslationDiagnostics,
@@ -334,9 +335,10 @@ export class PdfTranslationPdfCache {
 
   cancel(id: string, caller: ApplicationCallerLease): void {
     const operation = this.active.get(id)
-    if (operation?.caller === caller) operation.cancelled = true
+    if (operation && sameTranslationCaller(operation.caller, caller)) operation.cancelled = true
     for (const pending of this.pending.values())
-      if (pending.requestId === id && pending.caller === caller) this.drop(pending.token)
+      if (pending.requestId === id && sameTranslationCaller(pending.caller, caller))
+        this.drop(pending.token)
     this.options.writer.cancel(id, caller)
   }
 
@@ -357,7 +359,7 @@ export class PdfTranslationPdfCache {
     if (!parsed.success || !parsed.data.pdfCacheToken) return
     const report = parsed.data
     const pending = this.pending.get(report.pdfCacheToken!)
-    if (!pending || pending.caller !== caller || pending.confirming) return
+    if (!pending || !sameTranslationCaller(pending.caller, caller) || pending.confirming) return
     pending.confirming = true
     const current = (): boolean =>
       this.pending.get(pending.token) === pending &&

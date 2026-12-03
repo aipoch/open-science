@@ -10,7 +10,10 @@ import {
   hasVerifiedRetainedInstaller,
   type NotebookOwnedResource
 } from './owned-resources'
-import { NotebookResourceReleaseOwner } from './resource-release'
+import {
+  NotebookResourceReleaseOwner,
+  type ExternalNotebookReleaseReview
+} from './resource-release'
 import type {
   NotebookProjectResources,
   NotebookProjectResourcesRequest,
@@ -37,6 +40,7 @@ import {
   notebookUserOperation,
   type NotebookExecutionIntent,
   type NotebookExecutionIntentDeletion,
+  type NotebookExecutionOriginScope,
   type NotebookExecutionIntentScope,
   type NotebookExecutionContinuation
 } from './execution-intent'
@@ -572,7 +576,7 @@ class NotebookRuntimeService {
   }
 
   rememberExecutionIntent(
-    scope: NotebookExecutionIntentScope,
+    scope: NotebookExecutionOriginScope,
     promptId: string,
     intent: NotebookExecutionIntent
   ): void {
@@ -1644,9 +1648,10 @@ class NotebookRuntimeService {
   }
 
   async getProjectResources(
-    request: NotebookProjectResourcesRequest
+    request: NotebookProjectResourcesRequest,
+    sessionId?: string
   ): Promise<NotebookProjectResources> {
-    return this.resourceReleases.project(request.projectId)
+    return this.resourceReleases.project(request.projectId, sessionId)
   }
 
   async inspectTaskExecution(
@@ -1662,7 +1667,7 @@ class NotebookRuntimeService {
       promptMessageId === current?.scope.promptMessageId
         ? current
         : promptMessageId
-          ? this.executionIntents.resolve(scope, promptMessageId)
+          ? this.executionIntents.resolve(request, promptMessageId)
           : undefined
     // A Session summary follows the composer marker. Task interactions keep their own refusal.
     const currentStop = request.includeSessionRefusal && current?.refusalId ? current : undefined
@@ -1835,9 +1840,10 @@ class NotebookRuntimeService {
 
   async releaseSessionResources(
     request: ReleaseNotebookSessionResourcesRequest,
-    assertCurrent: () => void
+    assertCurrent: () => void,
+    externalReview?: ExternalNotebookReleaseReview
   ): Promise<NotebookResourceRelease> {
-    return this.resourceReleases.release(request, assertCurrent)
+    return this.resourceReleases.release(request, assertCurrent, externalReview)
   }
 
   getResourceRelease(request: NotebookResourceReleaseRequest): NotebookResourceRelease {
@@ -2688,7 +2694,11 @@ class NotebookRuntimeService {
           request.agentFrameId,
           request
         )
-        if (!found || found.run.executionMode !== 'background') {
+        if (
+          !found ||
+          found.run.executionMode !== 'background' ||
+          (request.branchId !== undefined && found.run.messageBranchId !== request.branchId)
+        ) {
           throw new NotebookBackgroundRunError(
             {
               code: 'BACKGROUND_RUN_NOT_FOUND',
@@ -3113,6 +3123,28 @@ class NotebookRuntimeService {
           request.sessionId
         ),
       false
+    )
+  }
+
+  // Agent history reads use the repository's compact index directly. They deliberately do not call
+  // sessionLifecycle.ensure(), so browsing a dormant Notebook never creates an executor or starts a
+  // kernel process.
+  async readAgentRunIndex(request: {
+    projectId: string
+    sessionId: string
+  }): Promise<ReplayRunIndex[]> {
+    return this.repository.withinHistoryRead(request.projectId, request.sessionId, () =>
+      this.repository.readSessionRunIndex(request.projectId, request.sessionId)
+    )
+  }
+
+  async readAgentRun(request: {
+    projectId: string
+    sessionId: string
+    runId: string
+  }): Promise<NotebookRunRecord | undefined> {
+    return this.repository.withinHistoryRead(request.projectId, request.sessionId, () =>
+      this.repository.readSessionRun(request.projectId, request.sessionId, request.runId)
     )
   }
 

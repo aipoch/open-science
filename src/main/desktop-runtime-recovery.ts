@@ -269,6 +269,11 @@ export function createDesktopRuntimeRecovery(options: {
           })
           pendingRestartedGeneration = undefined
           restartAuthorization = undefined
+          try {
+            log.info('desktop runtime reconnected', { epoch: state.epoch })
+          } catch {
+            // A diagnostic must not turn a successful reconnect into a failed attempt.
+          }
         } catch (error) {
           const startup = error instanceof DesktopBackendStartupError ? error : undefined
           const credential = credentialDiagnosticSchema.safeParse(

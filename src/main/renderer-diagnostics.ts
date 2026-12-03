@@ -1,8 +1,10 @@
 import type { Logger } from '@aipoch/diagnostics/node'
 import {
   RENDERER_FAILURE_CHANNEL,
+  SESSION_RECOVERY_LOG_MESSAGES,
   isRendererFailureReport,
-  type RendererFailureReport
+  isRendererSessionRecoveryReport,
+  type RendererDiagnosticsReport
 } from '../shared/diagnostics'
 
 type RendererFailureReporter = {
@@ -17,12 +19,18 @@ type RendererFailureReporterOptions = {
   maxRecoveryReportsPerWindow?: number
 }
 
-const projectRendererFailureReport = (value: unknown): RendererFailureReport | undefined => {
+const projectRendererDiagnosticsReport = (
+  value: unknown
+): RendererDiagnosticsReport | undefined => {
   try {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
 
     const record = value as Record<string, unknown>
     const keys = Object.keys(record)
+    if (keys.includes('recoveryEvent')) {
+      const report = { ...record }
+      return isRendererSessionRecoveryReport(report) ? report : undefined
+    }
     if (
       keys.some(
         (key) =>
@@ -138,8 +146,11 @@ export const createRendererFailureReporter = (
       // milestones must not consume the error budget or lose repeated flashes to fingerprint dedup.
       let recoveryPayload = false
       try {
+        const event = Object.getOwnPropertyDescriptor(value, 'recoveryEvent')?.value
         const write = Object.getOwnPropertyDescriptor(value, 'sessionWrite')?.value
-        recoveryPayload = Object.getOwnPropertyDescriptor(write, 'recovery')?.value !== undefined
+        recoveryPayload =
+          (typeof event === 'string' && Object.hasOwn(SESSION_RECOVERY_LOG_MESSAGES, event)) ||
+          Object.getOwnPropertyDescriptor(write, 'recovery')?.value !== undefined
       } catch {
         // Invalid envelopes use the ordinary bounded validation path below.
       }
@@ -179,12 +190,17 @@ export const createRendererFailureReporter = (
       }
       window.reportCount += 1
 
-      const report = projectRendererFailureReport(value)
+      const report = projectRendererDiagnosticsReport(value)
       if (!report) {
         warn('renderer failure report rejected', {
           errorCategory: 'invalid-payload'
         })
         return 'rejected'
+      }
+      if ('recoveryEvent' in report) {
+        const { recoveryEvent, sessionId, epoch } = report
+        info(SESSION_RECOVERY_LOG_MESSAGES[recoveryEvent], { sessionId, epoch })
+        return 'recorded'
       }
 
       const fingerprint = [

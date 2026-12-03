@@ -1,7 +1,17 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFile, lstat, mkdir, readFile, symlink, unlink, writeFile } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import {
+  copyFile,
+  cp,
+  lstat,
+  mkdir,
+  readFile,
+  readdir,
+  symlink,
+  unlink,
+  writeFile
+} from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
@@ -49,6 +59,20 @@ type CliResult = Promise<{ stdout: string; stderr: string }>
 const content = (
   call: Awaited<ReturnType<Client['callTool']>>
 ): { result?: unknown; error?: unknown } => call.structuredContent ?? {}
+
+async function expectPackageGuide(path: string, bytes: Buffer): Promise<void> {
+  expect(bytes.subarray(0, 3)).toEqual(Buffer.from([0x1f, 0x8b, 8]))
+  expect(bytes[3] & 0x10).toBe(0x10)
+  expect(bytes.toString('latin1', 10, bytes.indexOf(0, 10))).toBe(
+    'AIPOCH Open-Science session package.'
+  )
+  const docs = `${path}-docs`
+  await mkdir(docs)
+  await extractTar({ cwd: docs, file: path }, ['README.md'])
+  expect(await readFile(join(docs, 'README.md'), 'utf8')).toContain(
+    'https://github.com/aipoch/open-science#open-a-science-package-with-an-agent'
+  )
+}
 
 const report = '# Published research\n\nMean: 14.\n'
 type ExportReviewDecision = Extract<PackageOperationRequest, { action: 'respond-export-review' }>
@@ -197,6 +221,8 @@ async function withPackageService(
     captureLogs?: boolean
     sensitive?: boolean
     advertisePackageOperations?: boolean
+    reportedVersion?: string
+    mcpGroup?: 'core'
     seedSource?: boolean
     executionIntents?: NotebookExecutionIntentOwner
   } = {}
@@ -220,6 +246,7 @@ async function withPackageService(
   const createOwner = (): SessionPackageDesktop =>
     new SessionPackageDesktop({
       service,
+      exportReceiptProfile: root,
       translate: englishNativeTranslator,
       withDataRootWrite: (work) => work(),
       afterImport: async () => undefined
@@ -348,17 +375,40 @@ async function withPackageService(
     }
     await startAndAdvertise()
     await writeFile(join(root, 'web-token'), token)
+    let entry = cli
+    if (options.reportedVersion !== undefined) {
+      // Change only the CLI metadata in a disposable install. Exercise its real CLI and stdio.
+      const install = join(root, 'test-cli')
+      await mkdir(install)
+      const sdkRoot = dirname(cli)
+      for (const name of await readdir(sdkRoot)) {
+        if (name.endsWith('.mjs') || name.endsWith('.cjs'))
+          await cp(join(sdkRoot, name), join(install, name))
+      }
+      await symlink(resolve('node_modules'), join(install, 'node_modules'), 'junction')
+      await writeFile(
+        join(install, 'package.json'),
+        JSON.stringify({ name: '@aipoch/open-science', version: options.reportedVersion })
+      )
+      entry = join(install, 'cli.mjs')
+    }
     await sdk.connect(
       new StdioClientTransport({
         command: process.execPath,
-        args: [cli, 'mcp', '--profile', root],
+        args: [
+          entry,
+          'mcp',
+          '--profile',
+          root,
+          ...(options.mcpGroup ? ['--group', options.mcpGroup] : [])
+        ],
         stderr: 'pipe'
       })
     )
     const callCli = (name: string, args: object): CliResult => {
       const result = exec(
         process.execPath,
-        [cli, 'tools', 'call', name, '--profile', root, '--json'],
+        [entry, 'tools', 'call', name, '--profile', root, '--json'],
         {
           encoding: 'utf8',
           timeout: 10_000
@@ -797,6 +847,126 @@ it('recovers the original import after a lost admission response and does not co
   )
 })
 
+it.each(['1.3.5', '1.3.7'])(
+  'checks the selected Profile and imports through CLI and Core with reported version %s',
+  async (version) => {
+    await withPackageService(
+      async ({ root, sdk, callCli }) => {
+        const sourcePath = join(root, 'restore.science')
+        await copyFile(artifactPackage, sourcePath)
+        const check = { sourcePath, expectedProfile: root }
+        const ready = {
+          automaticImportReady: true,
+          profile: root
+        }
+        expect(sdk.getServerVersion()).toMatchObject({ name: 'open-science-core', version })
+        expect((await sdk.listTools()).tools.map((tool) => tool.name)).toEqual(
+          expect.arrayContaining(['check_session_import', 'import_session'])
+        )
+        const mcpCheck = await sdk.callTool({ name: 'check_session_import', arguments: check })
+        expect(mcpCheck.isError).not.toBe(true)
+        expect(content(mcpCheck).result).toEqual(ready)
+        expect(JSON.parse((await callCli('check_session_import', check)).stdout)).toEqual({
+          result: ready
+        })
+        const args = { sourcePath, automatic: { profile: root } }
+        const mcpImport = await sdk.callTool({ name: 'import_session', arguments: args })
+        expect(mcpImport.isError).not.toBe(true)
+        const mcpResult = content(mcpImport).result
+        const cliResult = JSON.parse((await callCli('import_session', args)).stdout).result
+        for (const result of [mcpResult, cliResult]) {
+          expect(result).toMatchObject({
+            completionStatus: 'completed',
+            session: {
+              projectId: expect.any(String),
+              sessionId: expect.any(String),
+              readOnly: true
+            },
+            packageSummary: expect.any(Object)
+          })
+        }
+      },
+      { seedSource: false, reportedVersion: version, mcpGroup: 'core' }
+    )
+  }
+)
+
+it('rechecks the Profile and file when submitting an automatic import', async () => {
+  await withPackageService(
+    async ({ root, sdk, callCli }) => {
+      const sourcePath = join(root, 'restore.science')
+      await copyFile(artifactPackage, sourcePath)
+      const other = join(root, 'other-profile')
+      await mkdir(other)
+      const ready = await sdk.callTool({ name: 'check_session_import', arguments: { sourcePath } })
+      expect(content(ready).result).toMatchObject({ automaticImportReady: true, profile: root })
+      const wrongProfile = await sdk.callTool({
+        name: 'import_session',
+        arguments: { sourcePath, automatic: { profile: other } }
+      })
+      expect(wrongProfile.isError).toBe(true)
+      expect(content(wrongProfile).error).toMatchObject({ reason: 'profile_mismatch' })
+      await unlink(sourcePath)
+      await mkdir(sourcePath)
+      const missing = await callCli('import_session', {
+        sourcePath,
+        automatic: { profile: root }
+      }).catch((error) => error)
+      expect(JSON.parse(missing.stderr).error).toMatchObject({
+        code: 'automatic_import_unavailable',
+        reason: 'source_unavailable'
+      })
+      expect(JSON.parse((await callCli('list_projects', {})).stdout).result).toEqual([])
+    },
+    { seedSource: false, reportedVersion: '1.3.6', mcpGroup: 'core' }
+  )
+})
+
+it('does not use a readable package to infer import support on the selected backend', async () => {
+  await withPackageService(
+    async ({ root, sdk, callCli }) => {
+      const sourcePath = join(root, 'restore.science')
+      await copyFile(artifactPackage, sourcePath)
+      const check = { sourcePath, expectedProfile: root }
+      const result = { automaticImportReady: false, reason: 'backend_unsupported' }
+      expect(
+        content(await sdk.callTool({ name: 'check_session_import', arguments: check }))
+      ).toMatchObject({ result })
+      expect(JSON.parse((await callCli('check_session_import', check)).stdout)).toMatchObject({
+        result
+      })
+    },
+    {
+      seedSource: false,
+      reportedVersion: '1.3.7',
+      mcpGroup: 'core',
+      advertisePackageOperations: false
+    }
+  )
+})
+
+it('accepts package path checks only from authenticated local agents', async () => {
+  await withPackageService(async ({ root }) => {
+    const { port } = JSON.parse(await readFile(join(root, 'web-service.json'), 'utf8'))
+    const token = await readFile(join(root, 'web-token'), 'utf8')
+    const sourcePath = join(root, 'restore.science')
+    await copyFile(artifactPackage, sourcePath)
+    const baseUrl = `http://127.0.0.1:${port}`
+    const path = `${baseUrl}/api/v1/session-package/import-readiness`
+    const check = (headers: Record<string, string>): Promise<Response> =>
+      fetch(path, {
+        method: 'POST',
+        headers: { ...headers, 'content-type': 'application/json' },
+        body: JSON.stringify({ sourcePath })
+      })
+    expect((await check({ cookie: `open_science_web_token=${token}` })).status).toBe(403)
+    expect((await check({ authorization: `Bearer ${token}`, origin: baseUrl })).status).toBe(403)
+    const local = await check({ authorization: `Bearer ${token}` })
+    expect(local.status).toBe(200)
+    expect(await local.json()).toEqual({ data: { profile: root, sourceReadable: true } })
+  })
+})
+
 it('reports invalid and missing input without creating a Session through either entry point', async () => {
   await withPackageService(
     async ({ root, sdk, callCli }) => {
@@ -851,7 +1021,8 @@ it('reports invalid and missing input without creating a Session through either 
 })
 
 it('exports verified archives through real CLI JSON and MCP stdio with exact operation lookup', async () => {
-  await withPackageService(async ({ root, sdk, callCli, service }) => {
+  await withPackageService(async (context) => {
+    const { root, sdk, callCli, service, restartPackageService, invokePackageRpc } = context
     const catalog = await sdk.callTool({
       name: 'list_capabilities',
       arguments: { group: 'delivery', checkService: true }
@@ -869,6 +1040,7 @@ it('exports verified archives through real CLI JSON and MCP stdio with exact ope
       destinationPath: string
     ): Promise<string> => {
       const bytes = await readFile(destinationPath)
+      await expectPackageGuide(destinationPath, bytes)
       expect(output).toMatchObject({
         result: {
           ...source,
@@ -918,6 +1090,27 @@ it('exports verified archives through real CLI JSON and MCP stdio with exact ope
     expect(call.isError).not.toBe(true)
     const mcpId = await check(content(call), mcpDestination)
     expect(mcpId).not.toBe(cliId)
+
+    await restartPackageService()
+    const reopened = await sdk.callTool({
+      name: 'get_package_operation',
+      arguments: { correlationId: cliResult.result.correlationId, kind: 'export' }
+    })
+    expect(content(reopened).result).toMatchObject({
+      operationId: cliId,
+      completionStatus: 'completed',
+      delivery: cliResult.result.delivery
+    })
+    const localLookup = { action: 'lookup-agent-operation', operationId: cliId } as const
+    expect((await invokePackageRpc(localLookup, 'bearer')).status).toBe(200)
+    expect((await invokePackageRpc(localLookup, 'cookie')).status).toBe(404)
+
+    const mixedIdentity = await sdk.callTool({
+      name: 'get_package_operation',
+      arguments: { operationId: mcpId, correlationId: cliResult.result.correlationId }
+    })
+    expect(content(mixedIdentity).result).toMatchObject({ completionStatus: 'unconfirmed' })
+
     const wrongSource = await sdk.callTool({
       name: 'get_package_operation',
       arguments: { operationId: mcpId, projectId: 'different-project' }
@@ -950,9 +1143,45 @@ it('exports verified archives through real CLI JSON and MCP stdio with exact ope
         ).stdout
       )
     ).toMatchObject({
-      result: { operationId: cliId, completionStatus: 'unconfirmed', retryable: false }
+      result: {
+        operationId: cliId,
+        completionStatus: 'completed',
+        delivery: cliResult.result.delivery
+      }
     })
   })
+})
+
+it('forwards a legacy package with the official guide and a verified archive', async () => {
+  await withPackageService(
+    async ({ root, sdk, callCli, service }) => {
+      const sourcePath = join(root, 'legacy.science')
+      const original = await readFile(artifactPackage)
+      expect(original[3] & 0x10).toBe(0)
+      await writeFile(sourcePath, original)
+      const imported = await sdk.callTool({ name: 'import_session', arguments: { sourcePath } })
+      expect(imported.isError, JSON.stringify(content(imported))).not.toBe(true)
+      const result = content(imported).result as {
+        session: { projectId: string; sessionId: string; readOnly: boolean }
+      }
+      expect(result.session.readOnly).toBe(true)
+      const { projectId, sessionId } = result.session
+      const destinationPath = join(root, 'forwarded.science')
+      const forwarded = JSON.parse(
+        (await callCli('export_session', { projectId, sessionId, destinationPath })).stdout
+      )
+      expect(forwarded.result).toMatchObject({
+        completionStatus: 'completed',
+        delivery: { status: 'verified' }
+      })
+      await expectPackageGuide(destinationPath, await readFile(destinationPath))
+      await expect(service.inspect(destinationPath)).resolves.toMatchObject({
+        title: 'Artifact research',
+        projectName: 'Artifact research'
+      })
+    },
+    { seedSource: false }
+  )
 })
 
 it('recovers a published package after dropping the admission response without repeating the export', async () => {

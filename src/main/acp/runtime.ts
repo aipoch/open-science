@@ -108,6 +108,7 @@ import type { AcpPromptContentOwner } from './prompt-content-owner'
 import type { AcpPromptTurnWorkflow } from './prompt-turn-workflow'
 import type { AcpProviderPromptExecutor } from './provider-prompt-executor'
 import type { AcpProviderSessionCreator } from './provider-session-creator'
+import type { DelegateSessionContext } from './delegate-session-context'
 import type {
   AcpProviderSessionResumer,
   AcpSessionWriterTransfer
@@ -986,9 +987,12 @@ class AcpRuntime {
   // Creates a protocol session, injects artifact tooling, and uses the returned id as the app session id.
   async createSession(
     request: AcpCreateSessionRequest = {},
-    beforePublish?: () => void
+    beforePublish?: () => void,
+    delegate?: DelegateSessionContext
   ): Promise<AcpCreateSessionResponse> {
-    return this.withOperationLease(() => this.providerSessionCreator.create(request, beforePublish))
+    return this.withOperationLease(() =>
+      this.providerSessionCreator.create(request, beforePublish, delegate)
+    )
   }
 
   async assertAttachedTracingReady(sessionId: string): Promise<void> {

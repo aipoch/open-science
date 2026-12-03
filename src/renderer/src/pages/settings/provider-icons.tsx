@@ -1,3 +1,4 @@
+import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
 import { isLocalProviderPresetId, type LocalProviderPresetId } from '@aipoch/providers'
 import { codeBuddySiteForId } from '../../../../shared/codebuddy-subscription'
 import { CirclePlus, FlaskConical, Server, Sparkles } from 'lucide-react'
@@ -162,7 +163,7 @@ export const ProviderKindIcon = ({
     )
   }
 
-  if (kindKey === 'lab') {
+  if (kindKey === TEAM_PROVIDER_TYPE) {
     return <FlaskConical className={cn('text-muted-foreground', iconClass)} aria-hidden="true" />
   }
 

@@ -11,6 +11,17 @@ import {
 } from './encoder-process.js'
 export { assertVideoEncoderReady, ResearchVideoEncoderCleanupError } from './encoder-process.js'
 
+export function readFilmNarration(audio: unknown): { name: string; bytes: Buffer } {
+  if (typeof audio === 'string' && audio.length <= 140 * 1024 * 1024) {
+    for (const format of ['wav', 'flac']) {
+      const prefix = `data:audio/${format};base64,`
+      if (audio.startsWith(prefix))
+        return { name: `audio.${format}`, bytes: Buffer.from(audio.slice(prefix.length), 'base64') }
+    }
+  }
+  throw new Error('Invalid narration audio')
+}
+
 const ENCODER_IDLE_TIMEOUT_MS = 120_000
 const PROBE_TIMEOUT_MS = 120_000
 let exporting = false

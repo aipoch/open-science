@@ -17,7 +17,8 @@ import { type DiagnosticOperation } from '@aipoch/diagnostics/node'
 import type { ArtifactReproducibilityCheckState } from '../shared/artifact-reproducibility'
 import type { SessionSummary } from '../shared/session-persistence'
 import { type AppIconPreview, type AppIconVariant } from '../shared/settings'
-import type { UploadTransferProgress } from '../shared/uploads'
+import { createUploadVersionReference, type UploadTransferProgress } from '../shared/uploads'
+import type { ReadProjectFileRequest, UploadProjectFileRequest } from '../shared/project-files'
 import { createAcpRuntime } from './acp/runtime-composition'
 import type { ApplicationCommandComposition } from './application-command-composition-contract'
 import { createApplicationEventModule, type ApplicationEventSource } from './application-events'
@@ -33,6 +34,7 @@ import { composeBackendLifecycle } from './composition/backend-lifecycle'
 import { composeBackgroundResults } from './composition/background-results'
 import { composeCommandDependencies } from './composition/command-dependencies'
 import { composeComputeAdmission, composeComputeServices } from './composition/compute'
+import type { ComputeHandlers } from './compute/handler-contract'
 import { composeComputeRecovery } from './composition/compute-recovery'
 import { composeConnectorRecovery, composeConnectors } from './composition/connectors'
 import { composeDelegation } from './composition/delegation'
@@ -74,9 +76,10 @@ import {
 } from './desktop-surface-declarations'
 import { LocalePreferenceOwner } from './locale/owner'
 import { netFetchStandard } from './network-fetch'
-import { OrgCaseService } from './session-package/org-cases'
+import { TeamCaseService } from './session-package/team-cases'
 import { createManagedPreviewProtocolHandler } from './managed-preview-handler'
 import { runtimeMetadata } from './runtime-metadata'
+import { uploadProjectFile } from './web-service/project-file-upload'
 
 import {
   createQuitPreparation,
@@ -108,6 +111,7 @@ import {
 } from './storage/migration-state'
 import type { TaskControlPorts } from './tasks/task-control-ports'
 import type { TaskAgentPort } from './tasks/task-runner'
+import { readProjectFile } from './tasks/project-files'
 import type { TrayNavigationSession } from './tray-navigation'
 import { defaultOcrLanguagesForLocale } from '../shared/local-models'
 
@@ -163,7 +167,7 @@ export type ApplicationRuntimeInterfaces = {
   startBrowserPackageImportDiscovery: (port?: number) => Promise<void>
   applicationCommands: Pick<
     ApplicationCommandComposition,
-    'localWeb' | 'remoteWeb' | 'task' | 'desktop' | 'beginStopping'
+    'localWeb' | 'remoteWeb' | 'task' | 'desktop' | 'beginStopping' | 'holdUpdateAdmission'
   >
   applicationEvents: ApplicationEventSource
   permissionApprovalPresence: PermissionApprovalPresence
@@ -184,12 +188,13 @@ export type ApplicationRuntimeInterfaces = {
   taskAgent: TaskAgentPort
   taskNotebook: Pick<
     import('./notebook/runtime-service').NotebookRuntimeService,
-    'inspectTaskExecution'
+    'inspectTaskExecution' | 'readAgentRunIndex' | 'readAgentRun'
   >
   taskNotebookEnvironment: import('./notebook/environment-lifecycle-workflows').ManagedNotebookSetup
   taskNotebookRuntimes: import('./web-service/task-api').TaskNotebookRuntimes
   taskControls: TaskControlPorts
   computePreferences: Pick<SessionEnabledComputeHostsOwner, 'withReservation' | 'set'>
+  computeHosts?: Pick<ComputeHandlers, 'list' | 'save' | 'probe' | 'delete' | 'deletionStatus'>
   sessionDeletionCapability: Pick<SessionDeletion, 'setSessionDeletionHandlers'>
   archiveCapability: Pick<ArchiveCoordinator, 'isSessionAvailableById' | 'setMarkReadSessions'>
   detectActiveSessions: () => ReturnType<typeof detectActiveSessions>
@@ -873,14 +878,16 @@ export const createApplicationModules = async (
     declareElectronAdapter
   })
   sessionAuthority.reviewerCommandOwnerRef.current = reviewerCommandOwner
-  const orgCases = new OrgCaseService({
-    getLabView: () => settingsBootstrap.settingsService.getLabView?.() ?? { state: 'unconfigured' },
-    listLabCases: (query, signal) => settingsBootstrap.settingsService.listLabCases(query, signal),
-    getLabCase: (caseId, signal) => settingsBootstrap.settingsService.getLabCase(caseId, signal),
-    getLabCaseDownload: (caseId, signal) =>
-      settingsBootstrap.settingsService.getLabCaseDownload(caseId, signal),
-    uploadLabCase: (input, signal) =>
-      settingsBootstrap.settingsService.uploadLabCase(input, signal),
+  const teamCases = new TeamCaseService({
+    getTeamView: () =>
+      settingsBootstrap.settingsService.getTeamView?.() ?? { state: 'unconfigured' },
+    listTeamCases: (query, signal) =>
+      settingsBootstrap.settingsService.listTeamCases(query, signal),
+    getTeamCase: (caseId, signal) => settingsBootstrap.settingsService.getTeamCase(caseId, signal),
+    getTeamCaseDownload: (caseId, signal) =>
+      settingsBootstrap.settingsService.getTeamCaseDownload(caseId, signal),
+    uploadTeamCase: (input, signal) =>
+      settingsBootstrap.settingsService.uploadTeamCase(input, signal),
     enqueuePackageFile: (path, onReleased) =>
       sessionPackageSurfaces.sessionPackageDesktop.enqueueFile(path, onReleased),
     isImportBusy: () =>
@@ -892,25 +899,25 @@ export const createApplicationModules = async (
       applicationEvents.publish('sessions:org-case-download-changed', snapshot),
     downloadFetch: netFetchStandard
   })
-  const unregisterOrgCaseUploader =
-    sessionPackageSurfaces.sessionPackageDesktop.registerOrgCaseUploader?.((input, signal) =>
-      orgCases.uploadCase(input, signal)
+  const unregisterTeamCaseUploader =
+    sessionPackageSurfaces.sessionPackageDesktop.registerTeamCaseUploader?.((input, signal) =>
+      teamCases.uploadCase(input, signal)
     )
-  const unregisterOrgTransferCheck = sessionPackageSurfaces.registerExternalTransferCheck?.(() =>
-    orgCases.hasActiveDownload()
+  const unregisterTeamTransferCheck = sessionPackageSurfaces.registerExternalTransferCheck?.(() =>
+    teamCases.hasActiveDownload()
   )
-  const unsubscribeOrgCasesLabSync = applicationEvents.subscribe?.((event) => {
+  const unsubscribeTeamCaseConnectionSync = applicationEvents.subscribe?.((event) => {
     if (event.channel === 'settings:changed') {
-      orgCases.handleLabViewChanged(event.payload.lab)
+      teamCases.handleTeamViewChanged(event.payload.lab)
     }
   })
-  await modules.add(orgCases, (cases) => ({
-    name: 'org-cases',
+  await modules.add(teamCases, (cases) => ({
+    name: 'team-cases',
     capability: cases,
     dispose: () => {
-      unregisterOrgCaseUploader?.()
-      unregisterOrgTransferCheck?.()
-      unsubscribeOrgCasesLabSync?.()
+      unregisterTeamCaseUploader?.()
+      unregisterTeamTransferCheck?.()
+      unsubscribeTeamCaseConnectionSync?.()
       cases.dispose()
     }
   }))
@@ -951,7 +958,7 @@ export const createApplicationModules = async (
     storageHandoff,
     artifactSurfaces,
     sessionPackageSurfaces,
-    orgCases,
+    teamCases,
     reviewerCommandOwner,
     listAppIconPreviews
   })
@@ -1046,6 +1053,7 @@ export const createApplicationModules = async (
       sessionPackageSurfaces.browserPackageImport.startDiscovery(port),
     applicationCommands: {
       beginStopping: applicationCommandComposition.beginStopping,
+      holdUpdateAdmission: applicationCommandComposition.holdUpdateAdmission,
       localWeb: applicationCommandComposition.localWeb,
       remoteWeb: applicationCommandComposition.remoteWeb,
       task: applicationCommandComposition.task,
@@ -1081,12 +1089,74 @@ export const createApplicationModules = async (
             sessionProjection.ensureSessionProjection
           )
         ),
+      projectFiles: {
+        listFiles: (request) => sessionAuthority.projectFilesRepository.listFiles(request),
+        resolveUploadReference: async (projectId, versionId) => {
+          const [entry] = await sessionAuthority.projectFilesRepository.readHostArtifactCatalog({
+            projectId,
+            versionId
+          })
+          if (entry?.source !== 'upload' || !entry.sessionId) return undefined
+          return {
+            id: `upload:${entry.sourceFileId}`,
+            source: 'upload',
+            sourceFileId: entry.sourceFileId,
+            versionId: entry.versionId,
+            name: entry.filename,
+            mimeType: entry.contentType,
+            path: createUploadVersionReference(entry.versionId, {
+              projectId,
+              sessionId: entry.sessionId,
+              fileId: entry.sourceFileId
+            })
+          }
+        },
+        readFile: (request: ReadProjectFileRequest) =>
+          readProjectFile(uploadStorage.managedFileVersionService, request),
+        uploadFile: async (request: UploadProjectFileRequest, startPublication) => {
+          const session = await sessionAuthority.sessionPersistenceCoordinator.readSessionSnapshot(
+            request.projectId,
+            request.sessionId
+          )
+          if (!session) throw new Error('The target Session was not found.')
+          if (session.packageOrigin)
+            throw new Error('Imported read-only Sessions cannot receive uploads.')
+          return withDataRootWrite(() =>
+            projectLifecycle.archiveCoordinator.withSessionAvailable(
+              request.projectId,
+              request.sessionId,
+              () =>
+                uploadProjectFile(request, {
+                  repository: uploadStorage.uploadRepository,
+                  startPublication,
+                  withSessionMutation: (projectId, sessionId, mutation) =>
+                    sessionAuthority.sessionPersistenceCoordinator.runSessionMutation(
+                      projectId,
+                      sessionId,
+                      async () => {
+                        const current = await sessionFoundation.sessionRepository.loadSession(
+                          projectId,
+                          sessionId
+                        )
+                        if (!current || current.projectId !== projectId)
+                          throw new Error('The target Session was not found in this Project.')
+                        if (current.packageOrigin)
+                          throw new Error('Imported read-only Sessions cannot receive uploads.')
+                        return mutation()
+                      }
+                    )
+                })
+            )
+          )
+        }
+      },
       specialists: {
         resolve: (reference) =>
           specialistCatalog.specialistService.resolveRunnableByReference(reference)
       }
     },
     computePreferences: computeAdmission.sessionEnabledComputeHostsOwner,
+    computeHosts: computeServices.computeIpcModule.handlers,
     sessionDeletionCapability: sessionAuthority.sessionPersistenceCoordinator,
     archiveCapability: projectLifecycle.archiveCoordinator,
     detectActiveSessions: () =>
@@ -1136,7 +1206,7 @@ export const createApplicationModules = async (
     hasActivePackageTransfer: () =>
       sessionPackageSurfaces.browserPackageImport.active ||
       sessionPackageSurfaces.sessionPackageDesktop.hasActiveTransfer() ||
-      orgCases.hasActiveDownload(),
+      teamCases.hasActiveDownload(),
     hasActiveReviewerWork: () =>
       handoff.reviewerModelRuntimeShutdown.current?.hasActiveWork() ?? false,
     getActiveSettingsInstallId: () => settingsBootstrap.settingsService.getActiveInstallId(),

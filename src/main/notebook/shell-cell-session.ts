@@ -116,6 +116,10 @@ export class ShellCellSession {
     }
   }
 
+  get activeWorkIdentity(): object | undefined {
+    return this.cell
+  }
+
   get resourcePhase(): 'starting' | 'running' | 'idle' | 'cleanup-pending' {
     if (
       this.closed ||

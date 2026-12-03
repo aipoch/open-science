@@ -3030,7 +3030,7 @@ describe('HeadlessTaskApi adapter', () => {
     await api.dispose()
   })
 
-  it('exposes durable lifecycle state without hiding archived Sessions', async () => {
+  it('exposes durable lifecycle state while filtering archived Sessions by default', async () => {
     const archivedSession: PersistedChatSession = {
       id: 'session-archived',
       projectId: project.id,
@@ -3064,6 +3064,9 @@ describe('HeadlessTaskApi adapter', () => {
 
     try {
       await expect(api.listSessions(project.id)).resolves.toEqual([
+        expect.objectContaining({ id: activeSession.id, pinned: false, archivedAt: undefined })
+      ])
+      await expect(api.listSessions(project.id, { includeArchived: true })).resolves.toEqual([
         expect.objectContaining({ id: archivedSession.id, pinned: true, archivedAt: 30 }),
         expect.objectContaining({ id: activeSession.id, pinned: false, archivedAt: undefined })
       ])

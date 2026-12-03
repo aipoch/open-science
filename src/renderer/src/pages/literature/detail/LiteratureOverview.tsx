@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { LoaderCircle, RefreshCw, Sparkles } from 'lucide-react'
+import { ToggleGroup } from 'radix-ui'
+import { LiteratureOverviewMindMap } from './LiteratureOverviewMindMap'
+import type { OverviewMindMapRow } from './literature-overview-mind-map'
 import type { LiteratureItemView } from '@aipoch/literature-library/contracts'
 import {
   literatureOverviewSource,
@@ -46,6 +49,7 @@ function OverviewContent({
 }: OverviewProps): React.JSX.Element {
   const { t, i18n } = useTranslation()
   const { api } = useLiteratureHost()
+  const [view, setView] = useState<'text' | 'mind-map'>('text')
   const [result, setResult] = useState<LiteratureOverviewData>()
   const [pending, setPending] = useState(false)
   const [failure, setFailure] = useState<OverviewFailure>()
@@ -165,6 +169,27 @@ function OverviewContent({
             {t('Paper overview')}
           </h3>
           {result ? (
+            <ToggleGroup.Root
+              type="single"
+              value={view}
+              aria-label={t('Overview view')}
+              className="flex h-8 items-center rounded-lg border border-border bg-card p-0.5"
+              onValueChange={(value) => {
+                if (value === 'text' || value === 'mind-map') setView(value)
+              }}
+            >
+              {(['text', 'mind-map'] as const).map((value) => (
+                <ToggleGroup.Item
+                  key={value}
+                  value={value}
+                  className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-muted focus-visible:keyboard-focus data-[state=on]:bg-bg-400 data-[state=on]:text-foreground"
+                >
+                  {value === 'text' ? t('Text') : t('Mind map')}
+                </ToggleGroup.Item>
+              ))}
+            </ToggleGroup.Root>
+          ) : null}
+          {result ? (
             <span className="rounded bg-background px-1.5 py-0.5 text-xs text-muted-foreground">
               {result.coverage === 'abstract'
                 ? t('Based on abstract')
@@ -215,37 +240,115 @@ function OverviewContent({
             description={failureDescriptions[failure]}
           />
         ) : null}
-        {result ? <LiteratureOverviewDetails overview={result} /> : null}
+        {result ? (
+          <LiteratureOverviewDetails overview={result} title={item.item.title} view={view} />
+        ) : null}
       </div>
     </section>
   )
 }
 
 export function LiteratureOverviewDetails({
-  overview
+  overview,
+  title,
+  view = 'text'
 }: {
   overview: LiteratureOverviewData
+  title?: string
+  view?: 'text' | 'mind-map'
 }): React.JSX.Element {
   const { t } = useTranslation()
-  const rows = [
+  const { api } = useLiteratureHost()
+  // Mount on first visit, then retain local reading state without creating hidden maps in batches.
+  const [mapOpened, setMapOpened] = useState(view === 'mind-map')
+  if (view === 'mind-map' && !mapOpened) setMapOpened(true)
+  // Details outlives view switches and regenerated content, so only one Save As can be pending.
+  const exportBusy = useRef(false)
+  const [saving, setSaving] = useState(false)
+  const [exportFailed, setExportFailed] = useState(false)
+  const exportSvg = async (buildSvg: () => string): Promise<void> => {
+    if (exportBusy.current) return
+    exportBusy.current = true
+    setSaving(true)
+    setExportFailed(false)
+    try {
+      await api.saveBlobFile({
+        suggestedName: 'paper-overview.svg',
+        mimeType: 'image/svg+xml',
+        data: new TextEncoder().encode(buildSvg()).buffer
+      })
+    } catch {
+      setExportFailed(true)
+    } finally {
+      exportBusy.current = false
+      setSaving(false)
+    }
+  }
+  const metadata = [
+    overview.coverage === 'abstract'
+      ? t('Based on abstract')
+      : overview.coverage === 'full-text'
+        ? t('Based on full text')
+        : t('Based on selected passages'),
+    `${t('Model')}: ${overview.model}`,
+    t('AI-generated. Verify against the original paper.')
+  ]
+  const sections: readonly (readonly [string, string | null])[] = [
     [t('Research question'), overview.sections.question],
     [t('Study population'), overview.sections.population],
     [t('Research methods'), overview.sections.methods],
     [t('Main findings'), overview.sections.results],
     [t('Study limitations'), overview.sections.limitations]
   ]
+  const categories = ['question', 'population', 'methods', 'results', 'limitations'] as const
+  const rows: OverviewMindMapRow[] = sections.map(([label, value], index) => [
+    label,
+    value?.trim() || t('Not reported in the available source'),
+    overview.mindMap?.[categories[index]!].map((node) => ({
+      ...node,
+      sourceLabel:
+        node.evidence.kind === 'abstract'
+          ? t('Abstract')
+          : node.evidence.pageStart === node.evidence.pageEnd
+            ? t('Page {{page}}', { page: node.evidence.pageStart })
+            : t('Pages {{start}}–{{end}}', {
+                start: node.evidence.pageStart,
+                end: node.evidence.pageEnd
+              })
+    }))
+  ])
   return (
     <>
-      <dl className="mt-3 divide-y divide-primary/10 text-sm">
-        {rows.map(([label, value]) => (
-          <div key={label} className="grid gap-1 py-2 sm:grid-cols-[8rem_minmax(0,1fr)] sm:gap-3">
-            <dt className="font-medium">{label}</dt>
-            <dd className="whitespace-pre-wrap break-words text-muted-foreground">
-              {value ?? t('Not reported in the available source')}
-            </dd>
-          </div>
-        ))}
-      </dl>
+      {mapOpened ? (
+        <div hidden={view !== 'mind-map'}>
+          <LiteratureOverviewMindMap
+            active={view === 'mind-map'}
+            title={title || t('Paper overview')}
+            rows={rows}
+            metadata={metadata}
+            saving={saving}
+            onExport={exportSvg}
+          />
+          {exportFailed ? (
+            <ErrorNotice
+              inline
+              role="alert"
+              tone="amber"
+              description={t('Could not export the overview. Please try again.')}
+            />
+          ) : null}
+        </div>
+      ) : null}
+      {view === 'text' ? (
+        <dl className="mt-3 divide-y divide-primary/10 text-sm">
+          {rows.map(([label, value]) => (
+            <div key={label} className="grid gap-1 py-2 sm:grid-cols-[8rem_minmax(0,1fr)] sm:gap-3">
+              <dt className="font-medium">{label}</dt>
+              <dd className="whitespace-pre-wrap break-words text-muted-foreground">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
       <p className="mt-2 text-xs text-muted-foreground">
         {t('Model')}: {overview.model}
       </p>

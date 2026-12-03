@@ -1,3 +1,7 @@
+import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { codeBuddyProfileDir } from '../settings/codebuddy-session-profile'
 import { describe, expect, it, type Mock, vi } from 'vitest'
 
 import type { AcpCreateSessionRequest, AcpCreateSessionResponse } from '../../shared/acp'
@@ -8,7 +12,7 @@ import { retainSessionCreationCleanup } from './session-creation-cleanup'
 type AcpCreateSessionWorkflowHarness = {
   workflow: ReturnType<typeof createAcpCreateSessionWorkflow>
   createSession: Mock<(request: AcpCreateSessionRequest) => Promise<AcpCreateSessionResponse>>
-  deleteSession: Mock<(request: { sessionId: string }) => Promise<unknown>>
+  deleteSession: Mock<(request: { sessionId: string }) => Promise<{ sessionIds: string[] }>>
   lease: ManagedSessionWorkspaceLease
   workspaces: {
     acquire: Mock<(input: { projectId: string }) => Promise<ManagedSessionWorkspaceLease>>
@@ -18,7 +22,8 @@ type AcpCreateSessionWorkflowHarness = {
 }
 
 const createHarness = (
-  createSessionResult: 'success' | Error = 'success'
+  createSessionResult: 'success' | Error = 'success',
+  configRoot?: string
 ): AcpCreateSessionWorkflowHarness => {
   const events: string[] = []
   const createSession = vi.fn<
@@ -28,9 +33,11 @@ const createHarness = (
     if (createSessionResult instanceof Error) throw createSessionResult
     return { sessionId: 'session-1', cwd: request.cwd }
   })
-  const deleteSession = vi.fn<(request: { sessionId: string }) => Promise<unknown>>(async () => {
+  const deleteSession = vi.fn<
+    (request: { sessionId: string }) => Promise<{ sessionIds: string[] }>
+  >(async () => {
     events.push('delete-session')
-    return undefined
+    return { sessionIds: [] }
   })
   const lease: ManagedSessionWorkspaceLease = {
     cwd: '/data/workspaces/managed-1',
@@ -59,7 +66,11 @@ const createHarness = (
   }
   const workflow = createAcpCreateSessionWorkflow(
     { createSession, deleteSession },
-    { workspaces, withDataRootWrite }
+    {
+      workspaces,
+      withDataRootWrite,
+      ...(configRoot ? { resolveConfigRoot: () => configRoot } : {})
+    }
   )
   return {
     workflow,
@@ -130,6 +141,7 @@ describe('ACP create-Session workflow', () => {
     vi.mocked(harness.lease.commit).mockRejectedValueOnce(failure)
     harness.deleteSession.mockImplementationOnce(async () => {
       await cleanup.promise
+      return { sessionIds: [] }
     })
     await expect(harness.workflow.create({ projectId: 'project-1' })).rejects.toBe(failure)
     expect(harness.events).not.toContain('guard:end')
@@ -305,6 +317,36 @@ describe('ACP create-Session workflow', () => {
       'guard:end'
     ])
   })
+
+  it.each(['removed', 'retained', 'failed'] as const)(
+    'cleans the unpublished CodeBuddy profile only after a successful rollback (%s)',
+    async (outcome) => {
+      const root = await mkdtemp(join(tmpdir(), 'codebuddy-publication-'))
+      try {
+        const projectId = 'project-1'
+        const sessionId = 'new-session'
+        const directory = codeBuddyProfileDir(root, projectId, sessionId)
+        const sibling = codeBuddyProfileDir(root, projectId, 'sibling')
+        await Promise.all([directory, sibling].map((path) => mkdir(path, { recursive: true })))
+        const harness = createHarness('success', root)
+        harness.createSession.mockResolvedValueOnce({ sessionId, frameworkId: 'codebuddy' })
+        const failure = new Error('workspace publication failed')
+        vi.mocked(harness.lease.commit).mockRejectedValueOnce(failure)
+        if (outcome === 'failed')
+          harness.deleteSession.mockRejectedValueOnce(new Error('rollback failed'))
+        if (outcome === 'retained')
+          harness.deleteSession.mockResolvedValueOnce({ sessionIds: [sessionId] })
+        await expect(harness.workflow.create({ projectId })).rejects.toBe(failure)
+        await vi.waitFor(() => expect(harness.events).toContain('guard:end'))
+        if (outcome === 'removed')
+          await expect(stat(directory)).rejects.toMatchObject({ code: 'ENOENT' })
+        else expect((await stat(directory)).isDirectory()).toBe(true)
+        expect((await stat(sibling)).isDirectory()).toBe(true)
+      } finally {
+        await rm(root, { recursive: true, force: true })
+      }
+    }
+  )
 
   it('retains the workspace when ownership publication and Session rollback both fail', async () => {
     const harness = createHarness()

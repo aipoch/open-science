@@ -4,7 +4,7 @@ import {
   CALL_STACK_LIMIT_MESSAGE,
   CLAUDE_ACP_MISSING_MESSAGE,
   EXPLICIT_MODEL_PROVIDER_UNAVAILABLE_MESSAGE,
-  LAB_NO_COMPATIBLE_MODEL_MESSAGE,
+  TEAM_NO_COMPATIBLE_MODEL_MESSAGE,
   NO_ACTIVE_PROVIDER_MESSAGE,
   unwrapIpcErrorDetail
 } from '../messages'
@@ -77,8 +77,8 @@ export const recognizeAgentRuntime: Recognizer = ({ text = '', code, origin }) =
     }
   }
   if (
-    detail === LAB_NO_COMPATIBLE_MODEL_MESSAGE ||
-    detail === `Agent session resume failed: ${LAB_NO_COMPATIBLE_MODEL_MESSAGE}`
+    detail === TEAM_NO_COMPATIBLE_MODEL_MESSAGE ||
+    detail === `Agent session resume failed: ${TEAM_NO_COMPATIBLE_MODEL_MESSAGE}`
   ) {
     return {
       category: 'configuration',

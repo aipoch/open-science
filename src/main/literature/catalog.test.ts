@@ -1,10 +1,11 @@
 import { persistentContentReferences } from '../storage/prisma-content-references'
+import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PdfAnnotationRepository } from '../pdf-annotations/repository'
 
-import type { PrismaClient } from '@prisma/client'
+import type { Prisma, PrismaClient } from '@prisma/client'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { LiteratureReferenceResolver } from '@aipoch/literature-discovery'
@@ -27,6 +28,7 @@ import {
 } from '@aipoch/literature-library/contracts'
 import { literatureItemInputSchema } from '@aipoch/literature-library/item'
 import { buildLiteratureMergeItem } from '../../renderer/src/pages/literature/duplicates/literature-merge'
+import { searchTitleRank } from '../../shared/search-text'
 import { migrateApplicationDatabase } from '../database/migration-service'
 import { createProjectDbClient } from '../projects/prisma-client'
 import { ProjectRepository } from '../projects/repository'
@@ -88,6 +90,41 @@ const candidate = (
     },
     origin: { kind: 'agent', projectId: 'project-1', sessionId: 'session-1' }
   })
+
+// Records how many rows each raw query returns, so a page test can prove search pushes counts and
+// limits into SQL instead of materializing every candidate before slicing.
+const observeRawRows = (client: PrismaClient): { client: PrismaClient; rowCounts: number[] } => {
+  const rowCounts: number[] = []
+  const wrapTransaction = (transaction: Prisma.TransactionClient): Prisma.TransactionClient =>
+    new Proxy(transaction, {
+      get(target, property, receiver) {
+        if (property === '$queryRaw') {
+          return async (...args: unknown[]): Promise<unknown> => {
+            const rows = await (
+              target.$queryRaw as unknown as (...input: unknown[]) => Promise<unknown>
+            )(...args)
+            if (Array.isArray(rows)) rowCounts.push(rows.length)
+            return rows
+          }
+        }
+        const value = Reflect.get(target, property, receiver) as unknown
+        return typeof value === 'function' ? value.bind(target) : value
+      }
+    }) as Prisma.TransactionClient
+  const observed = new Proxy(client, {
+    get(target, property, receiver) {
+      if (property === '$transaction') {
+        return (
+          operation: (transaction: Prisma.TransactionClient) => Promise<unknown>,
+          options?: { maxWait?: number; timeout?: number }
+        ) => target.$transaction((transaction) => operation(wrapTransaction(transaction)), options)
+      }
+      const value = Reflect.get(target, property, receiver) as unknown
+      return typeof value === 'function' ? value.bind(target) : value
+    }
+  })
+  return { client: observed, rowCounts }
+}
 
 describe('LiteratureCatalog', () => {
   let schemaRoot: string
@@ -1648,6 +1685,95 @@ describe('LiteratureCatalog', () => {
         limit: 1
       })
     ).toMatchObject({ entries: [{ id: paper.id }] })
+  })
+
+  it('counts global search candidates in SQL and limits pages to the requested window', async () => {
+    const catalog = await setup()
+    const created = await catalog.transact({
+      kind: 'create-item',
+      item: literatureItemInputSchema.parse({ itemType: 'journalArticle', title: 'Same title' })
+    })
+    if (created.kind !== 'item') throw new Error('Expected an item')
+    const template = await client!.literatureItem.findUniqueOrThrow({
+      where: { id: created.id }
+    })
+    await client!.literatureItem.createMany({
+      data: Array.from({ length: 25 }, () => ({ ...template, id: randomUUID() }))
+    })
+    const { client: observed, rowCounts } = observeRawRows(client!)
+    const observedCatalog = new LiteratureCatalog(async () => observed)
+
+    const counted = await observedCatalog.search({
+      scope: 'global-search',
+      entryKind: 'paper',
+      countOnly: true,
+      limit: 5
+    })
+    expect(counted).toEqual({ entries: [], totalCount: 26 })
+    // Only the COUNT aggregate may cross the database boundary during a count-only search.
+    expect(rowCounts).toEqual([1])
+
+    rowCounts.length = 0
+    const page = await observedCatalog.search({
+      scope: 'global-search',
+      entryKind: 'paper',
+      limit: 5
+    })
+    expect(page).toMatchObject({ totalCount: 26, nextOffset: 5 })
+    expect(page.entries).toHaveLength(5)
+    // The count plus the five candidate identities, never all 26 matching rows.
+    expect(rowCounts.sort((a, b) => a - b)).toEqual([1, 5])
+  })
+
+  it('pages same-score and same-timestamp papers and collections in stable order', async () => {
+    const catalog = await setup()
+    const papers: { id: string; title: string }[] = []
+    const collections: { id: string; name: string }[] = []
+    for (const suffix of ['A', 'B', 'C']) {
+      const title = `Alpha paper ${suffix}`
+      const paper = await catalog.transact({
+        kind: 'create-item',
+        item: literatureItemInputSchema.parse({ itemType: 'journalArticle', title })
+      })
+      papers.push({ id: paper.id, title })
+      const name = `Alpha collection ${suffix}`
+      const collection = await catalog.transact({ kind: 'create-collection', name })
+      collections.push({ id: collection.id, name })
+    }
+    await client!.literatureItem.updateMany({
+      where: { id: { in: papers.map(({ id }) => id) } },
+      data: { updatedAt: new Date(100) }
+    })
+    await client!.literatureCollection.updateMany({
+      where: { id: { in: collections.map(({ id }) => id) } },
+      data: { updatedAt: new Date(100) }
+    })
+    const expected = [
+      ...papers.map(({ id, title }) => ({ id, score: searchTitleRank(title, 'alpha') })),
+      ...collections.map(({ id, name }) => ({ id, score: searchTitleRank(name, 'alpha') }))
+    ]
+      .sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .map(({ id }) => id)
+    expect(new Set(expected).size).toBe(6)
+
+    const ids: string[] = []
+    let offset: number | undefined
+    let pages = 0
+    do {
+      const page = await catalog.search({
+        scope: 'global-search',
+        query: 'alpha',
+        limit: 2,
+        offset
+      })
+      expect(page.totalCount).toBe(6)
+      ids.push(...page.entries.flatMap((entry) => ('id' in entry ? [entry.id] : [])))
+      offset = page.nextOffset
+      pages++
+    } while (offset !== undefined)
+    expect(pages).toBe(3)
+    expect(ids).toEqual(expected)
+    expect(new Set(ids).size).toBe(6)
   })
 
   it.each(['library', 'global-search'] as const)(

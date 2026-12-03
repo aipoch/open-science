@@ -5905,6 +5905,7 @@ const PdfReaderContent = ({
                   <PdfTranslationExport
                     key={resourceRequestKey}
                     document={pairedDocument.document}
+                    navigationOmitted={pairedDocument.navigationOmitted}
                     path={path}
                     versionId={selectedVersionId}
                     name={name}

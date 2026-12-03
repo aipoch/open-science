@@ -15,6 +15,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
   rm,
   stat,
   symlink,
@@ -45,6 +46,7 @@ import * as fsPromises from 'node:fs/promises'
 import * as processTree from '../process-tree'
 import * as openCodePreparation from './opencode-runtime-preparation'
 import { createDelegateExecutionBackendLease } from './execution-backend-lease'
+import type { DelegateExecutionOutcome, RunningDelegateExecution } from './execution-port'
 import {
   createProductionDelegatedFrameworkRuntime,
   DELEGATED_CHILD_SYSTEM_PROMPT_APPEND,
@@ -52,6 +54,7 @@ import {
 } from './production-framework-runtime'
 
 import { DelegatedProcessOwnership } from './process-ownership'
+import { getAgentFramework } from '../agent-framework/registry'
 
 vi.mock('node:fs/promises', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:fs/promises')>())
@@ -1312,7 +1315,8 @@ it.each([
   'malformed-config',
   'unsafe-file-policy',
   'capability-failure',
-  'construction-failure'
+  'construction-failure',
+  'shared-construction-failure'
 ] as const)(
   'fails %s without spawning a child process and cleans only the failed Attempt runtime directory',
   async (failure) => {
@@ -1332,7 +1336,9 @@ it.each([
       }
     ]
     const createRuntime = vi.spyOn(runtimeComposition, 'createAcpRuntime')
-    if (failure === 'construction-failure')
+    const shared = failure === 'shared-construction-failure'
+    const constructionFailure = shared || failure === 'construction-failure'
+    if (constructionFailure)
       createRuntime.mockImplementation(() => {
         throw new Error('Runtime construction failed')
       })
@@ -1356,6 +1362,7 @@ it.each([
       const frameworks = createProductionDelegatedFrameworkRuntime({
         capacity: 1,
         dataRoot,
+        shareDelegateRuntimes: shared,
         runtime: { settingsService: {} } as never,
         notebookRpcServer: () => ({ issueDelegatedNotebookConnection: capability }) as never,
         readSession: async () => delegatedSession('opencode')
@@ -1404,9 +1411,14 @@ it.each([
         )
       ).rejects.toMatchObject({ code: 'ENOENT' })
       expect(String(failureResult).length).toBeLessThan(1024)
-      expect(createRuntime).toHaveBeenCalledTimes(failure === 'construction-failure' ? 1 : 0)
+      expect(createRuntime).toHaveBeenCalledTimes(constructionFailure ? 1 : 0)
+      if (shared) {
+        await expect(
+          readdir(join(dataRoot, 'delegation', 'project-1', 'session-opencode', 'shared-runtimes'))
+        ).resolves.toEqual([])
+      }
       expect(revoke).toHaveBeenCalledTimes(
-        failure === 'unsafe-file-policy' || failure === 'construction-failure' ? 1 : 0
+        failure === 'unsafe-file-policy' || constructionFailure ? 1 : 0
       )
       await expect(
         readFile(
@@ -1851,3 +1863,1179 @@ it.each([true, false])(
     }
   }
 )
+
+it.each(['normal', 'delete failed', 'recovery pending'] as const)(
+  'shares an OpenCode runtime until its leases drain (%s)',
+  async (scenario) => {
+    const dataRoot = await mkdtemp(join(tmpdir(), 'delegated-opencode-shared-'))
+    const failDelete = scenario !== 'normal'
+    let recoveryPending = scenario === 'recovery pending'
+    let runtimeCreations = 0
+    const ownership = new DelegatedProcessOwnership(dataRoot)
+    const recover = ownership.recover.bind(ownership)
+    vi.spyOn(ownership, 'recover').mockImplementation(async (scope, stopLive) => {
+      // Only a started pooled process can have an unconfirmed cleanup.
+      if (
+        recoveryPending &&
+        runtimeCreations > 0 &&
+        scope?.attemptId?.startsWith('shared-runtime-')
+      )
+        throw new Error('shared process recovery unconfirmed')
+      return recover(scope, stopLive)
+    })
+    const admitted = backend('opencode')
+    admitted.env = { ...admitted.env, OPENCODE_APP_API_KEY: 'synthetic-provider-key' }
+    const delegateBySession = new Map<
+      string,
+      {
+        notebook: { token: string }
+        callbacks?: { onProviderPromptAccepted?(sessionId: string): void }
+      }
+    >()
+    const deleted: string[] = []
+    const firstDeletion = Promise.withResolvers<void>()
+    const deleteError = new Error('provider session deletion failed')
+    const secondPrompt = Promise.withResolvers<void>()
+    const finishSecond = Promise.withResolvers<void>()
+    const provider = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'])
+    const providerExited = new Promise<void>((resolve) => provider.once('exit', () => resolve()))
+    const shutdownProvider = vi.fn(async () => {
+      provider.kill()
+      await providerExited
+      return { reaped: true }
+    })
+    let sessionCount = 0
+    const spy = vi.spyOn(runtimeComposition, 'createAcpRuntime').mockImplementation((options) => {
+      runtimeCreations += 1
+      expect(options.fixedBackend?.framework.id).toBe('opencode')
+      expect(options.delegateSessions).toBeDefined()
+      return {
+        createSession: async (
+          _request: unknown,
+          delegate:
+            | {
+                notebook: { token: string }
+                callbacks?: { onProviderPromptAccepted?(sessionId: string): void }
+              }
+            | undefined
+        ) => {
+          expect(delegate).toBeDefined()
+          sessionCount += 1
+          const sessionId = `shared-session-${sessionCount}`
+          delegateBySession.set(sessionId, delegate!)
+          return { sessionId }
+        },
+        sendAppContinuation: async (request: { sessionId: string }) => {
+          delegateBySession
+            .get(request.sessionId)
+            ?.callbacks?.onProviderPromptAccepted?.(request.sessionId)
+          if (request.sessionId === 'shared-session-1') await secondPrompt.promise
+          if (request.sessionId === 'shared-session-2') {
+            secondPrompt.resolve()
+            await finishSecond.promise
+          }
+          return { stopReason: 'end_turn' }
+        },
+        deleteSession: async (request: { sessionId: string }) => {
+          deleted.push(request.sessionId)
+          if (request.sessionId === 'shared-session-1') {
+            firstDeletion.resolve()
+            if (failDelete) throw deleteError
+          }
+          return undefined
+        },
+        cancelPrompt: async () => undefined,
+        setPermissionProfile: async () => undefined,
+        respondToPermission: async () => undefined,
+        respondTaskPermission: async () => false,
+        shutdownForQuit: shutdownProvider
+      } as never
+    })
+    const tokens: string[] = []
+    try {
+      const frameworks = createProductionDelegatedFrameworkRuntime({
+        capacity: 2,
+        dataRoot,
+        shareDelegateRuntimes: true,
+        runtime: { settingsService: {} } as never,
+        notebookRpcServer: () =>
+          ({
+            issueDelegatedNotebookConnection: async () => {
+              const token = `attempt-token-${tokens.length + 1}`
+              tokens.push(token)
+              return {
+                endpoint: 'http://127.0.0.1:1',
+                token,
+                release: () => undefined,
+                revoke: async () => undefined
+              }
+            }
+          }) as never,
+        readSession: async () => delegatedSession('opencode')
+      })
+      const selected = await frameworks.forSession(session('opencode'), ownership)
+      const reservation = await selected.execution.reserve(2)
+      const attempt = async (
+        attemptId: string,
+        slotId: string
+      ): Promise<RunningDelegateExecution> => {
+        const workspace = join(dataRoot, attemptId)
+        await mkdir(workspace, { recursive: true })
+        return selected.execution.run(
+          {
+            session: { projectId: 'project-1', sessionId: 'session-opencode' },
+            frameId: 'child-frame',
+            attemptId,
+            runtimeSegmentId: `segment-${attemptId}`,
+            executionModel: {
+              frameworkId: 'opencode',
+              providerId: 'provider',
+              backendId: 'opencode:provider',
+              modelRoute: 'opencode-openai',
+              model: 'admitted-model',
+              reasoningEffort: 'default'
+            },
+            executionBackend: admitted,
+            task: 'Investigate',
+            inputs: [],
+            workspaceCwd: workspace,
+            continuation: false
+          },
+          slotId
+        )
+      }
+      const first = await attempt('shared-attempt-a', reservation.slotIds[0])
+      const second = await attempt('shared-attempt-b', reservation.slotIds[1])
+      await firstDeletion.promise
+      if (!failDelete)
+        await expect(first.completion).resolves.toMatchObject({ status: 'completed' })
+      expect(shutdownProvider).not.toHaveBeenCalled()
+      expect(provider.exitCode).toBeNull()
+      finishSecond.resolve()
+      await expect(second.completion).resolves.toMatchObject({ status: 'completed' })
+      const firstOutcome = await first.completion
+      expect(firstOutcome.status).toBe('completed')
+      if (recoveryPending) {
+        expect(firstOutcome.cleanupError?.message).toContain('cleanup could not be confirmed')
+        await expect(selected.execution.reserve(2)).rejects.toThrow()
+        await expect(selected.execution.recoverCleanup!()).rejects.toThrow()
+        recoveryPending = false
+        await selected.execution.recoverCleanup!()
+        await (await selected.execution.reserve(2)).releaseAll()
+      } else {
+        expect(firstOutcome.cleanupError).toBe(failDelete ? deleteError : undefined)
+      }
+      expect(runtimeCreations).toBe(1)
+      expect(tokens).toHaveLength(2)
+      expect(deleted.sort()).toEqual(['shared-session-1', 'shared-session-2'])
+      expect(
+        new Set([...delegateBySession.values()].map((value) => value.notebook.token)).size
+      ).toBe(2)
+      const homes = join(dataRoot, 'delegation', 'project-1', 'session-opencode', 'shared-runtimes')
+      expect(await readdir(homes)).toHaveLength(failDelete ? 0 : 1)
+      expect(shutdownProvider).toHaveBeenCalledTimes(failDelete ? 1 : 0)
+      await frameworks.shutdown()
+      expect(shutdownProvider).toHaveBeenCalledOnce()
+      expect(provider.exitCode !== null || provider.signalCode !== null).toBe(true)
+      expect(await readdir(homes)).toEqual([])
+    } finally {
+      finishSecond.resolve()
+      secondPrompt.resolve()
+      provider.kill()
+      spy.mockRestore()
+      await rm(dataRoot, { recursive: true, force: true })
+    }
+  }
+)
+
+it('shares one pooled OpenCode runtime for Attempts with the same Specialist Skill scope', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'delegated-opencode-pooled-specialist-'))
+  const bundle = join(dataRoot, 'bundle')
+  await mkdir(join(bundle, 'research'), { recursive: true })
+  await writeFile(
+    join(bundle, 'research', 'SKILL.md'),
+    '---\nname: research\ndescription: Research experiments.\n---\nPOOLED_RESEARCH_DOCUMENT'
+  )
+  await writeFile(
+    join(bundle, 'manifest.json'),
+    JSON.stringify({
+      version: 1,
+      skills: [
+        {
+          id: 'research',
+          name: 'research',
+          source: 'featured',
+          updatedAt: '2026-01-01T00:00:00.000Z'
+        }
+      ]
+    })
+  )
+  const settings = new SettingsService({
+    repository: new SettingsRepository(dataRoot),
+    configRoot: dataRoot,
+    skillRegistry: new SkillRegistry(bundle)
+  })
+  const admitted = backend('opencode')
+  admitted.env = { ...admitted.env, OPENCODE_APP_API_KEY: 'synthetic-provider-key' }
+  const backends: Array<{ env: Record<string, string>; sessionOptions?: Record<string, unknown> }> =
+    []
+  const projections: runtimeComposition.AcpRuntimeCompositionOptions['preparedSkills'][] = []
+  let selectedSkills: string[] = []
+  let admissionCount = 0
+  let runtimeCreations = 0
+  let sessionCount = 0
+  const spy = vi.spyOn(runtimeComposition, 'createAcpRuntime').mockImplementation((options) => {
+    runtimeCreations += 1
+    const fixed = options.fixedBackend!
+    projections.push(options.preparedSkills)
+    backends.push({ env: fixed.env, sessionOptions: fixed.sessionOptions })
+    return {
+      createSession: async () => {
+        sessionCount += 1
+        return { sessionId: `pooled-session-${sessionCount}` }
+      },
+      sendAppContinuation: async (request: { sessionId: string }) => {
+        options.delegateSessions
+          ?.lookup(request.sessionId)
+          ?.callbacks?.onProviderPromptAccepted?.(request.sessionId)
+        return { stopReason: 'end_turn' }
+      },
+      deleteSession: async () => undefined,
+      cancelPrompt: async () => undefined,
+      setPermissionProfile: async () => undefined,
+      respondToPermission: async () => undefined,
+      respondTaskPermission: async () => false,
+      shutdownForQuit: async () => ({ reaped: true })
+    } as never
+  })
+  try {
+    const frameworks = createProductionDelegatedFrameworkRuntime({
+      capacity: 3,
+      dataRoot,
+      shareDelegateRuntimes: true,
+      runtime: {
+        settingsService: settings,
+        specialistService: {
+          resolveRunnableById: async () => ({
+            id: 'specialist-1',
+            revision: 1,
+            enabled: true,
+            capabilityMode: 'selected',
+            selectedCapabilities: { skillIds: selectedSkills, connectorIds: [] },
+            fullAccess: { excludedSkillIds: [], excludedConnectorIds: [] }
+          })
+        }
+      } as never,
+      notebookRpcServer: () =>
+        ({
+          issueDelegatedNotebookConnection: async () => {
+            // Settings change after admission and before the first pooled runtime is created.
+            selectedSkills = ['research']
+            return {
+              endpoint: 'http://127.0.0.1:1',
+              token: `notebook-${Math.random()}`,
+              release: () => undefined,
+              revoke: async () => undefined
+            }
+          }
+        }) as never,
+      readSession: async () => delegatedSession('opencode')
+    })
+    const selected = await frameworks.forSession(session('opencode'))
+    const reservation = await selected.execution.reserve(3)
+    const attempt = async (
+      attemptId: string,
+      slotId: string,
+      profile?: string,
+      providerKey = 'synthetic-provider-key',
+      parent = session('opencode'),
+      execution = selected.execution
+    ): Promise<RunningDelegateExecution> => {
+      const workspace = join(dataRoot, attemptId)
+      await mkdir(workspace, { recursive: true })
+      const port = String(32000 + ++admissionCount)
+      const password = `listener-${admissionCount}`
+      return execution.run(
+        {
+          session: { projectId: parent.projectId, sessionId: parent.id },
+          frameId: 'child-frame',
+          attemptId,
+          runtimeSegmentId: `segment-${attemptId}`,
+          executionModel: {
+            frameworkId: 'opencode',
+            providerId: 'provider',
+            backendId: 'opencode:provider',
+            modelRoute: 'opencode-openai',
+            model: 'admitted-model',
+            reasoningEffort: 'default'
+          },
+          executionBackend: {
+            ...admitted,
+            opencodeMajorVersion: 1,
+            args: ['acp', '--port', port, '--hostname', '127.0.0.1'],
+            env: {
+              ...admitted.env,
+              OPENCODE_SERVER_PASSWORD: password,
+              OPENCODE_APP_API_KEY: providerKey
+            },
+            opencodeUsageApi: {
+              baseUrl: `http://127.0.0.1:${port}`,
+              authorization: `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`
+            }
+          },
+          task: 'Investigate',
+          inputs: [],
+          workspaceCwd: workspace,
+          continuation: false,
+          ...(profile ? { profile } : {})
+        },
+        slotId
+      )
+    }
+    const beforeGrant = await attempt('pool-before-grant', reservation.slotIds[0], 'specialist-1')
+    await expect(beforeGrant.completion).resolves.toMatchObject({ status: 'completed' })
+    expect(JSON.parse(backends[0]!.env.OPENCODE_CONFIG_CONTENT!).permission.skill).toEqual({
+      '*': 'deny'
+    })
+    const next = await selected.execution.reserve(1)
+    const first = await attempt('pool-specialist-a', next.slotIds[0], 'specialist-1')
+    const second = await attempt('pool-specialist-b', reservation.slotIds[1], 'specialist-1')
+    await expect(first.completion).resolves.toMatchObject({ status: 'completed' })
+    await expect(second.completion).resolves.toMatchObject({ status: 'completed' })
+    expect(runtimeCreations).toBe(2)
+    const content = JSON.parse(backends[1]!.env.OPENCODE_CONFIG_CONTENT!)
+    const skillPermission = content.permission?.skill as Record<string, string>
+    expect(skillPermission['*']).toBe('deny')
+    expect(Object.values(skillPermission)).toContain('ask')
+    const skillRuntime = backends[1]!.sessionOptions?.[
+      OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION
+    ] as { nativeAllowedNames?: string[] }
+    expect(skillRuntime?.nativeAllowedNames?.length).toBe(1)
+    expect(projections[0]).toMatchObject({ skillIds: [], catalog: [] })
+    expect(projections[1]?.skillIds).toEqual(['research'])
+    expect(projections[1]?.catalog.map(({ name }) => name)).toEqual(skillRuntime.nativeAllowedNames)
+    const skillPath = projections[1]!.catalog[0]!.path
+    expect(await readFile(skillPath, 'utf8')).toContain('POOLED_RESEARCH_DOCUMENT')
+
+    admitted.sessionOptions = {
+      [OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]: {
+        mainAllowedNames: ['research'],
+        nativeAllowedNames: ['research']
+      }
+    }
+    const generic = await attempt('pool-generic', reservation.slotIds[2])
+    await expect(generic.completion).resolves.toMatchObject({ status: 'completed' })
+    expect(runtimeCreations).toBe(3)
+    const rotated = await selected.execution.reserve(1)
+    const rotatedAttempt = await attempt(
+      'pool-rotated-key',
+      rotated.slotIds[0],
+      undefined,
+      'rotated-provider-key'
+    )
+    await expect(rotatedAttempt.completion).resolves.toMatchObject({ status: 'completed' })
+    expect(runtimeCreations).toBe(4)
+    expect(backends[3]!.env.OPENCODE_APP_API_KEY).toBe('rotated-provider-key')
+
+    const credentialsUnchanged = await selected.execution.reserve(2)
+    admitted.sessionOptions = {
+      [OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]: {
+        nativeAllowedNames: ['research'],
+        mainAllowedNames: ['research']
+      }
+    }
+    const reordered = await attempt('pool-reordered-options', credentialsUnchanged.slotIds[0])
+    await expect(reordered.completion).resolves.toMatchObject({ status: 'completed' })
+    expect(runtimeCreations).toBe(4)
+
+    admitted.sessionOptions = {
+      [OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]: {
+        mainAllowedNames: ['research'],
+        nativeAllowedNames: []
+      }
+    }
+    const restricted = await attempt('pool-restricted-options', credentialsUnchanged.slotIds[1])
+    await expect(restricted.completion).resolves.toMatchObject({ status: 'completed' })
+    expect(runtimeCreations).toBe(5)
+    expect(backends[4]!.sessionOptions).toEqual(admitted.sessionOptions)
+    expect(projections[4]).toBeUndefined()
+    const sibling = { ...session('opencode'), id: 'sibling' }
+    const other = { ...session('opencode'), projectId: 'project-2' }
+    const runFor = async (
+      parent: PersistedChatSession,
+      id: string,
+      execution: typeof selected.execution
+    ): Promise<void> => {
+      const slots = await execution.reserve(1)
+      const handle = await attempt(id, slots.slotIds[0], undefined, undefined, parent, execution)
+      await expect(handle.completion).resolves.toMatchObject({ status: 'completed' })
+    }
+    const siblingExecution = (await frameworks.forSession(sibling)).execution
+    const otherExecution = (await frameworks.forSession(other)).execution
+    await runFor(sibling, 'sibling-before', siblingExecution)
+    await runFor(other, 'other-before', otherExecution)
+    await frameworks.shutdownScope({ projectId: 'project-1', sessionId: 'session-opencode' })
+    await expect(stat(skillPath)).rejects.toMatchObject({ code: 'ENOENT' })
+    await runFor(sibling, 'sibling-after', siblingExecution)
+    await frameworks.shutdownScope({ projectId: 'project-1' })
+    expect(
+      await readdir(join(dataRoot, 'delegation', 'project-1', sibling.id, 'shared-runtimes'))
+    ).toEqual([])
+    await runFor(other, 'other-after', otherExecution)
+    expect(runtimeCreations).toBe(7)
+    await frameworks.shutdown()
+    await runFor(other, 'other-after-update-gate', otherExecution)
+    expect(runtimeCreations).toBe(8)
+    await frameworks.shutdown()
+    expect(
+      await readdir(
+        join(dataRoot, 'delegation', 'project-1', 'session-opencode', 'shared-runtimes')
+      )
+    ).toEqual([])
+    expect(await readFile(join(bundle, 'research', 'SKILL.md'), 'utf8')).toContain(
+      'POOLED_RESEARCH_DOCUMENT'
+    )
+  } finally {
+    spy.mockRestore()
+    await rm(dataRoot, { recursive: true, force: true })
+  }
+})
+
+it('shares one pooled Codex runtime between Attempts with the same launch configuration', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'delegated-codex-shared-'))
+  const admitted = backend('codex')
+  const spawnSpy = vi.spyOn(codexFramework, 'spawn')
+  let runtimeCreations = 0
+  let sessionCount = 0
+  const fixedBackends: ResolvedAgentBackend[] = []
+  const deleted: string[] = []
+  const spy = vi.spyOn(runtimeComposition, 'createAcpRuntime').mockImplementation((options) => {
+    runtimeCreations += 1
+    fixedBackends.push(options.fixedBackend!)
+    expect(options.delegateSessions).toBeDefined()
+    return {
+      createSession: async () => {
+        sessionCount += 1
+        return { sessionId: `shared-codex-${sessionCount}` }
+      },
+      sendAppContinuation: async (request: { sessionId: string }) => {
+        options.delegateSessions
+          ?.lookup(request.sessionId)
+          ?.callbacks?.onProviderPromptAccepted?.(request.sessionId)
+        return { stopReason: 'end_turn' }
+      },
+      deleteSession: async (request: { sessionId: string }) => {
+        deleted.push(request.sessionId)
+        return undefined
+      },
+      cancelPrompt: async () => undefined,
+      setPermissionProfile: async () => undefined,
+      respondToPermission: async () => undefined,
+      respondTaskPermission: async () => false,
+      shutdownForQuit: async () => ({ reaped: true })
+    } as never
+  })
+  try {
+    const frameworks = createProductionDelegatedFrameworkRuntime({
+      capacity: 2,
+      dataRoot,
+      shareDelegateRuntimes: true,
+      runtime: { settingsService: {} } as never,
+      notebookRpcServer: () =>
+        ({
+          issueDelegatedNotebookConnection: async () => ({
+            endpoint: 'http://127.0.0.1:1',
+            token: `codex-notebook-${Math.random()}`,
+            release: () => undefined,
+            revoke: async () => undefined
+          })
+        }) as never,
+      readSession: async () => delegatedSession('codex')
+    })
+    const selected = await frameworks.forSession(session('codex'))
+    const reservation = await selected.execution.reserve(2)
+    const attempt = async (
+      attemptId: string,
+      slotId: string
+    ): Promise<RunningDelegateExecution> => {
+      const workspace = join(dataRoot, attemptId)
+      await mkdir(workspace, { recursive: true })
+      return selected.execution.run(
+        {
+          session: { projectId: 'project-1', sessionId: 'session-codex' },
+          frameId: 'child-frame',
+          attemptId,
+          runtimeSegmentId: `segment-${attemptId}`,
+          executionModel: {
+            frameworkId: 'codex',
+            providerId: 'provider',
+            backendId: 'codex:provider',
+            modelRoute: 'codex-responses',
+            model: 'admitted-model',
+            reasoningEffort: 'default'
+          },
+          executionBackend: admitted,
+          task: 'Investigate',
+          inputs: [],
+          workspaceCwd: workspace,
+          continuation: false
+        },
+        slotId
+      )
+    }
+    const first = await attempt('codex-shared-a', reservation.slotIds[0])
+    const second = await attempt('codex-shared-b', reservation.slotIds[1])
+    await expect(first.completion).resolves.toMatchObject({ status: 'completed' })
+    await expect(second.completion).resolves.toMatchObject({ status: 'completed' })
+    expect(runtimeCreations).toBe(1)
+    expect(fixedBackends).toHaveLength(1)
+    // The Attempt never spawns its own Codex process; the pool owns the shared one.
+    expect(spawnSpy).not.toHaveBeenCalled()
+    // The pooled home holds the isolated Codex profile, not the Attempt home.
+    const codexHomes = await readdir(
+      join(dataRoot, 'delegation', 'project-1', 'session-codex', 'shared-runtimes')
+    )
+    expect(codexHomes).toHaveLength(1)
+    const sharedCodexHome = join(
+      dataRoot,
+      'delegation',
+      'project-1',
+      'session-codex',
+      'shared-runtimes',
+      codexHomes[0]!
+    )
+    expect(await readdir(sharedCodexHome)).toContain('config.toml')
+    await expect(readFile(join(sharedCodexHome, 'config.toml'), 'utf8')).resolves.toContain(
+      'ephemeral'
+    )
+    // The Attempt home is still removed on completion; only the pooled home survives.
+    await expect(
+      stat(join(dataRoot, 'delegation', 'project-1', 'session-codex', 'runtime', 'codex-shared-a'))
+    ).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(deleted.sort()).toEqual(['shared-codex-1', 'shared-codex-2'])
+  } finally {
+    spy.mockRestore()
+    spawnSpy.mockRestore()
+    await rm(dataRoot, { recursive: true, force: true })
+  }
+})
+
+it('shares one pooled Pi runtime and audits the shared launch once', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'delegated-pi-shared-'))
+  const sourceAgent = join(dataRoot, 'pi-source', 'agent')
+  await mkdir(sourceAgent, { recursive: true })
+  await writeFile(join(sourceAgent, 'models.json'), '{"models":[]}')
+  const piBackend = (delegationArgs: string[]): ResolvedAgentBackend => ({
+    framework: getAgentFramework('pi'),
+    executablePath: '/pi-acp.js',
+    env: { HOME: join(dataRoot, 'pi-source') },
+    args: delegationArgs
+  })
+  const admitted = piBackend([
+    '--agent-dir',
+    sourceAgent,
+    '--session-dir',
+    join(dataRoot, 'pi-source', 'sessions'),
+    '--no-delegation'
+  ])
+  let runtimeCreations = 0
+  let sessionCount = 0
+  const fixedBackends: ResolvedAgentBackend[] = []
+  const spy = vi.spyOn(runtimeComposition, 'createAcpRuntime').mockImplementation((options) => {
+    runtimeCreations += 1
+    fixedBackends.push(options.fixedBackend!)
+    return {
+      createSession: async () => {
+        sessionCount += 1
+        return { sessionId: `shared-pi-${sessionCount}` }
+      },
+      sendAppContinuation: async (request: { sessionId: string }) => {
+        options.delegateSessions
+          ?.lookup(request.sessionId)
+          ?.callbacks?.onProviderPromptAccepted?.(request.sessionId)
+        return { stopReason: 'end_turn' }
+      },
+      deleteSession: async () => undefined,
+      cancelPrompt: async () => undefined,
+      setPermissionProfile: async () => undefined,
+      respondToPermission: async () => undefined,
+      respondTaskPermission: async () => false,
+      shutdownForQuit: async () => ({ reaped: true })
+    } as never
+  })
+  try {
+    const frameworks = createProductionDelegatedFrameworkRuntime({
+      capacity: 3,
+      dataRoot,
+      shareDelegateRuntimes: true,
+      runtime: { settingsService: {} } as never,
+      notebookRpcServer: () =>
+        ({
+          issueDelegatedNotebookConnection: async () => ({
+            endpoint: 'http://127.0.0.1:1',
+            token: `pi-notebook-${Math.random()}`,
+            release: () => undefined,
+            revoke: async () => undefined
+          })
+        }) as never,
+      readSession: async () => delegatedSession('pi')
+    })
+    const selected = await frameworks.forSession(session('pi'))
+    const reservation = await selected.execution.reserve(3)
+    const attempt = async (
+      executionBackend: ResolvedAgentBackend,
+      attemptId: string,
+      slotId: string
+    ): Promise<RunningDelegateExecution> => {
+      const workspace = join(dataRoot, attemptId)
+      await mkdir(workspace, { recursive: true })
+      return selected.execution.run(
+        {
+          session: { projectId: 'project-1', sessionId: 'session-pi' },
+          frameId: 'child-frame',
+          attemptId,
+          runtimeSegmentId: `segment-${attemptId}`,
+          executionModel: {
+            frameworkId: 'pi',
+            providerId: 'provider',
+            backendId: 'pi:provider',
+            modelRoute: 'pi',
+            model: 'admitted-model',
+            reasoningEffort: 'default'
+          },
+          executionBackend,
+          task: 'Investigate',
+          inputs: [],
+          workspaceCwd: workspace,
+          continuation: false
+        },
+        slotId
+      )
+    }
+    const first = await attempt(admitted, 'pi-shared-a', reservation.slotIds[0])
+    const second = await attempt(admitted, 'pi-shared-b', reservation.slotIds[1])
+    await expect(first.completion).resolves.toMatchObject({ status: 'completed' })
+    await expect(second.completion).resolves.toMatchObject({ status: 'completed' })
+    expect(runtimeCreations).toBe(1)
+    // The pooled home holds the isolated Pi profile, not the Attempt home.
+    const piHomes = await readdir(
+      join(dataRoot, 'delegation', 'project-1', 'session-pi', 'shared-runtimes')
+    )
+    expect(piHomes).toHaveLength(1)
+    await expect(
+      readFile(
+        join(
+          dataRoot,
+          'delegation',
+          'project-1',
+          'session-pi',
+          'shared-runtimes',
+          piHomes[0]!,
+          'pi',
+          'agent',
+          'models.json'
+        ),
+        'utf8'
+      )
+    ).resolves.toBe('{"models":[]}')
+    // The shared launch is audited; an Attempt never spawns its own Pi process.
+    const unsafe = piBackend([
+      '--agent-dir',
+      sourceAgent,
+      '--session-dir',
+      join(dataRoot, 'pi-source', 'sessions')
+    ])
+    const rejected = await attempt(unsafe, 'pi-unsafe', reservation.slotIds[2])
+    await expect(rejected.completion).rejects.toThrow(/Pi native delegation is not disabled/)
+  } finally {
+    spy.mockRestore()
+    await rm(dataRoot, { recursive: true, force: true })
+  }
+})
+
+it('materializes a pooled Codex Specialist projection in the shared home', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'delegated-codex-shared-specialist-'))
+  const admitted = backend('codex')
+  admitted.sessionOptions = {
+    [OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]: {
+      root: join(dataRoot, 'main-projection'),
+      command: process.execPath,
+      entryPath: '/skill-runtime.js'
+    }
+  }
+  let runtimeCreations = 0
+  let sessionCount = 0
+  const fixedBackends: ResolvedAgentBackend[] = []
+  const spy = vi.spyOn(runtimeComposition, 'createAcpRuntime').mockImplementation((options) => {
+    runtimeCreations += 1
+    fixedBackends.push(options.fixedBackend!)
+    return {
+      createSession: async () => {
+        sessionCount += 1
+        return { sessionId: `shared-codex-specialist-${sessionCount}` }
+      },
+      sendAppContinuation: async (request: { sessionId: string }) => {
+        options.delegateSessions
+          ?.lookup(request.sessionId)
+          ?.callbacks?.onProviderPromptAccepted?.(request.sessionId)
+        return { stopReason: 'end_turn' }
+      },
+      deleteSession: async () => undefined,
+      cancelPrompt: async () => undefined,
+      setPermissionProfile: async () => undefined,
+      respondToPermission: async () => undefined,
+      respondTaskPermission: async () => false,
+      shutdownForQuit: async () => ({ reaped: true })
+    } as never
+  })
+  const prepareDelegatedSkills = vi.fn(async (configRoot: string, skillIds: readonly string[]) => {
+    const path = join(configRoot, 'skills', 'research')
+    await mkdir(path, { recursive: true })
+    await writeFile(join(path, 'SKILL.md'), 'POOLED_CODEX_SKILL')
+    return {
+      skillIds: [...skillIds],
+      catalog: [{ name: 'research', path }],
+      dispose: async () => undefined
+    }
+  })
+  try {
+    const frameworks = createProductionDelegatedFrameworkRuntime({
+      capacity: 2,
+      dataRoot,
+      shareDelegateRuntimes: true,
+      runtime: {
+        settingsService: {
+          prepareDelegatedSkills,
+          listSpecialistSkillCatalog: async () => [
+            {
+              id: 'research',
+              frameworkName: 'research',
+              displayName: 'Research',
+              source: 'featured',
+              mainEnabled: true,
+              available: true
+            }
+          ],
+          provisionedConnectorSkillNames: async () => [],
+          getConnectors: async () => ({ customMcpServers: [] })
+        },
+        specialistService: {
+          resolveRunnableById: async () => ({
+            id: 'specialist-1',
+            revision: 1,
+            enabled: true,
+            capabilityMode: 'selected',
+            selectedCapabilities: { skillIds: ['research'], connectorIds: [] },
+            fullAccess: { excludedSkillIds: [], excludedConnectorIds: [] }
+          })
+        }
+      } as never,
+      notebookRpcServer: () =>
+        ({
+          issueDelegatedNotebookConnection: async () => ({
+            endpoint: 'http://127.0.0.1:1',
+            token: `codex-specialist-notebook-${Math.random()}`,
+            release: () => undefined,
+            revoke: async () => undefined
+          })
+        }) as never,
+      readSession: async () => delegatedSession('codex')
+    })
+    const selected = await frameworks.forSession(session('codex'))
+    const reservation = await selected.execution.reserve(2)
+    const attempt = async (
+      attemptId: string,
+      slotId: string
+    ): Promise<RunningDelegateExecution> => {
+      const workspace = join(dataRoot, attemptId)
+      await mkdir(workspace, { recursive: true })
+      return selected.execution.run(
+        {
+          session: { projectId: 'project-1', sessionId: 'session-codex' },
+          frameId: 'child-frame',
+          attemptId,
+          runtimeSegmentId: `segment-${attemptId}`,
+          executionModel: {
+            frameworkId: 'codex',
+            providerId: 'provider',
+            backendId: 'codex:provider',
+            modelRoute: 'codex-responses',
+            model: 'admitted-model',
+            reasoningEffort: 'default'
+          },
+          executionBackend: admitted,
+          task: 'Investigate',
+          inputs: [],
+          workspaceCwd: workspace,
+          continuation: false,
+          profile: 'specialist-1'
+        },
+        slotId
+      )
+    }
+    const first = await attempt('codex-specialist-a', reservation.slotIds[0])
+    const second = await attempt('codex-specialist-b', reservation.slotIds[1])
+    await expect(first.completion).resolves.toMatchObject({ status: 'completed' })
+    await expect(second.completion).resolves.toMatchObject({ status: 'completed' })
+    expect(runtimeCreations).toBe(1)
+    expect(prepareDelegatedSkills).toHaveBeenCalledOnce()
+    const runtimeOptions = fixedBackends[0]!.sessionOptions?.[
+      OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION
+    ] as { root?: string; skillsDirectory?: string }
+    expect(runtimeOptions.root).toContain('shared-runtimes')
+    expect(runtimeOptions.skillsDirectory).toBe(join(runtimeOptions.root!, 'skills'))
+    await expect(
+      readFile(join(runtimeOptions.skillsDirectory!, 'research', 'SKILL.md'), 'utf8')
+    ).resolves.toBe('POOLED_CODEX_SKILL')
+  } finally {
+    spy.mockRestore()
+    await rm(dataRoot, { recursive: true, force: true })
+  }
+})
+
+it('keeps Codex Attempts with extra Skill roots out of the shared runtime', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'delegated-codex-extra-roots-'))
+  const admitted = backend('codex')
+  admitted.sessionOptions = {
+    ...admitted.sessionOptions,
+    additionalDirectories: ['/workspace/shared-skill-root']
+  }
+  let runtimeCreations = 0
+  const spy = vi.spyOn(runtimeComposition, 'createAcpRuntime').mockImplementation((options) => {
+    runtimeCreations += 1
+    expect(options.delegateSessions).toBeUndefined()
+    return {
+      createSession: async () => ({ sessionId: `codex-extra-${runtimeCreations}` }),
+      sendAppContinuation: async (request: { sessionId: string }) => {
+        options.runtimeCallbacks!.onProviderPromptAccepted?.(request.sessionId)
+        return { stopReason: 'end_turn' }
+      },
+      deleteSession: async () => undefined,
+      cancelPrompt: async () => undefined,
+      setPermissionProfile: async () => undefined,
+      respondToPermission: async () => undefined,
+      respondTaskPermission: async () => false,
+      shutdownForQuit: async () => ({ reaped: true })
+    } as never
+  })
+  const spawnSpy = vi
+    .spyOn(codexFramework, 'spawn')
+    .mockImplementation(() => ({ kill: () => true }) as never)
+  try {
+    const frameworks = createProductionDelegatedFrameworkRuntime({
+      capacity: 2,
+      dataRoot,
+      shareDelegateRuntimes: true,
+      runtime: { settingsService: {} } as never,
+      notebookRpcServer: () =>
+        ({
+          issueDelegatedNotebookConnection: async () => ({
+            endpoint: 'http://127.0.0.1:1',
+            token: `codex-extra-notebook-${Math.random()}`,
+            release: () => undefined,
+            revoke: async () => undefined
+          })
+        }) as never,
+      readSession: async () => delegatedSession('codex')
+    })
+    const selected = await frameworks.forSession(session('codex'))
+    const reservation = await selected.execution.reserve(2)
+    const attempt = async (
+      attemptId: string,
+      slotId: string
+    ): Promise<RunningDelegateExecution> => {
+      const workspace = join(dataRoot, attemptId)
+      await mkdir(workspace, { recursive: true })
+      return selected.execution.run(
+        {
+          session: { projectId: 'project-1', sessionId: 'session-codex' },
+          frameId: 'child-frame',
+          attemptId,
+          runtimeSegmentId: `segment-${attemptId}`,
+          executionModel: {
+            frameworkId: 'codex',
+            providerId: 'provider',
+            backendId: 'codex:provider',
+            modelRoute: 'codex-responses',
+            model: 'admitted-model',
+            reasoningEffort: 'default'
+          },
+          executionBackend: admitted,
+          task: 'Investigate',
+          inputs: [],
+          workspaceCwd: workspace,
+          continuation: false
+        },
+        slotId
+      )
+    }
+    const first = await attempt('codex-extra-a', reservation.slotIds[0])
+    const second = await attempt('codex-extra-b', reservation.slotIds[1])
+    await expect(first.completion).resolves.toMatchObject({ status: 'completed' })
+    await expect(second.completion).resolves.toMatchObject({ status: 'completed' })
+    // A process-wide Skill root registry cannot serve two Sessions safely: keep one process each.
+    expect(runtimeCreations).toBe(2)
+    expect(spawnSpy).toHaveBeenCalledTimes(2)
+  } finally {
+    spy.mockRestore()
+    spawnSpy.mockRestore()
+    await rm(dataRoot, { recursive: true, force: true })
+  }
+})
+
+it.each(['provider', 'catalog'] as const)(
+  'starts a new pooled process when the %s launch input changes',
+  async (changed) => {
+    const dataRoot = await mkdtemp(join(tmpdir(), 'delegated-pooled-launch-key-'))
+    const sourceAgent = join(dataRoot, 'pi-source', 'agent')
+    await mkdir(sourceAgent, { recursive: true })
+    await writeFile(join(sourceAgent, 'models.json'), '{"models":["a"]}')
+    const piBackend = (providerUrl: string): ResolvedAgentBackend => ({
+      framework: getAgentFramework('pi'),
+      executablePath: '/pi-acp.js',
+      env: { HOME: join(dataRoot, 'pi-source') },
+      args: [
+        '--agent-dir',
+        sourceAgent,
+        '--session-dir',
+        join(dataRoot, 'pi-source', 'sessions'),
+        '--no-delegation'
+      ],
+      providerConfiguration: {
+        providerId: 'openai',
+        apiType: 'openai',
+        baseUrl: providerUrl,
+        headers: {}
+      }
+    })
+    let runtimeCreations = 0
+    let sessionCount = 0
+    const spy = vi.spyOn(runtimeComposition, 'createAcpRuntime').mockImplementation((options) => {
+      runtimeCreations += 1
+      return {
+        createSession: async () => {
+          sessionCount += 1
+          return { sessionId: `pooled-key-${sessionCount}` }
+        },
+        sendAppContinuation: async (request: { sessionId: string }) => {
+          options.delegateSessions
+            ?.lookup(request.sessionId)
+            ?.callbacks?.onProviderPromptAccepted?.(request.sessionId)
+          return { stopReason: 'end_turn' }
+        },
+        deleteSession: async () => undefined,
+        cancelPrompt: async () => undefined,
+        setPermissionProfile: async () => undefined,
+        respondToPermission: async () => undefined,
+        respondTaskPermission: async () => false,
+        shutdownForQuit: async () => ({ reaped: true })
+      } as never
+    })
+    try {
+      const frameworks = createProductionDelegatedFrameworkRuntime({
+        capacity: 2,
+        dataRoot,
+        shareDelegateRuntimes: true,
+        runtime: { settingsService: {} } as never,
+        notebookRpcServer: () =>
+          ({
+            issueDelegatedNotebookConnection: async () => ({
+              endpoint: 'http://127.0.0.1:1',
+              token: `pooled-key-notebook-${Math.random()}`,
+              release: () => undefined,
+              revoke: async () => undefined
+            })
+          }) as never,
+        readSession: async () => delegatedSession('pi')
+      })
+      const selected = await frameworks.forSession(session('pi'))
+      const reservation = await selected.execution.reserve(2)
+      const attempt = async (
+        executionBackend: ResolvedAgentBackend,
+        attemptId: string,
+        slotId: string
+      ): Promise<RunningDelegateExecution> => {
+        const workspace = join(dataRoot, attemptId)
+        await mkdir(workspace, { recursive: true })
+        return selected.execution.run(
+          {
+            session: { projectId: 'project-1', sessionId: 'session-pi' },
+            frameId: 'child-frame',
+            attemptId,
+            runtimeSegmentId: `segment-${attemptId}`,
+            executionModel: {
+              frameworkId: 'pi',
+              providerId: 'provider',
+              backendId: 'pi:provider',
+              modelRoute: 'pi',
+              model: 'admitted-model',
+              reasoningEffort: 'default'
+            },
+            executionBackend,
+            task: 'Investigate',
+            inputs: [],
+            workspaceCwd: workspace,
+            continuation: false
+          },
+          slotId
+        )
+      }
+      const first = await attempt(
+        piBackend('http://127.0.0.1:1/v1'),
+        'pooled-key-a',
+        reservation.slotIds[0]
+      )
+      await expect(first.completion).resolves.toMatchObject({ status: 'completed' })
+      if (changed === 'catalog') {
+        await writeFile(join(sourceAgent, 'models.json'), '{"models":["b"]}')
+      }
+      const second = await attempt(
+        piBackend(changed === 'provider' ? 'http://127.0.0.1:2/v1' : 'http://127.0.0.1:1/v1'),
+        'pooled-key-b',
+        reservation.slotIds[1]
+      )
+      await expect(second.completion).resolves.toMatchObject({ status: 'completed' })
+      // The second Attempt must not attach to the process started with the stale launch input.
+      expect(runtimeCreations).toBe(2)
+      await frameworks.shutdown()
+    } finally {
+      spy.mockRestore()
+      await rm(dataRoot, { recursive: true, force: true })
+    }
+  }
+)
+
+it('starts a pooled process from an empty home after an interrupted run left one behind', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'delegated-pooled-stale-home-'))
+  const sourceAgent = join(dataRoot, 'pi-source', 'agent')
+  await mkdir(sourceAgent, { recursive: true })
+  await writeFile(join(sourceAgent, 'models.json'), '{"models":[]}')
+  const admitted: ResolvedAgentBackend = {
+    framework: getAgentFramework('pi'),
+    executablePath: '/pi-acp.js',
+    env: { HOME: join(dataRoot, 'pi-source') },
+    args: [
+      '--agent-dir',
+      sourceAgent,
+      '--session-dir',
+      join(dataRoot, 'pi-source', 'sessions'),
+      '--no-delegation'
+    ]
+  }
+  let sessionCount = 0
+  const spy = vi.spyOn(runtimeComposition, 'createAcpRuntime').mockImplementation((options) => {
+    return {
+      createSession: async () => {
+        sessionCount += 1
+        return { sessionId: `stale-home-${sessionCount}` }
+      },
+      sendAppContinuation: async (request: { sessionId: string }) => {
+        options.delegateSessions
+          ?.lookup(request.sessionId)
+          ?.callbacks?.onProviderPromptAccepted?.(request.sessionId)
+        return { stopReason: 'end_turn' }
+      },
+      deleteSession: async () => undefined,
+      cancelPrompt: async () => undefined,
+      setPermissionProfile: async () => undefined,
+      respondToPermission: async () => undefined,
+      respondTaskPermission: async () => false,
+      shutdownForQuit: async () => ({ reaped: true })
+    } as never
+  })
+  // Each composition stands in for one app run sharing the same data root.
+  const compose = (): ReturnType<typeof createProductionDelegatedFrameworkRuntime> =>
+    createProductionDelegatedFrameworkRuntime({
+      capacity: 1,
+      dataRoot,
+      shareDelegateRuntimes: true,
+      runtime: { settingsService: {} } as never,
+      notebookRpcServer: () =>
+        ({
+          issueDelegatedNotebookConnection: async () => ({
+            endpoint: 'http://127.0.0.1:1',
+            token: `stale-home-notebook-${Math.random()}`,
+            release: () => undefined,
+            revoke: async () => undefined
+          })
+        }) as never,
+      readSession: async () => delegatedSession('pi')
+    })
+  const runOnce = async (
+    frameworks: ReturnType<typeof createProductionDelegatedFrameworkRuntime>,
+    attemptId: string,
+    ownership?: DelegatedProcessOwnership
+  ): Promise<DelegateExecutionOutcome> => {
+    const selected = await frameworks.forSession(session('pi'), ownership)
+    const reservation = await selected.execution.reserve(1)
+    const workspace = join(dataRoot, attemptId)
+    await mkdir(workspace, { recursive: true })
+    const running = selected.execution.run(
+      {
+        session: { projectId: 'project-1', sessionId: 'session-pi' },
+        frameId: 'child-frame',
+        attemptId,
+        runtimeSegmentId: `segment-${attemptId}`,
+        executionModel: {
+          frameworkId: 'pi',
+          providerId: 'provider',
+          backendId: 'pi:provider',
+          modelRoute: 'pi',
+          model: 'admitted-model',
+          reasoningEffort: 'default'
+        },
+        executionBackend: admitted,
+        task: 'Investigate',
+        inputs: [],
+        workspaceCwd: workspace,
+        continuation: false
+      },
+      reservation.slotIds[0]
+    )
+    try {
+      return await running.completion
+    } finally {
+      await reservation.releaseAll()
+    }
+  }
+  try {
+    const sharedRoot = join(dataRoot, 'delegation', 'project-1', 'session-pi', 'shared-runtimes')
+    await expect(runOnce(compose(), 'stale-home-first')).resolves.toMatchObject({
+      status: 'completed'
+    })
+    const [home] = await readdir(sharedRoot)
+    expect(home).toBeDefined()
+    // The first run is abandoned without shutdown; a previous Attempt's session file remains.
+    const leftover = join(sharedRoot, home!, 'pi', 'sessions', 'previous-attempt.jsonl')
+    await mkdir(dirname(leftover), { recursive: true })
+    await writeFile(leftover, 'previous Attempt transcript')
+
+    // While the leftover process cannot be proven gone, its home and receipt must survive so the
+    // cleanup can be retried; deleting the profile could strand a live process.
+    const unconfirmed = new DelegatedProcessOwnership(dataRoot)
+    const recover = unconfirmed.recover.bind(unconfirmed)
+    vi.spyOn(unconfirmed, 'recover').mockImplementation(async (scope, stopLive) => {
+      if (scope?.attemptId?.startsWith('shared-runtime-'))
+        throw new Error('previous pooled process recovery unconfirmed')
+      return recover(scope, stopLive)
+    })
+    await expect(runOnce(compose(), 'stale-home-blocked', unconfirmed)).rejects.toThrow(
+      'previous pooled process recovery unconfirmed'
+    )
+    await expect(readFile(leftover, 'utf8')).resolves.toBe('previous Attempt transcript')
+
+    const restarted = compose()
+    await expect(runOnce(restarted, 'stale-home-second')).resolves.toMatchObject({
+      status: 'completed'
+    })
+    await expect(stat(leftover)).rejects.toMatchObject({ code: 'ENOENT' })
+    // The new process still received its own isolated profile.
+    await expect(
+      readFile(join(sharedRoot, home!, 'pi', 'agent', 'models.json'), 'utf8')
+    ).resolves.toBe('{"models":[]}')
+    await restarted.shutdown()
+  } finally {
+    spy.mockRestore()
+    await rm(dataRoot, { recursive: true, force: true })
+  }
+})

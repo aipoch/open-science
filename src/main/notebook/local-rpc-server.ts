@@ -147,6 +147,7 @@ import {
   notebookExecutionIntent,
   markNotebookExecutionIntent,
   NotebookExecutionIntent,
+  type NotebookExecutionOriginScope,
   type NotebookExecutionIntentScope
 } from './execution-intent'
 
@@ -461,6 +462,8 @@ type NotebookRpcSessionBinding = {
   executionCwd?: string
   isControl?: true
   executionReady?: boolean
+  dispatchScoped?: boolean
+  dispatchArtifactTurn?: BoundArtifactTurn
   executionIntent?: NotebookExecutionIntent
   delegatedNotebook?: {
     viewImageBackend?: HostViewImageBackend
@@ -1615,7 +1618,7 @@ class NotebookLocalRpcServer {
   }
 
   rememberExecutionIntent(
-    scope: NotebookExecutionIntentScope,
+    scope: NotebookExecutionOriginScope,
     promptId: string,
     intent: NotebookExecutionIntent
   ): void {
@@ -1634,7 +1637,8 @@ class NotebookLocalRpcServer {
     projectId: string,
     agentFrameId: string,
     memoryTools = true,
-    executionIntent?: NotebookExecutionIntent
+    executionIntent?: NotebookExecutionIntent,
+    options: { preserveSessionIntent?: boolean; dispatchScoped?: boolean } = {}
   ): Promise<NotebookRpcConnection> {
     if (!agentFrameId.trim()) {
       throw new Error('Notebook RPC capabilities require an explicit Agent Frame owner.')
@@ -1655,9 +1659,12 @@ class NotebookLocalRpcServer {
     let intent =
       executionIntent ??
       this.service.currentExecutionIntent?.({ projectId, sessionId: resolvedSessionId })
-    if (intent)
-      this.service.bindExecutionIntent?.({ projectId, sessionId: resolvedSessionId }, intent)
-    else {
+    if (intent) {
+      // A result can borrow its originating grant through this credential while the
+      // composer and session-wide recovery still follow the latest user turn.
+      if (!options.preserveSessionIntent)
+        this.service.bindExecutionIntent?.({ projectId, sessionId: resolvedSessionId }, intent)
+    } else {
       // Resume and capability discovery grant reads, never another user execution context.
       // Keep this refusal local to the credential so the first trusted user prompt can mint.
       intent = new NotebookExecutionIntent({ projectId, sessionId: resolvedSessionId })
@@ -1669,6 +1676,12 @@ class NotebookLocalRpcServer {
       agentFrameId: resolvedAgentFrameId,
       memoryTools,
       executionIntent: intent,
+      ...(options.dispatchScoped
+        ? {
+            dispatchScoped: true,
+            dispatchArtifactTurn: this.activeArtifactTurnBindings.get(resolvedSessionId)
+          }
+        : {}),
       delegatedWorkRole: 'main'
     }
     this.sessionRpcCapabilities.set(token, binding)
@@ -1677,7 +1690,7 @@ class NotebookLocalRpcServer {
         endpoint: connection.endpoint,
         socketPath: connection.socketPath,
         token,
-        prepareInitialExecution: (executionIntent) => {
+        prepareInitialExecution: (executionIntent, preserveSessionIntent) => {
           if (this.sessionRpcCapabilities.get(token) !== binding)
             throw new Error('Notebook execution capability was superseded.')
           const currentSessionId = this.sessionAliases.get(binding.sessionId) ?? binding.sessionId
@@ -1688,18 +1701,25 @@ class NotebookLocalRpcServer {
             throw new Error('Notebook execution intent does not belong to this Session.')
           // Replace the binding rather than mutating its intent: requests admitted before this
           // preparation must never acquire the new user's authority after awaiting their body.
-          const prepared = { ...binding, executionIntent, executionReady: false }
+          const prepared = {
+            ...binding,
+            executionIntent,
+            executionReady: false,
+            dispatchArtifactTurn: this.activeArtifactTurnBindings.get(currentSessionId)
+          }
           binding = prepared
           this.sessionRpcCapabilities.set(token, prepared)
           let finalized = false
           return {
-            commit: () => {
+            commit: (intent = executionIntent) => {
               if (finalized || this.sessionRpcCapabilities.get(token) !== prepared)
                 throw new Error('Notebook execution preparation was superseded.')
-              this.service.bindExecutionIntent?.(
-                { projectId: executionIntent.scope.projectId, sessionId: currentSessionId },
-                executionIntent
-              )
+              if (!preserveSessionIntent)
+                this.service.bindExecutionIntent?.(
+                  { projectId: executionIntent.scope.projectId, sessionId: currentSessionId },
+                  intent
+                )
+              prepared.executionIntent = intent
               prepared.executionReady = true
               finalized = true
             },
@@ -1717,9 +1737,10 @@ class NotebookLocalRpcServer {
         deferExecution: () => {
           const deferred = binding
           deferred.executionReady = false
-          return () => {
+          return (intent) => {
             if (this.sessionRpcCapabilities.get(token) !== deferred)
               throw new Error('Notebook execution capability was superseded.')
+            if (intent) deferred.executionIntent = intent
             deferred.executionReady = true
           }
         },
@@ -1777,11 +1798,7 @@ class NotebookLocalRpcServer {
       drainWaiters: new Set()
     }
     let intent =
-      scope.executionIntent ??
-      this.service.resolveExecutionIntent?.(
-        { projectId: scope.projectId, sessionId: scope.sessionId },
-        scope.promptMessageId
-      )
+      scope.executionIntent ?? this.service.resolveExecutionIntent?.(scope, scope.promptMessageId)
     if (!intent && this.service.createExecutionIntent) {
       intent = new NotebookExecutionIntent({
         projectId: scope.projectId,
@@ -1792,12 +1809,7 @@ class NotebookLocalRpcServer {
         originMessageId: scope.promptMessageId
       })
     }
-    if (intent)
-      this.service.rememberExecutionIntent?.(
-        { projectId: scope.projectId, sessionId: scope.sessionId },
-        scope.promptMessageId,
-        intent
-      )
+    if (intent) this.service.rememberExecutionIntent?.(scope, scope.promptMessageId, intent)
     const binding: NotebookRpcSessionBinding = {
       sessionId: scope.sessionId,
       projectId: scope.projectId,
@@ -2832,6 +2844,19 @@ class NotebookLocalRpcServer {
               'Notebook execution authority changed before request admission.'
             )
           authenticatedSessionBinding = sessionBinding
+          if (sessionBinding.dispatchScoped && startsNotebookExecution(method, params)) {
+            const activeTurn = initialSessionId
+              ? this.activeArtifactTurnBindings.get(initialSessionId)
+              : undefined
+            // A dispatch credential can start execution only in its own active turn.
+            // Artifact setup and cleanup can happen before credential rotation.
+            if (
+              !activeTurn ||
+              activeTurn !== initialTurn ||
+              activeTurn !== sessionBinding.dispatchArtifactTurn
+            )
+              throw new RpcHttpError(409, 'Notebook execution turn ended before request admission.')
+          }
           // Capture the authenticated turn before any awaited input resolution. A cancelled or
           // replaced turn cannot regain execution authority from a newer binding at dispatch.
           if (
@@ -3171,6 +3196,18 @@ class NotebookLocalRpcServer {
           provenanceContext: authenticatedBinding.delegatedNotebook.provenanceContext,
           delegatedWorkAttemptId: authenticatedBinding.delegatedNotebook.attemptId
         }
+      }
+      if (
+        authenticatedBinding &&
+        !authenticatedBinding.delegatedNotebook &&
+        (method === 'executeControl' ||
+          (resolvedParams.background === true &&
+            (method === 'execute' || method === 'executeShell')))
+      ) {
+        // These Runs can become the source of result-delivery authority, including REPL Runs
+        // that submit Compute Jobs. Only the turn captured with the authenticated request can
+        // supply provenance. A body or a later active turn cannot supply the missing identity.
+        resolvedParams.provenanceContext = initialTurn?.provenanceContext
       }
       if (authenticatedBinding?.agentFrameId && isNotebookLocalRpcMethod(method)) {
         const resolvedSessionId = resolvedParams.sessionId

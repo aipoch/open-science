@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
+import { realpath } from 'node:fs/promises'
+import { basename, dirname } from 'node:path'
 import { promisify } from 'node:util'
 import { expect } from '@playwright/test'
 import { test } from './fixtures/electron-app'
@@ -27,15 +29,25 @@ for (const mode of ['shell', 'python', 'ssh'] as const) {
     await app.completeOnboarding()
     const page = await app.configureFakeAgent()
     if (mode === 'python') {
-      await page.evaluate(async (path) => {
-        await window.api.runtime.registerInterpreter('python', path)
-        const { python } = await window.api.runtime.listEnvironments()
-        const external = python.find(
-          (runtime) => runtime.envId === path || runtime.interpreterPath === path
-        )
-        if (!external) throw new Error(JSON.stringify({ path, python }))
-        await window.api.runtime.setEnvironmentEnabled('python', external.envId, true)
-      }, process.env.OPEN_SCIENCE_E2E_PYTHON!)
+      const interpreter = await realpath(process.env.OPEN_SCIENCE_E2E_PYTHON!)
+      const interpreterDirectory = dirname(interpreter)
+      // Include the runtime libraries next to bin/ (POSIX) or Scripts/ (Windows venv).
+      const runtimeRoot = ['bin', 'scripts'].includes(basename(interpreterDirectory).toLowerCase())
+        ? dirname(interpreterDirectory)
+        : interpreterDirectory
+      await page.evaluate(
+        async ({ path, root }) => {
+          await window.api.localFs.grantRoot({ path: root, access: 'ro' })
+          await window.api.runtime.registerInterpreter('python', path)
+          const { python } = await window.api.runtime.listEnvironments()
+          const external = python.find(
+            (runtime) => runtime.envId === path || runtime.interpreterPath === path
+          )
+          if (!external) throw new Error(JSON.stringify({ path, python }))
+          await window.api.runtime.setEnvironmentEnabled('python', external.envId, true)
+        },
+        { path: interpreter, root: runtimeRoot }
+      )
     }
     await createProjectViaUi(page, 'Background completion regression')
     if (mode === 'ssh') {

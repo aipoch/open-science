@@ -11,6 +11,7 @@ import {
 } from '../../../../shared/failure/messages'
 import { getResumeFailureMessage } from '@/lib/acp/workspace-runtime-prompt-preparation-owner'
 import {
+  confirmWorkspaceSendRollback,
   reportWorkspaceOperationError,
   clearWorkspaceOperationError,
   useWorkspaceOperationErrors
@@ -2389,8 +2390,7 @@ describe('ConversationPanel composer intake', () => {
     })
 
     const suggestion = container.querySelector('[data-testid="automatic-reading-suggestion"]')
-    expect(suggestion?.textContent).toContain('Reading')
-    expect(suggestion?.querySelector('svg.lucide-book-open[aria-hidden="true"]')).not.toBeNull()
+    expect(suggestion?.closest('[data-testid="pdf-context-bar"]')?.textContent).toContain('Reading')
     expect(suggestion?.textContent).toContain('1 PDF will be linked when sent')
     expect(suggestion?.textContent).toContain('paper.pdf')
     expect(suggestion?.querySelector('[role="status"]')?.textContent).toBe('Link on send')
@@ -2426,7 +2426,7 @@ describe('ConversationPanel composer intake', () => {
     expect(suggestion.textContent).not.toContain('will be linked when sent')
   })
 
-  it('shows automatic Reading follow-ups alongside linked PDF context', () => {
+  it('groups linked PDFs and automatic follow-ups in a single Reading row', () => {
     const dismissAutomaticReading = vi.fn()
     renderPanel({
       view: {
@@ -2467,8 +2467,12 @@ describe('ConversationPanel composer intake', () => {
       }
     })
 
-    expect(container.querySelector('[data-testid="pdf-context-bar"]')).not.toBeNull()
-    const suggestion = container.querySelector('[data-testid="automatic-reading-suggestion"]')
+    const header = container.querySelector('[data-testid="composer-context-header"]')!
+    expect(header.children).toHaveLength(1)
+    const row = header.querySelector('[data-testid="pdf-context-bar"]')!
+    expect(row.querySelector('[aria-label="Open PDF context first.pdf"]')).not.toBeNull()
+    const suggestion = row.querySelector('[data-testid="automatic-reading-suggestion"]')
+    expect(suggestion?.textContent).toContain('second.pdf')
     expect(suggestion?.textContent).toContain('1 PDF will be linked when sent')
     act(() =>
       suggestion?.querySelector<HTMLButtonElement>('[aria-label="Keep as attachments"]')?.click()
@@ -5607,10 +5611,9 @@ describe('ConversationPanel composer intake', () => {
       })
 
       expect(container.querySelector('[data-testid="blocked-composer-side-chat"]')).toBeNull()
-      expect(
-        container.querySelector('[data-testid="blocking-composer-overlay"]')?.textContent
-      ).not.toContain('New side chat')
-      expectComposerCoveredByBlockingOverlay()
+      expect(container.querySelector('[data-testid="blocking-composer-overlay"]')).toBeNull()
+      expect(getComposerForm().classList.contains('invisible')).toBe(false)
+      expect(getComposerForm().hasAttribute('inert')).toBe(true)
       expect(onStartSideChat).not.toHaveBeenCalled()
     }
   )
@@ -5649,10 +5652,9 @@ describe('ConversationPanel composer intake', () => {
     })
 
     expect(container.querySelector('[data-testid="blocked-composer-side-chat"]')).toBeNull()
-    expect(
-      container.querySelector('[data-testid="blocking-composer-overlay"]')?.textContent
-    ).not.toContain('New side chat')
-    expectComposerCoveredByBlockingOverlay()
+    expect(container.querySelector('[data-testid="blocking-composer-overlay"]')).toBeNull()
+    expect(getComposerForm().classList.contains('invisible')).toBe(false)
+    expect(getComposerForm().hasAttribute('inert')).toBe(true)
     expect(onStartSideChat).not.toHaveBeenCalled()
   })
 
@@ -9249,6 +9251,34 @@ describe('ConversationPanel fix loop lock', () => {
     ).toContain('Specialist A')
   })
 
+  it('offers Stop while a follow-up message is preparing for dispatch', () => {
+    const cancel = vi.fn()
+    const view = { activeSession: idleSession, sendPreparing: true, canEditDraft: false }
+    // Other operations, such as a memory change, also hold the preparation lock.
+    renderPanel({ view })
+    expect(container.querySelector('[aria-label="Cancel run"]')).toBeNull()
+
+    renderPanel({
+      view,
+      conversation: {
+        optimisticMessage: {
+          id: 'optimistic-follow-up',
+          role: 'user',
+          content: 'Find related papers',
+          status: 'complete',
+          eventIds: [],
+          createdAt: 0,
+          updatedAt: 0
+        },
+        actions: { cancel }
+      }
+    })
+    const stop = container.querySelector<HTMLButtonElement>('[aria-label="Cancel run"]')
+    expect(stop).not.toBeNull()
+    act(() => stop!.click())
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
   it('cancel button is visible when session is running and calls onCancelRun', () => {
     const onCancelRun = vi.fn()
     const runningSession: ChatSession = {
@@ -10468,7 +10498,7 @@ describe('ConversationPanel unified failure notices', () => {
     expect(action('report')).toBeNull()
   })
 
-  it('routes a Lab model configuration failure to the Lab settings panel', () => {
+  it('routes a Team model configuration failure to the Team settings panel', () => {
     const openSettingsToPanel = vi.fn()
     useSettingsStore.setState({
       openSettingsToPanel,
@@ -10476,8 +10506,8 @@ describe('ConversationPanel unified failure notices', () => {
         {
           id: 'builtin-lab',
           type: 'lab',
-          name: 'Lab',
-          models: ['lab:research-default'],
+          name: 'team',
+          models: ['team:research-default'],
           supportsImageInput: false,
           hasKey: false,
           needsKey: false,
@@ -10499,13 +10529,13 @@ describe('ConversationPanel unified failure notices', () => {
       agentControls: {
         modelConfiguration: {
           providerId: 'builtin-lab',
-          model: 'lab:research-default',
+          model: 'team:research-default',
           reasoningEffort: 'default'
         }
       }
     })
     act(() => action('open-provider-settings')?.click())
-    expect(openSettingsToPanel).toHaveBeenCalledWith('lab')
+    expect(openSettingsToPanel).toHaveBeenCalledWith('team')
   })
 
   it('retries a service failure through the existing revision command and preserves the current draft', async () => {
@@ -10584,7 +10614,9 @@ describe('ConversationPanel unified failure notices', () => {
       diagnostics: {
         protocol: 'chat-completions' as const,
         phase: 'stream',
-        requestId: 'cut-stream'
+        requestId: 'cut-stream',
+        provider: 'Example Provider',
+        model: 'example-model'
       }
     }
     renderPanel({
@@ -10612,6 +10644,9 @@ describe('ConversationPanel unified failure notices', () => {
     })
     expect(slot()?.textContent).toContain('The model response was interrupted')
     expect(slot()?.textContent).toContain('This turn was interrupted. Resume to continue.')
+    const summary = slot()?.querySelector('details > summary')
+    expect(summary?.textContent).toContain('provider: Example Provider')
+    expect(summary?.textContent).toContain('model: example-model')
     expect(slot()?.querySelector('pre')?.textContent).toContain('cut-stream')
     expect(slot()?.querySelector('[aria-label="Dismiss error"]')).toBeNull()
     expect(action('retry')).toBeNull()
@@ -10619,6 +10654,108 @@ describe('ConversationPanel unified failure notices', () => {
     expect(resume).toHaveBeenCalledOnce()
     expect(revise).not.toHaveBeenCalled()
   })
+
+  it('checks the exact send receipt without resending and only offers send after its rollback', async () => {
+    const activeSession = { ...errorSession, status: 'idle' as const, error: undefined }
+    const check = {
+      id: 'prepare-one',
+      projectId: activeSession.projectId,
+      sessionId: 'durable-id',
+      promptMessageId: 'question',
+      previousAdmissionIds: new Set(['earlier-run'])
+    }
+    const message = 'Lost write receipt'
+    const send = vi.fn()
+    const loadOne = vi.fn().mockResolvedValue({
+      id: check.sessionId,
+      projectId: check.projectId,
+      runtimeSessionAdmissions: [
+        { executionId: 'earlier-run', promptMessageId: check.promptMessageId }
+      ]
+    })
+    window.api.sessions = { ...window.api.sessions, loadOne }
+    act(() =>
+      reportWorkspaceOperationError(activeSession.id, message, {
+        sendCheck: check,
+        rawError: { code: 'payload-write-unconfirmed', message }
+      })
+    )
+    renderPanel({
+      view: { activeSession, actionError: message },
+      composer: { view: { doc: docFromText('My question') } },
+      conversation: {
+        actions: { submit: { draft: routeDraftSubmit({ send }) } },
+        availability: { submit: true }
+      }
+    })
+    expect(slot()).toBeNull()
+    await act(async () => {})
+    expect(slot()?.dataset.noticeLevel).toBe('warning')
+    expect(loadOne).toHaveBeenCalledExactlyOnceWith({
+      projectId: check.projectId,
+      sessionId: check.sessionId
+    })
+    expect(slot()?.querySelector('details summary')?.textContent).not.toContain('payload-')
+    expect(action('send-again')).toBeNull()
+    await act(async () => action('check-send')!.click())
+    expect(loadOne).toHaveBeenCalledTimes(2)
+    expect(send).not.toHaveBeenCalled()
+    act(() => confirmWorkspaceSendRollback('different-preparation'))
+    expect(action('send-again')).toBeNull()
+    act(() => confirmWorkspaceSendRollback(check.id))
+    expect(action('check-send')).toBeNull()
+    expect(action('send-again')?.disabled).toBe(false)
+    await act(async () => action('send-again')!.click())
+    expect(send).toHaveBeenCalledOnce()
+    act(() => clearWorkspaceOperationError(activeSession.id))
+  })
+
+  it.each([false, true])(
+    'silently confirms delivery and opens only a pending placeholder (pending=%s)',
+    async (pending) => {
+      const openSession = vi.fn()
+      const activeSession = {
+        ...errorSession,
+        status: 'idle' as const,
+        error: undefined,
+        isPending: pending
+      }
+      const message = 'Lost write receipt'
+      const check = {
+        id: 'prepare-two',
+        projectId: activeSession.projectId,
+        sessionId: pending ? 'confirmed-session' : activeSession.id,
+        promptMessageId: 'question-two',
+        previousAdmissionIds: new Set<string>()
+      }
+      const loadOne = vi
+        .fn()
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce({
+          id: check.sessionId,
+          projectId: check.projectId,
+          runtimeSessionAdmissions: [
+            { executionId: 'new-run', promptMessageId: check.promptMessageId }
+          ]
+        })
+      window.api.sessions = { ...window.api.sessions, loadOne }
+      act(() =>
+        reportWorkspaceOperationError(activeSession.id, message, {
+          sendCheck: check,
+          rawError: { code: 'desktop-runtime-disconnected', message }
+        })
+      )
+      renderPanel({ view: { activeSession, actionError: message }, sessionTools: { openSession } })
+      await act(async () => {})
+      expect(action('check-send')).not.toBeNull()
+      await act(async () => action('check-send')!.click())
+      expect(slot()).toBeNull()
+      expect(container.textContent).not.toContain('Message received')
+      if (pending) expect(openSession).toHaveBeenCalledExactlyOnceWith(check.sessionId)
+      else expect(openSession).not.toHaveBeenCalled()
+      act(() => clearWorkspaceOperationError(activeSession.id))
+    }
+  )
 
   it('directs resume failures for a missing saved provider to the conversation model picker', () => {
     const activeSession = { ...errorSession, status: 'idle' as const, error: undefined }

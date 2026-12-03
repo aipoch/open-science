@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { NotebookExecutionStopError } from '../../shared/notebook-execution-error'
+import { directNotebookExecutionScope } from './direct-execution-approval'
 import {
   NotebookExecutionAdmissionError,
   notebookExecutionAdmission,
@@ -270,6 +271,7 @@ const dataRunFingerprint = (
         lane: notebookLaneKey(session.lane),
         code: cell.code,
         language: cell.language,
+        ...(request.branchId === undefined ? {} : { branchId: request.branchId }),
         ...(request.background ? { executionMode: 'background' } : {}),
         timeoutMs: request.timeoutMs ?? null,
         source: request.source ?? 'agent',
@@ -744,6 +746,7 @@ class NotebookExecutionOwner {
     helperModuleIds?: readonly string[],
     onAdmitted?: (run: NotebookRunRecord) => void
   ): Promise<{ run: NotebookRunRecord; dependencyProjection: NotebookDependencyProjection }> {
+    const directScope = directNotebookExecutionScope.getStore()
     if ((request.source ?? 'agent') === 'agent') {
       await this.options.prepareRuntimeSelection?.(session, cell.language, request, signal)
     }
@@ -798,6 +801,8 @@ class NotebookExecutionOwner {
       executionCount,
       environment,
       ...(binding?.source === 'external' ? { runtimeId: binding.runtimeId } : {}),
+      // Direct branch ownership does not grant frame or prompt provenance.
+      ...(directScope ? { messageBranchId: directScope.branchId } : {}),
       ...request.provenanceContext,
       agentFrameId: runAgentFrameId(session, request.provenanceContext),
       text: { stdout: '', stderr: '', traceback: '', plain: [] },
@@ -824,6 +829,7 @@ class NotebookExecutionOwner {
         sessionId: session.sessionId
       })
     }
+    if (directScope) await directScope.assertActiveBranch()
     signal?.throwIfAborted()
     const durableAdmission = await this.options.runTerminalization.admit({
       session,
@@ -938,6 +944,14 @@ class NotebookExecutionOwner {
                     if (error instanceof NotebookExecutionAdmissionError)
                       return errorToExecutionResult(error, cwdBefore)
                     throw error
+                  }
+                  if (directScope) {
+                    try {
+                      await directScope.assertActiveBranch()
+                    } catch (error) {
+                      executedOnLiveKernel = false
+                      return errorToExecutionResult(error, cwdBefore)
+                    }
                   }
                   signal?.throwIfAborted()
                   if (
