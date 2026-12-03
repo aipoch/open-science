@@ -6164,7 +6164,7 @@
     "Fork Session": "创建会话副本",
     "Fork to continue": "创建副本以继续",
     "Could not fork Session": "无法创建会话副本",
-    "Fork is available in the desktop app.": "创建副本功能可在桌面应用中使用。",
+    "Open this Session in the desktop app or the local Web interface to fork it.": "请在桌面应用或本机 Web 界面中打开此会话以创建副本。",
     "Wait for the current transfer to finish before forking a Session.": "请等待当前传输完成后再创建会话副本。",
     "Fork creates an independent Session with all branches and research data. No code runs automatically.": "创建包含所有分支和研究数据的独立会话副本。不会自动运行代码。",
     "Preparing fork…": "正在准备副本…",
