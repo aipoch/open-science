@@ -183,6 +183,7 @@ import { BookmarksPopover } from './bookmarks/BookmarksPopover'
 import { useBookmarks } from './bookmarks/bookmark-context'
 import { FOCUS_COMPOSER_EVENT } from './composer-focus-events'
 import { ComposerEditor } from './composer/ComposerEditor'
+import type { ComposerEditorHandle } from './composer/ComposerEditor'
 import {
   appendArtifactMention,
   docFromTemplate,
@@ -874,6 +875,7 @@ const ConversationPanel = ({
   const [isContextWindowOpen, setIsContextWindowOpen] = useState(false)
   const [reportDialogEpoch, setReportDialogEpoch] = useState(0)
   const [composerRestoreFocusRequest, setComposerRestoreFocusRequest] = useState<number>()
+  const composerEditorHandleRef = useRef<ComposerEditorHandle>(null)
   const [agentControlsOpenRequest, setAgentControlsOpenRequest] = useState(0)
   const [specialistNoticeTarget, setSpecialistNoticeTarget] = useState<{
     sessionId: string
@@ -964,7 +966,9 @@ const ConversationPanel = ({
   )
   const promptId =
     run?.promptMessageId ?? activeSession?.messages.findLast(({ role }) => role === 'user')?.id
+  const preparingMessage = view.sendPreparing ? optimisticMessage : undefined
   if (run) runTargets.push(JSON.stringify(['run', run.promptMessageId, run.startedAt]))
+  else if (preparingMessage) runTargets.push(preparingMessage.id)
   else if (
     conversation.runtimeInteractionInFlight ||
     activeSession?.status === 'running' ||
@@ -1394,8 +1398,8 @@ const ConversationPanel = ({
   const blockingInteraction = permissionInApplicationDialog
     ? visibleBlockingInteraction
     : (actionability?.blockingInteraction ?? visibleBlockingInteraction)
-  const hasPendingPermission = blockingInteraction === 'permission'
-  const hasPendingCredential = blockingInteraction === 'credential'
+  const hasPendingPermission = visibleBlockingInteraction === 'permission'
+  const hasPendingCredential = visibleBlockingInteraction === 'credential'
   const delegatedQuestion = projectDelegatedQuestionQueue(activeSession)[0]
   const packageOperation = usePackageOperationStore((state) => state.operation)
   const packageLocked = sessionExportLocked(packageOperation, activeSession)
@@ -1405,6 +1409,11 @@ const ConversationPanel = ({
   )
   const ordinaryComposerBlocked = Boolean(
     blockingInteraction || packageLocked || authenticationRequired || imageComposerActive
+  )
+  // Session wait state and request data arrive separately. Keep the draft in view and inert
+  // until an actual card can take its place.
+  const ordinaryComposerCovered = Boolean(
+    visibleBlockingInteraction || packageLocked || authenticationRequired || imageComposerActive
   )
   const pendingChoiceQuestions = resolveAgentUserChoiceQuestions(
     pendingElicitationRequest?.fields ?? pendingElicitation?.fields ?? []
@@ -1421,7 +1430,7 @@ const ConversationPanel = ({
     elicitationPresentation.key === elicitationPresentationKey && elicitationPresentation.collapsed
   const canRevealElicitation = Boolean(
     pendingChoiceQuestions &&
-    blockingInteraction === 'elicitation' &&
+    visibleBlockingInteraction === 'elicitation' &&
     !pendingElicitation?.continuationRecovery &&
     !authenticationRequired &&
     !packageLocked
@@ -1479,6 +1488,7 @@ const ConversationPanel = ({
     }
   }, [canEditDraft, ordinaryComposerBlocked])
   const rootTurnBusy = Boolean(
+    preparingMessage ||
     conversation.runtimeInteractionInFlight ||
     blockingInteraction ||
     actionability?.activity === 'running' ||
@@ -1674,11 +1684,13 @@ const ConversationPanel = ({
       return
     }
     if (!canEditDraft || !effectiveCanSend || authenticationRequired) return
-    if (docToText(draftDoc).trim() === '/setup-wsl') {
+    const flushedDoc = composerEditorHandleRef.current?.flush()
+    if (docToText(flushedDoc ?? draftDoc).trim() === '/setup-wsl') {
       void handleWslSetupCommand()
       return
     }
-    onSendMessage(docToSkillIds(draftDoc))
+    if (flushedDoc) onSendMessage(docToSkillIds(flushedDoc))
+    else onSendMessage(docToSkillIds(draftDoc))
   }
 
   // The "Your files" menu appends a linked-folder mention straight into the owned draft doc (the
@@ -1690,7 +1702,8 @@ const ConversationPanel = ({
 
   const handleBranchInNewSession = (): void => {
     if (!effectiveCanSend || !onBranchInNewSession || !canBranchInNewSession) return
-    onBranchInNewSession(docToSkillIds(draftDoc))
+    const flushedDoc = composerEditorHandleRef.current?.flush()
+    onBranchInNewSession(docToSkillIds(flushedDoc ?? draftDoc))
   }
 
   const respondToPendingPlan = async (
@@ -1767,7 +1780,8 @@ const ConversationPanel = ({
 
   const handlePlanFirst = (): void => {
     if (!canPlanFirst) return
-    onPlanFirst(docToSkillIds(draftDoc))
+    const flushedDoc = composerEditorHandleRef.current?.flush()
+    onPlanFirst(docToSkillIds(flushedDoc ?? draftDoc))
   }
 
   const sendsSideChatDraft = hasSideChatDraft && canStartSideChat
@@ -1779,6 +1793,7 @@ const ConversationPanel = ({
   const handleSideChat = (): void => {
     if (!canOpenSideChat) return
     if (sendsSideChatDraft) {
+      composerEditorHandleRef.current?.flush()
       onStartSideChat(promptOptimization.sent)
     } else sideChatController.createDraft?.()
   }
@@ -2268,7 +2283,7 @@ const ConversationPanel = ({
                       notebookReference || messageQueue.items.length > 0 || hasBookmarkEntry
                         ? 'relative -mb-8 min-h-[68px] items-start rounded-2xl bg-bg-200 pt-1 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-1 motion-safe:duration-200 motion-safe:ease-out'
                         : 'mb-2 min-h-9 items-center rounded-lg border border-border-200 bg-bg-000 shadow-card',
-                      ordinaryComposerBlocked && 'invisible pointer-events-none'
+                      ordinaryComposerCovered && 'invisible pointer-events-none'
                     )}
                   >
                     {activeSession &&
@@ -2337,7 +2352,7 @@ const ConversationPanel = ({
                     )}
                   />
 
-                  {ordinaryComposerBlocked &&
+                  {visibleBlockingInteraction &&
                   !imageComposerActive &&
                   (!authenticationRequired || pendingElicitation?.continuationRecovery) ? (
                     <div
@@ -2573,7 +2588,7 @@ const ConversationPanel = ({
                         inert={ordinaryComposerBlocked || undefined}
                         className={cn(
                           'relative z-10 flex flex-col gap-2 rounded-2xl border border-border-200 bg-bg-000 px-3 py-2',
-                          ordinaryComposerBlocked && 'invisible pointer-events-none'
+                          ordinaryComposerCovered && 'invisible pointer-events-none'
                         )}
                         data-specialist-color={specialistComposerColor}
                         onSubmit={(event) => event.preventDefault()}
@@ -2641,12 +2656,13 @@ const ConversationPanel = ({
                                 context={activeSession.runtimeContext}
                               />
                             ) : null}
-                            {pdfContext.bindings.length > 0 ? (
+                            {pdfContext.bindings.length > 0 ||
+                            pdfContext.automaticAttachmentCount > 0 ? (
                               <div
                                 data-testid="pdf-context-bar"
                                 className={composerContextRowClassName}
                               >
-                                {activeSession ? (
+                                {activeSession && pdfContext.bindings.length > 0 ? (
                                   <ReadingContextPicker
                                     projectId={activeSession.projectId}
                                     linkedSources={pdfContext.bindings.flatMap((binding) =>
@@ -2705,7 +2721,7 @@ const ConversationPanel = ({
                                       return (
                                         <span
                                           key={binding.bindingId}
-                                          className="flex min-w-0 max-w-56 shrink items-center rounded-lg bg-bg-200 text-text-100"
+                                          className="flex min-w-0 max-w-56 shrink-0 items-center rounded-lg bg-bg-200 text-text-100"
                                         >
                                           <Tooltip>
                                             <TooltipTrigger asChild>
@@ -2779,98 +2795,85 @@ const ConversationPanel = ({
                                         </span>
                                       )
                                     })}
+                                    {pdfContext.automaticAttachmentCount > 0 ? (
+                                      <div
+                                        data-testid="automatic-reading-suggestion"
+                                        className="flex shrink-0 items-center gap-1 rounded-lg border border-dashed border-primary/40 bg-primary/5 px-1 text-text-100"
+                                      >
+                                        {pdfContext.automaticAttachments.map((attachment) => (
+                                          <Tooltip key={attachment.id}>
+                                            <TooltipTrigger asChild>
+                                              <span
+                                                tabIndex={0}
+                                                className="flex min-w-0 max-w-56 shrink-0 items-center gap-1.5 rounded-md px-1 py-1 focus-visible:keyboard-focus focus-visible:-outline-offset-2"
+                                              >
+                                                <FileTypeIcon
+                                                  name={attachment.name}
+                                                  mimeType="application/pdf"
+                                                  className="size-4 rounded-none border-0 bg-transparent p-0"
+                                                />
+                                                <ExtensionPreservingFileName
+                                                  name={attachment.name}
+                                                  className="min-w-0 text-[12px] font-medium leading-4"
+                                                />
+                                              </span>
+                                            </TooltipTrigger>
+                                            <TooltipContent side="top">
+                                              {attachment.name}
+                                              <p>
+                                                {pdfContext.isPending
+                                                  ? t('Linking PDFs…')
+                                                  : t('{{count}} PDFs will be linked when sent', {
+                                                      count: pdfContext.automaticAttachmentCount,
+                                                      defaultValue_one:
+                                                        '{{count}} PDF will be linked when sent'
+                                                    })}
+                                              </p>
+                                            </TooltipContent>
+                                          </Tooltip>
+                                        ))}
+                                        <span
+                                          role="status"
+                                          className="flex shrink-0 items-center gap-1.5 px-1 text-[11px] leading-4 text-text-300"
+                                        >
+                                          {pdfContext.isPending ? (
+                                            <Loader2
+                                              className="size-3 animate-spin motion-reduce:animate-none"
+                                              aria-hidden="true"
+                                            />
+                                          ) : null}
+                                          {pdfContext.isPending
+                                            ? t('Linking PDFs…')
+                                            : t('Link on send')}
+                                        </span>
+
+                                        <Tooltip>
+                                          <TooltipTrigger asChild>
+                                            <button
+                                              type="button"
+                                              aria-label={t('Keep as attachments')}
+                                              disabled={pdfContext.isPending}
+                                              onClick={dismissAutomaticReading}
+                                              className={cn(
+                                                'flex size-6 shrink-0 items-center justify-center rounded-md text-text-300 hover:bg-bg-200 hover:text-text-000 active:translate-y-px focus-visible:keyboard-focus motion-reduce:active:translate-y-0',
+                                                composerInteractiveTransitionClassName
+                                              )}
+                                            >
+                                              <X
+                                                className="size-3.5"
+                                                strokeWidth={2.2}
+                                                aria-hidden="true"
+                                              />
+                                            </button>
+                                          </TooltipTrigger>
+                                          <TooltipContent side="top">
+                                            {t('Keep as attachments')}
+                                          </TooltipContent>
+                                        </Tooltip>
+                                      </div>
+                                    ) : null}
                                   </TooltipProvider>
                                 </div>
-                              </div>
-                            ) : null}
-                            {pdfContext.automaticAttachmentCount > 0 ? (
-                              <div
-                                data-testid="automatic-reading-suggestion"
-                                className={composerContextRowClassName}
-                              >
-                                <div className="flex h-7 shrink-0 items-center gap-1 px-1.5">
-                                  <BookOpen
-                                    className="size-4 shrink-0 text-primary"
-                                    strokeWidth={2}
-                                    aria-hidden="true"
-                                  />
-                                  <span className="text-[12px] font-medium leading-4 text-text-000">
-                                    {t('Reading')}
-                                  </span>
-                                </div>
-                                <TooltipProvider>
-                                  <div className="flex min-w-0 flex-1 gap-1 overflow-x-auto">
-                                    {pdfContext.automaticAttachments.map((attachment) => (
-                                      <Tooltip key={attachment.id}>
-                                        <TooltipTrigger asChild>
-                                          <span
-                                            tabIndex={0}
-                                            className="flex min-w-0 max-w-56 shrink-0 items-center gap-1.5 rounded-lg bg-bg-200 px-2 py-1 text-text-300 focus-visible:keyboard-focus"
-                                          >
-                                            <FileTypeIcon
-                                              name={attachment.name}
-                                              mimeType="application/pdf"
-                                              className="size-4 rounded-none border-0 bg-transparent p-0"
-                                            />
-                                            <ExtensionPreservingFileName
-                                              name={attachment.name}
-                                              className="min-w-0 text-[12px] font-medium leading-4"
-                                            />
-                                          </span>
-                                        </TooltipTrigger>
-                                        <TooltipContent side="top">
-                                          {attachment.name}
-                                          <p>
-                                            {pdfContext.isPending
-                                              ? t('Linking PDFs…')
-                                              : t('{{count}} PDFs will be linked when sent', {
-                                                  count: pdfContext.automaticAttachmentCount,
-                                                  defaultValue_one:
-                                                    '{{count}} PDF will be linked when sent'
-                                                })}
-                                          </p>
-                                        </TooltipContent>
-                                      </Tooltip>
-                                    ))}
-                                  </div>
-                                </TooltipProvider>
-                                <span
-                                  role="status"
-                                  className="flex shrink-0 items-center gap-1.5 px-1 text-[11px] leading-4 text-text-300"
-                                >
-                                  {pdfContext.isPending ? (
-                                    <Loader2
-                                      className="size-3 animate-spin motion-reduce:animate-none"
-                                      aria-hidden="true"
-                                    />
-                                  ) : null}
-                                  {pdfContext.isPending ? t('Linking PDFs…') : t('Link on send')}
-                                </span>
-                                <TooltipProvider>
-                                  <Tooltip>
-                                    <TooltipTrigger asChild>
-                                      <button
-                                        type="button"
-                                        aria-label={t('Keep as attachments')}
-                                        disabled={pdfContext.isPending}
-                                        onClick={dismissAutomaticReading}
-                                        className={cn(
-                                          'relative flex size-7 shrink-0 items-center justify-center rounded-lg text-text-300 before:absolute before:-inset-2 hover:bg-bg-200 hover:text-text-000 active:translate-y-px focus-visible:keyboard-focus motion-reduce:active:translate-y-0',
-                                          composerInteractiveTransitionClassName
-                                        )}
-                                      >
-                                        <X
-                                          className="size-3.5"
-                                          strokeWidth={2.2}
-                                          aria-hidden="true"
-                                        />
-                                      </button>
-                                    </TooltipTrigger>
-                                    <TooltipContent side="top">
-                                      {t('Keep as attachments')}
-                                    </TooltipContent>
-                                  </Tooltip>
-                                </TooltipProvider>
                               </div>
                             ) : null}
                           </div>
@@ -3161,6 +3164,7 @@ const ConversationPanel = ({
                           <div className="relative min-w-0 flex-1">
                             {/* Draft editing waits for persistence hydration to avoid targeting the wrong session. */}
                             <ComposerEditor
+                              editorHandleRef={composerEditorHandleRef}
                               className={isNewConversation ? 'min-h-20' : undefined}
                               doc={draftDoc}
                               onDocChange={onValidatedDraftDocChange}

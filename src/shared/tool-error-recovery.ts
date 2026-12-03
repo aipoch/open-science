@@ -1,7 +1,7 @@
-// The MCP SDK reports schema and lookup failures as bare errors. Agents read those as a broken tool
-// and route around it, so each failure class gets one explicit next step.
+// The MCP SDK reports schema and lookup failures as bare errors. Add recovery guidance for each
+// failure class so the model can decide whether to correct the request or stop.
 export const TOOL_ARGUMENT_RECOVERY =
-  'Correct only the reported arguments and call the same tool again. Do not switch to another tool or route because of this error.'
+  'Retry at most once with corrected arguments. If you cannot correct the arguments or validation still fails, use an authorized alternative that satisfies the same requirements, or stop and report the blocker.'
 export const TOOL_NAME_RECOVERY =
   'Call only tools listed in your current tool list, using their exact names. Do not guess a different name.'
 

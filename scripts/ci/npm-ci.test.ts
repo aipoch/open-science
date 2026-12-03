@@ -63,7 +63,7 @@ describe('npm ci Electron mirror policy', () => {
     expect(DEFAULT_NPM_CI_ARGS).toEqual(['--no-audit'])
   })
 
-  it.each(['linux', 'win32'])(
+  it.each(['linux', 'win32', 'darwin'])(
     'retries a failed %s GitHub Actions install once after a short delay',
     (platform) => {
       const spawn = vi.fn().mockReturnValueOnce({ status: 1 }).mockReturnValueOnce({ status: 0 })
@@ -90,7 +90,7 @@ describe('npm ci Electron mirror policy', () => {
     expect(
       runNpmCi({
         env: { GITHUB_ACTIONS: 'true' },
-        platform: 'darwin',
+        platform: 'freebsd',
         sleep,
         spawn
       })

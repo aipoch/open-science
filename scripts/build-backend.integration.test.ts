@@ -273,6 +273,50 @@ it('rebuilds raw resources, worker edits and newly discovered workers without El
   }
 })
 
+it('builds the built-in Agent entry apart from the backend with the same installation guard', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'backend-agent-entry-'))
+  const put = async (file: string, content: string): Promise<void> => {
+    await mkdir(dirname(join(root, file)), { recursive: true })
+    await writeFile(join(root, file), content)
+  }
+  const builder = await createBackendBuilder({ root })
+  try {
+    await put(
+      'packages/open-science/installation-startup.cjs',
+      await readFile(
+        new URL('../packages/open-science/installation-startup.cjs', import.meta.url),
+        'utf8'
+      )
+    )
+    await put('package.json', JSON.stringify({ dependencies: {} }))
+    await put('src/shared/i18n/locales/de.json', JSON.stringify({ common: {}, native: {} }))
+    await put('src/main/node-entry.ts', 'console.log("backend-graph")')
+    await put('src/main/harness-acp/node-entry.ts', 'console.log("agent")')
+    await builder.rebuild()
+    const agent = join(root, 'out/backend/internal-agent.cjs')
+    expect(await readFile(agent, 'utf8')).not.toContain('backend-graph')
+    const env = {
+      ...process.env,
+      OPEN_SCIENCE_CONFIG_ROOT: join(root, 'config'),
+      OPEN_SCIENCE_INSTALLATION_STATE_ROOT: join(root, 'installation-state')
+    }
+    expect(execFileSync(process.execPath, [agent], { encoding: 'utf8', env }).trim()).toBe('agent')
+    // An interrupted update blocks the Agent exactly like the backend it belongs to.
+    const [installation] = await readdir(join(root, 'installation-state'))
+    await put(join('installation-state', installation, 'update-in-progress.json'), '{}')
+    for (const entry of [agent, join(root, 'out/backend/index.cjs')])
+      expect(() => execFileSync(process.execPath, [entry], { env, stdio: 'pipe' })).toThrow(
+        /Installation update requires recovery/
+      )
+    await rm(join(root, 'src/main/harness-acp'), { recursive: true })
+    await builder.rebuild()
+    expect(await readdir(join(root, 'out/backend'))).not.toContain('internal-agent.cjs')
+  } finally {
+    await builder.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+}, 30_000)
+
 it('inlines the notebook-network-sandbox network-address subpath into backend bundles', async () => {
   const root = await mkdtemp(join(tmpdir(), 'backend-network-address-'))
   const put = async (file: string, content: string): Promise<void> => {

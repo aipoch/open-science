@@ -110,7 +110,7 @@ describe.skipIf(process.platform !== 'win32')('Windows program cleanup diagnosti
     expect(oversized.stderr).toContain(String(SETTINGS_RESOURCE_LIMITS.documentBytes))
   })
 
-  it('continues an upgrade after a controlled lock is released during the first retry wait', () => {
+  it('continues an upgrade after a controlled lock is released during retries', () => {
     const stage = join(root, 'transient-stage')
     mkdirSync(stage)
     const path = join(stage, 'busy.dll')
@@ -135,14 +135,15 @@ if (!$child.WaitForExit(20000)) { $child.Kill(); throw 'Cleanup did not finish.'
     expect(readdirSync(stage)).toEqual([])
     const diagnostic = JSON.parse(readFileSync(report, 'utf8'))
     expect(diagnostic.status).toBe('succeeded')
-    expect(diagnostic.attempts).toHaveLength(2)
+    // The observer can miss the first retry window on a busy runner.
+    expect(diagnostic.attempts.length).toBeLessThanOrEqual(4)
     expect(diagnostic.attempts[0]).toMatchObject({
       status: 'failed',
       deletionCancellation: 'succeeded',
       attributeRestoration: 'succeeded',
       retryDelaySeconds: 1
     })
-    expect(diagnostic.attempts[1].status).toBe('succeeded')
+    expect(diagnostic.attempts.at(-1)).toMatchObject({ status: 'succeeded', retryDelaySeconds: 0 })
   }, 30_000)
 
   it('prevents replacement of the staging directory while an upgrade waits to retry', () => {

@@ -1,4 +1,8 @@
-import { configuredProviderConnectionKind, selectConfiguredModelId } from '@aipoch/providers'
+import {
+  configuredProviderConnectionKind,
+  selectConfiguredModelId,
+  selectSyncedLocalModel
+} from '@aipoch/providers'
 import { computePythonSelectionSchema } from '../../shared/compute-python-runtime'
 import { isAbsolute } from 'node:path'
 import { classificationSettingsSchema } from './classification-config'
@@ -6,6 +10,7 @@ import { classificationSettingsSchema } from './classification-config'
 import type { GrantedLocalRoot } from '../../shared/local-fs'
 import { isAgentFrameworkId } from '../../shared/agent-framework-id'
 import { isLanguagePreference } from '../../shared/locale'
+import { isReasoningEffort } from '../../shared/model-preference-contract'
 import { normalizeNetworkProxySettings } from '../../shared/network-proxy'
 import type { NotebookLanguage } from '../../shared/notebook-language-contract'
 import { normalizeNotebookNetworkSettings } from '../../shared/notebook-network'
@@ -27,7 +32,6 @@ import {
   isClaudeSubscriptionProviderId,
   isCodexSubscriptionProvider,
   isCodexSubscriptionProviderId,
-  isReasoningEffort,
   SETTINGS_FILE_VERSION
 } from '../../shared/settings-runtime'
 import { isRecord } from '../value-guards'
@@ -297,8 +301,18 @@ const sanitizeSettings = (value: unknown): StoredSettings => {
   const activeProvider = providers.find((provider) => provider.id === activeProviderId)
   if (activeProvider) {
     settings.activeProviderId = activeProvider.id
-    let activeModel = asString(value.activeModel) ?? activeProvider.model
-    if (
+    const savedActiveModel = asString(value.activeModel)
+    let activeModel = savedActiveModel ?? activeProvider.model
+    if (activeProvider.type === 'custom' && activeProvider.localModels) {
+      const availableIds = activeProvider.localModels.map(({ id }) => id)
+      if (!savedActiveModel || !availableIds.includes(savedActiveModel)) {
+        const syncedIds =
+          activeProvider.modelCatalog?.models.map(({ id }) => id) ?? activeProvider.fetchedModels
+        activeModel =
+          selectSyncedLocalModel(activeProvider.model, availableIds, syncedIds) ??
+          selectConfiguredModelId(activeProvider.model, availableIds)
+      }
+    } else if (
       activeProvider.type === 'official' &&
       configuredProviderConnectionKind(activeProvider.vendorId)
     ) {

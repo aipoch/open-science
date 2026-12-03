@@ -17,7 +17,10 @@ import {
   parseConfiguredModelKey,
   type ConfiguredModelCatalogEntry
 } from '../../../../shared/configured-model-catalog'
-import { type ReasoningEffort } from '../../../../shared/model-preference-contract'
+import {
+  isReasoningEffort,
+  type ReasoningEffort
+} from '../../../../shared/model-preference-contract'
 import {
   projectReasoningEffortIntent,
   resolveReasoningEffortControl
@@ -283,15 +286,7 @@ const ModelPolicySelect = (props: ModelPolicySelectProps): React.JSX.Element => 
             value={selectedEffortIntent}
             disabled={pending || unavailable}
             onValueChange={(reasoningEffort) => {
-              if (
-                reasoningEffort !== 'default' &&
-                reasoningEffort !== 'low' &&
-                reasoningEffort !== 'medium' &&
-                reasoningEffort !== 'high' &&
-                reasoningEffort !== 'xhigh' &&
-                reasoningEffort !== 'max'
-              )
-                return
+              if (!isReasoningEffort(reasoningEffort)) return
               void props.setConfiguration({ ...configuration, reasoningEffort })
             }}
           >

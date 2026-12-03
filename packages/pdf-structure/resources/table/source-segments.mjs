@@ -9,6 +9,7 @@ const sameRect = (a, b) =>
   a.every((v, i) => Number.isFinite(v) && Math.abs(v - b[i]) < 1e-6)
 const sourceKey = (source) => `${source.pageNumber}:${source.index}`
 const sameOrigin = (a, b) => sourceKey(a) === sourceKey(b) && a.text === b.text
+const normalizeText = (text) => text.replace(/\s/gu, '')
 const arrayOrEmpty = (value) => (Array.isArray(value) ? value : [])
 const tableCells = (table) => [
   ...arrayOrEmpty(table.cells).map((cell) => ({ cell, table })),
@@ -828,6 +829,68 @@ export function attachMeasuredTableSourceSegments(table, tokens) {
     )
     delete plan.cell.sourceItems
   }
+}
+
+// Publish whole native owners when the final table cell rectangles already
+// match one and only one unchanged PDF.js token. This is deliberately stricter
+// than geometric containment: a shared parent, duplicated source item, split
+// text run or text mismatch keeps the cell source-free and therefore retains
+// the existing conservative table policy.
+export function attachExactTableSourceItems(table, tokens) {
+  const cells = tableCells(table).map(({ cell }) => cell)
+  const claims = new Set(
+    cells.flatMap((cell) =>
+      [...arrayOrEmpty(cell.sourceItems), ...arrayOrEmpty(cell.sourceSegments)].map(sourceKey)
+    )
+  )
+  const plans = []
+  let invalid = false
+  for (const cell of cells) {
+    if (cell.sourceItems || cell.sourceSegments) continue
+    if (
+      !Array.isArray(cell.sourceRects) ||
+      (!cell.sourceRects.length && typeof cell.text === 'string' && cell.text.trim())
+    ) {
+      invalid = true
+      continue
+    }
+    if (!cell.sourceRects.length || typeof cell.text !== 'string' || !cell.text.trim()) continue
+    const matches = []
+    for (const rect of cell.sourceRects) {
+      const candidates = tokens.filter(
+        (token) =>
+          token?.sourceItem &&
+          typeof token.text === 'string' &&
+          token.text.trim() &&
+          sameRect(token.rect, rect)
+      )
+      if (candidates.length !== 1) {
+        matches.length = 0
+        invalid = true
+        break
+      }
+      const token = candidates[0],
+        origin = token.sourceItem,
+        key = sourceKey(origin)
+      if (claims.has(key) || token.text !== origin.text) {
+        matches.length = 0
+        invalid = true
+        break
+      }
+      claims.add(key)
+      matches.push(origin)
+    }
+    if (
+      !matches.length ||
+      normalizeText(matches.map((origin) => origin.text).join('')) !== normalizeText(cell.text)
+    ) {
+      invalid = true
+      continue
+    }
+    plans.push({ cell, matches })
+  }
+  if (invalid) return
+  for (const { cell, matches } of plans) cell.sourceItems = matches.map((origin) => ({ ...origin }))
 }
 
 // Run after the strict measured-segment assembly and all table repairs. A model

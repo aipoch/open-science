@@ -153,13 +153,18 @@ describe('artifact provenance durable lifecycle contract', () => {
         managedFileVersions
       }),
       // Match the application composition: real catalog and content authority, no fake resolver.
-      resolveArtifactVersionIdentity: async (projectId, versionId) => {
+      resolveVersionIdentity: async (projectId, versionId) => {
         const [artifact] = await catalog.readHostArtifactCatalog({
           projectId,
           versionId,
           finalizedArtifactsOnly: true
         })
-        return artifact?.source === 'artifact' ? { sourceFileId: artifact.sourceFileId } : undefined
+        return artifact
+          ? {
+              sourceFileId: artifact.sourceFileId,
+              sourceKind: artifact.source === 'upload' ? 'upload-version' : 'artifact-version'
+            }
+          : undefined
       }
     })
     await value.stagePng('immutable producer bytes')

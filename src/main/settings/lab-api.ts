@@ -52,6 +52,19 @@ export type UploadOrgCaseInput = Readonly<{
   onProgress?: (completedBytes: number, totalBytes: number) => void
 }>
 
+export type OrgSkillApiRequest =
+  | { kind: 'list'; filters: { q?: string; category?: string; name?: string; page?: number } }
+  | { kind: 'detail' | 'ticket'; id: string }
+  | { kind: 'lookup'; ids: string[] }
+  | { kind: 'categories' }
+  | {
+      kind: 'publish'
+      id?: string
+      fields: Record<string, string>
+      archive: Uint8Array
+      onProgress: (sent: number, total: number) => void
+    }
+
 const CLIENT_UPLOAD_ID_REGEX = /^[A-Za-z0-9._:-]{8,64}$/
 const UPLOAD_PROGRESS_THROTTLE_MS = 100
 
@@ -602,6 +615,93 @@ export class LabApi {
     return parsed
   }
 
+  async organizationSkill(
+    serverUrl: string,
+    accessToken: string,
+    input: OrgSkillApiRequest,
+    signal: AbortSignal
+  ): Promise<Record<string, unknown>> {
+    const url = new URL(
+      serverUrl + (input.kind === 'categories' ? '/api/dictionaries/skill_category' : '/api/skills')
+    )
+    const headers = { authorization: `Bearer ${accessToken}` }
+    if (input.kind === 'publish') {
+      if (input.id) url.pathname += '/' + encodeURIComponent(input.id)
+      return this.executeRequest(
+        url.href,
+        (requestSignal) => {
+          const boundary = '----OpenScienceBoundary' + randomUUID().replaceAll('-', '')
+          const preamble =
+            Object.entries(input.fields)
+              .map(
+                ([name, value]) =>
+                  `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`
+              )
+              .join('') +
+            `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="skill.zip"\r\nContent-Type: application/zip\r\n\r\n`
+          const iterator = (async function* (): AsyncGenerator<Uint8Array> {
+            requestSignal.throwIfAborted()
+            yield Buffer.from(preamble)
+            const total = input.archive.length
+            let lastProgressAt = 0
+            for (let sent = 0; sent < total;) {
+              requestSignal.throwIfAborted()
+              const end = Math.min(sent + 256 * 1024, total)
+              yield input.archive.subarray(sent, end)
+              sent = end
+              const now = Date.now()
+              if (sent === total || now - lastProgressAt >= UPLOAD_PROGRESS_THROTTLE_MS) {
+                input.onProgress(sent, total)
+                lastProgressAt = now
+              }
+            }
+            requestSignal.throwIfAborted()
+            yield Buffer.from(`\r\n--${boundary}--\r\n`)
+          })()
+          const body = Readable.toWeb(
+            Readable.from(iterator)
+          ) as unknown as ReadableStream<Uint8Array>
+          return {
+            method: input.id ? 'PUT' : 'POST',
+            headers: { ...headers, 'content-type': `multipart/form-data; boundary=${boundary}` },
+            body: body as unknown as BodyInit,
+            duplex: 'half'
+          } as RequestInit
+        },
+        5 * 60_000,
+        { signal }
+      )
+    }
+    if (input.kind === 'list') {
+      for (const [key, value] of Object.entries(input.filters)) {
+        if (value) url.searchParams.set(key, String(value))
+      }
+    }
+    if (input.kind === 'detail' || input.kind === 'ticket') {
+      url.pathname += '/' + encodeURIComponent(input.id)
+      if (input.kind === 'ticket') url.pathname += '/download'
+    }
+    if (input.kind === 'lookup') {
+      url.pathname += '/lookup'
+      return this.request(
+        url.href,
+        {
+          method: 'POST',
+          headers: { ...headers, 'content-type': 'application/json' },
+          body: JSON.stringify({ ids: input.ids })
+        },
+        LAB_RESOURCE_LIMITS.bootstrapTimeoutMs,
+        { signal }
+      )
+    }
+    return this.request(
+      url.href,
+      { method: 'GET', headers },
+      LAB_RESOURCE_LIMITS.bootstrapTimeoutMs,
+      { signal }
+    )
+  }
+
   private async request(
     url: string,
     init: RequestInit,
@@ -669,7 +769,17 @@ export class LabApi {
             parsed = undefined
           }
           const { code, reason } = errorCodeFrom(response.status, parsed)
-          throw new LabApiError(code, 'The team request failed.', response.status, reason)
+          const details =
+            reason === 'SKILL_NAME_TAKEN' &&
+            isRecord(parsed) &&
+            isRecord(parsed.error) &&
+            isRecord(parsed.error.details)
+              ? {
+                  owner_display_name: parsed.error.details.owner_display_name,
+                  code: parsed.error.details.code
+                }
+              : undefined
+          throw new LabApiError(code, 'The team request failed.', response.status, reason, details)
         }
         if (!text && options.allowEmpty) return {}
         try {

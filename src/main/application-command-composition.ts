@@ -213,6 +213,7 @@ const ELECTRON_NATIVE_COMMAND_NAMES = Object.freeze([
   'specialist:marketplace-source-add',
   'specialist:marketplace-source-remove',
   'settings:export-skill',
+  'settings:organization-skill',
   'settings:select-custom-server-template',
   'settings:export-custom-server-template',
 
@@ -303,6 +304,7 @@ const TASK_COMMAND_NAMES = Object.freeze([
   'projects:list',
   'projects:create',
   'projects:update',
+  'projects:update-archive',
   'projects:update-session-defaults',
   'settings:get-settings',
   'settings:set-agent-routing',
@@ -315,6 +317,7 @@ const TASK_COMMAND_NAMES = Object.freeze([
   'sessions:settle-task-completion',
   'sessions:fail-task-run',
   'sessions:set-delegation-policy',
+  'sessions:update-archive',
   'sessions:update-configuration',
   'acp:get-plan-projection',
   'acp:respond-plan',

@@ -1237,6 +1237,18 @@ describe('provider registry', () => {
     expect(resolveVendorModelsUrl('kimi')).toBe('https://api.moonshot.cn/v1/models')
   })
 
+  it.each(['stepfun', 'stepplan'] as const)('exposes Step 5 capabilities on %s', (vendor) => {
+    expect(getOfficialVendor(vendor)?.models.find(({ id }) => id === 'step-5')).toMatchObject({
+      contextWindow: 1_000_000,
+      maxOutputTokens: 65_536
+    })
+    expect(getVendorModelReasoningCapability(vendor, 'step-5')).toEqual({
+      supported: true,
+      values: ['low', 'medium', 'high', 'xhigh', 'max']
+    })
+    expect(isVendorModelMultimodal(vendor, 'step-5')).toBe(true)
+  })
+
   it('routes StepFun through all three APIs, per region, with a live model list', () => {
     expect(resolveVendorApiEndpoints('stepfun')).toEqual([
       'messages',

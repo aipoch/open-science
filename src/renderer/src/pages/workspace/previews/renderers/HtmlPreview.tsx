@@ -95,6 +95,7 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
   const { t } = useTranslation()
   const sharingDescriptionId = useId()
   const htmlDownload = useManagedFileDownload({
+    compactResearchFilm: true,
     source: item.source ?? 'artifact',
     path: item.path,
     projectId: item.projectId,

@@ -1,14 +1,18 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { randomUUID } from 'node:crypto'
+import { constants } from 'node:fs'
+import { access, stat } from 'node:fs/promises'
 import { isAbsolute, normalize } from 'node:path'
 import { setTimeout } from 'node:timers/promises'
 import { z } from 'zod'
 import { verifyLocalFile } from './local-file-delivery.mjs'
+import { verifyServiceConfigRoot } from './runtime-control.mjs'
 
 const defaultWaitMs = 30_000
 const pollIntervalMs = 250
 const serviceCapability = 'agent-package-operations'
 const importCapability = 'agent-package-import'
+const importReadinessCapability = 'agent-package-import-readiness'
 const forkCapability = 'agent-package-fork'
 const exportReviewCapability = 'agent-sensitive-export-review'
 const readOnly = {
@@ -19,12 +23,10 @@ const readOnly = {
 }
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/)
 const referenceId = z.uuid()
-const pathSchema = z
-  .string()
-  .min(1)
-  .max(32768)
-  .regex(/\.science$/i)
-  .refine((path) => !path.includes('\0') && isAbsolute(path))
+const pathInput = z.string().min(1).max(32768)
+const absolutePath = (path) => !path.includes('\0') && isAbsolute(path)
+const absolutePathSchema = pathInput.refine(absolutePath)
+const pathSchema = pathInput.regex(/\.science$/i).refine(absolutePath)
 const projectName = z.string().trim().min(1).max(200)
 const waitMsSchema = z.number().int().min(1).max(300_000).default(defaultWaitMs)
 const references = {
@@ -155,7 +157,11 @@ async function packageStatus(snapshot, expected, signal) {
   if (busy(snapshot)) {
     return { ...status, completionStatus: 'pending', next: [lookup(reference)] }
   }
-  if (snapshot.result?.recovery || snapshot.agent.failure === 'import-unconfirmed')
+  if (
+    snapshot.result?.recovery ||
+    snapshot.agent.failure === 'import-unconfirmed' ||
+    snapshot.agent.failure === 'export-receipt-unconfirmed'
+  )
     return unconfirmed(reference)
   if (snapshot.state === 'succeeded') {
     if (snapshot.kind === 'export') {
@@ -336,7 +342,11 @@ async function waitForPackageOperation(client, snapshot, expected, signal) {
     !snapshot.sensitiveExportReview
   ) {
     await setTimeout(pollIntervalMs, undefined, { signal })
-    snapshot = await client.getPackageOperation({ signal })
+    snapshot = await client.getPackageOperation({
+      operationId: expected.operationId,
+      correlationId: expected.correlationId,
+      signal
+    })
   }
   return packageStatus(snapshot, expected, signal)
 }
@@ -350,6 +360,113 @@ async function requirePackageOperations(
   const { taskCapabilities } = await client.health({ signal })
   if (!Array.isArray(taskCapabilities) || !taskCapabilities.includes(capability))
     throw new AgentError('unsupported_capability', { requiresUser: true })
+}
+
+async function checkAutomaticImport({ sourcePath, expectedProfile }, context) {
+  const { getClient, hasCapability, signal } = context
+  const blocked = (reason, message, action) => ({
+    automaticImportReady: false,
+    reason,
+    message,
+    next: [{ action }, { action: 'manual_desktop_import' }]
+  })
+  if (!hasCapability('import_session')) {
+    return blocked(
+      'import_not_exposed',
+      'This entry point does not expose import_session.',
+      'list_capabilities'
+    )
+  }
+
+  const timeout = AbortSignal.timeout(5_000)
+  const probeSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
+  let client
+  let health
+  try {
+    client = await getClient(probeSignal)
+    health = await client.health({ signal: probeSignal })
+  } catch {
+    signal?.throwIfAborted()
+    return blocked(
+      'backend_unavailable',
+      'The selected Profile service is not reachable.',
+      'check_profile'
+    )
+  }
+  try {
+    await verifyServiceConfigRoot(client.configRoot, health?.configRoot)
+    if (expectedProfile) await verifyServiceConfigRoot(expectedProfile, health.configRoot)
+  } catch {
+    return blocked(
+      'profile_mismatch',
+      'The service could not verify the selected Profile.',
+      'check_profile'
+    )
+  }
+  if (
+    !Array.isArray(health.taskCapabilities) ||
+    !health.taskCapabilities.includes(importCapability)
+  ) {
+    return blocked(
+      'backend_unsupported',
+      'The selected service does not support local package import.',
+      'update_service'
+    )
+  }
+
+  const path = normalize(sourcePath)
+  try {
+    if (!(await stat(path)).isFile()) {
+      return blocked(
+        'source_unavailable',
+        'Choose a local .science file.',
+        'choose_local_package_path'
+      )
+    }
+    await access(path, constants.R_OK)
+  } catch {
+    return blocked(
+      'source_unavailable',
+      'The CLI or MCP process cannot read the package file.',
+      'choose_local_package_path'
+    )
+  }
+
+  let source
+  try {
+    source = await client.checkAgentPackageSource(path, { signal: probeSignal })
+  } catch (error) {
+    signal?.throwIfAborted()
+    if (error?.status === 404)
+      return blocked(
+        'backend_unsupported',
+        'The selected service does not verify local package paths for automatic import.',
+        'update_service'
+      )
+  }
+  if (!source)
+    return blocked(
+      'backend_unavailable',
+      'The service did not confirm access to the local package.',
+      'check_profile'
+    )
+  try {
+    await verifyServiceConfigRoot(client.configRoot, source.profile)
+  } catch {
+    return blocked(
+      'profile_mismatch',
+      'The service Profile changed while checking the package.',
+      'check_profile'
+    )
+  }
+  if (source.sourceReadable !== true)
+    return blocked(
+      'source_unavailable',
+      'The backend cannot read the local package or it exceeds the archive size limit.',
+      'choose_local_package_path'
+    )
+
+  return { automaticImportReady: true, profile: source.profile }
 }
 
 async function startPackageOperation(client, expected, waitMs, signal, start, AgentError) {
@@ -375,6 +492,23 @@ async function startPackageOperation(client, expected, waitMs, signal, start, Ag
 }
 
 export const getAgentPackageCapabilities = (AgentError) => [
+  {
+    name: 'check_session_import',
+    group: 'discovery',
+    description:
+      'Check automatic .science import readiness for the selected local Profile and path without starting an import. Make sure the returned Profile matches the intended destination.',
+    inputSchema: z.strictObject({
+      sourcePath: pathSchema.describe('Absolute path to the local .science package.'),
+      expectedProfile: absolutePathSchema
+        .describe('Absolute path to the intended Profile.')
+        .optional()
+    }),
+    annotations: readOnly,
+    exposure: { cli: true, mcp: true },
+    probeOnly: true,
+    serviceCapability: importReadinessCapability,
+    handler: checkAutomaticImport
+  },
   {
     name: 'export_session',
     group: 'delivery',
@@ -424,7 +558,7 @@ export const getAgentPackageCapabilities = (AgentError) => [
     name: 'import_session',
     group: 'delivery',
     description:
-      'Import a local .science package as read-only research history when the user requests import or inspection. An attachment alone does not request import. Never executes its Notebook or creates a Fork. Use get_package_operation after an interrupted wait.',
+      'Import a local .science package as read-only research history when the user requests import. For automatic import, use check_session_import first and copy the intended Profile into automatic.profile. An attachment alone does not request import. Never executes its Notebook or creates a Fork. Use get_package_operation after an interrupted wait.',
     inputSchema: z
       .strictObject({
         sourcePath: pathSchema.describe('Absolute path to the local .science package.'),
@@ -438,15 +572,30 @@ export const getAgentPackageCapabilities = (AgentError) => [
           .optional(),
         waitMs: waitMsSchema.describe(
           'Maximum time to observe the import. The import may finish afterward.'
-        )
+        ),
+        automatic: z
+          .strictObject({ profile: absolutePathSchema })
+          .describe(
+            'For automatic import, use the intended Profile returned by check_session_import. Omit for the original explicit import workflow.'
+          )
+          .optional()
       })
       .refine(({ targetProjectId, newProjectName }) => !(targetProjectId && newProjectName)),
     annotations: { ...readOnly, readOnlyHint: false, idempotentHint: false },
     exposure: { cli: true, mcp: true },
     serviceCapability: importCapability,
-    async handler({ sourcePath, targetProjectId, newProjectName, waitMs }, { getClient, signal }) {
+    async handler({ sourcePath, targetProjectId, newProjectName, waitMs, automatic }, context) {
+      const { getClient, signal } = context
+      if (automatic) {
+        const readiness = await checkAutomaticImport(
+          { sourcePath, expectedProfile: automatic.profile },
+          context
+        )
+        if (!readiness.automaticImportReady)
+          throw new AgentError('automatic_import_unavailable', { ...readiness, requiresUser: true })
+      }
       const client = await getClient()
-      await requirePackageOperations(client, signal, AgentError, importCapability)
+      if (!automatic) await requirePackageOperations(client, signal, AgentError, importCapability)
       const expected = {
         kind: 'import',
         sourcePath: normalize(sourcePath),
@@ -556,7 +705,7 @@ export const getAgentPackageCapabilities = (AgentError) => [
     name: 'get_package_operation',
     group: 'delivery',
     description:
-      'Query a package operation by its original operationId or correlationId. Additional identity fields must match. Missing or superseded evidence yields unconfirmed and does not repeat a write.',
+      'Query a package operation by its original operationId or correlationId. Completed export receipts survive a backend restart. The destination file is rechecked and additional identity fields must match. Missing evidence yields unconfirmed and does not repeat a write.',
     inputSchema: z
       .strictObject(references)
       .refine(({ operationId, correlationId }) => Boolean(operationId || correlationId)),
@@ -573,7 +722,11 @@ export const getAgentPackageCapabilities = (AgentError) => [
         const client = await getClient()
         await requirePackageOperations(client, observation, AgentError)
         return await packageStatus(
-          await client.getPackageOperation({ signal: observation }),
+          await client.getPackageOperation({
+            operationId: expected.operationId,
+            correlationId: expected.correlationId,
+            signal: observation
+          }),
           expected,
           observation
         )

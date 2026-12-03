@@ -671,7 +671,12 @@ const installWebApi = async (): Promise<EventCursor> => {
             throw webManagedFileSizeLimitError()
           }
           await withRequestTimeout(WEB_DOWNLOAD_TIMEOUT_MS, async (signal) => {
-            const response = await fetch(acquiredResource.url, { signal })
+            const response = await fetch(acquiredResource.url, {
+              signal,
+              ...(request.compactResearchFilm && {
+                headers: { 'X-Open-Science-Film-Download': 'flac' }
+              })
+            })
             if (!response.ok) throw new Error(`Download failed: HTTP ${response.status}`)
             if (writable) {
               if (!response.body) throw new Error('Download failed: response body is unavailable.')

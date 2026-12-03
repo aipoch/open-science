@@ -104,6 +104,65 @@ describe('configured model catalog', () => {
     ])
   })
 
+  it('derives per-model image, multimodal, and token metadata for local presets with overrides', () => {
+    const magpie = provider('magpie-1', ['openai/gpt-5.4', 'local/text-only'], {
+      localPresetId: 'magpie',
+      model: 'openai/gpt-5.4',
+      localModels: [
+        { id: 'openai/gpt-5.4' },
+        { id: 'local/text-only', contextWindow: 64_000, supportsImageInput: false }
+      ],
+      modelCatalog: {
+        fetchedAt: 100,
+        models: [
+          {
+            id: 'openai/gpt-5.4',
+            name: 'GPT-5.4',
+            contextWindow: 1_000_000,
+            maxOutputTokens: 128_000,
+            supportsImageInput: true,
+            reasoningEffort: { supported: true, values: ['low', 'medium', 'high'] }
+          },
+          {
+            id: 'local/text-only',
+            name: 'Text Only',
+            contextWindow: 32_000,
+            supportsImageInput: true
+          }
+        ]
+      }
+    })
+    const entries = buildConfiguredModelCatalog({
+      providers: [magpie],
+      frameworkId: 'open-science-agent',
+      frameworkEndpoints: ['chat-completions']
+    })
+    expect(entries).toEqual([
+      expect.objectContaining({
+        model: 'openai/gpt-5.4',
+        label: 'GPT-5.4',
+        selectable: true,
+        supportsImageInput: true,
+        metadata: expect.objectContaining({
+          contextWindow: 1_000_000,
+          maxOutputTokens: 128_000,
+          supportsImageInput: true,
+          reasoningEffort: { supported: true, values: ['low', 'medium', 'high'] }
+        })
+      }),
+      expect.objectContaining({
+        model: 'local/text-only',
+        label: 'Text Only',
+        selectable: true,
+        supportsImageInput: false,
+        metadata: expect.objectContaining({
+          contextWindow: 64_000,
+          supportsImageInput: false
+        })
+      })
+    ])
+  })
+
   it.each(['open-science-agent', 'opencode'] as const)(
     'marks a non-streaming Lab model unavailable to streaming framework %s',
     (frameworkId) => {

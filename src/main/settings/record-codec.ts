@@ -31,6 +31,8 @@ import {
   configuredProviderConnectionKind,
   isLocalProviderPresetId,
   isOfficialVendorId,
+  normalizeLocalModelReasoningOverrides,
+  resolveLocalModelCatalogOptions,
   recoverConfiguredProviderModels,
   resolveConfiguredProviderConnection,
   selectConfiguredModelId,
@@ -421,12 +423,25 @@ export const sanitizeProvider = (value: unknown): StoredProvider | undefined => 
     characterCount(model) <= PROVIDER_RESOURCE_LIMITS.modelIdCharacters
   )
     provider.model = model
+  const localPresetId =
+    type === 'custom' && isLocalProviderPresetId(value.localPresetId)
+      ? value.localPresetId
+      : undefined
+  const modelCatalog = decodeModelCatalog(
+    value.modelCatalog,
+    resolveLocalModelCatalogOptions(localPresetId)?.allowEmpty
+  )
   if (type === 'custom') {
-    if (isLocalProviderPresetId(value.localPresetId)) {
-      provider.localPresetId = value.localPresetId
-      const models = decodeLocalProviderModels(value.localModels)
+    if (localPresetId) {
+      provider.localPresetId = localPresetId
+      // Preserve an explicit empty list when sync confirms no models, avoiding fallback to a stale default.
+      const models = decodeLocalProviderModels(value.localModels, modelCatalog?.models.length === 0)
       if (models) {
-        provider.localModels = models
+        provider.localModels = normalizeLocalModelReasoningOverrides(
+          provider.localPresetId,
+          models,
+          modelCatalog !== undefined
+        )
         provider.model = selectConfiguredModelId(
           provider.model,
           models.map(({ id }) => id)
@@ -459,7 +474,6 @@ export const sanitizeProvider = (value: unknown): StoredProvider | undefined => 
   if (vendorId) provider.vendorId = vendorId
   if (region) provider.region = region
   if (fetchedModels && fetchedModels.length > 0) provider.fetchedModels = fetchedModels
-  const modelCatalog = decodeModelCatalog(value.modelCatalog)
   const modelCatalogStatus = decodeModelCatalogStatus(value.modelCatalogStatus)
   const catalogParameters = decodeCatalogParameters(value.catalogParameters)
   // Keep absent catalog fields absent so repeated saves do not appear to change the provider.

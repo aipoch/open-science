@@ -340,6 +340,7 @@ export function composeSessionPackageSurfaces({
   )
   const sessionPackageDesktop = createSessionPackageDesktop({
     sessionPackageService,
+    exportReceiptProfile: resolveConfigRoot(),
     translate,
     archiveCoordinator,
     applicationEvents,

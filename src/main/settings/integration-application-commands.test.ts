@@ -47,7 +47,8 @@ const expectedSkillChannels = [
   'settings:start-skill-marketplace-batch',
   'settings:import-skill-zip-batch',
   'settings:import-agent-home-skills',
-  'settings:export-skill'
+  'settings:export-skill',
+  'settings:organization-skill'
 ] as const
 
 const expectedConnectorChannels = [
@@ -217,7 +218,7 @@ describe('Settings integration application commands', () => {
     expect(settingsApprovalApplicationCommandGroup.commands.map((command) => command.name)).toEqual(
       expectedApprovalChannels
     )
-    expect(groups.reduce((count, group) => count + group.commands.length, 0)).toBe(45)
+    expect(groups.reduce((count, group) => count + group.commands.length, 0)).toBe(46)
     expect(router.dispatcher.commandNames()).toEqual([...expectedChannels].sort())
     expect(settingsChannels).toEqual(
       expect.arrayContaining([
@@ -226,12 +227,13 @@ describe('Settings integration application commands', () => {
         ...expectedApprovalChannels
       ])
     )
-    expect(integrationContracts).toHaveLength(44)
+    expect(integrationContracts).toHaveLength(45)
     expect(
       integrationContracts
         ?.filter(
           (contract) =>
             contract.channel !== 'settings:export-skill' &&
+            contract.channel !== 'settings:organization-skill' &&
             contract.channel !== 'settings:select-custom-server-template' &&
             contract.channel !== 'settings:export-custom-server-template' &&
             contract.channel !== 'settings:import-agent-home-skills' &&
@@ -936,4 +938,33 @@ it('imports selected Agent-home Skill sources through the existing desktop workf
     invocation([request], createElectronCallerContext(1))
   )
   expect(skillMethod('importAgentHomeSkills')).toHaveBeenCalledExactlyOnceWith(request)
+})
+
+it('routes organization Skill commands through the desktop workflow with caller lease cancellation', async () => {
+  const { dependencies, skillMethod } = createDependencies()
+  const router = createApplicationCommandRouter()
+  registerIntegrationSettingsApplicationCommands(router.registrar, dependencies)
+  const request = { action: 'categories' as const }
+  const connection = 'https://lab.example.test|org_one|user_one'
+  for (const caller of [createWebCallerContext('browser'), createTaskCallerContext()]) {
+    await expect(
+      router.dispatcher.invoke(
+        settingsIntegrationApplicationCommands.organizationSkill,
+        invocation([request, connection] as const, caller)
+      )
+    ).rejects.toThrow('desktop app')
+  }
+  const desktopInvocation = invocation(
+    [request, connection] as const,
+    createElectronCallerContext(1)
+  )
+  await router.dispatcher.invoke(
+    settingsIntegrationApplicationCommands.organizationSkill,
+    desktopInvocation
+  )
+  expect(skillMethod('executeOrganizationSkill')).toHaveBeenCalledExactlyOnceWith(
+    request,
+    connection,
+    desktopInvocation.callerLease.signal
+  )
 })

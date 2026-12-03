@@ -191,6 +191,7 @@ const agentPackageFailureSchema = z.enum([
   'requires-user',
   'content-changed',
   'export-review-expired',
+  'export-receipt-unconfirmed',
   'invalid-archive',
   'source-unavailable',
   'requires-update',
@@ -199,7 +200,7 @@ const agentPackageFailureSchema = z.enum([
   'fork-notebook-refused'
 ])
 
-const packageFileDigestSchema = z
+export const packageFileDigestSchema = z
   .object({ sizeBytes: z.number().int().nonnegative(), checksum })
   .strict()
 export type PackageFileDigest = z.infer<typeof packageFileDigestSchema>
@@ -210,7 +211,7 @@ const sensitiveExportBindingSchema = z.strictObject({
   sha256: checksum
 })
 const sensitiveExportDecision = z.enum(['approved', 'rejected'])
-const sensitiveExportDecisionSchema = sensitiveExportBindingSchema.extend({
+export const sensitiveExportDecisionSchema = sensitiveExportBindingSchema.extend({
   source: z.enum(['user_relay', 'desktop']),
   decision: sensitiveExportDecision
 })
@@ -282,6 +283,13 @@ export type PackageOperationSnapshot = {
 export const packageOperationRequestSchema = z
   .discriminatedUnion('action', [
     z.object({ action: z.literal('snapshot') }).strict(),
+    z
+      .strictObject({
+        action: z.literal('lookup-agent-operation'),
+        operationId: z.uuid().optional(),
+        correlationId: z.uuid().optional()
+      })
+      .refine(({ operationId, correlationId }) => Boolean(operationId || correlationId)),
     agentPackageOperationReferenceSchema
       .extend({
         action: z.literal('agent-export'),

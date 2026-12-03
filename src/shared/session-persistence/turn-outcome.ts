@@ -128,7 +128,9 @@ export const sanitizeTurnOutcome = (value: unknown): TurnOutcome | undefined => 
   if (value.kind === 'interrupted') {
     // Terminal commit exhaustion is deliberately live-only; never accept it from Session JSON.
     if (
-      (value.cause !== 'app-restart' && value.cause !== 'connection-lost') ||
+      (value.cause !== 'app-restart' &&
+        value.cause !== 'connection-lost' &&
+        value.cause !== 'notebook-authority-lost') ||
       value.recovery !== 'resume'
     )
       return undefined

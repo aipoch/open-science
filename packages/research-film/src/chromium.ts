@@ -12,7 +12,7 @@ import {
   type ResearchVideoResolution,
   type ResearchVideoStep
 } from './contracts.js'
-import { exportResearchVideoMp4, type VideoEncoderPaths } from './export-mp4.js'
+import { exportResearchVideoMp4, readFilmNarration, type VideoEncoderPaths } from './export-mp4.js'
 
 // Install only the browser for the pinned controller. Playwright's general CLI also installs
 // a video recorder binary; Film already owns the encoder and probe used for its output.
@@ -163,16 +163,10 @@ export async function renderFilmInChromium(
           researchVideoExportTimeout(request.resolution, duration)
         )
         const audio: unknown = await page.evaluate("window.VIDEO_ASSETS['mix.wav']")
-        const prefix = 'data:audio/wav;base64,'
-        if (
-          typeof audio !== 'string' ||
-          !audio.startsWith(prefix) ||
-          audio.length > 140 * 1024 * 1024
-        )
-          throw new Error('Invalid narration audio')
-        const audioPath = join(dirname(request.htmlPath), 'audio.wav')
+        const narration = readFilmNarration(audio)
+        const audioPath = join(dirname(request.htmlPath), narration.name)
         const outputPath = request.htmlPath + '.mp4'
-        await writeFile(audioPath, Buffer.from(audio.slice(prefix.length), 'base64'), {
+        await writeFile(audioPath, narration.bytes, {
           flag: 'wx',
           signal
         })

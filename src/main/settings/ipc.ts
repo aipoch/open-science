@@ -1,8 +1,9 @@
+import type { OrgSkillsRequest } from '../../shared/org-skills'
 import { readSourceLinkImage, readSourceLinkMetadata } from './source-link-metadata'
 import type { AddSkillSourceRequest, RemoveSkillSourceRequest } from '../../shared/skill-sources'
 import type { LabCheckRequest, SetLabServerRequest } from '../../shared/lab'
 import type { SettingsFileCommands } from './file-commands'
-import { callerContextForEvent } from '../caller-context'
+import { callerContextForEvent, requireDesktopCaller } from '../caller-context'
 import { callerLeaseForEvent } from '../caller-lifecycle'
 import type { PrivateDestinationRequest } from '../../shared/notebook-network-settings'
 import { ipcMainHandle } from '../ipc-handler-registry'
@@ -137,6 +138,17 @@ const registerSettingsIpcHandlers = ({
   listAppIconPreviews,
   fileCommands
 }: SettingsIpcOptions): void => {
+  ipcMainHandle(
+    'settings:organization-skill',
+    (event, request: OrgSkillsRequest, connection: string) => {
+      requireDesktopCaller(callerContextForEvent(event))
+      return workflows.skills.executeOrganizationSkill(
+        request,
+        connection,
+        callerLeaseForEvent(event).signal
+      )
+    }
+  )
   ipcMainHandle('settings:get-preflight', () => service.getPreflight())
   ipcMainHandle('settings:encryption-available', () => service.isEncryptionAvailable())
   ipcMainHandle('settings:npm-available', () => service.isNpmAvailable())

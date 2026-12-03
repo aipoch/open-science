@@ -280,6 +280,56 @@ describe('useFollowScrollBottom', () => {
     expect(viewport.scrollTop).toBe(1600)
   })
 
+  it('skips geometry reads far from the bottom and resumes when the content end comes near', () => {
+    stubResizeObserver()
+    let report: ((far: boolean) => void) | undefined
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(callback: IntersectionObserverCallback) {
+          report = (far) =>
+            callback(
+              [{ isIntersecting: far } as IntersectionObserverEntry],
+              {} as IntersectionObserver
+            )
+        }
+        observe = vi.fn()
+        disconnect = vi.fn()
+      }
+    )
+    const onFollowingChange = vi.fn()
+    render(<Harness enabled contentHeight={3000} options={{ onFollowingChange }} />)
+    const viewport = screen.getByTestId('viewport')
+    let reads = 0
+    const geometry = { clientHeight: 400, scrollHeight: 3000, scrollTop: 2600 }
+    for (const key of Object.keys(geometry) as (keyof typeof geometry)[]) {
+      Object.defineProperty(viewport, key, {
+        configurable: true,
+        get: () => {
+          reads++
+          return geometry[key]
+        },
+        set: (value: number) => {
+          geometry[key] = value
+        }
+      })
+    }
+
+    fireEvent.scroll(viewport)
+    geometry.scrollTop = 200
+    fireEvent.scroll(viewport)
+    expect(onFollowingChange.mock.calls).toEqual([[false]])
+    report?.(true)
+    reads = 0
+    fireEvent.scroll(viewport)
+    fireEvent.scroll(viewport)
+    expect(reads).toBe(0)
+
+    geometry.scrollTop = 2600
+    report?.(false)
+    expect(onFollowingChange.mock.calls).toEqual([[false], [true]])
+  })
+
   it('does not chase content while follow is disabled', () => {
     const view = render(<Harness enabled={false} contentHeight={1000} />)
     const viewport = screen.getByTestId('viewport')

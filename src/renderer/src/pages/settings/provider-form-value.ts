@@ -21,6 +21,7 @@ import {
   publishedManualProviderContextWindow,
   resolveConfiguredProviderConnection,
   selectConfiguredModelId,
+  resolveLocalModelCatalogOptions,
   supportsConfiguredProviderModelList,
   validCloudflareAccountId,
   validCloudflareGatewayId,
@@ -28,6 +29,7 @@ import {
   type LocalModelPreset,
   type LocalProviderPresetId,
   type ManualProviderConnection,
+  type CatalogModel,
   type CatalogSnapshot,
   type ModelProtocol,
   OFFICIAL_VENDORS,
@@ -98,6 +100,8 @@ export type ProviderFormValue = {
   manualConnection?: ManualProviderConnection
   localPresetId?: LocalProviderPresetId
   localModels?: ProviderModelFormRow[]
+  // Last synced catalog for local model rows so synced entries remain identifiable after endpoint or key edits.
+  syncedLocalModels?: readonly CatalogModel[]
   manualModels?: ProviderModelFormRow[]
   // Plaintext only while the user is typing a new key; empty means "keep the stored key".
   key: string
@@ -247,7 +251,9 @@ export function cloudModelRoutePatch(
       !previousPresets.includes(row.id.trim()) ||
       row.displayName ||
       row.contextWindow ||
-      row.reasoningEffortPreset !== 'unsupported'
+      row.maxOutputTokens ||
+      (row.reasoningEffortPreset !== undefined && row.reasoningEffortPreset !== 'unsupported') ||
+      row.supportsImageInput !== undefined
   )
   const presets: ProviderModelFormRow[] = []
   let availableRows = PROVIDER_MODEL_LIMIT - retained.length
@@ -389,11 +395,24 @@ const positiveWholeNumberError = (value: string): boolean => {
   return !Number.isSafeInteger(number) || number <= 0
 }
 
+export const hasConfirmedEmptyLocalModelList = (
+  value: ProviderFormValue,
+  catalog: CatalogSnapshot | undefined
+): boolean =>
+  value.type === 'custom' &&
+  value.localModels?.length === 0 &&
+  catalog?.models.length === 0 &&
+  resolveLocalModelCatalogOptions(value.localPresetId)?.allowEmpty === true
+
 // Computes required-field errors for a draft. On edit, an already-stored key satisfies the key
 // requirement, so the user can leave the key blank to keep it.
 export const getProviderFormErrors = (
   value: ProviderFormValue,
-  options: { hasStoredKey?: boolean; modelCatalog?: CatalogSnapshot } = {}
+  options: {
+    hasStoredKey?: boolean
+    modelCatalog?: CatalogSnapshot
+    allowEmptyLocalModels?: boolean
+  } = {}
 ): ProviderFormErrors => {
   const errors: ProviderFormErrors = {}
   const rows = value.manualModels ?? (value.localPresetId ? (value.localModels ?? []) : undefined)
@@ -435,10 +454,13 @@ export const getProviderFormErrors = (
   }
   if (rows) {
     const ids = rows.map(({ id }) => id.trim())
-    if (!ids.length || ids.some((id) => !id)) errors.model = 'Model is required.'
+    if ((!ids.length && !options.allowEmptyLocalModels) || ids.some((id) => !id))
+      errors.model = 'Model is required.'
     else if (new Set(ids).size !== ids.length) errors.model = 'Model IDs must be unique.'
     if (rows.some(({ contextWindow }) => positiveWholeNumberError(contextWindow)))
       errors.contextWindow = 'Context window must be a positive whole number of tokens.'
+    if (rows.some(({ maxOutputTokens }) => positiveWholeNumberError(maxOutputTokens)))
+      errors.maxOutputTokens = 'Maximum output tokens must be a positive whole number of tokens.'
   }
   if (
     !rows &&
@@ -635,6 +657,7 @@ export const providerKindPatch = (
     manualConnection: undefined,
     localPresetId: undefined,
     localModels: undefined,
+    syncedLocalModels: undefined,
     manualModels: undefined,
     vendorId: undefined,
     region: undefined,

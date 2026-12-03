@@ -23,6 +23,7 @@ export type PdfTranslationDocumentState =
       document: PDFDocumentProxy
       pages: readonly PdfTranslationPageGeometry[]
       originalUnitCount: number
+      navigationOmitted?: boolean
       retainedUnitIds: readonly string[]
       unchangedLayoutUnitIds?: readonly string[]
       sourcePageNumbers?: readonly number[]

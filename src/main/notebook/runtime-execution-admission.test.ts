@@ -63,6 +63,24 @@ it('retains the ordering marker after an explicit branchless reproduction recove
   expect(chat.refusalWasContinued).toBe(false)
 })
 
+it('keeps a manual stop branch-bound across failed preparations', () => {
+  const owner = new NotebookExecutionIntentOwner()
+  const scope = { projectId: 'p', sessionId: 's', messageBranchId: 'original' }
+  const intent = owner.create(scope)
+  intent.prepareUserExecution()
+  intent.abandonUserExecution()
+  const abandonedId = intent.refusalId
+
+  owner.block(scope, 'manual-release')
+  expect(intent.refusalId).not.toBe(abandonedId)
+  expect(intent.acceptsHumanSubmissionFrom('revision')).toBe(false)
+
+  const retry = owner.create(scope)
+  retry.prepareUserExecution(undefined, intent)
+  retry.abandonUserExecution()
+  expect(retry.acceptsHumanSubmissionFrom('revision')).toBe(false)
+})
+
 it('retains the conversation branch when a late binding overlaps a manual release', () => {
   const owner = new NotebookExecutionIntentOwner()
   const session = { projectId: 'p', sessionId: 's' }

@@ -1,8 +1,80 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { execFile } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { OpenScienceApiError } from './index.mjs'
+import { verifyServiceConfigRoot } from './runtime-control.mjs'
+import {
+  assertServiceVersion,
+  authenticatedBackendVersion,
+  observeCliInstallation
+} from './upgrade-diagnostics.mjs'
 
 const cliPath = fileURLToPath(new URL('./cli.mjs', import.meta.url))
+
+export const authenticatedSessionUrl = async (client, request, options) => {
+  const url = new URL('/', client.baseUrl)
+  if (
+    !client.configRoot ||
+    url.protocol !== 'http:' ||
+    url.hostname !== '127.0.0.1' ||
+    url.username ||
+    url.password ||
+    !client.token
+  ) {
+    throw new OpenScienceApiError('Opening a Session requires a local Profile connection.', {
+      code: 'browser_unavailable'
+    })
+  }
+  const health = await client.health(options)
+  try {
+    await verifyServiceConfigRoot(client.configRoot, health.configRoot)
+  } catch {
+    throw new OpenScienceApiError('The running service could not confirm this Profile.', {
+      code: 'service_identity_unverified'
+    })
+  }
+  const installation = options?.installation ?? (await observeCliInstallation())
+  const profile = client.configRoot
+  const backendVersion = authenticatedBackendVersion(health)
+  assertServiceVersion({ profile, backendVersion, installation })
+  const missingCapability = () => {
+    const message =
+      'The selected service does not provide the Session browser capability. Check the selected installation and restart the matching backend when safe.'
+    return Object.assign(new Error(message), {
+      code: 'session_browser_capability_missing',
+      details: {
+        code: 'session_browser_capability_missing',
+        category: 'deployment',
+        profile,
+        message,
+        requiresUser: true,
+        retryable: false,
+        next: [{ action: 'get_service_status' }],
+        backendVersion,
+        installationVersion: installation.version
+      }
+    })
+  }
+  if (health.rpcProtocolVersion !== undefined && health.rpcProtocolVersion !== 1)
+    throw missingCapability()
+  let target
+  try {
+    target = await client.getSessionUrl(request, options)
+  } catch (error) {
+    if (error?.status === 404 && (!error.code || error.code === 'not_found'))
+      throw missingCapability()
+    throw error
+  }
+  if (target.projectId !== request.projectId || target.sessionId !== request.sessionId)
+    throw new OpenScienceApiError('The service returned a different Project or Session.', {
+      code: 'state_conflict'
+    })
+  url.searchParams.set('token', client.token)
+  url.searchParams.set('project', target.projectId)
+  url.searchParams.set('session', target.sessionId)
+  options?.signal?.throwIfAborted()
+  return url
+}
 
 export const openBrowser = (url) => {
   const [command, args] =
@@ -16,7 +88,13 @@ export const openBrowser = (url) => {
   })
 }
 
-export const providerTerminalAction = (profile, draft, providerId, { protocol, endpoint }) => {
+export const providerTerminalAction = (
+  profile,
+  draft,
+  providerId,
+  { protocol, endpoint },
+  handoffId
+) => {
   const argv = [
     cliPath,
     'provider',
@@ -26,9 +104,10 @@ export const providerTerminalAction = (profile, draft, providerId, { protocol, e
     protocol,
     // The draft has no secrets. Encoding avoids shell interpretation of model names and URLs.
     '--draft',
-    Buffer.from(JSON.stringify({ ...draft, expectedEndpoint: endpoint }), 'utf8').toString(
-      'base64url'
-    ),
+    Buffer.from(
+      JSON.stringify({ ...draft, expectedEndpoint: endpoint, handoffId }),
+      'utf8'
+    ).toString('base64url'),
     '--profile',
     profile
   ]
@@ -43,7 +122,73 @@ export const providerTerminalAction = (profile, draft, providerId, { protocol, e
     shell: windows ? 'powershell' : 'posix',
     command: `${windows ? '& ' : ''}${[process.execPath, ...argv].map(quote).join(' ')}`,
     target: { profile, ...draft, providerId, protocol, endpoint },
-    verify: { action: 'list_providers', arguments: { framework: draft.framework } }
+    verify: { action: 'list_providers', arguments: { framework: draft.framework } },
+    ...(handoffId ? { handoffId } : {})
+  }
+}
+
+export const computeHostKeyRecovery = (
+  code,
+  { sshAlias, username, port, providerId } = {},
+  { afterVerification }
+) => {
+  if (code !== 'host_key_unknown' && code !== 'host_key_changed') return undefined
+  const instructions = [
+    ...(code === 'host_key_changed'
+      ? ['Confirm the key rotation with the server administrator before updating known_hosts.']
+      : []),
+    'Get the expected SHA-256 fingerprint for the offered key type from a trusted server console or administrator.',
+    'Compare it with the fingerprint shown by SSH in your terminal for the same address or alias and port. Confirm trust only if they match.'
+  ]
+  // Only build a copyable command from known, shell-safe target fields. Retain the alias so
+  // OpenSSH uses the same Host entry, including HostKeyAlias and UserKnownHostsFile.
+  const ssh = [
+    '-o',
+    'StrictHostKeyChecking=ask',
+    '-o',
+    'PreferredAuthentications=none',
+    '-o',
+    'ControlMaster=no',
+    '-o',
+    'ControlPath=none'
+  ]
+  const knownTarget =
+    typeof sshAlias === 'string' &&
+    /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/u.test(sshAlias) &&
+    Number.isInteger(port) &&
+    port >= 1 &&
+    port <= 65535 &&
+    (username === undefined ||
+      (typeof username === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,255}$/u.test(username)))
+  const terminal = knownTarget
+    ? {
+        executable: 'ssh',
+        argv: [...ssh, '-p', String(port), ...(username ? ['-l', username] : []), sshAlias]
+      }
+    : undefined
+  if (!terminal && providerId)
+    instructions.push(
+      'Find the matching host in list_compute_hosts and use its SSH alias and effective port.'
+    )
+  if (terminal)
+    instructions.push(
+      'This SSH command checks the host key without trying password authentication. Permission denied afterward is expected.'
+    )
+  instructions.push(
+    afterVerification.newHandoff
+      ? 'After the user confirms trust, request a new handoff with fresh handoffId and operationId. For an existing host, re-read its current revision.'
+      : 'After the user confirms trust, test the same Compute Host again.'
+  )
+  return {
+    code,
+    action: 'verify_ssh_host_key',
+    owner: 'user',
+    requiresUser: true,
+    retryable: false,
+    message: instructions.join(' '),
+    ...(terminal ? { terminal } : {}),
+    ...(!terminal && providerId ? { discovery: { action: 'list_compute_hosts', providerId } } : {}),
+    afterVerification
   }
 }
 

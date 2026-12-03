@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { SETTINGS_FILE_VERSION } from '../../shared/settings-runtime'
 import type { AgentFrameworkId } from '../agent-framework'
+import { codexFramework } from '../agent-framework/codex'
 import { opencodeTransportProviderId } from '../agent-framework/opencode'
 import type { ProviderRuntimeTarget } from './provider-accounts'
 import type { ResolvedProvider } from './provider-env'
@@ -587,6 +588,40 @@ describe('BackendRoutePlanner provider candidates', () => {
         reasoningEfforts: ['low', 'high', 'xhigh', 'max']
       }
     ])
+  })
+
+  it('writes all exact local efforts and the chosen default to the Codex model catalog', () => {
+    const provider = makeStoredProvider({
+      localPresetId: 'magpie',
+      apiEndpoints: ['responses']
+    })
+    const exactValues = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+    const target = makeTarget(provider, {
+      reasoningEffortProfile: {
+        supported: true,
+        slots: ['low', 'medium', 'high', 'xhigh', 'max'],
+        exactValues
+      }
+    })
+    const plan = makePlanner().planBackend({
+      settings: makeSettings(provider),
+      target,
+      frameworkId: 'codex',
+      effortIntent: 'model:minimal',
+      conversationSkillImportEnabled: true
+    })
+    const config = codexFramework.prepareModelConfig(target.provider, {
+      storageRoot: '/data',
+      executablePath: '/runtime/codex-acp',
+      reasoningEffort: plan.sessionEffort,
+      reasoningEfforts: plan.supportedReasoningEfforts
+    })
+    const { model_catalog_json } = JSON.parse(config.env?.CODEX_CONFIG ?? '')
+    const file = config.configFiles?.find(({ path }) => path === model_catalog_json)
+    expect(JSON.parse(file?.content ?? '').models[0]).toMatchObject({
+      default_reasoning_level: 'minimal',
+      supported_reasoning_levels: exactValues.map((effort) => expect.objectContaining({ effort }))
+    })
   })
 
   it('registers opaque third-party Claude model ids through identity overrides', () => {

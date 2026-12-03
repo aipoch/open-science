@@ -107,7 +107,7 @@ const createHarness = (path: (typeof paths)[number]): HandoverHarness => {
         mcpEntryPath: '/app/main.js',
         getRpcConnection: async ({ sessionId }) => {
           await beforeSkill?.()
-          return capture(rpc.issueSkillImportConnection(sessionId))
+          return capture(rpc.issueSkillImportConnection(sessionId, { replaceExisting: false }))
         },
         registerSessionAlias: (alias, sessionId) => rpc.registerSessionAlias(alias, sessionId),
         releaseSessionCapabilities
@@ -308,6 +308,21 @@ it('restores the committed Plan HTTP route and RPC credential when replacement p
   expect((await call(connections[0])).status).toBe(401)
   expect((await call(connections[2])).status).not.toBe(401)
   owner.revokeSession('session')
+})
+
+it('keeps newer pending Skill imports and other Sessions valid through overlapping commits', async () => {
+  const { rpc } = createHarness(paths[0])
+  const other = await rpc.issueSkillImportConnection('other-session')
+  const first = await rpc.issueSkillImportConnection('session', { replaceExisting: false })
+  const second = await rpc.issueSkillImportConnection('session', { replaceExisting: false })
+  first.commit()
+  // This discovery method returns 403 for an authenticated, import-only credential.
+  expect((await call(second)).status).toBe(403)
+  second.commit()
+  first.commit()
+  await expectRevoked([first])
+  expect((await call(second)).status).toBe(403)
+  expect((await call(other)).status).toBe(403)
 })
 
 it('rejects partial ownership before removing any current capability or invoking Session cleanup', async () => {
