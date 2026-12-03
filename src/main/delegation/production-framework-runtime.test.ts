@@ -2777,3 +2777,125 @@ it('keeps Codex Attempts with extra Skill roots out of the shared runtime', asyn
     await rm(dataRoot, { recursive: true, force: true })
   }
 })
+
+it.each(['provider', 'catalog'] as const)(
+  'starts a new pooled process when the %s launch input changes',
+  async (changed) => {
+    const dataRoot = await mkdtemp(join(tmpdir(), 'delegated-pooled-launch-key-'))
+    const sourceAgent = join(dataRoot, 'pi-source', 'agent')
+    await mkdir(sourceAgent, { recursive: true })
+    await writeFile(join(sourceAgent, 'models.json'), '{"models":["a"]}')
+    const piBackend = (providerUrl: string): ResolvedAgentBackend => ({
+      framework: getAgentFramework('pi'),
+      executablePath: '/pi-acp.js',
+      env: { HOME: join(dataRoot, 'pi-source') },
+      args: [
+        '--agent-dir',
+        sourceAgent,
+        '--session-dir',
+        join(dataRoot, 'pi-source', 'sessions'),
+        '--no-delegation'
+      ],
+      providerConfiguration: {
+        providerId: 'openai',
+        apiType: 'openai',
+        baseUrl: providerUrl,
+        headers: {}
+      }
+    })
+    let runtimeCreations = 0
+    let sessionCount = 0
+    const spy = vi.spyOn(runtimeComposition, 'createAcpRuntime').mockImplementation((options) => {
+      runtimeCreations += 1
+      return {
+        createSession: async () => {
+          sessionCount += 1
+          return { sessionId: `pooled-key-${sessionCount}` }
+        },
+        sendAppContinuation: async (request: { sessionId: string }) => {
+          options.delegateSessions
+            ?.lookup(request.sessionId)
+            ?.callbacks?.onProviderPromptAccepted?.(request.sessionId)
+          return { stopReason: 'end_turn' }
+        },
+        deleteSession: async () => undefined,
+        cancelPrompt: async () => undefined,
+        setPermissionProfile: async () => undefined,
+        respondToPermission: async () => undefined,
+        respondTaskPermission: async () => false,
+        shutdownForQuit: async () => ({ reaped: true })
+      } as never
+    })
+    try {
+      const frameworks = createProductionDelegatedFrameworkRuntime({
+        capacity: 2,
+        dataRoot,
+        shareDelegateRuntimes: true,
+        runtime: { settingsService: {} } as never,
+        notebookRpcServer: () =>
+          ({
+            issueDelegatedNotebookConnection: async () => ({
+              endpoint: 'http://127.0.0.1:1',
+              token: `pooled-key-notebook-${Math.random()}`,
+              release: () => undefined,
+              revoke: async () => undefined
+            })
+          }) as never,
+        readSession: async () => delegatedSession('pi')
+      })
+      const selected = await frameworks.forSession(session('pi'))
+      const reservation = await selected.execution.reserve(2)
+      const attempt = async (
+        executionBackend: ResolvedAgentBackend,
+        attemptId: string,
+        slotId: string
+      ): Promise<RunningDelegateExecution> => {
+        const workspace = join(dataRoot, attemptId)
+        await mkdir(workspace, { recursive: true })
+        return selected.execution.run(
+          {
+            session: { projectId: 'project-1', sessionId: 'session-pi' },
+            frameId: 'child-frame',
+            attemptId,
+            runtimeSegmentId: `segment-${attemptId}`,
+            executionModel: {
+              frameworkId: 'pi',
+              providerId: 'provider',
+              backendId: 'pi:provider',
+              modelRoute: 'pi',
+              model: 'admitted-model',
+              reasoningEffort: 'default'
+            },
+            executionBackend,
+            task: 'Investigate',
+            inputs: [],
+            workspaceCwd: workspace,
+            continuation: false
+          },
+          slotId
+        )
+      }
+      const first = await attempt(
+        piBackend('http://127.0.0.1:1/v1'),
+        'pooled-key-a',
+        reservation.slotIds[0]
+      )
+      await expect(first.completion).resolves.toMatchObject({ status: 'completed' })
+      if (changed === 'catalog') {
+        await writeFile(join(sourceAgent, 'models.json'), '{"models":["b"]}')
+      }
+      const second = await attempt(
+        piBackend(changed === 'provider' ? 'http://127.0.0.1:2/v1' : 'http://127.0.0.1:1/v1'),
+        'pooled-key-b',
+        reservation.slotIds[1]
+      )
+      await expect(second.completion).resolves.toMatchObject({ status: 'completed' })
+      // The second Attempt must not attach to the process started with the stale launch input.
+      expect(runtimeCreations).toBe(2)
+      await frameworks.shutdown()
+    } finally {
+      spy.mockRestore()
+      await rm(dataRoot, { recursive: true, force: true })
+    }
+  }
+)

@@ -5,7 +5,7 @@ import { resolveEffectiveSpecialistSkills } from '@aipoch/specialists'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-constants'
 import { DelegatedProcessOwnership } from './process-ownership'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
-import { chmod, lstat, mkdir, readdir, rm } from 'node:fs/promises'
+import { chmod, lstat, mkdir, readdir, readFile, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { filterSpecialistConnectorSkills } from '../../shared/specialist'
 import {
@@ -149,7 +149,8 @@ const canonicalSessionOptions = (value: unknown): unknown => {
 const sharedDelegateRuntimeKey = (
   backend: ResolvedAgentBackend,
   session: Readonly<{ projectId: string; sessionId: string }>,
-  specialist?: SharedSpecialistScope
+  specialist?: SharedSpecialistScope,
+  launchFiles: ReadonlyArray<readonly [string, string]> = []
 ): string => {
   const args = backend.args ?? []
   // prepareOpenCodeRuntime replaces the 1.x usage listener with a pool-owned one.
@@ -174,12 +175,19 @@ const sharedDelegateRuntimeKey = (
         env: processEnv.sort(([left], [right]) => left.localeCompare(right)),
         ownsUsageListener,
         backendId: backend.backendId,
+        providerId: backend.providerId,
         modelRoute: backend.modelRoute,
         sessionModel: backend.sessionModel,
+        // Initialize-time launch inputs: a pooled process keeps the credential, provider route and
+        // transport it was started with, so any change must start a fresh process.
+        authentication: backend.authentication ?? null,
+        providerConfiguration: backend.providerConfiguration ?? null,
+        codexSubscriptionTransport: backend.codexSubscriptionTransport ?? null,
         sessionOptions: canonicalSessionOptions(backend.sessionOptions ?? {}),
         proxyEnvironmentMode: backend.proxyEnvironmentMode,
         majorVersion: backend.opencodeMajorVersion,
         files: (backend.opencodeConfigFiles ?? []).map((file) => [file.path, file.content]),
+        launchFiles,
         projectId: session.projectId,
         sessionId: session.sessionId,
         ...(specialist
@@ -196,6 +204,18 @@ const sharedDelegateRuntimeKey = (
       })
     )
     .digest('hex')
+}
+
+// Pi reads its model catalog from the admitted agent directory, which the pool copies once into its
+// shared home. Key on that file's content so a changed catalog never reuses a stale process.
+const piLaunchFiles = async (
+  backend: ResolvedAgentBackend
+): Promise<ReadonlyArray<readonly [string, string]>> => {
+  const args = backend.args ?? []
+  const agentDirectory = args[0] === '--agent-dir' ? args[1] : undefined
+  if (!agentDirectory) return []
+  const models = join(agentDirectory, 'models.json')
+  return [[models, await readFile(models, 'utf8')]]
 }
 const withDelegatedChildContext = (backend: ResolvedAgentBackend): ResolvedAgentBackend => ({
   ...backend,
@@ -614,7 +634,12 @@ const createProductionDelegatedFrameworkRuntime = (
             backend.sessionOptions.additionalDirectories.length > 0
           const sharedRuntimeKey =
             shareableFramework && options.shareDelegateRuntimes === true && !extraRootsBlockSharing
-              ? sharedDelegateRuntimeKey(backend, input.session, specialistScope)
+              ? sharedDelegateRuntimeKey(
+                  backend,
+                  input.session,
+                  specialistScope,
+                  frameworkId === 'pi' ? await piLaunchFiles(backend) : []
+                )
               : undefined
           const sharedConfig = sharedRuntimeKey
             ? {
