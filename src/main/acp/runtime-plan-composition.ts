@@ -771,6 +771,7 @@ const composeAcpRuntimePlanWorkflow = (
             )
           }
         : undefined
+    const sessionScope = { projectId: input.projectId, sessionId: input.sessionId }
     let feedbackIntent: NotebookExecutionIntent | undefined
     const captureFeedbackOrigin = (record?: PersistedChatSession): void => {
       beforeFeedbackPersist?.()
@@ -780,11 +781,7 @@ const composeAcpRuntimePlanWorkflow = (
       const branchId = graph.frames.find(({ id }) => id === graph.activeFrameId)?.activeBranchId
       if (!branchId || !resolveActiveConversationMessages(graph).some(({ id }) => id === origin))
         return
-      const scope = {
-        projectId: input.projectId,
-        sessionId: input.sessionId,
-        messageBranchId: branchId
-      }
+      const scope = { ...sessionScope, messageBranchId: branchId }
       const intent = options.notebook.resolveExecutionIntent(scope, origin)
       if (
         intent?.scope.messageBranchId === branchId &&
@@ -828,12 +825,12 @@ const composeAcpRuntimePlanWorkflow = (
     if (
       'message' in result &&
       feedbackIntent &&
-      result.message.responseToMessageId === current.originatingPromptMessageId
+      result.message.responseToMessageId === current.originatingPromptMessageId &&
+      options.notebook?.currentExecutionIntent?.(sessionScope) === feedbackIntent
     ) {
       options.notebook?.rememberExecutionIntent?.(
         {
-          projectId: input.projectId,
-          sessionId: input.sessionId,
+          ...sessionScope,
           messageBranchId: feedbackIntent.scope.messageBranchId,
           restrictToMessageBranch: true
         },

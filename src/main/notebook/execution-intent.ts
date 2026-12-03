@@ -459,10 +459,12 @@ export class NotebookExecutionIntentOwner {
     const origin = [scope.projectId, scope.sessionId, promptMessageId]
     const branchKey = scope.messageBranchId && JSON.stringify([...origin, scope.messageBranchId])
     // Re-admission of the same feedback must not export its grant into other branches.
-    if (branchKey && this.origins.get(branchKey)?.deref() === intent) return
     if (scope.restrictToMessageBranch && !branchKey) return
     this.register(scope, intent)
-    const key = (scope.restrictToMessageBranch && branchKey) || JSON.stringify(origin)
+    const key =
+      branchKey && (scope.restrictToMessageBranch || this.origins.has(branchKey))
+        ? branchKey
+        : JSON.stringify(origin)
     const previous = this.origins.get(key)
     if (previous?.deref() === intent) return
     if (previous) this.collectedOrigins.unregister(previous)
