@@ -963,6 +963,34 @@ test('commits supplemental files and Markdown only after confirming the package 
     attachmentId: files.find((f) => f.name === 'measurements.csv')!.id
   })
   expect(data.content).toBe('value\n43')
+
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  const banner = page.getByRole('region', { name: 'Science package attachments', exact: true })
+  await expect(banner).toHaveCount(0)
+  await page.evaluate((projectId) => {
+    void window.api.sessions.importPackage({ projectId })
+  }, projectId)
+  const importing = page.getByRole('dialog', { name: 'Import Session package', exact: true })
+  await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
+
+  const toggle = banner.getByRole('button', { name: 'Science package attachments', exact: true })
+  const noteFile = banner.getByRole('button', { name: 'attachment.md', exact: true })
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  await expect(banner.getByText('Uncategorized', { exact: true })).toBeVisible()
+  await expect(banner.getByRole('button', { name: 'measurements.csv', exact: true })).toBeVisible()
+  await expect(banner.getByText('Supplemental methods', { exact: true })).toHaveCount(0)
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(noteFile).toBeHidden()
+  await toggle.click()
+  await noteFile.click()
+  await expect(
+    page.locator('#right-panel').getByText('Supplemental methods', { exact: true })
+  ).toBeVisible()
+
+  await page.getByRole('button', { name: 'Fork to continue', exact: true }).click()
+  await expect(page.getByRole('textbox', { name: 'Ask anything' })).toBeVisible()
+  await expect(banner).toHaveCount(0)
 })
 
 test('pages through a large pending Markdown attachment and preserves the bytes around an edit', async ({

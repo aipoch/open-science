@@ -91,6 +91,7 @@ import type { GoToTranscriptIntent, ReviewWithChecks } from '../../../../shared/
 import { isHumanUserMessage } from '../../../../shared/session-persistence'
 import { sessionUsageMessages } from '../../../../shared/session-usage'
 import { EmptyConversationBanner } from './EmptyConversationBanner'
+import { PackageAttachmentBanner } from './PackageAttachmentBanner'
 import { HandoffLifecycleStatus } from './HandoffLifecycleStatus'
 import { HistoricalTurnOutcome, type TurnOutcomeActions } from './TurnOutcomeNotice'
 import { WorkspaceActivityGroup } from './WorkspaceActivityGroup'
@@ -1803,6 +1804,12 @@ const WorkspaceMessageScrollerImpl = ({
           onChange={onScrollFollowingChange}
           onScrollStateChange={handleScrollStateChange}
         />
+        {activeSession?.packageOrigin && (
+          <PackageAttachmentBanner
+            projectId={activeSession.projectId}
+            sessionId={activeSession.id}
+          />
+        )}
         <MessageScroller className="relative min-h-0 flex-1 bg-bg-10">
           <AnnotationMessageReveal
             target={
