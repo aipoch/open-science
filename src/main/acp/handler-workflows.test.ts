@@ -148,6 +148,7 @@ const createHarness = (
       hasLiveSession,
       captureSessionBackend,
       resumeSession,
+      resetSessionContext: vi.fn(),
       startPrompt,
       getLatestUserPrompt: vi.fn(),
       startContinuation,

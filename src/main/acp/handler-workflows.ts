@@ -1,3 +1,5 @@
+import { CodexSessionProviderMismatchError } from './session-resume-policy'
+import { parseCodexSessionProviderMismatchParameters } from '../../shared/application-command-contract'
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 
@@ -7,6 +9,7 @@ import type {
   AcpCreateSessionRequest,
   AcpCreateSessionResponse,
   AcpPromptRequest,
+  AcpResetSessionContextRequest,
   AcpResumeSessionRequest,
   AcpRuntimeState,
   AcpSaveAsSkillRequest
@@ -47,6 +50,13 @@ type AcpHandlerWorkflowRuntime = {
   hasLiveSession(projectId: string, sessionId: string): boolean
   captureSessionBackend(sessionId: string): AcpBackendGenerationView | undefined
   resumeSession(request: AcpResumeSessionRequest): Promise<AcpCreateSessionResponse>
+  resetSessionContext(
+    request: AcpResumeSessionRequest,
+    persistAttachment?: (
+      attached: AcpCreateSessionResponse,
+      destination: string | undefined
+    ) => Promise<void>
+  ): Promise<AcpCreateSessionResponse>
   startPrompt(request: AcpPromptRequest): Promise<void>
   getLatestUserPrompt(sessionId: string, promptMessageId: string): AcpPromptRequest | undefined
   startContinuation(request: AcpPromptRequest): Promise<void>
@@ -76,6 +86,7 @@ type SessionArchiveAvailability = {
 type AcpHandlerWorkflows = {
   createSession(request: AcpCreateSessionRequest): Promise<AcpCreateSessionResponse>
   resumeSession(request: AcpResumeSessionRequest): Promise<AcpCreateSessionResponse>
+  resetSessionContext(request: AcpResetSessionContextRequest): Promise<AcpCreateSessionResponse>
   continueInterruptedTurn(request: AcpContinueInterruptedTurnRequest): Promise<AcpRuntimeState>
   saveAsSkill(request: AcpSaveAsSkillRequest): Promise<AcpRuntimeState>
   sendPrompt(request: AcpPromptRequest): Promise<AcpRuntimeState>
@@ -87,7 +98,8 @@ type InterruptedTurnSessionSource = {
   completeRuntimeAttachment?(
     projectId: string,
     sessionId: string,
-    attached: AcpCreateSessionResponse
+    attached: AcpCreateSessionResponse,
+    confirmedHistoryReplay?: { destination: string | undefined }
   ): Promise<void>
 }
 
@@ -245,6 +257,20 @@ const resumeSessionHash = (sessionId: string): string =>
 
 const resumeErrorDiagnosticFields = (error: unknown): Record<string, unknown> => {
   const fields: Record<string, unknown> = diagnosticErrorFields(error)
+  if (error instanceof CodexSessionProviderMismatchError) {
+    const mismatch = parseCodexSessionProviderMismatchParameters(error.parameters)
+    const facts = error.diagnostic
+    return {
+      configuredTransport: facts?.configuredTransport,
+      codexAutoUseHttps: facts?.codexAutoUseHttps,
+      effectiveProviderId: mismatch?.currentProvider,
+      savedProviderId: mismatch?.savedProvider,
+      codexCliVersion: facts?.codexCliVersion,
+      codexAcpVersion: facts?.codexAcpVersion,
+      policyDisposition: 'authoritative',
+      policyReason: 'codex-provider-mismatch'
+    }
+  }
   if (typeof error !== 'object' || error === null) return fields
 
   const code = safeRead(error, 'code')
@@ -348,6 +374,18 @@ const createAcpHandlerWorkflows = (
       })
       throw error
     }
+  },
+
+  async resetSessionContext(request): Promise<AcpCreateSessionResponse> {
+    const { persistAttachment, ...reset } = request
+    if (persistAttachment !== true) return runtime.resetSessionContext(reset)
+
+    const { projectId, sessionId } = reset
+    const complete = interruptedTurnSessions?.completeRuntimeAttachment
+    if (!projectId || !complete) throw new Error('Session attachment persistence is unavailable.')
+    return runtime.resetSessionContext(reset, (attached, destination) =>
+      complete(projectId, sessionId, attached, { destination })
+    )
   },
 
   async continueInterruptedTurn(request): Promise<AcpRuntimeState> {

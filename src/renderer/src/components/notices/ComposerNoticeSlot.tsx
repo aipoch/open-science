@@ -1,3 +1,4 @@
+import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { providerErrorExcerpt } from '@aipoch/providers/errors'
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -14,6 +15,7 @@ import { Notice, NoticeDiagnostics, type NoticeProps } from '@/components/notice
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
+import { useSettingsStore } from '@/stores/settings-store'
 import {
   formatNoticeDiagnostics,
   noticePresentation,
@@ -81,6 +83,11 @@ const ComposerFailureNoticeSlot = ({
   primaryButton?: NoticeProps['primaryButton']
 }): React.JSX.Element | null => {
   const { t } = useTranslation()
+  const agentFrameworkId = useSettingsStore((state) =>
+    state.isLoaded ? state.agentFrameworkId : undefined
+  )
+  const presentationFor = (notice: ComposerNotice): ReturnType<typeof noticePresentation> =>
+    noticePresentation(notice.failure, notice.operation, agentFrameworkId)
   const [expanded, setExpanded] = useState(false)
   const [selected, setSelected] = useState<{ id: string; leaderId: string }>()
   const [pending, setPending] = useState<ReadonlyMap<string, NoticeActionId>>(new Map())
@@ -97,7 +104,7 @@ const ComposerFailureNoticeSlot = ({
       ? notices.find(({ id }) => id === selected?.id)
       : undefined) ?? notices[0]
   if (!current) return null
-  const presentation = noticePresentation(current.failure, current.operation)
+  const presentation = presentationFor(current)
   const excerpt =
     current.failure.reason === 'input/context-overflow'
       ? providerErrorExcerpt(current.failure.diagnostics.raw)
@@ -111,7 +118,11 @@ const ComposerFailureNoticeSlot = ({
           current.source === 'session' &&
           current.failure.diagnostics.protocol
         ? t('This turn was interrupted. Resume to continue.')
-        : t(presentation.descriptionKey)
+        : presentation.primaryAction === 'restore-codex-transport' && isRemoteWebSurface()
+          ? t(
+              'Open this conversation on the computer running Open-Science to restore its original connection. Your chat history and draft will be kept.'
+            )
+          : t(presentation.descriptionKey)
   const diagnostics = formatNoticeDiagnostics(current, title, description)
   const deliveryNotice =
     current.failure.reason === 'internal/payload-write-unconfirmed' ||
@@ -136,6 +147,8 @@ const ComposerFailureNoticeSlot = ({
     'check-send': t('Check send status'),
     'send-again': t('Send again'),
     resume: t('Resume'),
+    'restore-codex-transport': t('Restore and retry'),
+    'continue-with-current-setup': t('Continue with current setup'),
     'open-provider-settings': t('Model settings'),
     'open-environment': t('Open Settings'),
     compact: t('Compact context'),
@@ -169,7 +182,7 @@ const ComposerFailureNoticeSlot = ({
     (canCopyError && action === 'copy-error') ||
     Boolean(handlers[action] && (handlers[action]?.available?.(notice) ?? true))
   const primaryAction = (notice: ComposerNotice): NoticeActionId | undefined => {
-    const item = noticePresentation(notice.failure, notice.operation)
+    const item = presentationFor(notice)
     if (item.informationalOnly) return undefined
     const action = item.primaryAction
     return notice.source === 'session' && available('resume', notice)
@@ -276,7 +289,7 @@ const ComposerFailureNoticeSlot = ({
             {notices
               .filter(({ id }) => id !== current.id)
               .map((notice) => {
-                const item = noticePresentation(notice.failure, notice.operation)
+                const item = presentationFor(notice)
                 const Icon =
                   notice.failure.category === 'session'
                     ? PauseCircle
@@ -427,7 +440,7 @@ const ComposerFailureNoticeSlot = ({
                 errorCode={details}
                 diagnosticsLabel={t('Details')}
                 summaryContent={
-                  diagnosticFields.length > 0 ? (
+                  !presentation.diagnosticsInDetailsOnly && diagnosticFields.length > 0 ? (
                     <span className="flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-hidden tabular-nums border-r border-border pr-3">
                       {diagnosticFields.map(([key, value], index) => (
                         <Fragment key={key}>

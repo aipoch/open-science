@@ -1,4 +1,12 @@
-import { stageCodexSubscription, verifyCodexSubscriptionAuthentication } from './codex-auth'
+import type {
+  CodexSubscriptionTransport,
+  RestoreCodexSubscriptionTransportRequest
+} from '../../shared/settings-types'
+import {
+  CODEX_SUBSCRIPTION_MODEL_PROVIDERS,
+  codexSubscriptionTransportForProvider
+} from '../../shared/codex-runtime'
+import { inspectCodexAutoFallbackRollouts } from './codex-auto-fallback-migration'
 import { codexSubscriptionStorageDir } from './codex-paths'
 import { decodeLocalProviderModels } from '../../shared/local-provider-preset'
 import { decodeProviderModels } from '../../shared/configured-provider-model'
@@ -99,7 +107,14 @@ import {
 import { netFetchStandard } from '../network-fetch'
 import { type ClaudeIsolatedAuthControllerPort } from './claude-isolated-auth'
 import { type ClaudeSharedAuthControllerPort } from './claude-shared-auth'
-import { ensureCodexAuthHome, type CodexAuthControllerPort } from './codex-auth'
+import {
+  ensureCodexAuthHome,
+  readCodexSubscriptionRoute,
+  resolveEffectiveCodexSubscriptionTransport,
+  stageCodexSubscription,
+  verifyCodexSubscriptionAuthentication,
+  type CodexAuthControllerPort
+} from './codex-auth'
 import { encryptKey, maskKey, tryDecryptKey } from './crypto'
 import { requireConfiguredProviderConnection } from './manual-provider-target'
 import type { DeviceCredentialStore } from './device-credentials'
@@ -860,6 +875,89 @@ class ProviderAccountsModule {
       this.upsertProviderNow({ ...request, allowInsecureHttp: false })
     )
   }
+  initializeCodexAutoFallbackMigration(): Promise<void> {
+    return this.auth.serializeAccountMutation(async () => {
+      const { providers } = await this.repository.getSettings()
+      const provider = providers.find(({ type }) => isCodexSubscriptionProvider(type))
+      if (
+        !provider ||
+        (provider.codexTransport ?? 'auto') !== 'auto' ||
+        provider.codexAutoUseHttps !== true
+      )
+        return
+
+      const route = await readCodexSubscriptionRoute(this.options.storageRoot)
+      if (route.hasExternalRoute) return
+      const result = await inspectCodexAutoFallbackRollouts(
+        codexSubscriptionStorageDir(this.options.storageRoot)
+      )
+      if (result === 'safe')
+        await this.commitCodexSubscriptionTransport(provider, 'auto', 'legacy-auto-cleanup')
+      log.info('Checked legacy Codex automatic fallback', { result })
+    })
+  }
+
+  setCodexSubscriptionTransport(
+    request: RestoreCodexSubscriptionTransportRequest
+  ): Promise<boolean> {
+    return this.auth.serializeAccountMutation(async () => {
+      const { providers } = await this.repository.getSettings()
+      const provider = providers.find(({ type }) => isCodexSubscriptionProvider(type))
+      const route = await readCodexSubscriptionRoute(this.options.storageRoot)
+      if (
+        !provider ||
+        route.hasExternalRoute ||
+        !codexSubscriptionTransportForProvider(request.currentProvider) ||
+        (route.effectiveProviderId !== request.currentProvider &&
+          route.effectiveProviderId !== CODEX_SUBSCRIPTION_MODEL_PROVIDERS[request.transport])
+      )
+        throw new Error(
+          'The Codex subscription connection changed. Try to resume the conversation again.'
+        )
+
+      return this.commitCodexSubscriptionTransport(
+        provider,
+        request.transport,
+        'one-click-recovery'
+      )
+    })
+  }
+
+  private async commitCodexSubscriptionTransport(
+    provider: StoredProvider,
+    transport: CodexSubscriptionTransport,
+    reason: 'legacy-auto-cleanup' | 'one-click-recovery'
+  ): Promise<boolean> {
+    await ensureCodexAuthHome('isolated', this.options.storageRoot, transport, reason, true)
+    try {
+      return await this.repository.setCodexSubscriptionTransport(
+        provider.id,
+        transport,
+        provider.configRevision ?? 0
+      )
+    } catch (error) {
+      // Settings remains authoritative when its commit fails. Restore the prior projection so the
+      // next native launch sees the same transport even before the resolver reconciles the profile.
+      try {
+        const { providers } = await this.repository.getSettings()
+        const current = providers.find(({ id }) => id === provider.id)
+        if (current) {
+          await ensureCodexAuthHome(
+            'isolated',
+            this.options.storageRoot,
+            resolveEffectiveCodexSubscriptionTransport(current),
+            'profile-sync',
+            true,
+            current.codexAutoUseHttps === true
+          )
+        }
+      } catch {
+        log.warn('Codex subscription connection projection will be reconciled on next launch')
+      }
+      throw error
+    }
+  }
+
   private async prepareProvider(request: UpsertProviderRequest): Promise<PreparedProvider> {
     if (isTeamProvider(request.type) || request.id === TEAM_PROVIDER_ID) {
       throw new Error(TEAM_PROVIDER_MANAGED_MESSAGE)
@@ -941,6 +1039,7 @@ class ProviderAccountsModule {
       provider.codexAuthMode = request.type === 'codex-shared' ? 'imported' : 'isolated'
       provider.codexTransport = request.codexTransport ?? existing?.codexTransport ?? 'auto'
       if (
+        request.codexTransport === undefined &&
         provider.codexTransport === 'auto' &&
         (existing?.codexTransport ?? 'auto') === 'auto' &&
         existing?.codexAutoUseHttps !== undefined

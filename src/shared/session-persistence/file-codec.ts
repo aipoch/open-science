@@ -2,7 +2,7 @@ import type { RuntimeCodec } from '../application-command-contract'
 import { materializeSessionConversationGraph } from '../session-conversation-graph-materialization'
 import {
   type PersistedSessionFile,
-  SESSION_FILE_VERSION,
+  SESSION_FILE_HEADER,
   type SessionFileDecodeResult,
   type SessionFileReadOptions,
   decodeSessionEnvelope
@@ -38,7 +38,7 @@ export const createSessionFile = (session: PersistedChatSession): PersistedSessi
     }
   }
   return {
-    version: SESSION_FILE_VERSION,
+    ...SESSION_FILE_HEADER,
     session: sanitizeSessionMessageImages(compacted)
   }
 }
@@ -68,7 +68,20 @@ export const decodeSessionFile = (
     preserveLegacyUploadPaths: options.preserveLegacyUploadPaths,
     preserveRuntimeState
   })
-  return session ? { status: 'ok', session } : { status: 'invalid' }
+  if (!session) return { status: 'invalid' }
+  // Earlier writers used the same marker for ordinary replay and user-approved recovery.
+  // Only the durable reader can identify those files before an ordinary save upgrades the envelope.
+  if (
+    options.requireLegacyCodexReplayApproval &&
+    !envelope.hasCodexReplayApprovalPolicy &&
+    session.agentFrameworkId === 'codex' &&
+    session.providerSessionId &&
+    session.pendingHistoryReplay &&
+    session.codexHistoryReplayDestination === undefined
+  ) {
+    session.codexHistoryReplayDestination = null
+  }
+  return { status: 'ok', session }
 }
 
 // Compatibility projection for callers that only need a readable Session. Runtime recovery is

@@ -10,6 +10,7 @@ import type {
   AcpPermissionResponse,
   ElicitationResponse,
   AcpPromptRequest,
+  AcpResetSessionContextRequest,
   AcpSteerFollowUpRequest,
   AcpSteerFollowUpResult,
   AcpResumeSessionRequest,
@@ -204,7 +205,7 @@ const acpCommands = Object.freeze({
   >('acp:continue-interrupted-turn'),
   resetSessionContext: defineApplicationCommand<
     'acp:reset-session-context',
-    readonly [request: AcpResumeSessionRequest],
+    readonly [request: AcpResetSessionContextRequest],
     AcpCreateSessionResponse
   >('acp:reset-session-context'),
   compactSession: defineApplicationCommand<
@@ -309,7 +310,6 @@ type AcpApplicationCommandRuntime = Pick<
   | 'getState'
   | 'connect'
   | 'disconnect'
-  | 'resetSessionContext'
   | 'compactSession'
   | 'cancelPrompt'
   | 'steerFollowUp'
@@ -389,11 +389,11 @@ const registerAcpCommands = (
               ? dependencies.archiveAvailability.withSessionAvailableById(
                   invocation.args[0].sessionId,
                   (projectId) =>
-                    dependencies.runtime.resetSessionContext(
+                    dependencies.workflows.resetSessionContext(
                       bindResumeRequestToProject(invocation.args[0], projectId)
                     )
                 )
-              : dependencies.runtime.resetSessionContext(invocation.args[0])
+              : dependencies.workflows.resetSessionContext(invocation.args[0])
           )
         ),
       'acp:compact-session': (invocation) =>

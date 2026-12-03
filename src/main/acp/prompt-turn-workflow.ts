@@ -278,6 +278,11 @@ type AcpPromptTurnWorkflowOptions = Readonly<{
   prepareContinuationReplay: (
     request: AcpPromptRequest
   ) => Promise<AcpPromptRequest['resumeFallback']>
+  assertHistoryReplayDestination?: (
+    sessionId: string,
+    projectId: string,
+    destination: string | undefined
+  ) => Promise<void>
   disconnectForReload: () => Promise<unknown>
   resumeAfterReload: (
     input: {
@@ -498,8 +503,23 @@ class AcpPromptTurnWorkflow {
         }
         reservation = this.reserve(request)
       }
+      // A Skill reload can change the connection and add replay after initial prompt admission.
+      if (
+        this.options.assertHistoryReplayDestination &&
+        (request.contextReset ||
+          request.historyPreamble ||
+          request.historyAttachments?.length ||
+          request.historyImages?.length)
+      ) {
+        await this.options.assertHistoryReplayDestination(
+          request.sessionId,
+          this.options.resolveProjectId(request.sessionId),
+          this.options.environment.backend().codexHistoryReplayDestination
+        )
+        reservation.signal.throwIfAborted()
+      }
     } catch (error) {
-      skill.close('reload-restored')
+      skill.close(rejectedSkillOutcome)
       this.options.interactions.release(reservation)
       throw error
     }

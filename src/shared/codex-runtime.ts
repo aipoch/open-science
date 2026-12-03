@@ -1,3 +1,4 @@
+import type { CodexSubscriptionTransport } from './settings-types'
 import { compareVersions } from './update'
 
 export const CODEX_IMPORT_FILE_MISSING_MESSAGE =
@@ -37,3 +38,19 @@ const CODEX_ACP_UNSUPPORTED_VERSION_SUFFIX = ` is no longer supported. Update to
 
 export const buildUnsupportedCodexAcpVersionMessage = (installedVersion: string): string =>
   `${CODEX_ACP_UNSUPPORTED_VERSION_PREFIX}${installedVersion}${CODEX_ACP_UNSUPPORTED_VERSION_SUFFIX}`
+
+// The default and the two app-owned ChatGPT connection modes share a subscription account.
+export const CODEX_SUBSCRIPTION_MODEL_PROVIDERS = {
+  auto: 'openai',
+  https: 'open-science-chatgpt-https',
+  websocket: 'open-science-chatgpt-websocket'
+} as const satisfies Record<CodexSubscriptionTransport, string>
+
+export const codexSubscriptionTransportForProvider = (
+  providerId: string
+): CodexSubscriptionTransport | undefined => {
+  if (providerId === CODEX_SUBSCRIPTION_MODEL_PROVIDERS.auto) return 'auto'
+  if (providerId === CODEX_SUBSCRIPTION_MODEL_PROVIDERS.https) return 'https'
+  if (providerId === CODEX_SUBSCRIPTION_MODEL_PROVIDERS.websocket) return 'websocket'
+  return undefined
+}

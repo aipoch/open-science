@@ -1755,6 +1755,68 @@ describe('AcpRuntimeCoordinator', () => {
     expect(created[2].resumeSession).toHaveBeenCalledWith(request)
   })
 
+  it.each([false, true])(
+    'retries a persisted Codex reset after a failed attachment commit (close fails: %s)',
+    async (closeFails) => {
+      const created: ReturnType<typeof createFakeRuntime>[] = []
+      const close = vi.fn(async () => {})
+      if (closeFails) close.mockRejectedValueOnce(new Error('provider close failed'))
+      const coordinator = new AcpRuntimeCoordinator((callbacks) => {
+        const fake = createFakeRuntime({ frameworkId: 'codex', sessionIds: [], callbacks })
+        const providerSessionId = `replacement-${created.length}`
+        const captureCleanup = vi.mocked(fake.runtime.captureSessionResumeCleanup)
+        const capture = captureCleanup.getMockImplementation()!
+        captureCleanup.mockImplementation((attached) => {
+          const cleanup = capture(attached)
+          return async () => {
+            await close()
+            await cleanup()
+          }
+        })
+        fake.captureBackend.mockReturnValue({ codexHistoryReplayDestination: 'destination' })
+        fake.resetSessionContext.mockImplementation(async (request) => ({
+          ...(await fake.runtime.resumeSession(request)),
+          providerSessionId
+        }))
+        created.push(fake)
+        return fake.runtime
+      })
+      const request = {
+        sessionId: 'conversation',
+        projectId: 'project',
+        cwd: '/workspace',
+        agentTarget: { frameworkId: 'codex', providerId: 'current', reasoningEffort: 'default' }
+      } as const
+      let savedProviderSessionId: string | undefined = 'original'
+      const failure = new Error('disk write failed')
+      const persist = vi.fn<
+        (attached: { providerSessionId?: string }, destination: string | undefined) => Promise<void>
+      >(async (attached) => {
+        savedProviderSessionId = attached.providerSessionId
+      })
+      persist.mockImplementationOnce(async () => {
+        expect(coordinator.getOwnedSessionIds()).toEqual([])
+        expect(coordinator.getSnapshot().sessionIds).toEqual([])
+        throw failure
+      })
+
+      await expect(coordinator.resetSessionContext(request, persist)).rejects.toBe(failure)
+      const incoming = created.at(-1)!
+      expect(incoming.runtime.captureSessionResumeCleanup).toHaveBeenCalledOnce()
+      expect(coordinator.hasLiveSession(request.projectId, request.sessionId)).toBe(false)
+      expect(coordinator.getSnapshot().sessionIds).toEqual([])
+      expect(savedProviderSessionId).toBe('original')
+
+      const attached = await coordinator.resetSessionContext(request, persist)
+      expect(close).toHaveBeenCalledTimes(closeFails ? 2 : 1)
+      expect(incoming.requestRetirement).toHaveBeenCalledOnce()
+      expect(attached.providerSessionId).not.toBe(persist.mock.calls[0][0].providerSessionId)
+      expect(persist).toHaveBeenLastCalledWith(attached, 'destination')
+      expect(savedProviderSessionId).toBe(attached.providerSessionId)
+      expect(coordinator.hasLiveSession(request.projectId, request.sessionId)).toBe(true)
+    }
+  )
+
   it('keeps a pending cold OpenCode reset alive when background work finishes', async () => {
     const created: ReturnType<typeof createFakeRuntime>[] = []
     const entered = createDeferred()

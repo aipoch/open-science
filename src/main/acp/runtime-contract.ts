@@ -66,9 +66,14 @@ import type { AcpSpecialistResolutionContext, AcpTurnSkillHooks } from './turn-s
 export type { AcpSpecialistResolutionContext } from './turn-skill-owner'
 
 export type AcpRuntimeCallbacks = SessionRuntimeCallbacks & {
+  assertHistoryReplayDestination?: (
+    sessionId: string,
+    projectId: string,
+    destination: string | undefined
+  ) => Promise<void>
   onStateChanged?: (state: AcpStateUpdate) => void
   onPermissionSettled?: (requestId: string, state: AcpPermissionSettlementState) => void
-  onCodexWebSocketFallback?: () => void
+  onCodexWebSocketFallback?: (facts?: ResolvedAgentBackend['codexConnection']) => void
   onSkillImportAttachmentEligible?: (
     sessionId: string,
     turnToken: string,

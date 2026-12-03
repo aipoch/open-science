@@ -1,7 +1,12 @@
 import { RUNTIME_PAYLOAD_CAPABILITY, runtimePayloadRequestSchema } from './runtime-payload-transfer'
 import { z } from 'zod'
 
-import { APPLICATION_COMMAND_ERROR_CODES } from './application-command-contract'
+import {
+  APPLICATION_COMMAND_ERROR_CODES,
+  CODEX_SESSION_PROVIDER_MISMATCH,
+  isCodexModelProviderId,
+  parseCodexSessionProviderMismatchParameters
+} from './application-command-contract'
 import { WEB_CALLER_LOCATIONS } from './web-caller-location'
 import { WEB_EVENT_CHANNELS, WEB_INVOKE_CHANNELS } from './web-api-map.generated'
 
@@ -104,9 +109,25 @@ export const webRpcResponseSchema = z.discriminatedUnion('ok', [
         .object({
           code: z.enum(WEB_RPC_ERROR_CODES),
           message: z.string(),
-          parameters: z.object({ macro: z.string() }).strict().optional()
+          parameters: z
+            .union([
+              z.object({ macro: z.string() }).strict(),
+              z
+                .object({
+                  savedProvider: z.string().refine(isCodexModelProviderId),
+                  currentProvider: z.string().refine(isCodexModelProviderId),
+                  recoverableTransport: z.enum(['auto', 'https', 'websocket']).optional()
+                })
+                .strict()
+            ])
+            .optional()
         })
         .strict()
+        .refine(
+          ({ code, parameters }) =>
+            code !== CODEX_SESSION_PROVIDER_MISMATCH ||
+            parseCodexSessionProviderMismatchParameters(parameters) !== undefined
+        )
     })
     .strict()
 ])

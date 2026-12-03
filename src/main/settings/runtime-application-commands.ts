@@ -15,7 +15,8 @@ import type { CallerContext } from '../caller-context'
 import {
   readAgentRouting,
   readIsolatedClaudeToken,
-  readReasoningEffort
+  readReasoningEffort,
+  readRestoreCodexSubscriptionTransport
 } from './transport-validation'
 import type { SettingsService } from './service'
 import type { SettingsSnapshotCommitOwner } from './settings-snapshot-commit-owner'
@@ -29,6 +30,7 @@ type RuntimeSettingsCommandWorkflows = Pick<
   | 'loginIsolatedClaudeBrowser'
   | 'codeBuddyAccount'
   | 'loginIsolatedCodex'
+  | 'restoreCodexSubscriptionTransport'
   | 'logoutClaudeShared'
   | 'logoutIsolatedClaude'
   | 'logoutIsolatedCodex'
@@ -156,6 +158,11 @@ const settingsRuntimeApplicationCommands = Object.freeze({
     readonly [],
     WorkflowResult<'loginIsolatedCodex'>
   >('settings:login-isolated-codex'),
+  restoreCodexSubscriptionTransport: defineApplicationCommand<
+    'settings:restore-codex-subscription-transport',
+    WorkflowArgs<'restoreCodexSubscriptionTransport'>,
+    WorkflowResult<'restoreCodexSubscriptionTransport'>
+  >('settings:restore-codex-subscription-transport'),
   logoutIsolatedCodex: defineApplicationCommand<
     'settings:logout-isolated-codex',
     readonly [],
@@ -231,6 +238,7 @@ const settingsRuntimeApplicationCommandGroup = defineApplicationCommandGroup('se
   settingsRuntimeApplicationCommands.logoutIsolatedClaude,
   settingsRuntimeApplicationCommands.codeBuddyAccount,
   settingsRuntimeApplicationCommands.loginIsolatedCodex,
+  settingsRuntimeApplicationCommands.restoreCodexSubscriptionTransport,
   settingsRuntimeApplicationCommands.logoutIsolatedCodex,
   settingsRuntimeApplicationCommands.beginXaiOAuthLogin,
   settingsRuntimeApplicationCommands.waitXaiOAuthLogin,
@@ -362,6 +370,14 @@ const registerRuntimeSettingsApplicationCommands = (
         requireLocalCaller(callerContext, 'settings:login-isolated-codex')
         return dependencies.snapshotCommits.projectAfter(
           dependencies.workflows.loginIsolatedCodex()
+        )
+      },
+      'settings:restore-codex-subscription-transport': ({ args: [request], callerContext }) => {
+        requireLocalCaller(callerContext, 'settings:restore-codex-subscription-transport')
+        return dependencies.snapshotCommits.currentSnapshotAfter(
+          dependencies.workflows.restoreCodexSubscriptionTransport(
+            readRestoreCodexSubscriptionTransport(request)
+          )
         )
       },
       'settings:logout-isolated-codex': ({ callerContext }) => {

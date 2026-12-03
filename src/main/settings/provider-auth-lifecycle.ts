@@ -285,7 +285,8 @@ class ProviderAuthLifecycleOwner {
       await ensureCodexAuthHome(
         request.type === 'codex-shared' ? 'shared' : 'isolated',
         this.options.storageRoot,
-        request.codexTransport ?? existing?.codexTransport ?? 'auto'
+        request.codexTransport ?? existing?.codexTransport ?? 'auto',
+        request.codexTransport !== undefined ? 'user-setting' : undefined
       )
     }
   }
