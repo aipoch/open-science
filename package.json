@@ -137,6 +137,7 @@
     "@aipoch/process-tree-native": "file:packages/process-tree-native",
     "@aipoch/safe-file-publisher-native": "file:packages/safe-file-publisher-native",
     "@anthropic-ai/tokenizer": "^0.0.4",
+    "@audio/encode-flac": "1.4.3",
     "@bokuweb/zstd-wasm": "^0.0.27",
     "@electron-toolkit/utils": "^4.0.0",
     "@embedpdf/pdfium": "2.15.1",

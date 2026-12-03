@@ -756,8 +756,9 @@ describe('PreviewFileContent', () => {
       await act(async () => button.click())
       expect(save).toHaveBeenCalledExactlyOnceWith(
         source === 'local'
-          ? { source, path: item.path, suggestedName: item.name }
+          ? { source, path: item.path, suggestedName: item.name, compactResearchFilm: true }
           : {
+              compactResearchFilm: true,
               source,
               projectId: 'project-1',
               fileId: 'file-1',

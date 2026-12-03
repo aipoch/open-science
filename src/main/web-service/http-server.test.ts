@@ -5345,6 +5345,50 @@ describe('startWebHttpServer', () => {
     expect(release).toHaveBeenCalledOnce()
   })
 
+  it('compresses the requested local film download and serves the original on ordinary reads', async () => {
+    const header = Buffer.from(
+      '524946462420000057415645666d7420100000000100010080bb000000770100020010006461746100200000',
+      'hex'
+    )
+    const wav = Buffer.concat([header, Buffer.alloc(8192)])
+    const html =
+      '<meta name="open-science-research-video" content="1"><script>window.VIDEO_ASSETS={"mix.wav":"data:audio/wav;base64,' +
+      wav.toString('base64') +
+      '"}</script>'
+    const server = await startTestWebHttpServer({
+      host: '127.0.0.1',
+      port: 0,
+      token: 'local-token',
+      staticRoot: '/unused',
+      rpc: { channels: () => [], invoke: vi.fn() },
+      fetchPreview: async () =>
+        new Response(html, {
+          headers: {
+            'content-type': 'application/octet-stream',
+            'content-length': String(html.length)
+          }
+        }),
+      bootstrap: {
+        appName: 'Open-Science',
+        appVersion: 'test',
+        configRoot: '/unused',
+        platform: 'test',
+        versions: { node: 'test' }
+      }
+    })
+    servers.push(server)
+    const url = `http://127.0.0.1:${server.port}/preview/film`
+    const headers = { authorization: 'Bearer local-token' }
+    const compact = await fetch(url, {
+      headers: { ...headers, 'X-Open-Science-Film-Download': 'flac' }
+    })
+    const payload = await compact.text()
+    expect(payload).toContain('"mix.wav":"data:audio/flac;base64,')
+    expect(Number(compact.headers.get('content-length'))).toBe(payload.length)
+    expect(payload.length).toBeLessThan(html.length)
+    expect(await (await fetch(url, { headers })).text()).toBe(html)
+  })
+
   it.each(['before', 'after'])(
     'checks remote Preview authorization at header commit (%s)',
     async (when) => {
