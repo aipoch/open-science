@@ -124,7 +124,7 @@ import { composeApplicationRuntime } from '../application-runtime'
 import { composeBackgroundResults } from '../composition/background-results'
 
 import { HeadlessTaskApi } from '../web-service/task-api'
-import type { ActivePlanProjection } from '../../shared/session-plan/contract'
+import { createPlanDocumentV1, type ActivePlanProjection } from '../../shared/session-plan/contract'
 import { UploadRepository } from '../uploads/repository'
 import { stageUploadFixtures } from '../uploads/repository.test-utils'
 import { MAX_INLINE_IMAGE_TOTAL_BASE64_BYTES } from '../uploads/attachment-media'
@@ -34167,11 +34167,28 @@ it.each([
     }
     let promptResult: string | undefined
     let stopApprovedPlan: ReturnType<typeof createDeferred<PromptResponse>> | undefined
+    const planRepository = entry === 'plan-feedback' ? new SessionRepository(root) : undefined
+    const planSessions =
+      planRepository &&
+      new SessionPersistenceCoordinator(planRepository, {
+        syncSession: async () => [],
+        softDeleteSession: async () => 'deleted',
+        restoreSession: async () => undefined,
+        softDeleteProject: async () => 'deleted',
+        reconcileActiveSessions: async () => undefined,
+        reconcileProjectSessions: async () => undefined,
+        markReconciliationIncomplete: () => undefined
+      })
     const agent = startFakeAgent(child, [scope.sessionId], {
       supportsResume: true,
       onNewSession: bootstrap,
       onResumeRequest: bootstrap,
-      onPrompt: async () => {
+      onPrompt: async ({ text }) => {
+        if (
+          entry === 'plan-feedback' &&
+          text.includes('The user provided review feedback for the pending Session Plan.')
+        )
+          return
         promptResult = await call('executeControl')
         return stopApprovedPlan?.promise
       }
@@ -34184,6 +34201,27 @@ it.each([
         executablePath: '/agent',
         env: {}
       }),
+      ...(planSessions
+        ? {
+            artifacts: {
+              configRoot: root,
+              dataRoot: root,
+              projectId: scope.projectId,
+              mcpEntryPath: '/app/main.js',
+              managedFileVersions: {
+                openLatest: vi.fn(),
+                openVersion: vi.fn(),
+                openUnpublishedVersion: vi.fn()
+              }
+            },
+            plan: {
+              sessions: planSessions,
+              mcpEntryPath: '/app/main.js',
+              getRpcConnection: async () => ({ endpoint: 'http://127.0.0.1:1', token: 'unused' })
+            },
+            permissionWait: { sessions: planSessions }
+          }
+        : {}),
       notebook: {
         projectId: scope.projectId,
         mcpEntryPath: '/app/main.js',
@@ -34217,7 +34255,61 @@ it.each([
       expect(service.currentExecutionIntent(scope)).toBeUndefined()
 
       if (entry === 'plan-feedback') {
-        const branch = { ...scope, messageBranchId: 'review-branch' }
+        const document = createPlanDocumentV1({
+          task_summary: 'Analyze the data.',
+          phases: [
+            {
+              name: 'Analysis',
+              delegations: [
+                { name: 'Main', steps: [{ title: 'Analyze', description: 'Check the data.' }] }
+              ]
+            }
+          ],
+          desired_outputs: ['Result'],
+          feasibility: { confidence: 'high', rationale: 'Ready.' }
+        })
+        const record = await planRepository!.saveSession(
+          materializeSessionConversationGraph({
+            id: scope.sessionId,
+            projectId: scope.projectId,
+            cwd: root,
+            title: 'Plan',
+            status: 'idle',
+            createdAt: 1,
+            updatedAt: 1,
+            messages: [
+              {
+                id: 'A',
+                role: 'user',
+                content: 'Plan the analysis.',
+                status: 'complete',
+                eventIds: [],
+                createdAt: 1,
+                updatedAt: 1
+              }
+            ],
+            runtimeContext: {
+              version: 1,
+              revision: 1,
+              plan: {
+                artifactId: 'plan',
+                artifactVersionId: 'version-1',
+                originatingPromptMessageId: 'A',
+                artifactChecksum: createHash('sha256')
+                  .update(JSON.stringify(document, null, 2))
+                  .digest('hex'),
+                approval: 'pending',
+                stepStatuses: {},
+                document
+              }
+            }
+          })
+        )
+        const branch = {
+          ...scope,
+          messageBranchId: getActiveConversationContext(record.conversationGraph!, 'A')
+            .messageBranchId
+        }
         await runtime.sendPrompt(
           withNotebookUserOperation(
             {
@@ -34229,8 +34321,24 @@ it.each([
           )
         )
         const original = service.resolveExecutionIntent(branch, 'A')!
-        // The Plan response committed B against A. Exercise both downstream dispatches.
-        service.rememberExecutionIntent({ ...branch, restrictToMessageBranch: true }, 'B', original)
+        const feedback = await runtime.respondSessionPlan({
+          ...scope,
+          feedback: 'Check both cohorts.'
+        })
+        if (!('message' in feedback)) throw new Error('Expected a committed feedback message.')
+        const feedbackId = feedback.message.id
+        expect(feedback.message.responseToMessageId).toBe('A')
+        expect(service.resolveExecutionIntent(branch, feedbackId)).toBe(original)
+        await vi.waitFor(
+          async () => {
+            expect(
+              (await planSessions!.readSessionRuntimeContext(scope.projectId, scope.sessionId)).plan
+                ?.delivery
+            ).toBeUndefined()
+            expect(runtime.getState().promptInFlightSessionIds).not.toContain(scope.sessionId)
+          },
+          { timeout: 5000 }
+        )
         const run = (
           text: string,
           messageBranchId = branch.messageBranchId
@@ -34241,8 +34349,8 @@ it.each([
             suppressUserMessage: true,
             provenanceContext: {
               messageBranchId,
-              promptMessageId: 'B',
-              messageAncestry: ['A', 'B']
+              promptMessageId: feedbackId,
+              messageAncestry: ['A', feedbackId]
             }
           })
         const stopExecution = async (
@@ -34268,7 +34376,9 @@ it.each([
           }
           const stop = runtime
             .getSnapshot()
-            .events.findLast((event) => event.kind === 'stop' && event.promptMessageId === 'B')
+            .events.findLast(
+              (event) => event.kind === 'stop' && event.promptMessageId === feedbackId
+            )
           expect(stop?.text).toBe('cancelled')
           expect(stop?.interruptionCause).toBe(hasAuthority ? undefined : 'notebook-authority-lost')
         }
