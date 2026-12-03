@@ -1,3 +1,4 @@
+import { OrgSkillService } from '../org-skills/service'
 import type { CodeBuddyAccountRequest } from '../../shared/codebuddy-subscription'
 import { ProviderAcpValidator } from './provider-acp-validation'
 import { SkillSourceRepository } from '../skills/source-repository'
@@ -502,6 +503,7 @@ class SettingsService {
   private readonly notebookRuntimeSettings: NotebookRuntimeSettingsModule
   private readonly skills: SkillCatalogModule
   private readonly connectors: ConnectorSettingsModule
+  private readonly organizationSkills: OrgSkillService
   private readonly lab: LabAccountOwner
   private readonly providers: ProviderAccountsModule
   private readonly deviceCredentials: DeviceCredentialStore
@@ -557,6 +559,7 @@ class SettingsService {
   private readonly detachSkillDiagnostics: () => void
 
   async dispose(): Promise<void> {
+    this.organizationSkills.dispose()
     const outcomes = await Promise.allSettled([
       this.skillMarketplaceQueue.dispose(),
       this.providerAcpValidator.dispose(),
@@ -674,11 +677,13 @@ class SettingsService {
       configRoot: this.configRoot,
       repository: this.repository,
       onChange: () => {
+        this.organizationSkills?.handleLabViewChanged()
         Promise.resolve()
           .then(() => options.onLabStateChanged?.())
           .catch(() => undefined)
       }
     })
+    this.organizationSkills = new OrgSkillService(this.lab, this.skills, this.configRoot)
     this.providers = new ProviderAccountsModule({
       commitSharedDestination: (write) => this.notebookNetwork.commitSharedDestination(write),
       repository: this.repository,
@@ -1946,6 +1951,14 @@ class SettingsService {
 
   getLabView(): LabView {
     return this.lab.getView()
+  }
+
+  executeOrganizationSkill(
+    request: unknown,
+    connection: string,
+    signal: AbortSignal
+  ): ReturnType<OrgSkillService['execute']> {
+    return this.organizationSkills.execute(request, connection, signal)
   }
 
   listLabCases(query: ListOrgCasesQuery = {}, signal?: AbortSignal): Promise<OrgCasesPage> {

@@ -46,6 +46,7 @@
     "src/shared/provider-url-policy.ts",
     "src/shared/codebuddy-subscription.ts",
     "src/shared/lab.ts",
+    "src/shared/org-skills.ts",
     "src/shared/lab.test.ts",
     "src/shared/provider-network-authorization.test.ts",
     "src/shared/provider-network-authorization.ts",
@@ -87,6 +88,7 @@
     "src/shared/runtime-startup.ts",
     "src/shared/provider-url-policy.ts",
     "src/shared/lab.ts",
+    "src/shared/org-skills.ts",
     "src/shared/provider-network-authorization.ts"
   ],
   "consumerModules": [

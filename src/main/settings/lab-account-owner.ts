@@ -409,6 +409,15 @@ export class LabAccountOwner {
     )
   }
 
+  organizationSkill(
+    request: import('./lab-api').OrgSkillApiRequest,
+    signal: AbortSignal
+  ): Promise<Record<string, unknown>> {
+    return this.withAuthorizedCaseRequest(signal, (serverUrl, accessToken) =>
+      this.api.organizationSkill(serverUrl, accessToken, request, signal)
+    )
+  }
+
   private async withAuthorizedCaseRequest<T>(
     signal: AbortSignal | undefined,
     execute: (serverUrl: string, accessToken: string) => Promise<T>
