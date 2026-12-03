@@ -21,6 +21,7 @@ import {
   useSideChatController,
   useSideChatTransfers
 } from './use-side-chat-controller'
+import { setSideChatCloseConfirmation } from './side-chat-close-preferences'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -60,6 +61,7 @@ const sideChatParent = (
   ]
 })
 beforeEach(() => {
+  setSideChatCloseConfirmation(true)
   useSessionStore.setState({
     sessions: [
       ...[
@@ -83,6 +85,7 @@ afterEach(() => {
   act(() => {
     for (const root of roots) root.unmount()
   })
+  setSideChatCloseConfirmation(true)
   window.api = originalApi
 })
 
@@ -1211,6 +1214,96 @@ it('restores siblings after restart and omits a confirmed closed Side chat', asy
   expect(usePreviewWorkbenchStore.getState().items.map((item) => item.id)).toEqual([
     sideChatTabId('saved-sibling')
   ])
+  act(() => root.unmount())
+  container.remove()
+  usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
+})
+
+it('remembers "Don\'t ask again" only after confirming Side chat close', async () => {
+  const { usePreviewWorkbenchStore, createInitialPreviewWorkbenchState, sideChatTabId } =
+    await import('@/stores/preview-workbench-store')
+  usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
+  usePreviewWorkbenchStore.getState().activateProject('saved-project')
+  const saved = {
+    revision: 1,
+    parentSessionId: 'saved-parent',
+    projectId: 'saved-project',
+    sideSessionId: 'saved-first',
+    entries: [
+      {
+        id: 'saved-message',
+        kind: 'message' as const,
+        role: 'user' as const,
+        text: 'First chat'
+      }
+    ],
+    running: false
+  }
+  const second = { ...saved, sideSessionId: 'saved-second' }
+  const close = vi.fn(async () => undefined)
+  window.api = {
+    sideChat: {
+      list: vi.fn(async () => ({ revision: 1, chats: [saved, second] })),
+      close,
+      start: vi.fn(),
+      send: vi.fn(),
+      cancel: vi.fn(),
+      onEvent: vi.fn(() => () => undefined)
+    }
+  } as unknown as Window['api']
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  await act(async () => root.render(createElement(SideChatProvider, null)))
+
+  const firstId = sideChatTabId('saved-first')
+  const secondId = sideChatTabId('saved-second')
+  const dialog = (): Element | null => document.querySelector('[role="alertdialog"]')
+  const checkbox = (): HTMLElement => dialog()!.querySelector('[role="checkbox"]') as HTMLElement
+
+  // Checking "Don't ask again" and cancelling does not persist the preference.
+  act(() => {
+    expect(usePreviewWorkbenchStore.getState().removeItem(firstId)).toBe(false)
+  })
+  expect(checkbox().getAttribute('data-state')).toBe('unchecked')
+  act(() => {
+    checkbox().click()
+  })
+  expect(checkbox().getAttribute('data-state')).toBe('checked')
+  act(() => {
+    ;[...dialog()!.querySelectorAll('button')]
+      .find((button) => button.textContent === 'Cancel')!
+      .click()
+  })
+  expect(close).not.toHaveBeenCalled()
+  expect(usePreviewWorkbenchStore.getState().items.some((item) => item.id === firstId)).toBe(true)
+
+  // Reopening shows the checkbox reset to unchecked; confirming with it checked persists dismissal.
+  act(() => {
+    expect(usePreviewWorkbenchStore.getState().removeItem(firstId)).toBe(false)
+  })
+  expect(checkbox().getAttribute('data-state')).toBe('unchecked')
+  act(() => {
+    checkbox().click()
+  })
+  expect(checkbox().getAttribute('data-state')).toBe('checked')
+  await act(async () => {
+    ;[...dialog()!.querySelectorAll('button')]
+      .find((button) => button.textContent === 'Close Side chat')!
+      .click()
+  })
+  expect(close).toHaveBeenCalledExactlyOnceWith({ sideSessionId: 'saved-first' })
+  expect(usePreviewWorkbenchStore.getState().items.some((item) => item.id === firstId)).toBe(false)
+
+  // Closing a second Side chat tab now proceeds immediately without opening a confirmation dialog.
+  await act(async () => {
+    expect(usePreviewWorkbenchStore.getState().removeItem(secondId)).toBe(true)
+  })
+  expect(dialog()).toBeNull()
+  expect(close).toHaveBeenCalledTimes(2)
+  expect(close).toHaveBeenLastCalledWith({ sideSessionId: 'saved-second' })
+  expect(usePreviewWorkbenchStore.getState().items.some((item) => item.id === secondId)).toBe(false)
+
   act(() => root.unmount())
   container.remove()
   usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
