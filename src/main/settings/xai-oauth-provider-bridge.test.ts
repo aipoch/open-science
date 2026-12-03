@@ -38,7 +38,7 @@ const responsesPayload = {
 async function sendModelRequest(
   fetchImpl: typeof fetch,
   getAccessToken: (forceRefresh?: boolean) => Promise<string> = async () => 'fixture-token',
-  wire: 'responses' | 'chat-completions' = 'responses',
+  wire: 'responses' | 'chat-completions' | 'messages' = 'responses',
   stream = false,
   chatOptions: Record<string, unknown> = {}
 ): Promise<Response> {
@@ -51,12 +51,12 @@ async function sendModelRequest(
   )
   bridges.push(bridge)
   const connection = await bridge.start()
-  const chat = wire === 'chat-completions'
-  return fetch(connection.baseUrl + (chat ? '/v1/chat/completions' : '/v1/responses'), {
+  const path = wire === 'chat-completions' ? 'chat/completions' : wire
+  return fetch(connection.baseUrl + '/v1/' + path, {
     method: 'POST',
     headers: { authorization: 'Bearer ' + connection.token },
     body: JSON.stringify(
-      chat
+      wire !== 'responses'
         ? { ...chatOptions, messages: [{ role: 'user', content: 'hello' }], stream }
         : { input: 'hello', stream }
     )
@@ -329,7 +329,21 @@ describe('xAI OAuth provider bridge', () => {
         model: 'claude-sonnet-5',
         max_tokens: 128,
         stream: true,
-        messages: [{ role: 'user', content: 'Hello' }]
+        messages: [
+          { role: 'user', content: 'Hello' },
+          {
+            role: 'assistant',
+            content: [
+              { type: 'thinking', thinking: 'previous thought' },
+              { type: 'redacted_thinking', data: 'claude-opaque' },
+              { type: 'tool_use', id: 'prior_call', name: 'lookup', input: {} }
+            ]
+          },
+          {
+            role: 'user',
+            content: [{ type: 'tool_result', tool_use_id: 'prior_call', content: 'result' }]
+          }
+        ]
       })
     })
     const stream = await response.text()
@@ -347,7 +361,12 @@ describe('xAI OAuth provider bridge', () => {
     expect(JSON.parse(String(retriedRequest?.[1]?.body))).toMatchObject({
       model: 'grok-4.6',
       max_output_tokens: 128,
-      stream: false
+      stream: true,
+      input: [
+        { role: 'user', content: 'Hello' },
+        { type: 'function_call', call_id: 'prior_call', name: 'lookup', arguments: '{}' },
+        { type: 'function_call_output', call_id: 'prior_call', output: 'result' }
+      ]
     })
   })
 
@@ -558,8 +577,8 @@ it('streams chat headers, heartbeats, text, parallel tools and requested usage t
   const gateway = await openSseGateway()
   const upstream = vi.fn(gateway.fetch)
   const token = vi.fn(async (force?: boolean) => (force ? 'fresh' : 'expired'))
-  // Advance only the heartbeat interval. Socket reads and the request handshake stay real.
-  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  // Advance the heartbeat clock while the client and gateway exchange data over real sockets.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   try {
     const response = await sendModelRequest(upstream, token, 'chat-completions', true, {
       model: 'client-model',
@@ -586,12 +605,20 @@ it('streams chat headers, heartbeats, text, parallel tools and requested usage t
     gateway.response.write(sse({ type: 'response.created', response: { id: 'r1' } }))
     expect((await records.next()).value).toBe(': keep-alive')
     gateway.response.write(sse({ type: 'response.reasoning_text.delta', delta: 'fixture thought' }))
+    expect(JSON.parse((await records.next()).value.slice(5))).toMatchObject({
+      id: 'r1',
+      choices: [{ delta: { role: 'assistant', reasoning_content: 'fixture thought' } }],
+      usage: null
+    })
+    gateway.response.write(
+      sse({ type: 'response.reasoning_summary_text.delta', delta: 'redundant thought' })
+    )
     expect((await records.next()).value).toBe(': keep-alive')
     gateway.response.write(sse({ type: 'response.output_text.delta', delta: 'first' }))
     expect(JSON.parse((await records.next()).value.slice(5))).toMatchObject({
       id: 'r1',
       model: 'client-model',
-      choices: [{ delta: { role: 'assistant', content: 'first' }, finish_reason: null }],
+      choices: [{ delta: { content: 'first' }, finish_reason: null }],
       usage: null
     })
     for (const id of ['a', 'b']) {
@@ -642,57 +669,190 @@ it('streams chat headers, heartbeats, text, parallel tools and requested usage t
   }
 })
 
-it.each(['socket disconnect', 'response.failed', 'premature EOF'] as const)(
-  'records %s in the chat stream phase and interrupts the client without a success frame',
-  async (failure) => {
-    warn.mockClear()
-    const gateway = await openSseGateway()
-    const response = await sendModelRequest(gateway.fetch, undefined, 'chat-completions', true)
+it('streams Messages headers, thinking, and serialized tool blocks over the heartbeat pipeline', async () => {
+  const gateway = await openSseGateway()
+  const upstream = vi.fn(gateway.fetch)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const response = await sendModelRequest(upstream, undefined, 'messages', true, {
+      model: 'claude-client',
+      max_tokens: 128
+    })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('x-request-id')).toBe('stream-attempt')
+    expect(response.headers.get('content-type')).toBe('text/event-stream')
+    expect(JSON.parse(String(upstream.mock.calls[0][1]?.body))).toMatchObject({
+      model: 'grok-4.7',
+      max_output_tokens: 128,
+      stream: true
+    })
     const records = readSseRecords(response, 64 * 1024)
-    gateway.response.write(sse({ type: 'response.output_text.delta', delta: 'partial' }))
-    expect((await records.next()).value).toContain('"content":"partial"')
-    if (failure === 'socket disconnect') gateway.response.destroy()
-    else if (failure === 'response.failed') {
-      gateway.response.end(
-        sse({
-          type: 'response.failed',
-          response: { error: { message: 'private upstream detail' } }
-        })
-      )
-    } else gateway.response.end()
-    const afterFailure: string[] = []
-    await expect(
-      (async () => {
-        for await (const record of records) afterFailure.push(record)
-      })()
-    ).rejects.toThrow()
-    expect(afterFailure).toEqual([])
-    expect(warn).toHaveBeenCalledWith(
-      'loopback request failed',
-      expect.objectContaining({
-        operationId: expect.any(String),
-        phase: 'stream',
-        status: 200,
-        upstreamStatus: 200,
-        requestId: 'stream-attempt',
-        connectionFailure: failure !== 'response.failed',
-        errorCode:
-          failure === 'response.failed'
-            ? 'response_failed'
-            : failure === 'premature EOF'
-              ? 'missing_terminal'
-              : expect.stringMatching(/^(?:UND_ERR_SOCKET|ECONNRESET)$/)
-      })
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect((await records.next()).value).toBe(': keep-alive')
+    expect((await records.next()).value).toBe(': keep-alive')
+    gateway.response.write(sse({ type: 'response.created', response: { id: 'resp_messages' } }))
+    const decode = (record: string): Record<string, unknown> =>
+      JSON.parse(record.split('\ndata: ')[1])
+    expect(decode((await records.next()).value)).toMatchObject({
+      type: 'message_start',
+      message: { id: 'resp_messages', model: 'claude-client', role: 'assistant' }
+    })
+    gateway.response.write(
+      sse({ type: 'response.reasoning_summary_text.delta', delta: 'Think first' })
     )
+    expect(decode((await records.next()).value)).toMatchObject({
+      type: 'content_block_start',
+      index: 0,
+      content_block: { type: 'thinking' }
+    })
+    expect(decode((await records.next()).value)).toMatchObject({
+      type: 'content_block_delta',
+      index: 0,
+      delta: { type: 'thinking_delta', thinking: 'Think first' }
+    })
+    const emit = (event: Record<string, unknown>): void => {
+      gateway.response.write(sse(event))
+    }
+    for (const id of ['a', 'b']) {
+      emit({
+        type: 'response.output_item.added',
+        item: {
+          type: 'function_call',
+          id,
+          call_id: 'call_' + id,
+          name: 'lookup_' + id,
+          arguments: ''
+        }
+      })
+    }
+    emit({ type: 'response.function_call_arguments.delta', item_id: 'a', delta: '{"a":' })
+    emit({ type: 'response.function_call_arguments.delta', item_id: 'b', delta: '{}' })
+    emit({ type: 'response.function_call_arguments.delta', item_id: 'a', delta: '2}' })
+    emit({ type: 'response.function_call_arguments.done', item_id: 'a', arguments: '{"a":2}' })
+    emit({ type: 'response.function_call_arguments.done', item_id: 'b', arguments: '{}' })
+    emit({
+      type: 'response.completed',
+      response: { status: 'completed', usage: { input_tokens: 8, output_tokens: 4 } }
+    })
+    const rest: Record<string, unknown>[] = []
+    for await (const record of records) rest.push(decode(record))
+    expect(rest).toEqual([
+      { type: 'content_block_stop', index: 0 },
+      {
+        type: 'content_block_start',
+        index: 1,
+        content_block: { type: 'tool_use', id: 'call_a', name: 'lookup_a', input: {} }
+      },
+      {
+        type: 'content_block_delta',
+        index: 1,
+        delta: { type: 'input_json_delta', partial_json: '{"a":2}' }
+      },
+      { type: 'content_block_stop', index: 1 },
+      {
+        type: 'content_block_start',
+        index: 2,
+        content_block: { type: 'tool_use', id: 'call_b', name: 'lookup_b', input: {} }
+      },
+      {
+        type: 'content_block_delta',
+        index: 2,
+        delta: { type: 'input_json_delta', partial_json: '{}' }
+      },
+      { type: 'content_block_stop', index: 2 },
+      {
+        type: 'message_delta',
+        delta: { stop_reason: 'tool_use', stop_sequence: null },
+        usage: { input_tokens: 8, output_tokens: 4 }
+      },
+      { type: 'message_stop' }
+    ])
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    vi.useRealTimers()
   }
-)
+})
 
-it('releases a silent upstream when the chat reader cancels', async () => {
+it.each([
+  ['chat-completions', 'socket disconnect'],
+  ['chat-completions', 'response.failed'],
+  ['chat-completions', 'premature EOF'],
+  ['messages', 'socket disconnect'],
+  ['messages', 'response.failed'],
+  ['messages', 'premature EOF'],
+  ['messages', 'invalid tool arguments']
+] as const)('interrupts the %s stream on %s without a success frame', async (wire, failure) => {
   warn.mockClear()
   const gateway = await openSseGateway()
-  const response = await sendModelRequest(gateway.fetch, undefined, 'chat-completions', true)
-  const upstreamClosed = new Promise<void>((resolve) => gateway.response.once('close', resolve))
-  await response.body!.cancel()
-  await upstreamClosed
-  expect(warn).not.toHaveBeenCalled()
+  const response = await sendModelRequest(gateway.fetch, undefined, wire, true)
+  const records = readSseRecords(response, 64 * 1024)
+  gateway.response.write(sse({ type: 'response.output_text.delta', delta: 'partial' }))
+  if (wire === 'messages') {
+    expect((await records.next()).value).toContain('event: message_start')
+    expect((await records.next()).value).toContain('event: content_block_start')
+  }
+  expect((await records.next()).value).toContain(
+    wire === 'messages' ? '"text":"partial"' : '"content":"partial"'
+  )
+  if (failure === 'socket disconnect') gateway.response.destroy()
+  else if (failure === 'response.failed') {
+    gateway.response.end(
+      sse({
+        type: 'response.failed',
+        response: { error: { message: 'private upstream detail' } }
+      })
+    )
+  } else if (failure === 'invalid tool arguments') {
+    gateway.response.end(
+      sse({
+        type: 'response.output_item.done',
+        item: { type: 'function_call', call_id: 'invalid', name: 'lookup', arguments: '[]' }
+      })
+    )
+  } else gateway.response.end()
+  const afterFailure: string[] = []
+  await expect(
+    (async () => {
+      for await (const record of records) afterFailure.push(record)
+    })()
+  ).rejects.toThrow()
+  expect(afterFailure).toEqual([])
+  expect(warn).toHaveBeenCalledWith(
+    'loopback request failed',
+    expect.objectContaining({
+      operationId: expect.any(String),
+      phase: 'stream',
+      status: 200,
+      upstreamStatus: 200,
+      requestId: 'stream-attempt',
+      connectionFailure: failure === 'socket disconnect' || failure === 'premature EOF',
+      errorCode:
+        failure === 'response.failed'
+          ? 'response_failed'
+          : failure === 'premature EOF'
+            ? 'missing_terminal'
+            : failure === 'invalid tool arguments'
+              ? 'invalid_response'
+              : expect.stringMatching(/^(?:UND_ERR_SOCKET|ECONNRESET)$/)
+    })
+  )
 })
+
+it.each(['chat-completions', 'messages'] as const)(
+  'releases a silent upstream and clears the %s heartbeat when the reader cancels',
+  async (wire) => {
+    warn.mockClear()
+    const gateway = await openSseGateway()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const response = await sendModelRequest(gateway.fetch, undefined, wire, true)
+      const upstreamClosed = new Promise<void>((resolve) => gateway.response.once('close', resolve))
+      await response.body!.cancel()
+      await upstreamClosed
+      expect(vi.getTimerCount()).toBe(0)
+      expect(warn).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+)

@@ -40,6 +40,7 @@ import {
   responsesToMessages,
   responsesToChatCompletions,
   responsesStreamToChatCompletionsStream,
+  responsesStreamToMessagesStream,
   ResponsesStreamError
 } from '@aipoch/providers/protocol'
 
@@ -54,7 +55,72 @@ type XaiOAuthProviderBridgeOptions = Readonly<{
 }>
 
 const log = createLogger('xai-oauth-bridge')
-const CHAT_STREAM_HEARTBEAT_MS = 15_000
+const STREAM_HEARTBEAT_MS = 15_000
+
+function withoutMessagesThinking(body: Record<string, unknown>): Record<string, unknown> {
+  if (!Array.isArray(body.messages)) return body
+  // Claude Code replays thinking blocks in its history. xAI needs its own encrypted reasoning items.
+  return {
+    ...body,
+    messages: body.messages.map((message) =>
+      Array.isArray(message?.content)
+        ? {
+            ...message,
+            content: message.content.filter(
+              (part: { type?: unknown } | null) =>
+                part?.type !== 'thinking' && part?.type !== 'redacted_thinking'
+            )
+          }
+        : message
+    )
+  }
+}
+
+async function* withStreamHeartbeat(
+  frames: AsyncIterable<string>,
+  signal: AbortSignal
+): AsyncGenerator<string> {
+  const iterator = frames[Symbol.asyncIterator]()
+  let wake: (() => void) | undefined
+  const onAbort = (): void => wake?.()
+  signal.addEventListener('abort', onAbort, { once: true })
+  try {
+    while (true) {
+      signal.throwIfAborted()
+      const pending: { outcome?: { next: IteratorResult<string> } | { error: unknown } } = {}
+      // Keep one read outstanding across idle periods and release each timer before yielding.
+      void iterator.next().then(
+        (next) => {
+          pending.outcome = { next }
+          wake?.()
+        },
+        (error: unknown) => {
+          pending.outcome = { error }
+          wake?.()
+        }
+      )
+      while (!pending.outcome) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, STREAM_HEARTBEAT_MS).unref()
+          wake = () => {
+            clearTimeout(timer)
+            resolve()
+          }
+        })
+        wake = undefined
+        signal.throwIfAborted()
+        if (!pending.outcome) yield ': keep-alive\n\n'
+      }
+      signal.throwIfAborted()
+      if ('error' in pending.outcome) throw pending.outcome.error
+      if (pending.outcome.next.done) return
+      yield pending.outcome.next.value
+    }
+  } finally {
+    signal.removeEventListener('abort', onAbort)
+    await iterator.return?.()
+  }
+}
 
 function bridgeFailure(
   phase: FailurePhase,
@@ -233,7 +299,10 @@ export class XaiOAuthProviderBridge {
       this.wire === 'responses'
         ? { ...body, model: this.target.model }
         : this.wire === 'messages'
-          ? messagesToResponses(body, this.target.model)
+          ? {
+              ...messagesToResponses(withoutMessagesThinking(body), this.target.model),
+              stream: wantsStream
+            }
           : { ...chatCompletionsToResponses(body, this.target.model), stream: wantsStream }
     let phase: FailurePhase = 'credential'
     let upstream: Response | undefined
@@ -287,26 +356,22 @@ export class XaiOAuthProviderBridge {
         )
       }
       const contentType = upstream.headers.get('content-type')
-      const streamChat =
+      const translateSse =
         wantsStream &&
-        this.wire === 'chat-completions' &&
+        this.wire !== 'responses' &&
         contentType?.split(';', 1)[0].trim().toLowerCase() === 'text/event-stream'
-      if (streamChat || (this.wire === 'responses' && wantsStream)) {
-        response.writeHead(streamChat ? 200 : upstream.status, {
-          'content-type': streamChat ? 'text/event-stream' : (contentType ?? 'text/event-stream'),
+      if (wantsStream && (this.wire === 'responses' || translateSse)) {
+        response.writeHead(translateSse ? 200 : upstream.status, {
+          'content-type': translateSse ? 'text/event-stream' : (contentType ?? 'text/event-stream'),
           'cache-control': 'no-cache'
         })
-        if (!upstream.body && !streamChat) return void response.end()
+        if (!upstream.body && this.wire === 'responses') return void response.end()
         phase = 'stream'
         response.flushHeaders()
-        const source = streamChat
-          ? Readable.from(
-              responsesStreamToChatCompletionsStream(
-                readSseRecords(upstream, DEFAULT_MAX_PROVIDER_RESPONSE_BYTES, request.signal),
-                { model: requestModel, includeUsage }
-              )
-            )
-          : Readable.from(upstream.body as AsyncIterable<Uint8Array>)
+        const source =
+          this.wire === 'responses'
+            ? Readable.from(upstream.body as AsyncIterable<Uint8Array>)
+            : this.translateStream(upstream, request.signal, requestModel, includeUsage)
         // pipeline destroys the client socket on upstream failure, which also aborts request.signal.
         const status = upstream.status
         source.once('error', (error) => {
@@ -321,18 +386,7 @@ export class XaiOAuthProviderBridge {
             )
           }
         })
-        // Upstream can go silent between reasoning events. Comments keep the local reader alive.
-        const heartbeat = streamChat
-          ? setInterval(() => {
-              if (!response.destroyed && !response.writableEnded && !response.writableNeedDrain)
-                response.write(': keep-alive\n\n')
-            }, CHAT_STREAM_HEARTBEAT_MS).unref()
-          : undefined
-        try {
-          await pipeline(source, response)
-        } finally {
-          clearInterval(heartbeat)
-        }
+        await pipeline(source, response)
         return
       }
       const payload = JSON.parse(
@@ -369,6 +423,20 @@ export class XaiOAuthProviderBridge {
         response.setHeader('x-open-science-provider-failure', 'connection')
       return json(response, status, { error: { type, status, message } })
     }
+  }
+
+  private translateStream(
+    upstream: Response,
+    signal: AbortSignal,
+    model: string,
+    includeUsage: boolean
+  ): Readable {
+    const records = readSseRecords(upstream, DEFAULT_MAX_PROVIDER_RESPONSE_BYTES, signal)
+    const frames =
+      this.wire === 'messages'
+        ? responsesStreamToMessagesStream(records, { model })
+        : responsesStreamToChatCompletionsStream(records, { model, includeUsage })
+    return Readable.from(withStreamHeartbeat(frames, signal))
   }
 
   private advertise(id: string): void {
