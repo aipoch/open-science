@@ -26,7 +26,9 @@ import {
   pendingWorkspaceElicitations,
   useWorkspaceElicitationFailures
 } from '@/lib/acp/useWorkspaceElicitation'
+import { useDesktopRuntimeRecoveryStore } from '@/stores/desktop-runtime-recovery-store'
 import { useWorkspaceOperationErrors } from '@/lib/acp/workspace-operation-error'
+import { checkWorkspaceSendStatus } from '@/lib/session-persistence/session-persistence'
 import {
   PackageExportProgressButton,
   PackageOperationIndicator
@@ -1108,6 +1110,49 @@ const ConversationPanel = ({
       ? state.failures?.[activeSession.id]
       : undefined
   )
+  // An acknowledged first send belongs to the durable conversation, not its draft placeholder.
+  const confirmedDestination = activeSession?.isPending
+    ? operationFailure?.acceptedSessionId
+    : undefined
+  const openedDestination = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (!confirmedDestination || !openSourceSession) {
+      openedDestination.current = undefined
+      return
+    }
+    if (openedDestination.current === confirmedDestination) return
+    openedDestination.current = confirmedDestination
+    openSourceSession(confirmedDestination)
+  }, [confirmedDestination, openSourceSession])
+  const sendCheck = operationFailure?.sendCheck
+  const displaySessionId = activeSession?.id
+  const runtimePhase = useDesktopRuntimeRecoveryStore((state) => state.phase)
+  const runtimeEpoch = useDesktopRuntimeRecoveryStore((state) => state.epoch)
+  const [finishedCheck, setFinishedCheck] = useState<{
+    check: typeof sendCheck
+    epoch: number
+  }>()
+  useEffect(() => {
+    if (!sendCheck || !displaySessionId || runtimePhase !== 'connected') return
+    let current = true
+    void checkWorkspaceSendStatus(displaySessionId, sendCheck)
+      .catch(() => {
+        // A failed read leaves the send unconfirmed and the read-only action available.
+      })
+      .finally(() => {
+        if (current) setFinishedCheck({ check: sendCheck, epoch: runtimeEpoch })
+      })
+    return () => {
+      current = false
+    }
+  }, [displaySessionId, sendCheck, runtimePhase, runtimeEpoch])
+  const checkingSend =
+    sendCheck &&
+    (runtimePhase === 'reconnecting' ||
+      runtimePhase === 'reconciling' ||
+      runtimePhase === 'disconnected' ||
+      (runtimePhase === 'connected' &&
+        (finishedCheck?.check !== sendCheck || finishedCheck.epoch !== runtimeEpoch)))
   const optimizationProjectId = useNavigationStore((state) => state.activeProjectId)
   const promptOptimizationModel = useSettingsStore((state) => state.promptOptimizationModel)
   const teamStateExpired = useSettingsStore((state) => state.team?.state === 'expired')
@@ -1186,7 +1231,12 @@ const ConversationPanel = ({
       {
         id: 'action',
         code: actionErrorCode,
-        message: attachmentNotice && actionError === composerError ? undefined : actionError,
+        message:
+          checkingSend ||
+          operationFailure?.acceptedSessionId ||
+          (attachmentNotice && actionError === composerError)
+            ? undefined
+            : actionError,
         failure: operationFailure ?? (actionError === composerError ? composerFailure : undefined),
         detail:
           operationDiagnostic?.message === actionError ? operationDiagnostic.detail : undefined,
@@ -1536,7 +1586,46 @@ const ConversationPanel = ({
     [artifactRetryDisabled, artifactRetryingPromptMessageId, resolveRunError]
   )
 
+  const deliveryOwnsStorageNotice =
+    persistenceBlocked &&
+    Boolean(sendCheck) &&
+    persistenceIssue?.sessionId === sendCheck?.sessionId &&
+    (persistenceIssue?.kind === 'storage' || persistenceIssue?.kind === 'connection') &&
+    (checkingSend ||
+      (composerNotices.notices[0]?.operation === 'action' &&
+        Boolean(sessionTools.reviewPersistence)))
   const noticeHandlers: NoticeActionHandlers = {
+    'review-storage': {
+      available: (notice) =>
+        notice.operation === 'action' &&
+        !checkingSend &&
+        Boolean(
+          deliveryOwnsStorageNotice ||
+          (activeSession?.isPending && sendCheck && sessionTools.reviewPersistence)
+        ),
+      run: () => sessionTools.reviewPersistence?.()
+    },
+    'check-send': {
+      available: (notice) => notice.operation === 'action' && Boolean(sendCheck),
+      disabled: () => Boolean(checkingSend) || runtimePhase !== 'connected',
+      run: () =>
+        displaySessionId && sendCheck
+          ? checkWorkspaceSendStatus(displaySessionId, sendCheck)
+          : undefined
+    },
+    'send-again': {
+      available: (notice) =>
+        notice.operation === 'action' &&
+        operationFailure?.reason === 'internal/payload-prompt-not-sent',
+      disabled: () =>
+        !canEditDraft ||
+        !effectiveCanSend ||
+        authenticationRequired ||
+        ordinaryComposerBlocked ||
+        persistenceBlocked ||
+        submitMode === 'queue',
+      run: () => handleSubmit()
+    },
     resume: {
       run: () => handleResume(),
       busy: isResuming,
@@ -2145,7 +2234,7 @@ const ConversationPanel = ({
                   handlers={noticeHandlers}
                   onDismiss={composerNotices.dismiss}
                   persistence={
-                    persistenceBlocked
+                    persistenceBlocked && !deliveryOwnsStorageNotice
                       ? {
                           role: persistenceChecking ? 'status' : 'alert',
                           level: persistenceChecking ? 'info' : 'error',

@@ -9457,6 +9457,13 @@
     "Update for team": "Mettre à jour pour le team",
     "Uploading Skill…": "Téléversement de la compétence…",
     "View local Skill": "Voir la compétence locale",
-    "You shared this Skill from your local personal copy.": "Vous avez partagé cette compétence depuis votre copie personnelle locale."
+    "You shared this Skill from your local personal copy.": "Vous avez partagé cette compétence depuis votre copie personnelle locale.",
+    "The conversation transfer expired. Reload the conversation and try again.": "Le transfert de la conversation a expiré. Rechargez la conversation et réessayez.",
+    "Message not sent": "Message non envoyé",
+    "You can send your draft again.": "Vous pouvez renvoyer votre brouillon.",
+    "Message delivery unconfirmed": "Envoi du message non confirmé",
+    "Sending again could send the same message twice.": "Si vous renvoyez ce message, il risque d’être envoyé deux fois.",
+    "Check send status": "Vérifier l’envoi",
+    "Send again": "Renvoyer"
   }
 }

@@ -9,6 +9,8 @@ import type { AcpRuntimeEvent } from '../../../../shared/acp'
 import {
   reportWorkspaceOperationError,
   clearWorkspaceOperationError,
+  confirmWorkspaceSendAdmission,
+  type WorkspaceSendCheck,
   useWorkspaceOperationErrors
 } from '../acp/workspace-operation-error'
 import { isRuntimeWriter, runtimeWriterSaveOptions } from '../acp/runtime-writer-client'
@@ -93,12 +95,14 @@ import type {
   SessionHistoryPage
 } from '../../../../shared/session-history'
 import {
+  hasNewPromptAdmission,
   SessionWriteRecovery,
   SessionWriteUnconfirmedError,
   type RetainedSessionWrite,
   type SessionWriteIntent,
   type SessionSnapshotWriteIntent,
   type SessionFieldWriteIntent,
+  type SessionPromptPreparation,
   type SessionWriteIssue
 } from './session-write-recovery'
 
@@ -239,11 +243,21 @@ const hydratePersistedSessionIfPresent = (
     )
 }
 
-const deleteSession = (request: DeleteSessionRequest): Promise<SessionDeletionResult> => {
+const deleteSession = async (request: DeleteSessionRequest): Promise<SessionDeletionResult> => {
   sessionContentCache.delete(
     sessionContentCacheKey({ projectId: request.projectId, sessionId: request.sessionId })
   )
-  return window.api.sessions.deleteSession(request)
+  const result = await window.api.sessions.deleteSession(request)
+  if (result.status === 'deleted') {
+    // An unconfirmed seed may never have appeared in the store for the deletion observer to see.
+    const target = `session:${request.sessionId}`
+    const write = liveSessionPersistence.recovery.get(target)
+    if (write?.intent?.session.projectId === request.projectId) {
+      liveSessionPersistence.recovery.forget(target)
+      liveSessionPersistence.clearWriteFailure(target)
+    }
+  }
+  return result
 }
 
 const MAX_HISTORY_BODY_BYTES = 64 * 1024 * 1024
@@ -301,7 +315,8 @@ type LatestSessionSaveRecoveryContext = {
 type OrderedSessionSaveRecovery = (
   error: unknown,
   submitted: PersistedChatSession,
-  retry: SessionPersistenceApi['saveSession']
+  retry: SessionPersistenceApi['saveSession'],
+  confirm: (authority: PersistedChatSession) => boolean
 ) => Promise<PersistedChatSession>
 
 type OrderedSessionPersistence = Pick<SessionPersistenceApi, 'saveSession' | 'saveManifest'> & {
@@ -322,6 +337,7 @@ type OrderedSessionPersistence = Pick<SessionPersistenceApi, 'saveSession' | 'sa
     options: SaveSessionOptions | undefined,
     recover: OrderedSessionSaveRecovery
   ) => Promise<PersistedChatSession>
+  acknowledgeSession: (session: PersistedChatSession) => void
   seedAcknowledgedSessions: (sessions: readonly PersistedChatSession[]) => void
   getAcknowledgedSession: (sessionId: string) => PersistedChatSession | undefined
   releaseAcknowledgedSessionBody: (sessionId: string) => boolean
@@ -815,6 +831,55 @@ const isSessionWriteSatisfied = (
   )
 }
 
+// Read the durable admission for this attempt. An absent or pruned receipt proves nothing.
+export async function checkWorkspaceSendStatus(
+  displaySessionId: string,
+  check: WorkspaceSendCheck
+): Promise<void> {
+  const session = await window.api.sessions.loadOne({
+    projectId: check.projectId,
+    sessionId: check.sessionId
+  })
+  if (
+    session?.projectId !== check.projectId ||
+    session.id !== check.sessionId ||
+    !hasNewPromptAdmission(session, check.promptMessageId, check.previousAdmissionIds)
+  )
+    return
+  confirmWorkspaceSendAdmission(displaySessionId, check)
+}
+
+const confirmedPromptPreparationForRollback = (
+  intent: SessionWriteIntent,
+  authority: PersistedChatSession
+): SessionPromptPreparation | undefined => {
+  const marker = authority.promptPreparation
+  if (
+    intent.kind === 'fields' ||
+    marker?.projectId !== authority.projectId ||
+    marker.sessionId !== authority.id ||
+    !intent.options?.conversationCommands?.some(
+      (command) =>
+        command.kind === 'prepare-prompt' &&
+        command.id === marker.id &&
+        command.promptMessageId === marker.promptMessageId
+    )
+  )
+    return undefined
+  const previousAdmissionIds = new Set(
+    intent.session.runtimeSessionAdmissions?.map(({ executionId }) => executionId)
+  )
+  if (hasNewPromptAdmission(authority, marker.promptMessageId, previousAdmissionIds))
+    return undefined
+  return {
+    id: marker.id,
+    sessionId: marker.sessionId,
+    promptMessageId: marker.promptMessageId,
+    authority,
+    previousAdmissionIds
+  }
+}
+
 const mergeSessionWriteIntent = (
   retained: SessionWriteIntent,
   next: SessionWriteIntent
@@ -1262,6 +1327,11 @@ const createOrderedSessionPersistence = (
 ): OrderedSessionPersistence => {
   const recovery = new SessionWriteRecovery({
     satisfied: isSessionWriteSatisfied,
+    // Reconciliation can read while writes are gated. Keep the exact prepare receipt for Retry.
+    reviewConfirmed: (intent, authority) =>
+      confirmedPromptPreparationForRollback(intent, authority)
+        ? 'prompt-rollback-required'
+        : undefined,
     merge: mergeSessionWriteIntent,
     ignoreError: (error) => error instanceof SessionPersistenceGenerationChangedError,
     report: reportSessionWriteRecovery
@@ -1496,6 +1566,7 @@ const createOrderedSessionPersistence = (
     recovery,
     saveLatestSession,
     saveMetadata: (target, task) => enqueue(target, task),
+    acknowledgeSession,
     seedAcknowledgedSessions: (sessions) => {
       // A newly hydrated store invalidates delayed snapshots from the previous store generation.
       // The shared queue still preserves barriers, but stale local state can no longer write later.
@@ -1583,11 +1654,24 @@ const createOrderedSessionPersistence = (
             try {
               return await saveSubmittedSession(submitted, submittedOptions)
             } catch (error) {
-              return recover(error, submitted, (retrySession, retryOptions) =>
-                saveSubmittedSession(
-                  retrySession,
-                  mergeSaveSessionOptions(submittedOptions, retryOptions)
-                )
+              return recover(
+                error,
+                submitted,
+                (retrySession, retryOptions) =>
+                  saveSubmittedSession(
+                    retrySession,
+                    mergeSaveSessionOptions(submittedOptions, retryOptions)
+                  ),
+                (authority) => {
+                  if (!isSessionWriteSatisfied(intent, authority)) return false
+                  acknowledgeSession(authority)
+                  trackConversationCommandOutcome(
+                    `session:${submitted.id}`,
+                    submittedOptions,
+                    authority
+                  )
+                  return true
+                }
               )
             }
           })
@@ -1648,7 +1732,11 @@ const saveSessionInOrder = async (
   session: PersistedChatSession,
   persistence: OrderedSessionPersistence = liveSessionPersistence,
   api: SessionReadApi = window.api.sessions,
-  options?: SaveSessionOptions
+  options?: SaveSessionOptions,
+  onConfirmedAfterFailure?: (
+    error: unknown,
+    submittedOptions: SaveSessionOptions | undefined
+  ) => void
 ): Promise<PersistedChatSession> => {
   const target = `session:${session.id}`
   let saveOptions = withPendingConversationCommands(session, options)
@@ -1715,7 +1803,27 @@ const saveSessionInOrder = async (
     const durable = await persistence.saveSessionWithRecovery(
       session,
       saveOptions,
-      async (error, submitted, retry) => {
+      async (error, submitted, retry, confirm) => {
+        if (parseApplicationCommandError(error)?.code === 'payload-write-unconfirmed') {
+          const epoch = getDesktopRuntimeEpoch()
+          if (!desktopRuntimeWritable() || !api.loadOne) throw error
+          // Check the receipt in the write queue without replaying a potentially committed command.
+          const authority = await loadPersistedSession(
+            { projectId: submitted.projectId, sessionId: submitted.id, reportReadFailure: true },
+            api,
+            { bypassCache: true }
+          ).catch(() => undefined)
+          if (
+            !authority ||
+            !desktopRuntimeWritable() ||
+            epoch !== getDesktopRuntimeEpoch() ||
+            (authority.revision ?? 0) <= (submitted.revision ?? 0) ||
+            !confirm(authority)
+          )
+            throw error
+          onConfirmedAfterFailure?.(error, saveOptions)
+          return authority
+        }
         if (!isSessionRevisionConflictError(error)) throw error
         const base = persistence.getAcknowledgedSession(submitted.id)
         if (!base) throw error
@@ -2094,6 +2202,15 @@ const pruneRemovedSessionWriteTargets = (
 
 const reportedPersistenceFailures = new WeakMap<object, Set<string>>()
 
+const sessionWriteFailurePhase = (
+  code: RendererSessionWriteDiagnostics['code']
+): RendererSessionWriteDiagnostics['phase'] =>
+  code === 'desktop-runtime-not-submitted'
+    ? 'before-submit'
+    : code === 'desktop-runtime-disconnected' || code === 'payload-write-unconfirmed'
+      ? 'result-unknown'
+      : 'rejected'
+
 // Recovery milestones share the reviewed diagnostics bridge, but Main records them separately
 // from JavaScript failures. Never send retained snapshots, titles, command payloads or raw errors.
 function reportSessionWriteDiagnostic(
@@ -2114,12 +2231,7 @@ function reportSessionWriteDiagnostic(
           ...identity,
           code,
           epoch: runtime.epoch,
-          phase:
-            code === 'desktop-runtime-not-submitted'
-              ? 'before-submit'
-              : code === 'desktop-runtime-disconnected'
-                ? 'result-unknown'
-                : 'rejected',
+          phase: sessionWriteFailurePhase(code),
           recovery: {
             ...diagnostics,
             runtimePhase: runtime.phase
@@ -2208,6 +2320,7 @@ const reportPersistenceError = (
     reportedPersistenceFailures.set(error, reported)
   }
   try {
+    const code = sessionWriteFailureCode(error)
     window.api.diagnostics?.reportRendererFailure(
       projectRendererFailure(
         'handled-error',
@@ -2218,14 +2331,9 @@ const reportPersistenceError = (
           ? {
               target: identity.sessionId ? 'session' : 'manifest',
               ...identity,
-              code: sessionWriteFailureCode(error),
+              code,
               epoch: getDesktopRuntimeEpoch(),
-              phase:
-                sessionWriteFailureCode(error) === 'desktop-runtime-not-submitted'
-                  ? 'before-submit'
-                  : sessionWriteFailureCode(error) === 'desktop-runtime-disconnected'
-                    ? 'result-unknown'
-                    : 'rejected'
+              phase: sessionWriteFailurePhase(code)
             }
           : undefined
       )
@@ -3239,7 +3347,9 @@ const createStoreSaver = (
 }
 
 // Starts session persistence and returns health/recovery state so App can gate input and surface failures.
-const useSessionPersistence = (): SessionPersistenceState => {
+const useSessionPersistence = (
+  rollbackRecoveredPrompt: (preparation: SessionPromptPreparation) => Promise<void>
+): SessionPersistenceState => {
   const recovery = useDesktopRuntimeRecoveryStore()
   const retainedWriteIssues = useSyncExternalStore(
     liveSessionPersistence.recovery.subscribe,
@@ -3791,12 +3901,15 @@ const useSessionPersistence = (): SessionPersistenceState => {
               continue
             }
             if (authority && isSessionWriteSatisfied(intent, authority)) {
+              liveSessionPersistence.acknowledgeSession(authority)
               acknowledgeSessionConversationCommands(authority)
               liveSessionPersistence.recovery.clear(target, write, {
                 reason: 'authority-confirmed',
                 ...(actualRevision !== undefined ? { actualRevision } : {})
               })
               liveSessionPersistence.clearWriteFailure(target)
+              const preparation = confirmedPromptPreparationForRollback(intent, authority)
+              if (preparation) await rollbackRecoveredPrompt(preparation)
               continue
             }
             // Missing bounded command receipts are not evidence that a command did not run.
@@ -3961,7 +4074,12 @@ const useSessionPersistence = (): SessionPersistenceState => {
       forceTargets,
       conflictRebaseFieldsByTarget: new Map(failedConflictRebaseFields.current)
     }).catch(reportPersistenceError)
-  }, [presentOutstandingWriteFailures, refreshTerminalWriteFailures, retryLoad])
+  }, [
+    presentOutstandingWriteFailures,
+    refreshTerminalWriteFailures,
+    retryLoad,
+    rollbackRecoveredPrompt
+  ])
 
   const discardWrite = useCallback(
     async (target: string): Promise<void> => {

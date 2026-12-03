@@ -9095,6 +9095,13 @@
     "Update for team": "team에서 업데이트",
     "Uploading Skill…": "스킬 업로드 중…",
     "View local Skill": "로컬 스킬 보기",
-    "You shared this Skill from your local personal copy.": "이 스킬을 로컬 개인 사본에서 공유했습니다."
+    "You shared this Skill from your local personal copy.": "이 스킬을 로컬 개인 사본에서 공유했습니다.",
+    "The conversation transfer expired. Reload the conversation and try again.": "대화 전송이 만료되었습니다. 대화를 새로고침한 후 다시 시도하세요.",
+    "Message not sent": "메시지가 전송되지 않았습니다",
+    "You can send your draft again.": "초안을 다시 보낼 수 있습니다.",
+    "Message delivery unconfirmed": "메시지 전송 여부를 확인할 수 없습니다",
+    "Sending again could send the same message twice.": "다시 보내면 같은 메시지가 두 번 전송될 수 있습니다.",
+    "Check send status": "전송 상태 확인",
+    "Send again": "다시 보내기"
   }
 }

@@ -533,6 +533,35 @@ describe('useProjectFilesIndex', () => {
     expect(current.overview.isIndexComplete).toBe(true)
   })
 
+  it.each(['artifact', 'upload'] as const)(
+    'reflects the selected Session index recovery after a scoped %s update',
+    async (source) => {
+      const recoveredOverview = {
+        totalCount: 2,
+        uploadCount: 0,
+        artifactCount: 2,
+        artifactGroupCount: 1,
+        isIndexComplete: true
+      }
+      vi.mocked(window.api.projectFiles.getOverview)
+        .mockResolvedValueOnce({ ...recoveredOverview, isIndexComplete: false })
+        .mockResolvedValue(recoveredOverview)
+      await renderHook(undefined, { kind: 'sessionArtifacts', sessionId: 'session-1' })
+      expect(current.overview.isIndexComplete).toBe(false)
+
+      await act(async () => {
+        changedListener?.({
+          projectId: 'project-1',
+          sessionId: 'session-1',
+          sources: [source],
+          kind: 'upsert'
+        })
+      })
+
+      expect(current.overview).toEqual(recoveredOverview)
+    }
+  )
+
   it('keeps the repair error after the failed attempt refreshes the index', async () => {
     vi.mocked(window.api.projectFiles.getOverview).mockResolvedValue({
       totalCount: 0,

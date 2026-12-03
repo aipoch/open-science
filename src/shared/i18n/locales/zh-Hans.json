@@ -9097,6 +9097,13 @@
     "Update for team": "更新到团队",
     "Uploading Skill…": "正在上传技能…",
     "View local Skill": "查看本地技能",
-    "You shared this Skill from your local personal copy.": "你已将此技能的本地个人版本分享到团队。"
+    "You shared this Skill from your local personal copy.": "你已将此技能的本地个人版本分享到团队。",
+    "The conversation transfer expired. Reload the conversation and try again.": "对话传输已过期。请重新加载对话后再试。",
+    "Message not sent": "消息未发送",
+    "You can send your draft again.": "你可以重新发送草稿。",
+    "Message delivery unconfirmed": "暂时无法确认消息是否已发送",
+    "Sending again could send the same message twice.": "现在重新发送，可能会重复提交同一条消息。",
+    "Check send status": "重新检查发送状态",
+    "Send again": "重新发送"
   }
 }

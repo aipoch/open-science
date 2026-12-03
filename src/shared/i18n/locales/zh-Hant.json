@@ -9097,6 +9097,13 @@
     "Update for team": "更新到團隊",
     "Uploading Skill…": "正在上傳技能…",
     "View local Skill": "檢視本機技能",
-    "You shared this Skill from your local personal copy.": "你已將此技能的本機個人版本分享到團隊。"
+    "You shared this Skill from your local personal copy.": "你已將此技能的本機個人版本分享到團隊。",
+    "The conversation transfer expired. Reload the conversation and try again.": "對話傳輸已逾期。請重新載入對話後再試。",
+    "Message not sent": "訊息未送出",
+    "You can send your draft again.": "你可以重新傳送草稿。",
+    "Message delivery unconfirmed": "暫時無法確認訊息是否已送出",
+    "Sending again could send the same message twice.": "現在重新傳送，可能會重複送出同一則訊息。",
+    "Check send status": "重新檢查傳送狀態",
+    "Send again": "重新傳送"
   }
 }

@@ -9614,6 +9614,13 @@
     "Update for team": "Обновить для team",
     "Uploading Skill…": "Отправка навыка…",
     "View local Skill": "Посмотреть локальный навык",
-    "You shared this Skill from your local personal copy.": "Вы поделились этим навыком из своей локальной копии."
+    "You shared this Skill from your local personal copy.": "Вы поделились этим навыком из своей локальной копии.",
+    "The conversation transfer expired. Reload the conversation and try again.": "Время передачи данных диалога истекло. Загрузите диалог заново и повторите попытку.",
+    "Message not sent": "Сообщение не отправлено",
+    "You can send your draft again.": "Можно отправить черновик ещё раз.",
+    "Message delivery unconfirmed": "Отправка сообщения не подтверждена",
+    "Sending again could send the same message twice.": "При повторной отправке сообщение может быть отправлено дважды.",
+    "Check send status": "Проверить статус отправки",
+    "Send again": "Отправить ещё раз"
   }
 }

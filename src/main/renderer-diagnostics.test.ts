@@ -9,6 +9,34 @@ import {
 } from './renderer-diagnostics'
 
 describe('createRendererFailureReporter', () => {
+  it('logs reviewed Session recovery milestones with only the Session ID and epoch', () => {
+    const log = { error: vi.fn(), warn: vi.fn(), info: vi.fn() }
+    const reporter = createRendererFailureReporter({ log })
+    const fields = { sessionId: 'session-1', epoch: 3 }
+
+    expect(
+      reporter.report('renderer', { ...fields, recoveryEvent: 'history-read-recovered' })
+    ).toBe('recorded')
+    expect(
+      reporter.report('renderer', { ...fields, recoveryEvent: 'prompt-rollback-confirmed' })
+    ).toBe('recorded')
+    expect(
+      reporter.report('renderer', {
+        ...fields,
+        recoveryEvent: 'prompt-rollback-confirmed',
+        title: 'private title'
+      })
+    ).toBe('rejected')
+    expect(reporter.report('renderer', { ...fields, recoveryEvent: 'private message' })).toBe(
+      'rejected'
+    )
+    expect(log.info.mock.calls).toEqual([
+      ['session history read recovered', fields],
+      ['prompt preparation rollback confirmed', fields]
+    ])
+    expect(log.error).not.toHaveBeenCalled()
+  })
+
   it('records repeated save recovery cycles independently from failure-report deduplication', () => {
     const log = { error: vi.fn(), warn: vi.fn(), info: vi.fn() }
     const reporter = createRendererFailureReporter({ log, maxReportsPerWindow: 1 })
