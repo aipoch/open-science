@@ -227,6 +227,7 @@ test('session Resume continues an approved feedback execution despite the origin
           !prompt.includes('Continue the interrupted turn from where it stopped.')
       )
     ).toHaveLength(0)
+    await page.getByText(COMPLETED, { exact: false }).scrollIntoViewIfNeeded()
   } finally {
     await attachDiagnostics(app, page, testInfo, 'feedback-execution-resumed')
   }
