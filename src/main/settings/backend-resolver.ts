@@ -14,7 +14,7 @@ import type { ResolvedReasoningEffort } from '@aipoch/providers'
 import {
   buildActiveModelIncompatibleMessage,
   CODEX_BRIDGE_UNSUPPORTED_MESSAGE,
-  LAB_NO_COMPATIBLE_MODEL_MESSAGE,
+  TEAM_NO_COMPATIBLE_MODEL_MESSAGE,
   NO_ACTIVE_PROVIDER_MESSAGE
 } from '../../shared/failure/messages'
 import type { CodexSubscriptionTransport } from '../../shared/settings'
@@ -265,7 +265,7 @@ export class AgentBackendResolver {
         framework
       )
     } catch (error) {
-      if (error instanceof Error && error.message === LAB_NO_COMPATIBLE_MODEL_MESSAGE) {
+      if (error instanceof Error && error.message === TEAM_NO_COMPATIBLE_MODEL_MESSAGE) {
         return undefined
       }
       throw error

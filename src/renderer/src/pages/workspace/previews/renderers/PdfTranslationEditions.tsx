@@ -28,7 +28,7 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { LAB_PROVIDER_ID } from '../../../../../../shared/lab'
+import { TEAM_PROVIDER_ID } from '../../../../../../shared/team'
 import { PdfTranslationActionHint } from './PdfTranslationActionHint'
 
 export function PdfTranslationEditions({
@@ -203,7 +203,7 @@ export function PdfTranslationEditions({
                       <div className="col-span-2">
                         <dt>{t('Provider')}</dt>
                         <dd>
-                          {selected.model.providerId === LAB_PROVIDER_ID
+                          {selected.model.providerId === TEAM_PROVIDER_ID
                             ? t('team')
                             : (selected.model.providerName ??
                               providers.find(({ id }) => id === selected.model.providerId)?.name ??

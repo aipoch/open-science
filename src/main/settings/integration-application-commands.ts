@@ -31,7 +31,7 @@ type SkillIntegrationWorkflows = Pick<
   | 'importSkill'
   | 'importSkillZip'
   | 'installSkillMarketplace'
-  | 'executeOrganizationSkill'
+  | 'executeTeamSkill'
   | 'startSkillMarketplaceBatch'
   | 'importSkillZipBatch'
   | 'importAgentHomeSkills'
@@ -199,13 +199,13 @@ const settingsIntegrationApplicationCommands = Object.freeze({
     OwnerArgs<SkillIntegrationWorkflows, 'installSkillMarketplace'>,
     OwnerResult<SkillIntegrationWorkflows, 'installSkillMarketplace'>
   >('settings:install-skill-marketplace'),
-  organizationSkill: defineApplicationCommand<
+  teamSkill: defineApplicationCommand<
     'settings:organization-skill',
     readonly [
-      Parameters<SkillIntegrationWorkflows['executeOrganizationSkill']>[0],
-      Parameters<SkillIntegrationWorkflows['executeOrganizationSkill']>[1]
+      Parameters<SkillIntegrationWorkflows['executeTeamSkill']>[0],
+      Parameters<SkillIntegrationWorkflows['executeTeamSkill']>[1]
     ],
-    OwnerResult<SkillIntegrationWorkflows, 'executeOrganizationSkill'>
+    OwnerResult<SkillIntegrationWorkflows, 'executeTeamSkill'>
   >('settings:organization-skill'),
   startSkillMarketplaceBatch: defineApplicationCommand<
     'settings:start-skill-marketplace-batch',
@@ -333,7 +333,7 @@ const settingsSkillApplicationCommandGroup = defineApplicationCommandGroup('sett
   settingsIntegrationApplicationCommands.importSkillZipBatch,
   settingsIntegrationApplicationCommands.importAgentHomeSkills,
   settingsIntegrationApplicationCommands.exportSkill,
-  settingsIntegrationApplicationCommands.organizationSkill
+  settingsIntegrationApplicationCommands.teamSkill
 ] as const)
 
 const settingsConnectorApplicationCommandGroup = defineApplicationCommandGroup(
@@ -401,7 +401,7 @@ const registerIntegrationSettingsApplicationCommands = (
       'settings:export-skill': (invocation) => dependencies.files.exportSkill(invocation),
       'settings:organization-skill': ({ args, callerContext, callerLease }) => {
         requireDesktopCaller(callerContext)
-        return dependencies.skills.executeOrganizationSkill(args[0], args[1], callerLease.signal)
+        return dependencies.skills.executeTeamSkill(args[0], args[1], callerLease.signal)
       },
       'settings:import-agent-home-skills': ({ args, callerContext }) => {
         requireDesktopCaller(callerContext)

@@ -955,7 +955,7 @@ describe('ProviderTransportOwner generations', () => {
     await generation.release()
   })
 
-  it('routes CodeBuddy Lab skill selection through the local forwarding bridge', async () => {
+  it('routes CodeBuddy Team skill selection through the local forwarding bridge', async () => {
     const selector = makeResponsesToChatCompletionsBridge(0)
     const bridge = makeOpenAiBridge(0)
     let targets: readonly ProtocolForwardingBridgeTarget[] = []
@@ -967,7 +967,7 @@ describe('ProviderTransportOwner generations', () => {
     const owner = new ProviderTransportOwner({
       createResponsesToChatCompletionsBridge,
       createProtocolForwardingBridge,
-      getLabAccessToken: vi.fn(async () => 'lab-access-token')
+      getTeamAccessToken: vi.fn(async () => 'lab-access-token')
     })
     const base = makeTarget()
     const activeTarget: ProviderRuntimeTarget = {
@@ -982,7 +982,7 @@ describe('ProviderTransportOwner generations', () => {
         chatCompletionsBaseUrl: 'https://lab.example.com/v1',
         model: 'team:research-default',
         key: undefined,
-        labServerUrl: 'https://lab.example.com',
+        teamServerUrl: 'https://lab.example.com',
         apiEndpoints: ['chat-completions']
       }
     }
@@ -1274,17 +1274,17 @@ describe('ProviderTransportOwner generations', () => {
     await generation.release()
   })
 
-  it('prepares Lab credentials and wire model for the native Responses path', async () => {
+  it('prepares Team credentials and wire model for the native Responses path', async () => {
     const proxy = makeNativeProxy()
     let captured:
       { baseUrl?: string; model?: string; resolveKey?: () => Promise<string> } | undefined
-    const getLabAccessToken = vi.fn(async () => 'lab-access-token')
+    const getTeamAccessToken = vi.fn(async () => 'lab-access-token')
     const owner = new ProviderTransportOwner({
       createNativeResponsesProxy: (target) => {
         captured = target
         return proxy
       },
-      getLabAccessToken
+      getTeamAccessToken
     })
     const activeTarget: ProviderRuntimeTarget = {
       ...makeTarget(),
@@ -1298,7 +1298,7 @@ describe('ProviderTransportOwner generations', () => {
         type: 'lab',
         baseUrl: 'https://lab.example.com/v1',
         chatCompletionsBaseUrl: 'https://lab.example.com/v1',
-        labServerUrl: 'https://lab.example.com',
+        teamServerUrl: 'https://lab.example.com',
         model: 'team:research-default',
         apiEndpoints: ['responses']
       }
@@ -1313,9 +1313,9 @@ describe('ProviderTransportOwner generations', () => {
       baseUrl: 'https://lab.example.com/v1',
       model: 'research-default'
     })
-    if (!captured?.resolveKey) throw new Error('expected a prepared Lab target')
+    if (!captured?.resolveKey) throw new Error('expected a prepared Team target')
     await expect(captured.resolveKey()).resolves.toBe('lab-access-token')
-    expect(getLabAccessToken).toHaveBeenCalledWith(undefined, 'https://lab.example.com')
+    expect(getTeamAccessToken).toHaveBeenCalledWith(undefined, 'https://lab.example.com')
     await generation.release()
   })
 

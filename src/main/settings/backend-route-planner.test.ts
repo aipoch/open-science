@@ -135,7 +135,7 @@ describe('BackendRoutePlanner route matrix', () => {
     expect(plan.modelRoute).toBe(testCase.route)
   })
 
-  it('does not start Lab forwarding for a Pi session using a personal model', () => {
+  it('does not start Team forwarding for a Pi session using a personal model', () => {
     const personal = makeStoredProvider({
       id: 'personal',
       type: 'custom',
@@ -143,19 +143,19 @@ describe('BackendRoutePlanner route matrix', () => {
       model: 'personal-model',
       apiEndpoints: ['chat-completions']
     })
-    const lab = makeStoredProvider({
+    const team = makeStoredProvider({
       id: 'builtin-lab',
       type: 'lab',
       baseUrl: 'https://lab.example.com/v1',
       model: 'team:research-default',
-      labServerUrl: 'https://lab.example.com',
+      teamServerUrl: 'https://lab.example.com',
       apiEndpoints: ['chat-completions']
     })
     const personalTarget = makeTarget(personal, {
       apiEndpoints: ['chat-completions'],
       provider: { apiEndpoints: ['chat-completions'] }
     })
-    const labTarget = makeTarget(lab, {
+    const teamTarget = makeTarget(team, {
       providerId: 'builtin-lab',
       providerType: 'lab',
       effectiveModel: 'team:research-default',
@@ -164,7 +164,7 @@ describe('BackendRoutePlanner route matrix', () => {
         type: 'lab',
         baseUrl: 'https://lab.example.com/v1',
         chatCompletionsBaseUrl: 'https://lab.example.com/v1',
-        labServerUrl: 'https://lab.example.com',
+        teamServerUrl: 'https://lab.example.com',
         model: 'team:research-default',
         apiEndpoints: ['chat-completions']
       }
@@ -172,14 +172,14 @@ describe('BackendRoutePlanner route matrix', () => {
     const planner = new BackendRoutePlanner({
       providers: {
         resolveRuntimeTarget: vi.fn((provider) =>
-          provider.id === 'builtin-lab' ? labTarget : personalTarget
+          provider.id === 'builtin-lab' ? teamTarget : personalTarget
         ),
         resolveRuntimeModelCatalog: vi.fn(() => [])
       }
     })
     const settings = {
       ...makeSettings(personal),
-      providers: [personal, lab],
+      providers: [personal, team],
       activeProviderId: personal.id,
       agentFrameworkId: 'pi' as const
     }

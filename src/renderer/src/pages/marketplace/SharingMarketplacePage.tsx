@@ -1,8 +1,8 @@
 import {
-  OrgSkillProvider,
-  OrgSkillShareButton,
-  OrgSkillUpdateBadge
-} from '../settings/org-skills/OrgSkillProvider'
+  TeamSkillProvider,
+  TeamSkillShareButton,
+  TeamSkillUpdateBadge
+} from '../settings/team-skills/TeamSkillProvider'
 import { ConnectorsNavIcon } from '../settings/connector-icons'
 import { ResourceDetailActions, ResourceDetailActionsProvider } from './ResourceDetailLayout'
 import { SkillUsageAgents } from '../settings/SkillUsageAgents'
@@ -150,7 +150,7 @@ function ResourceCenterContexts({
 }): React.JSX.Element {
   return (
     <ResourceNavigationProvider navigation={navigation}>
-      <OrgSkillProvider active={skillsActive}>{children}</OrgSkillProvider>
+      <TeamSkillProvider active={skillsActive}>{children}</TeamSkillProvider>
     </ResourceNavigationProvider>
   )
 }
@@ -731,7 +731,7 @@ export const SharingMarketplacePage = ({
             ) : undefined
           }
         >
-          {previewSkill ? <OrgSkillShareButton id={previewSkill.id} /> : null}
+          {previewSkill ? <TeamSkillShareButton id={previewSkill.id} /> : null}
           {canEditPreview ? <Button onClick={editPreview}>{t('Edit')}</Button> : null}
         </ResourceDetailActions>
       )}
@@ -831,7 +831,7 @@ export const SharingMarketplacePage = ({
                       >
                         <Icon className="size-4 shrink-0" aria-hidden="true" />
                         {!collapsed && <span className="hidden truncate sm:inline">{label}</span>}
-                        {id === 'skills' ? <OrgSkillUpdateBadge compact={collapsed} /> : null}
+                        {id === 'skills' ? <TeamSkillUpdateBadge compact={collapsed} /> : null}
                       </button>
                     </li>
                   )

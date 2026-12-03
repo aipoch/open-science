@@ -1,6 +1,6 @@
-import { OrgSkillMarket } from './org-skills/OrgSkillMarket'
-import { useOrgSkillConnection, useOrgSkillContext } from './org-skills/org-skill-api'
-import { OrgSkillUpdateBadge } from './org-skills/OrgSkillProvider'
+import { TeamSkillMarket } from './team-skills/TeamSkillMarket'
+import { useTeamSkillConnection, useTeamSkillContext } from './team-skills/team-skill-api'
+import { TeamSkillUpdateBadge } from './team-skills/TeamSkillProvider'
 import { ResourceDetailActions, ResourceDetailHeader } from '../marketplace/ResourceDetailLayout'
 import { ScrollText } from 'lucide-react'
 import type { SkillMarketplaceView } from '../../lib/settings-navigation'
@@ -544,18 +544,18 @@ export function SkillMarketplace(
   props: Omit<Parameters<typeof OfficialSkillMarketplace>[0], 'sourceSwitch'>
 ): React.JSX.Element {
   const { t } = useTranslation()
-  const connection = useOrgSkillConnection()
-  const { marketIntent } = useOrgSkillContext()
-  const [source, setSource] = useState({ connection, organization: false, intentKey: 0 })
-  const [orgBatchActive, setOrgBatchActive] = useState(false)
+  const connection = useTeamSkillConnection()
+  const { marketIntent } = useTeamSkillContext()
+  const [source, setSource] = useState({ connection, team: false, intentKey: 0 })
+  const [teamBatchActive, setTeamBatchActive] = useState(false)
   if (source.connection !== connection) {
-    setSource({ connection, organization: false, intentKey: marketIntent?.key ?? 0 })
-    if (orgBatchActive) setOrgBatchActive(false)
+    setSource({ connection, team: false, intentKey: marketIntent?.key ?? 0 })
+    if (teamBatchActive) setTeamBatchActive(false)
   } else if (marketIntent && marketIntent.key !== source.intentKey) {
-    setSource({ connection, organization: true, intentKey: marketIntent.key })
+    setSource({ connection, team: true, intentKey: marketIntent.key })
   }
-  const showOrganization =
-    source.connection === connection && source.organization && props.view.kind === 'marketplace'
+  const showTeam =
+    source.connection === connection && source.team && props.view.kind === 'marketplace'
   const sourceSwitch =
     connection && props.view.kind === 'marketplace' ? (
       <div
@@ -565,13 +565,11 @@ export function SkillMarketplace(
       >
         <button
           type="button"
-          aria-pressed={!showOrganization}
-          disabled={showOrganization && orgBatchActive}
-          onClick={() =>
-            setSource({ connection, organization: false, intentKey: source.intentKey })
-          }
+          aria-pressed={!showTeam}
+          disabled={showTeam && teamBatchActive}
+          onClick={() => setSource({ connection, team: false, intentKey: source.intentKey })}
           className={`inline-flex h-7 cursor-pointer items-center rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 ${
-            !showOrganization
+            !showTeam
               ? 'bg-background text-foreground shadow-xs'
               : 'text-muted-foreground hover:text-foreground'
           }`}
@@ -580,21 +578,21 @@ export function SkillMarketplace(
         </button>
         <button
           type="button"
-          aria-pressed={showOrganization}
-          onClick={() => setSource({ connection, organization: true, intentKey: source.intentKey })}
+          aria-pressed={showTeam}
+          onClick={() => setSource({ connection, team: true, intentKey: source.intentKey })}
           className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-            showOrganization
+            showTeam
               ? 'bg-background text-foreground shadow-xs'
               : 'text-muted-foreground hover:text-foreground'
           }`}
         >
-          <span>{t('Organization')}</span>
-          <OrgSkillUpdateBadge />
+          <span>{t('Team')}</span>
+          <TeamSkillUpdateBadge />
         </button>
       </div>
     ) : undefined
-  return showOrganization ? (
-    <OrgSkillMarket
+  return showTeam ? (
+    <TeamSkillMarket
       key={connection}
       sourceSwitch={sourceSwitch}
       addAction={props.addAction}
@@ -603,7 +601,7 @@ export function SkillMarketplace(
       localRevisionKey={props.localRevisionKey}
       onManageLocal={props.onManageLocal}
       onInstalledTab={() => props.onManageLocal?.()}
-      onBatchActiveChange={setOrgBatchActive}
+      onBatchActiveChange={setTeamBatchActive}
     />
   ) : (
     <OfficialSkillMarketplace {...props} sourceSwitch={sourceSwitch} />

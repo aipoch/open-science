@@ -1,5 +1,5 @@
-import { useOrgSkillContext } from './org-skills/org-skill-api'
-import { OrgSkillStatusText } from './org-skills/OrgSkillProvider'
+import { useTeamSkillContext } from './team-skills/team-skill-api'
+import { TeamSkillStatusText } from './team-skills/TeamSkillProvider'
 import { Share2 } from 'lucide-react'
 import { ResourceGroupHeader, ResourceCatalogPending } from '../marketplace/ResourceCenterModeTabs'
 import {
@@ -200,11 +200,11 @@ const SkillsPanel = ({
   const { t } = useTranslation()
   const skills = useSettingsStore((state) => state.skills)
   const {
-    local: organizationSkills,
-    updateCount: orgUpdateCount = 0,
+    local: teamSkills,
+    updateCount: teamUpdateCount = 0,
     openShare,
-    openOrganizationMarket
-  } = useOrgSkillContext()
+    openTeamMarket
+  } = useTeamSkillContext()
   const skillsLoaded = useSettingsStore((state) => state.skillsLoaded)
   const loadSkills = useSettingsStore((state) => state.loadSkills)
   const setSkillEnabled = useSettingsStore((state) => state.setSkillEnabled)
@@ -608,7 +608,7 @@ const SkillsPanel = ({
         />
       </ResourceCatalogHeader>
 
-      {orgUpdateCount > 0 ? (
+      {teamUpdateCount > 0 ? (
         <div
           role="status"
           className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/25 bg-primary/5 px-4 py-2.5 text-sm"
@@ -617,14 +617,14 @@ const SkillsPanel = ({
             <Download className="size-4 shrink-0 text-primary" aria-hidden="true" />
             <span>{t('Updates available')}</span>
             <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary/15 px-1.5 text-xs font-semibold tabular-nums text-primary">
-              {orgUpdateCount}
+              {teamUpdateCount}
             </span>
           </span>
           <Button
             variant="outline"
             size="sm"
             onClick={() => {
-              openOrganizationMarket?.()
+              openTeamMarket?.()
               onNavigate({ kind: 'marketplace' })
             }}
           >
@@ -708,7 +708,7 @@ const SkillsPanel = ({
                   <ul className="resource-installed-grid">
                     {rows.map(({ skill, usages, owners }) => {
                       const available = skill.available !== false
-                      const organization = available ? organizationSkills?.[skill.id] : undefined
+                      const teamSkill = available ? teamSkills?.[skill.id] : undefined
                       const selecting = available && selection.groups.has(skill.source)
                       const deleteBlockedReason =
                         owners.length === 1
@@ -792,17 +792,17 @@ const SkillsPanel = ({
                                     {t('Identity conflict')}
                                   </span>
                                 ) : null}
-                                {organization?.status &&
-                                organization.status.kind !== 'installed' &&
-                                organization.status.kind !== 'personal' ? (
+                                {teamSkill?.status &&
+                                teamSkill.status.kind !== 'installed' &&
+                                teamSkill.status.kind !== 'personal' ? (
                                   <span
                                     className={
-                                      organization.status.kind === 'update'
+                                      teamSkill.status.kind === 'update'
                                         ? 'inline-flex items-center rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary'
                                         : 'text-xs text-muted-foreground'
                                     }
                                   >
-                                    <OrgSkillStatusText status={organization.status} />
+                                    <TeamSkillStatusText status={teamSkill.status} />
                                   </span>
                                 ) : null}
                                 {available ? (
@@ -851,13 +851,13 @@ const SkillsPanel = ({
                               })}
                               disabled={!available}
                               primaryAction={
-                                organization?.status?.kind === 'update' ? (
+                                teamSkill?.status?.kind === 'update' ? (
                                   <Button
                                     variant="outline"
                                     size="sm"
                                     className="skill-marketplace-install-action shrink-0"
                                     onClick={() => {
-                                      openOrganizationMarket?.(organization.status?.remoteId)
+                                      openTeamMarket?.(teamSkill.status?.remoteId)
                                       onNavigate({ kind: 'marketplace' })
                                     }}
                                   >
@@ -916,15 +916,15 @@ const SkillsPanel = ({
                                         {t('Export')}
                                       </DropdownMenuItem>
                                     ) : null}
-                                    {organization?.share ? (
+                                    {teamSkill?.share ? (
                                       <DropdownMenuItem
                                         className="gap-2 text-xs"
                                         onSelect={() => openShare?.(skill.id)}
                                       >
                                         <Share2 className="size-3.5" aria-hidden="true" />
-                                        {organization.share === 'update'
-                                          ? t('Update in organization')
-                                          : t('Share to organization')}
+                                        {teamSkill.share === 'update'
+                                          ? t('Update for team')
+                                          : t('Share with team')}
                                       </DropdownMenuItem>
                                     ) : null}
                                     {available && skill.source === 'personal' ? (

@@ -10,7 +10,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { LinkSafetyModal } from '@/components/streamdown/LinkSafetyModal'
 import { APP } from '../../../../shared/app-config'
 import { MINIMUM_CLAUDE_CLI_VERSION } from '../../../../shared/claude-runtime'
-import { LAB_PROVIDER_ID } from '../../../../shared/lab'
+import { TEAM_PROVIDER_ID } from '../../../../shared/team'
 import type { ProviderView } from '../../../../shared/settings'
 import { i18next } from '@/i18n'
 import { createInitialComputeState, useComputeStore } from '@/stores/compute-store'
@@ -95,7 +95,7 @@ beforeAll(async () => {
     import('./CredentialsPanel'),
     import('./GeneralPanel'),
     import('./AppearancePanel'),
-    import('./LabPanel'),
+    import('./TeamPanel'),
     import('./NotificationsPanel'),
     import('./MemoryPanel'),
     import('./NetworkPanel'),
@@ -1370,7 +1370,7 @@ describe('SettingsPage layout', () => {
       ...snapshot,
       providers: [
         {
-          id: LAB_PROVIDER_ID,
+          id: TEAM_PROVIDER_ID,
           type: 'lab',
           name: 'team',
           models: ['team:research'],
@@ -1391,7 +1391,7 @@ describe('SettingsPage layout', () => {
     await act(async () => findManageButton()?.click())
 
     await waitFor(() =>
-      expect(document.body.querySelector('[data-settings-anchor="lab.connection"]')).not.toBeNull()
+      expect(document.body.querySelector('[data-settings-anchor="team.connection"]')).not.toBeNull()
     )
     expect(navButton('Team')?.getAttribute('aria-current')).toBe('page')
   })

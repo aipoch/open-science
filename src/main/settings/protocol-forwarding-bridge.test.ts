@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { bufferChatCompletionsToolNames } from '@aipoch/providers/protocol'
 
 import { adaptCodeBuddyChatCompletionsRequest } from './codebuddy-chat-request-adapter'
-import { LabApiError } from './lab-api'
+import { TeamApiError } from './team-api'
 import {
   ProtocolForwardingBridge,
   type ProtocolForwardingBridgeTarget
@@ -480,7 +480,7 @@ describe('ProtocolForwardingBridge', () => {
     })
   })
 
-  it('turns a declared terminal Lab upstream status into a local 400', async () => {
+  it('turns a declared terminal Team upstream status into a local 400', async () => {
     const target: ProtocolForwardingBridgeTarget = {
       id: 'builtin-lab',
       wire: 'chat-completions',
@@ -595,17 +595,17 @@ describe('ProtocolForwardingBridge', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2)
   })
 
-  it('maps a Lab unauthorized connection error to a terminal local response', async () => {
+  it('maps a Team unauthorized connection error to a terminal local response', async () => {
     const target: ProtocolForwardingBridgeTarget = {
       id: 'builtin-lab',
       wire: 'chat-completions',
       endpoint: 'https://lab.example.test/v1/chat/completions',
       model: 'lab:research-default',
       resolveConnection: async () => {
-        throw new LabApiError('unauthorized', 'refresh failed')
+        throw new TeamApiError('unauthorized', 'refresh failed')
       },
       mapConnectionError: (error) =>
-        error instanceof LabApiError && error.code === 'unauthorized'
+        error instanceof TeamApiError && error.code === 'unauthorized'
           ? {
               status: 401,
               code: 'unauthorized',
@@ -636,7 +636,7 @@ describe('ProtocolForwardingBridge', () => {
     })
   })
 
-  it('keeps a non-auth Lab connection failure as a stable 502 without rethrowing', async () => {
+  it('keeps a non-auth Team connection failure as a stable 502 without rethrowing', async () => {
     const target: ProtocolForwardingBridgeTarget = {
       id: 'builtin-lab',
       wire: 'chat-completions',

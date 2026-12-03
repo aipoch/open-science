@@ -42,15 +42,19 @@ import { readExportReceipt, saveExportReceipt } from './export-receipt'
 import { PackageCleanupPendingError, withPackageCleanup } from './cleanup'
 import { assertPackageCapacity, PackageCapacityError } from './capacity'
 import { withPackageTransfer } from './transfer'
-import type { OrgCaseDetail, OrgCaseErrorCode, OrgCaseUploadMetadata } from '../../shared/org-cases'
-import type { UploadOrgCaseInput } from '../settings/lab-api'
-import { OrgCaseFailure } from './org-cases'
+import type {
+  TeamCaseDetail,
+  TeamCaseErrorCode,
+  TeamCaseUploadMetadata
+} from '../../shared/team-cases'
+import type { UploadTeamCaseInput } from '../settings/team-api'
+import { TeamCaseFailure } from './team-cases'
 import type {
   PackageOperationSnapshot,
   PackageOperationRequest
 } from '../../shared/session-package'
 
-type OrgCaseUploader = (input: UploadOrgCaseInput, signal: AbortSignal) => Promise<OrgCaseDetail>
+type TeamCaseUploader = (input: UploadTeamCaseInput, signal: AbortSignal) => Promise<TeamCaseDetail>
 
 const formatExportArchiveFilename = (title: string): string => {
   const today = new Date()
@@ -62,8 +66,8 @@ const formatExportArchiveFilename = (title: string): string => {
   return `${sanitizeExportFilename(title || 'Session', 220)}-${date}.science`
 }
 
-const translateOrgCaseUploadError = (
-  errorCode: OrgCaseErrorCode,
+const translateTeamCaseUploadError = (
+  errorCode: TeamCaseErrorCode,
   translate: NativeTranslator
 ): string => {
   switch (errorCode) {
@@ -169,7 +173,7 @@ export class SessionPackageDesktop {
     resolve: (confirmed: boolean) => void
     confirming: boolean
   }
-  private orgCaseUploader?: OrgCaseUploader
+  private teamCaseUploader?: TeamCaseUploader
   private downloadDirectory?: string
   private lastImportFile?: NativeImportFile
   private pendingUseCase?: {
@@ -205,7 +209,7 @@ export class SessionPackageDesktop {
       ) => void
       cancelBrowserTransfer?: (id: string) => Promise<void>
       assertCanStart?: () => void
-      uploadOrgCase?: OrgCaseUploader
+      uploadTeamCase?: TeamCaseUploader
     }
   ) {
     this.operations = new SessionPackageOperation((snapshot) => {
@@ -215,15 +219,15 @@ export class SessionPackageDesktop {
     })
   }
 
-  registerOrgCaseUploader(uploader: OrgCaseUploader): () => void {
-    this.orgCaseUploader = uploader
+  registerTeamCaseUploader(uploader: TeamCaseUploader): () => void {
+    this.teamCaseUploader = uploader
     return () => {
-      if (this.orgCaseUploader === uploader) this.orgCaseUploader = undefined
+      if (this.teamCaseUploader === uploader) this.teamCaseUploader = undefined
     }
   }
 
-  private resolveOrgCaseUploader(): OrgCaseUploader | undefined {
-    return this.orgCaseUploader ?? this.options.uploadOrgCase
+  private resolveTeamCaseUploader(): TeamCaseUploader | undefined {
+    return this.teamCaseUploader ?? this.options.uploadTeamCase
   }
 
   reportOpenOverflow(): void {
@@ -1049,8 +1053,8 @@ export class SessionPackageDesktop {
       throw new Error(translate('The package changed after review. No file was published.'), {
         cause: error
       })
-    if (error instanceof OrgCaseFailure) {
-      throw new Error(translateOrgCaseUploadError(error.errorCode, translate), { cause: error })
+    if (error instanceof TeamCaseFailure) {
+      throw new Error(translateTeamCaseUploadError(error.errorCode, translate), { cause: error })
     }
     if (detail.includes('Sensitive content detected'))
       throw new Error(
@@ -1310,11 +1314,11 @@ export class SessionPackageDesktop {
             return await this.staged(async (directory) => {
               const archive = join(directory, 'session.science')
               let filePath: string | undefined = destinationPath
-              let orgCaseTarget: OrgCaseUploadMetadata | undefined
+              let teamCaseTarget: TeamCaseUploadMetadata | undefined
               let sessionTitle: string | undefined
               let sensitiveFinding: PackageSensitiveContentError | undefined
               const localSave = (): boolean =>
-                Boolean(filePath && !destinationPath && !agent && !stage && !orgCaseTarget)
+                Boolean(filePath && !destinationPath && !agent && !stage && !teamCaseTarget)
               let archivedDigest: PackageFileDigest | undefined
               const evidence: SensitiveContentEvidence[] = []
               const { webOmissions, fileCount } = await this.options.withDataRootWrite(() =>
@@ -1344,7 +1348,7 @@ export class SessionPackageDesktop {
                             const selectedUpload = this.operations.uploadTarget
                             if (selectedUpload) {
                               signal.throwIfAborted()
-                              orgCaseTarget = selectedUpload
+                              teamCaseTarget = selectedUpload
                               sessionTitle = title
                               this.operations.report({ phase: 'preparing' })
                               return excluded
@@ -1401,7 +1405,7 @@ export class SessionPackageDesktop {
                 await this.waitForSensitiveReview(
                   evidence,
                   {
-                    destination: orgCaseTarget?.name ?? (stage ? undefined : filePath),
+                    destination: teamCaseTarget?.name ?? (stage ? undefined : filePath),
                     fileDigest: reviewedDigest,
                     ...(agent
                       ? {
@@ -1433,9 +1437,9 @@ export class SessionPackageDesktop {
                   throw new SensitiveExportCandidateChangedError()
               }
               const omissionResult = webOmissions?.length ? { webOmissions } : {}
-              if (orgCaseTarget) {
-                const uploader = this.resolveOrgCaseUploader()
-                if (!uploader) throw new OrgCaseFailure('unconfigured')
+              if (teamCaseTarget) {
+                const uploader = this.resolveTeamCaseUploader()
+                if (!uploader) throw new TeamCaseFailure('unconfigured')
                 let archivePath = archive
                 if (reviewedDigest) {
                   // The uploader streams the path after this check; isolate the verified bytes
@@ -1449,7 +1453,7 @@ export class SessionPackageDesktop {
                 const archiveStats = await stat(archivePath)
                 signal.throwIfAborted()
                 const filename = formatExportArchiveFilename(
-                  orgCaseTarget.name || sessionTitle || 'Session'
+                  teamCaseTarget.name || sessionTitle || 'Session'
                 )
                 this.operations.report({
                   phase: 'uploading',
@@ -1461,8 +1465,8 @@ export class SessionPackageDesktop {
                   {
                     archivePath,
                     filename,
-                    name: orgCaseTarget.name,
-                    description: orgCaseTarget.description,
+                    name: teamCaseTarget.name,
+                    description: teamCaseTarget.description,
                     clientUploadId: `upload-${this.operations.snapshot!.id}`,
                     onProgress: (completedBytes, totalBytes) => {
                       if (!uploadSignal.aborted)

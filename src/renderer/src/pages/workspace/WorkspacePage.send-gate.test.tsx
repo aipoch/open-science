@@ -1549,7 +1549,7 @@ describe('WorkspacePage send gate while compacting', () => {
           needsKey: false
         }
       ],
-      lab: {
+      team: {
         state: 'expired',
         serverUrl: 'https://lab.example.com',
         error: { code: 'expired' }

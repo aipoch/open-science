@@ -688,7 +688,7 @@ describe('ProviderRuntimeProjectionOwner', () => {
       type: 'lab',
       name: 'team',
       baseUrl: 'https://lab.example/v1',
-      labServerUrl: 'https://lab.example.com',
+      teamServerUrl: 'https://lab.example.com',
       fetchedModels: ['team:vision-model', 'team:text-model'],
       modelCapabilities: {
         'team:vision-model': {
@@ -710,6 +710,7 @@ describe('ProviderRuntimeProjectionOwner', () => {
     })
     expect(owner.resolveProvider(provider, 'team:text-model')).not.toHaveProperty('contextWindow')
     expect(owner.toProviderView(provider, 'team:vision-model')).toMatchObject({
+      labServerUrl: provider.teamServerUrl,
       modelCapabilities: provider.modelCapabilities,
       supportsImageInput: true
     })

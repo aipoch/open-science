@@ -85,7 +85,7 @@ describe('configured model catalog', () => {
   })
 
   it("derives Lab image support from each model's capability profile", () => {
-    const lab = provider('builtin-lab', ['team:vision', 'team:text'], {
+    const team = provider('builtin-lab', ['team:vision', 'team:text'], {
       type: 'lab',
       model: 'team:vision',
       modelCapabilities: {
@@ -94,7 +94,7 @@ describe('configured model catalog', () => {
       }
     })
     const entries = buildConfiguredModelCatalog({
-      providers: [lab],
+      providers: [team],
       frameworkId: 'open-science-agent',
       frameworkEndpoints: ['chat-completions']
     })
@@ -164,15 +164,15 @@ describe('configured model catalog', () => {
   })
 
   it.each(['open-science-agent', 'opencode'] as const)(
-    'marks a non-streaming Lab model unavailable to streaming framework %s',
+    'marks a non-streaming Team model unavailable to streaming framework %s',
     (frameworkId) => {
-      const lab = provider('builtin-lab', ['team:stream', 'team:batch'], {
+      const team = provider('builtin-lab', ['team:stream', 'team:batch'], {
         type: 'lab',
         model: 'team:stream',
         modelStreaming: { 'team:stream': true, 'team:batch': false }
       })
       const entries = buildConfiguredModelCatalog({
-        providers: [lab],
+        providers: [team],
         frameworkId,
         frameworkEndpoints: ['chat-completions']
       })
@@ -188,13 +188,13 @@ describe('configured model catalog', () => {
   )
 
   it('does not synthesize a default entry for an empty Lab catalog', () => {
-    const lab = provider('builtin-lab', [], {
+    const team = provider('builtin-lab', [], {
       type: 'lab',
       model: 'team:removed'
     })
     expect(
       buildConfiguredModelCatalog({
-        providers: [lab],
+        providers: [team],
         frameworkId: 'open-science-agent',
         frameworkEndpoints: ['chat-completions']
       })

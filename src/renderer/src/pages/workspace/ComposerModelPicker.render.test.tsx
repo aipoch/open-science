@@ -20,7 +20,7 @@ import {
   resolveReasoningEffortControl
 } from '../../../../shared/reasoning-effort'
 import { createInitialSettingsState, useSettingsStore } from '@/stores/settings-store'
-import { LAB_PROVIDER_ID, type LabModelSummary } from '../../../../shared/lab'
+import { TEAM_PROVIDER_ID, type TeamModelSummary } from '../../../../shared/team'
 import { ComposerModelPicker } from './ComposerModelPicker'
 import { incompatibilityReason } from './composer-model-picker-utils'
 import * as bridgePolicy from '../../../../shared/provider-bridge-policy'
@@ -658,8 +658,8 @@ describe('ComposerModelPicker', () => {
     expect(trigger?.textContent).toContain('my-model')
   })
 
-  it('shows each Lab model’s points multiplier in the model menu', async () => {
-    const models: LabModelSummary[] = [
+  it('shows each Team model’s points multiplier in the model menu', async () => {
+    const models: TeamModelSummary[] = [
       {
         id: 'team:model-a',
         name: 'Model A',
@@ -692,7 +692,7 @@ describe('ComposerModelPicker', () => {
       ...codexFramework,
       providers: [
         provider({
-          id: LAB_PROVIDER_ID,
+          id: TEAM_PROVIDER_ID,
           name: 'team',
           type: 'lab',
           apiEndpoints: ['responses'],
@@ -701,8 +701,8 @@ describe('ComposerModelPicker', () => {
         }),
         provider({ models: ['team:model-a'], apiEndpoints: ['responses'] })
       ],
-      lab: { state: 'authenticated', models },
-      activeProviderId: LAB_PROVIDER_ID,
+      team: { state: 'authenticated', models },
+      activeProviderId: TEAM_PROVIDER_ID,
       activeModel: 'team:model-a'
     })
     render()
@@ -722,19 +722,19 @@ describe('ComposerModelPicker', () => {
 
     act(() => radioItems()[1]!.click())
     expect(onChange).toHaveBeenCalledWith({
-      providerId: LAB_PROVIDER_ID,
+      providerId: TEAM_PROVIDER_ID,
       model: 'team:model-b',
       reasoningEffort: 'default'
     })
   })
 
-  it('lists incompatible Lab models even when the Agent cannot use any Lab model', async () => {
+  it('lists incompatible Team models even when the Agent cannot use any Team model', async () => {
     const model = 'team:claude-haiku-5-5'
     useSettingsStore.setState({
       ...codexFramework,
       providers: [
         provider({
-          id: LAB_PROVIDER_ID,
+          id: TEAM_PROVIDER_ID,
           name: 'team',
           type: 'lab',
           apiEndpoints: ['messages'],

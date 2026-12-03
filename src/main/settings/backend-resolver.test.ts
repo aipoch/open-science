@@ -18,7 +18,7 @@ import type { AgentConfigFile, AgentFrameworkId } from '../agent-framework'
 import { opencodeTransportProviderId } from '../agent-framework/opencode'
 import { SKILL_IMPORT_SYSTEM_PROMPT_APPEND } from '../skills/mcp-server'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-server'
-import { buildLabProviderRecord } from './lab-provider'
+import { buildTeamProviderRecord } from './team-provider'
 import type { ResolvedProvider } from './provider-env'
 import type { ProviderRuntimeTarget, RuntimeProviderModelSelection } from './provider-accounts'
 import type { StoredProvider, StoredSettings } from './types'
@@ -545,9 +545,9 @@ describe('AgentBackendResolver construction and selection', () => {
 
 describe('AgentBackendResolver configured and explicit targets', () => {
   it.each(['gemini', 'messages'] as const)(
-    'reports no compatible Lab model before starting Codex when Lab only advertises %s',
+    'reports no compatible Team model before starting Codex when Team only advertises %s',
     async (protocol) => {
-      const provider = buildLabProviderRecord('https://lab.example.com', {
+      const provider = buildTeamProviderRecord('https://lab.example.com', {
         user: { id: 'member' },
         device: { id: 'desktop' },
         models: [{ id: 'model-a', protocols: [protocol] }]

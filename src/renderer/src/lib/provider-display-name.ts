@@ -1,3 +1,4 @@
+import { TEAM_PROVIDER_TYPE } from '../../../shared/team'
 import type { TFunction } from 'i18next'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -8,7 +9,7 @@ import type { ProviderView } from '../../../shared/settings'
 export const providerDisplayName = (
   provider: Pick<ProviderView, 'type' | 'name'>,
   t: TFunction
-): string => (provider.type === 'lab' ? t('team') : provider.name)
+): string => (provider.type === TEAM_PROVIDER_TYPE ? t('team') : provider.name)
 
 export const useLocalizedProviders = (): ProviderView[] => {
   const { t } = useTranslation()
@@ -16,7 +17,9 @@ export const useLocalizedProviders = (): ProviderView[] => {
   return useMemo(
     () =>
       providers.map((provider) =>
-        provider.type === 'lab' ? { ...provider, name: providerDisplayName(provider, t) } : provider
+        provider.type === TEAM_PROVIDER_TYPE
+          ? { ...provider, name: providerDisplayName(provider, t) }
+          : provider
       ),
     [providers, t]
   )

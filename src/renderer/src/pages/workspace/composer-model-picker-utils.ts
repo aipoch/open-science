@@ -1,3 +1,4 @@
+import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
 import type { TFunction } from 'i18next'
 
 import {
@@ -66,7 +67,7 @@ export const modelUnavailableReason = (
   }
 
   const endpoints = configuredModelApiEndpoints(provider, option.metadata, option.model)
-  if (provider.type === 'lab' && endpoints.length === 0) {
+  if (provider.type === TEAM_PROVIDER_TYPE && endpoints.length === 0) {
     return t('This team model has no API protocol supported by the desktop app.')
   }
   return t('{{model}} uses {{modelRoutes}}, but {{framework}} supports {{frameworkRoutes}}.', {

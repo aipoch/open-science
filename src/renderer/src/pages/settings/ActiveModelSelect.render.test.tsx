@@ -371,9 +371,9 @@ describe('ActiveModelSelect', () => {
     openSelect('主模型')
     expect(document.body.textContent).toContain('团队')
 
-    const labOption = optionByText('research-default')
-    expect(labOption).toBeDefined()
-    expect(labOption?.getAttribute('aria-disabled')).not.toBe('true')
+    const teamOption = optionByText('research-default')
+    expect(teamOption).toBeDefined()
+    expect(teamOption?.getAttribute('aria-disabled')).not.toBe('true')
     clickOption('research-default')
     expect(setActiveProvider).toHaveBeenCalledWith('builtin-lab', 'team:research-default')
   })

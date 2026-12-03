@@ -1,7 +1,7 @@
-import type { OrgSkillsRequest } from '../../shared/org-skills'
+import type { TeamSkillsRequest } from '../../shared/team-skills'
 import { readSourceLinkImage, readSourceLinkMetadata } from './source-link-metadata'
 import type { AddSkillSourceRequest, RemoveSkillSourceRequest } from '../../shared/skill-sources'
-import type { LabCheckRequest, SetLabServerRequest } from '../../shared/lab'
+import type { TeamCheckRequest, SetTeamServerRequest } from '../../shared/team'
 import type { SettingsFileCommands } from './file-commands'
 import { callerContextForEvent, requireDesktopCaller } from '../caller-context'
 import { callerLeaseForEvent } from '../caller-lifecycle'
@@ -140,9 +140,9 @@ const registerSettingsIpcHandlers = ({
 }: SettingsIpcOptions): void => {
   ipcMainHandle(
     'settings:organization-skill',
-    (event, request: OrgSkillsRequest, connection: string) => {
+    (event, request: TeamSkillsRequest, connection: string) => {
       requireDesktopCaller(callerContextForEvent(event))
-      return workflows.skills.executeOrganizationSkill(
+      return workflows.skills.executeTeamSkill(
         request,
         connection,
         callerLeaseForEvent(event).signal
@@ -387,23 +387,23 @@ const registerSettingsIpcHandlers = ({
   ipcMainHandle('settings:logout-xai-oauth', () =>
     snapshotCommits.currentSnapshotAfter(workflows.runtime.logoutXaiOAuth())
   )
-  ipcMainHandle('settings:lab-set-server', (_event, request: SetLabServerRequest) =>
-    snapshotCommits.projectAfter(service.setLabServer(request))
+  ipcMainHandle('settings:lab-set-server', (_event, request: SetTeamServerRequest) =>
+    snapshotCommits.projectAfter(service.setTeamServer(request))
   )
-  ipcMainHandle('settings:lab-check', (_event, request?: LabCheckRequest) =>
-    snapshotCommits.projectAfter(service.checkLab(request))
+  ipcMainHandle('settings:lab-check', (_event, request?: TeamCheckRequest) =>
+    snapshotCommits.projectAfter(service.checkTeam(request))
   )
   ipcMainHandle('settings:lab-begin-login', () =>
-    snapshotCommits.projectAfter(service.beginLabLogin())
+    snapshotCommits.projectAfter(service.beginTeamLogin())
   )
   ipcMainHandle('settings:lab-wait-login', () =>
-    snapshotCommits.projectAfter(service.waitLabLogin())
+    snapshotCommits.projectAfter(service.waitTeamLogin())
   )
   ipcMainHandle('settings:lab-cancel-login', () =>
-    snapshotCommits.projectAfter(service.cancelLabLogin())
+    snapshotCommits.projectAfter(service.cancelTeamLogin())
   )
-  ipcMainHandle('settings:lab-refresh', () => snapshotCommits.projectAfter(service.refreshLab()))
-  ipcMainHandle('settings:lab-logout', () => snapshotCommits.projectAfter(service.logoutLab()))
+  ipcMainHandle('settings:lab-refresh', () => snapshotCommits.projectAfter(service.refreshTeam()))
+  ipcMainHandle('settings:lab-logout', () => snapshotCommits.projectAfter(service.logoutTeam()))
   ipcMainHandle(
     'settings:refresh-provider-models',
     (_event, request: RefreshProviderModelsRequest) =>

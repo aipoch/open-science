@@ -1,3 +1,4 @@
+import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
 import { useLocalizedProviders } from '@/lib/provider-display-name'
 import { useTranslation } from 'react-i18next'
 
@@ -24,7 +25,7 @@ import {
 } from '../workspace/composer-model-picker-utils'
 
 const mainModelLabel = (option: ConfiguredModelCatalogEntry): string =>
-  option.providerType === 'lab' ? option.model || option.providerName : option.label
+  option.providerType === TEAM_PROVIDER_TYPE ? option.model || option.providerName : option.label
 
 // The single "active model" selector for settings: one selected model, grouped and tagged by its
 // source provider. Mirrors the composer picker (both drive activeProviderId + activeModel), so

@@ -1,3 +1,4 @@
+import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
 import {
   sameConfiguredProviderConnection,
   sameProviderCredentialScope,
@@ -222,7 +223,7 @@ const ArchivedPanel = lazy(async () => ({
 const TokenUsagePanel = lazy(async () => ({
   default: (await import('./TokenUsagePanel')).TokenUsagePanel
 }))
-const LabPanel = lazy(async () => ({ default: (await import('./LabPanel')).LabPanel }))
+const TeamPanel = lazy(async () => ({ default: (await import('./TeamPanel')).TeamPanel }))
 
 type SettingsPageProps = {
   open: boolean
@@ -377,7 +378,7 @@ const SETTINGS_GROUPS: ReadonlyArray<SettingsGroup> = [
       { id: 'connectors', labelKey: 'Connectors', Icon: ConnectorsNavIcon },
       { id: 'network', labelKey: 'Network', Icon: Globe },
       { id: 'remote-control', labelKey: 'Remote', Icon: MonitorSmartphone },
-      { id: 'lab', labelKey: 'Team', Icon: Handshake },
+      { id: 'team', labelKey: 'Team', Icon: Handshake },
       { id: 'credentials', labelKey: 'Credentials', Icon: KeyRound },
       { id: 'compute', labelKey: 'Compute', Icon: Zap }
     ]
@@ -1280,8 +1281,8 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
   }
 
   const openEdit = (provider: ProviderView): void => {
-    if (provider.type === 'lab') {
-      navigatePanel('lab')
+    if (provider.type === TEAM_PROVIDER_TYPE) {
+      navigatePanel('team')
       return
     }
     postSaveValidationGeneration.current += 1
@@ -2074,8 +2075,8 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                       <NotificationsPanel />
                     ) : activePanel === 'remote-control' ? (
                       <RemoteControlPanel />
-                    ) : activePanel === 'lab' ? (
-                      <LabPanel />
+                    ) : activePanel === 'team' ? (
+                      <TeamPanel />
                     ) : activePanel === 'agent' ? (
                       <AgentPanel
                         title={t('Agent framework')}

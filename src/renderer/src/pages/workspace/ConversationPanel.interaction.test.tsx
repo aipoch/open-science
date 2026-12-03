@@ -10497,7 +10497,7 @@ describe('ConversationPanel unified failure notices', () => {
     expect(action('report')).toBeNull()
   })
 
-  it('routes a Lab model configuration failure to the Lab settings panel', () => {
+  it('routes a Team model configuration failure to the Team settings panel', () => {
     const openSettingsToPanel = vi.fn()
     useSettingsStore.setState({
       openSettingsToPanel,
@@ -10534,7 +10534,7 @@ describe('ConversationPanel unified failure notices', () => {
       }
     })
     act(() => action('open-provider-settings')?.click())
-    expect(openSettingsToPanel).toHaveBeenCalledWith('lab')
+    expect(openSettingsToPanel).toHaveBeenCalledWith('team')
   })
 
   it('retries a service failure through the existing revision command and preserves the current draft', async () => {
