@@ -762,14 +762,33 @@ test('saves independent permissions and keeps bound tasks on conversation permis
   await page.getByRole('button', { name: '编辑定时任务', exact: true }).click()
   const dialog = page.getByRole('dialog')
   const permissions = dialog.getByRole('combobox', { name: '执行权限', exact: true })
+  const fullDescription =
+    '可直接执行命令、修改文件、运行 Notebook 代码和发起网络请求，无需逐次审批。'
   await expect(permissions).toHaveText('仅使用已有授权')
+  await expect(permissions).toHaveAccessibleDescription(
+    '需要额外授权的操作将被拒绝，结果可能不完整。'
+  )
+  await permissions.press('Enter')
+  const menu = page.getByRole('listbox')
+  await expect(menu.getByRole('option')).toHaveCount(3)
+  const auto = menu.getByRole('option', { name: '自动', exact: true })
+  await expect(menu.getByRole('option', { name: '仅使用已有授权', exact: true })).toBeFocused()
+  await page.keyboard.press('ArrowUp')
+  await expect(auto).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(permissions).toHaveText('自动')
+  await expect(permissions).toHaveAccessibleDescription(
+    '自动放行符合规则的操作。仍需审批的操作将被拒绝。'
+  )
   await permissions.click()
-  await page.getByRole('option', { name: '完全访问', exact: true }).click()
+  const full = menu.getByRole('option', { name: '完全访问', exact: true })
+  await expect(full).toHaveAccessibleDescription(fullDescription)
+  await full.click()
   await dialog.getByRole('button', { name: '保存', exact: true }).click()
   await expect(dialog).toHaveCount(0)
   await page.getByRole('button', { name: '编辑定时任务', exact: true }).click()
   await expect(permissions).toHaveText('完全访问')
-  await expect(dialog.getByText('运行时不弹出审批；需要审批的操作会被拒绝。')).toBeVisible()
+  await expect(permissions).toHaveAccessibleDescription(fullDescription)
   await expect(dialog).toHaveCSS('opacity', '1')
   await permissions.scrollIntoViewIfNeeded()
   await page.screenshot({
@@ -779,6 +798,9 @@ test('saves independent permissions and keeps bound tasks on conversation permis
   await page.goto('/session-schedules.html?zh')
   await page.getByRole('button', { name: '打开', exact: true }).click()
   await expect(dialog.getByText('跟随会话权限')).toBeVisible()
+  await expect(
+    dialog.getByText('沿用所选会话的权限。定时运行时，仍需审批的操作将被拒绝。')
+  ).toBeVisible()
   await expect(dialog.getByRole('combobox', { name: '执行权限' })).toHaveCount(0)
   await expect(dialog).toHaveCSS('opacity', '1')
   await dialog.getByText('跟随会话权限').scrollIntoViewIfNeeded()
@@ -996,7 +1018,9 @@ test('separates execution mode from the target conversation and follows its perm
   const mode = editor.getByRole('combobox', { name: '执行方式', exact: true })
   await expect(mode).toHaveText('每次新建对话')
   await expect(editor.getByRole('combobox', { name: '目标对话', exact: true })).toHaveCount(0)
-  await expect(editor.getByRole('combobox', { name: '执行权限', exact: true })).toBeVisible()
+  await expect(editor.getByRole('combobox', { name: '执行权限', exact: true })).toHaveText(
+    '完全访问'
+  )
   await editor.getByRole('textbox', { name: '说明', exact: true }).fill('继续跟踪训练进度')
   await expect(editor).toHaveCSS('opacity', '1')
   await page.screenshot({
