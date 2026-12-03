@@ -304,6 +304,14 @@ const createProductionDelegatedFrameworkRuntime = (
             log.warn('Shared delegate runtime cleanup failed.', diagnosticErrorFields(error)),
           async create(key, config) {
             let prepared: PreparedOpenCodeRuntime | undefined
+            const sharedId = `shared-runtime-${key.slice(0, 32)}`
+            const processScope = {
+              projectId: config.projectId,
+              sessionId: config.sessionId,
+              frameId: sharedId,
+              attemptId: sharedId,
+              frameworkId: config.frameworkId
+            }
             const releasePreparation = async (): Promise<void> => {
               prepared?.dispose()
               await makeRuntimeCopyRemovable(config.home)
@@ -315,6 +323,12 @@ const createProductionDelegatedFrameworkRuntime = (
               })
             }
             try {
+              // The home path is deterministic per configuration, so an interrupted run (crash or
+              // failed cleanup) can leave its profile and session files behind. Settle any process
+              // still recorded for this scope, then start from an empty home.
+              await ownership.recover(processScope, true)
+              ownership.assertClear(processScope)
+              await releasePreparation()
               await mkdir(config.home, { recursive: true, mode: 0o700 })
               // OpenCode reads its provider, model and agent configuration once at start, so a
               // pooled process bakes the Specialist scope in. Codex and Pi scope Skills per
@@ -363,14 +377,6 @@ const createProductionDelegatedFrameworkRuntime = (
                 }
               }
               const sessions = new DelegateSessionRegistry()
-              const sharedId = `shared-runtime-${key.slice(0, 32)}`
-              const processScope = {
-                projectId: config.projectId,
-                sessionId: config.sessionId,
-                frameId: sharedId,
-                attemptId: sharedId,
-                frameworkId: config.frameworkId
-              }
               const spawnProcess = ownership.createProcessSpawner(processScope)
               const storeReleases = new Set<() => void>()
               const runtime = createAcpRuntime({

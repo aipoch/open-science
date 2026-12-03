@@ -2899,3 +2899,114 @@ it.each(['provider', 'catalog'] as const)(
     }
   }
 )
+
+it('starts a pooled process from an empty home after an interrupted run left one behind', async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'delegated-pooled-stale-home-'))
+  const sourceAgent = join(dataRoot, 'pi-source', 'agent')
+  await mkdir(sourceAgent, { recursive: true })
+  await writeFile(join(sourceAgent, 'models.json'), '{"models":[]}')
+  const admitted: ResolvedAgentBackend = {
+    framework: getAgentFramework('pi'),
+    executablePath: '/pi-acp.js',
+    env: { HOME: join(dataRoot, 'pi-source') },
+    args: [
+      '--agent-dir',
+      sourceAgent,
+      '--session-dir',
+      join(dataRoot, 'pi-source', 'sessions'),
+      '--no-delegation'
+    ]
+  }
+  let sessionCount = 0
+  const spy = vi.spyOn(runtimeComposition, 'createAcpRuntime').mockImplementation((options) => {
+    return {
+      createSession: async () => {
+        sessionCount += 1
+        return { sessionId: `stale-home-${sessionCount}` }
+      },
+      sendAppContinuation: async (request: { sessionId: string }) => {
+        options.delegateSessions
+          ?.lookup(request.sessionId)
+          ?.callbacks?.onProviderPromptAccepted?.(request.sessionId)
+        return { stopReason: 'end_turn' }
+      },
+      deleteSession: async () => undefined,
+      cancelPrompt: async () => undefined,
+      setPermissionProfile: async () => undefined,
+      respondToPermission: async () => undefined,
+      respondTaskPermission: async () => false,
+      shutdownForQuit: async () => ({ reaped: true })
+    } as never
+  })
+  // Each composition stands in for one app run sharing the same data root.
+  const compose = (): ReturnType<typeof createProductionDelegatedFrameworkRuntime> =>
+    createProductionDelegatedFrameworkRuntime({
+      capacity: 1,
+      dataRoot,
+      shareDelegateRuntimes: true,
+      runtime: { settingsService: {} } as never,
+      notebookRpcServer: () =>
+        ({
+          issueDelegatedNotebookConnection: async () => ({
+            endpoint: 'http://127.0.0.1:1',
+            token: `stale-home-notebook-${Math.random()}`,
+            release: () => undefined,
+            revoke: async () => undefined
+          })
+        }) as never,
+      readSession: async () => delegatedSession('pi')
+    })
+  const runOnce = async (
+    frameworks: ReturnType<typeof createProductionDelegatedFrameworkRuntime>,
+    attemptId: string
+  ): Promise<void> => {
+    const selected = await frameworks.forSession(session('pi'))
+    const reservation = await selected.execution.reserve(1)
+    const workspace = join(dataRoot, attemptId)
+    await mkdir(workspace, { recursive: true })
+    const running = selected.execution.run(
+      {
+        session: { projectId: 'project-1', sessionId: 'session-pi' },
+        frameId: 'child-frame',
+        attemptId,
+        runtimeSegmentId: `segment-${attemptId}`,
+        executionModel: {
+          frameworkId: 'pi',
+          providerId: 'provider',
+          backendId: 'pi:provider',
+          modelRoute: 'pi',
+          model: 'admitted-model',
+          reasoningEffort: 'default'
+        },
+        executionBackend: admitted,
+        task: 'Investigate',
+        inputs: [],
+        workspaceCwd: workspace,
+        continuation: false
+      },
+      reservation.slotIds[0]
+    )
+    await expect(running.completion).resolves.toMatchObject({ status: 'completed' })
+  }
+  try {
+    const sharedRoot = join(dataRoot, 'delegation', 'project-1', 'session-pi', 'shared-runtimes')
+    await runOnce(compose(), 'stale-home-first')
+    const [home] = await readdir(sharedRoot)
+    expect(home).toBeDefined()
+    // The first run is abandoned without shutdown; a previous Attempt's session file remains.
+    const leftover = join(sharedRoot, home!, 'pi', 'sessions', 'previous-attempt.jsonl')
+    await mkdir(dirname(leftover), { recursive: true })
+    await writeFile(leftover, 'previous Attempt transcript')
+    const restarted = compose()
+    await runOnce(restarted, 'stale-home-second')
+    await expect(stat(leftover)).rejects.toMatchObject({ code: 'ENOENT' })
+    // The new process still received its own isolated profile.
+    await expect(
+      readFile(join(sharedRoot, home!, 'pi', 'agent', 'models.json'), 'utf8')
+    ).resolves.toBe('{"models":[]}')
+    await restarted.shutdown()
+  } finally {
+    spy.mockRestore()
+    await rm(dataRoot, { recursive: true, force: true })
+  }
+})
