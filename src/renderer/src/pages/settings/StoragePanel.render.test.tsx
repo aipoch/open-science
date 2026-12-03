@@ -398,7 +398,7 @@ describe('StoragePanel', () => {
     clickButton((b) => b.textContent?.includes('Session workspaces') ?? false)
     expect(container.textContent).toContain('Retained after deletion')
     expect(container.textContent).toContain('Cleanup from an earlier move is still pending.')
-    expect(container.textContent).toContain('They are not estimates of space freed by deletion.')
+    expect(container.textContent).toContain('Sizes are not estimates of space freed by deletion.')
     expect(container.querySelector('button[aria-label="Open folder"]')).not.toBeNull()
   })
 
@@ -995,6 +995,51 @@ describe('StoragePanel', () => {
     expect(container.textContent).toMatch(/58\.4 MB/)
     expect(container.textContent).toContain('r')
     expect(container.textContent).toMatch(/25\.5 MB/)
+  })
+
+  it('labels the Artifacts quarantine child and fits shared hard links in the usage bar', async () => {
+    ;(
+      window as unknown as { api: { storage: { getInfo: ReturnType<typeof vi.fn> } } }
+    ).api.storage.getInfo.mockResolvedValue({
+      ...richInfo,
+      usage: {
+        categories: [
+          {
+            key: 'artifacts',
+            bytes: 3_000_000,
+            children: [
+              { name: 'saved', bytes: 2_000_000 },
+              { name: 'recovery-quarantine', bytes: 1_000_000 }
+            ]
+          },
+          { key: 'uploads', bytes: 1_000_000 },
+          // Hard links of the artifact and upload bytes: counted in its row, once in the total.
+          { key: 'execution-file-evidence', bytes: 4_000_000 }
+        ],
+        totalBytes: 4_000_000
+      }
+    })
+
+    await act(async () => {
+      root.render(<StoragePanel />)
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(container.textContent).toContain(
+      'Hard-linked files count once in each category and once in the total'
+    )
+    const widths = Array.from(
+      container.querySelectorAll<HTMLElement>('.flex.h-2 > div[style]')
+    ).map((segment) => Number.parseFloat(segment.style.width))
+    expect(widths).toEqual([37.5, 12.5, 50])
+
+    expect(container.textContent).not.toContain('Recovery quarantine')
+    clickButton((button) => button.textContent?.includes('Artifacts') ?? false)
+    expect(container.textContent).toContain('Saved artifacts')
+    expect(container.textContent).toContain('Recovery quarantine')
+    expect(container.textContent).not.toContain('recovery-quarantine')
   })
 
   it('renders an empty disk-usage state without dividing by zero when totalBytes is 0', async () => {

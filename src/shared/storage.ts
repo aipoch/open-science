@@ -27,7 +27,13 @@ export type UsageChild = {
   lastUsedAt?: number
   retainedAfterDelete?: boolean
 }
+// Artifacts row breakdown, present only when recovery quarantine holds bytes: the quarantine under
+// artifacts/<project>/<session>/.provenance/.quarantine and everything else in artifacts/.
+export const ARTIFACT_SAVED_USAGE_CHILD = 'saved'
+export const ARTIFACT_QUARANTINE_USAGE_CHILD = 'recovery-quarantine'
 export type UsageCategory = { key: UsageCategoryKey; bytes: number; children?: UsageChild[] }
+// totalBytes counts each file identity once across all categories, so it can be smaller than the
+// sum of category bytes when hard links cross category boundaries.
 export type StorageUsage = { categories: UsageCategory[]; totalBytes: number }
 
 export type StorageStatus = {
