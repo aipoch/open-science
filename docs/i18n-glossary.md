@@ -14,6 +14,43 @@ software vocabulary genuinely differs (`file` is 文件 in Simplified but 檔案
 English key and consult the tables below. German, Spanish, French, Japanese, Korean, and Russian are
 also translated independently from the English key; do not derive them from another catalog.
 
+## Catalogs and namespaces
+
+Every user-visible renderer string needs an entry in the `renderer` namespace of all eight locale
+files, unless the same meaning is intentionally shared with Electron main through `common`. Each
+locale file has exactly three top-level namespace objects:
+
+- `common` — loaded by main and renderer. Use it only when the UI meaning and reviewed translation
+  are the same in both processes; an identical English key is not enough.
+- `native` — loaded only by Electron main.
+- `renderer` — loaded only by the React adapter.
+
+```jsonc
+// zh-Hans.json
+{
+  "common": {},
+  "native": {},
+  "renderer": {
+    "Data folder not found": "未找到数据文件夹"
+  }
+}
+```
+
+Update each catalog independently. **Every translated locale falls back directly to English**, so a
+missing key renders in English instead of borrowing another translated locale.
+
+## Wrapping strings
+
+| Surface                                                             | How to translate                                                                       |
+| ------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| JSX text node                                                       | `{t('Copy here')}`                                                                     |
+| JSX attribute visible to users (`aria-label`, `placeholder`, `alt`) | `aria-label={t('Close dialog')}`                                                       |
+| Sentence with an embedded link or element                           | `<Trans i18nKey="See <docs>the guide</docs>" components={{ docs: <a href="…" /> }} />` |
+| Interpolated value                                                  | `t('{{count}} files', { count: n })`                                                   |
+
+Keys are copy, never semantic paths: `t('Data folder not found')`, not
+`t('workspace.dataRoot.missing')`.
+
 ## Key conventions
 
 Catalog keys are flat inside each of the three namespace objects. `keySeparator` and `nsSeparator`
@@ -31,13 +68,46 @@ are off, so the periods and colons inside an English sentence stay part of the k
   Russian requires the complete `_one`, `_few`, `_many`, and `_other` set for every counted key.
 - **Context** disambiguates two different meanings that share one English string — `t('Archive', {
 context: 'verb' })` keys `Archive_verb`. Only translated catalogs carry the suffixed entry;
-  English ignores context and renders the base key.
+  English ignores context and renders the base key. Both the bare key and the suffixed key need
+  catalog entries when both meanings are used. The guard currently permits the contexts `ago`,
+  `audit`, `duration`, `files`, `inUse`, `language`, `runtime`, `specialists`, `step`, `theme`,
+  `verb`, and `window`; add a new context to the guard deliberately, with its call sites and
+  translations.
 - **Placeholders and `<tag>` markers must survive translation.** A dropped `{{name}}` renders a
   blank where a value belongs, and a dropped tag makes `Trans` discard the wrapped element. Never
   name a `Trans` tag after a void HTML element (`<link>`, `<br>`, `<img>`): the parser self-closes
   it and the label escapes the wrapper, producing a link nobody can click. Use `<a1>` or `<guide>`.
 - **Modules outside the renderer** (`src/shared/**`) have no `t()` access, so they carry the English
   text and the renderer resolves it. They are scanned by the same guards.
+- **Script purity**: zh-Hans uses Simplified-only characters and zh-Hant uses Traditional-only
+  characters. The guard checks a known set of script-specific characters and fails on
+  cross-script contamination.
+
+Plural entries for one counted key, across every category each locale selects (English needs no
+catalog entry):
+
+```jsonc
+"{{count}} files_other": "{{count}} 个文件"     // zh-Hans
+"{{count}} files_other": "{{count}} 個檔案"     // zh-Hant
+"{{count}} files_other": "{{count}}個のファイル" // ja
+"{{count}} files_other": "파일 {{count}}개"     // ko
+
+"{{count}} files_one": "{{count}} Datei"       // de
+"{{count}} files_other": "{{count}} Dateien"   // de
+
+"{{count}} files_one": "{{count}} fichier"     // fr
+"{{count}} files_many": "{{count}} fichiers"   // fr
+"{{count}} files_other": "{{count}} fichiers"  // fr
+
+"{{count}} files_one": "{{count}} archivo"     // es
+"{{count}} files_many": "{{count}} archivos"   // es
+"{{count}} files_other": "{{count}} archivos"  // es
+
+"{{count}} files_one": "{{count}} файл"        // ru
+"{{count}} files_few": "{{count}} файла"       // ru
+"{{count}} files_many": "{{count}} файлов"     // ru
+"{{count}} files_other": "{{count}} файла"     // ru
+```
 
 ## Kept in English
 
@@ -82,6 +152,7 @@ Never translated, in any catalog:
 | connector          | Konnektor            | connecteur                | コネクタ                   | 커넥터              | коннектор            | 连接器     | 連接器     |
 | shell              | Befehlszeile         | terminal                  | シェル                     | 셸                  | командная строка     | 命令行     | 命令列     |
 | main agent         | Hauptagent           | agent principal           | メインエージェント         | 메인 에이전트       | главный агент        | 主智能体   | 主智能體   |
+| main model         | Hauptmodell          | modèle principal          | メインモデル               | 메인 모델           | основная модель      | 主模型     | 主模型     |
 | token (model)      | Token                | jeton                     | トークン                   | 토큰                | токен                | 词元       | 詞元       |
 | token (credential) | Token                | jeton                     | トークン                   | 토큰                | токен                | 令牌       | 權杖       |
 | kernel             | Kernel               | noyau                     | カーネル                   | 커널                | ядро                 | 内核       | 核心       |
@@ -95,6 +166,9 @@ Never translated, in any catalog:
 | reasoning effort   | Reasoning-Aufwand    | effort de raisonnement    | 推論の強度                 | 추론 강도           | глубина рассуждений  | 推理强度   | 推理強度   |
 | context            | Kontext              | contexte                  | コンテキスト               | 컨텍스트            | контекст             | 上下文     | 上下文     |
 | context compaction | Kontextkomprimierung | compactage du contexte    | コンテキスト圧縮           | 컨텍스트 압축       | сжатие контекста     | 上下文压缩 | 上下文壓縮 |
+
+`main model` is the Settings main-model label, not a Main Agent role. Translate `main agent`,
+`main model`, and `subagent` as complete compounds.
 
 Translate generic Open-Science roles, surfaces, and domain nouns according to the table. Keep exact
 third-party names and technical identifiers, including `Claude Connectors Directory`,
@@ -254,3 +328,16 @@ the `common`, `native`, and `renderer` namespaces:
 - Language names in the language picker are written in their own language and never translated:
   `English`, `Deutsch`, `Español`, `Français`, `日本語`, `한국어`, `Русский`, `简体中文`, `繁體中文`.
   Only the `System` option follows the interface language.
+
+## Verifying translations
+
+Run the guard suite from the repository root before committing; it also runs in every `npm test`
+and fails the PR on any violation:
+
+```bash
+npx vitest run src/renderer/src/i18n/resources.test.ts
+```
+
+It checks for empty strings, placeholder parity, correct plural categories, void-element `Trans`
+tags, orphaned catalog keys, missing translations for every `t()` call site, bare JSX text nodes,
+and cross-script contamination between zh-Hans and zh-Hant.
