@@ -1,3 +1,4 @@
+import { TEAM_PROVIDER_TYPE } from '../../shared/team'
 import { providerValidationRoute } from '../../shared/settings-runtime'
 import { installManagedPi, uninstallManagedPi } from './managed-pi'
 import { nodeRuntimeEnvironment } from '../node-process-host'
@@ -709,7 +710,7 @@ export class AgentRuntimeManager {
               activeEndpoints ?? [],
               activeProvider.type === 'xai-subscription'
                 ? (['responses'] as const)
-                : activeProvider.type === 'lab'
+                : activeProvider.type === TEAM_PROVIDER_TYPE
                   ? (['chat-completions', 'responses'] as const)
                   : framework.id === 'codex' ||
                       requiresChatCompletionsBridge({ apiEndpoints: activeEndpoints }, framework)

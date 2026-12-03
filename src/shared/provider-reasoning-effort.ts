@@ -19,7 +19,7 @@ import {
   isCodexSubscriptionProvider,
   type ProviderType
 } from './settings'
-import { readLabModelCapabilities, type LabModelCapabilities } from './lab'
+import { TEAM_PROVIDER_TYPE, readTeamModelCapabilities, type TeamModelCapabilities } from './team'
 import type { LocalProviderModel } from './local-provider-preset'
 import type { ProviderModel } from './configured-provider-model'
 
@@ -34,7 +34,7 @@ export type ProviderReasoningEffortSource = {
   localModels?: readonly LocalProviderModel[]
   manualModels?: readonly ProviderModel[]
   modelProtocols?: Readonly<Record<string, readonly ModelProtocol[]>>
-  modelCapabilities?: Readonly<Record<string, LabModelCapabilities>>
+  modelCapabilities?: Readonly<Record<string, TeamModelCapabilities>>
   modelReasoningEfforts?: Readonly<Record<string, readonly ModelReasoningEffort[]>>
 }
 
@@ -50,7 +50,8 @@ export const resolveProviderEffectiveModel = (
 
   const availableModels = provider.models ?? []
   if (
-    (provider.type === 'lab' || (provider.type === 'official' && provider.modelCatalog)) &&
+    (provider.type === TEAM_PROVIDER_TYPE ||
+      (provider.type === 'official' && provider.modelCatalog)) &&
     availableModels.length === 0
   ) {
     return undefined
@@ -69,7 +70,7 @@ export const resolveProviderEffectiveModel = (
     return provider.model
   }
   if (isClaudeSubscriptionProvider(provider.type)) return undefined
-  if (provider.type === 'lab')
+  if (provider.type === TEAM_PROVIDER_TYPE)
     return availableModels.find((model) => provider.modelProtocols?.[model]?.length !== 0)
 
   return availableModels[0] ?? provider.model
@@ -126,8 +127,8 @@ export const resolveProviderReasoningEffortProfile = (
         : { supported: false }
     case 'xai-subscription':
       return resolveVendorModelReasoningEffort('xai', model)
-    case 'lab': {
-      const capabilities = readLabModelCapabilities(
+    case TEAM_PROVIDER_TYPE: {
+      const capabilities = readTeamModelCapabilities(
         model ? provider.modelCapabilities?.[model] : undefined
       )
       return reasoningProfileFromCapability({

@@ -17,7 +17,7 @@ import { NotebookRunRepository } from '../notebook/repository'
 import { englishNativeTranslator, translateNativeMessage } from '../locale/main-process-messages'
 import { PackageImportRecoveryRequiredError, SessionPackageService } from './service'
 import { SessionPackageDesktop } from './desktop'
-import { OrgCaseFailure } from './org-cases'
+import { TeamCaseFailure } from './team-cases'
 import { BrowserPackageImport } from './browser-import'
 import { findBrowserImportPort } from './test-helpers/browser-import-port'
 // @ts-expect-error The published ESM entry uses a sibling browser-import.d.ts.
@@ -2958,7 +2958,7 @@ it('uploads the reviewed sensitive package directly to an organization case', as
       }
     }
   })
-  const unregister = desktop.registerOrgCaseUploader(uploader)
+  const unregister = desktop.registerTeamCaseUploader(uploader)
 
   try {
     const exporting = desktop.export({ projectId: 'project-1', sessionId: 'session-1' })
@@ -3026,7 +3026,7 @@ it('maps organization upload errors and cleans up staged archives on failure or 
     .fn()
     .mockImplementationOnce(async (input: { archivePath: string }) => {
       stagedArchivePath = input.archivePath
-      throw new OrgCaseFailure('package-too-large')
+      throw new TeamCaseFailure('package-too-large')
     })
     .mockImplementationOnce(
       async (input: { archivePath: string }, signal: AbortSignal) =>
@@ -3036,7 +3036,7 @@ it('maps organization upload errors and cleans up staged archives on failure or 
             'abort',
             () => {
               cancelResolve?.()
-              reject(new OrgCaseFailure('cancelled'))
+              reject(new TeamCaseFailure('cancelled'))
             },
             { once: true }
           )
@@ -3048,7 +3048,7 @@ it('maps organization upload errors and cleans up staged archives on failure or 
     translate: englishNativeTranslator,
     withDataRootWrite: (work) => work(),
     afterImport: async () => undefined,
-    uploadOrgCase: uploader,
+    uploadTeamCase: uploader,
     onOperationChanged: (snapshot) => {
       if (snapshot.kind === 'export' && snapshot.state === 'awaiting-selection') {
         queueMicrotask(() =>

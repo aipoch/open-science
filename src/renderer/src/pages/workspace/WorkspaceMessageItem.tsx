@@ -1,3 +1,4 @@
+import { providerDisplayName } from '@/lib/provider-display-name'
 import { ErrorNotice } from '@/components/error-notice'
 import { useSmoothStreamingContent } from '@/components/streamdown/use-smooth-streaming-content'
 import { MessageScrollerItem } from '@/components/ui/message-scroller'
@@ -256,6 +257,7 @@ const TurnTokenUsage = ({
   const frameworkName = framework?.displayName
   const providerId = resolveSessionProviderId(runtimeIdentity?.backendId)
   const provider = providers?.find((candidate) => candidate.id === providerId)
+  const providerName = provider ? providerDisplayName(provider, t) : undefined
   const kindKey = provider
     ? providerKindKey(provider.type, provider.vendorId, provider.localPresetId)
     : undefined
@@ -345,18 +347,18 @@ const TurnTokenUsage = ({
                     aria-label={
                       model
                         ? t('Model provider: {{name}}; model: {{model}}', {
-                            name: provider.name,
+                            name: providerName,
                             model
                           })
-                        : t('Model provider: {{name}}', { name: provider.name })
+                        : t('Model provider: {{name}}', { name: providerName })
                     }
                     title={
                       model
                         ? t('Model provider: {{name}}; model: {{model}}', {
-                            name: provider.name,
+                            name: providerName,
                             model
                           })
-                        : t('Model provider: {{name}}', { name: provider.name })
+                        : t('Model provider: {{name}}', { name: providerName })
                     }
                     className="inline-flex size-5 items-center justify-center rounded-full border border-border bg-background"
                   >

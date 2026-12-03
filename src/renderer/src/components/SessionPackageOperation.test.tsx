@@ -15,7 +15,7 @@ import {
 } from './SessionPackageOperation'
 import { sessionExportLocked, usePackageOperationStore } from '@/stores/package-operation-store'
 import { useSettingsStore } from '@/stores/settings-store'
-import { useOrgCaseStore } from '@/stores/org-cases-store'
+import { useTeamCaseStore } from '@/stores/team-cases-store'
 import type { PackageOperationSnapshot } from '../../../shared/session-package'
 
 vi.mock('@/lib/acp/useWorkspaceAgentRuntime', () => ({
@@ -205,11 +205,11 @@ beforeEach(() => {
     excludedStorageKeys: null,
     selectionPreset: 'full',
     threshold: '256',
-    orgCaseDraft: null,
-    retryOrgCaseUpload: false
+    teamCaseDraft: null,
+    retryTeamCaseUpload: false
   })
-  useSettingsStore.setState({ lab: undefined, isLoaded: true, onboardingCompletedAt: 1 })
-  useOrgCaseStore.getState().reset()
+  useSettingsStore.setState({ team: undefined, isLoaded: true, onboardingCompletedAt: 1 })
+  useTeamCaseStore.getState().reset()
 })
 
 it('releases measured layout when the dialog changes to a fork', async () => {
@@ -750,8 +750,8 @@ afterEach(() => {
   vi.unstubAllGlobals()
   document.documentElement.removeAttribute(WEB_EVENT_SURFACE_ATTRIBUTE)
   document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE)
-  useSettingsStore.setState({ lab: undefined })
-  useOrgCaseStore.getState().reset()
+  useSettingsStore.setState({ team: undefined })
+  useTeamCaseStore.getState().reset()
 })
 
 it('starts with a simple export summary and reveals optional controls on request', async () => {
@@ -930,7 +930,8 @@ it.each([
 })
 
 it('selects file contents with a size filter and keeps selection separate from metadata', async () => {
-  const request = vi.fn(async () => snapshot)
+  let currentSnapshot = snapshot
+  const request = vi.fn(async () => currentSnapshot)
   let publish!: (value: PackageOperationSnapshot) => void
   vi.stubGlobal('api', {
     sessions: {
@@ -976,7 +977,8 @@ it('selects file contents with a size filter and keeps selection separate from m
     operationId: 'operation-1',
     excludedStorageKeys: ['artifacts/p/s/oversized', 'artifacts/p/s/large']
   })
-  act(() => publish({ ...snapshot, id: 'operation-2' }))
+  currentSnapshot = { ...snapshot, id: 'operation-2' }
+  await act(async () => publish(currentSnapshot))
   expect(document.body.textContent).toContain('Optional files: 0 / 3 selected')
 })
 
@@ -1193,6 +1195,7 @@ it('shows a partly selected group and retains its draft across a failed export r
       { ...snapshot.files![0], storageKey: 'artifacts/p/s/v2', versionNumber: 2 }
     ]
   }
+  let currentSnapshot = inventory
   let publish!: (value: PackageOperationSnapshot) => void
   vi.stubGlobal('api', {
     sessions: {
@@ -1200,7 +1203,7 @@ it('shows a partly selected group and retains its draft across a failed export r
         publish = listener
         return () => undefined
       },
-      packageOperation: vi.fn(async () => inventory)
+      packageOperation: vi.fn(async () => currentSnapshot)
     }
   })
   await act(async () =>
@@ -1224,7 +1227,8 @@ it('shows a partly selected group and retains its draft across a failed export r
   )
   act(() => publish({ ...inventory, state: 'failed', files: undefined }))
   act(() => publish({ ...inventory, id: 'retry', state: 'running', files: undefined }))
-  act(() => publish({ ...inventory, id: 'retry' }))
+  currentSnapshot = { ...inventory, id: 'retry' }
+  await act(async () => publish(currentSnapshot))
   act(() => button('Customize contents').click())
   expect(document.querySelector('[aria-label="plot.png"]')?.getAttribute('aria-checked')).toBe(
     'mixed'
@@ -1268,10 +1272,11 @@ it('paginates large inventories while selection applies across all pages', async
 })
 
 it('does not carry a previous operation action error into a new transfer', async () => {
+  let currentSnapshot = snapshot
   let publish!: (value: PackageOperationSnapshot) => void
   const request = vi.fn(async (action) => {
     if (action.action === 'select') throw new Error('Selection submission failed')
-    return snapshot
+    return currentSnapshot
   })
   vi.stubGlobal('api', {
     sessions: {
@@ -1292,7 +1297,8 @@ it('does not carry a previous operation action error into a new transfer', async
   )
   await act(async () => button('Choose save location…').click())
   expect(document.body.textContent).toContain('Selection submission failed')
-  act(() => publish({ ...snapshot, id: 'next-transfer' }))
+  currentSnapshot = { ...snapshot, id: 'next-transfer' }
+  await act(async () => publish(currentSnapshot))
   expect(document.body.textContent).not.toContain('Selection submission failed')
 })
 
@@ -3071,9 +3077,9 @@ it('shows terminal Web omissions after large selection summaries have been relea
   expect(document.body.textContent).toContain('/exports/research.science')
 })
 
-it('hides Export and upload when Lab is not authenticated', async () => {
+it('hides Export and upload when Team is not authenticated', async () => {
   vi.stubGlobal('api', { sessions: { packageOperation: vi.fn(async () => undefined) } })
-  useSettingsStore.setState({ lab: { state: 'signedOut', serverUrl: 'https://lab.example.com' } })
+  useSettingsStore.setState({ team: { state: 'signedOut', serverUrl: 'https://lab.example.com' } })
   usePackageOperationStore.getState().receive({
     ...snapshot,
     sessionTitle: 'My Research Session'
@@ -3105,7 +3111,7 @@ it('expands editable case name and description, uploads when confirmed, displays
     }
   })
   useSettingsStore.setState({
-    lab: {
+    team: {
       state: 'authenticated',
       serverUrl: 'https://lab.example.com',
       accountName: 'Alice',
@@ -3188,7 +3194,7 @@ it('expands editable case name and description, uploads when confirmed, displays
 
   expect(document.body.textContent).toContain('Session package uploaded')
   expect(document.body.textContent).toContain('Curated Org Case')
-  expect(document.querySelector('[data-testid="uploaded-org-case-code"]')?.textContent).toBe(
+  expect(document.querySelector('[data-testid="uploaded-team-case-code"]')?.textContent).toBe(
     '7Q2M9X4B'
   )
   expect(
@@ -3217,7 +3223,7 @@ it('preserves edited org-case draft across Try again on upload failure and clear
     }
   })
   useSettingsStore.setState({
-    lab: {
+    team: {
       state: 'authenticated',
       serverUrl: 'https://lab.example.com',
       accountName: 'Alice',

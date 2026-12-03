@@ -40,6 +40,7 @@ import {
   notebookUserOperation,
   type NotebookExecutionIntent,
   type NotebookExecutionIntentDeletion,
+  type NotebookExecutionOriginScope,
   type NotebookExecutionIntentScope,
   type NotebookExecutionContinuation
 } from './execution-intent'
@@ -575,7 +576,7 @@ class NotebookRuntimeService {
   }
 
   rememberExecutionIntent(
-    scope: NotebookExecutionIntentScope,
+    scope: NotebookExecutionOriginScope,
     promptId: string,
     intent: NotebookExecutionIntent
   ): void {
@@ -1666,7 +1667,7 @@ class NotebookRuntimeService {
       promptMessageId === current?.scope.promptMessageId
         ? current
         : promptMessageId
-          ? this.executionIntents.resolve(scope, promptMessageId)
+          ? this.executionIntents.resolve(request, promptMessageId)
           : undefined
     // A Session summary follows the composer marker. Task interactions keep their own refusal.
     const currentStop = request.includeSessionRefusal && current?.refusalId ? current : undefined

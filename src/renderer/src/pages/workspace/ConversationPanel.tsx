@@ -1,3 +1,4 @@
+import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
 import { useImageComposerHost } from './image-edit/image-composer-bridge'
 import { imageEditorScope } from './image-edit/image-editor-state'
 import { usePromptOptimization } from './composer/use-prompt-optimization'
@@ -25,7 +26,9 @@ import {
   pendingWorkspaceElicitations,
   useWorkspaceElicitationFailures
 } from '@/lib/acp/useWorkspaceElicitation'
+import { useDesktopRuntimeRecoveryStore } from '@/stores/desktop-runtime-recovery-store'
 import { useWorkspaceOperationErrors } from '@/lib/acp/workspace-operation-error'
+import { checkWorkspaceSendStatus } from '@/lib/session-persistence/session-persistence'
 import {
   PackageExportProgressButton,
   PackageOperationIndicator
@@ -966,7 +969,9 @@ const ConversationPanel = ({
   )
   const promptId =
     run?.promptMessageId ?? activeSession?.messages.findLast(({ role }) => role === 'user')?.id
+  const preparingMessage = view.sendPreparing ? optimisticMessage : undefined
   if (run) runTargets.push(JSON.stringify(['run', run.promptMessageId, run.startedAt]))
+  else if (preparingMessage) runTargets.push(preparingMessage.id)
   else if (
     conversation.runtimeInteractionInFlight ||
     activeSession?.status === 'running' ||
@@ -1105,15 +1110,59 @@ const ConversationPanel = ({
       ? state.failures?.[activeSession.id]
       : undefined
   )
+  // An acknowledged first send belongs to the durable conversation, not its draft placeholder.
+  const confirmedDestination = activeSession?.isPending
+    ? operationFailure?.acceptedSessionId
+    : undefined
+  const openedDestination = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (!confirmedDestination || !openSourceSession) {
+      openedDestination.current = undefined
+      return
+    }
+    if (openedDestination.current === confirmedDestination) return
+    openedDestination.current = confirmedDestination
+    openSourceSession(confirmedDestination)
+  }, [confirmedDestination, openSourceSession])
+  const sendCheck = operationFailure?.sendCheck
+  const displaySessionId = activeSession?.id
+  const runtimePhase = useDesktopRuntimeRecoveryStore((state) => state.phase)
+  const runtimeEpoch = useDesktopRuntimeRecoveryStore((state) => state.epoch)
+  const [finishedCheck, setFinishedCheck] = useState<{
+    check: typeof sendCheck
+    epoch: number
+  }>()
+  useEffect(() => {
+    if (!sendCheck || !displaySessionId || runtimePhase !== 'connected') return
+    let current = true
+    void checkWorkspaceSendStatus(displaySessionId, sendCheck)
+      .catch(() => {
+        // A failed read leaves the send unconfirmed and the read-only action available.
+      })
+      .finally(() => {
+        if (current) setFinishedCheck({ check: sendCheck, epoch: runtimeEpoch })
+      })
+    return () => {
+      current = false
+    }
+  }, [displaySessionId, sendCheck, runtimePhase, runtimeEpoch])
+  const checkingSend =
+    sendCheck &&
+    (runtimePhase === 'reconnecting' ||
+      runtimePhase === 'reconciling' ||
+      runtimePhase === 'disconnected' ||
+      (runtimePhase === 'connected' &&
+        (finishedCheck?.check !== sendCheck || finishedCheck.epoch !== runtimeEpoch)))
   const optimizationProjectId = useNavigationStore((state) => state.activeProjectId)
   const promptOptimizationModel = useSettingsStore((state) => state.promptOptimizationModel)
-  const labStateExpired = useSettingsStore((state) => state.lab?.state === 'expired')
+  const teamStateExpired = useSettingsStore((state) => state.team?.state === 'expired')
   const providers = useSettingsStore((state) => state.providers)
-  const labSignInExpired =
-    labStateExpired &&
+  const teamSignInExpired =
+    teamStateExpired &&
     Boolean(
       modelConfiguration?.providerId &&
-      providers.find((provider) => provider.id === modelConfiguration.providerId)?.type === 'lab'
+      providers.find((provider) => provider.id === modelConfiguration.providerId)?.type ===
+        TEAM_PROVIDER_TYPE
     )
   const optimizationModelConfiguration =
     promptOptimizationModel.mode === 'fixed'
@@ -1145,7 +1194,7 @@ const ConversationPanel = ({
   const fileDropError = fileMentionDrop.error ? t('Could not resolve file version.') : undefined
   const composerNotices = useComposerNotices({
     sessionId: activeSession?.id,
-    authenticationResolved: !labSignInExpired && view.authenticationRecovery?.required === false,
+    authenticationResolved: !teamSignInExpired && view.authenticationRecovery?.required === false,
     compacting: activeSession?.compacting,
     turn: isImported ? undefined : currentTurnOutcome,
     recovery: showSessionRecovery ? (sessionRecovery ?? {}) : undefined,
@@ -1182,7 +1231,12 @@ const ConversationPanel = ({
       {
         id: 'action',
         code: actionErrorCode,
-        message: attachmentNotice && actionError === composerError ? undefined : actionError,
+        message:
+          checkingSend ||
+          operationFailure?.acceptedSessionId ||
+          (attachmentNotice && actionError === composerError)
+            ? undefined
+            : actionError,
         failure: operationFailure ?? (actionError === composerError ? composerFailure : undefined),
         detail:
           operationDiagnostic?.message === actionError ? operationDiagnostic.detail : undefined,
@@ -1229,20 +1283,20 @@ const ConversationPanel = ({
         blocksSend: true
       },
       {
-        id: 'lab-auth-expired',
-        message: labSignInExpired ? t('Lab sign-in expired. Sign in again.') : undefined,
+        id: 'team-auth-expired',
+        message: teamSignInExpired ? t('team sign-in expired. Sign in again.') : undefined,
         blocksSend: true,
-        ...(labSignInExpired
+        ...(teamSignInExpired
           ? {
               summary: {
                 title: t('Model provider error'),
-                description: t('Lab sign-in expired. Sign in again.')
+                description: t('team sign-in expired. Sign in again.')
               },
               failure: {
                 category: 'configuration' as const,
                 reason: 'configuration/auth-failed' as const,
                 diagnostics: {},
-                responseMessage: t('Lab sign-in expired. Sign in again.')
+                responseMessage: t('team sign-in expired. Sign in again.')
               }
             }
           : {})
@@ -1486,6 +1540,7 @@ const ConversationPanel = ({
     }
   }, [canEditDraft, ordinaryComposerBlocked])
   const rootTurnBusy = Boolean(
+    preparingMessage ||
     conversation.runtimeInteractionInFlight ||
     blockingInteraction ||
     actionability?.activity === 'running' ||
@@ -1531,7 +1586,46 @@ const ConversationPanel = ({
     [artifactRetryDisabled, artifactRetryingPromptMessageId, resolveRunError]
   )
 
+  const deliveryOwnsStorageNotice =
+    persistenceBlocked &&
+    Boolean(sendCheck) &&
+    persistenceIssue?.sessionId === sendCheck?.sessionId &&
+    (persistenceIssue?.kind === 'storage' || persistenceIssue?.kind === 'connection') &&
+    (checkingSend ||
+      (composerNotices.notices[0]?.operation === 'action' &&
+        Boolean(sessionTools.reviewPersistence)))
   const noticeHandlers: NoticeActionHandlers = {
+    'review-storage': {
+      available: (notice) =>
+        notice.operation === 'action' &&
+        !checkingSend &&
+        Boolean(
+          deliveryOwnsStorageNotice ||
+          (activeSession?.isPending && sendCheck && sessionTools.reviewPersistence)
+        ),
+      run: () => sessionTools.reviewPersistence?.()
+    },
+    'check-send': {
+      available: (notice) => notice.operation === 'action' && Boolean(sendCheck),
+      disabled: () => Boolean(checkingSend) || runtimePhase !== 'connected',
+      run: () =>
+        displaySessionId && sendCheck
+          ? checkWorkspaceSendStatus(displaySessionId, sendCheck)
+          : undefined
+    },
+    'send-again': {
+      available: (notice) =>
+        notice.operation === 'action' &&
+        operationFailure?.reason === 'internal/payload-prompt-not-sent',
+      disabled: () =>
+        !canEditDraft ||
+        !effectiveCanSend ||
+        authenticationRequired ||
+        ordinaryComposerBlocked ||
+        persistenceBlocked ||
+        submitMode === 'queue',
+      run: () => handleSubmit()
+    },
     resume: {
       run: () => handleResume(),
       busy: isResuming,
@@ -1575,8 +1669,8 @@ const ConversationPanel = ({
     },
     'open-provider-settings': {
       run: (notice) => {
-        if (labSignInExpired) {
-          openSettingsToPanel('lab')
+        if (teamSignInExpired) {
+          openSettingsToPanel('team')
           return
         }
         if (notice.failure.reason === 'configuration/auth-failed' && view.authenticationRecovery)
@@ -1586,8 +1680,8 @@ const ConversationPanel = ({
             .getState()
             .providers.find((provider) => provider.id === modelConfiguration?.providerId)
           openSettingsToPanel(
-            failedProvider?.type === 'lab'
-              ? 'lab'
+            failedProvider?.type === TEAM_PROVIDER_TYPE
+              ? 'team'
               : notice.failure.reason === 'configuration/claude-cli' ||
                   notice.failure.reason === 'configuration/codex-cli' ||
                   notice.failure.reason === 'configuration/codex-adapter'
@@ -2140,7 +2234,7 @@ const ConversationPanel = ({
                   handlers={noticeHandlers}
                   onDismiss={composerNotices.dismiss}
                   persistence={
-                    persistenceBlocked
+                    persistenceBlocked && !deliveryOwnsStorageNotice
                       ? {
                           role: persistenceChecking ? 'status' : 'alert',
                           level: persistenceChecking ? 'info' : 'error',

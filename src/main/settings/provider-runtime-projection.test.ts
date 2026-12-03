@@ -686,37 +686,38 @@ describe('ProviderRuntimeProjectionOwner', () => {
     const provider: StoredProvider = {
       id: 'builtin-lab',
       type: 'lab',
-      name: 'Lab',
+      name: 'team',
       baseUrl: 'https://lab.example/v1',
-      labServerUrl: 'https://lab.example.com',
-      fetchedModels: ['lab:vision-model', 'lab:text-model'],
+      teamServerUrl: 'https://lab.example.com',
+      fetchedModels: ['team:vision-model', 'team:text-model'],
       modelCapabilities: {
-        'lab:vision-model': {
+        'team:vision-model': {
           reasoning_options: [{ type: 'effort', values: ['low', 'high', 'max'] }],
           modalities: { input: ['text', 'image'] },
           limit: { context: 1_000_000, output: 64_000 }
         },
-        'lab:text-model': { modalities: { input: ['text'] } }
+        'team:text-model': { modalities: { input: ['text'] } }
       }
     }
 
-    expect(owner.resolveProvider(provider, 'lab:vision-model')).toMatchObject({
+    expect(owner.resolveProvider(provider, 'team:vision-model')).toMatchObject({
       contextWindow: 1_000_000,
       maxOutputTokens: 64_000,
       supportsImageInput: true
     })
-    expect(owner.resolveProvider(provider, 'lab:text-model')).toMatchObject({
+    expect(owner.resolveProvider(provider, 'team:text-model')).toMatchObject({
       supportsImageInput: false
     })
-    expect(owner.resolveProvider(provider, 'lab:text-model')).not.toHaveProperty('contextWindow')
-    expect(owner.toProviderView(provider, 'lab:vision-model')).toMatchObject({
+    expect(owner.resolveProvider(provider, 'team:text-model')).not.toHaveProperty('contextWindow')
+    expect(owner.toProviderView(provider, 'team:vision-model')).toMatchObject({
+      labServerUrl: provider.teamServerUrl,
       modelCapabilities: provider.modelCapabilities,
       supportsImageInput: true
     })
     expect(owner.toProviderView(provider)).toMatchObject({ supportsImageInput: false })
     const target = owner.resolveRuntimeTarget(
       provider,
-      { kind: 'required', model: 'lab:vision-model' },
+      { kind: 'required', model: 'team:vision-model' },
       getAgentFramework('open-science-agent')
     )
     expect(target.reasoningEffortProfile).toEqual({
@@ -1237,19 +1238,19 @@ describe('ProviderRuntimeProjectionOwner', () => {
       const provider: StoredProvider = {
         id: 'builtin-lab',
         type: 'lab',
-        name: 'Lab',
+        name: 'team',
         baseUrl: 'https://lab.example.com/v1',
-        model: 'lab:stream',
-        fetchedModels: ['lab:stream', 'lab:batch'],
-        modelStreaming: { 'lab:stream': true, 'lab:batch': false },
+        model: 'team:stream',
+        fetchedModels: ['team:stream', 'team:batch'],
+        modelStreaming: { 'team:stream': true, 'team:batch': false },
         apiEndpoints: ['chat-completions']
       }
       const framework = getAgentFramework(frameworkId)
       expect(owner.resolveRuntimeModelCatalog(provider, framework)).toEqual([
-        expect.objectContaining({ effectiveModel: 'lab:stream' })
+        expect.objectContaining({ effectiveModel: 'team:stream' })
       ])
       expect(() =>
-        owner.resolveRuntimeTarget(provider, { kind: 'required', model: 'lab:batch' }, framework)
+        owner.resolveRuntimeTarget(provider, { kind: 'required', model: 'team:batch' }, framework)
       ).toThrow(/does not support streaming/)
     }
   )
@@ -1259,9 +1260,9 @@ describe('ProviderRuntimeProjectionOwner', () => {
     const provider: StoredProvider = {
       id: 'builtin-lab',
       type: 'lab',
-      name: 'Lab',
+      name: 'team',
       baseUrl: 'https://lab.example.com/v1',
-      model: 'lab:removed',
+      model: 'team:removed',
       fetchedModels: []
     }
     const framework = getAgentFramework('open-science-agent')
@@ -1269,7 +1270,7 @@ describe('ProviderRuntimeProjectionOwner', () => {
     expect(() =>
       owner.resolveRuntimeTarget(
         provider,
-        { kind: 'configured', requestedModel: 'lab:removed' },
+        { kind: 'configured', requestedModel: 'team:removed' },
         framework
       )
     ).toThrow(/no longer available/)

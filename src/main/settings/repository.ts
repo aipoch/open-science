@@ -1,3 +1,4 @@
+import { TEAM_PROVIDER_TYPE } from '../../shared/team'
 import {
   providerCatalogState,
   type ProviderCatalogState
@@ -454,7 +455,7 @@ class SettingsRepository {
         'lastValidatedAt' | 'lastValidatedTarget' | 'lastValidationFailure'
       >
     },
-    guard?: { expectedLabCatalogToken?: string; isCurrent?: () => boolean }
+    guard?: { expectedTeamCatalogToken?: string; isCurrent?: () => boolean }
   ): Promise<StoredSettings> {
     let previous!: StoredSettings
     const saved = await this.mutate((settings) => {
@@ -465,7 +466,7 @@ class SettingsRepository {
       )
         throw new BootstrapError('configuration_conflict')
       if (guard?.isCurrent && !guard.isCurrent()) {
-        throw new Error('Lab catalog changed. The stale catalog was not written.')
+        throw new Error('Team catalog changed. The stale catalog was not written.')
       }
       const index = settings.providers.findIndex((existing) => existing.id === provider.id)
       if (configEdit?.createOnly && index >= 0) throw new BootstrapError('configuration_conflict')
@@ -474,10 +475,10 @@ class SettingsRepository {
       const source = settings.providers.find(({ id }) => id === (existingId ?? provider.id))
       if (
         guard &&
-        Object.hasOwn(guard, 'expectedLabCatalogToken') &&
-        source?.labCatalogToken !== guard.expectedLabCatalogToken
+        Object.hasOwn(guard, 'expectedTeamCatalogToken') &&
+        source?.teamCatalogToken !== guard.expectedTeamCatalogToken
       ) {
-        throw new Error('Lab catalog changed. The stale catalog was not written.')
+        throw new Error('Team catalog changed. The stale catalog was not written.')
       }
       if (
         configEdit?.expectedConfigRevision !== undefined &&
@@ -519,8 +520,12 @@ class SettingsRepository {
             )
           : sameCatalogTarget(existing, provider) &&
             (existing.fetchedModels || existing.modelCatalog || existing.modelCatalogStatus)
-        // The Lab and CodeBuddy account owners supply their current model lists.
-        if (provider.type !== 'codebuddy-subscription' && provider.type !== 'lab' && keepCatalog) {
+        // The Team and CodeBuddy account owners supply their current model lists.
+        if (
+          provider.type !== 'codebuddy-subscription' &&
+          provider.type !== TEAM_PROVIDER_TYPE &&
+          keepCatalog
+        ) {
           provider = reconcileCatalogHealth(provider, { ...provider, ...catalog })
           // A concurrent refresh can move the model while its old route is being tested.
           if (configEdit?.validationMatches && !configEdit.validationMatches(provider)) {
@@ -974,7 +979,7 @@ class SettingsRepository {
     id: string,
     scenarioModelHandling: ProviderDeletionScenarioModelHandling = 'preserve',
     guard?: {
-      expectedLabCatalogToken?: string
+      expectedTeamCatalogToken?: string
       isCurrent?: () => boolean
       // Restore the active pointer atomically only when this mutation is the one that removed the
       // still-selected provider. A user selection written before/after this transaction wins.
@@ -986,9 +991,9 @@ class SettingsRepository {
       const deletingClaudeSubscription = isClaudeSubscriptionProviderId(id)
       if (
         guard &&
-        Object.hasOwn(guard, 'expectedLabCatalogToken') &&
-        settings.providers.find((provider) => provider.id === id)?.labCatalogToken !==
-          guard.expectedLabCatalogToken
+        Object.hasOwn(guard, 'expectedTeamCatalogToken') &&
+        settings.providers.find((provider) => provider.id === id)?.teamCatalogToken !==
+          guard.expectedTeamCatalogToken
       ) {
         return settings
       }

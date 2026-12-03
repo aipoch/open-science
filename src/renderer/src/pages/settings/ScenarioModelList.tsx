@@ -1,3 +1,4 @@
+import { useLocalizedProviders } from '@/lib/provider-display-name'
 import { ImageModelSelector } from './ImageModelSettings'
 import { useImageModelSettings } from './use-image-model-settings'
 import type { TFunction } from 'i18next'
@@ -314,7 +315,7 @@ const ScenarioModelList = ({
     (model) => model.id === images.snapshot?.imageModel?.modelId
   )
   const { t } = useTranslation()
-  const providers = useSettingsStore((state) => state.providers)
+  const providers = useLocalizedProviders()
   const activeProviderId = useSettingsStore((state) => state.activeProviderId)
   const activeModel = useSettingsStore((state) => state.activeModel)
   const claudeSubscriptionProviderId = useSettingsStore(

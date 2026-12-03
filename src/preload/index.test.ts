@@ -828,6 +828,7 @@ describe('preload bridge — public surface inventory', () => {
       'settings.onSkillImportApprovalSettled',
       'settings.onWslSetupChanged',
       'settings.openWslTerminal',
+      'settings.organizationSkill',
       'settings.previewAgentHomeSkill',
       'settings.previewCustomServerTemplateExport',
       'settings.previewGitHubSkill',

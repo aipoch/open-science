@@ -25,7 +25,11 @@ import type {
 } from '../../shared/notebook-env'
 import type { NotebookLanguage } from '../../shared/notebook-language-contract'
 import { shellRuntimeBindingSchema } from './shell-runtime'
-import type { NotebookExecutionIntent, NotebookExecutionIntentScope } from './execution-intent'
+import type {
+  NotebookExecutionIntent,
+  NotebookExecutionOriginScope,
+  NotebookExecutionIntentScope
+} from './execution-intent'
 
 const provenanceContextSchema = z
   .object({
@@ -237,7 +241,7 @@ type NotebookLocalRpcCapability = {
   bindExecutionIntent?(scope: NotebookExecutionIntentScope, intent: NotebookExecutionIntent): void
   adoptExecutionIntentScope?(scope: NotebookExecutionIntentScope, sessionId: string): void
   rememberExecutionIntent?(
-    scope: NotebookExecutionIntentScope,
+    scope: NotebookExecutionOriginScope,
     promptId: string,
     intent: NotebookExecutionIntent
   ): void

@@ -80,7 +80,7 @@ import {
 } from '../shared/application-command-contract'
 import * as Artifacts from '../shared/artifacts'
 import type * as ConversationExport from '../shared/conversation-export'
-import * as OrgCases from '../shared/org-cases'
+import * as TeamCases from '../shared/team-cases'
 import * as SessionPackage from '../shared/session-package'
 import type * as SessionDiagnostics from '../shared/session-diagnostics'
 import { sessionDiagnosticCommandContracts } from '../shared/session-diagnostics-contracts'
@@ -267,11 +267,11 @@ type DataRootWrite = <Result>(operation: () => Promise<Result>) => Promise<Resul
 
 type DataContentApplicationCommandDependencies = Readonly<{
   useCaseCatalog: UseCaseCatalog
-  orgCases: {
-    listCases(query?: OrgCases.ListOrgCasesQuery): Promise<OrgCases.ListOrgCasesResult>
-    getCase(caseId: string): Promise<OrgCases.GetOrgCaseDetailResult>
-    importCase(caseId: string): Promise<OrgCases.ImportOrgCaseResult>
-    cancelImport(caseId?: string): OrgCases.CancelOrgCaseImportResult
+  teamCases: {
+    listCases(query?: TeamCases.ListTeamCasesQuery): Promise<TeamCases.ListTeamCasesResult>
+    getCase(caseId: string): Promise<TeamCases.GetTeamCaseDetailResult>
+    importCase(caseId: string): Promise<TeamCases.ImportTeamCaseResult>
+    cancelImport(caseId?: string): TeamCases.CancelTeamCaseImportResult
   }
   officePreviewCommands: OfficePreviewCommands
   pptxEditCommands: PptxEditCommands
@@ -320,26 +320,26 @@ const dataContentApplicationCommands = Object.freeze({
     readonly ['cached' | 'refreshed' | 'reload'],
     UseCase[]
   >('sessions:use-case-catalog', useCaseCatalogContract),
-  orgCasesList: defineApplicationCommand<
+  teamCasesList: defineApplicationCommand<
     'sessions:org-cases-list',
-    readonly [query?: OrgCases.ListOrgCasesQuery],
-    OrgCases.ListOrgCasesResult
-  >('sessions:org-cases-list', OrgCases.orgCaseCommandContracts.list),
-  orgCaseDetail: defineApplicationCommand<
+    readonly [query?: TeamCases.ListTeamCasesQuery],
+    TeamCases.ListTeamCasesResult
+  >('sessions:org-cases-list', TeamCases.teamCaseCommandContracts.list),
+  teamCaseDetail: defineApplicationCommand<
     'sessions:org-case-detail',
     readonly [caseId: string],
-    OrgCases.GetOrgCaseDetailResult
-  >('sessions:org-case-detail', OrgCases.orgCaseCommandContracts.detail),
-  orgCaseImport: defineApplicationCommand<
+    TeamCases.GetTeamCaseDetailResult
+  >('sessions:org-case-detail', TeamCases.teamCaseCommandContracts.detail),
+  teamCaseImport: defineApplicationCommand<
     'sessions:org-case-import',
     readonly [caseId: string],
-    OrgCases.ImportOrgCaseResult
-  >('sessions:org-case-import', OrgCases.orgCaseCommandContracts.import),
-  orgCaseCancelImport: defineApplicationCommand<
+    TeamCases.ImportTeamCaseResult
+  >('sessions:org-case-import', TeamCases.teamCaseCommandContracts.import),
+  teamCaseCancelImport: defineApplicationCommand<
     'sessions:org-case-cancel-import',
     readonly [caseId?: string],
-    OrgCases.CancelOrgCaseImportResult
-  >('sessions:org-case-cancel-import', OrgCases.orgCaseCommandContracts.cancelImport),
+    TeamCases.CancelTeamCaseImportResult
+  >('sessions:org-case-cancel-import', TeamCases.teamCaseCommandContracts.cancelImport),
   officePreviewOpen: invocationCommandFor<OfficePreviewCommands>()('office-preview:open', 'open'),
   officePreviewAttachFrame: invocationCommandFor<OfficePreviewCommands>()(
     'office-preview:attach-frame',
@@ -935,10 +935,10 @@ const dataContentApplicationCommandGroups = Object.freeze([
     dataContentApplicationCommands.sessionExportPackage,
     dataContentApplicationCommands.sessionImportPackage,
     dataContentApplicationCommands.sessionPackageOperation,
-    dataContentApplicationCommands.orgCasesList,
-    dataContentApplicationCommands.orgCaseDetail,
-    dataContentApplicationCommands.orgCaseImport,
-    dataContentApplicationCommands.orgCaseCancelImport,
+    dataContentApplicationCommands.teamCasesList,
+    dataContentApplicationCommands.teamCaseDetail,
+    dataContentApplicationCommands.teamCaseImport,
+    dataContentApplicationCommands.teamCaseCancelImport,
     dataContentApplicationCommands.useCaseCatalog,
     dataContentApplicationCommands.useCaseIntroduction,
     dataContentApplicationCommands.sessionFilterPdfContextCandidates,
@@ -1576,29 +1576,32 @@ const registerDataContentApplicationCommands = (
           : dependencies.useCaseCatalog.refresh(invocation.args[0] === 'reload')
       },
       'sessions:org-cases-list': (invocation) => {
-        assertElectronOrLocalWebCaller(invocation, dataContentApplicationCommands.orgCasesList.name)
-        return dependencies.orgCases.listCases(invocation.args[0])
+        assertElectronOrLocalWebCaller(
+          invocation,
+          dataContentApplicationCommands.teamCasesList.name
+        )
+        return dependencies.teamCases.listCases(invocation.args[0])
       },
       'sessions:org-case-detail': (invocation) => {
         assertElectronOrLocalWebCaller(
           invocation,
-          dataContentApplicationCommands.orgCaseDetail.name
+          dataContentApplicationCommands.teamCaseDetail.name
         )
-        return dependencies.orgCases.getCase(invocation.args[0])
+        return dependencies.teamCases.getCase(invocation.args[0])
       },
       'sessions:org-case-import': (invocation) => {
         assertElectronOrLocalWebCaller(
           invocation,
-          dataContentApplicationCommands.orgCaseImport.name
+          dataContentApplicationCommands.teamCaseImport.name
         )
-        return dependencies.orgCases.importCase(invocation.args[0])
+        return dependencies.teamCases.importCase(invocation.args[0])
       },
       'sessions:org-case-cancel-import': (invocation) => {
         assertElectronOrLocalWebCaller(
           invocation,
-          dataContentApplicationCommands.orgCaseCancelImport.name
+          dataContentApplicationCommands.teamCaseCancelImport.name
         )
-        return dependencies.orgCases.cancelImport(invocation.args[0])
+        return dependencies.teamCases.cancelImport(invocation.args[0])
       },
       'sessions:package-operation': (invocation) => {
         if (invocation.args[0].action === 'lookup-agent-operation') {

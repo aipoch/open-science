@@ -308,6 +308,8 @@ const createProductionDelegatedWorkComposition = (
     if (!session.agentFrameworkId) {
       throw new Error('Delegated Work requires a durable Session framework identity.')
     }
+    // Pooled framework processes have Session receipts independent of any child Attempt.
+    await ownership.recover(key)
     const framework = await options.frameworks.forSession(session, ownership)
     if (framework.frameworkId !== session.agentFrameworkId) {
       throw new Error('Delegated Work framework composition does not match the durable Session.')

@@ -886,6 +886,7 @@ async function startDesktop(): Promise<void> {
     'sessions:list',
     'sessions:load-all',
     'sessions:load-one',
+    'sessions:load-history-page',
     'sessions:list-runtime-terminal-failures',
     'projects:list',
     'projects:list-deletion-cleanup',

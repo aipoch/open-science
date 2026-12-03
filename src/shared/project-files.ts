@@ -39,6 +39,8 @@ export type ProjectFilesSearch = {
 
 export type GetProjectFilesOverviewRequest = {
   projectId: string
+  // When present, count only this Session's artifacts and report its index completeness.
+  sessionId?: string
   search?: ProjectFilesSearch
 }
 

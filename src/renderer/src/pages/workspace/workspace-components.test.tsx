@@ -112,7 +112,9 @@ describe('workspace page component boundaries', () => {
 
     // Persistence is hoisted to the app-shell startup owner so sessions stay loaded across Home <-> Workspace navigation.
     expect(startupSource).toContain("from '@/lib/session-persistence/session-persistence'")
-    expect(startupSource).toContain('const sessions = useSessionPersistence()')
+    expect(startupSource).toContain(
+      'const sessions = useSessionPersistence(rollbackRecoveredWorkspacePrompt)'
+    )
     expect(hostSource).toContain('useApplicationStartup()')
     expect(hostSource).toContain('isSessionPersistenceReady={sessions.isReady}')
     expect(hostSource).toContain('<WorkspaceComputeRecoveryBridge enabled={sessions.isReady} />')

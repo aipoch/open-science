@@ -2,6 +2,7 @@ import {
   ApplicationCommandError,
   MODEL_HTTP_DESTINATION_NOT_ALLOWED
 } from '../../shared/application-command-contract'
+import { RequestError } from '@agentclientprotocol/sdk'
 import { isLocalModelHttpDenial } from '../settings/provider-failure-observation'
 import { type FailureFacts, readHarnessErrorDiagnostics } from '../../shared/failure/contract'
 import { providerErrorExcerpt } from '@aipoch/providers/errors'
@@ -28,6 +29,12 @@ export type PromptErrorContext = {
   // so the user knows exactly which value to fix.
   model?: string
   providerName?: string
+}
+
+export class LocalContextBudgetError extends RequestError {
+  constructor(readonly protocol: NonNullable<FailureFacts['protocol']>) {
+    super(-32603, 'The selected model context window is too small for this request.')
+  }
 }
 
 // The innermost provider detail pulled from a wrapped error message.
@@ -378,6 +385,15 @@ export const collectPromptFailureFacts = (
   error: unknown,
   context: PromptErrorContext = {}
 ): FailureFacts => {
+  if (error instanceof LocalContextBudgetError)
+    return {
+      origin: 'operation',
+      code: 'context_length_exceeded',
+      protocol: error.protocol,
+      model: context.model,
+      provider: context.providerName
+    }
+
   const record = (value: unknown): Record<string, unknown> =>
     value !== null && typeof value === 'object' && !Array.isArray(value)
       ? (value as Record<string, unknown>)

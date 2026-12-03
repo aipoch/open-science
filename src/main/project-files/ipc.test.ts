@@ -388,10 +388,12 @@ describe('registerProjectFilesIpcHandlers', () => {
     }
     registerProjectFilesIpcHandlers(localRepository, localRepair, localRecovery)
 
-    await invoke('project-files:get-overview', { projectId: 'project-1' })
+    const request = { projectId: 'project-1', sessionId: 'session-1' }
+    await invoke('project-files:get-overview', request)
 
     expect(order).toEqual(['recover', 'overview'])
-    expect(localRepository.getOverview).toHaveBeenCalledWith({ projectId: 'project-1' })
+    expect(localRecovery.waitForProjectOperations).toHaveBeenCalledWith([request.projectId])
+    expect(localRepository.getOverview).toHaveBeenCalledWith(request)
   })
 
   it('list-files handler waits for deletion recovery before listing files', async () => {

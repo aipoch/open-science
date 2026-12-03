@@ -76,7 +76,7 @@ import {
 } from './desktop-surface-declarations'
 import { LocalePreferenceOwner } from './locale/owner'
 import { netFetchStandard } from './network-fetch'
-import { OrgCaseService } from './session-package/org-cases'
+import { TeamCaseService } from './session-package/team-cases'
 import { createManagedPreviewProtocolHandler } from './managed-preview-handler'
 import { runtimeMetadata } from './runtime-metadata'
 import { uploadProjectFile } from './web-service/project-file-upload'
@@ -882,14 +882,16 @@ export const createApplicationModules = async (
     declareElectronAdapter
   })
   sessionAuthority.reviewerCommandOwnerRef.current = reviewerCommandOwner
-  const orgCases = new OrgCaseService({
-    getLabView: () => settingsBootstrap.settingsService.getLabView?.() ?? { state: 'unconfigured' },
-    listLabCases: (query, signal) => settingsBootstrap.settingsService.listLabCases(query, signal),
-    getLabCase: (caseId, signal) => settingsBootstrap.settingsService.getLabCase(caseId, signal),
-    getLabCaseDownload: (caseId, signal) =>
-      settingsBootstrap.settingsService.getLabCaseDownload(caseId, signal),
-    uploadLabCase: (input, signal) =>
-      settingsBootstrap.settingsService.uploadLabCase(input, signal),
+  const teamCases = new TeamCaseService({
+    getTeamView: () =>
+      settingsBootstrap.settingsService.getTeamView?.() ?? { state: 'unconfigured' },
+    listTeamCases: (query, signal) =>
+      settingsBootstrap.settingsService.listTeamCases(query, signal),
+    getTeamCase: (caseId, signal) => settingsBootstrap.settingsService.getTeamCase(caseId, signal),
+    getTeamCaseDownload: (caseId, signal) =>
+      settingsBootstrap.settingsService.getTeamCaseDownload(caseId, signal),
+    uploadTeamCase: (input, signal) =>
+      settingsBootstrap.settingsService.uploadTeamCase(input, signal),
     enqueuePackageFile: (path, onReleased) =>
       sessionPackageSurfaces.sessionPackageDesktop.enqueueFile(path, onReleased),
     isImportBusy: () =>
@@ -901,25 +903,25 @@ export const createApplicationModules = async (
       applicationEvents.publish('sessions:org-case-download-changed', snapshot),
     downloadFetch: netFetchStandard
   })
-  const unregisterOrgCaseUploader =
-    sessionPackageSurfaces.sessionPackageDesktop.registerOrgCaseUploader?.((input, signal) =>
-      orgCases.uploadCase(input, signal)
+  const unregisterTeamCaseUploader =
+    sessionPackageSurfaces.sessionPackageDesktop.registerTeamCaseUploader?.((input, signal) =>
+      teamCases.uploadCase(input, signal)
     )
-  const unregisterOrgTransferCheck = sessionPackageSurfaces.registerExternalTransferCheck?.(() =>
-    orgCases.hasActiveDownload()
+  const unregisterTeamTransferCheck = sessionPackageSurfaces.registerExternalTransferCheck?.(() =>
+    teamCases.hasActiveDownload()
   )
-  const unsubscribeOrgCasesLabSync = applicationEvents.subscribe?.((event) => {
+  const unsubscribeTeamCaseConnectionSync = applicationEvents.subscribe?.((event) => {
     if (event.channel === 'settings:changed') {
-      orgCases.handleLabViewChanged(event.payload.lab)
+      teamCases.handleTeamViewChanged(event.payload.lab)
     }
   })
-  await modules.add(orgCases, (cases) => ({
-    name: 'org-cases',
+  await modules.add(teamCases, (cases) => ({
+    name: 'team-cases',
     capability: cases,
     dispose: () => {
-      unregisterOrgCaseUploader?.()
-      unregisterOrgTransferCheck?.()
-      unsubscribeOrgCasesLabSync?.()
+      unregisterTeamCaseUploader?.()
+      unregisterTeamTransferCheck?.()
+      unsubscribeTeamCaseConnectionSync?.()
       cases.dispose()
     }
   }))
@@ -960,7 +962,7 @@ export const createApplicationModules = async (
     storageHandoff,
     artifactSurfaces,
     sessionPackageSurfaces,
-    orgCases,
+    teamCases,
     reviewerCommandOwner,
     listAppIconPreviews
   })
@@ -1208,7 +1210,7 @@ export const createApplicationModules = async (
     hasActivePackageTransfer: () =>
       sessionPackageSurfaces.browserPackageImport.active ||
       sessionPackageSurfaces.sessionPackageDesktop.hasActiveTransfer() ||
-      orgCases.hasActiveDownload(),
+      teamCases.hasActiveDownload(),
     hasActiveReviewerWork: () =>
       handoff.reviewerModelRuntimeShutdown.current?.hasActiveWork() ?? false,
     getActiveSettingsInstallId: () => settingsBootstrap.settingsService.getActiveInstallId(),

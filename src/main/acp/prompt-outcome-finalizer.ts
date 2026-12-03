@@ -255,7 +255,7 @@ export class AcpPromptOutcomeFinalizer {
         ...eventIdentity,
         timestamp: terminal.timestamp,
         title: failure === undefined ? 'Prompt stopped' : ACP_PROMPT_FAILED_EVENT_TITLE,
-        interruptionCause: handles.interruptionCause,
+        interruptionCause: failure === undefined ? handles.interruptionCause : undefined,
         text:
           failure === undefined
             ? observedStop.response.stopReason
@@ -383,7 +383,7 @@ export class AcpPromptOutcomeFinalizer {
         phase: 'prompt',
         reason: failure.reason
       })
-      if (failure.diagnostics.protocol)
+      if (failure.diagnostics.protocol && failure.contextOverflowSource !== 'local')
         safeLog('error', 'model request failed', { reason: failure.reason, ...failure.diagnostics })
       const text =
         (failure.reason === 'internal/model-request-stack-overflow'

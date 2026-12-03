@@ -28,6 +28,7 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { TEAM_PROVIDER_ID } from '../../../../../../shared/team'
 import { PdfTranslationActionHint } from './PdfTranslationActionHint'
 
 export function PdfTranslationEditions({
@@ -202,9 +203,11 @@ export function PdfTranslationEditions({
                       <div className="col-span-2">
                         <dt>{t('Provider')}</dt>
                         <dd>
-                          {selected.model.providerName ??
-                            providers.find(({ id }) => id === selected.model.providerId)?.name ??
-                            t('Not recorded')}
+                          {selected.model.providerId === TEAM_PROVIDER_ID
+                            ? t('team')
+                            : (selected.model.providerName ??
+                              providers.find(({ id }) => id === selected.model.providerId)?.name ??
+                              t('Not recorded'))}
                         </dd>
                       </div>
                       <div className="col-span-2">

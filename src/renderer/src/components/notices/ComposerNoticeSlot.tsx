@@ -17,6 +17,7 @@ import { cn } from '@/lib/utils'
 import {
   formatNoticeDiagnostics,
   noticePresentation,
+  noticeSummaryDiagnosticFields,
   type ComposerNotice,
   type NoticeActionHandlers,
   type NoticeActionId
@@ -97,9 +98,6 @@ const ComposerFailureNoticeSlot = ({
       : undefined) ?? notices[0]
   if (!current) return null
   const presentation = noticePresentation(current.failure, current.operation)
-  const providerMessage = current.failure.diagnostics.protocol
-    ? undefined
-    : current.failure.responseMessage
   const excerpt =
     current.failure.reason === 'input/context-overflow'
       ? providerErrorExcerpt(current.failure.diagnostics.raw)
@@ -115,13 +113,10 @@ const ComposerFailureNoticeSlot = ({
         ? t('This turn was interrupted. Resume to continue.')
         : t(presentation.descriptionKey)
   const diagnostics = formatNoticeDiagnostics(current, title, description)
-  const diagnosticFields = Object.entries(current.failure.diagnostics).filter(
-    ([key, value]) =>
-      value !== undefined &&
-      (providerMessage || current.failure.diagnostics.protocol
-        ? ['status', 'provider', 'model'].includes(key)
-        : key !== 'raw' && key !== 'adapterCode')
-  )
+  const deliveryNotice =
+    current.failure.reason === 'internal/payload-write-unconfirmed' ||
+    current.failure.reason === 'internal/payload-prompt-not-sent'
+  const diagnosticFields = deliveryNotice ? [] : noticeSummaryDiagnosticFields(current.failure)
   const showDiagnostics = current.failure.reason !== 'input/image-pixel-limit'
   const canCopyError =
     showDiagnostics &&
@@ -137,6 +132,9 @@ const ComposerFailureNoticeSlot = ({
     'use-main-agent': t('Use None (Main Agent)'),
     retry: t('Retry'),
     refresh: t('Refresh'),
+    'review-storage': t('Review recovery options'),
+    'check-send': t('Check send status'),
+    'send-again': t('Send again'),
     resume: t('Resume'),
     'open-provider-settings': t('Model settings'),
     'open-environment': t('Open Settings'),
@@ -356,7 +354,7 @@ const ComposerFailureNoticeSlot = ({
   }
 
   const showFooter =
-    canCopyError ||
+    (canCopyError && !deliveryNotice) ||
     primary ||
     presentation.secondaryActions.some((action) => available(action)) ||
     (presentation.feedback === 'link' && handlers.report)
@@ -373,7 +371,7 @@ const ComposerFailureNoticeSlot = ({
         </button>
       ) : null}
       <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
-        {actionButton('copy-error', current)}
+        {!deliveryNotice && actionButton('copy-error', current)}
         {presentation.secondaryActions
           .filter((action) => action !== primary)
           .map((action) => actionButton(action, current))}
@@ -445,7 +443,9 @@ const ComposerFailureNoticeSlot = ({
                     </span>
                   ) : undefined
                 }
-              />
+              >
+                {deliveryNotice && actionButton('copy-error', current)}
+              </NoticeDiagnostics>
             ) : null}
             {actionFailure?.id === current.id ? (
               <p role="alert" className="text-sm text-destructive">
