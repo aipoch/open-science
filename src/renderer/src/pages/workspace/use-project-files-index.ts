@@ -514,10 +514,10 @@ const useProjectFilesIndex = (
         event.kind === 'reset' || (event.sources.includes('artifact') && !event.sessionId)
 
       const generation = generationRef.current
-      // Every scope trusts its overview: a reset rebuilds the whole index, so a scoped hook
-      // must re-fetch its status or the incomplete-index warning and empty state go stale
-      // after a repair.
-      if (scopeKind === 'all' || (refreshAll && scopeKind === 'sessionArtifacts')) {
+      // Both Artifact and Upload changes can change the Session's index completeness.
+      const refreshSessionOverview =
+        scopeSessionId !== undefined && (refreshAll || event.sessionId === scopeSessionId)
+      if (scopeKind === 'all' || refreshSessionOverview) {
         void reloadOverview()
       }
 
