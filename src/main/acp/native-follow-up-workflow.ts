@@ -72,7 +72,13 @@ type NativeFollowUpPrepareTurnInputs = (request: {
   promptMessageId: string
   uploads: UploadedAttachment[]
   references: FileReference[]
-}) => Promise<{ inputs: readonly NotebookPromptInput[]; commit: () => void }>
+}) => Promise<NativeFollowUpPreparedTurnInputs>
+
+type NativeFollowUpPreparedTurnInputs = {
+  inputs: readonly NotebookPromptInput[]
+  commit: () => void
+  discard?: () => void | Promise<void>
+}
 
 type NativeFollowUpLivePrompt = Readonly<{
   turnToken: string
@@ -179,6 +185,25 @@ const log = createLogger('acp')
 
 const refused = (reason: AcpSteerFollowUpRefuseReason): AcpSteerFollowUpResult =>
   Object.freeze({ injected: false, reason })
+
+// Best-effort: discarding unused Notebook working copies never changes a refusal outcome.
+const discardTurnInputs = (
+  prepared: NativeFollowUpPreparedTurnInputs | undefined,
+  sessionId: string
+): void => {
+  if (!prepared?.discard) return
+  const failed = (error: unknown): void => {
+    log.info('native follow-up notebook input discard failed', {
+      sessionId,
+      reason: error instanceof Error ? error.message : String(error)
+    })
+  }
+  try {
+    void Promise.resolve(prepared.discard()).catch(failed)
+  } catch (error) {
+    failed(error)
+  }
+}
 
 const injected = (transport: NativeFollowUpTransport, messageId: string): AcpSteerFollowUpResult =>
   Object.freeze({ injected: true, transport, messageId })
@@ -287,7 +312,7 @@ class AcpNativeFollowUpWorkflow {
     let prompt: readonly ContentBlock[]
     let preparedUploads: readonly UploadedAttachment[] | undefined
     let notebookTurnInputs: NativeFollowUpNotebookTurnInputs | undefined
-    let commitTurnInputs: (() => void) | undefined
+    let preparedTurnInputs: NativeFollowUpPreparedTurnInputs | undefined
     let closePrepared: (() => void) | undefined
     const closePreparedNow = (): void => {
       const close = closePrepared
@@ -302,7 +327,22 @@ class AcpNativeFollowUpWorkflow {
         })
       }
     }
+    const discardPreparedTurnInputs = (): void => {
+      const prepared = preparedTurnInputs
+      preparedTurnInputs = undefined
+      discardTurnInputs(prepared, request.sessionId)
+    }
     const refusePrepared = (reason: AcpSteerFollowUpRefuseReason): AcpSteerFollowUpResult => {
+      discardPreparedTurnInputs()
+      closePreparedNow()
+      return refused(reason)
+    }
+    // A failed or timed-out dispatch may still have reached the provider, and the message names the
+    // prepared inputs/ paths. Keep the working copies; session deletion reclaims them.
+    const refuseAfterUncertainDispatch = (
+      reason: AcpSteerFollowUpRefuseReason
+    ): AcpSteerFollowUpResult => {
+      preparedTurnInputs = undefined
       closePreparedNow()
       return refused(reason)
     }
@@ -382,10 +422,11 @@ class AcpNativeFollowUpWorkflow {
               references: [...inputs.references]
             }),
           request.sessionId,
-          initialLive
+          initialLive,
+          (late) => discardTurnInputs(late, request.sessionId)
         )
         if (!prepared) return refusePrepared('no-live-turn')
-        commitTurnInputs = prepared.value.commit
+        preparedTurnInputs = prepared.value
         const preparedPrompt = appendNotebookInputPrompt([...prompt], prepared.value.inputs)
         prompt =
           typeof preparedPrompt === 'string'
@@ -437,7 +478,7 @@ class AcpNativeFollowUpWorkflow {
           reason: 'dispatch-failed',
           transport: route.transport
         })
-        return refusePrepared('dispatch-failed')
+        return refuseAfterUncertainDispatch('dispatch-failed')
       }
       const outcome = parseSteerOutcome(result)
       const dispatched = interpretSteerOutcome(outcome)
@@ -473,7 +514,7 @@ class AcpNativeFollowUpWorkflow {
           reason: 'dispatch-failed',
           transport: route.transport
         })
-        return refusePrepared('dispatch-failed')
+        return refuseAfterUncertainDispatch('dispatch-failed')
       }
     } else {
       if (!openCodeUsageApi) {
@@ -507,7 +548,7 @@ class AcpNativeFollowUpWorkflow {
           transport: route.transport,
           providerSessionId
         })
-        return refusePrepared('dispatch-failed')
+        return refuseAfterUncertainDispatch('dispatch-failed')
       }
     }
 
@@ -516,7 +557,7 @@ class AcpNativeFollowUpWorkflow {
       // The provider has accepted the message. Registration cannot start more file work or
       // turn an accepted delivery into a retryable refusal.
       try {
-        commitTurnInputs?.()
+        preparedTurnInputs?.commit()
       } catch (error) {
         log.info('native follow-up notebook registration failed', {
           sessionId: request.sessionId,
@@ -530,6 +571,7 @@ class AcpNativeFollowUpWorkflow {
         reason: 'no-live-turn',
         transport: route.transport
       })
+      // The provider accepted a message that names these inputs, so keep them for its later reads.
     }
 
     const messageId = this.options.createMessageId?.() ?? `message-${randomUUID()}`

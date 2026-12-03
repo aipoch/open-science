@@ -166,18 +166,40 @@ const matchesInput = async (path: string, input: NotebookRunInputFile): Promise<
   )
 }
 
-const materializeNotebookPromptInput = async (request: {
+type MaterializeNotebookPromptInputRequest = {
   storageRoot: string
   projectId: string
   appSessionId: string
   input: NotebookRunInputFile
   copyContent: (destination: string) => Promise<void>
-}): Promise<NotebookPromptInput> => {
+}
+
+// `created` is true only when this call published the working copy. A reused file may belong to
+// another turn, so only a creating caller may later discard it.
+type MaterializedNotebookPromptInput = {
+  promptInput: NotebookPromptInput
+  created: boolean
+  inputsRoot: string
+}
+
+const materializeNotebookPromptInputFile = async (
+  request: MaterializeNotebookPromptInputRequest
+): Promise<MaterializedNotebookPromptInput> => {
   const inputsRoot = await ensureInputDirectory(
     request.storageRoot,
     request.projectId,
     request.appSessionId
   )
+  const materialized = (candidate: string, created: boolean): MaterializedNotebookPromptInput => ({
+    promptInput: {
+      sourceKind: request.input.sourceKind,
+      inputFileVersionId: request.input.inputFileVersionId,
+      filename: request.input.filename,
+      notebookPath: posix.join(INPUTS_DIR, candidate)
+    },
+    created,
+    inputsRoot
+  })
   const candidates = [
     inputFilename(request.input.filename, request.input.checksum),
     inputFilename(request.input.filename, request.input.checksum, true)
@@ -200,12 +222,7 @@ const materializeNotebookPromptInput = async (request: {
       })
     ) {
       await chmod(destination, 0o444)
-      return {
-        sourceKind: request.input.sourceKind,
-        inputFileVersionId: request.input.inputFileVersionId,
-        filename: request.input.filename,
-        notebookPath: posix.join(INPUTS_DIR, candidate)
-      }
+      return materialized(candidate, false)
     }
     const temporaryName = `.input-${randomUUID()}`
     const temporaryPath = join(inputsRoot, temporaryName)
@@ -225,22 +242,12 @@ const materializeNotebookPromptInput = async (request: {
         throw new Error('Notebook input path changed outside trusted Notebook storage.')
       }
       publishNoReplace(await realpath(request.storageRoot), inputsRoot, temporaryName, candidate)
-      return {
-        sourceKind: request.input.sourceKind,
-        inputFileVersionId: request.input.inputFileVersionId,
-        filename: request.input.filename,
-        notebookPath: posix.join(INPUTS_DIR, candidate)
-      }
+      return materialized(candidate, true)
     } catch (error) {
       if (!isFileExistsError(error)) throw error
       if (await matchesInput(destination, request.input)) {
         await chmod(destination, 0o444)
-        return {
-          sourceKind: request.input.sourceKind,
-          inputFileVersionId: request.input.inputFileVersionId,
-          filename: request.input.filename,
-          notebookPath: posix.join(INPUTS_DIR, candidate)
-        }
+        return materialized(candidate, false)
       }
     } finally {
       await rm(temporaryPath, { force: true })
@@ -250,9 +257,55 @@ const materializeNotebookPromptInput = async (request: {
   throw new Error(`Notebook input path conflicts with another file: ${request.input.filename}`)
 }
 
+const materializeNotebookPromptInput = async (
+  request: MaterializeNotebookPromptInputRequest
+): Promise<NotebookPromptInput> => (await materializeNotebookPromptInputFile(request)).promptInput
+
+const PROMPT_INPUT_NAME = /^[^/\\]+$/
+
+// Removes a working copy published by a discarded preparation. It re-resolves the trusted inputs
+// directory and deletes only the exact expected file whose bytes still match the immutable Version.
+// Returns false and leaves the file in place when any identity check fails.
+const removeNotebookPromptInput = async (request: {
+  storageRoot: string
+  projectId: string
+  appSessionId: string
+  notebookPath: string
+  expectedInputsRoot: string
+  input: Pick<NotebookRunInputFile, 'sizeBytes' | 'checksum'>
+}): Promise<boolean> => {
+  const name = request.notebookPath.startsWith(`${INPUTS_DIR}/`)
+    ? request.notebookPath.slice(INPUTS_DIR.length + 1)
+    : undefined
+  if (!name || name === '.' || name === '..' || !PROMPT_INPUT_NAME.test(name)) return false
+  const inputsRoot = await resolveTrustedDirectory(
+    request.storageRoot,
+    join(
+      getNotebookDataRoot(request.storageRoot, request.projectId, request.appSessionId),
+      INPUTS_DIR
+    ),
+    false
+  )
+  if (!inputsRoot || inputsRoot !== request.expectedInputsRoot) return false
+  const path = join(inputsRoot, name)
+  if (dirname(path) !== inputsRoot) return false
+  const state = await lstat(path).catch((error) => {
+    if (isMissingFileError(error)) return undefined
+    throw error
+  })
+  if (!state || !state.isFile() || state.isSymbolicLink()) return false
+  if (state.size !== request.input.sizeBytes) return false
+  if ((await sha256File(path)) !== request.input.checksum) return false
+  await rm(path, { force: true })
+  return true
+}
+
 export {
   deleteNotebookProjectPromptInputs,
   deleteNotebookSessionPromptInputs,
   materializeNotebookPromptInput,
-  notebookPromptInputPath
+  materializeNotebookPromptInputFile,
+  notebookPromptInputPath,
+  removeNotebookPromptInput
 }
+export type { MaterializedNotebookPromptInput }
