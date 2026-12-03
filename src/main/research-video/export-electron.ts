@@ -16,6 +16,7 @@ import { randomUUID } from 'node:crypto'
 import {
   assertVideoEncoderReady,
   exportResearchVideoMp4,
+  readFilmNarration,
   ResearchVideoEncoderCleanupError
 } from '@aipoch/research-film/export'
 import { waitForFilmStep } from './wait'
@@ -326,12 +327,7 @@ export async function renderResearchVideoMp4(
         const audio: unknown = await renderCall(() =>
           window.webContents.executeJavaScript("window.VIDEO_ASSETS['mix.wav']")
         )
-        if (
-          typeof audio !== 'string' ||
-          !audio.startsWith('data:audio/wav;base64,') ||
-          audio.length > 140 * 1024 * 1024
-        )
-          throw new Error('Invalid narration audio')
+        const narration = readFilmNarration(audio)
         // The backend can remove its staging directory as soon as native RPC is cancelled.
         // Give the encoder its own audio, output, and any executables staged by that request.
         const staging = dirname(request.htmlPath)
@@ -350,13 +346,9 @@ export async function renderResearchVideoMp4(
           probePath,
           process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe'
         )
-        const audioPath = join(owned, 'audio.wav')
+        const audioPath = join(owned, narration.name)
         const videoPath = join(owned, 'video.mp4')
-        await writeFile(
-          audioPath,
-          Buffer.from(audio.slice('data:audio/wav;base64,'.length), 'base64'),
-          { flag: 'wx', signal }
-        )
+        await writeFile(audioPath, narration.bytes, { flag: 'wx', signal })
         await exportResearchVideoMp4({
           renderer: {
             async capture(seconds, captureSignal) {
