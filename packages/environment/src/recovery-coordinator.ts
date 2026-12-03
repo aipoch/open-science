@@ -13,6 +13,7 @@ import {
   type RuntimeOperationRecord
 } from './operation-journal'
 import { micromambaCacheLockKey } from './micromamba-cache'
+import { pruneStalePackArchives } from './pack-content'
 import {
   publishRecoveredMicromambaArchives,
   type WorkingCacheFinalizationTarget
@@ -225,6 +226,16 @@ export class NotebookRecoveryCoordinator {
       await rm(join(this.runtimeRoot, 'packs', '.cache'), { recursive: true, force: true }).catch(
         () => undefined
       )
+      // Retired pack versions are never fetched again; their archives only duplicate runtime/pkgs.
+      // Startup is the safe point: no fetch owns a retired version, and a future fetch rebuilds its
+      // own pack directory from the bundle or CDN.
+      const pruned = await pruneStalePackArchives(this.runtimeRoot).catch((error: unknown) => {
+        log.warn('retired runtime pack archives were not removed', {
+          error: error instanceof Error ? error.message : String(error)
+        })
+        return 0
+      })
+      if (pruned > 0) log.info('removed retired runtime pack archives', { bytes: pruned })
     }
     const journal = RuntimeOperationJournal.forPath(operationJournalPath(this.runtimeRoot))
     const startupState = await journal.readState()

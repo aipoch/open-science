@@ -863,6 +863,29 @@ it.each(['download', 'materialize'] as const)(
   }
 )
 
+it('removes archives of retired pack versions at startup and keeps their metadata', async () => {
+  const runtimeRoot = await createRuntimeRoot()
+  const writePack = async (version: number, files: Record<string, string>): Promise<string> => {
+    const dir = join(runtimeRoot, 'packs', String(version), 'win-64', 'python-3.12')
+    await mkdir(dir, { recursive: true })
+    for (const [name, bytes] of Object.entries(files)) await writeFile(join(dir, name), bytes)
+    return dir
+  }
+  const retired = await writePack(1, {
+    'python-3.12.lock': 'lock',
+    'path-budget.json': '{"maxEnvRelativePath":225}',
+    'a-1.0-0.conda': 'retired archive'
+  })
+  const current = await writePack(2, { 'python-3.12.lock': 'lock', 'a-1.0-0.conda': 'current' })
+
+  await createRecoveryCoordinator(runtimeRoot).recover()
+
+  expect(existsSync(join(retired, 'a-1.0-0.conda'))).toBe(false)
+  expect(existsSync(join(retired, 'python-3.12.lock'))).toBe(true)
+  expect(existsSync(join(retired, 'path-budget.json'))).toBe(true)
+  expect(existsSync(join(current, 'a-1.0-0.conda'))).toBe(true)
+})
+
 it('rechecks only startup leftovers while preserving new operations and their cache', async () => {
   const runtimeRoot = await createRuntimeRoot()
   const prefix = envPrefix(runtimeRoot, DEFAULT_PY_ENV)

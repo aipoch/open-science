@@ -36,7 +36,7 @@ import type {
 
 import { DEFAULT_MAX_ENV_RELATIVE_PATH, type PackPathBudget } from './bundle-manifest'
 import { withExclusiveCacheLocks, withSharedCacheLocks } from './pkgs-cache-lock'
-import { validateAndSeedPackIntoCache } from './pack-content'
+import { pruneVerifiedPackArchives, validateAndSeedPackIntoCache } from './pack-content'
 import {
   recoverWindowsMaxPathPackage,
   removeOverBudgetUrlPackages,
@@ -426,7 +426,25 @@ export class DefaultRuntimeProvisioner<Context = unknown> implements RuntimeProv
       platform: this.platform
     })
     if (legacyLockKey === selectedLockKey) return
-    await validateAndSeedPackIntoCache(bundle.packageSourceDir, bundle.lockPath, cache)
+    // Prefer the relocation copy: a pack's archives are pruned once pkgs has verified copies, so the
+    // pack directory is not a durable source for the short Windows working cache.
+    try {
+      await validateAndSeedPackIntoCache(legacyCache, bundle.lockPath, cache)
+      return
+    } catch {
+      await validateAndSeedPackIntoCache(bundle.packageSourceDir, bundle.lockPath, cache)
+    }
+  }
+
+  // Best-effort: a successful install already has verified archives in pkgs, so the pack copies only
+  // duplicate them. Failure here never fails the install.
+  private async prunePackArchives(bundle: FetchedBundle): Promise<void> {
+    const packDir = bundle.packageSourceDir
+    if (!packDir) return
+    const pkgs = pkgsCache(this.deps.root)
+    await withExclusiveCacheLocks([micromambaCacheLockKey(pkgs, { platform: this.platform })], () =>
+      pruneVerifiedPackArchives(packDir, bundle.lockPath, pkgs)
+    ).catch(() => undefined)
   }
 
   private cacheForBundle(
@@ -1759,6 +1777,7 @@ export class DefaultRuntimeProvisioner<Context = unknown> implements RuntimeProv
       }
     )
     await this.deps.verify(bin, prefix)
+    await this.prunePackArchives(bundle)
   }
 
   // Clears a HALF-BUILT prefix before a create so micromamba starts clean. A prefix is incomplete —
@@ -1965,6 +1984,7 @@ export class DefaultRuntimeProvisioner<Context = unknown> implements RuntimeProv
       }
     )
 
+    await this.prunePackArchives(bundle)
     onProgress({
       phase: `verify-${spec.language}`,
       event: { code: 'verifying-interpreter', environment: spec.name },
