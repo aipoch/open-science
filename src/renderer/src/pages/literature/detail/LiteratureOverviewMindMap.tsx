@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { Fragment, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Download } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -90,7 +90,21 @@ export function LiteratureOverviewMindMap({
   const center = useRef<HTMLDivElement>(null)
   const branches = useRef<HTMLElement[]>([])
   const viewport = useRef<HTMLDivElement>(null)
-  const detail = useRef<HTMLElement>(null)
+  const [inlineDetail, setInlineDetail] = useState(true)
+  const [canScrollVertically, setCanScrollVertically] = useState(false)
+  const detailHeading = useRef<HTMLHeadingElement>(null)
+  useLayoutEffect(() => {
+    const frame = viewport.current
+    if (!frame || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver((entries) => {
+      const frameEntry = entries.find((entry) => entry.target === frame)
+      if (frameEntry) setInlineDetail(frameEntry.contentRect.width < 640)
+      setCanScrollVertically(frame.scrollHeight > frame.clientHeight)
+    })
+    observer.observe(frame)
+    if (canvas.current) observer.observe(canvas.current)
+    return () => observer.disconnect()
+  }, [])
   const scrollPosition = useRef({ left: 0, top: 0 })
   const revealDetail = useRef(false)
   const detailId = useId()
@@ -100,13 +114,6 @@ export function LiteratureOverviewMindMap({
       viewport.current.scrollTop = scrollPosition.current.top
     }
   }, [active])
-  useLayoutEffect(() => {
-    if (!revealDetail.current) return
-    revealDetail.current = false
-    if (active && selected && detail.current) {
-      detail.current.scrollIntoView({ block: 'nearest', behavior: 'instant' })
-    }
-  }, [active, selected])
   const layout = overviewMindMapLayout(rows)
   const hasTopics = rows.some((row) => row[2]?.length)
   const selectedRow = selected ? rows[selected.branch] : undefined
@@ -115,6 +122,43 @@ export function LiteratureOverviewMindMap({
   const selectedId = selected
     ? `${detailId}-${selected.branch}${selected.topic === undefined ? '' : `-topic-${selected.topic}`}`
     : undefined
+  useLayoutEffect(() => {
+    if (!revealDetail.current) return
+    revealDetail.current = false
+    if (!active || !selectedId) return
+    const nearest = { block: 'nearest', inline: 'nearest', behavior: 'instant' } as const
+    // The heading’s scroll margin reserves its bottom gap and two lines of body text.
+    if (!inlineDetail) detailHeading.current?.scrollIntoView(nearest)
+    document.getElementById(selectedId)?.scrollIntoView(nearest)
+  }, [active, inlineDetail, selectedId])
+  const detailPanel = selectedRow ? (
+    <section
+      id={detailId}
+      role="region"
+      aria-labelledby={selectedId}
+      className="min-w-0 rounded-lg border border-border bg-card p-3"
+    >
+      <h4
+        ref={detailHeading}
+        className="mb-2 scroll-mb-14 text-sm font-medium [overflow-wrap:anywhere]"
+      >
+        {selectedTopic?.label ?? selectedRow[0]}
+      </h4>
+      <p className="whitespace-pre-wrap text-sm leading-6 text-muted-foreground [overflow-wrap:anywhere]">
+        {selectedTopic?.detail ?? selectedRow[1]}
+      </p>
+      {selectedTopic ? (
+        <figure className="mt-3 border-l-2 border-border pl-3">
+          <blockquote className="whitespace-pre-wrap text-sm leading-6 [overflow-wrap:anywhere]">
+            {selectedTopic.evidence.quote}
+          </blockquote>
+          <figcaption className="mt-1 text-xs text-muted-foreground">
+            {selectedTopic.sourceLabel}
+          </figcaption>
+        </figure>
+      ) : null}
+    </section>
+  ) : null
   const save = (): Promise<void> =>
     onExport(() => {
       const { palette, measure } = exportPalette(canvas.current!, center.current!, branches.current)
@@ -155,6 +199,17 @@ export function LiteratureOverviewMindMap({
       </div>
       <div
         ref={viewport}
+        onFocus={(event) => {
+          const node = event.target
+          const frame = event.currentTarget
+          if (
+            node === frame ||
+            !node.matches(':focus-visible') ||
+            (frame.scrollWidth <= frame.clientWidth && frame.scrollHeight <= frame.clientHeight)
+          )
+            return
+          node.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'instant' })
+        }}
         onScroll={(event) => {
           if (active)
             scrollPosition.current = {
@@ -162,7 +217,7 @@ export function LiteratureOverviewMindMap({
               top: event.currentTarget.scrollTop
             }
         }}
-        className="@container/mindmap overflow-auto rounded-lg border border-border bg-card focus-visible:keyboard-focus focus-visible:-outline-offset-2"
+        className={`@container/mindmap overflow-auto ${canScrollVertically ? 'overscroll-y-contain' : ''} [scrollbar-gutter:stable] rounded-lg border border-border bg-card focus-visible:keyboard-focus focus-visible:-outline-offset-2 ${inlineDetail ? '' : 'max-h-[max(8rem,calc(100dvh-7rem))]'}`}
         tabIndex={0}
         role="region"
         aria-label={t('Mind map')}
@@ -228,8 +283,8 @@ export function LiteratureOverviewMindMap({
                   id={`${detailId}-${index}`}
                   title={heading}
                   aria-expanded={open}
-                  aria-controls={detailId}
-                  className={`${nodePosition} h-auto min-h-[3.15em] py-[0.45em] @min-[640px]/mindmap:min-h-0 @min-[640px]/mindmap:py-0 justify-start rounded-none border-0 border-b px-[0.65em] text-left text-[1em] font-medium leading-snug whitespace-normal hover:brightness-95 ${open ? 'ring-2 ring-primary/40' : ''}`}
+                  aria-controls={open ? detailId : undefined}
+                  className={`${nodePosition} h-auto min-h-[3.15em] py-[0.45em] @min-[640px]/mindmap:min-h-0 @min-[640px]/mindmap:py-0 justify-start rounded-none border-0 border-b px-[0.65em] text-left text-[1em] font-medium leading-snug whitespace-normal hover:text-primary aria-expanded:hover:text-primary ${open ? 'ring-1 ring-primary/20' : ''}`}
                   style={{ ...boxStyle(layout.branches[index]!), ...branchStyle(index) }}
                   onClick={() => {
                     revealDetail.current = !open
@@ -238,28 +293,31 @@ export function LiteratureOverviewMindMap({
                 >
                   <span className="line-clamp-2 [overflow-wrap:anywhere]">{heading}</span>
                 </Button>
+                {inlineDetail && open && detailPanel}
                 {topics.map((topic, topicIndex) => {
                   const topicOpen = selected?.branch === index && selected.topic === topicIndex
                   return (
-                    <Button
-                      key={topicIndex}
-                      type="button"
-                      variant="outline"
-                      id={`${detailId}-${index}-topic-${topicIndex}`}
-                      title={topic.label}
-                      aria-expanded={topicOpen}
-                      aria-controls={detailId}
-                      className={`${nodePosition} h-auto min-h-[3.15em] py-[0.45em] @min-[640px]/mindmap:min-h-0 @min-[640px]/mindmap:py-0 justify-start rounded-md px-[0.7em] text-left text-[1em] font-normal leading-snug whitespace-normal hover:bg-muted ${topicOpen ? 'border-primary ring-2 ring-primary/30' : 'border-border bg-card'}`}
-                      style={boxStyle(layout.topics[index]![topicIndex]!)}
-                      onClick={() => {
-                        revealDetail.current = !topicOpen
-                        setSelected(
-                          topicOpen ? null : { branch: index, topic: topicIndex, contentKey }
-                        )
-                      }}
-                    >
-                      <span className="line-clamp-2 [overflow-wrap:anywhere]">{topic.label}</span>
-                    </Button>
+                    <Fragment key={topicIndex}>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        id={`${detailId}-${index}-topic-${topicIndex}`}
+                        title={topic.label}
+                        aria-expanded={topicOpen}
+                        aria-controls={topicOpen ? detailId : undefined}
+                        className={`${nodePosition} h-auto min-h-[3.15em] py-[0.45em] @min-[640px]/mindmap:min-h-0 @min-[640px]/mindmap:py-0 justify-start rounded-md px-[0.7em] text-left text-[1em] font-normal leading-snug whitespace-normal aria-expanded:bg-primary/5 ${topicOpen ? 'border-primary bg-primary/5 ring-1 ring-primary/20 hover:border-primary hover:bg-primary/5' : 'border-border bg-card hover:border-foreground/20 hover:bg-card'}`}
+                        style={boxStyle(layout.topics[index]![topicIndex]!)}
+                        onClick={() => {
+                          revealDetail.current = !topicOpen
+                          setSelected(
+                            topicOpen ? null : { branch: index, topic: topicIndex, contentKey }
+                          )
+                        }}
+                      >
+                        <span className="line-clamp-2 [overflow-wrap:anywhere]">{topic.label}</span>
+                      </Button>
+                      {inlineDetail && topicOpen && detailPanel}
+                    </Fragment>
                   )
                 })}
               </div>
@@ -278,31 +336,8 @@ export function LiteratureOverviewMindMap({
             ? t('Choose a topic or category to read more.')
             : t('Choose a branch to read its overview.')}
         </p>
-      ) : (
-        <section
-          ref={detail}
-          id={detailId}
-          role="region"
-          aria-labelledby={selectedId}
-          className="min-w-0 rounded-lg border border-border bg-card p-3"
-        >
-          <h4 className="mb-2 text-sm font-medium [overflow-wrap:anywhere]">
-            {selectedTopic?.label ?? selectedRow![0]}
-          </h4>
-          <p className="whitespace-pre-wrap text-sm leading-6 text-muted-foreground [overflow-wrap:anywhere]">
-            {selectedTopic?.detail ?? selectedRow![1]}
-          </p>
-          {selectedTopic ? (
-            <figure className="mt-3 border-l-2 border-border pl-3">
-              <blockquote className="whitespace-pre-wrap text-sm leading-6 [overflow-wrap:anywhere]">
-                {selectedTopic.evidence.quote}
-              </blockquote>
-              <figcaption className="mt-1 text-xs text-muted-foreground">
-                {selectedTopic.sourceLabel}
-              </figcaption>
-            </figure>
-          ) : null}
-        </section>
+      ) : inlineDetail ? null : (
+        detailPanel
       )}
     </div>
   )
