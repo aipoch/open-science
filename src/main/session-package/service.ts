@@ -40,7 +40,6 @@ import {
   copyFile,
   lstat,
   mkdir,
-  mkdtemp,
   readFile,
   readdir,
   rename,
@@ -120,7 +119,12 @@ import {
   writePackageArchive
 } from './archive'
 import { assertPackageCapacity } from './capacity'
-import { PackageCleanupPendingError, withPackageCleanup } from './cleanup'
+import {
+  createOwnedTemporaryDirectory,
+  PackageCleanupPendingError,
+  sweepOwnedTemporaryDirectories,
+  withPackageCleanup
+} from './cleanup'
 import { SessionPackageDeletion } from './deletion'
 import {
   collectPackageLogEvidence,
@@ -860,6 +864,19 @@ const assertShareableFile = async (
   scanner.finish()
 }
 
+// Every staging prefix created under the package temp root. Longer prefixes are matched first.
+const packageTemporaryPrefixes = [
+  'open-science-package-dialog-',
+  'open-science-package-export-',
+  'open-science-package-forward-',
+  'open-science-notebook-export-',
+  'open-science-package-inspect-',
+  'open-science-package-inspection-',
+  'open-science-package-validation-',
+  'open-science-package-validation-seed-',
+  'open-science-use-case-'
+] as const
+
 export class SessionPackageService {
   // Imports and recovery share one owner. A recovery call must never reap live staging.
   private operationTail: Promise<unknown> = Promise.resolve()
@@ -885,30 +902,29 @@ export class SessionPackageService {
     await mkdir(this.packageTemporaryRoot, { recursive: true, mode: 0o700 })
   }
 
+  // Fork snapshots are renamed into the import journal, so their staging must share the data
+  // volume even if `packageTemporaryRoot` is redirected elsewhere.
+  private get dataTemporaryRoot(): string {
+    return join(this.options.storageRoot, 'session-package-temp')
+  }
+
   async preparePackageTemporaryRoot(): Promise<void> {
     await this.ensurePackageTemporaryRoot()
-    const cutoff = Date.now() - 24 * 60 * 60 * 1000
-    const prefixes = [
-      'open-science-package-dialog-',
+    await this.sweepPackageTemporaryRoots()
+  }
+
+  private async sweepPackageTemporaryRoots(): Promise<void> {
+    for (const root of new Set([this.packageTemporaryRoot, this.dataTemporaryRoot]))
+      await sweepOwnedTemporaryDirectories(root, packageTemporaryPrefixes)
+  }
+
+  // Before fork staging moved under the temp root, it was created directly in the data root.
+  // Those folders carry no owner PID, so only the legacy age rule applies.
+  private async sweepLegacyDataRootStaging(): Promise<void> {
+    await sweepOwnedTemporaryDirectories(this.options.storageRoot, [
       'open-science-package-export-',
-      'open-science-package-forward-',
-      'open-science-notebook-export-',
-      'open-science-package-inspect-',
-      'open-science-package-inspection-',
-      'open-science-package-validation-',
-      'open-science-use-case-'
-    ]
-    for (const entry of await readdir(this.packageTemporaryRoot, { withFileTypes: true })) {
-      if (!entry.isDirectory() || !prefixes.some((prefix) => entry.name.startsWith(prefix)))
-        continue
-      const path = join(this.packageTemporaryRoot, entry.name)
-      try {
-        if ((await stat(path)).mtimeMs < cutoff)
-          await rm(path, { recursive: true, force: true, maxRetries: 2, retryDelay: 50 })
-      } catch {
-        // A racing operation or unreadable entry must not block the package operation.
-      }
-    }
+      'open-science-package-forward-'
+    ]).catch(() => undefined)
   }
 
   async prepareSessionDeletion(session: PersistedChatSession): Promise<void> {
@@ -1370,12 +1386,13 @@ export class SessionPackageService {
       assertNoExcludedContentCopies(records, forwarded.excludedFiles, forwarded.inventory)
       // Fork transfers this snapshot into its publication journal with rename. Keep both
       // sides on the data volume, which may differ from the operating system temp volume.
+      // The data temp root is swept, so a crashed fork does not leak its snapshot.
       await this.preparePackageTemporaryRoot()
-      const staging = await mkdtemp(
-        join(
-          options.consumeSnapshot ? this.options.storageRoot : this.packageTemporaryRoot,
-          'open-science-package-forward-'
-        )
+      if (options.consumeSnapshot)
+        await mkdir(this.dataTemporaryRoot, { recursive: true, mode: 0o700 })
+      const staging = await createOwnedTemporaryDirectory(
+        options.consumeSnapshot ? this.dataTemporaryRoot : this.packageTemporaryRoot,
+        'open-science-package-forward-'
       )
       return withPackageCleanup(
         async () => {
@@ -1746,11 +1763,11 @@ export class SessionPackageService {
     validateExcludedFiles(records, excludedFiles)
     await checkSensitive(() => assertShareable(sharedSession, this.signal, 'session.json'))
     await this.preparePackageTemporaryRoot()
-    const directory = await mkdtemp(
-      join(
-        options.consumeSnapshot ? this.options.storageRoot : this.packageTemporaryRoot,
-        'open-science-package-export-'
-      )
+    if (options.consumeSnapshot)
+      await mkdir(this.dataTemporaryRoot, { recursive: true, mode: 0o700 })
+    const directory = await createOwnedTemporaryDirectory(
+      options.consumeSnapshot ? this.dataTemporaryRoot : this.packageTemporaryRoot,
+      'open-science-package-export-'
     )
     let notebookStaging: string | undefined
     return withPackageCleanup(
@@ -1758,8 +1775,9 @@ export class SessionPackageService {
         // Keep the portable package format independent of the local record layout.
         const notebookSources = new Map<string, string>()
         for (const [key, document] of portableNotebooks) {
-          notebookStaging ??= await mkdtemp(
-            join(this.packageTemporaryRoot, 'open-science-notebook-export-')
+          notebookStaging ??= await createOwnedTemporaryDirectory(
+            this.packageTemporaryRoot,
+            'open-science-notebook-export-'
           )
           const snapshot = join(notebookStaging, `${notebookSources.size}.json`)
           const contents = JSON.stringify(
@@ -2258,8 +2276,9 @@ export class SessionPackageService {
     onProgress?: (progress: PackageProgress) => void
   ): Promise<SessionPackagePreview> {
     await this.preparePackageTemporaryRoot()
-    const directory = await mkdtemp(
-      join(this.packageTemporaryRoot, 'open-science-package-inspect-')
+    const directory = await createOwnedTemporaryDirectory(
+      this.packageTemporaryRoot,
+      'open-science-package-inspect-'
     )
     return withPackageCleanup(
       () =>
@@ -2967,6 +2986,9 @@ export class SessionPackageService {
   // Recovery removes only fresh Session directories carrying this operation's ownership marker.
   recover(options: { collectDeletedPackages?: boolean } = {}): Promise<void> {
     return this.serialize(async () => {
+      // Startup reaps staging left by crashed hosts; a sweep failure never blocks recovery.
+      await this.sweepPackageTemporaryRoots().catch(() => undefined)
+      await this.sweepLegacyDataRootStaging()
       await this.recoverNow()
       if (options.collectDeletedPackages) await this.deletion.recover(this.signal)
     })
