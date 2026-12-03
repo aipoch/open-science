@@ -5,6 +5,7 @@ import type { RuntimePayloadOptions } from '../shared/runtime-payload-transfer'
 import {
   ApplicationCallerLeaseRegistry,
   callerLeaseOwnershipKeyForContext,
+  scopeCallerLease,
   type OwnedApplicationCallerLease
 } from './caller-lifecycle'
 
@@ -54,12 +55,17 @@ const createApplicationCommandClient = (): ApplicationCommandClient => {
       const caller = callerFor(callerContext)
       signal?.throwIfAborted()
       const invocationLease = signal
-        ? { ...caller.lease.lease, signal: AbortSignal.any([caller.lease.lease.signal, signal]) }
+        ? scopeCallerLease(caller.lease.lease, signal)
         : caller.lease.lease
-      const dispatch = (arguments_: readonly unknown[]): Promise<unknown> =>
+      const dispatch = (
+        arguments_: readonly unknown[],
+        executionSignal?: AbortSignal
+      ): Promise<unknown> =>
         dispatcher.invoke(commandName, {
           callerContext,
-          callerLease: invocationLease,
+          callerLease: executionSignal
+            ? scopeCallerLease(invocationLease, executionSignal)
+            : invocationLease,
           args: arguments_
         })
       if (payloadOptions.acceptPayload !== 1 && !payloadOptions.transfer) return dispatch(args)

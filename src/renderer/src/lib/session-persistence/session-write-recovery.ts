@@ -1,4 +1,5 @@
 import type { AcpRuntimeEvent } from '../../../../shared/acp'
+import { parseApplicationCommandError } from '../../../../shared/application-command-contract'
 import { isDesktopRuntimeConnectionError } from '../../../../shared/desktop-runtime-recovery'
 import type { RendererSessionWriteRecoveryDiagnostics } from '../../../../shared/diagnostics'
 import {
@@ -32,6 +33,24 @@ export type SessionFieldWriteIntent = Readonly<{
 }>
 
 export type SessionWriteIntent = SessionSnapshotWriteIntent | SessionFieldWriteIntent
+
+export type SessionPromptPreparation = {
+  id: string
+  sessionId: string
+  promptMessageId: string
+  authority: PersistedChatSession
+  previousAdmissionIds: ReadonlySet<string>
+}
+
+export const hasNewPromptAdmission = (
+  authority: PersistedChatSession,
+  promptMessageId: string,
+  previousAdmissionIds: ReadonlySet<string>
+): boolean =>
+  authority.runtimeSessionAdmissions?.some(
+    (receipt) =>
+      receipt.promptMessageId === promptMessageId && !previousAdmissionIds.has(receipt.executionId)
+  ) === true
 
 type SessionWriteResult = PersistedChatSession | SessionMetadataReceipt
 
@@ -80,6 +99,10 @@ export class SessionWriteRecovery {
   constructor(
     private readonly policy: {
       satisfied: (intent: SessionWriteIntent, authority: SessionWriteResult) => boolean
+      reviewConfirmed?: (
+        intent: SessionWriteIntent,
+        authority: PersistedChatSession
+      ) => RendererSessionWriteRecoveryDiagnostics['reason']
       merge: (retained: SessionWriteIntent, next: SessionWriteIntent) => SessionWriteIntent
       ignoreError?: (error: unknown) => boolean
       report?: (
@@ -284,6 +307,7 @@ export class SessionWriteRecovery {
           reviewRequired:
             previous?.reviewRequired === true ||
             isDesktopRuntimeConnectionError(error) ||
+            parseApplicationCommandError(error)?.code === 'payload-write-unconfirmed' ||
             isSessionRevisionConflictError(error),
           intent:
             previous && previous.version > version
@@ -333,8 +357,14 @@ export class SessionWriteRecovery {
           const authority = write.intent ? await load(write.intent) : undefined
           if (stale()) return
           actualRevision = authority?.revision
+          const sessionConfirmed =
+            write.intent && authority && this.policy.satisfied(write.intent, authority)
+          const reviewReason =
+            sessionConfirmed && write.intent && authority
+              ? this.policy.reviewConfirmed?.(write.intent, authority)
+              : undefined
           if (
-            (write.intent && authority && this.policy.satisfied(write.intent, authority)) ||
+            (sessionConfirmed && !reviewReason) ||
             (write.manifest && write.manifest.lastSessionId === manifest.lastSessionId)
           ) {
             this.clear(write.target, write, {
@@ -343,11 +373,13 @@ export class SessionWriteRecovery {
             })
             return
           }
-          reason = write.manifest
-            ? 'manifest-mismatch'
-            : !authority
-              ? 'session-missing'
-              : 'intent-mismatch'
+          reason =
+            reviewReason ??
+            (write.manifest
+              ? 'manifest-mismatch'
+              : authority
+                ? 'intent-mismatch'
+                : 'session-missing')
         } catch (error) {
           if (stale()) return
           readError = error

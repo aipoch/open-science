@@ -82,6 +82,7 @@ import {
   resendEditedWorkspaceMessage,
   sendWorkspaceMessage
 } from './workspace-runtime-command-owner'
+import { resetWorkspacePromptRollbacksForTests } from './workspace-prompt-preparation'
 import { respondToWorkspaceElicitation } from './workspace-elicitation-runtime'
 import { pendingWorkspaceElicitations } from './useWorkspaceElicitation'
 import { AcpDurableContinuationContextOwner } from '../../../../main/acp/durable-continuation-context-owner'
@@ -400,6 +401,7 @@ beforeEach(() => {
   resetSessionConversationIntentsForTests()
   resetSessionContentCacheForTests()
   resetSessionPersistenceWriteFailuresForTests()
+  resetWorkspacePromptRollbacksForTests()
   useWorkspaceOperationErrors.setState({ errors: {} })
   vi.stubGlobal('window', { api: { sessions: createSessionPolicyApi() } })
 })
@@ -11924,16 +11926,20 @@ describe('recovering from a request-size overflow', () => {
         const api = createSessionPolicyApi()
         const saveSession = vi.fn(
           async (submitted: PersistedChatSession, options?: SaveSessionOptions) => {
-            if (options?.conversationCommands?.some(({ kind }) => kind === 'rollback-prompt')) {
+            const commands = options?.conversationCommands ?? []
+            const rollbackCommand = commands.find(({ kind }) => kind === 'rollback-prompt')
+            if (rollbackCommand) {
               rollbackStarted()
               await rollback.promise
-              // Main's conditional receipt sees a newer concurrent result and preserves its run/graph.
+              // Main clears the matching marker while preserving the newer run and graph.
               const authority = toPersistedSession(useSessionStore.getState().sessions[0])
+              if (authority.promptPreparation?.id === rollbackCommand.preparationId)
+                delete authority.promptPreparation
               return {
                 ...authority,
                 runtimeConversationCommandIds: [
                   ...(authority.runtimeConversationCommandIds ?? []),
-                  ...options.conversationCommands.map(({ id }) => id)
+                  ...commands.map(({ id }) => id)
                 ]
               }
             }

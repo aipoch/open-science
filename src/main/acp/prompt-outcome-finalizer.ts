@@ -383,7 +383,7 @@ export class AcpPromptOutcomeFinalizer {
         phase: 'prompt',
         reason: failure.reason
       })
-      if (failure.diagnostics.protocol)
+      if (failure.diagnostics.protocol && failure.contextOverflowSource !== 'local')
         safeLog('error', 'model request failed', { reason: failure.reason, ...failure.diagnostics })
       const text =
         (failure.reason === 'internal/model-request-stack-overflow'

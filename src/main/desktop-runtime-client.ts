@@ -260,15 +260,13 @@ export async function connectDesktopRuntime(options: {
       refreshing.reject(error)
       refreshing = undefined
     }
-    for (const request of pending.values())
-      request.reject(
-        new DesktopRuntimeDisconnectedError(
-          'Desktop connection lost. The result of a submitted operation is unknown; it will not be retried.',
-          { cause: error }
-        )
-      )
+    const disconnected = new DesktopRuntimeDisconnectedError(
+      'Desktop connection lost. The result of a submitted operation is unknown; it will not be retried.',
+      { cause: error }
+    )
+    for (const request of pending.values()) request.reject(disconnected)
     pending.clear()
-    for (const document of payloadClients.values()) document.controller.abort(error)
+    for (const document of payloadClients.values()) document.controller.abort(disconnected)
     payloadClients.clear()
     for (const operation of native.values()) operation.abort()
     native.clear()
@@ -995,7 +993,11 @@ export async function connectDesktopRuntime(options: {
       return document.client.invoke(channel, args)
     },
     release: (clientId) => {
-      payloadClients.get(clientId)?.controller.abort(new Error('Renderer document released.'))
+      payloadClients
+        .get(clientId)
+        ?.controller.abort(
+          new ApplicationCommandError('payload-caller-released', 'Renderer document released.')
+        )
       payloadClients.delete(clientId)
       if (closed) return
       try {

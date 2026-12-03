@@ -9267,6 +9267,13 @@
     "Update in organization": "In der Organisation aktualisieren",
     "Uploading Skill…": "Fähigkeit wird hochgeladen…",
     "View local Skill": "Lokale Fähigkeit ansehen",
-    "You shared this Skill from your local personal copy.": "Sie haben diese Fähigkeit aus Ihrer persönlichen lokalen Kopie geteilt."
+    "You shared this Skill from your local personal copy.": "Sie haben diese Fähigkeit aus Ihrer persönlichen lokalen Kopie geteilt.",
+    "The conversation transfer expired. Reload the conversation and try again.": "Die Übertragung der Konversation ist abgelaufen. Laden Sie die Konversation neu und versuchen Sie es erneut.",
+    "Message not sent": "Nachricht nicht gesendet",
+    "You can send your draft again.": "Sie können Ihren Entwurf erneut senden.",
+    "Message delivery unconfirmed": "Versand der Nachricht unbestätigt",
+    "Sending again could send the same message twice.": "Wenn Sie erneut senden, wird dieselbe Nachricht möglicherweise zweimal gesendet.",
+    "Check send status": "Sendestatus prüfen",
+    "Send again": "Erneut senden"
   }
 }
