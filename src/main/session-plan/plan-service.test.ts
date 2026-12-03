@@ -3,6 +3,7 @@ import { describe, expect, it, vi, type MockedFunction } from 'vitest'
 
 import {
   sanitizeSessionRuntimeContext,
+  type SessionPlanDelivery,
   type SessionRuntimeContext
 } from '../../shared/session-persistence'
 import type { ActivePlanProjection, PlanResponseIdentity } from '../../shared/session-plan/contract'
@@ -582,6 +583,63 @@ describe('PlanService', () => {
       })
     )
   })
+
+  it.each([false, true])(
+    'saves a revision across feedback acceptance only for the same Plan (feedback changed: %s)',
+    async (changed) => {
+      const { service, dependencies, context, setContext } = setup()
+      const request = {
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        executionId: 'execution-1',
+        interactionId: 'interaction-1',
+        content
+      }
+      await service.generate(request)
+      const delivery: SessionPlanDelivery = {
+        commandId: 'delivery-1',
+        kind: 'review-feedback',
+        originatingPromptMessageId: 'feedback-1',
+        createdAt: 42,
+        state: 'delivering'
+      }
+      const pending = { ...context().plan!, delivery, reviewFeedbackMessageId: 'feedback-1' }
+      setContext({ ...context(), plan: pending })
+      vi.mocked(dependencies.writeArtifactForExecution).mockClear()
+      vi.mocked(dependencies.patchRuntimeContext).mockImplementationOnce(async () => {
+        setContext({
+          ...context(),
+          revision: context().revision + 1,
+          plan: {
+            ...pending,
+            reviewFeedbackMessageId: changed ? 'feedback-2' : 'feedback-1',
+            delivery: { ...delivery, state: 'accepted' }
+          }
+        })
+        throw new Error('revision conflict')
+      })
+      const revised = service.generate({
+        ...request,
+        interactionId: 'feedback-1',
+        content: { ...content, task_summary: 'Revised Plan' }
+      })
+      if (changed) {
+        await expect(revised).rejects.toMatchObject({ code: 'revision-conflict' })
+        expect(context().plan?.reviewFeedbackMessageId).toBe('feedback-2')
+      } else {
+        await expect(revised).resolves.toMatchObject({
+          projection: { document: { task_summary: 'Revised Plan' } }
+        })
+        expect(dependencies.patchRuntimeContext).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            expectedRevision: 2,
+            archivePlanProjection: expect.objectContaining({ revision: 2 })
+          })
+        )
+      }
+      expect(dependencies.writeArtifactForExecution).toHaveBeenCalledOnce()
+    }
+  )
 
   it('still generates a successor when the replaced legacy Plan Artifact is unavailable', async () => {
     const { service, dependencies, setContext } = setup()

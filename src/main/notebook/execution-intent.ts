@@ -17,6 +17,8 @@ export type NotebookExecutionIntentScope = Readonly<{
   continuedFromRefusalId?: string
   source?: 'reproduction'
 }>
+export type NotebookExecutionOriginScope = NotebookExecutionIntentScope &
+  Readonly<{ restrictToMessageBranch?: true }>
 export type NotebookExecutionContinuation = NotebookExecutionIntentScope &
   Readonly<{ refusalId: string; kind?: 'memory' }>
 export type NotebookExecutionIntentDeletion =
@@ -450,12 +452,19 @@ export class NotebookExecutionIntentOwner {
   }
 
   remember(
-    scope: NotebookExecutionIntentScope,
+    scope: NotebookExecutionOriginScope,
     promptMessageId: string,
     intent: NotebookExecutionIntent
   ): void {
+    const origin = [scope.projectId, scope.sessionId, promptMessageId]
+    const branchKey = scope.messageBranchId && JSON.stringify([...origin, scope.messageBranchId])
+    // Re-admission of the same feedback must not export its grant into other branches.
+    if (scope.restrictToMessageBranch && !branchKey) return
     this.register(scope, intent)
-    const key = JSON.stringify([scope.projectId, scope.sessionId, promptMessageId])
+    const key =
+      branchKey && (scope.restrictToMessageBranch || this.origins.has(branchKey))
+        ? branchKey
+        : JSON.stringify(origin)
     const previous = this.origins.get(key)
     if (previous?.deref() === intent) return
     if (previous) this.collectedOrigins.unregister(previous)
@@ -468,9 +477,12 @@ export class NotebookExecutionIntentOwner {
     scope: NotebookExecutionIntentScope,
     promptMessageId: string
   ): NotebookExecutionIntent | undefined {
-    return this.origins
-      .get(JSON.stringify([scope.projectId, scope.sessionId, promptMessageId]))
-      ?.deref()
+    const origin = [scope.projectId, scope.sessionId, promptMessageId]
+    const branch = scope.messageBranchId
+    return (
+      (branch ? this.origins.get(JSON.stringify([...origin, branch]))?.deref() : undefined) ??
+      this.origins.get(JSON.stringify(origin))?.deref()
+    )
   }
 
   refused(

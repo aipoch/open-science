@@ -255,7 +255,7 @@ export class AcpPromptOutcomeFinalizer {
         ...eventIdentity,
         timestamp: terminal.timestamp,
         title: failure === undefined ? 'Prompt stopped' : ACP_PROMPT_FAILED_EVENT_TITLE,
-        interruptionCause: handles.interruptionCause,
+        interruptionCause: failure === undefined ? handles.interruptionCause : undefined,
         text:
           failure === undefined
             ? observedStop.response.stopReason

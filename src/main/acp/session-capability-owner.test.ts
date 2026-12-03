@@ -130,9 +130,13 @@ describe('ACP session capability owner', () => {
     expect(owner.mcpServersFor('session')).toEqual(refresh.mcpServers)
     expect(owner.notebookExecutionIntentFor('session')).toBe(intent)
   })
-  it.each(['discarded', 'url failure', 'activation failure'] as const)(
-    'keeps the committed Notebook HTTP route after refresh is %s',
-    async (outcome) => {
+  it.each([
+    { outcome: 'discarded', memoryTools: false },
+    { outcome: 'url failure', memoryTools: true },
+    { outcome: 'activation failure', memoryTools: true }
+  ])(
+    'keeps the committed Notebook HTTP route after refresh is $outcome',
+    async ({ outcome, memoryTools }) => {
       const host = new AgentMcpHttpHost()
       const releases = [vi.fn(), vi.fn()]
       const activate = vi.fn()
@@ -140,6 +144,7 @@ describe('ACP session capability owner', () => {
       const owner = createOwner({
         artifacts: undefined,
         notebook: {
+          memoryTools,
           projectId: 'project',
           mcpEntryPath: '/app/main.js',
           getRpcConnection: async () => ({
@@ -167,7 +172,8 @@ describe('ACP session capability owner', () => {
           },
           body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
         })
-        await response.text()
+        const tools = await response.text()
+        if (response.ok) expect(tools.includes('list_memory_categories')).toBe(memoryTools)
         return response.status
       }
       try {
