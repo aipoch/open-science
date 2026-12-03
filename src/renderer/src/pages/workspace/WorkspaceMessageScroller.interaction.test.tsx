@@ -274,6 +274,8 @@ const createSessionSubagentsPreviewItem = vi.fn(
 )
 const announceWindowFindReady = vi.fn(() => () => undefined)
 const announceWindowFindContentReady = vi.fn()
+const announceWindowFindQueryReady = vi.fn()
+const refreshWindowFind = vi.fn()
 let showWindowFindListener: (() => void) | undefined
 const onShowWindowFind = vi.fn((listener: () => void) => {
   showWindowFindListener = listener
@@ -286,6 +288,20 @@ const onHideWindowFind = vi.fn((listener: () => void) => {
   hideWindowFindListener = listener
   return () => {
     if (hideWindowFindListener === listener) hideWindowFindListener = undefined
+  }
+})
+let windowFindQueryListener: ((query: { queryId: number; text: string }) => void) | undefined
+const onWindowFindQuery = vi.fn((listener: (query: { queryId: number; text: string }) => void) => {
+  windowFindQueryListener = listener
+  return () => {
+    if (windowFindQueryListener === listener) windowFindQueryListener = undefined
+  }
+})
+let windowFindRefreshDoneListener: ((phase: 'reset' | 'scan') => void) | undefined
+const onWindowFindRefreshDone = vi.fn((listener: (phase: 'reset' | 'scan') => void) => {
+  windowFindRefreshDoneListener = listener
+  return () => {
+    if (windowFindRefreshDoneListener === listener) windowFindRefreshDoneListener = undefined
   }
 })
 
@@ -438,10 +454,16 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
     createSessionSubagentsPreviewItem.mockClear()
     announceWindowFindReady.mockClear()
     announceWindowFindContentReady.mockClear()
+    announceWindowFindQueryReady.mockClear()
+    refreshWindowFind.mockClear()
     onShowWindowFind.mockClear()
     showWindowFindListener = undefined
     onHideWindowFind.mockClear()
     hideWindowFindListener = undefined
+    onWindowFindQuery.mockClear()
+    windowFindQueryListener = undefined
+    onWindowFindRefreshDone.mockClear()
+    windowFindRefreshDoneListener = undefined
     flushSessionPersistenceMock.mockReset().mockResolvedValue(undefined)
     useReviewStore.setState(createInitialReviewState())
     container = document.createElement('div')
@@ -482,8 +504,12 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
       window: {
         announceWindowFindReady,
         announceWindowFindContentReady,
+        announceWindowFindQueryReady,
+        refreshWindowFind,
         onShowWindowFind,
-        onHideWindowFind
+        onHideWindowFind,
+        onWindowFindQuery,
+        onWindowFindRefreshDone
       }
     } as unknown as Window['api']
   })
@@ -5575,14 +5601,56 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
       ])
       expect(container.textContent).not.toContain('read-after')
       await act(async () => showWindowFindListener?.())
+      // Opening find alone (no query yet) keeps collapsed groups collapsed.
+      expect(headings.map((button) => button.getAttribute('aria-expanded'))).toEqual([
+        'true',
+        'false'
+      ])
+      expect(container.textContent).not.toContain('read-after')
+      expect(announceWindowFindContentReady).toHaveBeenCalled()
+
+      // A matching query expands the matching segment and acknowledges readiness.
+      await act(async () => windowFindQueryListener?.({ queryId: 1, text: 'read-after' }))
       expect(headings.map((button) => button.getAttribute('aria-expanded'))).toEqual([
         'true',
         'true'
       ])
       expect(container.textContent).toContain('read-after')
-      expect(announceWindowFindContentReady).toHaveBeenCalled()
-      // Clicking a forced-open group must not overwrite the pre-search expansion choice.
+      expect(announceWindowFindQueryReady).toHaveBeenCalledWith({ queryId: 1, reexpanded: false })
+
+      // Clicking a search-expanded group collapses it immediately without overwriting pre-search choice.
       await act(async () => headings[1].click())
+      expect(headings.map((button) => button.getAttribute('aria-expanded'))).toEqual([
+        'true',
+        'false'
+      ])
+
+      // Continuing to search with the same query re-expands the collapsed matching group
+      // immediately without a zero-height animated overflow-hidden wrapper clipping matches.
+      await act(async () => windowFindQueryListener?.({ queryId: 2, text: 'read-after' }))
+      expect(headings.map((button) => button.getAttribute('aria-expanded'))).toEqual([
+        'true',
+        'true'
+      ])
+      expect(container.textContent).toContain('read-after')
+      const secondGroup = headings[1].closest('[data-testid="tool-group"]')
+      expect(
+        secondGroup?.querySelector(
+          ':scope > div.overflow-hidden[style], div.overflow-hidden[style] > div.flow-root'
+        )
+      ).toBeNull()
+      expect(announceWindowFindQueryReady).toHaveBeenCalledWith({ queryId: 2, reexpanded: true })
+
+      // Repeating the query when nothing is manually collapsed acknowledges immediately without re-expanding.
+      await act(async () => windowFindQueryListener?.({ queryId: 3, text: 'read-after' }))
+      expect(announceWindowFindQueryReady).toHaveBeenCalledWith({ queryId: 3, reexpanded: false })
+
+      // Collapse again before closing find; closing find must still restore pre-search state.
+      await act(async () => headings[1].click())
+      expect(headings.map((button) => button.getAttribute('aria-expanded'))).toEqual([
+        'true',
+        'false'
+      ])
       await act(async () => hideWindowFindListener?.())
       expect(headings.map((button) => button.getAttribute('aria-expanded'))).toEqual([
         'true',
@@ -6179,5 +6247,1113 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
     expect(container.textContent).not.toContain('Analyze the dataset')
     expect(createSessionPlanPreviewItem).not.toHaveBeenCalled()
     expect(upsertAndActivateItem).not.toHaveBeenCalled()
+  })
+
+  it('expands only matching collapsed turn processes on query and allows collapsing them while search is open', async () => {
+    const { WorkspaceMessageScroller } = await import('./WorkspaceMessageScroller')
+    const turnOutcomeActions = {
+      artifactRetryDisabled: false,
+      onRetryArtifact: vi.fn(),
+      onReportError: vi.fn(),
+      resolveError: (error?: string) => error ?? ''
+    }
+    const session = createSession({
+      status: 'idle',
+      messages: [
+        createMessage({
+          id: 'prompt-1',
+          role: 'user',
+          content: 'Turn one prompt',
+          turnOutcome: { kind: 'completed', settledAt: 2 },
+          createdAt: 1,
+          updatedAt: 1
+        }),
+        createMessage({
+          id: 'reply-1-hidden',
+          role: 'agent',
+          content: 'Intermediate reasoning alpha needle',
+          responseToMessageId: 'prompt-1',
+          createdAt: 2,
+          updatedAt: 2
+        }),
+        createMessage({
+          id: 'reply-1-final',
+          role: 'agent',
+          content: 'Final turn one answer',
+          responseToMessageId: 'prompt-1',
+          createdAt: 3,
+          updatedAt: 3
+        }),
+        createMessage({
+          id: 'prompt-2',
+          role: 'user',
+          content: 'Turn two prompt',
+          turnOutcome: { kind: 'completed', settledAt: 5 },
+          createdAt: 4,
+          updatedAt: 4
+        }),
+        createMessage({
+          id: 'reply-2-hidden',
+          role: 'agent',
+          content: 'Intermediate reasoning beta only',
+          responseToMessageId: 'prompt-2',
+          createdAt: 5,
+          updatedAt: 5
+        }),
+        createMessage({
+          id: 'reply-2-final',
+          role: 'agent',
+          content: 'Final turn two answer',
+          responseToMessageId: 'prompt-2',
+          createdAt: 6,
+          updatedAt: 6
+        })
+      ]
+    })
+
+    root = createRoot(container)
+    await act(async () => {
+      root.render(
+        <WorkspaceMessageScroller
+          activeSession={session}
+          turnOutcomeActions={turnOutcomeActions}
+          onSendEditedMessage={vi.fn()}
+        />
+      )
+    })
+
+    const getDisclosures = (): HTMLButtonElement[] =>
+      Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]')).filter(
+        (button) => button.textContent?.includes('previous message')
+      )
+
+    expect(getDisclosures().map((b) => b.getAttribute('aria-expanded'))).toEqual(['false', 'false'])
+    expect(container.textContent).not.toContain('alpha needle')
+    expect(container.textContent).not.toContain('beta only')
+
+    await act(async () => showWindowFindListener?.())
+    expect(getDisclosures().map((b) => b.getAttribute('aria-expanded'))).toEqual(['false', 'false'])
+
+    await act(async () => windowFindQueryListener?.({ queryId: 1, text: 'alpha needle' }))
+    expect(getDisclosures().map((b) => b.getAttribute('aria-expanded'))).toEqual(['true', 'false'])
+    expect(container.textContent).toContain('alpha needle')
+    expect(container.textContent).not.toContain('beta only')
+    expect(announceWindowFindQueryReady).toHaveBeenCalledWith({ queryId: 1, reexpanded: false })
+
+    // Clicking the disclosure chevron while find is open collapses it immediately.
+    await act(async () => getDisclosures()[0].click())
+    expect(getDisclosures().map((b) => b.getAttribute('aria-expanded'))).toEqual(['false', 'false'])
+    expect(container.textContent).not.toContain('alpha needle')
+
+    // Continuing to search the same query re-expands the manually collapsed turn process.
+    await act(async () => windowFindQueryListener?.({ queryId: 2, text: 'alpha needle' }))
+    expect(getDisclosures().map((b) => b.getAttribute('aria-expanded'))).toEqual(['true', 'false'])
+    expect(container.textContent).toContain('alpha needle')
+    expect(announceWindowFindQueryReady).toHaveBeenCalledWith({ queryId: 2, reexpanded: true })
+
+    // Collapse again, clear query, and re-type the same query: it must still expand cleanly.
+    await act(async () => getDisclosures()[0].click())
+    expect(getDisclosures().map((b) => b.getAttribute('aria-expanded'))).toEqual(['false', 'false'])
+    await act(async () => windowFindQueryListener?.({ queryId: 0, text: '' }))
+    expect(getDisclosures().map((b) => b.getAttribute('aria-expanded'))).toEqual(['false', 'false'])
+    await act(async () => windowFindQueryListener?.({ queryId: 3, text: 'alpha needle' }))
+    expect(getDisclosures().map((b) => b.getAttribute('aria-expanded'))).toEqual(['true', 'false'])
+    expect(container.textContent).toContain('alpha needle')
+
+    // Clearing the query collapses any remaining search-expanded boxes.
+    await act(async () => windowFindQueryListener?.({ queryId: 4, text: 'beta only' }))
+    expect(getDisclosures().map((b) => b.getAttribute('aria-expanded'))).toEqual(['false', 'true'])
+    await act(async () => windowFindQueryListener?.({ queryId: 0, text: '' }))
+    expect(getDisclosures().map((b) => b.getAttribute('aria-expanded'))).toEqual(['false', 'false'])
+
+    await act(async () => hideWindowFindListener?.())
+    expect(getDisclosures().map((b) => b.getAttribute('aria-expanded'))).toEqual(['false', 'false'])
+  })
+
+  it('keeps non-matching activity groups collapsed when a query matches only another group', async () => {
+    const { WorkspaceMessageScroller } = await import('./WorkspaceMessageScroller')
+    const { projectActivityGroupStart, projectToolActivity } =
+      await import('@/stores/session-store-run-activity-helpers')
+    let session = createSession({
+      messages: [
+        createMessage({ id: 'message-1', role: 'user', content: 'Prompt 1', createdAt: 1 }),
+        createMessage({
+          id: 'message-2',
+          role: 'agent',
+          content: 'Between',
+          responseToMessageId: 'message-1',
+          createdAt: 10
+        })
+      ]
+    })
+    session = projectActivityGroupStart(session, 'group-a', 'Group A', 'message-1')
+    session = projectToolActivity(session, {
+      sessionId: session.id,
+      toolCallId: 'tool-a',
+      eventId: 'ev-a',
+      promptMessageId: 'message-1',
+      title: 'Step A',
+      status: 'completed',
+      toolKind: 'execute',
+      rawOutput: 'alpha result',
+      timestamp: 5
+    })
+    session = projectActivityGroupStart(session, 'group-b', 'Group B', 'message-1')
+    session = projectToolActivity(session, {
+      sessionId: session.id,
+      toolCallId: 'tool-b',
+      eventId: 'ev-b',
+      promptMessageId: 'message-1',
+      title: 'Step B',
+      status: 'completed',
+      toolKind: 'execute',
+      rawOutput: 'omega result',
+      timestamp: 15
+    })
+
+    root = createRoot(container)
+    await act(async () => {
+      root.render(
+        <WorkspaceMessageScroller activeSession={session} onSendEditedMessage={vi.fn()} />
+      )
+    })
+
+    const getGroupButtons = (): HTMLButtonElement[] =>
+      Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]')).filter(
+        (button) =>
+          button.textContent?.includes('Group A') || button.textContent?.includes('Group B')
+      )
+
+    expect(getGroupButtons().map((b) => b.getAttribute('aria-expanded'))).toEqual([
+      'false',
+      'false'
+    ])
+
+    await act(async () => showWindowFindListener?.())
+    await act(async () => windowFindQueryListener?.({ queryId: 1, text: 'omega result' }))
+    expect(getGroupButtons().map((b) => b.getAttribute('aria-expanded'))).toEqual(['false', 'true'])
+    expect(container.textContent).toContain('Step B')
+    expect(container.textContent).not.toContain('Step A')
+  })
+
+  it('refreshes find highlights without jumping scroll when collapsing and re-expanding during find', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal(
+      'requestAnimationFrame',
+      (callback: FrameRequestCallback) =>
+        setTimeout(() => callback(performance.now()), 16) as unknown as number
+    )
+    vi.stubGlobal('cancelAnimationFrame', (frameId: number) => clearTimeout(frameId))
+    const { WorkspaceMessageScroller } = await import('./WorkspaceMessageScroller')
+    const { projectActivityGroupStart, projectToolActivity } =
+      await import('@/stores/session-store-run-activity-helpers')
+    let session = createSession({
+      messages: [
+        createMessage({ id: 'message-1', role: 'user', content: 'Prompt 1', createdAt: 1 })
+      ]
+    })
+    session = projectActivityGroupStart(session, 'group-read', 'Read files', 'message-1')
+    session = projectToolActivity(session, {
+      sessionId: session.id,
+      toolCallId: 'tool-read',
+      eventId: 'ev-read',
+      promptMessageId: 'message-1',
+      title: 'Read article.pdf',
+      status: 'completed',
+      toolKind: 'read',
+      rawInput: { path: 'article.pdf' },
+      rawOutput: 'Read matching pdf content',
+      timestamp: 5
+    })
+    session = projectToolActivity(session, {
+      sessionId: session.id,
+      toolCallId: 'tool-figures',
+      eventId: 'ev-figures',
+      promptMessageId: 'message-1',
+      title: 'Inspect figures.pdf',
+      status: 'completed',
+      toolKind: 'execute',
+      rawInput: { path: 'figures.pdf' },
+      rawOutput: 'PDF figures and tables only',
+      timestamp: 6
+    })
+
+    root = createRoot(container)
+    await act(async () => {
+      root.render(
+        <WorkspaceMessageScroller activeSession={session} onSendEditedMessage={vi.fn()} />
+      )
+    })
+
+    const viewport = container.querySelector<HTMLElement>(
+      '[data-testid="message-scroller-viewport"]'
+    )!
+    Object.defineProperties(viewport, {
+      clientHeight: { configurable: true, value: 800 },
+      scrollHeight: { configurable: true, value: 4000 },
+      scrollTop: { configurable: true, writable: true, value: 500 }
+    })
+
+    const getGroupHeader = (): HTMLButtonElement =>
+      container.querySelector<HTMLButtonElement>('[data-testid="tool-group-header"]')!
+
+    // Toggling outside find mode does not trigger a highlight refresh.
+    await act(async () => getGroupHeader().click())
+    await act(async () => getGroupHeader().click())
+    expect(refreshWindowFind).not.toHaveBeenCalled()
+
+    // Opening find with no query yet does not trigger a highlight refresh on toggle.
+    await act(async () => showWindowFindListener?.())
+    await act(async () => getGroupHeader().click())
+    await act(async () => getGroupHeader().click())
+    expect(refreshWindowFind).not.toHaveBeenCalled()
+
+    // With an active non-empty query, collapsing and re-expanding uses the 2-phase caret-anchored
+    // refresh: 'reset' -> rAF + collapse selection on visible match -> 'scan'.
+    await act(async () => windowFindQueryListener?.({ queryId: 1, text: 'read' }))
+    expect(getGroupHeader().getAttribute('aria-expanded')).toBe('true')
+    refreshWindowFind.mockClear()
+
+    // Collapse the group -> no refresh needed since remaining visible highlights stay intact.
+    await act(async () => getGroupHeader().click())
+    expect(refreshWindowFind).not.toHaveBeenCalled()
+
+    // Re-expand the group (whose content matches 'read') -> emits 'reset', places caret on
+    // visible match, emits 'scan'.
+    await act(async () => getGroupHeader().click())
+    expect(refreshWindowFind).toHaveBeenLastCalledWith('reset')
+    await act(async () => windowFindRefreshDoneListener?.('reset'))
+    await act(async () => vi.advanceTimersByTimeAsync(20))
+    expect(refreshWindowFind).toHaveBeenLastCalledWith('scan')
+    expect(window.getSelection()?.isCollapsed).toBe(true)
+    expect(window.getSelection()?.anchorNode?.nodeValue?.toLowerCase()).toContain('read')
+
+    // Simulate Chromium programmatically scrolling to the top match during 'scan'; the scroller
+    // locks scrollTop back to 500 until 'scan' completion arrives.
+    viewport.scrollTop = 120
+    await act(async () => viewport.dispatchEvent(new Event('scroll', { bubbles: true })))
+    expect(viewport.scrollTop).toBe(500)
+
+    await act(async () => windowFindRefreshDoneListener?.('scan'))
+    viewport.scrollTop = 240
+    await act(async () => viewport.dispatchEvent(new Event('scroll', { bubbles: true })))
+    expect(viewport.scrollTop).toBe(240)
+
+    // Matching inner tool detail rows start auto-expanded on query; collapsing them skips
+    // refresh, and re-expanding a matching row runs the 2-phase refresh.
+    const toolChips = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[data-testid="tool-chip"]')
+    )
+    expect(toolChips).toHaveLength(2)
+    expect(toolChips[0].getAttribute('aria-expanded')).toBe('true')
+    expect(toolChips[1].getAttribute('aria-expanded')).toBe('false')
+
+    refreshWindowFind.mockClear()
+    await act(async () => toolChips[0].click())
+    expect(toolChips[0].getAttribute('aria-expanded')).toBe('false')
+    expect(refreshWindowFind).not.toHaveBeenCalled()
+
+    await act(async () => toolChips[0].click())
+    expect(toolChips[0].getAttribute('aria-expanded')).toBe('true')
+    expect(refreshWindowFind).toHaveBeenLastCalledWith('reset')
+    await act(async () => windowFindRefreshDoneListener?.('reset'))
+    await act(async () => vi.advanceTimersByTimeAsync(20))
+    expect(refreshWindowFind).toHaveBeenLastCalledWith('scan')
+    await act(async () => windowFindRefreshDoneListener?.('scan'))
+
+    refreshWindowFind.mockClear()
+    await act(async () => toolChips[0].click())
+    expect(refreshWindowFind).not.toHaveBeenCalled()
+
+    // Expanding an inner tool detail row whose newly revealed body has no 'read' match skips refresh.
+    await act(async () => toolChips[1].click())
+    expect(refreshWindowFind).not.toHaveBeenCalled()
+  })
+
+  it('expands matching hidden detail rows on query, allows collapsing them, and restores them on close', async () => {
+    const { WorkspaceMessageScroller } = await import('./WorkspaceMessageScroller')
+    const { projectActivityGroupStart, projectToolActivity } =
+      await import('@/stores/session-store-run-activity-helpers')
+    let session = createSession({
+      messages: [
+        createMessage({ id: 'message-1', role: 'user', content: 'Prompt 1', createdAt: 1 })
+      ]
+    })
+    session = projectActivityGroupStart(session, 'group-tools', 'Tool steps', 'message-1')
+    session = projectToolActivity(session, {
+      sessionId: session.id,
+      toolCallId: 'tool-match',
+      eventId: 'ev-match',
+      promptMessageId: 'message-1',
+      title: 'Run step one',
+      status: 'completed',
+      toolKind: 'execute',
+      rawInput: { command: 'echo ok' },
+      rawOutput: 'hidden-detail-needle',
+      timestamp: 5
+    })
+    session = projectToolActivity(session, {
+      sessionId: session.id,
+      toolCallId: 'tool-other',
+      eventId: 'ev-other',
+      promptMessageId: 'message-1',
+      title: 'Run step two',
+      status: 'completed',
+      toolKind: 'execute',
+      rawInput: { command: 'echo other' },
+      rawOutput: 'unrelated-detail-output',
+      timestamp: 6
+    })
+
+    root = createRoot(container)
+    await act(async () => {
+      root.render(
+        <WorkspaceMessageScroller activeSession={session} onSendEditedMessage={vi.fn()} />
+      )
+    })
+
+    expect(container.textContent).not.toContain('hidden-detail-needle')
+    expect(container.textContent).not.toContain('unrelated-detail-output')
+
+    await act(async () => showWindowFindListener?.())
+    await act(async () => windowFindQueryListener?.({ queryId: 1, text: 'hidden-detail-needle' }))
+
+    const getToolChips = (): HTMLButtonElement[] =>
+      Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="tool-chip"]'))
+    expect(getToolChips().map((chip) => chip.getAttribute('aria-expanded'))).toEqual([
+      'true',
+      'false'
+    ])
+    expect(container.textContent).toContain('hidden-detail-needle')
+    expect(container.textContent).not.toContain('unrelated-detail-output')
+    expect(announceWindowFindQueryReady).toHaveBeenCalledWith({ queryId: 1, reexpanded: false })
+
+    // User can manually collapse the matching detail row during search.
+    await act(async () => getToolChips()[0].click())
+    expect(getToolChips()[0].getAttribute('aria-expanded')).toBe('false')
+    expect(container.textContent).not.toContain('hidden-detail-needle')
+
+    // Searching again re-expands the manually collapsed detail row and flags reexpanded: true.
+    await act(async () => windowFindQueryListener?.({ queryId: 2, text: 'hidden-detail-needle' }))
+    expect(getToolChips()[0].getAttribute('aria-expanded')).toBe('true')
+    expect(container.textContent).toContain('hidden-detail-needle')
+    expect(announceWindowFindQueryReady).toHaveBeenCalledWith({ queryId: 2, reexpanded: true })
+
+    // Re-expand group after closing find: the temporary row expansion was not persisted.
+    await act(async () => hideWindowFindListener?.())
+    const groupHeader = container.querySelector<HTMLButtonElement>(
+      '[data-testid="tool-group-header"]'
+    )!
+    expect(groupHeader.getAttribute('aria-expanded')).toBe('false')
+    await act(async () => groupHeader.click())
+    expect(getToolChips().map((chip) => chip.getAttribute('aria-expanded'))).toEqual([
+      'false',
+      'false'
+    ])
+    expect(container.textContent).not.toContain('hidden-detail-needle')
+  })
+
+  it('hydrates historical notebook runs before acknowledging find readiness', async () => {
+    const { WorkspaceMessageScroller } = await import('./WorkspaceMessageScroller')
+    const { projectActivityGroupStart, projectToolActivity } =
+      await import('@/stores/session-store-run-activity-helpers')
+    const notebookReference: NotebookSessionReference = {
+      sessionId: 'session-1',
+      projectId: 'default',
+      workspaceCwd: '/workspace',
+      notebookSessionRoot: '/workspace/.notebook',
+      dataRoot: '/workspace/data',
+      runtimeRoot: '/workspace/runtime',
+      runJsonPath: '/workspace/run.json'
+    }
+    const historicalRun: NotebookRunRecord = {
+      runId: 'historical-notebook-run',
+      executionInvocationId: 'invocation-historical',
+      cellId: 'cell-1',
+      source: 'agent',
+      kernelKind: 'python',
+      script: 'print("historical-run-script")',
+      status: 'completed',
+      startedAt: 5,
+      endedAt: 6,
+      text: {
+        stdout: 'historical-notebook-needle',
+        stderr: '',
+        traceback: '',
+        plain: ['historical-notebook-needle']
+      },
+      outputs: [{ type: 'stream', name: 'stdout', text: 'historical-notebook-needle' }],
+      artifacts: [],
+      workingFiles: []
+    }
+    const makeNotebookState = (runs: NotebookRunRecord[]): NotebookSessionState => ({
+      id: 'notebook-1',
+      sessionId: notebookReference.sessionId,
+      cwd: notebookReference.workspaceCwd,
+      notebookSessionRoot: notebookReference.notebookSessionRoot,
+      dataRoot: notebookReference.dataRoot,
+      runtimeRoot: notebookReference.runtimeRoot,
+      kernelStatus: 'idle',
+      runJsonPath: notebookReference.runJsonPath,
+      cells: [],
+      runCount: 1,
+      agentSummaries: [],
+      latestRunEnvironments: {},
+      runs,
+      recentRuns: [],
+      environments: []
+    })
+    const deferredHistorical = createDeferred<NotebookSessionState>()
+    const loadNotebookState = vi.fn(
+      (request: { runIds?: string[] }): Promise<NotebookSessionState> =>
+        request.runIds ? deferredHistorical.promise : Promise.resolve(makeNotebookState([]))
+    )
+    window.api = {
+      ...window.api,
+      notebook: {
+        state: loadNotebookState,
+        onChanged: vi.fn(() => vi.fn())
+      }
+    } as unknown as Window['api']
+
+    let session = createSession({
+      messages: [
+        createMessage({ id: 'message-1', role: 'user', content: 'Prompt 1', createdAt: 1 })
+      ]
+    })
+    session = projectActivityGroupStart(session, 'group-notebook', 'Notebook runs', 'message-1')
+    session = projectToolActivity(session, {
+      sessionId: session.id,
+      toolCallId: 'tool-notebook',
+      eventId: 'ev-notebook',
+      promptMessageId: 'message-1',
+      title: 'Run Python cell',
+      status: 'completed',
+      toolKind: 'execute',
+      providerToolName: 'mcp__open-science-notebook__notebook_execute',
+      executionInvocationId: historicalRun.executionInvocationId,
+      rawInput: { code: 'x = 1', kernelKind: 'python' },
+      rawOutput: {
+        runId: historicalRun.runId,
+        status: 'completed',
+        executionInvocationId: historicalRun.executionInvocationId
+      },
+      timestamp: 5
+    })
+
+    root = createRoot(container)
+    await act(async () => {
+      root.render(
+        <WorkspaceMessageScroller
+          activeSession={session}
+          notebookReference={notebookReference}
+          onSendEditedMessage={vi.fn()}
+        />
+      )
+    })
+
+    expect(loadNotebookState).not.toHaveBeenCalled()
+    expect(container.textContent).not.toContain('historical-notebook-needle')
+
+    await act(async () => showWindowFindListener?.())
+    await act(async () =>
+      windowFindQueryListener?.({ queryId: 1, text: 'historical-notebook-needle' })
+    )
+
+    // Query readiness must wait while the collapsed historical notebook run is hydrating.
+    expect(loadNotebookState).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: notebookReference.sessionId,
+        runIds: [historicalRun.runId]
+      })
+    )
+    expect(announceWindowFindQueryReady).not.toHaveBeenCalled()
+
+    await act(async () => {
+      deferredHistorical.resolve(makeNotebookState([historicalRun]))
+    })
+
+    expect(announceWindowFindQueryReady).toHaveBeenCalledWith({ queryId: 1, reexpanded: false })
+    expect(
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="tool-group-header"]')
+        ?.getAttribute('aria-expanded')
+    ).toBe('true')
+    expect(
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="tool-chip"]')
+        ?.getAttribute('aria-expanded')
+    ).toBe('true')
+    expect(container.textContent).toContain('historical-notebook-needle')
+  })
+
+  it('expands collapsed turns when a query matches rendered tool status, disposition, or category labels', async () => {
+    const { WorkspaceMessageScroller } = await import('./WorkspaceMessageScroller')
+    const { projectActivityGroupStart, projectToolActivity } =
+      await import('@/stores/session-store-run-activity-helpers')
+    const turnOutcomeActions = {
+      artifactRetryDisabled: false,
+      onRetryArtifact: vi.fn(),
+      onReportError: vi.fn(),
+      resolveError: (error?: string) => error ?? ''
+    }
+    let session = createSession({
+      status: 'idle',
+      messages: [
+        createMessage({
+          id: 'prompt-1',
+          role: 'user',
+          content: 'Turn one prompt',
+          turnOutcome: { kind: 'completed', settledAt: 20 },
+          createdAt: 1,
+          updatedAt: 1
+        }),
+        createMessage({
+          id: 'reply-1-hidden',
+          role: 'agent',
+          content: 'Intermediate turn message',
+          responseToMessageId: 'prompt-1',
+          createdAt: 2,
+          updatedAt: 2
+        }),
+        createMessage({
+          id: 'reply-1-final',
+          role: 'agent',
+          content: 'Final turn answer',
+          responseToMessageId: 'prompt-1',
+          createdAt: 20,
+          updatedAt: 20
+        }),
+        createMessage({
+          id: 'prompt-2',
+          role: 'user',
+          content: 'Turn two prompt',
+          turnOutcome: { kind: 'completed', settledAt: 40 },
+          createdAt: 21,
+          updatedAt: 21
+        }),
+        createMessage({
+          id: 'reply-2-hidden',
+          role: 'agent',
+          content: 'Second turn step',
+          responseToMessageId: 'prompt-2',
+          createdAt: 22,
+          updatedAt: 22
+        }),
+        createMessage({
+          id: 'reply-2-final',
+          role: 'agent',
+          content: 'Final turn two answer',
+          responseToMessageId: 'prompt-2',
+          createdAt: 40,
+          updatedAt: 40
+        })
+      ]
+    })
+    session = projectActivityGroupStart(session, 'group-1', '', 'prompt-1')
+    session = projectToolActivity(session, {
+      sessionId: session.id,
+      toolCallId: 'tool-failed',
+      eventId: 'ev-failed',
+      promptMessageId: 'prompt-1',
+      title: 'custom_worker',
+      providerToolName: 'custom_worker',
+      status: 'failed',
+      toolKind: 'other',
+      timestamp: 5
+    })
+    session = projectActivityGroupStart(session, 'group-2', '', 'prompt-1')
+    session = projectToolActivity(session, {
+      sessionId: session.id,
+      toolCallId: 'tool-declined',
+      eventId: 'ev-declined',
+      promptMessageId: 'prompt-1',
+      title: 'Execute',
+      status: 'failed',
+      toolDisposition: 'declined',
+      toolKind: 'execute',
+      rawInput: { command: 'echo ok' },
+      timestamp: 8
+    })
+    session = projectActivityGroupStart(session, 'group-3', '', 'prompt-2')
+    session = projectToolActivity(session, {
+      sessionId: session.id,
+      toolCallId: 'tool-read',
+      eventId: 'ev-read',
+      promptMessageId: 'prompt-2',
+      title: 'Read',
+      providerToolName: 'Read',
+      status: 'completed',
+      toolKind: 'read',
+      rawInput: { path: 'paper.pdf' },
+      timestamp: 30
+    })
+
+    root = createRoot(container)
+    await act(async () => {
+      root.render(
+        <WorkspaceMessageScroller
+          activeSession={session}
+          turnOutcomeActions={turnOutcomeActions}
+          onSendEditedMessage={vi.fn()}
+        />
+      )
+    })
+
+    expect(container.textContent).not.toContain('Tool failed: custom_worker')
+    expect(container.textContent).not.toContain('declined by you')
+    expect(container.textContent).not.toContain('Read a file')
+
+    await act(async () => showWindowFindListener?.())
+
+    await act(async () => windowFindQueryListener?.({ queryId: 1, text: 'Tool failed' }))
+    expect(container.textContent).toContain('Tool failed: custom_worker')
+    expect(container.textContent).not.toContain('Read a file')
+    expect(announceWindowFindQueryReady).toHaveBeenCalledWith({ queryId: 1, reexpanded: false })
+
+    await act(async () => windowFindQueryListener?.({ queryId: 2, text: 'declined by you' }))
+    expect(container.textContent).toContain('declined by you')
+    expect(container.textContent).not.toContain('Read a file')
+    expect(announceWindowFindQueryReady).toHaveBeenCalledWith({ queryId: 2, reexpanded: false })
+
+    await act(async () => windowFindQueryListener?.({ queryId: 3, text: 'Read a file' }))
+    expect(container.textContent).toContain('Read a file')
+    expect(container.textContent).not.toContain('Tool failed: custom_worker')
+    expect(announceWindowFindQueryReady).toHaveBeenCalledWith({ queryId: 3, reexpanded: false })
+  })
+
+  it('preserves pre-search expanded turn and activity-group states when collapsed during find', async () => {
+    const { WorkspaceMessageScroller } = await import('./WorkspaceMessageScroller')
+    const { projectActivityGroupStart, projectToolActivity } =
+      await import('@/stores/session-store-run-activity-helpers')
+    const turnOutcomeActions = {
+      artifactRetryDisabled: false,
+      onRetryArtifact: vi.fn(),
+      onReportError: vi.fn(),
+      resolveError: (error?: string) => error ?? ''
+    }
+    let session = createSession({
+      status: 'idle',
+      messages: [
+        createMessage({
+          id: 'prompt-1',
+          role: 'user',
+          content: 'Turn one prompt',
+          turnOutcome: { kind: 'completed', settledAt: 20 },
+          createdAt: 1,
+          updatedAt: 1
+        }),
+        createMessage({
+          id: 'reply-1-hidden',
+          role: 'agent',
+          content: 'Pre-expanded turn reasoning needle',
+          responseToMessageId: 'prompt-1',
+          createdAt: 2,
+          updatedAt: 2
+        }),
+        createMessage({
+          id: 'reply-1-final',
+          role: 'agent',
+          content: 'Final turn answer',
+          responseToMessageId: 'prompt-1',
+          createdAt: 20,
+          updatedAt: 20
+        })
+      ]
+    })
+    session = projectActivityGroupStart(session, 'group-pre', 'Pre-expanded group', 'prompt-1')
+    session = projectToolActivity(session, {
+      sessionId: session.id,
+      toolCallId: 'tool-pre',
+      eventId: 'ev-pre',
+      promptMessageId: 'prompt-1',
+      title: 'Inspect pre-expanded',
+      status: 'completed',
+      toolKind: 'execute',
+      rawOutput: 'group match needle',
+      timestamp: 5
+    })
+
+    root = createRoot(container)
+    await act(async () => {
+      root.render(
+        <WorkspaceMessageScroller
+          activeSession={session}
+          turnOutcomeActions={turnOutcomeActions}
+          onSendEditedMessage={vi.fn()}
+        />
+      )
+    })
+
+    const getTurnDisclosure = (): HTMLButtonElement =>
+      Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]')).find(
+        (button) => button.textContent?.includes('previous message')
+      )!
+    const getGroupHeader = (): HTMLButtonElement =>
+      container.querySelector<HTMLButtonElement>('[data-testid="tool-group-header"]')!
+
+    // Expand both the turn disclosure and the activity group BEFORE find opens.
+    await act(async () => getTurnDisclosure().click())
+    expect(getTurnDisclosure().getAttribute('aria-expanded')).toBe('true')
+    await act(async () => getGroupHeader().click())
+    expect(getGroupHeader().getAttribute('aria-expanded')).toBe('true')
+
+    await act(async () => showWindowFindListener?.())
+    await act(async () => windowFindQueryListener?.({ queryId: 1, text: 'needle' }))
+    expect(getTurnDisclosure().getAttribute('aria-expanded')).toBe('true')
+    expect(getGroupHeader().getAttribute('aria-expanded')).toBe('true')
+
+    // Collapse both matching sections temporarily during find.
+    await act(async () => getGroupHeader().click())
+    expect(getGroupHeader().getAttribute('aria-expanded')).toBe('false')
+    await act(async () => getTurnDisclosure().click())
+    expect(getTurnDisclosure().getAttribute('aria-expanded')).toBe('false')
+    expect(container.textContent).not.toContain('Pre-expanded turn reasoning needle')
+
+    // Closing find restores both pre-search expanded states.
+    await act(async () => hideWindowFindListener?.())
+    expect(getTurnDisclosure().getAttribute('aria-expanded')).toBe('true')
+    expect(container.textContent).toContain('Pre-expanded turn reasoning needle')
+    expect(getGroupHeader().getAttribute('aria-expanded')).toBe('true')
+    expect(container.textContent).toContain('Inspect pre-expanded')
+  })
+
+  it('preserves pre-search state when toggling unmatched turns, activity groups, and detail rows during find', async () => {
+    const { WorkspaceMessageScroller } = await import('./WorkspaceMessageScroller')
+    const { projectActivityGroupStart, projectToolActivity } =
+      await import('@/stores/session-store-run-activity-helpers')
+    const turnOutcomeActions = {
+      artifactRetryDisabled: false,
+      onRetryArtifact: vi.fn(),
+      onReportError: vi.fn(),
+      resolveError: (error?: string) => error ?? ''
+    }
+    let session = createSession({
+      status: 'idle',
+      messages: [
+        createMessage({
+          id: 'prompt-1',
+          role: 'user',
+          content: 'Turn one prompt',
+          turnOutcome: { kind: 'completed', settledAt: 20 },
+          createdAt: 1,
+          updatedAt: 1
+        }),
+        createMessage({
+          id: 'reply-1-hidden',
+          role: 'agent',
+          content: 'Turn one pre-expanded hidden step',
+          responseToMessageId: 'prompt-1',
+          createdAt: 2,
+          updatedAt: 2
+        }),
+        createMessage({
+          id: 'reply-1-final',
+          role: 'agent',
+          content: 'Final turn one answer',
+          responseToMessageId: 'prompt-1',
+          createdAt: 20,
+          updatedAt: 20
+        }),
+        createMessage({
+          id: 'prompt-2',
+          role: 'user',
+          content: 'Turn two prompt',
+          turnOutcome: { kind: 'completed', settledAt: 40 },
+          createdAt: 21,
+          updatedAt: 21
+        }),
+        createMessage({
+          id: 'reply-2-hidden',
+          role: 'agent',
+          content: 'Turn two pre-collapsed hidden step',
+          responseToMessageId: 'prompt-2',
+          createdAt: 22,
+          updatedAt: 22
+        }),
+        createMessage({
+          id: 'reply-2-final',
+          role: 'agent',
+          content: 'Final turn two answer',
+          responseToMessageId: 'prompt-2',
+          createdAt: 40,
+          updatedAt: 40
+        })
+      ]
+    })
+    session = projectActivityGroupStart(session, 'group-1', 'Pre-expanded group', 'prompt-1')
+    session = projectToolActivity(session, {
+      sessionId: session.id,
+      toolCallId: 'tool-pre-expanded',
+      eventId: 'ev-1',
+      promptMessageId: 'prompt-1',
+      title: 'Step 1',
+      status: 'completed',
+      toolKind: 'execute',
+      rawOutput: 'alpha-only-preexpanded-output',
+      timestamp: 5
+    })
+    session = projectToolActivity(session, {
+      sessionId: session.id,
+      toolCallId: 'tool-pre-collapsed',
+      eventId: 'ev-2',
+      promptMessageId: 'prompt-1',
+      title: 'Step 2',
+      status: 'completed',
+      toolKind: 'execute',
+      rawOutput: 'alpha-only-precollapsed-output',
+      timestamp: 6
+    })
+    session = projectActivityGroupStart(session, 'group-2', 'Pre-collapsed group', 'prompt-2')
+    session = projectToolActivity(session, {
+      sessionId: session.id,
+      toolCallId: 'tool-in-collapsed-group',
+      eventId: 'ev-3',
+      promptMessageId: 'prompt-2',
+      title: 'Step 3',
+      status: 'completed',
+      toolKind: 'execute',
+      rawOutput: 'alpha-only-group2-output',
+      timestamp: 25
+    })
+
+    root = createRoot(container)
+    await act(async () => {
+      root.render(
+        <WorkspaceMessageScroller
+          activeSession={session}
+          turnOutcomeActions={turnOutcomeActions}
+          onSendEditedMessage={vi.fn()}
+        />
+      )
+    })
+
+    const getTurnDisclosures = (): HTMLButtonElement[] =>
+      Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]')).filter(
+        (button) => button.textContent?.includes('previous message')
+      )
+    const getGroupHeader = (label: string): HTMLButtonElement =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[data-testid="tool-group-header"]')
+      ).find((button) => button.textContent?.includes(label))!
+    const getToolChip = (label: string): HTMLButtonElement =>
+      Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="tool-chip"]')).find(
+        (button) => button.textContent?.includes(label)
+      )!
+
+    // Set pre-search states: Turn 1 expanded, Group 1 expanded, Step 1 expanded, Step 2 collapsed;
+    // Turn 2 collapsed, Group 2 collapsed.
+    await act(async () => getTurnDisclosures()[0].click())
+    await act(async () => getGroupHeader('Pre-expanded group').click())
+    await act(async () => getToolChip('Step 1').click())
+    expect(getTurnDisclosures().map((b) => b.getAttribute('aria-expanded'))).toEqual([
+      'true',
+      'false'
+    ])
+    expect(getGroupHeader('Pre-expanded group').getAttribute('aria-expanded')).toBe('true')
+    expect(getToolChip('Step 1').getAttribute('aria-expanded')).toBe('true')
+    expect(getToolChip('Step 2').getAttribute('aria-expanded')).toBe('false')
+
+    // Open find with an unmatched query so none of these containers match.
+    await act(async () => showWindowFindListener?.())
+    await act(async () => windowFindQueryListener?.({ queryId: 1, text: 'zzz-no-match' }))
+
+    // Toggle unmatched pre-collapsed Turn 2 -> expanded, Group 2 -> expanded.
+    await act(async () => getTurnDisclosures()[1].click())
+    expect(getTurnDisclosures()[1].getAttribute('aria-expanded')).toBe('true')
+    await act(async () => getGroupHeader('Pre-collapsed group').click())
+    expect(getGroupHeader('Pre-collapsed group').getAttribute('aria-expanded')).toBe('true')
+
+    // Toggle unmatched pre-expanded Step 1 -> collapsed, pre-collapsed Step 2 -> expanded,
+    // Group 1 -> collapsed, Turn 1 -> collapsed.
+    await act(async () => getToolChip('Step 1').click())
+    expect(getToolChip('Step 1').getAttribute('aria-expanded')).toBe('false')
+    await act(async () => getToolChip('Step 2').click())
+    expect(getToolChip('Step 2').getAttribute('aria-expanded')).toBe('true')
+    await act(async () => getGroupHeader('Pre-expanded group').click())
+    expect(getGroupHeader('Pre-expanded group').getAttribute('aria-expanded')).toBe('false')
+    await act(async () => getTurnDisclosures()[0].click())
+    expect(getTurnDisclosures()[0].getAttribute('aria-expanded')).toBe('false')
+
+    // Closing find discards all find-mode overrides and restores every container's exact prior state.
+    await act(async () => hideWindowFindListener?.())
+    expect(getTurnDisclosures().map((b) => b.getAttribute('aria-expanded'))).toEqual([
+      'true',
+      'false'
+    ])
+    expect(getGroupHeader('Pre-expanded group').getAttribute('aria-expanded')).toBe('true')
+    expect(getToolChip('Step 1').getAttribute('aria-expanded')).toBe('true')
+    expect(getToolChip('Step 2').getAttribute('aria-expanded')).toBe('false')
+
+    // Expand Turn 2 manually after closing find: Group 2 must still be in its pre-search collapsed state.
+    await act(async () => getTurnDisclosures()[1].click())
+    expect(getGroupHeader('Pre-collapsed group').getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('ref-counts readiness and aggregates query acknowledgements when a secondary preview scroller is mounted', async () => {
+    const { WorkspaceMessageScroller } = await import('./WorkspaceMessageScroller')
+    const { projectActivityGroupStart, projectToolActivity } =
+      await import('@/stores/session-store-run-activity-helpers')
+    const stopReady = vi.fn()
+    announceWindowFindReady.mockReturnValueOnce(stopReady)
+
+    const notebookReference: NotebookSessionReference = {
+      sessionId: 'primary-session',
+      projectId: 'default',
+      workspaceCwd: '/workspace',
+      notebookSessionRoot: '/workspace/.notebook',
+      dataRoot: '/workspace/data',
+      runtimeRoot: '/workspace/runtime',
+      runJsonPath: '/workspace/run.json'
+    }
+    const historicalRun: NotebookRunRecord = {
+      runId: 'primary-historical-run',
+      executionInvocationId: 'invocation-primary',
+      cellId: 'cell-1',
+      source: 'agent',
+      kernelKind: 'python',
+      script: 'print("hello")',
+      status: 'completed',
+      startedAt: 5,
+      endedAt: 6,
+      text: {
+        stdout: 'aggregated-hydration-needle',
+        stderr: '',
+        traceback: '',
+        plain: ['aggregated-hydration-needle']
+      },
+      outputs: [{ type: 'stream', name: 'stdout', text: 'aggregated-hydration-needle' }],
+      artifacts: [],
+      workingFiles: []
+    }
+    const deferredHistorical = createDeferred<NotebookSessionState>()
+    window.api = {
+      ...window.api,
+      notebook: {
+        state: vi.fn((request: { runIds?: string[] }): Promise<NotebookSessionState> =>
+          request.runIds
+            ? deferredHistorical.promise
+            : Promise.resolve({
+                id: 'notebook-1',
+                sessionId: notebookReference.sessionId,
+                cwd: notebookReference.workspaceCwd,
+                notebookSessionRoot: notebookReference.notebookSessionRoot,
+                dataRoot: notebookReference.dataRoot,
+                runtimeRoot: notebookReference.runtimeRoot,
+                kernelStatus: 'idle',
+                runJsonPath: notebookReference.runJsonPath,
+                cells: [],
+                runCount: 1,
+                agentSummaries: [],
+                latestRunEnvironments: {},
+                runs: [],
+                recentRuns: [],
+                environments: []
+              })
+        ),
+        onChanged: vi.fn(() => vi.fn())
+      }
+    } as unknown as Window['api']
+
+    let primarySession = createSession({
+      id: 'primary-session',
+      messages: [
+        createMessage({ id: 'p-1', role: 'user', content: 'Primary prompt', createdAt: 1 })
+      ]
+    })
+    primarySession = projectActivityGroupStart(
+      primarySession,
+      'primary-group',
+      'Primary tools',
+      'p-1'
+    )
+    primarySession = projectToolActivity(primarySession, {
+      sessionId: primarySession.id,
+      toolCallId: 'primary-tool',
+      eventId: 'ev-primary',
+      promptMessageId: 'p-1',
+      title: 'Run Python cell',
+      status: 'completed',
+      toolKind: 'execute',
+      providerToolName: 'mcp__open-science-notebook__notebook_execute',
+      executionInvocationId: historicalRun.executionInvocationId,
+      rawInput: { code: 'x = 1', kernelKind: 'python' },
+      rawOutput: {
+        runId: historicalRun.runId,
+        status: 'completed',
+        executionInvocationId: historicalRun.executionInvocationId
+      },
+      timestamp: 5
+    })
+    const previewSession = createSession({
+      id: 'subagent-session',
+      messages: [
+        createMessage({ id: 's-1', role: 'user', content: 'Subagent preview step', createdAt: 1 })
+      ]
+    })
+
+    const previewContainer = document.createElement('div')
+    document.body.appendChild(previewContainer)
+    const previewRoot = createRoot(previewContainer)
+
+    try {
+      root = createRoot(container)
+      await act(async () => {
+        root.render(
+          <WorkspaceMessageScroller
+            activeSession={primarySession}
+            notebookReference={notebookReference}
+            onSendEditedMessage={vi.fn()}
+          />
+        )
+        previewRoot.render(
+          <WorkspaceMessageScroller activeSession={previewSession} onSendEditedMessage={vi.fn()} />
+        )
+      })
+
+      expect(announceWindowFindReady).toHaveBeenCalledTimes(1)
+
+      await act(async () => showWindowFindListener?.())
+      await act(async () =>
+        windowFindQueryListener?.({ queryId: 1, text: 'aggregated-hydration-needle' })
+      )
+
+      // The already-ready preview scroller must not acknowledge the query while the primary scroller
+      // is still hydrating its historical notebook run.
+      expect(announceWindowFindQueryReady).not.toHaveBeenCalled()
+
+      await act(async () => {
+        deferredHistorical.resolve({
+          id: 'notebook-1',
+          sessionId: notebookReference.sessionId,
+          cwd: notebookReference.workspaceCwd,
+          notebookSessionRoot: notebookReference.notebookSessionRoot,
+          dataRoot: notebookReference.dataRoot,
+          runtimeRoot: notebookReference.runtimeRoot,
+          kernelStatus: 'idle',
+          runJsonPath: notebookReference.runJsonPath,
+          cells: [],
+          runCount: 1,
+          agentSummaries: [],
+          latestRunEnvironments: {},
+          runs: [historicalRun],
+          recentRuns: [],
+          environments: []
+        })
+      })
+
+      expect(announceWindowFindQueryReady).toHaveBeenCalledTimes(1)
+      expect(announceWindowFindQueryReady).toHaveBeenCalledWith({ queryId: 1, reexpanded: false })
+
+      // Unmounting the secondary preview tab leaves primary readiness intact.
+      await act(async () => previewRoot.unmount())
+      expect(stopReady).not.toHaveBeenCalled()
+
+      // Unmounting the primary scroller tears down readiness.
+      await act(async () => root.unmount())
+      expect(stopReady).toHaveBeenCalledTimes(1)
+    } finally {
+      previewContainer.remove()
+    }
   })
 })
