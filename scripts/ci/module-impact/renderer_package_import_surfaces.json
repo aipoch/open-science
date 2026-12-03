@@ -1,5 +1,6 @@
 {
   "ownerPaths": [
+    "src/renderer/src/components/PackageAttachmentSelection.tsx",
     "src/renderer/src/components/PackageFileSelection.tsx",
     "src/renderer/src/components/PackageImportQueue.tsx",
     "src/renderer/src/components/PackageImportSelection.test.tsx",

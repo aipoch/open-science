@@ -1,5 +1,7 @@
 {
   "ownerPaths": [
+    "src/shared/package-attachment.test.ts",
+    "src/shared/package-attachment.ts",
     "src/shared/acp.test.ts",
     "src/shared/acp.ts",
     "src/shared/agents-contract.test.ts",
@@ -66,6 +68,7 @@
     "src/shared/session-package-web.ts"
   ],
   "interfacePaths": [
+    "src/shared/package-attachment.ts",
     "src/shared/acp.ts",
     "src/shared/agents-contract.ts",
     "src/shared/conversation-export.ts",
@@ -196,6 +199,7 @@
   "consumerModules": ["shared_application_contracts"],
   "testFiles": {
     "owner": [
+      "src/shared/package-attachment.test.ts",
       "src/shared/acp.test.ts",
       "src/shared/agents-contract.test.ts",
       "src/shared/conversation-export.test.ts",
