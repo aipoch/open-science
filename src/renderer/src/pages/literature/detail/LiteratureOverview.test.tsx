@@ -212,6 +212,9 @@ describe('Paper overview in reference details', () => {
     expect(question.nextElementSibling).toBe(
       screen.getByRole('region', { name: 'Research question' })
     )
+    expect(screen.getAllByText('Research question', { exact: true })).toEqual([
+      question.firstElementChild
+    ])
     expect(question.getAttribute('aria-expanded')).toBe('true')
     expect(screen.getByRole('region', { name: 'Research question' }).textContent).toContain(
       'Does it work?'
@@ -243,6 +246,9 @@ describe('Paper overview in reference details', () => {
     const survival = screen.getByRole('button', { name: 'Survival benefit' })
     fireEvent.click(survival)
     const detail = screen.getByRole('region', { name: 'Survival benefit' })
+    expect(screen.getAllByText('Survival benefit', { exact: true })).toEqual([
+      survival.firstElementChild
+    ])
     expect(survival.nextElementSibling).toBe(detail)
     expect(survival.getAttribute('aria-controls')).toBe(detail.id)
     expect(detail.textContent).toContain('The trial asks whether treatment improves survival.')
