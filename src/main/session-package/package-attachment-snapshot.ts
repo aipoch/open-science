@@ -48,13 +48,13 @@ export async function snapshotPackageAttachments(
   root: string,
   session: SessionPackageRequest,
   destination: string
-): Promise<boolean> {
+): Promise<PackageAttachmentIndex | null> {
   sessionPackageRequestSchema.parse(session)
   const key = `uploads/attachment/${session.projectId}/${session.sessionId}`
   try {
     await assertRegularStoragePath(root, key + '/attachment.json')
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
     throw error
   }
   const source = join(root, key)
@@ -63,7 +63,7 @@ export async function snapshotPackageAttachments(
   )
   if (index.projectId !== session.projectId || index.sessionId !== session.sessionId)
     throw new Error('Session package attachment ownership mismatch.')
-  if (!index.files.length) return false
+  if (!index.files.length && !index.resourceReferences?.length) return null
   await copyPackageAttachmentContents(source, join(destination, 'attachment'), index)
-  return true
+  return index
 }

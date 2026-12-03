@@ -1,0 +1,328 @@
+import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { parseSkillDocument } from '@aipoch/skills/document'
+import type { SpecialistPackageService } from '@aipoch/specialists/node'
+import {
+  PACKAGE_ATTACHMENT_LIMIT,
+  packageResourceKey,
+  type PackageAttachmentDraft,
+  type PackageAttachmentIndex,
+  type PackageResource,
+  type PackageResourceKind,
+  type PackageResourceUpload
+} from '../../shared/package-attachment'
+import type { PersistedChatSession } from '../../shared/session-persistence'
+import { packageResourceInputLimit } from '../../shared/package-resource-input'
+import { customConnectorSkillName } from '../../shared/custom-connector'
+import type { SpecialistListItem } from '../../shared/specialist'
+import { resolveCanonicalMcpToolIdentity } from '../agent-framework/app-mcp-names'
+import { mcpClientJson, parseConnectorTemplate, templateJson } from '../settings/connector-template'
+import type { SettingsService } from '../settings/service'
+import { pendingPackageAttachment } from '../uploads/package-attachment-pending'
+import type { PreparedPackageResource } from './package-attachment-store'
+
+type Archive = { fileName: string; bytes: Uint8Array }
+type CatalogResource = PackageResource & {
+  aliases: string[]
+  archive?: (excluded: ReadonlySet<string>) => Promise<Archive | null>
+}
+type PreparedResourceFile = PackageResource & Archive
+const resourceFromCatalog = ({ kind, id, name }: CatalogResource): PackageResource => ({
+  kind,
+  id,
+  name: (name.trim() || id).slice(0, 512)
+})
+
+// Historical providers differ in what they retain. Match structured mentions, tool identities,
+// and recorded delegate targets without inferring usage from which resources are enabled.
+function sessionPackageResourceEvidence(
+  session: Pick<
+    PersistedChatSession,
+    'messages' | 'activities' | 'conversationGraph' | 'runtimeContext'
+  >
+): Record<PackageResourceKind, Set<string>> {
+  const resources = {
+    skill: new Set<string>(),
+    connector: new Set<string>(),
+    specialist: new Set<string>()
+  }
+  for (const message of session.conversationGraph?.messages ?? session.messages) {
+    if (message.role !== 'user' || message.status !== 'complete') continue
+    if (message.attribution?.feature === 'reviewer') resources.specialist.add('reviewer')
+    for (const part of message.parts ?? []) if (part.type === 'skill') resources.skill.add(part.id)
+  }
+  const activities = new Map(
+    [...(session.activities ?? []), ...(session.conversationGraph?.activities ?? [])].map(
+      (activity) => [activity.id, activity]
+    )
+  )
+  for (const activity of activities.values()) {
+    if (activity.status !== 'completed' || activity.toolDisposition) continue
+    const skill = /^Loaded skill: ([^\r\n]+)$/.exec(activity.title)?.[1]
+    if (skill) resources.skill.add(skill)
+    resources.connector.add(activity.providerToolName ?? activity.title)
+  }
+  for (const { attempts } of session.runtimeContext?.delegatedWork?.records ?? []) {
+    for (const { resolvedAgent, runtimeSegmentIds, status } of attempts) {
+      if (
+        resolvedAgent.kind === 'specialist' &&
+        (runtimeSegmentIds.length || status === 'completed')
+      )
+        resources.specialist.add(resolvedAgent.profileId)
+    }
+  }
+  return resources
+}
+
+export class SessionPackageResources {
+  constructor(
+    private readonly settings: Pick<
+      SettingsService,
+      | 'listSkills'
+      | 'listConnectors'
+      | 'buildSkillExport'
+      | 'buildCustomServerTemplateExport'
+      | 'previewSkillArchive'
+    >,
+    private readonly specialists: () => Promise<SpecialistListItem[]>,
+    private readonly specialistPackages: () => Pick<
+      SpecialistPackageService,
+      'previewExport' | 'export' | 'validateAttachment'
+    >
+  ) {}
+
+  private async catalog(): Promise<CatalogResource[]> {
+    const [skills, connectors, specialists] = await Promise.all([
+      this.settings.listSkills(),
+      this.settings.listConnectors(),
+      this.specialists()
+    ])
+    return [
+      ...skills
+        .filter((skill) => skill.available !== false)
+        .map((skill): CatalogResource => ({
+          kind: 'skill',
+          id: skill.id,
+          name: skill.displayName || skill.name,
+          aliases: [skill.name],
+          archive:
+            skill.source === 'featured'
+              ? undefined
+              : async () => {
+                  const result = await this.settings.buildSkillExport(skill.id)
+                  return { fileName: result.fileName, bytes: result.archiveBytes }
+                }
+        })),
+      ...connectors.connectors.map((connector): CatalogResource => ({
+        kind: 'connector',
+        id: connector.id,
+        name: connector.displayName,
+        aliases: [connector.name]
+      })),
+      ...connectors.customServers.map((connector): CatalogResource => ({
+        kind: 'connector',
+        id: connector.id,
+        name: connector.displayName,
+        aliases: [connector.name],
+        archive: async () => {
+          const result = await this.settings.buildCustomServerTemplateExport(connector.id)
+          if (!result.contents || !result.preview.suggestedFileName) return null
+          return { fileName: result.preview.suggestedFileName, bytes: Buffer.from(result.contents) }
+        }
+      })),
+      ...specialists.map((specialist): CatalogResource => ({
+        kind: 'specialist',
+        id: specialist.id,
+        name:
+          specialist.kind === 'reviewer' ? 'Reviewer' : specialist.displayName || specialist.name,
+        aliases: [],
+        archive:
+          specialist.kind !== 'custom'
+            ? undefined
+            : async (excluded) => {
+                const service = this.specialistPackages()
+                const preview = await service.previewExport(specialist.id)
+                if (!preview.canExport) return null
+                const result = await service.export({
+                  specialistId: specialist.id,
+                  expectedRevision: preview.expectedRevision,
+                  includedSkillIds: preview.skills
+                    .filter(
+                      (skill) =>
+                        skill.selected &&
+                        skill.selectable &&
+                        !excluded.has(packageResourceKey({ kind: 'skill', id: skill.id }))
+                    )
+                    .map((skill) => skill.id)
+                })
+                return { fileName: result.fileName, bytes: result.archiveBytes }
+              }
+      }))
+    ]
+  }
+
+  async list(session: PersistedChatSession): Promise<PackageResource[]> {
+    const used = sessionPackageResourceEvidence(session)
+    if (!Object.values(used).some((ids) => ids.size)) return []
+    const catalog = await this.catalog()
+    const matches = new Map<string, PackageResource>()
+    for (const kind of ['skill', 'connector', 'specialist'] as const) {
+      const candidates = catalog.filter((resource) => resource.kind === kind)
+      const connectorNames =
+        kind === 'connector' ? candidates.flatMap((resource) => resource.aliases) : []
+      for (const evidence of used[kind]) {
+        const identity =
+          kind === 'connector'
+            ? (evidence.includes('/')
+                ? evidence
+                : resolveCanonicalMcpToolIdentity(evidence, connectorNames)
+              )?.split('/')[0]
+            : evidence
+        if (!identity) continue
+        const exact = candidates.find((resource) => resource.id === identity)
+        const aliases = candidates.filter((resource) => resource.aliases.includes(identity))
+        const resource = exact ?? (aliases.length === 1 ? aliases[0] : undefined)
+        if (resource) matches.set(packageResourceKey(resource), resourceFromCatalog(resource))
+      }
+      if (kind === 'connector') {
+        for (const connector of candidates) {
+          if (connector.aliases.some((name) => used.skill.has(customConnectorSkillName(name))))
+            matches.set(packageResourceKey(connector), resourceFromCatalog(connector))
+        }
+      }
+    }
+    return [...matches.values()].slice(0, 2 * PACKAGE_ATTACHMENT_LIMIT)
+  }
+
+  async inspect(
+    operationId: string,
+    kind: PackageResourceKind,
+    pendingId: string
+  ): Promise<PackageResourceUpload> {
+    const result = await this.validateUpload(operationId, kind, pendingId)
+    return { kind, pendingId, id: result.id, name: result.name, size: result.bytes.byteLength }
+  }
+
+  private async validateUpload(
+    operationId: string,
+    kind: PackageResourceKind,
+    pendingId: string
+  ): Promise<PreparedResourceFile> {
+    const upload = await pendingPackageAttachment(operationId, pendingId)
+    const extension = upload.originalName.toLowerCase().split('.').at(-1)
+    const markdown = extension === 'md' || extension === 'markdown'
+    const limit = packageResourceInputLimit(kind, upload.originalName)
+    if (limit === undefined) throw new Error('This file format is not supported for this resource.')
+    if (upload.size > limit) throw new Error('The selected resource file is too large.')
+    const bytes = await readFile(upload.path)
+    if (
+      bytes.byteLength !== upload.size ||
+      createHash('sha256').update(bytes).digest('hex') !== upload.checksum
+    )
+      throw new Error('Pending package attachment changed.')
+    const item = { kind, id: `local-${pendingId}`, fileName: upload.originalName, bytes }
+    if (kind === 'connector') {
+      const preview = parseConnectorTemplate(bytes.toString('utf8'))
+      if (
+        !preview.ready ||
+        !preview.definition ||
+        preview.diagnostics.some((entry) => entry.severity === 'error')
+      )
+        throw new Error(
+          preview.diagnostics.find((entry) => entry.severity === 'error')?.message ??
+            'Could not validate the configuration.'
+        )
+      const definitions = preview.definitions ?? [preview.definition]
+      // Re-encode the validated model so original environment and header values never travel.
+      const contents =
+        preview.sourceFormat === 'mcp-client'
+          ? JSON.stringify(
+              {
+                mcpServers: Object.assign(
+                  {},
+                  ...definitions.map((item) => JSON.parse(mcpClientJson(item)).mcpServers)
+                )
+              },
+              null,
+              2
+            )
+          : templateJson(preview.definition)
+      return {
+        ...item,
+        name: definitions
+          .map((item) => item.displayName)
+          .join(', ')
+          .slice(0, 512),
+        bytes: Buffer.from(contents)
+      }
+    }
+    if (kind === 'specialist') {
+      const preview = await this.specialistPackages().validateAttachment(bytes)
+      if (!preview.summary || preview.diagnostics.some((entry) => entry.severity === 'error'))
+        throw new Error(
+          preview.diagnostics.find((entry) => entry.severity === 'error')?.message ??
+            'Invalid Specialist package.'
+        )
+      return { ...item, name: preview.summary.name.slice(0, 512) }
+    }
+    if (markdown) {
+      const skill = parseSkillDocument(bytes.toString('utf8'))
+      if (!skill.name?.trim()) throw new Error('SKILL.md needs a name in its YAML frontmatter.')
+      return { ...item, name: skill.name.trim().slice(0, 512) }
+    }
+    const { previews, skipped } = await this.settings.previewSkillArchive(bytes)
+    if (!previews.length || skipped.length)
+      throw new Error(skipped[0]?.reason ?? 'No Skills found in the bundle.')
+    return {
+      ...item,
+      name: previews
+        .map((skill) => skill.name)
+        .join(', ')
+        .slice(0, 512)
+    }
+  }
+
+  async *prepare(
+    operationId: string,
+    resources: readonly PackageResource[],
+    index: PackageAttachmentIndex | null,
+    draft: PackageAttachmentDraft,
+    signal: AbortSignal
+  ): AsyncGenerator<PreparedPackageResource> {
+    const excluded = new Set(draft.excludedResourceKeys)
+    const known = new Set([
+      ...(index?.resourceReferences ?? []).map(packageResourceKey),
+      ...(index?.files ?? []).flatMap(({ resource }) =>
+        resource ? [packageResourceKey(resource)] : []
+      ),
+      ...excluded
+    ])
+    const selected = resources.filter((resource) => !known.has(packageResourceKey(resource)))
+    const catalog = new Map(
+      (selected.length ? await this.catalog() : []).map((item) => [packageResourceKey(item), item])
+    )
+    // Stream resource archives into the attachment transaction one at a time.
+    for (const resource of selected) {
+      signal.throwIfAborted()
+      const entry = catalog.get(packageResourceKey(resource))
+      if (!entry)
+        throw new Error(
+          `Resource is no longer available: ${resource.name}. Uncheck it and try again.`
+        )
+      const archive = await entry.archive?.(excluded)
+      signal.throwIfAborted()
+      yield archive ? { ...resource, archive } : resource
+    }
+    for (const upload of draft.resourceUploads ?? []) {
+      signal.throwIfAborted()
+      if (known.has(packageResourceKey(upload))) continue
+      const { fileName, bytes, ...resource } = await this.validateUpload(
+        operationId,
+        upload.kind,
+        upload.pendingId
+      )
+      signal.throwIfAborted()
+      yield { ...resource, archive: { fileName, bytes } }
+    }
+  }
+}

@@ -57,7 +57,7 @@ export function createPackageAttachmentCommands(
           projectId,
           sessionId: child.name
         })
-        if (index?.files.length)
+        if (index && (index.files.length || index.resourceReferences?.length))
           groups.push({ index, title: source.title, readOnly: !!source.packageOrigin })
       }
       return groups

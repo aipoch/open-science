@@ -2,6 +2,8 @@ import { MAX_UPLOAD_FILE_BYTES } from '../../shared/uploads'
 import { createHash } from 'node:crypto'
 import {
   isPackageAttachmentName,
+  hasPackageResources,
+  PACKAGE_ATTACHMENT_LIMIT,
   packageAttachmentIndexSchema,
   type PackageAttachmentIndex
 } from '../../shared/package-attachment'
@@ -49,7 +51,7 @@ const assertPackageCompatibility = (value: unknown): void => {
 
 export const PACKAGE_MAX_JSON_BYTES = 256 * 1024 ** 2
 const MAX_MANIFEST_BYTES = 8 * 1024 ** 2
-const MAX_ENTRIES = 10055
+const MAX_ENTRIES = 10055 + PACKAGE_ATTACHMENT_LIMIT
 const ENTRY_PATH =
   /^(manifest\.json|session\.json|records\.json|ro-crate-metadata\.json|README\.md|objects\/[a-f0-9]{64})$/
 const GZIP_HEADER_BYTES = 10
@@ -90,7 +92,8 @@ export const readArchivePackageAttachments = async (
   const index = packageAttachmentIndexSchema.parse(
     await readPackageJson(join(directory, 'attachment', 'attachment.json'))
   )
-  if (!index.files.length) throw new Error('Empty session package attachment index.')
+  if (!index.files.length && !index.resourceReferences?.length)
+    throw new Error('Empty session package attachment index.')
   const names = new Set([
     'attachment.json',
     ...index.files.map((file) => file.name.normalize('NFC'))
@@ -466,6 +469,11 @@ export const validatePackageDirectory = async (
     throw new Error('Session package attachment declaration is invalid.')
   if (attachmentDir) {
     const index = await readArchivePackageAttachments(directory)
+    if (
+      hasPackageResources(index) !==
+      Boolean(manifest.requiredFeatures?.includes('attachment-resources-v1'))
+    )
+      throw new Error('Session package attachment resource declaration is invalid.')
     declared.add('attachment/')
     declared.add('attachment/attachment.json')
     for (const file of index.files) {
@@ -482,6 +490,8 @@ export const validatePackageDirectory = async (
         throw new Error('Session package attachment checksum or size mismatch.')
     }
   }
+  if (!attachmentDir && manifest.requiredFeatures?.includes('attachment-resources-v1'))
+    throw new Error('Session package attachment resource declaration is invalid.')
   // Duplicate inventory paths are valid only as content-dedupe aliases with identical bytes.
   const contentPaths = new Map<
     string,

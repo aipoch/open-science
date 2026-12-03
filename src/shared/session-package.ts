@@ -1,6 +1,10 @@
 import {
+  PACKAGE_ATTACHMENT_LIMIT,
   packageAttachmentDraftSchema,
   packageNotePageSchema,
+  packageResourceKindSchema,
+  packageResourceUploadSchema,
+  type PackageResourceUpload,
   type PackageNotePage,
   packageAttachmentSelectionSchema,
   type PackageAttachmentDraft
@@ -252,6 +256,7 @@ export type PackageOperationSnapshot = {
   id: string
   kind: 'export' | 'import' | 'fork'
   packageNotePage?: PackageNotePage
+  packageResourceUpload?: PackageResourceUpload
   packageAttachmentDraft?: PackageAttachmentDraft
   session?: SessionPackageRequest
   sessionTitle?: string
@@ -292,6 +297,12 @@ export type PackageOperationSnapshot = {
 
 export const packageOperationRequestSchema = z
   .discriminatedUnion('action', [
+    z.strictObject({
+      action: z.literal('inspect-attachment-resource'),
+      operationId: identity,
+      kind: packageResourceKindSchema,
+      pendingId: z.uuid()
+    }),
     z.strictObject({
       action: z.literal('read-attachment-note-page'),
       operationId: identity,
@@ -426,6 +437,7 @@ export const packageInventoryEntrySchema = z
 
 const packageFeatureSchema = z.enum([
   'attachment',
+  'attachment-resources-v1',
   'literature',
   'ro-crate',
   'content-dedupe',
@@ -483,7 +495,11 @@ export const sessionPackagePreviewSchema = z
     totalBytes: z.number().int().nonnegative(),
     packageAttachments: z
       .strictObject({
-        count: z.number().int().positive().max(50),
+        count: z
+          .number()
+          .int()
+          .positive()
+          .max(3 * PACKAGE_ATTACHMENT_LIMIT),
         size: z.number().int().nonnegative(),
         hasReadme: z.boolean()
       })
@@ -541,6 +557,7 @@ const packageOperationSnapshotSchema: z.ZodType<PackageOperationSnapshot> = z
     id: identity,
     kind: z.enum(['export', 'import', 'fork']),
     packageNotePage: packageNotePageSchema.optional(),
+    packageResourceUpload: packageResourceUploadSchema.optional(),
     packageAttachmentDraft: packageAttachmentDraftSchema.optional(),
     session: sessionPackageRequestSchema.optional(),
     sessionTitle: z.string().max(1000).optional(),

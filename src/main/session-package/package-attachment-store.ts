@@ -2,7 +2,7 @@ import { linkOrCopyPackageAttachment } from './package-attachment-snapshot'
 import { createReadStream } from 'node:fs'
 import { open, stat } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import {
@@ -11,13 +11,16 @@ import {
   writeDurableJsonFile
 } from '@aipoch/durable-files'
 import {
+  PACKAGE_ATTACHMENT_LIMIT,
   PACKAGE_NOTE_INLINE_BYTES,
   type PackageNotePage,
   packageAttachmentIndexSchema,
   packageAttachmentKey,
+  packageResourceKey,
   safePackageAttachmentName,
   type PackageAttachmentDraft,
-  type PackageAttachmentIndex
+  type PackageAttachmentIndex,
+  type PackageResource
 } from '../../shared/package-attachment'
 import {
   sessionPackageRequestSchema,
@@ -33,6 +36,9 @@ const optional = async <T>(work: Promise<T>): Promise<T | undefined> =>
     if (error.code !== 'ENOENT') throw error
     return undefined
   })
+export type PreparedPackageResource = PackageResource & {
+  archive?: { fileName: string; bytes: Uint8Array }
+}
 const readIndex = async (dir: string, name: string): Promise<PackageAttachmentIndex> => {
   await assertRegularStoragePath(dir, name)
   return packageAttachmentIndexSchema.parse(
@@ -198,7 +204,8 @@ export class PackageAttachmentStore {
     identity: SessionPackageRequest,
     operationId: string,
     draft: PackageAttachmentDraft,
-    lockForExport = false
+    lockForExport = false,
+    prepared?: AsyncIterable<PreparedPackageResource> | Iterable<PreparedPackageResource>
   ): Promise<void> {
     const dir = this.directory(identity)
     await this.serial(dir, async () => {
@@ -218,6 +225,7 @@ export class PackageAttachmentStore {
       await mkdir(incoming, { mode: 0o700 })
       const now = new Date().toISOString()
       try {
+        const excludedResources = new Set(draft.excludedResourceKeys)
         const categoryIds = new Map(
           draft.categories.map((c) => [
             c.id,
@@ -230,10 +238,23 @@ export class PackageAttachmentStore {
           createdAt: old?.categories.find((o) => o.id === c.id)?.createdAt ?? now
         }))
         const files: PackageAttachmentIndex['files'] = []
+        const resourceNames = new Set(
+          old?.files.flatMap(({ resource, name }) =>
+            resource && !excludedResources.has(packageResourceKey(resource))
+              ? [packageAttachmentKey(name)]
+              : []
+          )
+        )
         for (const row of draft.files) {
           const existing = old?.files.find((f) => f.id === row.id)
           if (row.id && !existing) throw new Error('Unknown package attachment.')
-          if (row.deleted) continue
+          if (
+            row.deleted ||
+            (existing?.resource && excludedResources.has(packageResourceKey(existing.resource)))
+          )
+            continue
+          if (existing?.resource && row.pendingId)
+            throw new Error('A package resource must be replaced from its resource tab.')
           if (!row.pendingId) {
             if (existing)
               files.push({
@@ -247,9 +268,15 @@ export class PackageAttachmentStore {
           const upload = await pendingPackageAttachment(operationId, row.pendingId)
           let name = safePackageAttachmentName(upload.originalName)
           if (packageAttachmentKey(name) === 'attachment.md') name = 'attachment.md'
-          if (existing && packageAttachmentKey(existing.name) !== packageAttachmentKey(name))
+          if (
+            existing &&
+            packageAttachmentKey(safePackageAttachmentName(existing.originalName)) !==
+              packageAttachmentKey(name)
+          )
             throw new Error('Invalid package attachment replacement.')
           const id = existing?.id ?? `att_${randomUUID()}`
+          if (!existing && resourceNames.has(packageAttachmentKey(name)))
+            name = safePackageAttachmentName(`${id}-${name}`)
           const staged = join(incoming, id)
           await linkOrCopyPackageAttachment(upload.path, staged)
           await defaultFileDurability.syncFile(staged)
@@ -274,6 +301,7 @@ export class PackageAttachmentStore {
           const row = draft.files.find(
             (f) =>
               !f.deleted &&
+              !old?.files.some((file) => file.id === f.id && file.resource) &&
               packageAttachmentKey(safePackageAttachmentName(f.originalName)) === 'attachment.md'
           )
           if (!row?.pendingId) await assertRegularStoragePath(dir, note.name)
@@ -311,12 +339,60 @@ export class PackageAttachmentStore {
             })
           }
         }
+        const resourceReferences = [
+          ...(old?.resourceReferences ?? []).filter(
+            (resource) => !excludedResources.has(packageResourceKey(resource))
+          )
+        ]
+        const capacityError = (): Error =>
+          new Error('Too many selected package resources. Uncheck some resources and try again.')
+        let resourceFileCount = files.filter((file) => file.resource).length
+        const names = new Set([
+          'attachment.json',
+          'attachment.md',
+          ...files.map((row) => packageAttachmentKey(row.name))
+        ])
+        for await (const { archive, ...resource } of prepared ?? []) {
+          if (!archive) {
+            resourceReferences.push(resource)
+            continue
+          }
+          const { fileName, bytes } = archive
+          if (++resourceFileCount > PACKAGE_ATTACHMENT_LIMIT) throw capacityError()
+          const id = `att_${randomUUID()}`
+          const originalName = safePackageAttachmentName(fileName)
+          const name = names.has(packageAttachmentKey(originalName))
+            ? safePackageAttachmentName(`${id}-${originalName}`)
+            : originalName
+          names.add(packageAttachmentKey(name))
+          const staged = join(incoming, id)
+          await writeFile(staged, bytes, { flag: 'wx', mode: 0o600 })
+          await defaultFileDurability.syncFile(staged)
+          files.push({
+            id,
+            name,
+            originalName,
+            categoryId: null,
+            resource,
+            size: bytes.byteLength,
+            sha256: createHash('sha256').update(bytes).digest('hex'),
+            mimeType:
+              resource.kind === 'connector'
+                ? 'application/json'
+                : /\.(md|markdown)$/i.test(originalName)
+                  ? 'text/markdown'
+                  : 'application/zip',
+            addedAt: now
+          })
+        }
+        if (resourceReferences.length > PACKAGE_ATTACHMENT_LIMIT) throw capacityError()
         const index = packageAttachmentIndexSchema.parse({
           schemaVersion: 1,
           ...identity,
           revision: draft.baseRevision + 1,
           categories,
-          files
+          files,
+          ...(resourceReferences.length ? { resourceReferences } : {})
         })
         await defaultFileDurability.syncDirectory(incoming)
         await writeDurableJsonFile(join(dir, '.commit.json'), JSON.stringify(index))

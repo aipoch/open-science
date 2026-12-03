@@ -3,7 +3,8 @@ import {
   snapshotPackageAttachments,
   copyPackageAttachmentContents
 } from './package-attachment-snapshot'
-import { packageAttachmentIndexSchema } from '../../shared/package-attachment'
+import { hasPackageResources, packageAttachmentIndexSchema } from '../../shared/package-attachment'
+import type { SessionPackageResources } from './package-resources'
 import { pendingDirectoryIdentity } from '../notebook/pending-run-files'
 import { readStoredImageTasks, withImageTaskSnapshot } from '../image-model/stored-tasks'
 import { imageTaskIsActive, type ImageTaskScope, type ImageTask } from '../../shared/image-task'
@@ -262,6 +263,7 @@ const PACKAGE_README =
   'For viewing, importing, or continuing this research with an agent, see [the official Open-Science guide](https://github.com/aipoch/open-science#open-a-science-package-with-an-agent).\n'
 
 type PackageOptions = {
+  resources?: SessionPackageResources
   webEvidence?: Pick<PrepareWebEvidenceOptions, 'resolvePolicy'> & {
     loadSnapshot?: (
       session: PersistedChatSession,
@@ -1125,6 +1127,8 @@ export class SessionPackageService {
     const packageAttachments = options.selectFiles
       ? await this.packageAttachments.selection(request, Boolean(loaded.session.packageOrigin))
       : undefined
+    if (packageAttachments && !packageAttachments.readOnly && this.options.resources)
+      packageAttachments.resources = await this.options.resources.list(loaded.session)
     const session = withoutPrivateAuthority(loaded.session)
     const checkSensitive = async (scan: () => Promise<void>): Promise<void> => {
       if (options.consumeSnapshot || options.allowSensitiveContent) return
@@ -1450,15 +1454,19 @@ export class SessionPackageService {
             )
           }
           await this.packageAttachments.lockExport(request)
-          const hasAttachments = await snapshotPackageAttachments(
+          const attachmentIndex = await snapshotPackageAttachments(
             this.options.storageRoot,
             request,
             staging
           )
           forwarded.requiredFeatures = forwarded.requiredFeatures?.filter(
-            (feature) => feature !== 'attachment'
+            (feature) => feature !== 'attachment' && feature !== 'attachment-resources-v1'
           )
-          if (hasAttachments) (forwarded.requiredFeatures ??= []).push('attachment')
+          if (attachmentIndex) {
+            const features = (forwarded.requiredFeatures ??= [])
+            features.push('attachment')
+            if (hasPackageResources(attachmentIndex)) features.push('attachment-resources-v1')
+          }
           if (selection.includeResearchFilms || options.consumeSnapshot)
             await appendFilms(staging, records, forwarded, forwardedFilms, forwardedWeb)
           await writePackageRoCrateMetadata(staging, forwarded, records, this.signal)
@@ -1995,13 +2003,16 @@ export class SessionPackageService {
           })
         }
         await this.packageAttachments.lockExport(request)
-        const hasAttachments = await snapshotPackageAttachments(
+        const attachmentIndex = await snapshotPackageAttachments(
           this.options.storageRoot,
           request,
           directory
         )
         const requiredFeatures = [
-          ...(hasAttachments ? (['attachment'] as const) : []),
+          ...(attachmentIndex ? (['attachment'] as const) : []),
+          ...(attachmentIndex && hasPackageResources(attachmentIndex)
+            ? (['attachment-resources-v1'] as const)
+            : []),
           ...(publicRecords.logEvidence ? (['log-evidence'] as const) : []),
           ...(hasComputeLogEvidence(publicRecords.logEvidence)
             ? (['compute-log-evidence'] as const)

@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto'
 import { stat, writeFile, readFile, readdir } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { test } from './fixtures/electron-app'
+import { readPackageArchive } from '../src/main/session-package/archive'
 import { findBrowserImportPort } from '../src/main/session-package/test-helpers/browser-import-port'
 import { createProjectViaUi } from './fixtures/project'
 import { submitPromptViaUi } from './fixtures/conversation'
@@ -915,7 +916,8 @@ test('commits supplemental files and Markdown only after confirming the package 
     createdAt: 1,
     updatedAt: 1
   })
-  await app.configureSessionPackageDialogs()
+  const archive = await app.configureSessionPackageDialogs()
+  await app.isolatedDataRoot()
   await page.setViewportSize({ width: 1200, height: 800 })
   await page.evaluate(
     ({ projectId, sessionId }) => {
@@ -1002,10 +1004,25 @@ test('commits supplemental files and Markdown only after confirming the package 
     await page.mouse.up()
   }
   await page.setViewportSize({ width: 1200, height: 800 })
-  await editor.fill('Supplemental methods')
+  await editor.fill('Methods draft')
   await attachments.click()
   await expect(editor).toBeHidden()
   await attachments.click()
+  await expect(editor).toHaveValue('Methods draft')
+  const replaceNoteLabel = 'Choose a local .md file to replace the contents of attachment.md'
+  const replaceNote = dialog.getByRole('button', { name: replaceNoteLabel, exact: true })
+  await expect(replaceNote).toBeVisible({ timeout: 5000 })
+  expect((await replaceNote.boundingBox())!.x).toBeGreaterThan((await preview.boundingBox())!.x)
+  await replaceNote.hover()
+  await expect(page.getByRole('tooltip')).toHaveText(replaceNoteLabel)
+  const notePath = join(dirname(archive), 'author-notes.md')
+  await writeFile(notePath, 'Supplemental methods')
+  const noteChooserPromise = page.waitForEvent('filechooser')
+  await replaceNote.click()
+  const noteChooser = await noteChooserPromise
+  expect(noteChooser.isMultiple()).toBe(false)
+  expect(await noteChooser.element().getAttribute('accept')).toBe('.md')
+  await noteChooser.setFiles(notePath)
   await expect(editor).toHaveValue('Supplemental methods')
   await dialog.getByRole('button', { name: 'Help for attachment.md' }).hover()
   await expect(page.getByRole('tooltip')).toContainText('describe the supplemental materials')
@@ -1037,6 +1054,53 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(categoryEditor).toHaveCount(0)
   const category = dialog.getByRole('button', { name: 'Measurements', exact: true })
   await expect(category).toBeVisible()
+  const attachmentPane = upload.locator('../..')
+  const categoryGroup = category.locator('../..')
+  const droppedFile = join(dirname(archive), 'dropped.txt')
+  await writeFile(droppedFile, 'Dropped attachment')
+  const cdp = await page.context().newCDPSession(page)
+  try {
+    const pane = (await attachmentPane.boundingBox())!
+    const title = (await category.getByTitle('Measurements', { exact: true }).boundingBox())!
+    const note = (await editor.boundingBox())!
+    // Use the visible space below the category. The resized pane can extend behind the footer.
+    const panePoint = { x: pane.x + pane.width / 2, y: title.y + title.height + 32 }
+    const categoryPoint = { x: title.x + title.width / 2, y: title.y + title.height / 2 }
+    const notePoint = { x: note.x + note.width / 2, y: note.y + 32 }
+    const data = { items: [], files: [droppedFile], dragOperationsMask: 1 }
+
+    // Use a native File drag so Electron delivers the same events as an OS file manager.
+    await cdp.send('Input.dispatchDragEvent', { type: 'dragEnter', ...panePoint, data })
+    await cdp.send('Input.dispatchDragEvent', { type: 'dragOver', ...panePoint, data })
+    await expect(attachmentPane).toHaveCSS('outline-style', 'dashed', { timeout: 5000 })
+    await expect(categoryGroup).not.toHaveCSS('outline-style', 'dashed')
+
+    await cdp.send('Input.dispatchDragEvent', { type: 'dragOver', ...categoryPoint, data })
+    await expect(attachmentPane).toHaveCSS('outline-style', 'dashed')
+    await expect(categoryGroup).toHaveCSS('outline-style', 'dashed')
+    await expect(attachmentPane.boundingBox()).resolves.toEqual(pane)
+
+    await cdp.send('Input.dispatchDragEvent', { type: 'dragOver', ...panePoint, data })
+    await expect(categoryGroup).not.toHaveCSS('outline-style', 'dashed')
+    await expect(attachmentPane).toHaveCSS('outline-style', 'dashed')
+    await cdp.send('Input.dispatchDragEvent', { type: 'dragOver', ...notePoint, data })
+    await expect(attachmentPane).not.toHaveCSS('outline-style', 'dashed')
+
+    await cdp.send('Input.dispatchDragEvent', { type: 'dragOver', ...categoryPoint, data })
+    await expect(categoryGroup).toHaveCSS('outline-style', 'dashed')
+    await cdp.send('Input.dispatchDragEvent', { type: 'drop', ...categoryPoint, data })
+    await expect(categoryGroup.getByTitle('dropped.txt', { exact: true })).toBeVisible()
+    await expect(categoryGroup).not.toHaveCSS('outline-style', 'dashed')
+    await expect(attachmentPane).not.toHaveCSS('outline-style', 'dashed')
+  } finally {
+    await cdp.detach()
+  }
+  await categoryGroup.getByRole('button', { name: 'Remove attachment dropped.txt' }).click()
+  await page
+    .getByRole('dialog', { name: 'Remove “dropped.txt”?' })
+    .getByRole('button', { name: 'Remove', exact: true })
+    .click()
+  await expect(categoryGroup.getByTitle('dropped.txt', { exact: true })).toHaveCount(0)
   const deleteCategory = dialog.getByRole('button', { name: 'Delete category', exact: true })
   const destructiveColor = await deleteCategory.evaluate((button) => {
     const reference = document.createElement('span')
@@ -1053,6 +1117,51 @@ test('commits supplemental files and Markdown only after confirming the package 
   const deleteCategoryConfirmation = page.getByRole('dialog', { name: 'Delete “Measurements”?' })
   await deleteCategoryConfirmation.getByRole('button', { name: 'Cancel', exact: true }).click()
   await expect(category).toBeVisible()
+
+  // Growing the header should give space back to the scrollable body when dismissed.
+  const header = dialog.getByRole('heading', { name: 'Export Session package' }).locator('../../..')
+  const baselineHeader = (await header.boundingBox())!
+  const baselineBody = (await scrollBody.boundingBox())!
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await header.evaluate((element) => {
+    element.addEventListener('transitionrun', (event) => {
+      if ((event as TransitionEvent).propertyName === 'grid-template-rows')
+        element.dataset.sizeWarningAnimated = 'true'
+    })
+  })
+  await dialog.locator('input[type=file][multiple]').setInputFiles({
+    name: 'large-attachment.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.alloc(11 * 1024 ** 2)
+  })
+  const alert = header.getByRole('alert').filter({ hasText: 'Attachments total 11.0 MiB' })
+  await expect(alert).toBeVisible({ timeout: 5000 })
+  await expect(alert).toHaveText(
+    'Attachments total 11.0 MiB. Large packages may be harder to share.',
+    { timeout: 5000 }
+  )
+  const warning = header.locator('[data-notice-level="warning"]').filter({
+    hasText: 'Attachments total 11.0 MiB'
+  })
+  await expect(warning).toHaveCSS('border-top-width', '0px')
+  await expect(header).toHaveAttribute('data-size-warning-animated', 'true')
+  await expect
+    .poll(async () => (await header.boundingBox())!.height)
+    .toBeGreaterThan(baselineHeader.height)
+  await expect
+    .poll(async () => (await scrollBody.boundingBox())!.height)
+    .toBeLessThan(baselineBody.height)
+  await warning.getByRole('button', { name: 'Dismiss attachment size warning' }).click()
+  await expect(alert).toHaveCount(0)
+  await expect.poll(async () => (await header.boundingBox())!.height).toBe(baselineHeader.height)
+  await expect.poll(async () => (await scrollBody.boundingBox())!.height).toBe(baselineBody.height)
+  await dialog.getByRole('button', { name: 'Remove attachment large-attachment.txt' }).click()
+  await page
+    .getByRole('dialog', { name: 'Remove “large-attachment.txt”?' })
+    .getByRole('button', { name: 'Remove', exact: true })
+    .click()
+  await expect(dialog.getByTitle('large-attachment.txt', { exact: true })).toHaveCount(0)
+
   const chooserPromise = page.waitForEvent('filechooser')
   await upload.click()
   await (
@@ -1130,7 +1239,7 @@ test('commits supplemental files and Markdown only after confirming the package 
   await deleteCategory.click()
   await deleteCategoryConfirmation.getByRole('button', { name: 'Delete', exact: true }).click()
   await expect(category).toHaveCount(0)
-  await dialog.locator('input[type=file]').setInputFiles({
+  await dialog.locator('input[type=file][multiple]').setInputFiles({
     name: 'measurements.csv',
     mimeType: 'text/csv',
     buffer: Buffer.from('value\n43')
@@ -1175,11 +1284,34 @@ test('commits supplemental files and Markdown only after confirming the package 
   const toggle = banner.getByRole('button', { name: 'Science package attachments', exact: true })
   const noteFile = banner.getByRole('button', { name: 'attachment.md', exact: true })
   await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  const list = banner.locator(`[id="${await toggle.getAttribute('aria-controls')}"]`)
+  await expect(banner.locator(':scope > div')).toHaveCSS('border-top-width', '0px', {
+    timeout: 5000
+  })
+  await expect(list).toHaveCSS('border-top-width', '0px')
+  await expect(noteFile).toHaveCSS('border-top-width', '0px')
+  await expect(toggle).toHaveAccessibleDescription('2 files')
   await expect(banner.getByText('Uncategorized', { exact: true })).toBeVisible()
-  await expect(banner.getByRole('button', { name: 'measurements.csv', exact: true })).toBeVisible()
+  const dataFile = banner.getByRole('button', { name: 'measurements.csv', exact: true })
+  await expect(dataFile).toBeVisible()
+  const categoryGrid = dataFile.locator('../..')
+  const categoryColumnCount = (): Promise<number> =>
+    categoryGrid.evaluate(
+      (element) => getComputedStyle(element).gridTemplateColumns.split(' ').length
+    )
+  const collapsePreview = page.getByRole('button', { name: 'Collapse preview panel', exact: true })
+  if (await collapsePreview.isVisible()) await collapsePreview.click()
+  await expect.poll(categoryColumnCount).toBeGreaterThan(1)
+  await page.setViewportSize({ width: 480, height: 800 })
+  await expect.poll(categoryColumnCount).toBe(1)
+  await expect
+    .poll(() => list.evaluate((element) => element.scrollWidth - element.clientWidth))
+    .toBe(0)
+  await page.setViewportSize({ width: 1200, height: 800 })
   await expect(banner.getByText('Supplemental methods', { exact: true })).toHaveCount(0)
-  await toggle.click()
+  await toggle.press('Space')
   await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(toggle).toHaveAccessibleDescription('2 files')
   await expect(noteFile).toBeHidden()
   await toggle.click()
   await noteFile.click()
@@ -1190,6 +1322,176 @@ test('commits supplemental files and Markdown only after confirming the package 
   await page.getByRole('button', { name: 'Fork to continue', exact: true }).click()
   await expect(page.getByRole('textbox', { name: 'Ask anything' })).toBeVisible()
   await expect(banner).toHaveCount(0)
+})
+
+test('validates local resources and exports selected session resources flat', async ({
+  app
+}, testInfo) => {
+  test.setTimeout(120000)
+  const first = await app.completeOnboarding()
+  await createProjectViaUi(first, 'Package resources')
+  const projectId = await first.evaluate(
+    async () => (await window.api.projects.list()).find((p) => p.name === 'Package resources')!.id
+  )
+  const sessionId = 'attachment-resources'
+  const page = await app.restartWithSessionFixture({
+    id: sessionId,
+    projectId,
+    title: 'Package resources',
+    cwd: '',
+    status: 'idle',
+    messages: [
+      {
+        id: 'resource-prompt',
+        role: 'user',
+        content: 'Find references for the attachment fixture.',
+        status: 'complete',
+        eventIds: [],
+        createdAt: 1,
+        updatedAt: 1
+      }
+    ],
+    activities: [
+      {
+        id: 'search',
+        kind: 'tool',
+        title: 'Search articles',
+        status: 'completed',
+        providerToolName: 'mcp.pubmed.search_articles',
+        promptMessageId: 'resource-prompt',
+        sortIndex: 0,
+        eventIds: [],
+        createdAt: 1,
+        updatedAt: 1
+      }
+    ],
+    createdAt: 1,
+    updatedAt: 1
+  })
+  const archive = await app.configureSessionPackageDialogs()
+  await page.evaluate(
+    ({ projectId, sessionId }) => {
+      void window.api.sessions.exportPackage({ projectId, sessionId })
+    },
+    { projectId, sessionId }
+  )
+
+  const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
+  await dialog.getByRole('button', { name: /^Attachments \(optional\)/ }).click()
+  await expect(dialog.getByRole('tab', { name: 'Files', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  await dialog.getByRole('tab', { name: 'Connectors', exact: true }).click()
+  const connectors = dialog.getByRole('tabpanel', { name: 'Connectors', exact: true })
+  await expect(connectors.getByRole('checkbox', { name: /PubMed/i })).toBeChecked()
+  await connectors.locator('input[type=file]').setInputFiles({
+    name: 'invalid.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from('{')
+  })
+  await expect(dialog.getByRole('alert')).toContainText(/JSON/i)
+  await expect(connectors.getByRole('checkbox')).toHaveCount(1)
+  await connectors.locator('input[type=file]').setInputFiles({
+    name: 'fixture-connector.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(
+      JSON.stringify({
+        mcpServers: {
+          'fixture-connector': {
+            command: 'node',
+            args: ['fixture.js'],
+            env: { FIXTURE_TOKEN: 'synthetic-fixture-value' }
+          }
+        }
+      })
+    )
+  })
+  await expect(connectors.getByRole('checkbox', { name: 'fixture-connector' })).toBeChecked()
+
+  await dialog.getByRole('tab', { name: 'Specialists', exact: true }).click()
+  const specialists = dialog.getByRole('tabpanel', { name: 'Specialists', exact: true })
+  await expect(specialists.getByRole('button', { name: 'Upload local file' })).toBeVisible()
+  await specialists.locator('input[type=file]').setInputFiles({
+    name: 'invalid.zip',
+    mimeType: 'application/zip',
+    buffer: Buffer.from('invalid ZIP')
+  })
+  await expect(dialog.getByRole('alert')).toContainText(/ZIP/i)
+  await expect(specialists.getByRole('checkbox')).toHaveCount(0)
+  await dialog.getByRole('tab', { name: 'Skills', exact: true }).click()
+  const skills = dialog.getByRole('tabpanel', { name: 'Skills', exact: true })
+  const skillSource = (name: string): Buffer =>
+    Buffer.from(`---\nname: ${name}\ndescription: Local attachment fixture\n---\n# Methods\n`)
+  await skills.locator('input[type=file]').setInputFiles({
+    name: 'invalid.md',
+    mimeType: 'text/markdown',
+    buffer: Buffer.from('# No frontmatter')
+  })
+  await expect(dialog.getByRole('alert')).toContainText(/frontmatter/i)
+  await expect(skills.getByRole('checkbox')).toHaveCount(0)
+  for (const name of ['package-methods', 'omit-methods']) {
+    await skills.locator('input[type=file]').setInputFiles({
+      name: `${name}.md`,
+      mimeType: 'text/markdown',
+      buffer: skillSource(name)
+    })
+    await expect(skills.getByRole('checkbox', { name })).toBeChecked()
+  }
+  await skills.getByRole('checkbox', { name: 'omit-methods' }).uncheck()
+  await dialog.getByRole('button', { name: 'Choose save location…' }).click()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible({
+    timeout: 30000
+  })
+  const unpacked = testInfo.outputPath('unpacked')
+  const manifest = await readPackageArchive(archive, unpacked)
+  expect(manifest.requiredFeatures).toContain('attachment-resources-v1')
+  const attachment = join(unpacked, 'attachment')
+  expect((await readdir(attachment)).sort()).toEqual([
+    'attachment.json',
+    'fixture-connector.json',
+    'package-methods.md'
+  ])
+  const index = JSON.parse(await readFile(join(attachment, 'attachment.json'), 'utf8'))
+  expect(index.resourceReferences).toEqual([
+    expect.objectContaining({ kind: 'connector', id: 'pubmed' })
+  ])
+  expect(index.files).toHaveLength(2)
+  expect(index.files).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        name: 'package-methods.md',
+        resource: expect.objectContaining({ kind: 'skill', name: 'package-methods' })
+      }),
+      expect.objectContaining({
+        name: 'fixture-connector.json',
+        resource: expect.objectContaining({ kind: 'connector', name: 'fixture-connector' })
+      })
+    ])
+  )
+  expect(await readFile(join(attachment, 'package-methods.md'))).toEqual(
+    skillSource('package-methods')
+  )
+  const connectorContents = await readFile(join(attachment, 'fixture-connector.json'), 'utf8')
+  expect(connectorContents).toContain('${FIXTURE_TOKEN}')
+  expect(connectorContents).not.toContain('synthetic-fixture-value')
+
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await page.evaluate((projectId) => {
+    void window.api.sessions.importPackage({ projectId })
+  }, projectId)
+  const importing = page.getByRole('dialog', { name: 'Import Session package', exact: true })
+  await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
+  const imported = await page.evaluate(
+    async (projectId) =>
+      (await window.api.packageAttachments.list({ projectId })).find((group) => group.readOnly)
+        ?.index,
+    projectId
+  )
+  expect(imported?.resourceReferences).toEqual(index.resourceReferences)
+  expect(imported?.files.map(({ resource }) => resource)).toEqual(
+    index.files.map(({ resource }: { resource: unknown }) => resource)
+  )
 })
 
 test('pages through a large pending Markdown attachment and preserves the bytes around an edit', async ({
@@ -1222,8 +1524,16 @@ test('pages through a large pending Markdown attachment and preserves the bytes 
   await dialog.getByRole('button', { name: /^Attachments \(optional\)/ }).click()
   const pageBytes = 64 * 1024
   const original = 'a'.repeat(pageBytes - 1) + '界' + 'b'.repeat(600000)
-  await dialog.locator('input[type=file]').setInputFiles({
-    name: 'attachment.md',
+  const noteChooserPromise = page.waitForEvent('filechooser')
+  await dialog
+    .getByRole('button', {
+      name: 'Choose a local .md file to replace the contents of attachment.md'
+    })
+    .click()
+  await (
+    await noteChooserPromise
+  ).setFiles({
+    name: 'large-notes.md',
     mimeType: 'text/markdown',
     buffer: Buffer.from(original)
   })

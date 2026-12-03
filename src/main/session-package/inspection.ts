@@ -114,9 +114,9 @@ export const inspectSessionPackage = async (
   onProgress?.({ phase: 'validating', importStage: 'validate-preview', stageProgress: 1 })
   const result = preview(manifest, session, records.webEvidence?.omissions)
   if (manifest.requiredFeatures?.includes('attachment')) {
-    const { files } = await readArchivePackageAttachments(directory)
+    const { files, resourceReferences } = await readArchivePackageAttachments(directory)
     result.packageAttachments = {
-      count: files.length,
+      count: files.length + (resourceReferences?.length ?? 0),
       size: files.reduce((total, file) => total + file.size, 0),
       hasReadme: files.some((file) => file.name === 'attachment.md')
     }

@@ -55,6 +55,7 @@ import type {
 } from '../../../shared/session-package'
 
 import { PackageFileSelection } from './PackageFileSelection'
+import type { PackageAttachmentSize } from './PackageAttachmentSelection'
 import {
   formatPackageBytes as bytes,
   PACKAGE_IO_RATE_OPTIONS,
@@ -657,6 +658,8 @@ export const SessionPackageOperation = ({
   )
   const [operationError, setError] = useState<{ id: string; message: string }>()
   const [discardAttachmentDraft, setDiscardAttachmentDraft] = useState(false)
+  const [attachmentSize, setAttachmentSize] = useState<PackageAttachmentSize>()
+  const [attachmentWarningDismissedFor, setAttachmentWarningDismissedFor] = useState<string>()
   const [retrying, setRetrying] = useState(false)
   const retryPending = useRef(false)
   const [copiedUploadOperationId, setCopiedUploadOperationId] = useState<string>()
@@ -837,6 +840,9 @@ export const SessionPackageOperation = ({
   const selecting = operation.state === 'awaiting-selection' && !operation.sensitiveExportReview
   const editingAttachments =
     selecting && operation.kind === 'export' && Boolean(operation.summary?.packageAttachments)
+  const attachmentBytes = attachmentSize?.operationId === operation.id ? attachmentSize.bytes : 0
+  const showAttachmentSizeWarning =
+    attachmentBytes > 10 * 1024 ** 2 && attachmentWarningDismissedFor !== operation.id
   const OperationIcon =
     operation.state === 'succeeded' ? Check : waiting ? Clock3 : busy ? LoaderCircle : PackageOpen
   const respond = async (request: PackageOperationRequest): Promise<void> => {
@@ -1138,7 +1144,7 @@ export const SessionPackageOperation = ({
               enabled={operation.kind !== 'fork'}
               stage={`${operation.id}:${selecting ? operation.progress.phase : active ? 'progress' : operation.state}`}
             >
-              <div className={`${dialogHeaderClassName} flex-col items-stretch gap-3`}>
+              <div className={cn(dialogHeaderClassName, 'flex-col items-stretch gap-0')}>
                 <div className="min-w-0 w-full space-y-1">
                   <div className="flex items-start gap-2">
                     <Dialog.Title
@@ -1197,6 +1203,45 @@ export const SessionPackageOperation = ({
                         : t('Import creates a new read-only Session. No code runs automatically.')}
                   </Dialog.Description>
                 </div>
+                {editingAttachments && (
+                  <div
+                    className={cn(
+                      'grid transition-[grid-template-rows] duration-150 ease-out motion-reduce:transition-none',
+                      showAttachmentSizeWarning ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
+                    )}
+                  >
+                    <div
+                      className={cn(
+                        'min-h-0 overflow-hidden',
+                        !showAttachmentSizeWarning && 'invisible'
+                      )}
+                      inert={!showAttachmentSizeWarning}
+                      aria-hidden={!showAttachmentSizeWarning || undefined}
+                    >
+                      <ErrorNotice
+                        inline
+                        role="alert"
+                        tone="amber"
+                        className="mt-2 rounded-md bg-status-warning-surface px-3 py-1.5 dark:bg-status-warning-dark-surface [&>div]:items-center"
+                        content={
+                          <p className="text-status-warning-foreground dark:text-status-warning-dark-foreground">
+                            {t(
+                              'Attachments total {{size}}. Large packages may be harder to share.',
+                              { size: `${(attachmentBytes / 1024 ** 2).toFixed(1)} MiB` }
+                            )}
+                          </p>
+                        }
+                        dismissButton={{
+                          label: t('Dismiss attachment size warning'),
+                          onClick: () => {
+                            titleRef.current?.focus({ preventScroll: true })
+                            setAttachmentWarningDismissedFor(operation.id)
+                          }
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
               {!selecting ? (
                 <div
@@ -1424,6 +1469,7 @@ export const SessionPackageOperation = ({
                   canUploadToOrg={canUploadToOrg}
                   initialOrgCase={orgCaseDraft}
                   openOrgCaseByDefault={retryOrgCaseUpload}
+                  onAttachmentSizeChange={setAttachmentSize}
                   notice={
                     <>
                       {notices}

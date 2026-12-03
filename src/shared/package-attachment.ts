@@ -12,6 +12,20 @@ export const packageNotePageSchema = z
   .refine((page) => page.end > page.offset)
 export type PackageNotePage = z.infer<typeof packageNotePageSchema>
 export const PACKAGE_ATTACHMENT_LIMIT = 50
+export const packageResourceKindSchema = z.enum(['skill', 'connector', 'specialist'])
+export const packageResourceSchema = z.strictObject({
+  kind: packageResourceKindSchema,
+  id: z.string().min(1).max(512),
+  name: z.string().min(1).max(512)
+})
+export type PackageResource = z.infer<typeof packageResourceSchema>
+export type PackageResourceKind = PackageResource['kind']
+export const packageResourceKey = (resource: Pick<PackageResource, 'kind' | 'id'>): string =>
+  `${resource.kind}:${resource.id}`
+export const packageResourceUploadSchema = packageResourceSchema
+  .extend({ pendingId: z.uuid(), size: z.number().int().nonnegative().max(MAX_UPLOAD_FILE_BYTES) })
+  .refine(({ id, pendingId }) => id === `local-${pendingId}`)
+export type PackageResourceUpload = z.infer<typeof packageResourceUploadSchema>
 export const packageAttachmentKey = (name: string): string => name.normalize('NFC').toLowerCase()
 const forbidden = /[<>:"/\\|?*\u0000-\u001f\u007f-\u009f]/gu // eslint-disable-line no-control-regex
 const device = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i
@@ -69,6 +83,7 @@ const file = z.object({
   size: z.number().int().nonnegative().max(MAX_UPLOAD_FILE_BYTES),
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
   mimeType: z.string().min(1),
+  resource: packageResourceSchema.optional(),
   addedAt: z.string().datetime({ offset: true }),
   updatedAt: z.string().datetime({ offset: true }).optional()
 })
@@ -79,22 +94,35 @@ export const packageAttachmentIndexSchema = z
     sessionId: z.string().min(1),
     revision: z.number().int().positive(),
     categories: z.array(category).max(50),
-    files: z.array(file).max(PACKAGE_ATTACHMENT_LIMIT)
+    files: z.array(file).max(2 * PACKAGE_ATTACHMENT_LIMIT),
+    resourceReferences: z.array(packageResourceSchema).max(PACKAGE_ATTACHMENT_LIMIT).optional()
   })
   .refine((index) => {
     const ids = new Set(index.categories.map((c) => c.id))
+    const resourceKeys = [
+      ...(index.resourceReferences ?? []).map(packageResourceKey),
+      ...index.files.flatMap(({ resource }) => (resource ? [packageResourceKey(resource)] : []))
+    ]
+    const resourceFiles = index.files.filter((file) => file.resource).length
     return (
+      new Set(resourceKeys).size === resourceKeys.length &&
+      resourceFiles <= PACKAGE_ATTACHMENT_LIMIT &&
+      index.files.length - resourceFiles <= PACKAGE_ATTACHMENT_LIMIT &&
       ids.size === index.categories.length &&
       new Set(index.categories.map((c) => packageAttachmentKey(c.name))).size ===
         index.categories.length &&
       new Set(index.files.map((f) => f.id)).size === index.files.length &&
       new Set(index.files.map((f) => packageAttachmentKey(f.name))).size === index.files.length &&
       index.files.every(
-        (f) => f.categoryId === null || (f.name !== 'attachment.md' && ids.has(f.categoryId))
+        (f) =>
+          (!f.resource || (f.categoryId === null && f.name !== 'attachment.md')) &&
+          (f.categoryId === null || (f.name !== 'attachment.md' && ids.has(f.categoryId)))
       )
     )
   })
 export type PackageAttachmentIndex = z.infer<typeof packageAttachmentIndexSchema>
+export const hasPackageResources = (index: PackageAttachmentIndex): boolean =>
+  Boolean(index.resourceReferences?.length || index.files.some((file) => file.resource))
 
 // A file with both identifiers is an explicitly confirmed replacement.
 export const packageAttachmentDraftSchema = z.strictObject({
@@ -113,16 +141,29 @@ export const packageAttachmentDraftSchema = z.strictObject({
         })
         .refine((f) => !!(f.id || f.pendingId))
     )
-    .max(100),
+    .max(3 * PACKAGE_ATTACHMENT_LIMIT),
   markdownPages: z.array(packageNotePageSchema).optional(),
   uploadedMarkdown: z.string().optional(),
-  markdown: z.string().optional()
+  markdown: z.string().optional(),
+  excludedResourceKeys: z
+    .array(z.string().max(530))
+    .max(5 * PACKAGE_ATTACHMENT_LIMIT)
+    .optional(),
+  resourceUploads: z
+    .array(packageResourceUploadSchema)
+    .max(PACKAGE_ATTACHMENT_LIMIT)
+    .refine((uploads) => new Set(uploads.map(({ pendingId }) => pendingId)).size === uploads.length)
+    .optional()
 })
 export type PackageAttachmentDraft = z.infer<typeof packageAttachmentDraftSchema>
 export const packageAttachmentSelectionSchema = z.strictObject({
   index: packageAttachmentIndexSchema.nullable(),
   readOnly: z.boolean(),
-  markdown: z.string().optional()
+  markdown: z.string().optional(),
+  resources: z
+    .array(packageResourceSchema)
+    .max(2 * PACKAGE_ATTACHMENT_LIMIT)
+    .optional()
 })
 
 export const packageAttachmentProjectSchema = z.strictObject({

@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
 import { afterEach, expect, it } from 'vitest'
 import { PackageAttachmentStore } from './package-attachment-store'
+import { snapshotPackageAttachments } from './package-attachment-snapshot'
+import { readArchivePackageAttachments } from './archive'
 import {
   beginPackageAttachmentTransfers,
   discardPackageAttachmentTransfers,
@@ -23,6 +25,28 @@ const fixture = async (): Promise<{ root: string; dir: string; store: PackageAtt
     store: new PackageAttachmentStore(root)
   }
 }
+it('writes opted-in resource packages flat and retains built-in references without files', async () => {
+  const { root, dir, store } = await fixture()
+  const connector = { kind: 'connector' as const, id: 'pubmed', name: 'PubMed' }
+  const skill = { kind: 'skill' as const, id: 'my-skill', name: 'My Skill' }
+  const bytes = Buffer.from('skill archive')
+  await store.commit(identity, 'op', { baseRevision: 0, categories: [], files: [] }, false, [
+    connector,
+    { ...skill, archive: { fileName: 'my-skill.zip', bytes } }
+  ])
+  const stored = (await store.read(identity))!
+  expect(stored.resourceReferences).toEqual([connector])
+  expect(stored.files).toMatchObject([{ name: 'my-skill.zip', resource: skill }])
+  expect(await readFile(join(dir, 'my-skill.zip'))).toEqual(bytes)
+
+  await store.remove(identity, stored.files[0].id)
+  const destination = join(root, 'snapshot')
+  expect(await snapshotPackageAttachments(root, identity, destination)).toBeTruthy()
+  await expect(readArchivePackageAttachments(destination)).resolves.toMatchObject({
+    files: [],
+    resourceReferences: [connector]
+  })
+})
 it('keeps opaque Markdown bytes and clears only the independent pending link', async () => {
   const { root, dir, store } = await fixture()
   const operation = randomUUID()

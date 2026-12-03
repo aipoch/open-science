@@ -5,6 +5,7 @@ import {
   specialistPackageReportFromPreview,
   type PackageDiagnostic,
   type SpecialistPackageReport,
+  type SpecialistPackagePreview,
   type SpecialistPackageCandidatePreview,
   type SpecialistPackageCatalogSnapshot,
   type SpecialistDeletePreview,
@@ -490,6 +491,14 @@ export class SpecialistPackageService {
     }
     this.notifyDeleteCommitted(request.id)
     return { status: 'deleted' }
+  }
+
+  async validateAttachment(archiveBytes: Uint8Array): Promise<SpecialistPackagePreview> {
+    return validateSpecialistZip(
+      archiveBytes,
+      await this.validationCatalog(),
+      this.options.parseSkillDocument
+    ).preview
   }
 
   async preview(

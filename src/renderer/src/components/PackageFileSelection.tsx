@@ -1,4 +1,7 @@
-import { PackageAttachmentSelection } from './PackageAttachmentSelection'
+import {
+  PackageAttachmentSelection,
+  type PackageAttachmentSize
+} from './PackageAttachmentSelection'
 import type { PackageAttachmentDraft } from '../../../shared/package-attachment'
 import { PackageWebOmissions } from './PackageWebOmissions'
 import { InlineNotice } from '@/components/ui/inline-notice'
@@ -58,6 +61,7 @@ export const PackageFileSelection = ({
   openOrgCaseByDefault = false,
   onSelect,
   onCancel,
+  onAttachmentSizeChange,
   notice,
   children
 }: {
@@ -76,11 +80,11 @@ export const PackageFileSelection = ({
     uploadTarget?: OrgCaseUploadMetadata
   ) => void
   onCancel: () => void
+  onAttachmentSizeChange: (size: PackageAttachmentSize) => void
   notice?: React.ReactNode
   children?: React.ReactNode
 }): React.JSX.Element => {
   const { t } = useTranslation()
-  const [attachmentSize, setAttachmentSize] = useState(0)
   const [attachmentBusy, setAttachmentBusy] = useState(false)
   const [discard, setDiscard] = useState(false)
   const thresholdId = useId()
@@ -321,16 +325,6 @@ export const PackageFileSelection = ({
       >
         <div data-workflow-content className="space-y-4">
           {notice}
-          {attachmentSize > 10 * 1024 ** 2 && (
-            <InlineNotice level="warning">
-              {t(
-                'Attachments total {{size}}, over 10 MiB. Large packages may be harder to share.',
-                {
-                  size: `${(attachmentSize / 1024 ** 2).toFixed(1)} MiB`
-                }
-              )}
-            </InlineNotice>
-          )}
 
           <fieldset className="grid gap-2 sm:grid-cols-2">
             <legend className="sr-only">{t('Package contents')}</legend>
@@ -858,7 +852,7 @@ export const PackageFileSelection = ({
               operationId={operationId}
               selection={summary.packageAttachments}
               key={`${operationId}-${summary.packageAttachments.index?.revision ?? 0}`}
-              onSize={setAttachmentSize}
+              onSize={onAttachmentSizeChange}
               saved={attachmentDraft}
               onBusy={setAttachmentBusy}
             />
