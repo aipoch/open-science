@@ -46,6 +46,18 @@ const createItem = (overrides: Partial<PreviewToolItem> = {}): PreviewToolItem =
   ...overrides
 })
 
+const emptyOverview = {
+  totalCount: 0,
+  uploadCount: 0,
+  artifactCount: 0,
+  artifactGroupCount: 0,
+  isIndexComplete: true
+}
+
+const overviewWithIncompleteSibling: Window['api']['projectFiles']['getOverview'] = async ({
+  sessionId
+}) => ({ ...emptyOverview, isIndexComplete: sessionId === 'session-1' })
+
 let container: HTMLDivElement
 let root: Root
 
@@ -54,13 +66,7 @@ beforeEach(() => {
   document.body.appendChild(container)
   window.api = {
     projectFiles: {
-      getOverview: vi.fn().mockResolvedValue({
-        totalCount: 0,
-        uploadCount: 0,
-        artifactCount: 0,
-        artifactGroupCount: 0,
-        isIndexComplete: true
-      }),
+      getOverview: vi.fn().mockResolvedValue(emptyOverview),
       listFiles: vi.fn().mockResolvedValue({ items: [], totalCount: 0 }),
       readExportFiles: vi.fn(),
       resolveFile: vi.fn(),
@@ -124,7 +130,8 @@ const renderView = async (
 }
 
 describe('SessionArtifactsPreview', () => {
-  it('lists the Session Artifacts with the indexed file count', async () => {
+  it('lists the healthy Session Artifacts without an incomplete sibling warning', async () => {
+    vi.mocked(window.api.projectFiles.getOverview).mockImplementation(overviewWithIncompleteSibling)
     await renderView({
       session: createSession(),
       files: [createArtifactFile(), createArtifactFile({ id: 'file-2', name: 'cos.png' })]
@@ -141,6 +148,7 @@ describe('SessionArtifactsPreview', () => {
     expect(container.querySelector('[data-testid="session-artifacts-count"]')?.textContent).toBe(
       '2 files'
     )
+    expect(container.textContent).not.toContain('Some files could not be indexed yet.')
   })
 
   it('searches the same collection by filename after the query settles', async () => {
@@ -178,7 +186,8 @@ describe('SessionArtifactsPreview', () => {
     expect(container.querySelector('[data-testid="session-artifacts-download-all"]')).not.toBeNull()
   })
 
-  it('shows the empty state when the Session has no Artifacts', async () => {
+  it('shows the empty state for a healthy Session when another Session is incomplete', async () => {
+    vi.mocked(window.api.projectFiles.getOverview).mockImplementation(overviewWithIncompleteSibling)
     await renderView({ session: createSession() })
 
     expect(container.textContent).toContain('No artifacts yet')
@@ -239,16 +248,10 @@ describe('SessionArtifactsPreview', () => {
     expect(container.textContent).toContain('No artifacts yet')
   })
 
-  it('surfaces the overview failure with a retry instead of the empty state', async () => {
+  it('retries the Session overview after a read failure even with an incomplete sibling', async () => {
     vi.mocked(window.api.projectFiles.getOverview)
       .mockRejectedValueOnce(new Error('overview unavailable'))
-      .mockResolvedValue({
-        totalCount: 0,
-        uploadCount: 0,
-        artifactCount: 0,
-        artifactGroupCount: 0,
-        isIndexComplete: true
-      })
+      .mockImplementation(overviewWithIncompleteSibling)
     await renderView({ session: createSession() })
     await waitFor(() => expect(container.textContent).toContain('Could not load project files'))
     expect(container.textContent).not.toContain('No artifacts yet')

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ProjectFileItem } from '../../../../shared/project-files'
 import type { ChatSession } from '@/stores/session-store'
+import { i18next } from '../../i18n'
 import { DownloadSessionArtifactsDialog } from './DownloadSessionArtifactsDialog'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -110,13 +111,37 @@ describe('DownloadSessionArtifactsDialog', () => {
     sessionIndexComplete = false
     await render(session)
     expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
-      'Some Session Artifacts could not be indexed yet.'
+      'Some files could not be indexed yet.'
     )
     expect(repairIndex).toHaveBeenCalledExactlyOnceWith({ projectId: session.projectId })
     expect(readExportFiles).toHaveBeenCalledExactlyOnceWith({
       projectId: session.projectId,
       sessionId: session.id
     })
+  })
+
+  it('translates the incomplete index warning when the language changes without reloading', async () => {
+    vi.mocked(window.api.projectFiles.getOverview).mockResolvedValue({
+      totalCount: 0,
+      uploadCount: 0,
+      artifactCount: 0,
+      artifactGroupCount: 0,
+      isIndexComplete: false
+    })
+    await act(async () => {
+      root.render(<DownloadSessionArtifactsDialog session={session} onClose={vi.fn()} />)
+    })
+
+    try {
+      await act(async () => i18next.changeLanguage('zh-Hans'))
+      expect(document.body.querySelector('[role="alert"]')?.textContent).toBe(
+        '部分文件尚未完成索引。'
+      )
+      expect(window.api.projectFiles.repairIndex).toHaveBeenCalledTimes(1)
+      expect(readExportFiles).not.toHaveBeenCalled()
+    } finally {
+      await act(async () => i18next.changeLanguage('en'))
+    }
   })
 
   it('blocks stale version submission while a reopened session refreshes', async () => {

@@ -17,7 +17,10 @@ import { useRetainedDialogValue } from '@/components/ui/use-retained-dialog-valu
 import type { ChatSession } from '@/stores/session-store-contract'
 import { formatBytes } from '../../../../shared/update'
 import type { ProjectFileItem } from '../../../../shared/project-files'
-import { listAllSessionArtifacts } from './session-artifact-download-data'
+import {
+  listAllSessionArtifacts,
+  SessionArtifactIndexIncompleteError
+} from './session-artifact-download-data'
 
 type DownloadSessionArtifactsDialogProps = {
   session: ChatSession | undefined
@@ -26,12 +29,9 @@ type DownloadSessionArtifactsDialogProps = {
 
 type ArtifactListStatus = 'loading' | 'ready' | 'error'
 
-type SettledArtifactList = {
-  requestKey: string
-  status: Exclude<ArtifactListStatus, 'loading'>
-  artifacts: ProjectFileItem[]
-  loadError?: string
-}
+type SettledArtifactList = { requestKey: string } & (
+  { status: 'ready'; artifacts: ProjectFileItem[] } | { status: 'error'; loadError: unknown }
+)
 
 type DownloadError =
   | { kind: 'partial'; downloaded: number; total: number; failed: number }
@@ -69,9 +69,9 @@ const DownloadSessionArtifactsDialog = ({
     projectId && sessionId ? `${projectId}\u0000${sessionId}\u0000${retryVersion}` : undefined
   const currentArtifactList =
     settledArtifactList?.requestKey === requestKey ? settledArtifactList : undefined
-  const artifacts = currentArtifactList?.artifacts ?? EMPTY_ARTIFACTS
+  const artifacts =
+    currentArtifactList?.status === 'ready' ? currentArtifactList.artifacts : EMPTY_ARTIFACTS
   const status: ArtifactListStatus = currentArtifactList?.status ?? 'loading'
-  const loadError = currentArtifactList?.loadError
 
   useEffect(() => {
     if (!projectId || !sessionId || !requestKey) return
@@ -99,8 +99,7 @@ const DownloadSessionArtifactsDialog = ({
         setSettledArtifactList({
           requestKey,
           status: 'error',
-          artifacts: [],
-          loadError: getErrorMessage(error)
+          loadError: error
         })
       }
     )
@@ -264,10 +263,12 @@ const DownloadSessionArtifactsDialog = ({
                 <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
                 {t('Loading artifacts…')}
               </div>
-            ) : status === 'error' ? (
+            ) : currentArtifactList?.status === 'error' ? (
               <div className="flex min-h-32 flex-col items-center justify-center gap-3 px-6 text-center">
                 <p role="alert" className="text-sm text-danger-000">
-                  {loadError ?? t('Could not load session artifacts.')}
+                  {currentArtifactList.loadError instanceof SessionArtifactIndexIncompleteError
+                    ? t('Some files could not be indexed yet.')
+                    : getErrorMessage(currentArtifactList.loadError)}
                 </p>
                 <Button
                   type="button"

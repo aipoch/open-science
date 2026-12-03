@@ -19,6 +19,8 @@ type ListAllSessionArtifactsOptions = {
   sessionId: string
 }
 
+class SessionArtifactIndexIncompleteError extends Error {}
+
 // Repairs the legacy index when needed, then reads one consistent export selection.
 const listAllSessionArtifacts = async ({
   getOverview,
@@ -41,14 +43,14 @@ const listAllSessionArtifacts = async ({
     const repairedOverview = await getOverview(scope)
     if (!repairedOverview.isIndexComplete) {
       if (repairFailure) throw repairFailure.error
-      throw new Error('Some Session Artifacts could not be indexed yet.')
+      throw new SessionArtifactIndexIncompleteError()
     }
   }
 
   return readExportFiles(scope)
 }
 
-export { listAllSessionArtifacts }
+export { listAllSessionArtifacts, SessionArtifactIndexIncompleteError }
 export type {
   GetProjectFilesOverview,
   ListAllSessionArtifactsOptions,

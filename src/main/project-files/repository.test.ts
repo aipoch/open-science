@@ -1,4 +1,7 @@
-import { listAllSessionArtifacts } from '../../renderer/src/pages/workspace/session-artifact-download-data'
+import {
+  listAllSessionArtifacts,
+  SessionArtifactIndexIncompleteError
+} from '../../renderer/src/pages/workspace/session-artifact-download-data'
 import { listAllProjectFiles } from '../../renderer/src/pages/workspace/project-artifact-download-data'
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
@@ -3409,9 +3412,9 @@ describe('ManagedFileIndexRepository', () => {
     await expect(listAllSessionArtifacts({ ...loaders, sessionId: healthy.id })).resolves.toEqual(
       snapshot
     )
-    await expect(listAllSessionArtifacts({ ...loaders, sessionId: broken.id })).rejects.toThrow(
-      'Some Session Artifacts could not be indexed yet.'
-    )
+    await expect(
+      listAllSessionArtifacts({ ...loaders, sessionId: broken.id })
+    ).rejects.toBeInstanceOf(SessionArtifactIndexIncompleteError)
     await expect(listAllProjectFiles(loaders)).rejects.toThrow(
       'Some Project Files could not be indexed yet.'
     )
