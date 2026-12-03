@@ -2811,8 +2811,6 @@
     "The requested conversation history exceeds the transfer limit.": "這次載入的對話內容超過傳輸上限。",
     "The local service disconnected. Reconnect and try again.": "與本機服務的連線已中斷。請重新連線後再試。",
     "The conversation transfer expired. Reload the conversation and try again.": "對話傳輸已逾期。請重新載入對話後再試。",
-    "The message was not sent. Try again.": "訊息未傳送。請重試。",
-    "Check the conversation to see whether your message was sent before trying again.": "請先在對話中確認訊息是否已傳送，再重試。",
     "The conversation changed while loading. Try again to load the latest history.": "載入期間對話已更新。請重試以載入最新紀錄。",
     "Could not load this conversation. Please try again.": "暫時無法載入這段對話，請重試。",
     "Saved conversations could not be loaded": "無法載入已儲存的對話",
@@ -9044,6 +9042,12 @@
     "Choose a branch to read its overview.": "選取一個分支以閱讀對應的概覽。",
     "Regenerate the overview to add article-specific topics.": "重新產生概覽以新增文章特有的主題。",
     "Choose a topic or category to read more.": "選擇主題或類別以閱讀更多內容。",
-    "Could not export the overview. Please try again.": "無法匯出概覽。請重試。"
+    "Could not export the overview. Please try again.": "無法匯出概覽。請重試。",
+    "Message not sent": "訊息未送出",
+    "You can send your draft again.": "你可以重新傳送草稿。",
+    "Message delivery unconfirmed": "暫時無法確認訊息是否已送出",
+    "Sending again could send the same message twice.": "現在重新傳送，可能會重複送出同一則訊息。",
+    "Check send status": "重新檢查傳送狀態",
+    "Send again": "重新傳送"
   }
 }

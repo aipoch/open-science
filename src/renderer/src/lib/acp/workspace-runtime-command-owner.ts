@@ -2,7 +2,10 @@ import { errorDetail } from '@/lib/error-detail'
 import type { AcpPromptRequest } from '../../../../shared/acp'
 import type { AcpMessageImage } from '../../../../shared/acp-image-contract'
 import * as annotationProtocol from '../../../../shared/annotations'
-import { parseApplicationCommandError } from '../../../../shared/application-command-contract'
+import {
+  ApplicationCommandError,
+  parseApplicationCommandError
+} from '../../../../shared/application-command-contract'
 import type { FileReference } from '../../../../shared/artifacts'
 import {
   getActiveConversationContext,
@@ -66,7 +69,8 @@ import type { useAcpRuntime } from './useAcpRuntime'
 import {
   clearWorkspaceOperationError,
   reportWorkspaceOperationError,
-  useWorkspaceOperationErrors
+  useWorkspaceOperationErrors,
+  type WorkspaceSendCheck
 } from './workspace-operation-error'
 import {
   attemptWorkspacePromptRollback,
@@ -270,7 +274,11 @@ const rejectPreparedPrompt = async (
   if (attempt) attempt.rollback = cleanup
   if (preparation) withdrawWorkspacePrompt(preparation)
   markPendingSessionRetryable(sessionId)
-  reportWorkspaceOperationError(sessionId, message, { providerTarget, rawError })
+  reportWorkspaceOperationError(sessionId, message, {
+    providerTarget,
+    rawError,
+    sendCheck: attempt?.sendCheck
+  })
   rejected?.(message, sessionId, restoredAttachments)
   void cleanup?.then(({ failure }) => {
     if (failure !== undefined) console.warn('Unsent prompt rollback failed', failure)
@@ -885,7 +893,14 @@ const startPendingPrompt = (
         discardCreated()
         return undefined
       }
-      promptPreparation = await prepareWorkspacePrompt(durableSeed, pending.messageId, 'new')
+      promptPreparation = await prepareWorkspacePrompt(
+        durableSeed,
+        pending.messageId,
+        'new',
+        (check) => {
+          if (attempt) attempt.sendCheck = check
+        }
+      )
       if (promptPreparation.alreadyAdmitted) {
         const store = useSessionStore.getState()
         const selected = store.selectedSessionId === pending.sessionId
@@ -1005,12 +1020,21 @@ const startPendingPrompt = (
         if (!preparationUnconfirmed) discardCreated()
         return undefined
       }
+      const sendError =
+        preparationUnconfirmed && !seedAcknowledged
+          ? new ApplicationCommandError(
+              'payload-prompt-not-sent',
+              'The message was not sent. Try again.',
+              undefined,
+              { cause: error }
+            )
+          : error
       await rejectUnboundPendingPrompt(
         pending,
-        errorMessage(error),
+        errorMessage(sendError),
         request.onPreparationRejected,
         request.agentConfiguration,
-        error
+        sendError
       )
       if (!preparationUnconfirmed) discardCreated()
       return undefined
@@ -1619,7 +1643,14 @@ const performSendWorkspaceMessage = async (
       promptPreparation = await prepareWorkspacePrompt(
         toPersistedSession(preparationSource),
         submissionMessageId,
-        rearmExistingStableMessage ? (preparationSource.resumeRecovery ? 'resume' : 'rearm') : 'new'
+        rearmExistingStableMessage
+          ? preparationSource.resumeRecovery
+            ? 'resume'
+            : 'rearm'
+          : 'new',
+        (check) => {
+          if (attempt) attempt.sendCheck = check
+        }
       )
     } catch (error) {
       if (isSessionSizeLimitError(error)) lifecycle.onSessionSizeLimit?.(sessionId)
@@ -1866,6 +1897,7 @@ type WorkspaceSendAttempt = {
   failed: boolean
   message?: SendWorkspaceMessageResult
   preparation?: WorkspacePromptPreparation
+  sendCheck?: WorkspaceSendCheck
   pendingPreparation?: Promise<SendWorkspaceMessageResult | undefined>
   promptAdmission?: Promise<boolean>
   rollback?: ReturnType<typeof attemptWorkspacePromptRollback>

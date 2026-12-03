@@ -2813,8 +2813,6 @@
     "The requested conversation history exceeds the transfer limit.": "此次加载的对话内容超过了传输上限。",
     "The local service disconnected. Reconnect and try again.": "与本地服务的连接已中断。请重新连接后再试。",
     "The conversation transfer expired. Reload the conversation and try again.": "对话传输已过期。请重新加载对话后再试。",
-    "The message was not sent. Try again.": "消息未发送。请重试。",
-    "Check the conversation to see whether your message was sent before trying again.": "请先在对话中确认消息是否已发送，再重试。",
     "The conversation changed while loading. Try again to load the latest history.": "加载期间对话已更新。请重试以加载最新记录。",
     "Could not load this conversation. Please try again.": "暂时无法加载这条对话，请重试。",
     "Saved conversations could not be loaded": "无法加载已保存的对话",
@@ -9044,6 +9042,12 @@
     "Choose a branch to read its overview.": "选择一个分支以阅读对应的概览。",
     "Regenerate the overview to add article-specific topics.": "重新生成概览以添加文章特有的主题。",
     "Choose a topic or category to read more.": "选择主题或类别以阅读更多内容。",
-    "Could not export the overview. Please try again.": "无法导出概览。请重试。"
+    "Could not export the overview. Please try again.": "无法导出概览。请重试。",
+    "Message not sent": "消息未发送",
+    "You can send your draft again.": "你可以重新发送草稿。",
+    "Message delivery unconfirmed": "暂时无法确认消息是否已发送",
+    "Sending again could send the same message twice.": "现在重新发送，可能会重复提交同一条消息。",
+    "Check send status": "重新检查发送状态",
+    "Send again": "重新发送"
   }
 }

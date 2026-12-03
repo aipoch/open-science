@@ -2811,8 +2811,6 @@
     "The requested conversation history exceeds the transfer limit.": "L’historique demandé dépasse la taille maximale de transfert.",
     "The local service disconnected. Reconnect and try again.": "La connexion au service local a été interrompue. Reconnectez-vous et réessayez.",
     "The conversation transfer expired. Reload the conversation and try again.": "Le transfert de la conversation a expiré. Rechargez la conversation et réessayez.",
-    "The message was not sent. Try again.": "Le message n’a pas été envoyé. Réessayez.",
-    "Check the conversation to see whether your message was sent before trying again.": "Vérifiez dans la conversation si votre message a été envoyé avant de réessayer.",
     "The conversation changed while loading. Try again to load the latest history.": "La conversation a changé pendant le chargement. Réessayez pour afficher l’historique à jour.",
     "Could not load this conversation. Please try again.": "Impossible de charger cette conversation. Veuillez réessayer.",
     "Saved conversations could not be loaded": "Les conversations enregistrées n'ont pas pu être chargées",
@@ -9404,6 +9402,12 @@
     "Choose a branch to read its overview.": "Sélectionnez une branche pour lire la synthèse correspondante.",
     "Regenerate the overview to add article-specific topics.": "Régénérez la vue d’ensemble pour ajouter des sujets propres à l’article.",
     "Choose a topic or category to read more.": "Choisissez un sujet ou une catégorie pour en savoir plus.",
-    "Could not export the overview. Please try again.": "Impossible d’exporter la synthèse. Veuillez réessayer."
+    "Could not export the overview. Please try again.": "Impossible d’exporter la synthèse. Veuillez réessayer.",
+    "Message not sent": "Message non envoyé",
+    "You can send your draft again.": "Vous pouvez renvoyer votre brouillon.",
+    "Message delivery unconfirmed": "Envoi du message non confirmé",
+    "Sending again could send the same message twice.": "Si vous renvoyez ce message, il risque d’être envoyé deux fois.",
+    "Check send status": "Vérifier l’envoi",
+    "Send again": "Renvoyer"
   }
 }

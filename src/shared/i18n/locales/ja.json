@@ -2720,8 +2720,6 @@
     "The requested conversation history exceeds the transfer limit.": "読み込もうとした会話履歴が転送上限を超えています。",
     "The local service disconnected. Reconnect and try again.": "ローカルサービスとの接続が切れました。再接続してから、もう一度お試しください。",
     "The conversation transfer expired. Reload the conversation and try again.": "会話の転送の有効期限が切れました。会話を再読み込みしてから、もう一度お試しください。",
-    "The message was not sent. Try again.": "メッセージは送信されませんでした。もう一度お試しください。",
-    "Check the conversation to see whether your message was sent before trying again.": "再試行する前に、会話でメッセージが送信されたか確認してください。",
     "The conversation changed while loading. Try again to load the latest history.": "読み込み中に会話が更新されました。最新の履歴を読み込むには、もう一度お試しください。",
     "Could not load this conversation. Please try again.": "会話を読み込めませんでした。もう一度お試しください。",
     "Saved conversations could not be loaded": "保存された会話を読み込めませんでした",
@@ -9044,6 +9042,12 @@
     "Choose a branch to read its overview.": "枝を選択すると、対応する概要を読めます。",
     "Regenerate the overview to add article-specific topics.": "論文固有のトピックを追加するには、概要を再生成してください。",
     "Choose a topic or category to read more.": "トピックまたはカテゴリを選択して詳細を確認してください。",
-    "Could not export the overview. Please try again.": "概要をエクスポートできませんでした。もう一度お試しください。"
+    "Could not export the overview. Please try again.": "概要をエクスポートできませんでした。もう一度お試しください。",
+    "Message not sent": "メッセージは送信されていません",
+    "You can send your draft again.": "下書きを再送信できます。",
+    "Message delivery unconfirmed": "メッセージが送信されたか確認できません",
+    "Sending again could send the same message twice.": "再送信すると、同じメッセージが二重に送信される可能性があります。",
+    "Check send status": "送信状況を確認",
+    "Send again": "再送信"
   }
 }

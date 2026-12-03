@@ -10,6 +10,9 @@ import {
 export type NoticeActionId =
   | 'retry'
   | 'refresh'
+  | 'review-storage'
+  | 'check-send'
+  | 'send-again'
   | 'resume'
   | 'open-provider-settings'
   | 'open-agent-settings'
@@ -252,15 +255,18 @@ export const reasonCatalog: Partial<Record<FailureReason, NoticePresentation>> =
   },
   'internal/payload-prompt-not-sent': {
     ...noticeCatalog.session,
-    descriptionKey: 'The message was not sent. Try again.',
-    primaryAction: undefined
+    level: 'warning',
+    titleKey: 'Message not sent',
+    descriptionKey: 'You can send your draft again.',
+    primaryAction: 'send-again'
   },
   'internal/payload-write-unconfirmed': {
     ...noticeCatalog.session,
-    titleKey: 'Conversation storage needs attention',
-    descriptionKey:
-      'Check the conversation to see whether your message was sent before trying again.',
-    primaryAction: undefined
+    level: 'warning',
+    titleKey: 'Message delivery unconfirmed',
+    descriptionKey: 'Sending again could send the same message twice.',
+    primaryAction: 'check-send',
+    secondaryActions: ['review-storage']
   },
   'configuration/claude-cli': {
     ...noticeCatalog.configuration,

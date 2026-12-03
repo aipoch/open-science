@@ -1,3 +1,4 @@
+import { confirmWorkspaceSendRollback, type WorkspaceSendCheck } from './workspace-operation-error'
 import { i18next } from '../../i18n'
 import { ApplicationCommandError } from '../../../../shared/application-command-contract'
 import type { PersistedChatSession } from '../../../../shared/session-persistence'
@@ -35,7 +36,8 @@ export const ownsWorkspacePromptPreparation = (
 export const prepareWorkspacePrompt = async (
   session: PersistedChatSession,
   promptMessageId: string,
-  mode: 'new' | 'resume' | 'rearm'
+  mode: 'new' | 'resume' | 'rearm',
+  onPreparing?: (check: WorkspaceSendCheck) => void
 ): Promise<WorkspacePromptPreparation> => {
   // Main holds one witness per Session. A new preparation built over a retained one could never
   // release it, so its exact rollback is replayed first and the fresh live snapshot is used.
@@ -49,6 +51,13 @@ export const prepareWorkspacePrompt = async (
   const previousAdmissionIds = new Set(
     session.runtimeSessionAdmissions?.map(({ executionId }) => executionId)
   )
+  onPreparing?.({
+    projectId: session.projectId,
+    sessionId: session.id,
+    promptMessageId,
+    id,
+    previousAdmissionIds
+  })
   let recovered: { error: unknown; id: string } | undefined
   const authority = await saveSessionInOrder(
     session,
@@ -155,6 +164,7 @@ export const rollbackWorkspacePrompt = async (
         .clearPendingContextReplay(preparation.sessionId, preparation.promptMessageId)
   }
   if (!admitted) {
+    confirmWorkspaceSendRollback(preparation.id)
     reportSessionRecovery({
       recoveryEvent: 'prompt-rollback-confirmed',
       sessionId: preparation.sessionId,

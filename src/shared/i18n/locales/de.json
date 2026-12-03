@@ -2540,8 +2540,6 @@
     "The requested conversation history exceeds the transfer limit.": "Der angeforderte Konversationsverlauf überschreitet die Übertragungsgrenze.",
     "The local service disconnected. Reconnect and try again.": "Die Verbindung zum lokalen Dienst wurde getrennt. Stellen Sie die Verbindung wieder her und versuchen Sie es erneut.",
     "The conversation transfer expired. Reload the conversation and try again.": "Die Übertragung der Konversation ist abgelaufen. Laden Sie die Konversation neu und versuchen Sie es erneut.",
-    "The message was not sent. Try again.": "Die Nachricht wurde nicht gesendet. Versuchen Sie es erneut.",
-    "Check the conversation to see whether your message was sent before trying again.": "Prüfen Sie in der Konversation, ob Ihre Nachricht gesendet wurde, bevor Sie es erneut versuchen.",
     "The conversation changed while loading. Try again to load the latest history.": "Die Konversation hat sich beim Laden geändert. Versuchen Sie es erneut, um den aktuellen Verlauf zu laden.",
     "Could not load this conversation. Please try again.": "Diese Konversation konnte nicht geladen werden. Versuchen Sie es erneut.",
     "Saved conversations could not be loaded": "Gespeicherte Konversationen konnten nicht geladen werden",
@@ -9220,6 +9218,12 @@
     "Choose a branch to read its overview.": "Wählen Sie einen Zweig aus, um die zugehörige Übersicht zu lesen.",
     "Regenerate the overview to add article-specific topics.": "Generieren Sie die Übersicht erneut, um artikelspezifische Themen hinzuzufügen.",
     "Choose a topic or category to read more.": "Wählen Sie ein Thema oder eine Kategorie, um mehr zu erfahren.",
-    "Could not export the overview. Please try again.": "Die Übersicht konnte nicht exportiert werden. Bitte versuchen Sie es erneut."
+    "Could not export the overview. Please try again.": "Die Übersicht konnte nicht exportiert werden. Bitte versuchen Sie es erneut.",
+    "Message not sent": "Nachricht nicht gesendet",
+    "You can send your draft again.": "Sie können Ihren Entwurf erneut senden.",
+    "Message delivery unconfirmed": "Versand der Nachricht unbestätigt",
+    "Sending again could send the same message twice.": "Wenn Sie erneut senden, wird dieselbe Nachricht möglicherweise zweimal gesendet.",
+    "Check send status": "Sendestatus prüfen",
+    "Send again": "Erneut senden"
   }
 }

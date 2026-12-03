@@ -11,6 +11,7 @@ import {
 } from '../../../../shared/failure/messages'
 import { getResumeFailureMessage } from '@/lib/acp/workspace-runtime-prompt-preparation-owner'
 import {
+  confirmWorkspaceSendRollback,
   reportWorkspaceOperationError,
   clearWorkspaceOperationError,
   useWorkspaceOperationErrors
@@ -10622,6 +10623,108 @@ describe('ConversationPanel unified failure notices', () => {
     expect(resume).toHaveBeenCalledOnce()
     expect(revise).not.toHaveBeenCalled()
   })
+
+  it('checks the exact send receipt without resending and only offers send after its rollback', async () => {
+    const activeSession = { ...errorSession, status: 'idle' as const, error: undefined }
+    const check = {
+      id: 'prepare-one',
+      projectId: activeSession.projectId,
+      sessionId: 'durable-id',
+      promptMessageId: 'question',
+      previousAdmissionIds: new Set(['earlier-run'])
+    }
+    const message = 'Lost write receipt'
+    const send = vi.fn()
+    const loadOne = vi.fn().mockResolvedValue({
+      id: check.sessionId,
+      projectId: check.projectId,
+      runtimeSessionAdmissions: [
+        { executionId: 'earlier-run', promptMessageId: check.promptMessageId }
+      ]
+    })
+    window.api.sessions = { ...window.api.sessions, loadOne }
+    act(() =>
+      reportWorkspaceOperationError(activeSession.id, message, {
+        sendCheck: check,
+        rawError: { code: 'payload-write-unconfirmed', message }
+      })
+    )
+    renderPanel({
+      view: { activeSession, actionError: message },
+      composer: { view: { doc: docFromText('My question') } },
+      conversation: {
+        actions: { submit: { draft: routeDraftSubmit({ send }) } },
+        availability: { submit: true }
+      }
+    })
+    expect(slot()).toBeNull()
+    await act(async () => {})
+    expect(slot()?.dataset.noticeLevel).toBe('warning')
+    expect(loadOne).toHaveBeenCalledExactlyOnceWith({
+      projectId: check.projectId,
+      sessionId: check.sessionId
+    })
+    expect(slot()?.querySelector('details summary')?.textContent).not.toContain('payload-')
+    expect(action('send-again')).toBeNull()
+    await act(async () => action('check-send')!.click())
+    expect(loadOne).toHaveBeenCalledTimes(2)
+    expect(send).not.toHaveBeenCalled()
+    act(() => confirmWorkspaceSendRollback('different-preparation'))
+    expect(action('send-again')).toBeNull()
+    act(() => confirmWorkspaceSendRollback(check.id))
+    expect(action('check-send')).toBeNull()
+    expect(action('send-again')?.disabled).toBe(false)
+    await act(async () => action('send-again')!.click())
+    expect(send).toHaveBeenCalledOnce()
+    act(() => clearWorkspaceOperationError(activeSession.id))
+  })
+
+  it.each([false, true])(
+    'silently confirms delivery and opens only a pending placeholder (pending=%s)',
+    async (pending) => {
+      const openSession = vi.fn()
+      const activeSession = {
+        ...errorSession,
+        status: 'idle' as const,
+        error: undefined,
+        isPending: pending
+      }
+      const message = 'Lost write receipt'
+      const check = {
+        id: 'prepare-two',
+        projectId: activeSession.projectId,
+        sessionId: pending ? 'confirmed-session' : activeSession.id,
+        promptMessageId: 'question-two',
+        previousAdmissionIds: new Set<string>()
+      }
+      const loadOne = vi
+        .fn()
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce({
+          id: check.sessionId,
+          projectId: check.projectId,
+          runtimeSessionAdmissions: [
+            { executionId: 'new-run', promptMessageId: check.promptMessageId }
+          ]
+        })
+      window.api.sessions = { ...window.api.sessions, loadOne }
+      act(() =>
+        reportWorkspaceOperationError(activeSession.id, message, {
+          sendCheck: check,
+          rawError: { code: 'desktop-runtime-disconnected', message }
+        })
+      )
+      renderPanel({ view: { activeSession, actionError: message }, sessionTools: { openSession } })
+      await act(async () => {})
+      expect(action('check-send')).not.toBeNull()
+      await act(async () => action('check-send')!.click())
+      expect(slot()).toBeNull()
+      expect(container.textContent).not.toContain('Message received')
+      if (pending) expect(openSession).toHaveBeenCalledExactlyOnceWith(check.sessionId)
+      else expect(openSession).not.toHaveBeenCalled()
+      act(() => clearWorkspaceOperationError(activeSession.id))
+    }
+  )
 
   it('directs resume failures for a missing saved provider to the conversation model picker', () => {
     const activeSession = { ...errorSession, status: 'idle' as const, error: undefined }
