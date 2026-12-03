@@ -1,9 +1,9 @@
 {
   "ownerPaths": [
-    "src/renderer/src/pages/settings/org-skills/OrgSkillMarket.render.test.tsx",
-    "src/renderer/src/pages/settings/org-skills/OrgSkillMarket.tsx",
-    "src/renderer/src/pages/settings/org-skills/OrgSkillProvider.tsx",
-    "src/renderer/src/pages/settings/org-skills/org-skill-api.ts",
+    "src/renderer/src/pages/settings/team-skills/TeamSkillMarket.render.test.tsx",
+    "src/renderer/src/pages/settings/team-skills/TeamSkillMarket.tsx",
+    "src/renderer/src/pages/settings/team-skills/TeamSkillProvider.tsx",
+    "src/renderer/src/pages/settings/team-skills/team-skill-api.ts",
     "src/renderer/src/pages/settings/ConnectorAddForm.render.test.tsx",
     "src/renderer/src/pages/settings/ConnectorAddForm.tsx",
     "src/renderer/src/pages/settings/ConnectorApprovalDialog.render.test.tsx",
@@ -87,7 +87,7 @@
     "src/renderer/src/pages/marketplace/ResourceDetailLayout.tsx"
   ],
   "interfacePaths": [
-    "src/renderer/src/pages/settings/org-skills/OrgSkillProvider.tsx",
+    "src/renderer/src/pages/settings/team-skills/TeamSkillProvider.tsx",
     "src/renderer/src/pages/settings/ConnectorAddForm.tsx",
     "src/renderer/src/pages/settings/ConnectorApprovalDialog.tsx",
     "src/renderer/src/pages/settings/ConnectorCredentialDialog.tsx",
@@ -157,7 +157,7 @@
   "consumerModules": [],
   "testFiles": {
     "owner": [
-      "src/renderer/src/pages/settings/org-skills/OrgSkillMarket.render.test.tsx",
+      "src/renderer/src/pages/settings/team-skills/TeamSkillMarket.render.test.tsx",
       "src/renderer/src/pages/settings/ConnectorAddForm.render.test.tsx",
       "src/renderer/src/pages/settings/ConnectorApprovalDialog.render.test.tsx",
       "src/renderer/src/pages/settings/ConnectorCredentialDialog.render.test.tsx",

@@ -117,7 +117,7 @@ export const reasonCatalog: Partial<Record<FailureReason, NoticePresentation>> =
   'configuration/lab-no-compatible-model': {
     ...noticeCatalog.configuration,
     titleKey: 'No compatible model',
-    descriptionKey: 'Lab has no models compatible with the current agent.'
+    descriptionKey: 'team has no models compatible with the current agent.'
   },
   'service/unavailable': noticeCatalog.service,
   'configuration/endpoint-invalid': {

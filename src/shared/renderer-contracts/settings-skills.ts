@@ -1,4 +1,4 @@
-import type { OrgSkillsRequest, OrgSkillsResponse, OrgSkillsResult } from '../org-skills'
+import type { TeamSkillsRequest, TeamSkillsResponse, TeamSkillsResult } from '../team-skills'
 // Ordered fragments keep the public registration order when capabilities interleave.
 import type {
   SavedSkillSource,
@@ -82,10 +82,10 @@ export const settingsExportSkillContracts = {
 
 export const settingsListSkillMarketplaceContracts = {
   'settings.organizationSkill': callable<
-    <Action extends OrgSkillsRequest>(
+    <Action extends TeamSkillsRequest>(
       request: Action,
       connection: string
-    ) => Promise<OrgSkillsResult<OrgSkillsResponse[Action['action']]>>
+    ) => Promise<TeamSkillsResult<TeamSkillsResponse[Action['action']]>>
   >()('settings', ['settings:organization-skill', ELECTRON], { optionalMember: true }),
   'settings.listSkillMarketplace': callable<
     (

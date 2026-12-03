@@ -1,3 +1,4 @@
+import { TEAM_PROVIDER_TYPE } from '../../shared/team'
 import { decodeProviderModels } from '../../shared/configured-provider-model'
 import { decodeLocalProviderModels } from '../../shared/local-provider-preset'
 import { codeBuddySiteForId } from '../../shared/codebuddy-subscription'
@@ -38,7 +39,7 @@ import {
   selectConfiguredModelId,
   supportsConfiguredProviderModelList
 } from '@aipoch/providers'
-import type { LabModelCapabilities } from '../../shared/lab'
+import type { TeamModelCapabilities } from '../../shared/team'
 import {
   isCustomReasoningEffortTransport,
   isReasoningEffortPresetSetting
@@ -80,7 +81,7 @@ const PROVIDER_TYPES = new Set<ProviderType>([
   'codex-isolated',
   'codebuddy-subscription',
   'xai-subscription',
-  'lab'
+  TEAM_PROVIDER_TYPE
 ])
 
 const VALIDATION_CATEGORIES = new Set<ValidationCategory>([
@@ -232,8 +233,8 @@ export const sanitizeProvider = (value: unknown): StoredProvider | undefined => 
   )
     provider.configRevision = value.configRevision
   const baseUrl = asString(value.baseUrl)
-  const labServerUrl = asString(value.labServerUrl)
-  const labCatalogToken = asString(value.labCatalogToken)
+  const teamServerUrl = asString(value.teamServerUrl)
+  const teamCatalogToken = asString(value.teamCatalogToken)
   const model = asString(value.model)
   if (type === 'official' && vendorId && configuredProviderConnectionKind(vendorId)) {
     const connection = resolveConfiguredProviderConnection(vendorId, value)
@@ -333,7 +334,7 @@ export const sanitizeProvider = (value: unknown): StoredProvider | undefined => 
     if (entries.length > 0) modelReasoningEfforts = Object.fromEntries(entries)
   }
 
-  // Per-model protocol declarations for app-managed heterogeneous catalogs (Lab). Only known
+  // Per-model protocol declarations for app-managed heterogeneous catalogs (Team). Only known
   // protocol ids and bounded keys/values are retained.
   let modelProtocols: Record<string, ModelProtocol[]> | undefined
   if (isRecord(value.modelProtocols)) {
@@ -352,7 +353,7 @@ export const sanitizeProvider = (value: unknown): StoredProvider | undefined => 
             .filter((entry): entry is ModelProtocol => entry !== undefined)
         )
       ]
-      if (protocols.length > 0 || type === 'lab') entries.push([modelId, protocols])
+      if (protocols.length > 0 || type === TEAM_PROVIDER_TYPE) entries.push([modelId, protocols])
       if (entries.length >= PROVIDER_RESOURCE_LIMITS.fetchedModels) break
     }
     if (entries.length > 0) modelProtocols = Object.fromEntries(entries)
@@ -375,10 +376,10 @@ export const sanitizeProvider = (value: unknown): StoredProvider | undefined => 
   }
 
   // Raw per-model capability documents are stored alongside the model catalog and narrowed by
-  // readLabModelCapabilities at consumption time. Key/value bounds prevent wildly malformed files.
-  let modelCapabilities: Record<string, LabModelCapabilities> | undefined
+  // readTeamModelCapabilities at consumption time. Key/value bounds prevent wildly malformed files.
+  let modelCapabilities: Record<string, TeamModelCapabilities> | undefined
   if (isRecord(value.modelCapabilities)) {
-    const entries: Array<[string, LabModelCapabilities]> = []
+    const entries: Array<[string, TeamModelCapabilities]> = []
     for (const [modelId, rawCapabilities] of Object.entries(value.modelCapabilities)) {
       if (
         !modelId ||
@@ -410,13 +411,13 @@ export const sanitizeProvider = (value: unknown): StoredProvider | undefined => 
   if (baseUrl && characterCount(baseUrl) <= PROVIDER_RESOURCE_LIMITS.baseUrlCharacters)
     provider.baseUrl = baseUrl
   if (
-    labServerUrl &&
-    characterCount(labServerUrl) <= PROVIDER_RESOURCE_LIMITS.baseUrlCharacters &&
-    type === 'lab'
+    teamServerUrl &&
+    characterCount(teamServerUrl) <= PROVIDER_RESOURCE_LIMITS.baseUrlCharacters &&
+    type === TEAM_PROVIDER_TYPE
   )
-    provider.labServerUrl = labServerUrl
-  if (labCatalogToken && labCatalogToken.length <= 128 && type === 'lab')
-    provider.labCatalogToken = labCatalogToken
+    provider.teamServerUrl = teamServerUrl
+  if (teamCatalogToken && teamCatalogToken.length <= 128 && type === TEAM_PROVIDER_TYPE)
+    provider.teamCatalogToken = teamCatalogToken
   if (
     !provider.model &&
     model &&
@@ -465,7 +466,7 @@ export const sanitizeProvider = (value: unknown): StoredProvider | undefined => 
   if (reasoningEffortTransport !== undefined && type === 'custom') {
     provider.reasoningEffortTransport = reasoningEffortTransport
   }
-  if (apiEndpoints.length > 0 || (type === 'lab' && Array.isArray(value.apiEndpoints)))
+  if (apiEndpoints.length > 0 || (type === TEAM_PROVIDER_TYPE && Array.isArray(value.apiEndpoints)))
     provider.apiEndpoints = apiEndpoints
   if (modelProtocols) provider.modelProtocols = modelProtocols
   if (modelCapabilities) provider.modelCapabilities = modelCapabilities

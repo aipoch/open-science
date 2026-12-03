@@ -104,10 +104,10 @@ type AdditionalSkillCatalogEntries =
     ) => readonly AdditionalSkillCatalogEntry[] | Promise<readonly AdditionalSkillCatalogEntry[]>)
 const log = createLogger('skills')
 
-export class OrgSkillHiddenFilesError extends Error {
+export class TeamSkillHiddenFilesError extends Error {
   constructor(readonly files: readonly string[]) {
     super('Skill contains hidden local files that would be deleted on replacement.')
-    this.name = 'OrgSkillHiddenFilesError'
+    this.name = 'TeamSkillHiddenFilesError'
   }
 }
 
@@ -858,10 +858,10 @@ class SkillCatalogModule {
     }
     if (!sourceDir) return
     const hidden = await findIgnoredLocalSkillPaths(sourceDir, signal)
-    if (hidden.length > 0) throw new OrgSkillHiddenFilesError(hidden)
+    if (hidden.length > 0) throw new TeamSkillHiddenFilesError(hidden)
   }
 
-  async previewOrganizationSkill(
+  async previewTeamSkill(
     pkg: SkillReleasePackage,
     policy: SkillReleasePolicy,
     signal: AbortSignal
@@ -887,7 +887,7 @@ class SkillCatalogModule {
     return { ...preview, ...impact }
   }
 
-  async installOrganizationSkill(
+  async installTeamSkill(
     pkg: SkillReleasePackage,
     policy: SkillReleasePolicy,
     signal: AbortSignal,

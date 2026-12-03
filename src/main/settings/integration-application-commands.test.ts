@@ -949,7 +949,7 @@ it('routes organization Skill commands through the desktop workflow with caller 
   for (const caller of [createWebCallerContext('browser'), createTaskCallerContext()]) {
     await expect(
       router.dispatcher.invoke(
-        settingsIntegrationApplicationCommands.organizationSkill,
+        settingsIntegrationApplicationCommands.teamSkill,
         invocation([request, connection] as const, caller)
       )
     ).rejects.toThrow('desktop app')
@@ -959,10 +959,10 @@ it('routes organization Skill commands through the desktop workflow with caller 
     createElectronCallerContext(1)
   )
   await router.dispatcher.invoke(
-    settingsIntegrationApplicationCommands.organizationSkill,
+    settingsIntegrationApplicationCommands.teamSkill,
     desktopInvocation
   )
-  expect(skillMethod('executeOrganizationSkill')).toHaveBeenCalledExactlyOnceWith(
+  expect(skillMethod('executeTeamSkill')).toHaveBeenCalledExactlyOnceWith(
     request,
     connection,
     desktopInvocation.callerLease.signal

@@ -10498,7 +10498,7 @@ describe('ConversationPanel unified failure notices', () => {
     expect(action('report')).toBeNull()
   })
 
-  it('routes a Lab model configuration failure to the Lab settings panel', () => {
+  it('routes a Team model configuration failure to the Team settings panel', () => {
     const openSettingsToPanel = vi.fn()
     useSettingsStore.setState({
       openSettingsToPanel,
@@ -10506,8 +10506,8 @@ describe('ConversationPanel unified failure notices', () => {
         {
           id: 'builtin-lab',
           type: 'lab',
-          name: 'Lab',
-          models: ['lab:research-default'],
+          name: 'team',
+          models: ['team:research-default'],
           supportsImageInput: false,
           hasKey: false,
           needsKey: false,
@@ -10529,13 +10529,13 @@ describe('ConversationPanel unified failure notices', () => {
       agentControls: {
         modelConfiguration: {
           providerId: 'builtin-lab',
-          model: 'lab:research-default',
+          model: 'team:research-default',
           reasoningEffort: 'default'
         }
       }
     })
     act(() => action('open-provider-settings')?.click())
-    expect(openSettingsToPanel).toHaveBeenCalledWith('lab')
+    expect(openSettingsToPanel).toHaveBeenCalledWith('team')
   })
 
   it('retries a service failure through the existing revision command and preserves the current draft', async () => {

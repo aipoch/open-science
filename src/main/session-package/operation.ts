@@ -1,4 +1,4 @@
-import type { OrgCaseUploadMetadata } from '../../shared/org-cases'
+import type { TeamCaseUploadMetadata } from '../../shared/team-cases'
 import { ApplicationCommandError } from '../../shared/application-command-contract'
 import type { PackageFileSelection } from '../../shared/session-package'
 import { randomUUID } from 'node:crypto'
@@ -47,7 +47,7 @@ export class SessionPackageOperation {
   private importQueueFull = false
   private browserTransfers: BrowserPackageTransfer[] = []
   private selection?: (selection: PackageFileSelection) => void
-  private selectedUploadTarget?: OrgCaseUploadMetadata
+  private selectedUploadTarget?: TeamCaseUploadMetadata
   private lastProgressAt = 0
   private completion: Promise<unknown> = Promise.resolve()
   async close(): Promise<void> {
@@ -298,7 +298,7 @@ export class SessionPackageOperation {
     return pending
   }
 
-  get uploadTarget(): OrgCaseUploadMetadata | undefined {
+  get uploadTarget(): TeamCaseUploadMetadata | undefined {
     return this.selectedUploadTarget ? { ...this.selectedUploadTarget } : undefined
   }
 

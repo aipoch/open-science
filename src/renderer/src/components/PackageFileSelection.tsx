@@ -25,13 +25,13 @@ import {
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { usePackageOperationStore } from '@/stores/package-operation-store'
 import {
-  ORG_CASE_DESCRIPTION_MAX_LENGTH,
-  ORG_CASE_NAME_MAX_LENGTH,
-  clampOrgCaseName,
-  orgCaseUploadMetadataSchema,
+  TEAM_CASE_DESCRIPTION_MAX_LENGTH,
+  TEAM_CASE_NAME_MAX_LENGTH,
+  clampTeamCaseName,
+  teamCaseUploadMetadataSchema,
   unicodeCharacterLength,
-  type OrgCaseUploadMetadata
-} from '../../../shared/org-cases'
+  type TeamCaseUploadMetadata
+} from '../../../shared/team-cases'
 import type {
   PackageSelectableFile,
   PackageSelectionSummary
@@ -49,9 +49,9 @@ export const PackageFileSelection = ({
   files,
   summary,
   defaultTitle,
-  canUploadToOrg = false,
-  initialOrgCase,
-  openOrgCaseByDefault = false,
+  canUploadToTeam = false,
+  initialTeamCase,
+  openTeamCaseByDefault = false,
   onSelect,
   onCancel,
   notice,
@@ -60,14 +60,14 @@ export const PackageFileSelection = ({
   files: PackageSelectableFile[]
   summary?: PackageSelectionSummary
   defaultTitle?: string
-  canUploadToOrg?: boolean
-  initialOrgCase?: { name: string; description: string } | null
-  openOrgCaseByDefault?: boolean
+  canUploadToTeam?: boolean
+  initialTeamCase?: { name: string; description: string } | null
+  openTeamCaseByDefault?: boolean
   onSelect: (
     excludedStorageKeys: string[],
     includePdfNotes?: boolean,
     includeResearchFilms?: boolean,
-    uploadTarget?: OrgCaseUploadMetadata
+    uploadTarget?: TeamCaseUploadMetadata
   ) => void
   onCancel: () => void
   notice?: React.ReactNode
@@ -78,13 +78,15 @@ export const PackageFileSelection = ({
   const retainedFilesId = useId()
   const caseNameId = useId()
   const caseDescriptionId = useId()
-  const orgPanelRef = useRef<HTMLElement>(null)
+  const teamPanelRef = useRef<HTMLElement>(null)
   const caseNameInputRef = useRef<HTMLInputElement>(null)
   const focusFrameRef = useRef<number | null>(null)
-  const defaultCaseName = clampOrgCaseName(defaultTitle, t('Session'))
-  const [orgCaseOpen, setOrgCaseOpen] = useState(Boolean(canUploadToOrg && openOrgCaseByDefault))
-  const [caseName, setCaseName] = useState(initialOrgCase?.name ?? defaultCaseName)
-  const [caseDescription, setCaseDescription] = useState(initialOrgCase?.description ?? '')
+  const defaultCaseName = clampTeamCaseName(defaultTitle, t('Session'))
+  const [teamCaseOpen, setTeamCaseOpen] = useState(
+    Boolean(canUploadToTeam && openTeamCaseByDefault)
+  )
+  const [caseName, setCaseName] = useState(initialTeamCase?.name ?? defaultCaseName)
+  const [caseDescription, setCaseDescription] = useState(initialTeamCase?.description ?? '')
   const [uploadValidationError, setUploadValidationError] = useState<string>()
   const [showRetainedFiles, setShowRetainedFiles] = useState(false)
   const { excludedStorageKeys, selectionPreset, threshold, setThreshold } =
@@ -253,24 +255,24 @@ export const PackageFileSelection = ({
   )
   const nameLength = unicodeCharacterLength(caseName.trim())
   const descriptionLength = unicodeCharacterLength(caseDescription.trim())
-  const validateOrgCase = (): OrgCaseUploadMetadata | null => {
-    const parsed = orgCaseUploadMetadataSchema.safeParse({
+  const validateTeamCase = (): TeamCaseUploadMetadata | null => {
+    const parsed = teamCaseUploadMetadataSchema.safeParse({
       name: caseName,
       description: caseDescription
     })
     if (!parsed.success) {
       if (!caseName.trim()) {
         setUploadValidationError(t('Enter a case name.'))
-      } else if (nameLength > ORG_CASE_NAME_MAX_LENGTH) {
+      } else if (nameLength > TEAM_CASE_NAME_MAX_LENGTH) {
         setUploadValidationError(
           t('Case name must be {{limit}} characters or fewer.', {
-            limit: ORG_CASE_NAME_MAX_LENGTH
+            limit: TEAM_CASE_NAME_MAX_LENGTH
           })
         )
-      } else if (descriptionLength > ORG_CASE_DESCRIPTION_MAX_LENGTH) {
+      } else if (descriptionLength > TEAM_CASE_DESCRIPTION_MAX_LENGTH) {
         setUploadValidationError(
           t('Case description must be {{limit}} characters or fewer.', {
-            limit: ORG_CASE_DESCRIPTION_MAX_LENGTH
+            limit: TEAM_CASE_DESCRIPTION_MAX_LENGTH
           })
         )
       } else {
@@ -281,22 +283,22 @@ export const PackageFileSelection = ({
     setUploadValidationError(undefined)
     return parsed.data
   }
-  const handleOrgUploadClick = (): void => {
-    if (requiredOversized || !canUploadToOrg) return
-    if (!orgCaseOpen) {
+  const handleTeamUploadClick = (): void => {
+    if (requiredOversized || !canUploadToTeam) return
+    if (!teamCaseOpen) {
       if (!caseName.trim()) setCaseName(defaultCaseName)
-      setOrgCaseOpen(true)
+      setTeamCaseOpen(true)
       setUploadValidationError(undefined)
       if (focusFrameRef.current !== null) cancelAnimationFrame(focusFrameRef.current)
       focusFrameRef.current = requestAnimationFrame(() => {
         focusFrameRef.current = null
-        orgPanelRef.current?.scrollIntoView?.({ block: 'nearest' })
+        teamPanelRef.current?.scrollIntoView?.({ block: 'nearest' })
         caseNameInputRef.current?.focus()
         caseNameInputRef.current?.select()
       })
       return
     }
-    const metadata = validateOrgCase()
+    const metadata = validateTeamCase()
     if (!metadata) {
       caseNameInputRef.current?.focus()
       return
@@ -858,19 +860,17 @@ export const PackageFileSelection = ({
               )}
             </label>
           ) : null}
-          {canUploadToOrg && orgCaseOpen ? (
+          {canUploadToTeam && teamCaseOpen ? (
             <section
-              ref={orgPanelRef}
-              aria-label={t('Organization case details')}
+              ref={teamPanelRef}
+              aria-label={t('team case details')}
               className="space-y-3 rounded-lg border border-border bg-muted/30 p-3.5"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="space-y-0.5">
-                  <p className="text-sm font-medium text-foreground">
-                    {t('Upload to organization')}
-                  </p>
+                  <p className="text-sm font-medium text-foreground">{t('Upload to team')}</p>
                   <p className="text-xs text-muted-foreground">
-                    {t('Share directly with your Lab organization without saving locally.')}
+                    {t('Share directly with your team without saving locally.')}
                   </p>
                 </div>
                 <Button
@@ -878,7 +878,7 @@ export const PackageFileSelection = ({
                   variant="ghost"
                   size="sm"
                   onClick={() => {
-                    setOrgCaseOpen(false)
+                    setTeamCaseOpen(false)
                     setUploadValidationError(undefined)
                   }}
                 >
@@ -891,9 +891,9 @@ export const PackageFileSelection = ({
                     {t('Case name')}
                   </Label>
                   <span
-                    className={`text-xs tabular-nums ${nameLength > ORG_CASE_NAME_MAX_LENGTH ? 'text-status-failure-foreground dark:text-status-failure-dark-foreground' : 'text-muted-foreground'}`}
+                    className={`text-xs tabular-nums ${nameLength > TEAM_CASE_NAME_MAX_LENGTH ? 'text-status-failure-foreground dark:text-status-failure-dark-foreground' : 'text-muted-foreground'}`}
                   >
-                    {`${nameLength} / ${ORG_CASE_NAME_MAX_LENGTH}`}
+                    {`${nameLength} / ${TEAM_CASE_NAME_MAX_LENGTH}`}
                   </span>
                 </div>
                 <Input
@@ -903,7 +903,7 @@ export const PackageFileSelection = ({
                   placeholder={defaultCaseName}
                   aria-invalid={
                     uploadValidationError &&
-                    (!caseName.trim() || nameLength > ORG_CASE_NAME_MAX_LENGTH)
+                    (!caseName.trim() || nameLength > TEAM_CASE_NAME_MAX_LENGTH)
                       ? true
                       : undefined
                   }
@@ -914,7 +914,7 @@ export const PackageFileSelection = ({
                   onKeyDown={(event) => {
                     if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
                       event.preventDefault()
-                      handleOrgUploadClick()
+                      handleTeamUploadClick()
                     }
                   }}
                 />
@@ -925,9 +925,9 @@ export const PackageFileSelection = ({
                     {t('Description (optional)')}
                   </Label>
                   <span
-                    className={`text-xs tabular-nums ${descriptionLength > ORG_CASE_DESCRIPTION_MAX_LENGTH ? 'text-status-failure-foreground dark:text-status-failure-dark-foreground' : 'text-muted-foreground'}`}
+                    className={`text-xs tabular-nums ${descriptionLength > TEAM_CASE_DESCRIPTION_MAX_LENGTH ? 'text-status-failure-foreground dark:text-status-failure-dark-foreground' : 'text-muted-foreground'}`}
                   >
-                    {`${descriptionLength} / ${ORG_CASE_DESCRIPTION_MAX_LENGTH}`}
+                    {`${descriptionLength} / ${TEAM_CASE_DESCRIPTION_MAX_LENGTH}`}
                   </span>
                 </div>
                 <Textarea
@@ -936,7 +936,7 @@ export const PackageFileSelection = ({
                   value={caseDescription}
                   placeholder={t('Add optional context or notes for teammates…')}
                   aria-invalid={
-                    uploadValidationError && descriptionLength > ORG_CASE_DESCRIPTION_MAX_LENGTH
+                    uploadValidationError && descriptionLength > TEAM_CASE_DESCRIPTION_MAX_LENGTH
                       ? true
                       : undefined
                   }
@@ -962,18 +962,18 @@ export const PackageFileSelection = ({
         <Button variant="ghost" className={dialogCancelButtonClassName} onClick={onCancel}>
           {t('Cancel')}
         </Button>
-        {canUploadToOrg ? (
+        {canUploadToTeam ? (
           <Button
-            variant={orgCaseOpen ? 'default' : 'outline'}
+            variant={teamCaseOpen ? 'default' : 'outline'}
             disabled={requiredOversized}
-            onClick={handleOrgUploadClick}
+            onClick={handleTeamUploadClick}
           >
             <Upload className="size-4" aria-hidden="true" />
-            {orgCaseOpen ? t('Confirm and upload') : t('Export and upload')}
+            {teamCaseOpen ? t('Confirm and upload') : t('Export and upload')}
           </Button>
         ) : null}
         <Button
-          variant={canUploadToOrg && orgCaseOpen ? 'outline' : 'default'}
+          variant={canUploadToTeam && teamCaseOpen ? 'outline' : 'default'}
           disabled={requiredOversized}
           onClick={() => onSelect([...excluded], includePdfNotes, includeResearchFilms)}
         >

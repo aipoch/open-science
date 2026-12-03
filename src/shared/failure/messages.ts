@@ -54,8 +54,8 @@ export const CLAUDE_EXECUTABLE_MISSING_MESSAGE =
 export const CODEX_BRIDGE_UNSUPPORTED_MESSAGE =
   'The active model is not supported over the Codex Chat Completions bridge. Pick another model in Settings → Model.'
 
-export const LAB_NO_COMPATIBLE_MODEL_MESSAGE =
-  'Lab has no models compatible with the current agent.'
+export const TEAM_NO_COMPATIBLE_MODEL_MESSAGE =
+  'team has no models compatible with the current agent.'
 
 export const CONFIGURED_MODEL_UNAVAILABLE_PREFIX =
   'The configured model is no longer available from provider'
