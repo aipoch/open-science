@@ -1845,6 +1845,7 @@
         "src/main/literature/pdf-structure/owner.ts",
         "src/main/literature/pdf-structure/reader.ts",
         "src/main/literature/pdf-structure/source.ts",
+        "src/main/literature/pdf-structure/staging.ts",
         "src/main/literature/response-page.ts",
         "src/main/literature/session-pdf-source-resolver.ts",
         "src/main/literature/transact.ts",
