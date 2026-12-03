@@ -4,6 +4,7 @@ import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../shared/web-event-connection'
 import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../shared/web-caller-location'
 // @vitest-environment jsdom
+import { fireEvent, getByRole, queryByRole, queryByText } from '@testing-library/dom'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -267,6 +268,70 @@ it('offers full and compact export without exposing customization and preserves 
   })
   await act(async () => preset('Full export').click())
   expect(usePackageOperationStore.getState().excludedStorageKeys).toEqual([])
+})
+
+it('keeps the attachment editor independent of file customization and preserves its draft', async () => {
+  const operation: PackageOperationSnapshot = {
+    ...snapshot,
+    packageAttachmentDraft: {
+      baseRevision: 0,
+      categories: [{ id: 'cat_data', name: 'Data' }],
+      files: []
+    },
+    summary: {
+      metadataBytes: 0,
+      retainedFiles: [],
+      packageAttachments: { index: null, readOnly: false }
+    }
+  }
+  const packageOperation = vi.fn(async () => operation)
+  vi.stubGlobal('api', {
+    sessions: { packageOperation, onPackageOperation: () => () => undefined }
+  })
+  usePackageOperationStore.getState().receive(operation)
+  await act(async () => root.render(<SessionPackageOperation />))
+
+  const attachments = getByRole(document.body, 'button', { name: /Attachments \(optional\)/ })
+  const editor = (): HTMLTextAreaElement =>
+    getByRole(document.body, 'textbox', { name: 'attachment.md' }) as HTMLTextAreaElement
+  expect(attachments.getAttribute('aria-expanded')).toBe('false')
+  act(() => attachments.click())
+  expect(attachments.getAttribute('aria-expanded')).toBe('true')
+  expect(queryByText(document.body, 'Uncategorized', { exact: true })).toBeNull()
+  const category = getByRole(document.body, 'button', { name: /^Data$/ })
+  act(() => category.click())
+  expect(category.getAttribute('aria-expanded')).toBe('false')
+  act(() => category.click())
+  expect(queryByRole(document.body, 'textbox', { name: 'Rename category' })).toBeNull()
+  act(() => getByRole(document.body, 'button', { name: 'Rename category' }).click())
+  expect(
+    (getByRole(document.body, 'textbox', { name: 'Rename category' }) as HTMLInputElement).value
+  ).toBe('Data')
+  const resize = getByRole(document.body, 'separator', { name: 'Resize attachments panel' })
+  const initialHeight = Number(resize.getAttribute('aria-valuenow'))
+  act(() => fireEvent.keyDown(resize, { key: 'ArrowDown' }))
+  const expandedHeight = Number(resize.getAttribute('aria-valuenow'))
+  expect(expandedHeight).toBeGreaterThan(initialHeight)
+  await act(async () => fireEvent.change(editor(), { target: { value: '**Methods**' } }))
+  const source = getByRole(document.body, 'radio', { name: 'Source', checked: true })
+  const preview = getByRole(document.body, 'radio', { name: 'Preview', checked: false })
+  act(() => preview.click())
+  expect(preview.getAttribute('aria-checked')).toBe('true')
+  expect(getByRole(document.body, 'region', { name: 'Preview' }).textContent).toBe('Methods')
+  act(() => source.click())
+  expect(source.getAttribute('aria-checked')).toBe('true')
+  act(() => attachments.click())
+  expect(attachments.getAttribute('aria-expanded')).toBe('false')
+  act(() => button('Customize contents').click())
+  expect(attachments.getAttribute('aria-expanded')).toBe('false')
+  act(() => attachments.click())
+  expect(editor().value).toBe('**Methods**')
+  expect(resize.getAttribute('aria-valuenow')).toBe(String(expandedHeight))
+  expect(packageOperation).toHaveBeenCalledWith({
+    action: 'update-attachment-draft',
+    operationId: operation.id,
+    draft: expect.objectContaining({ markdown: '**Methods**' })
+  })
 })
 
 it('does not label an oversized exclusion as full export and blocks oversized required evidence', async () => {

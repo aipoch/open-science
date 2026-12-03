@@ -835,6 +835,8 @@ export const SessionPackageOperation = ({
     }
   }
   const selecting = operation.state === 'awaiting-selection' && !operation.sensitiveExportReview
+  const editingAttachments =
+    selecting && operation.kind === 'export' && Boolean(operation.summary?.packageAttachments)
   const OperationIcon =
     operation.state === 'succeeded' ? Check : waiting ? Clock3 : busy ? LoaderCircle : PackageOpen
   const respond = async (request: PackageOperationRequest): Promise<void> => {
@@ -1108,6 +1110,14 @@ export const SessionPackageOperation = ({
         <Dialog.Portal>
           <Dialog.Overlay className={dialogOverlayClassName} />
           <Dialog.Content
+            onEscapeKeyDown={(event) => {
+              if (
+                event.target instanceof HTMLElement &&
+                event.target.hasAttribute('data-attachment-category-editor')
+              ) {
+                event.preventDefault()
+              }
+            }}
             onOpenAutoFocus={(event) => {
               // Start at the task context; focusing the close control would open its tooltip.
               event.preventDefault()
@@ -1117,7 +1127,11 @@ export const SessionPackageOperation = ({
               'flex flex-col overflow-hidden p-0',
               operation.kind === 'fork'
                 ? 'max-h-[min(85svh,800px,var(--windows-content-max-height))] w-[min(560px,calc(100vw-2rem))]'
-                : '[--workflow-dialog-max-height:min(85svh,640px,var(--windows-content-max-height))] top-[calc(var(--windows-content-center-y)-var(--workflow-dialog-max-height)/2)] max-h-[var(--workflow-dialog-max-height)] w-[min(640px,calc(100vw-2rem))] -translate-y-0 transition-[height] duration-[220ms] ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none'
+                : 'top-[calc(var(--windows-content-center-y)-var(--workflow-dialog-max-height)/2)] max-h-[var(--workflow-dialog-max-height)] -translate-y-0 transition-[height] duration-[220ms] ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none',
+              editingAttachments
+                ? '[--workflow-dialog-max-height:min(88svh,800px,var(--windows-content-max-height))] w-[min(1000px,calc(100vw-2rem))]'
+                : operation.kind !== 'fork' &&
+                    '[--workflow-dialog-max-height:min(85svh,640px,var(--windows-content-max-height))] w-[min(640px,calc(100vw-2rem))]'
             )}
           >
             <WorkflowDialogLayout

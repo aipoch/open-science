@@ -16,8 +16,11 @@ const SelectValue = SelectPrimitive.Value
 function SelectTrigger({
   className,
   children,
+  indicator = <ChevronDown className="size-4 shrink-0 opacity-60" aria-hidden="true" />,
   ...props
-}: React.ComponentProps<typeof SelectPrimitive.Trigger>): React.JSX.Element {
+}: React.ComponentProps<typeof SelectPrimitive.Trigger> & {
+  indicator?: React.ReactElement
+}): React.JSX.Element {
   return (
     <SelectPrimitive.Trigger
       data-slot="select-trigger"
@@ -28,9 +31,7 @@ function SelectTrigger({
       {...props}
     >
       {children}
-      <SelectPrimitive.Icon asChild>
-        <ChevronDown className="size-4 shrink-0 opacity-60" aria-hidden="true" />
-      </SelectPrimitive.Icon>
+      <SelectPrimitive.Icon asChild>{indicator}</SelectPrimitive.Icon>
     </SelectPrimitive.Trigger>
   )
 }

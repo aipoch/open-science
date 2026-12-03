@@ -916,6 +916,7 @@ test('commits supplemental files and Markdown only after confirming the package 
     updatedAt: 1
   })
   await app.configureSessionPackageDialogs()
+  await page.setViewportSize({ width: 1200, height: 800 })
   await page.evaluate(
     ({ projectId, sessionId }) => {
       void window.api.sessions.exportPackage({ projectId, sessionId })
@@ -924,13 +925,211 @@ test('commits supplemental files and Markdown only after confirming the package 
   )
   const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
   await expect(dialog).toBeVisible()
-  await dialog.locator('textarea').first().fill('Supplemental methods')
-  await dialog.locator('input[type=file]').setInputFiles({
-    name: 'measurements.csv',
-    mimeType: 'text/csv',
-    buffer: Buffer.from('value\n42')
+  const attachments = dialog.getByRole('button', { name: /^Attachments \(optional\)/ })
+  const editor = dialog.getByRole('textbox', { name: 'attachment.md', exact: true })
+  const upload = dialog.getByRole('button', { name: 'Upload files', exact: true })
+  const source = dialog.getByRole('radio', { name: 'Source', exact: true })
+  const preview = dialog.getByRole('radio', { name: 'Preview', exact: true })
+  const resize = dialog.getByRole('separator', { name: 'Resize attachments panel' })
+  await expect(attachments).toHaveAttribute('aria-expanded', 'false')
+  await expect(editor).toBeHidden()
+  await expect(resize).toBeHidden()
+  await attachments.click()
+  await expect(source).toBeChecked()
+  await expect
+    .poll(
+      () =>
+        dialog.evaluate((panel) => {
+          const body = panel.querySelector<HTMLElement>('[data-workflow-body]')!
+          const limit = parseFloat(getComputedStyle(panel).maxHeight)
+          return Math.max(
+            Math.abs(limit - panel.getBoundingClientRect().height),
+            body.scrollHeight - body.clientHeight
+          )
+        }),
+      { timeout: 5000 }
+    )
+    .toBeLessThanOrEqual(1)
+  const sectionBorder = await attachments.evaluate(
+    (button) => getComputedStyle(button.closest('section')!).borderBottomColor
+  )
+  await expect(attachments).toHaveCSS('border-bottom-color', sectionBorder)
+  await editor.hover()
+  await expect(attachments).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await attachments.hover()
+  await expect(attachments).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await expect(attachments).toHaveCSS('background-clip', 'border-box')
+  await expect(editor).toHaveCSS('border-top-width', '0px')
+  const viewSwitch = dialog.getByRole('radiogroup', { name: 'attachment.md', exact: true })
+  await expect(viewSwitch).toHaveCSS('border-top-width', '0px')
+  const switchBounds = (await viewSwitch.boundingBox())!
+  const sourceBounds = (await source.boundingBox())!
+  const editorBounds = (await editor.boundingBox())!
+  const uploadBounds = (await upload.boundingBox())!
+  const previewBounds = (await preview.boundingBox())!
+  expect(sourceBounds.x).toBe(switchBounds.x)
+  expect(sourceBounds.y).toBe(switchBounds.y)
+  expect(sourceBounds.height).toBe(switchBounds.height)
+  expect(previewBounds.x + previewBounds.width).toBe(switchBounds.x + switchBounds.width)
+  expect(uploadBounds.x).toBeGreaterThan(editorBounds.x + editorBounds.width)
+  expect(previewBounds.y + previewBounds.height).toBeLessThan(editorBounds.y)
+  const dragResizeHandle = async (distance: number): Promise<void> => {
+    await resize.hover()
+    const handleBounds = (await resize.boundingBox())!
+    const x = handleBounds.x + handleBounds.width / 2
+    const y = handleBounds.y + handleBounds.height / 2
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x, y + distance, { steps: 7 })
+  }
+  await resize.scrollIntoViewIfNeeded()
+  await dragResizeHandle(56)
+  await page.mouse.up()
+  await expect.poll(async () => (await editor.boundingBox())!.height).toBe(editorBounds.height + 56)
+  await page.setViewportSize({ width: 1200, height: 620 })
+  const scrollBody = dialog.locator('[data-workflow-body]')
+  await scrollBody.evaluate((body) => {
+    body.scrollTop = body.scrollHeight
   })
-  await expect(dialog.getByText('Pending export')).toBeVisible()
+  await resize.scrollIntoViewIfNeeded()
+  const scrollBeforeResize = await scrollBody.evaluate((body) => body.scrollTop)
+  await dragResizeHandle(48)
+  try {
+    await expect
+      .poll(() => scrollBody.evaluate((body) => body.scrollTop), { timeout: 5000 })
+      .toBeGreaterThan(scrollBeforeResize)
+  } finally {
+    await page.mouse.up()
+  }
+  await page.setViewportSize({ width: 1200, height: 800 })
+  await editor.fill('Supplemental methods')
+  await attachments.click()
+  await expect(editor).toBeHidden()
+  await attachments.click()
+  await expect(editor).toHaveValue('Supplemental methods')
+  await dialog.getByRole('button', { name: 'Help for attachment.md' }).hover()
+  await expect(page.getByRole('tooltip')).toContainText('describe the supplemental materials')
+  await preview.click()
+  await expect(preview).toBeChecked()
+  await expect(dialog.getByRole('region', { name: 'Preview' })).toContainText(
+    'Supplemental methods'
+  )
+  await source.click()
+  await expect(source).toBeChecked()
+  await expect(editor).toHaveValue('Supplemental methods')
+  await upload.hover()
+  await expect(page.getByRole('tooltip')).toContainText('Each folder name becomes a category name')
+  await dialog.getByRole('button', { name: 'New category', exact: true }).click()
+  await page.getByRole('textbox', { name: 'Category', exact: true }).fill('Data')
+  await page.getByRole('button', { name: 'Create', exact: true }).click()
+  const categoryEditor = dialog.getByRole('textbox', { name: 'Rename category' })
+  const renameCategory = dialog.getByRole('button', { name: 'Rename category' })
+  await expect(categoryEditor).toHaveCount(0)
+  await renameCategory.click()
+  await expect(categoryEditor).toBeFocused()
+  await categoryEditor.fill('Discarded name')
+  await categoryEditor.press('Escape')
+  await expect(categoryEditor).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: 'Data', exact: true })).toBeVisible()
+  await renameCategory.click()
+  await categoryEditor.fill('Measurements')
+  await categoryEditor.press('Enter')
+  await expect(categoryEditor).toHaveCount(0)
+  const category = dialog.getByRole('button', { name: 'Measurements', exact: true })
+  await expect(category).toBeVisible()
+  const deleteCategory = dialog.getByRole('button', { name: 'Delete category', exact: true })
+  const destructiveColor = await deleteCategory.evaluate((button) => {
+    const reference = document.createElement('span')
+    reference.style.color = 'var(--destructive)'
+    button.append(reference)
+    const color = getComputedStyle(reference).color
+    reference.remove()
+    return color
+  })
+  await deleteCategory.hover()
+  await expect(deleteCategory).toHaveCSS('color', destructiveColor)
+  await expect(page.getByRole('tooltip')).toHaveText('Delete category')
+  await deleteCategory.click()
+  const deleteCategoryConfirmation = page.getByRole('dialog', { name: 'Delete “Measurements”?' })
+  await deleteCategoryConfirmation.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(category).toBeVisible()
+  const chooserPromise = page.waitForEvent('filechooser')
+  await upload.click()
+  await (
+    await chooserPromise
+  ).setFiles([
+    {
+      name: 'measurements.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from('value\n42')
+    },
+    {
+      name: 'discard.unknown',
+      mimeType: 'application/octet-stream',
+      buffer: Buffer.from('value\n0')
+    }
+  ])
+  const removeFile = dialog.getByRole('button', { name: 'Remove attachment discard.unknown' })
+  await expect(removeFile).toBeEnabled()
+  await expect(dialog.locator('svg.lucide-file')).toBeVisible()
+  await removeFile.click()
+  const removeFileConfirmation = page.getByRole('dialog', { name: 'Remove “discard.unknown”?' })
+  await expect(removeFileConfirmation).toBeVisible()
+  await removeFileConfirmation.getByRole('button', { name: 'Remove', exact: true }).click()
+  await expect(removeFile).toHaveCount(0)
+  await expect(dialog.getByTitle('measurements.csv', { exact: true })).toHaveText(
+    'measurements.csv'
+  )
+  await expect(dialog.getByText('8 B', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('CSV', { exact: true })).toBeVisible()
+  await expect(dialog.locator('svg.lucide-file-spreadsheet')).toBeVisible()
+  await expect(dialog.getByText('Ready', { exact: true })).toBeVisible()
+  await expect(dialog.getByText('Uncategorized', { exact: true })).toHaveCount(0)
+  const moveCategory = dialog.getByRole('combobox', { name: 'Move to category', exact: true })
+  await expect(moveCategory).toHaveCount(0)
+  await page.evaluate(() => {
+    const setDragImage = DataTransfer.prototype.setDragImage
+    DataTransfer.prototype.setDragImage = function (image, x, y) {
+      if (this.types.includes('application/x-package-attachment')) {
+        document.documentElement.dataset.attachmentDragClip = getComputedStyle(image).clipPath
+      }
+      setDragImage.call(this, image, x, y)
+    }
+  })
+  const fileName = dialog.getByTitle('measurements.csv', { exact: true })
+  await fileName.locator('xpath=ancestor::*[@draggable="true"][1]').dragTo(category)
+  await expect(page.locator('html')).toHaveAttribute(
+    'data-attachment-drag-clip',
+    /^inset\(0px round [1-9]/
+  )
+  const categoryFiles = dialog.locator(`[id="${await category.getAttribute('aria-controls')}"]`)
+  await expect(categoryFiles.getByTitle('measurements.csv', { exact: true })).toBeVisible()
+  await expect(moveCategory).toHaveText('')
+  await expect(moveCategory.locator('svg.lucide-folder-input')).toBeVisible()
+  await expect(moveCategory.locator('svg')).toHaveCount(1)
+  await fileName.hover()
+  await expect(moveCategory).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await moveCategory.hover()
+  await expect(moveCategory).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await expect(moveCategory).toHaveCSS('border-top-width', '0px')
+  await expect(
+    dialog.getByRole('button', { name: 'Remove attachment measurements.csv' })
+  ).toHaveCSS('border-top-width', '0px')
+  await expect(categoryFiles).toHaveCSS('border-inline-start-width', '1px')
+  await category.click()
+  await expect(moveCategory).toBeHidden()
+  await category.click()
+  await expect(moveCategory).toBeVisible()
+  await moveCategory.click()
+  await expect(
+    page.getByRole('option', { name: 'Measurements', exact: true, selected: true })
+  ).toBeVisible()
+  await page.getByRole('option', { name: 'Uncategorized', exact: true }).click()
+  await expect(moveCategory).toHaveCount(0)
+  await expect(fileName).toBeVisible()
+  await deleteCategory.click()
+  await deleteCategoryConfirmation.getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(category).toHaveCount(0)
   await dialog.locator('input[type=file]').setInputFiles({
     name: 'measurements.csv',
     mimeType: 'text/csv',
@@ -1020,6 +1219,7 @@ test('pages through a large pending Markdown attachment and preserves the bytes 
     { projectId, sessionId }
   )
   const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
+  await dialog.getByRole('button', { name: /^Attachments \(optional\)/ }).click()
   const pageBytes = 64 * 1024
   const original = 'a'.repeat(pageBytes - 1) + '界' + 'b'.repeat(600000)
   await dialog.locator('input[type=file]').setInputFiles({
