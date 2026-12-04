@@ -280,6 +280,7 @@
         "src/main/second-instance-router.ts",
         "src/main/session-package/materialize.ts",
         "src/main/bounded-file-io.ts",
+        "src/main/managed-file-versions/version-file-operator.ts",
         "src/main/literature/pdf-structure/engine.ts",
         "src/main/local-rpc-transport.ts",
         "packages/notebook-code-risk/src/index.ts",
