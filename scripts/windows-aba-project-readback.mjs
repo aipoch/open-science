@@ -2,8 +2,9 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
-import { join } from 'node:path'
+import { execFile } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { OpenScienceClient } from '../packages/open-science/index.mjs'
 
 const versions = ['1.4.1', '1.4.2', '1.4.1']
@@ -27,15 +28,12 @@ export async function verifyAbaProject({ endpoint, auth, configRoot, installDire
     fixture = { id: project.id, name, description }
   }
   assert.equal(configRoot.toLowerCase(), firstRoot.toLowerCase())
-  const backendRequire = createRequire(
-    join(installDirectory, 'resources', 'backend', 'package.json')
+  // Windows keeps a native DLL mapped until its host exits. Finish the probe before updating.
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    [fileURLToPath(new URL('./windows-aba-decode-image.mjs', import.meta.url)), installDirectory],
+    { timeout: 30000, windowsHide: true }
   )
-  const sharp = backendRequire('sharp')
-  const pixel = Buffer.from([8, 24, 150])
-  const png = await sharp(pixel, { raw: { width: 1, height: 1, channels: 3 } })
-    .png()
-    .toBuffer()
-  assert.deepEqual(await sharp(png).removeAlpha().toColourspace('srgb').raw().toBuffer(), pixel)
   const projects = await client.listProjects()
   const matches = projects.filter((project) => project.id === fixture.id)
   assert.equal(matches.length, 1)
@@ -45,7 +43,7 @@ export async function verifyAbaProject({ endpoint, auth, configRoot, installDire
     phase: ['baseline', 'upgrade', 'rollback'][phase],
     version,
     configRoot,
-    decoderVersion: sharp.versions.sharp,
+    decoderVersion: stdout.trim(),
     id,
     name,
     description
