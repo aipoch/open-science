@@ -1,3 +1,4 @@
+import { addPackageAttachmentToChat } from './project-file-mention-transfer'
 import { PdfExportProvider } from './pdf-annotations/PdfExportProvider'
 import { useVersionHistoryPages } from './use-version-history-pages'
 import { VersionHistoryLoadButton } from './VersionHistoryLoadButton'
@@ -110,6 +111,7 @@ import { usePreviewActions } from './preview-actions/preview-action-hooks'
 import {
   LOCAL_PREVIEW_MENU_RECIPE,
   MANAGED_PDF_PREVIEW_MENU_RECIPE,
+  PACKAGE_ATTACHMENT_PREVIEW_MENU_RECIPE,
   MANAGED_PREVIEW_MENU_RECIPE,
   PREVIEW_CAPABILITY_CATALOG,
   shouldHandlePreviewContextMenu,
@@ -538,24 +540,26 @@ const PreviewFileHeader = ({
                   </Tooltip>
                 </TooltipProvider>
               ) : null}
-              <ManagedFileDownloadButton
-                source={item.source ?? 'artifact'}
-                path={item.path}
-                versionId={item.selectedVersionId}
-                {...(item.projectId && item.managedFileId
-                  ? {
-                      projectId: item.projectId,
-                      fileId: item.managedFileId,
-                      ...(downloadVersionContext ??
-                        (item.selectedVersionId ? { versionId: item.selectedVersionId } : {}))
-                    }
-                  : {})}
-                suggestedName={item.name}
-                download={managedDownload}
-                downloadSelectedVersion={Boolean(imageEditorVersionId)}
-                tone="strong"
-                className="bg-transparent shadow-none"
-              />
+              {item.source !== 'packageAttachment' && (
+                <ManagedFileDownloadButton
+                  source={item.source ?? 'artifact'}
+                  path={item.path}
+                  versionId={item.selectedVersionId}
+                  {...(item.projectId && item.managedFileId
+                    ? {
+                        projectId: item.projectId,
+                        fileId: item.managedFileId,
+                        ...(downloadVersionContext ??
+                          (item.selectedVersionId ? { versionId: item.selectedVersionId } : {}))
+                      }
+                    : {})}
+                  suggestedName={item.name}
+                  download={managedDownload}
+                  downloadSelectedVersion={Boolean(imageEditorVersionId)}
+                  tone="strong"
+                  className="bg-transparent shadow-none"
+                />
+              )}
               {mentionTarget ? (
                 <ProjectFileMentionButton
                   target={mentionTarget}
@@ -1831,67 +1835,83 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
           }
         : {}
     const previewActionBindings: PreviewActionBindings =
-      resolvedPreviewItem.source === 'local'
+      resolvedPreviewItem.source === 'packageAttachment'
         ? {
-            'copy-path': {
-              execute: copyPath,
-              ...(copied ? { labelKey: 'Copied', icon: Check } : {})
+            'add-to-chat': {
+              execute: async () => {
+                if (
+                  !(await addPackageAttachmentToChat({
+                    projectId: resolvedPreviewItem.projectId!,
+                    sessionId: resolvedPreviewItem.sessionId,
+                    attachmentId: resolvedPreviewItem.path
+                  }))
+                )
+                  throw new Error(t('Could not attach the file. Try again.'))
+              }
             },
-            ...(isLocalHtmlFile
-              ? {
-                  'open-in-browser': { execute: openHtmlInBrowser },
-                  'reveal-in-folder': { execute: revealLocalHtmlInFolder }
-                }
-              : {}),
-            download: { execute: downloadLocalFile },
-            'save-as-artifact': {
-              execute: saveLocalFileAsArtifact,
-              hidden: !stageLocalPath || saveAsArtifactState === 'saved',
-              disabled: saveAsArtifactState === 'saving',
-              ...(saveAsArtifactState === 'saving' ? { labelKey: 'Saving…' } : {})
-            },
-            ...(onOpenFullScreen ? { 'open-fullscreen': { execute: onOpenFullScreen } } : {}),
             close: { execute: closePreview }
           }
-        : {
-            ...addPdfBinding,
-            ...(canOpenManagedHtmlInBrowser
-              ? { 'open-in-browser': { execute: openHtmlInBrowser } }
-              : {}),
-            ...(visiblePdfContextAction
-              ? {
-                  'pdf-context': {
-                    execute: () => {
-                      // Linking intentionally moves focus to the composer after the menu closes.
-                      contextMenuComposerFocusRequestedRef.current =
-                        visiblePdfContextAction.state !== 'remove'
-                      return visiblePdfContextAction.run()
-                    },
-                    disabled: visiblePdfContextAction.disabled || visiblePdfContextAction.pending,
-                    labelKey:
-                      visiblePdfContextAction.state === 'remove'
-                        ? 'Remove PDF from context'
-                        : 'Read with agent',
-                    icon: visiblePdfContextAction.state === 'remove' ? Link2Off : BookOpen
+        : resolvedPreviewItem.source === 'local'
+          ? {
+              'copy-path': {
+                execute: copyPath,
+                ...(copied ? { labelKey: 'Copied', icon: Check } : {})
+              },
+              ...(isLocalHtmlFile
+                ? {
+                    'open-in-browser': { execute: openHtmlInBrowser },
+                    'reveal-in-folder': { execute: revealLocalHtmlInFolder }
                   }
-                }
-              : {}),
-            ...(openProvenance ? { provenance: { execute: openProvenance } } : {}),
-            ...(canViewInContext
-              ? {
-                  'view-in-context': {
-                    execute: viewInContext,
-                    disabled: originSessionArchived
+                : {}),
+              download: { execute: downloadLocalFile },
+              'save-as-artifact': {
+                execute: saveLocalFileAsArtifact,
+                hidden: !stageLocalPath || saveAsArtifactState === 'saved',
+                disabled: saveAsArtifactState === 'saving',
+                ...(saveAsArtifactState === 'saving' ? { labelKey: 'Saving…' } : {})
+              },
+              ...(onOpenFullScreen ? { 'open-fullscreen': { execute: onOpenFullScreen } } : {}),
+              close: { execute: closePreview }
+            }
+          : {
+              ...addPdfBinding,
+              ...(canOpenManagedHtmlInBrowser
+                ? { 'open-in-browser': { execute: openHtmlInBrowser } }
+                : {}),
+              ...(visiblePdfContextAction
+                ? {
+                    'pdf-context': {
+                      execute: () => {
+                        // Linking intentionally moves focus to the composer after the menu closes.
+                        contextMenuComposerFocusRequestedRef.current =
+                          visiblePdfContextAction.state !== 'remove'
+                        return visiblePdfContextAction.run()
+                      },
+                      disabled: visiblePdfContextAction.disabled || visiblePdfContextAction.pending,
+                      labelKey:
+                        visiblePdfContextAction.state === 'remove'
+                          ? 'Remove PDF from context'
+                          : 'Read with agent',
+                      icon: visiblePdfContextAction.state === 'remove' ? Link2Off : BookOpen
+                    }
                   }
-                }
-              : {}),
-            download: {
-              execute: managedDownload.execute,
-              disabled: managedDownload.status === 'saving' || managedDownloadUnavailable
-            },
-            ...(onOpenFullScreen ? { 'open-fullscreen': { execute: onOpenFullScreen } } : {}),
-            close: { execute: closePreview }
-          }
+                : {}),
+              ...(openProvenance ? { provenance: { execute: openProvenance } } : {}),
+              ...(canViewInContext
+                ? {
+                    'view-in-context': {
+                      execute: viewInContext,
+                      disabled: originSessionArchived
+                    }
+                  }
+                : {}),
+              download: {
+                execute: managedDownload.execute,
+                disabled: managedDownload.status === 'saving' || managedDownloadUnavailable
+              },
+              ...(onOpenFullScreen ? { 'open-fullscreen': { execute: onOpenFullScreen } } : {}),
+              close: { execute: closePreview }
+            }
     const previewActionIdentityKey = JSON.stringify([
       actionItem.id,
       actionItem.path,
@@ -1900,11 +1920,13 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
       actionItem.mtimeMs ?? null
     ])
     const previewActionRecipe =
-      resolvedPreviewItem.source === 'local'
-        ? LOCAL_PREVIEW_MENU_RECIPE
-        : resolvedPreviewItem.format === 'pdf'
-          ? MANAGED_PDF_PREVIEW_MENU_RECIPE
-          : MANAGED_PREVIEW_MENU_RECIPE
+      resolvedPreviewItem.source === 'packageAttachment'
+        ? PACKAGE_ATTACHMENT_PREVIEW_MENU_RECIPE
+        : resolvedPreviewItem.source === 'local'
+          ? LOCAL_PREVIEW_MENU_RECIPE
+          : resolvedPreviewItem.format === 'pdf'
+            ? MANAGED_PDF_PREVIEW_MENU_RECIPE
+            : MANAGED_PREVIEW_MENU_RECIPE
     const previewActionTargetId = 'preview-file-content'
 
     return (

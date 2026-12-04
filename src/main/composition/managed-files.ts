@@ -8,6 +8,7 @@ import { persistentContentReferences } from '../storage/prisma-content-reference
 import type { NotebookDependencyAnalyzer } from '@aipoch/notebook-analysis'
 import { createNotebookDependencyAnalyzer } from '../notebook/dependency-analysis-adapter'
 import { parseLiteratureAttachmentVersionReference } from '../../shared/literature-attachment-reference'
+import { parsePackageAttachmentPreviewPath } from '../../shared/package-attachment'
 import type { ManagedPreviewSource } from '../../shared/preview-resources'
 import { createDefaultArtifactRepository } from '../artifacts/ipc'
 import { ProvenanceMessageSnapshotRepository } from '../artifacts/provenance-message-snapshot'
@@ -42,6 +43,8 @@ export function composeManagedFiles({
   sessionRepository,
   notebookNetworkSandbox,
   getNotebookInputRegistry,
+  projectRepository,
+  packageAttachments,
   isSceneVideoFile,
   captureImageGenerationPreviewScope,
   readLiteratureItems
@@ -54,6 +57,8 @@ export function composeManagedFiles({
   managedFileVersionService: ManagedFileVersionService
   sessionRepository: ReturnType<typeof createDefaultSessionRepository>
   notebookNetworkSandbox: NotebookNetworkSandboxOwner
+  projectRepository: Pick<import('../projects/repository').ProjectRepository, 'get'>
+  packageAttachments?: import('../session-package/package-attachment-store').PackageAttachmentStore
   getNotebookInputRegistry: () => NotebookInputRegistry
   isSceneVideoFile: (file: LocalPreviewFile) => Promise<boolean>
   captureImageGenerationPreviewScope?: (request: {
@@ -78,7 +83,7 @@ export function composeManagedFiles({
   grantedRootsRepository: GrantedLocalRootsRepository
   localFsService: LocalFsService
   resolveManagedFilePath: (
-    source: Extract<ManagedPreviewSource, 'literature' | 'local'>,
+    source: Extract<ManagedPreviewSource, 'literature' | 'local' | 'packageAttachment'>,
     request: {
       path: string
       projectId?: string
@@ -162,7 +167,7 @@ export function composeManagedFiles({
   )
   // One source-neutral resolver keeps previews and user-requested exports on identical trust checks.
   const resolveManagedFilePath = (
-    source: Extract<ManagedPreviewSource, 'literature' | 'local'>,
+    source: Extract<ManagedPreviewSource, 'literature' | 'local' | 'packageAttachment'>,
     request: {
       path: string
       projectId?: string
@@ -171,6 +176,28 @@ export function composeManagedFiles({
       versionId?: string
     }
   ): Promise<string> => {
+    if (source === 'packageAttachment') {
+      const { projectId, sessionId, path } = request
+      if (!packageAttachments || !projectId || !sessionId)
+        throw new Error('Invalid package attachment scope.')
+      return Promise.all([
+        projectRepository.get(projectId),
+        sessionRepository.loadSession(projectId, sessionId)
+      ]).then(async ([project, session]) => {
+        if (
+          !project ||
+          project.archivedAt !== undefined ||
+          !session ||
+          session.projectId !== projectId ||
+          session.archivedAt !== undefined
+        )
+          throw new Error('Session unavailable.')
+        const { attachmentId, expectedSha256 } = parsePackageAttachmentPreviewPath(path)
+        return (
+          await packageAttachments.locate({ projectId, sessionId }, attachmentId, expectedSha256)
+        ).path
+      })
+    }
     if (source === 'literature') {
       const versionId = parseLiteratureAttachmentVersionReference(request.path)
       if (!versionId) return Promise.reject(new Error('Invalid Literature attachment reference.'))

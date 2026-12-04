@@ -123,6 +123,8 @@ const encodeRequestArguments = (
       if (!sourcePath) throw new Error('The dropped file has no native path.')
       return [args[0], sourcePath]
     }
+    case 'package-attachment-drop-files':
+      return [(args[0] as unknown[]).map((file) => getPathForFile(file))]
     case 'native-file-upload-request': {
       const sourcePath = getPathForFile(args[0])
       return sourcePath ? [{ ...(args[1] as object), sourcePath }] : null

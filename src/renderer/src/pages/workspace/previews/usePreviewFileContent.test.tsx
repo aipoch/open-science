@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { usePreviewFileContent } from './usePreviewFileContent'
 import { PreviewInitialPosition } from './PreviewInitialPosition'
+import { packageAttachmentPreviewPath } from '../../../../../shared/package-attachment'
 
 const Probe = (): React.JSX.Element => {
   const state = usePreviewFileContent({
@@ -76,6 +77,43 @@ describe('usePreviewFileContent', () => {
     container.remove()
     useDesktopRuntimeRecoveryStore.setState({ phase: 'connected', epoch: 0, closing: false })
     vi.unstubAllGlobals()
+  })
+
+  it('passes the opened package attachment digest on subsequent pages', async () => {
+    const expectedSha256 = 'a'.repeat(64)
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce({
+        content: 'first',
+        encoding: 'utf8',
+        size: 10,
+        truncated: true,
+        nextOffset: 5
+      })
+      .mockRejectedValueOnce(new Error('Package attachment changed. Reopen the attachment.'))
+    window.api = { ...window.api, packageAttachments: { read } } as unknown as Window['api']
+    const AttachmentProbe = (): React.JSX.Element => {
+      const result = usePreviewFileContent({
+        source: 'packageAttachment',
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        path: packageAttachmentPreviewPath('att_1', expectedSha256)
+      })
+      return result.status === 'ready' ? (
+        <button onClick={result.pagination.nextPage}>{result.preview.content}</button>
+      ) : (
+        <div>{result.status}</div>
+      )
+    }
+    root = createRoot(container)
+    await act(async () => root.render(<AttachmentProbe />))
+    expect(container.textContent).toBe('first')
+    await act(async () => container.querySelector('button')?.click())
+    expect(container.textContent).toBe('error')
+    expect(read.mock.calls.map(([request]) => [request.expectedSha256, request.offset])).toEqual([
+      [expectedSha256, 0],
+      [expectedSha256, 5]
+    ])
   })
 
   it('releases the old resource while disconnected and reacquires only after recovery', async () => {

@@ -1,3 +1,10 @@
+import { PackageAttachmentStore } from './package-attachment-store'
+import {
+  snapshotPackageAttachments,
+  copyPackageAttachmentContents
+} from './package-attachment-snapshot'
+import { hasPackageResources, packageAttachmentIndexSchema } from '../../shared/package-attachment'
+import { legacySpecialistResources, type SessionPackageResources } from './package-resources'
 import { pendingDirectoryIdentity } from '../notebook/pending-run-files'
 import { readStoredImageTasks, withImageTaskSnapshot } from '../image-model/stored-tasks'
 import { imageTaskIsActive, type ImageTaskScope, type ImageTask } from '../../shared/image-task'
@@ -108,6 +115,7 @@ import {
   fileChecksum,
   packageEntry,
   readPackageJson,
+  readArchivePackageAttachments,
   validatePackageDirectory,
   type ArchiveInput,
   type VerifiedArchive,
@@ -215,6 +223,7 @@ const importJournalSchema = sessionPackageRequestSchema
             scope: z.enum([
               'artifacts',
               'uploads',
+              'uploads/attachment',
               'notebooks',
               'execution-file-evidence',
               'notebook-file-evidence',
@@ -248,6 +257,7 @@ const PACKAGE_README =
   'For viewing, importing, or continuing this research with an agent, see [the official Open-Science guide](https://github.com/aipoch/open-science#open-a-science-package-with-an-agent).\n'
 
 type PackageOptions = {
+  resources?: SessionPackageResources
   filmFileAccess?: FilmFileAccess
   webEvidence?: Pick<PrepareWebEvidenceOptions, 'resolvePolicy'> & {
     loadSnapshot?: (
@@ -863,7 +873,9 @@ export class SessionPackageService {
   private readonly shutdown = new AbortController()
   private signal = this.shutdown.signal
   private readonly deletion: SessionPackageDeletion
+  readonly packageAttachments: PackageAttachmentStore
   constructor(readonly options: PackageOptions) {
+    this.packageAttachments = new PackageAttachmentStore(options.storageRoot)
     this.filmFileAccess = options.filmFileAccess ?? createFilmFileAccess()
     this.deletion = new SessionPackageDeletion({
       ...options,
@@ -1049,6 +1061,7 @@ export class SessionPackageService {
       await this.assertExportIdle(request)
       return await work(request)
     } finally {
+      this.packageAttachments.releaseExport(request)
       release?.()
     }
   }
@@ -1100,6 +1113,34 @@ export class SessionPackageService {
     if (loaded.status !== 'found') throw new Error('Session not found or unreadable.')
     if (!loaded.session.packageOrigin) assertSettledHistory(loaded.session)
     // Remove local selectors before collecting annotation file dependencies as well.
+    const attachmentIndex = await this.packageAttachments.read(request)
+    const resourceCatalog = this.options.resources
+    if (
+      resourceCatalog &&
+      attachmentIndex &&
+      !loaded.session.packageOrigin &&
+      !options.consumeSnapshot &&
+      !options.selectFiles &&
+      legacySpecialistResources(attachmentIndex).length
+    ) {
+      const draft = {
+        baseRevision: attachmentIndex.revision,
+        categories: attachmentIndex.categories,
+        files: attachmentIndex.files
+      }
+      await this.packageAttachments.commit(
+        request,
+        '',
+        draft,
+        true,
+        resourceCatalog.prepare('', [], attachmentIndex, draft, this.signal)
+      )
+    }
+    const packageAttachments = options.selectFiles
+      ? await this.packageAttachments.selection(request, Boolean(loaded.session.packageOrigin))
+      : undefined
+    if (packageAttachments && !packageAttachments.readOnly && this.options.resources)
+      packageAttachments.resources = await this.options.resources.list(loaded.session)
     const session = withoutPrivateAuthority(loaded.session)
     const checkSensitive = async (scan: () => Promise<void>): Promise<void> => {
       if (options.consumeSnapshot || options.allowSensitiveContent) return
@@ -1271,6 +1312,7 @@ export class SessionPackageService {
         options,
         plannedFiles.filter((file) => !policyExcluded.has(file.storageKey)),
         {
+          packageAttachments,
           researchFilms: filmSummary,
           webOmissions: forwardedWeb?.omissions,
           pdfNotesAvailable: !!records.pdfNotes?.length,
@@ -1422,6 +1464,21 @@ export class SessionPackageService {
                   currentFile: entry.storageKey ?? entry.path
                 })
             )
+          }
+          await this.packageAttachments.lockExport(request)
+          const attachmentIndex = await snapshotPackageAttachments(
+            this.options.storageRoot,
+            request,
+            staging,
+            selection.excludedAttachmentResourceKeys
+          )
+          forwarded.requiredFeatures = forwarded.requiredFeatures?.filter(
+            (feature) => feature !== 'attachment' && feature !== 'attachment-resources-v1'
+          )
+          if (attachmentIndex) {
+            const features = (forwarded.requiredFeatures ??= [])
+            features.push('attachment')
+            if (hasPackageResources(attachmentIndex)) features.push('attachment-resources-v1')
           }
           if (selection.includeResearchFilms || options.consumeSnapshot)
             await appendFilms(staging, records, forwarded, forwardedFilms, forwardedWeb)
@@ -1705,6 +1762,7 @@ export class SessionPackageService {
       {
         retainedFiles,
         metadataBytes,
+        packageAttachments,
         webOmissions: webProjection?.omissions,
         researchFilms: filmSummary,
         pdfNotesAvailable: selectable.some((file) => /\.pdf$/i.test(file.filename))
@@ -1957,7 +2015,18 @@ export class SessionPackageService {
             storageKey
           })
         }
+        await this.packageAttachments.lockExport(request)
+        const attachmentIndex = await snapshotPackageAttachments(
+          this.options.storageRoot,
+          request,
+          directory,
+          selection.excludedAttachmentResourceKeys
+        )
         const requiredFeatures = [
+          ...(attachmentIndex ? (['attachment'] as const) : []),
+          ...(attachmentIndex && hasPackageResources(attachmentIndex)
+            ? (['attachment-resources-v1'] as const)
+            : []),
           ...(publicRecords.logEvidence ? (['log-evidence'] as const) : []),
           ...(hasComputeLogEvidence(publicRecords.logEvidence)
             ? (['compute-log-evidence'] as const)
@@ -2756,6 +2825,14 @@ export class SessionPackageService {
         for (const name of ['manifest.json', 'records.json'])
           await copyFile(join(sourceRoot, name), join(metadata, name))
       }
+      if (manifest.requiredFeatures?.includes('attachment')) {
+        const index = await readArchivePackageAttachments(sourceRoot)
+        await copyPackageAttachmentContents(
+          join(sourceRoot, 'attachment'),
+          join(destinationRoot, 'uploads/attachment', projectId, sessionId),
+          { ...index, projectId, sessionId, revision: 1 }
+        )
+      }
       if (!forkSource) await rename(sourceRoot, join(evidenceDirectory, 'source'))
       await writeDurableJsonFile(
         join(evidenceDirectory, 'receipt.json'),
@@ -2787,6 +2864,8 @@ export class SessionPackageService {
           directories.push({ scope, sessionId: child })
         }
       }
+      if (manifest.requiredFeatures?.includes('attachment'))
+        directories.push({ scope: 'uploads/attachment', sessionId })
       journal = importJournalSchema.parse({
         schemaVersion: 1,
         projectId,
@@ -2818,6 +2897,47 @@ export class SessionPackageService {
         else await mkdir(parent, { recursive: true })
         await assertPackageSourcePath(root, `${entry.scope}/${projectId}`)
         const directory = join(parent, entry.sessionId)
+        if (entry.scope === 'uploads/attachment') {
+          const staged = join(destinationRoot, entry.scope, projectId, entry.sessionId)
+          const temporary = directory + (forkSource ? '.forking-' : '.importing-') + operationId
+          await writeFile(join(staged, '.session-package-owner'), operationId, {
+            flag: 'wx',
+            mode: 0o600
+          })
+          await this.syncTree(staged)
+          await rename(staged, temporary)
+          try {
+            await rename(temporary, directory)
+          } catch (error) {
+            if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? ''))
+              throw error
+            await assertPackageSourcePath(
+              root,
+              `${entry.scope}/${projectId}/${sessionId}/attachment.json`
+            )
+            const existing = packageAttachmentIndexSchema.parse(
+              await readPackageJson(join(directory, 'attachment.json'))
+            )
+            if (
+              !isDeepStrictEqual(
+                existing,
+                await readPackageJson(join(temporary, 'attachment.json'))
+              )
+            )
+              throw error
+            for (const file of existing.files) {
+              await assertPackageSourcePath(
+                root,
+                `${entry.scope}/${projectId}/${sessionId}/${file.name}`
+              )
+              if ((await fileChecksum(join(directory, file.name), this.signal)) !== file.sha256)
+                throw error
+            }
+            await rm(temporary, { recursive: true })
+          }
+          await defaultFileDurability.syncDirectory(parent)
+          continue
+        }
         // Reserve only the fresh remapped Session, never a whole existing Project.
         await mkdir(directory, { mode: 0o700 })
         await writeFile(join(directory, '.session-package-owner'), operationId, {
@@ -2958,7 +3078,62 @@ export class SessionPackageService {
   recover(options: { collectDeletedPackages?: boolean } = {}): Promise<void> {
     return this.serialize(async () => {
       await this.recoverNow()
-      if (options.collectDeletedPackages) await this.deletion.recover(this.signal)
+      if (options.collectDeletedPackages) {
+        await this.deletion.recover(this.signal)
+        const root = this.options.storageRoot
+        const prefix = 'uploads/attachment'
+        const projects = await readdir(join(root, prefix), { withFileTypes: true }).catch(
+          (error: NodeJS.ErrnoException) => {
+            if (error.code === 'ENOENT') return []
+            throw error
+          }
+        )
+        const sessions = new SessionRepository(this.configRoot)
+        for (const project of projects) {
+          if (
+            !project.isDirectory() ||
+            !sessionPackageRequestSchema.shape.projectId.safeParse(project.name).success
+          )
+            continue
+          const key = `${prefix}/${project.name}`
+          await assertPackageSourcePath(root, key)
+          for (const child of await readdir(join(root, key), { withFileTypes: true })) {
+            if (!child.isDirectory()) continue
+            const temporary = /\.(?:importing|forking)-[a-f0-9-]{36}$/.test(child.name)
+            if (
+              !temporary &&
+              !sessionPackageRequestSchema.shape.sessionId.safeParse(child.name).success
+            )
+              continue
+            const db = await this.options.getClient()
+            if (
+              temporary &&
+              !(await this.ownsDirectory(join(root, key, child.name), child.name.slice(-36)))
+            )
+              continue
+            const sessionId = temporary
+              ? child.name.slice(0, child.name.lastIndexOf('.'))
+              : child.name
+            const published = await db.fileOriginSession.findUnique({
+              where: { projectId_sessionId: { projectId: project.name, sessionId } }
+            })
+            const projected = await db.session.findUnique({
+              where: { id: sessionId },
+              select: { id: true }
+            })
+            const absent =
+              temporary ||
+              (!published &&
+                !projected &&
+                (
+                  await sessions.loadSessionWithDiagnostics(project.name, sessionId, {
+                    mode: 'read-only'
+                  })
+                ).status === 'missing')
+            if (absent) await rm(join(root, key, child.name), { recursive: true, force: true })
+          }
+        }
+      }
     })
   }
 
@@ -3136,6 +3311,13 @@ export class SessionPackageService {
       for (const entry of journal.directories) {
         const parent = join(this.options.storageRoot, entry.scope, journal.projectId)
         const directory = join(parent, entry.sessionId)
+        if (entry.scope === 'uploads/attachment') {
+          for (const suffix of ['.forking-', '.importing-']) {
+            const temporary = directory + suffix + operation
+            if (await this.ownsDirectory(temporary, operation))
+              await rm(temporary, { recursive: true, force: true })
+          }
+        }
         if (!(await this.ownsDirectory(directory, operation))) continue
         await assertPackageSourcePath(
           this.options.storageRoot,

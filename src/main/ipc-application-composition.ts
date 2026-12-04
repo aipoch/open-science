@@ -338,6 +338,8 @@ export const createApplicationModules = async (
     ...sessionFoundation,
     getDetectSessionExportBlockingSessions: () =>
       projectLifecycle.detectSessionExportBlockingSessions,
+    listSpecialists: () => specialistCatalog.specialistService.listCatalog(),
+    getSpecialistPackages: () => specialistPackages.specialistPackageService,
     getSessionExportOwners: () => ({
       archiveCoordinator: projectLifecycle.archiveCoordinator,
       sessionPersistenceCoordinator: sessionAuthority.sessionPersistenceCoordinator,
@@ -347,6 +349,8 @@ export const createApplicationModules = async (
     modules
   })
   const managedFiles = composeManagedFiles({
+    projectRepository: sessionPackages.projectRepository,
+    packageAttachments: sessionPackages.sessionPackageService.packageAttachments,
     ...settingsBootstrap,
     managedFileVersionService: uploadStorage.managedFileVersionService,
     ...sessionFoundation,

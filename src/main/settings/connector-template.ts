@@ -980,7 +980,7 @@ export const parseConnectorTemplate = (
 const asString = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim() ? value.trim() : undefined
 
-const templateJson = (definition: ConnectorTemplateDefinition): string =>
+export const templateJson = (definition: ConnectorTemplateDefinition): string =>
   `${JSON.stringify(
     {
       schema_version: definition.schemaVersion,
@@ -1030,7 +1030,7 @@ const templateJson = (definition: ConnectorTemplateDefinition): string =>
 const secretPlaceholders = (names: readonly string[]): Record<string, string> =>
   Object.fromEntries(names.map((name) => [name, `\${${name}}`]))
 
-const mcpClientJson = (definition: ConnectorTemplateDefinition): string =>
+export const mcpClientJson = (definition: ConnectorTemplateDefinition): string =>
   `${JSON.stringify(
     {
       mcpServers: {

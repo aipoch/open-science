@@ -13,7 +13,8 @@ import {
   FILE_MISSING_MESSAGE_KEY,
   FILE_OUTSIDE_STORAGE_MESSAGE_KEY,
   isMissingFileError,
-  isOutsideStorageError
+  isOutsideStorageError,
+  isPackageAttachmentChangedError
 } from './preview-errors'
 import { usePreviewRuntime } from './preview-runtime-context'
 
@@ -226,6 +227,9 @@ const getPreviewFailureMessage = (error: unknown, t: TFunction): string | undefi
       'The image could not be decoded or resized within the preview safety limits. Download the original to view it.'
     )
   }
+  if (isPackageAttachmentChangedError(error)) {
+    return t('This attachment was replaced. Open it again to preview the latest version.')
+  }
   if (/(?:Image preview|Managed preview file|Verified Reviewer artifact) changed/i.test(message)) {
     return t(
       'The file changed while its preview was being prepared. Retry to load the latest version.'
@@ -274,7 +278,7 @@ export const PreviewErrorCard = (props: {
       name={name}
       title={t(unavailable ? 'File unavailable' : 'Preview unavailable')}
       message={message}
-      retryable={props.retryable ?? !outside}
+      retryable={props.retryable ?? (!outside && !isPackageAttachmentChangedError(error))}
     />
   )
 }

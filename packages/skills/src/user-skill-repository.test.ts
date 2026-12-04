@@ -937,7 +937,8 @@ describe('UserSkillRepository', () => {
           subPath: 'my-bundle'
         }
       ],
-      skipped: []
+      skipped: [],
+      contentSha256: expect.stringMatching(/^[a-f0-9]{64}$/)
     })
     // Preview writes nothing.
     expect(await repo.list()).toHaveLength(0)

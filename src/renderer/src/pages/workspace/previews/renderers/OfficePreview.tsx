@@ -216,6 +216,7 @@ const RemoteOfficePreviewContent = ({
     source === 'notebook-input' ||
     source === 'literature' ||
     source === 'local' ||
+    source === 'packageAttachment' ||
     Boolean(item.projectId && item.managedFileId)
   useRegisterPreviewContextMenuFrame({
     id: `office-preview:${hostId}`,
@@ -240,17 +241,19 @@ const RemoteOfficePreviewContent = ({
     const sourceIdentity =
       stagedKey !== undefined
         ? { source: 'staged-edit' as const, path: stagedKey }
-        : source === 'compute-output' ||
-            source === 'notebook-input' ||
-            source === 'literature' ||
-            source === 'local'
-          ? { source, path: item.path }
-          : {
-              source,
-              projectId: item.projectId!,
-              fileId: item.managedFileId!,
-              ...(item.selectedVersionId ? { versionId: item.selectedVersionId } : {})
-            }
+        : source === 'packageAttachment'
+          ? { source, path: item.path, projectId: item.projectId, sessionId: item.sessionId }
+          : source === 'compute-output' ||
+              source === 'notebook-input' ||
+              source === 'literature' ||
+              source === 'local'
+            ? { source, path: item.path }
+            : {
+                source,
+                projectId: item.projectId!,
+                fileId: item.managedFileId!,
+                ...(item.selectedVersionId ? { versionId: item.selectedVersionId } : {})
+              }
 
     const requestId = createOfficePreviewRequestId(hostId)
     let active = true
@@ -341,6 +344,7 @@ const RemoteOfficePreviewContent = ({
     item.path,
     item.projectId,
     item.selectedVersionId,
+    item.sessionId,
     ownsLease,
     source,
     stagedKey

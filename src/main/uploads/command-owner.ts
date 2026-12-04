@@ -342,7 +342,12 @@ const createUploadCommandOwner = (
         throw error
       }
     },
-    beginTransfer: async ({ callerLease, args: [request] }) => {
+    beginTransfer: async ({ callerLease, callerContext, args: [request] }) => {
+      if (
+        request.transferId.startsWith('pkg-') &&
+        (callerContext.location !== 'local' || callerContext.principalKind !== 'human')
+      )
+        throw new Error('Package attachment transfers require a local export.')
       const owner = registerCaller(callerLease)
       const localWriter = localWriters.get(request.transferId)
       if (localWriter) {

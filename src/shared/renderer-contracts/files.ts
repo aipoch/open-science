@@ -1,3 +1,4 @@
+import type { PackageAttachmentApi } from '../package-attachment'
 // Ordered fragments keep the public registration order when capabilities interleave.
 import type { ArtifactPreviewResult, ReadArtifactPreviewRequest } from '../artifacts'
 
@@ -168,6 +169,27 @@ export const platformContracts = {
 } as const
 
 export const projectFilesGetOverviewContracts = {
+  'packageAttachments.expandDroppedPaths': callable<
+    (files: File[]) => Promise<import('../package-attachment').PackageAttachmentDropResult>
+  >()(
+    'project-files',
+    ['packageAttachments:expand-dropped-paths', ELECTRON, 'package-attachment-drop-files'],
+    { optionalMember: true }
+  ),
+  'packageAttachments.list': callable<PackageAttachmentApi['list']>()('project-files', [
+    'packageAttachments:list'
+  ]),
+  'packageAttachments.read': callable<PackageAttachmentApi['read']>()('project-files', [
+    'packageAttachments:read'
+  ]),
+  'packageAttachments.delete': callable<PackageAttachmentApi['delete']>()('project-files', [
+    'packageAttachments:delete'
+  ]),
+  'packageAttachments.stageForChat': callable<PackageAttachmentApi['stageForChat']>()(
+    'project-files',
+    ['packageAttachments:stage-for-chat']
+  ),
+
   'projectFiles.getOverview': callable<
     (request: GetProjectFilesOverviewRequest) => Promise<ProjectFilesOverview>
   >()('project-files', ['project-files:get-overview']),

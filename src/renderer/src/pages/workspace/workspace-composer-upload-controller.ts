@@ -1,3 +1,5 @@
+import { registerPackageAttachmentReceiver } from './project-file-mention-transfer'
+import { MAX_COMPOSER_ATTACHMENTS } from '../../../../shared/uploads'
 import {
   captureProviderValidationSnapshot,
   type ProviderValidationSnapshot
@@ -55,6 +57,7 @@ export type ComposerUploadApi = UploadStagingApi & {
 }
 
 type WorkspaceComposerUploadControllerInput = {
+  attachmentTarget?: { id: string; projectId: string }
   initialDraft: ComposerDraft
   activeDraftKeyRef: { current: string }
   docRef: { current: ComposerDoc }
@@ -146,6 +149,7 @@ export const unfinishedComposerUpload = (transfer: ComposerUploadTransfer): bool
 
 export const useWorkspaceComposerUploadController = ({
   initialDraft,
+  attachmentTarget,
   activeDraftKeyRef,
   docRef,
   annotationsRef,
@@ -774,6 +778,30 @@ export const useWorkspaceComposerUploadController = ({
     ]
   )
 
+  useEffect(() => {
+    if (!attachmentTarget || !canStageAttachments) return
+    return registerPackageAttachmentReceiver(async (ref) => {
+      if (
+        ref.projectId !== attachmentTarget.projectId ||
+        attachmentsRef.current.length + transfersRef.current.length >= MAX_COMPOSER_ATTACHMENTS
+      )
+        return false
+      const draftKey = activeDraftKeyRef.current
+      const attachment = await window.api.packageAttachments.stageForChat({
+        ...ref,
+        targetSessionId: attachmentTarget.id
+      })
+      if (
+        activeDraftKeyRef.current !== draftKey ||
+        attachmentsRef.current.length + transfersRef.current.length >= MAX_COMPOSER_ATTACHMENTS
+      ) {
+        await uploads.deleteUpload({ path: attachment.path })
+        return false
+      }
+      commitDraftAttachment(draftKey, crypto.randomUUID(), attachment)
+      return true
+    })
+  }, [attachmentTarget, canStageAttachments, activeDraftKeyRef, uploads, commitDraftAttachment])
   const retryTransfer = useCallback(
     (requested: ComposerUploadTransfer): void => {
       const transfer = transfersRef.current.find((item) => item.transferId === requested.transferId)

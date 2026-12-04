@@ -542,6 +542,11 @@ describe('preload bridge — public surface inventory', () => {
       'officePreview.onState',
       'officePreview.open',
       'officePreview.reportState',
+      'packageAttachments.delete',
+      'packageAttachments.expandDroppedPaths',
+      'packageAttachments.list',
+      'packageAttachments.read',
+      'packageAttachments.stageForChat',
       'packagePresentation.cancelTransfer',
       'packagePresentation.getState',
       'packagePresentation.onStateChanged',
@@ -1164,7 +1169,12 @@ describe('preload bridge — core renderer contract catalog', () => {
     for (const contract of requestContracts) {
       invokeMock.mockClear()
       getPathForFileMock.mockReturnValue('/data/catalog.csv')
-      const args = contract.publicPath === 'uploads.stageLocalFile' ? [localFile, {}] : []
+      const args =
+        contract.publicPath === 'uploads.stageLocalFile'
+          ? [localFile, {}]
+          : contract.publicPath === 'packageAttachments.expandDroppedPaths'
+            ? [[localFile]]
+            : []
 
       await getApiCallable(contract.publicPath)(...args)
 

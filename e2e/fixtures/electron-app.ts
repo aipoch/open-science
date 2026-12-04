@@ -515,7 +515,10 @@ type ElectronApp = {
   ) => Promise<Page>
   createTestDirectory: (name: string) => Promise<string>
   holdNextFakeSessionCreate: () => Promise<{ started: string; release: string; closed: string }>
-  configureSessionPackageDialogs: (options?: { availableBytes?: number }) => Promise<string>
+  configureSessionPackageDialogs: (options?: {
+    availableBytes?: number
+    cancelSave?: boolean
+  }) => Promise<string>
   observeSensitiveExportDialog: () => Promise<JSHandle<Electron.MessageBoxOptions[]>>
   restartWithPackage: (path: string) => Promise<Page>
   emitPackageFileOpen: (path: string) => Promise<void>
@@ -1629,17 +1632,24 @@ class ElectronAppHarness implements ElectronApp {
     }, url)
   }
 
-  async configureSessionPackageDialogs(options?: { availableBytes?: number }): Promise<string> {
+  async configureSessionPackageDialogs(options?: {
+    availableBytes?: number
+    cancelSave?: boolean
+  }): Promise<string> {
     const archive = join(this.testRoot, 'research.science')
     if (options?.availableBytes !== undefined)
       await writeFile(
         join(this.roots.storageRoot, 'e2e-available-disk-bytes'),
         String(options.availableBytes)
       )
-    await this.runningApplication.evaluate(({ dialog }, archive) => {
-      dialog.showSaveDialog = async () => ({ canceled: false, filePath: archive })
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [archive] })
-    }, archive)
+    await this.runningApplication.evaluate(
+      ({ dialog }, { archive, cancelSave }) => {
+        dialog.showSaveDialog = async () =>
+          cancelSave ? { canceled: true, filePath: '' } : { canceled: false, filePath: archive }
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [archive] })
+      },
+      { archive, cancelSave: options?.cancelSave }
+    )
     return archive
   }
 

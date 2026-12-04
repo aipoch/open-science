@@ -421,6 +421,12 @@ const createDependencies = () => {
 
 type DataContentCommandKey = keyof typeof dataContentApplicationCommands
 const WRAPPED_COMMAND_KEYS = [
+  'packageAttachmentExpand',
+  'packageAttachmentList',
+  'packageAttachmentRead',
+  'packageAttachmentDelete',
+  'packageAttachmentStageForChat',
+
   'imageTaskStart',
   'imageTaskGet',
   'imageTaskList',
@@ -506,6 +512,81 @@ const dispatchCommand = (
 }
 
 describe('Data and content application commands', () => {
+  it('gates each package attachment command on a current human caller and the storage write guard', async () => {
+    const router = createApplicationCommandRouter()
+    const deps = createDependencies()
+    const owner = {
+      list: vi.fn().mockResolvedValue([]),
+      read: vi
+        .fn()
+        .mockResolvedValue({ content: 'attachment', encoding: 'utf8', size: 10, truncated: false }),
+      delete: vi.fn().mockResolvedValue(undefined),
+      stageForChat: vi.fn().mockResolvedValue(deps.attachment)
+    }
+    registerDataContentApplicationCommands(router.registrar, {
+      ...deps.dependencies,
+      packageAttachments: owner
+    })
+    const project = { projectId: 'project-1' }
+    const file = { ...project, sessionId: 'session-1', attachmentId: 'att_1' }
+    const stage = { ...file, targetSessionId: 'session-2' }
+    const invokeAll = (
+      caller: CallerContext,
+      isCurrent: () => boolean = () => true,
+      dispatcher = router.dispatcher
+    ): Promise<PromiseSettledResult<unknown>[]> => {
+      const input = <T>(request: T): ApplicationInvocation<readonly [T]> => {
+        const source = invocation([request] as const, caller)
+        return { ...source, callerLease: { ...source.callerLease, isCurrent } }
+      }
+      return Promise.allSettled([
+        dispatcher.invoke(dataContentApplicationCommands.packageAttachmentList, input(project)),
+        dispatcher.invoke(dataContentApplicationCommands.packageAttachmentRead, input(file)),
+        dispatcher.invoke(dataContentApplicationCommands.packageAttachmentDelete, input(file)),
+        dispatcher.invoke(
+          dataContentApplicationCommands.packageAttachmentStageForChat,
+          input(stage)
+        )
+      ])
+    }
+    for (const [caller, isCurrent] of [
+      [createTaskCallerContext(), () => true],
+      [createWebCallerContext('attachment-agent', { principalKind: 'agent-session' }), () => true],
+      [
+        createWebCallerContext('revoked-human', { isAuthorizationCurrent: () => false }),
+        () => true
+      ],
+      [callerContext, () => false]
+    ] as const) {
+      expect((await invokeAll(caller, isCurrent)).map((result) => result.status)).toEqual(
+        Array(4).fill('rejected')
+      )
+    }
+    expect(deps.withDataRootWrite).not.toHaveBeenCalled()
+    Object.values(owner).forEach((operation) => expect(operation).not.toHaveBeenCalled())
+    const unavailable = createApplicationCommandRouter()
+    registerDataContentApplicationCommands(unavailable.registrar, deps.dependencies)
+    expect(
+      (await invokeAll(callerContext, () => true, unavailable.dispatcher)).map(
+        ({ status }) => status
+      )
+    ).toEqual(Array(4).fill('rejected'))
+    expect(deps.withDataRootWrite).not.toHaveBeenCalled()
+    Object.keys(owner).forEach(() =>
+      deps.withDataRootWrite.mockRejectedValueOnce(new Error('Storage migration in progress'))
+    )
+    const guarded = await invokeAll(remoteCaller)
+    expect(guarded.map((result) => result.status)).toEqual(Array(4).fill('rejected'))
+    Object.values(owner).forEach((operation) => expect(operation).not.toHaveBeenCalled())
+    expect((await invokeAll(electronCaller)).map((result) => result.status)).toEqual(
+      Array(4).fill('fulfilled')
+    )
+    expect(deps.withDataRootWrite).toHaveBeenCalledTimes(8)
+    expect(owner.list).toHaveBeenCalledWith(project)
+    expect(owner.read).toHaveBeenCalledWith(file)
+    expect(owner.delete).toHaveBeenCalledWith(file)
+    expect(owner.stageForChat).toHaveBeenCalledWith(stage)
+  })
   it('publishes a path-free Film card and acquires only the matching scoped player for paired callers', async () => {
     const deps = createDependencies()
     const scope = { projectId: 'p', sessionId: 's', branchId: 'b', mode: 'scene-video' } as const
@@ -795,6 +876,11 @@ describe('Data and content application commands', () => {
         'research-video:remove',
         'research-video:cancel',
         'preview-resources:research-video-progress',
+        'packageAttachments:expand-dropped-paths',
+        'packageAttachments:list',
+        'packageAttachments:read',
+        'packageAttachments:delete',
+        'packageAttachments:stage-for-chat',
         'project-files:get-overview',
         'project-files:list-artifact-groups',
         'project-files:list-files',

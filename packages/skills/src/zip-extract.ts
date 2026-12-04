@@ -134,6 +134,8 @@ const extractZip = (buffer: Buffer): ExtractedZipFile[] => {
   return files
 }
 
+class InvalidSkillZipError extends Error {}
+
 // Lenient sibling of extractZip: instead of throwing when a single entry violates a cap, it SKIPS that
 // entry (recording a plain-English reason) and keeps going, so one oversized/unsupported/too-deep
 // entry can't sink an otherwise-importable bundle. Only a structurally invalid archive (no central
@@ -141,7 +143,7 @@ const extractZip = (buffer: Buffer): ExtractedZipFile[] => {
 // either a nested skill archive or a loose skill file and failures should be reported, not fatal.
 const extractZipLenient = (buffer: Buffer, limits: LenientExtractLimits): LenientExtractOutcome => {
   const eocd = findEocd(buffer)
-  if (eocd < 0) throw new Error('Not a valid ZIP archive.')
+  if (eocd < 0) throw new InvalidSkillZipError('Not a valid ZIP archive.')
 
   const entryCount = buffer.readUInt16LE(eocd + 10)
   let pointer = buffer.readUInt32LE(eocd + 16)
@@ -238,4 +240,4 @@ const extractZipLenient = (buffer: Buffer, limits: LenientExtractLimits): Lenien
   return { files, skipped }
 }
 
-export { extractZip, extractZipLenient }
+export { extractZip, extractZipLenient, InvalidSkillZipError }
