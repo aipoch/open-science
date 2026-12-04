@@ -53,17 +53,17 @@
 
 > Este documento es una traducción del `README.md` en inglés. En caso de discrepancia, prevalece la [versión en inglés](../../README.md).
 
-### 💡 AIPOCH Open-Science v1.4.1 — Novedades
+### 💡 AIPOCH Open-Science v1.4.2 — Novedades
 
-_2 de diciembre de 2026_
+_4 de diciembre de 2026_
 
-- **Vídeos de investigación en 3D**: Convierta una rama de conversación completada en un vídeo de escena 3D narrado, con una nueva habilidad de creación que prepara los recursos de la exposición.
-- **Vídeos de investigación en el navegador**: Genere y exporte vídeos de sesión desde la aplicación web local y reprodúzcalas en un navegador emparejado mediante un visor aislado.
-- **Un taller para cada sesión**: Una nueva pestaña de artefactos enumera lo que produjo una sesión, agrupado por turno, en vista de cuadrícula o de lista, con una descarga de todo.
-- **Tareas rápidas con vista previa**: Las tareas rápidas de investigación llevan ahora plantillas de prompt: apunte con el cursor para verlas, rellene los marcadores y ajuste el texto antes de enviarlo.
-- **Vea y detenga sus Notebooks**: Los recursos locales de Notebook se agrupan por proyecto y sesión, ofrecen controles de apertura y parada, y una sesión cerrada se reanuda con un clic.
+- **Corrija al agente mientras trabaja**: «Enviar ahora» entrega una aclaración al agente integrado mientras un turno sigue en curso, de modo que la corrección llega antes de que el turno continúe.
+- **Reintente un turno fallido sin crear una rama nueva**: reintentar el último turno fallido continúa la conversación y el mensaje originales, conservando las salidas anteriores, el diagnóstico del fallo y el borrador que no se había enviado.
+- **Un mercado de habilidades del team**: explore, previsualice, instale y actualice las habilidades que publica su team, y comparta una habilidad local con su team.
+- **Puntos del equipo en el historial de llamadas**: cuando un modelo lo sirve un servidor de Team, los puntos que consumió cada llamada —y el turno completo— se muestran al pie del mensaje y en el diálogo de la ventana de contexto.
+- **Lab ahora es Team**: la funcionalidad de team cambia de nombre en la navegación, los selectores de modelos y los ajustes; los servidores, los casos y las habilidades existentes siguen funcionando.
 
-[Notas completas v1.4.1](https://github.com/aipoch/open-science/releases/tag/v1.4.1)
+[Notas completas v1.4.2](https://github.com/aipoch/open-science/releases/tag/v1.4.2)
 
 <a id="share-your-research"></a>
 
