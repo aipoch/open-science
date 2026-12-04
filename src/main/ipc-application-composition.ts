@@ -1,3 +1,6 @@
+import { createSessionJobHistoryReader } from './compute/job-repository'
+import { readImportedComputeJobs, readImportedFilm } from './session-package/stored-origin'
+import { createFilmFileAccess } from './research-video/stored-presentation'
 import { composeImageTasks } from './composition/image-tasks'
 import { RestrictedInferenceRunner } from './acp/restricted-inference-runner'
 import { PromptOptimizationService } from './projects/prompt-optimization'
@@ -7,8 +10,8 @@ import { ScheduleManagement } from './schedules/management'
 import { ScheduleRepository } from './schedules/repository'
 import { ScheduleDispatcher } from './schedules/dispatcher'
 import { createScheduleExecution } from './schedules/execution'
-import { getProjectDbClient as getScheduleDatabase } from './projects/prisma-client'
-import { resolveConfigRoot as scheduleConfigRoot } from './storage-root'
+import { getProjectDbClient } from './projects/prisma-client'
+import { resolveConfigRoot as scheduleConfigRoot, resolveDataRoot } from './storage-root'
 import { composeResearchFilm } from './composition/research-film'
 import { composeImageModel } from './composition/image-model'
 import { createLocalModelApi } from './local-models/owner'
@@ -326,7 +329,9 @@ export const createApplicationModules = async (
     ...sessionFoundation,
     modules
   })
+  const filmFileAccess = createFilmFileAccess()
   const sessionPackages = await composeSessionPackages({
+    filmFileAccess,
     ...settingsBootstrap,
     ...storageStartup,
     uploadRepository: uploadStorage.uploadRepository,
@@ -350,6 +355,7 @@ export const createApplicationModules = async (
     managedFileVersionService: uploadStorage.managedFileVersionService,
     ...sessionFoundation,
     getNotebookInputRegistry: () => sessionAuthority.notebookInputRegistry,
+    isSceneVideoFile: (file) => researchFilm.researchVideoPresentation.isSceneVideoFile(file),
     captureImageGenerationPreviewScope: (request) =>
       notebookBridge.notebookRpcServer.captureImageGenerationPreviewScope(request),
     // Catalog access begins after composition, sharing the application's sole Literature owner.
@@ -424,7 +430,13 @@ export const createApplicationModules = async (
     ...settingsBootstrap,
     ...sessionFoundation,
     ...sessionAuthority,
-    ...sessionPackages,
+    filmFileAccess,
+    readSessionJobs: createSessionJobHistoryReader(
+      () => getProjectDbClient(sessionAuthority.configRoot),
+      (scope) => readImportedComputeJobs(resolveDataRoot(), scope)
+    ),
+    loadImportedFilm: (request, options) =>
+      readImportedFilm(resolveDataRoot(), sessionAuthority.configRoot, request, options),
     modules
   })
   const localModels = createLocalModelApi(
@@ -435,7 +447,7 @@ export const createApplicationModules = async (
     researchFilm.videoExportModels
   )
   declareElectronAdapter('local-models', () => registerLocalModelIpcHandlers(localModels))
-  const scheduleRepository = new ScheduleRepository(() => getScheduleDatabase(scheduleConfigRoot()))
+  const scheduleRepository = new ScheduleRepository(() => getProjectDbClient(scheduleConfigRoot()))
   const projectLifecycle = composeProjectLifecycle({
     imageTasks,
     promptOptimization,
@@ -1002,7 +1014,7 @@ export const createApplicationModules = async (
   })
   const scheduleDispatcher = await modules.add(undefined, () => {
     const owner = new ScheduleDispatcher(
-      () => getScheduleDatabase(scheduleConfigRoot()),
+      () => getProjectDbClient(scheduleConfigRoot()),
       createScheduleExecution({
         runSessions: new ScheduleRunSessions(
           sessionAuthority.sessionPersistenceCoordinator,

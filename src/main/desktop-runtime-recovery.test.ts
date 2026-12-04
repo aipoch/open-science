@@ -372,6 +372,43 @@ describe('same-backend desktop recovery', () => {
 })
 
 describe('reconciliation event buffer', () => {
+  it('exports bounded channel diagnostics for count and byte overflows across resets', async () => {
+    const { createDesktopRecoveryEventBuffer } = await import('./desktop-recovery-event-buffer')
+    const { projectDiagnosticError } = await import('./session-diagnostics/detail')
+    const buffer = createDesktopRecoveryEventBuffer()
+    const event = { channel: 'sessions:catalog-changed', payload: null }
+    const bytes = Buffer.byteLength(JSON.stringify(event))
+    for (let i = 0; i < 2048; i++) buffer.push(event)
+    const overflow = (incoming: { channel: string; payload: unknown }): unknown => {
+      const error = vi.fn(() => buffer.push(incoming))
+      expect(error).toThrow('Desktop recovery event budget exceeded.')
+      const details = projectDiagnosticError(error.mock.results[0].value)?.details
+      return JSON.parse(String(details))
+    }
+    expect(overflow(event)).toEqual({
+      countExceeded: true,
+      bytesExceeded: false,
+      queuedEvents: 2048,
+      queuedBytes: 2048 * bytes,
+      incomingChannel: event.channel,
+      incomingBytes: bytes,
+      elapsedSinceResetMs: expect.any(Number),
+      topQueuedChannels: { [event.channel]: { count: 2048, bytes: 2048 * bytes } }
+    })
+
+    buffer.clear()
+    const large = { channel: 'private-channel-name', payload: 'x'.repeat(16 * 1024 * 1024) }
+    expect(overflow(large)).toMatchObject({
+      countExceeded: false,
+      bytesExceeded: true,
+      queuedEvents: 0,
+      queuedBytes: 0,
+      incomingChannel: 'other',
+      incomingBytes: Buffer.byteLength(JSON.stringify(large)),
+      topQueuedChannels: {}
+    })
+  })
+
   it('drops an in-flight Session snapshot when its deletion arrives before replay finishes', async () => {
     const { createDesktopRecoveryEventBuffer } = await import('./desktop-recovery-event-buffer')
     const buffer = createDesktopRecoveryEventBuffer()

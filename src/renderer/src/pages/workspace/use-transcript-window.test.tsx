@@ -380,6 +380,78 @@ describe('useTranscriptWindow', () => {
     act(() => root.unmount())
   })
 
+  it('preserves bottom-pinned scroll position when revealAll mounts earlier transcript items', () => {
+    const container = document.createElement('div')
+    const root = createRoot(container)
+    const viewport = document.createElement('div')
+    let scrollHeight = 2000
+    Object.defineProperties(viewport, {
+      clientHeight: { configurable: true, value: 800 },
+      scrollHeight: { configurable: true, get: () => scrollHeight },
+      scrollTop: { configurable: true, writable: true, value: 1200 }
+    })
+    viewport.scrollTo = (options?: ScrollToOptions | number, y?: number): void => {
+      viewport.scrollTop = typeof options === 'number' ? (y ?? 0) : (options?.top ?? 0)
+    }
+    const ref = { current: viewport }
+    let current!: ReturnType<typeof useTranscriptWindow>
+    const Harness = (): null => {
+      current = useTranscriptWindow('session-follow', items, -1, ref)
+      return null
+    }
+
+    act(() => root.render(<Harness />))
+    expect(current.entries).toHaveLength(80)
+
+    scrollHeight = 5000
+    act(() => current.revealAll())
+    expect(current.entries).toHaveLength(120)
+    expect(viewport.scrollTop).toBe(4200)
+
+    act(() => root.unmount())
+  })
+
+  it('preserves mid-transcript reading anchor when revealAll mounts earlier items', () => {
+    const container = document.createElement('div')
+    const root = createRoot(container)
+    const viewport = document.createElement('div')
+    Object.defineProperties(viewport, {
+      clientHeight: { configurable: true, value: 800 },
+      scrollHeight: { configurable: true, value: 5000 },
+      scrollTop: { configurable: true, writable: true, value: 1000 }
+    })
+    viewport.getBoundingClientRect = () => ({ top: 100, bottom: 900 }) as DOMRect
+    viewport.scrollTo = (options?: ScrollToOptions | number, y?: number): void => {
+      viewport.scrollTop = typeof options === 'number' ? (y ?? 0) : (options?.top ?? 0)
+    }
+    const readingNode = document.createElement('div')
+    readingNode.dataset.messageId = 'message-60'
+    let nodeTop = 120
+    readingNode.getBoundingClientRect = () => ({ top: nodeTop, bottom: nodeTop + 100 }) as DOMRect
+    viewport.appendChild(readingNode)
+    const ref = { current: viewport }
+    let current!: ReturnType<typeof useTranscriptWindow>
+    const Harness = (): null => {
+      current = useTranscriptWindow('session-anchor', items, -1, ref)
+      if (current.entries.length === items.length) {
+        // Simulate earlier items prepending and shifting the reading node downward by 400px.
+        nodeTop = 520
+      }
+      return null
+    }
+
+    act(() => root.render(<Harness />))
+    viewport.scrollTop = 4200
+    act(() => current.recordUserScroll())
+    viewport.scrollTop = 1000
+    act(() => current.expandAtScrollEdge(4200))
+
+    act(() => current.revealAll())
+    expect(viewport.scrollTop).toBe(1400)
+
+    act(() => root.unmount())
+  })
+
   it('bounds items arriving after an empty session mounts', () => {
     const root = createRoot(document.createElement('div'))
     const ref = createRef<HTMLDivElement>()

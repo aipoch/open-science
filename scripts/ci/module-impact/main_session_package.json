@@ -51,6 +51,7 @@
     "src/main/session-package/selection.ts",
     "src/main/session-package/service.test.ts",
     "src/main/session-package/service.ts",
+    "src/main/session-package/stored-origin.ts",
     "src/main/session-package/transfer.test.ts",
     "src/main/session-package/transfer.ts",
     "src/main/session-package/validation.ts",
@@ -115,7 +116,8 @@
     "src/main/session-package/research-films.ts",
     "src/main/session-package/research-films-contract.ts",
     "src/main/session-package/web-evidence.ts",
-    "src/shared/session-package-web.ts"
+    "src/shared/session-package-web.ts",
+    "src/main/session-package/stored-origin.ts"
   ],
   "consumerModules": ["research_video", "desktop_composition"],
   "testFiles": {

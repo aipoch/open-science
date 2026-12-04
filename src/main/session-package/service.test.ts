@@ -1,3 +1,7 @@
+import { createSessionJobHistoryReader } from '../compute/job-repository'
+import { readImportedComputeJobs } from './stored-origin'
+import { operationReplaySource, sceneResearchEvidence } from '../research-video/replay-source'
+import { readFilmEvidence } from '../research-video/session-evidence'
 import sharp from 'sharp'
 import type { ImageTask, ImageTaskResult } from '../../shared/image-task'
 import { ImageTaskOwner } from '../image-model/tasks'
@@ -1095,10 +1099,14 @@ it.each(['commit', 'rollback'] as const)(
         imported.projectId,
         imported.sessionId
       )
-      const filmEvidence = await new SessionPackageService({
-        storageRoot: target.storageRoot,
-        getClient: async () => client
-      }).readFilmEvidence(filmSession!)
+      const filmEvidence = await readFilmEvidence(
+        async () => client,
+        filmSession!,
+        createSessionJobHistoryReader(
+          async () => client,
+          (scope) => readImportedComputeJobs(target.storageRoot, scope)
+        )
+      )
       expect(filmEvidence.reviews[0]).toMatchObject({
         id: reviews[0].id,
         messageId: reviews[0].turnMessageId,
@@ -1925,7 +1933,31 @@ it('keeps terminal Task and Compute results as evidence without installing jobs 
     title: 'Task results',
     cwd: '',
     status: 'idle',
-    messages: [],
+    messages: [
+      {
+        id: 'prompt',
+        role: 'user',
+        content: 'Count samples',
+        status: 'complete',
+        eventIds: [],
+        createdAt: 1,
+        updatedAt: 1
+      }
+    ],
+    activities: [
+      {
+        id: 'submission',
+        kind: 'tool',
+        title: 'Submit compute job',
+        status: 'completed',
+        promptMessageId: 'prompt',
+        rawOutput: { job_id: 'job-1' },
+        sortIndex: 1,
+        eventIds: [],
+        createdAt: 1,
+        updatedAt: 2
+      }
+    ],
     createdAt: 1,
     updatedAt: 2
   })
@@ -1959,6 +1991,12 @@ it('keeps terminal Task and Compute results as evidence without installing jobs 
       finishedAt: new Date(2)
     }
   })
+  const readInherited = vi.fn(async () => [])
+  const readOriginalJobs = createSessionJobHistoryReader(async () => source.client, readInherited)
+  expect(await readOriginalJobs({ projectId: 'project-1', id: 'session-1' })).toMatchObject([
+    { id: 'job-1', stdout: '42' }
+  ])
+  expect(readInherited).not.toHaveBeenCalled()
   const archive = join(source.storageRoot, 'tasks.science')
   await new SessionPackageService({
     storageRoot: source.storageRoot,
@@ -1974,15 +2012,7 @@ it('keeps terminal Task and Compute results as evidence without installing jobs 
     taskRuns: [{ status: 'completed', output: 'Task result' }],
     computeJobs: [{ status: 'success', stdout: '42' }]
   })
-  const importedSession = await new SessionRepository(target.storageRoot).loadSession(
-    imported.projectId,
-    imported.sessionId
-  )
-  const filmEvidence = await importer.readFilmEvidence(importedSession!)
-  expect(filmEvidence.jobs).toEqual([
-    expect.objectContaining({ status: 'success', text: expect.stringContaining('42') })
-  ])
-  expect(filmEvidence.jobs[0].id).toBe(origin.identities['job-1'] ?? 'job-1')
+  await fsPromises.unlink(archive)
   const fork = await importer.fork(imported)
   expect((await importer.readOrigin(fork)).history).toEqual(origin.history)
   const refork = await importer.fork(fork)
@@ -1990,6 +2020,23 @@ it('keeps terminal Task and Compute results as evidence without installing jobs 
     taskRuns: [{ status: 'completed', output: 'Task result' }],
     computeJobs: [{ status: 'success', stdout: '42' }]
   })
+  const readJobs = createSessionJobHistoryReader(
+    async () => target.client,
+    (scope) => readImportedComputeJobs(target.storageRoot, scope)
+  )
+  const sessions = new SessionRepository(target.storageRoot)
+  for (const scope of [imported, refork]) {
+    const session = (await sessions.loadSession(scope.projectId, scope.sessionId))!
+    const evidence = await readFilmEvidence(async () => target.client, session, readJobs)
+    expect(evidence.jobs).toHaveLength(1)
+    const replay = operationReplaySource(session, scope, evidence)
+    expect(replay.replay!.events.filter((event) => event.kind === 'remote-job')).toEqual([
+      expect.objectContaining({ status: 'success', text: expect.stringContaining('42') })
+    ])
+    expect(sceneResearchEvidence(session, scope, evidence)).toContainEqual(
+      expect.objectContaining({ text: expect.stringContaining('42') })
+    )
+  }
   await expect(new FileTaskRunJournal(target.storageRoot).load()).resolves.toEqual([])
   await expect(target.client.computeJob.count()).resolves.toBe(0)
 })
@@ -6086,11 +6133,37 @@ it('round-trips delegated Notebook lanes and Compute receipts into replay withou
     const history = origin.history!
     expect(history.computeJobs).toHaveLength(1)
     expect(history.computeJobs[0].stdout).toBe(stdout)
-    expect(
-      importedRuns.some(
-        (run) => run.runId === origin.identities[history.computeJobs[0].producerRunId!]
+    const readJobs = createSessionJobHistoryReader(
+      async () => target.client,
+      (scope) => readImportedComputeJobs(target.storageRoot, scope)
+    )
+    const evidence = await readFilmEvidence(async () => target.client, session, readJobs)
+    const producer = importedRuns.find((run) => run.runId === evidence.jobs[0].producerRunId)!
+    expect(producer.runId).toBe(origin.identities[history.computeJobs[0].producerRunId!])
+    evidence.runs = [
+      {
+        id: producer.runId,
+        messageId: producer.promptMessageId,
+        branchId: producer.messageBranchId,
+        recordedAt: producer.startedAt,
+        code: producer.script,
+        output: producer.text.stdout,
+        language: producer.kernelKind,
+        status: producer.status
+      }
+    ]
+    for (const frame of session.conversationGraph!.frames) {
+      const replay = operationReplaySource(
+        session,
+        { ...imported, branchId: frame.activeBranchId },
+        evidence
       )
-    ).toBe(true)
+      const jobs = replay.replay!.events.filter((event) => event.kind === 'remote-job')
+      if (frame.id === producer.agentFrameId) {
+        expect(jobs).toHaveLength(1)
+        expect(JSON.parse(jobs[0].text).stdout).toBe(stdout)
+      } else expect(jobs).toEqual([])
+    }
     expect(await target.client.computeJob.count()).toBe(0)
     // Optional local artifact for the separate isolated Electron import journey.
     if (process.env.REPLAY_EXAMPLE_ARCHIVE)

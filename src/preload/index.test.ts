@@ -190,6 +190,10 @@ type PreloadApi = {
     }) => void
     announceWindowFindReady?: () => unknown
     announceWindowFindContentReady?: () => void
+    announceWindowFindQueryReady?: (ready: { queryId: number; reexpanded?: boolean }) => void
+    onWindowFindQuery?: (listener: (query: { queryId: number; text: string }) => void) => unknown
+    refreshWindowFind?: (phase: 'reset' | 'scan') => void
+    onWindowFindRefreshDone?: (listener: (phase: 'reset' | 'scan') => void) => unknown
     onCloseActivePane: (listener: () => void) => () => void
   }
 }
@@ -1000,6 +1004,7 @@ describe('preload bridge — public surface inventory', () => {
       'uploads.stageLocalPath',
       'window.announceWindowFindAppearance',
       'window.announceWindowFindContentReady',
+      'window.announceWindowFindQueryReady',
       'window.announceWindowFindReady',
       'window.clearFind',
       'window.close',
@@ -1016,7 +1021,10 @@ describe('preload bridge — public surface inventory', () => {
       'window.onInterfaceScaleShortcut',
       'window.onShowWindowFind',
       'window.onWindowFindAppearance',
+      'window.onWindowFindQuery',
+      'window.onWindowFindRefreshDone',
       'window.openConnectMobile',
+      'window.refreshWindowFind',
       'window.sendCloseConfirmResponse',
       'window.setZoomFactor',
       'window.showTitleBarMenu',
@@ -1494,6 +1502,42 @@ describe('preload bridge — window find IPC channels', () => {
     api.window.announceWindowFindContentReady?.()
 
     expect(sendMock).toHaveBeenCalledWith('shortcut:window-find-content-ready')
+  })
+
+  it('forwards window find query events and readiness acks', () => {
+    const queryListener = vi.fn()
+    api.window.onWindowFindQuery?.(queryListener)
+    api.window.announceWindowFindQueryReady?.({ queryId: 7, reexpanded: true })
+
+    expect(onMock).toHaveBeenCalledWith('window:find-query', expect.any(Function))
+    expect(sendMock).toHaveBeenCalledWith('shortcut:window-find-query-ready', {
+      queryId: 7,
+      reexpanded: true
+    })
+
+    const wrappedQueryListener = onMock.mock.calls.find(
+      ([channel]) => channel === 'window:find-query'
+    )?.[1] as ((event: unknown, query: unknown) => void) | undefined
+    const payload = { queryId: 7, text: 'needle' }
+    wrappedQueryListener?.({}, payload)
+
+    expect(queryListener).toHaveBeenCalledWith(payload)
+  })
+
+  it('forwards window find highlight refresh triggers and completion notifications', () => {
+    const doneListener = vi.fn()
+    api.window.onWindowFindRefreshDone?.(doneListener)
+    api.window.refreshWindowFind?.('reset')
+
+    expect(onMock).toHaveBeenCalledWith('window:find-refresh-done', expect.any(Function))
+    expect(sendMock).toHaveBeenCalledWith('shortcut:window-find-refresh', 'reset')
+
+    const wrappedDoneListener = onMock.mock.calls.find(
+      ([channel]) => channel === 'window:find-refresh-done'
+    )?.[1] as ((event: unknown, phase: unknown) => void) | undefined
+    wrappedDoneListener?.({}, 'scan')
+
+    expect(doneListener).toHaveBeenCalledWith('scan')
   })
 
   it('forwards renderer theme changes to main as a typed appearance payload', () => {

@@ -90,6 +90,7 @@ const inferMimeType = (
 }
 
 type ManagedPreviewResourcesOptions = {
+  isSceneVideoFile?: (file: LocalPreviewFile) => Promise<boolean>
   resolvePath: (
     source: 'literature' | 'local' | 'packageAttachment',
     request: Extract<
@@ -163,14 +164,16 @@ type ResourceEntry = ManagedPreviewResource & {
 
 type PreviewProtocolFileHandle = RangeReader & { close: () => Promise<void> }
 
-type PreviewProtocolResource =
-  | Pick<ResourceEntry, 'filePath' | 'mimeType'>
-  | {
-      fileHandle: PreviewProtocolFileHandle
-      mimeType: string
-      size: number
-      verifyUnchanged: () => Promise<void>
-    }
+type PreviewProtocolResource = Pick<ManagedPreviewResource, 'sceneFilmPlayer'> &
+  (
+    | Pick<ResourceEntry, 'filePath' | 'mimeType'>
+    | {
+        fileHandle: PreviewProtocolFileHandle
+        mimeType: string
+        size: number
+        verifyUnchanged: () => Promise<void>
+      }
+  )
 
 type RangeReader = {
   read: (
@@ -436,11 +439,20 @@ class ManagedPreviewResources {
         }
       }
 
+      const localFile =
+        request.source === 'local' && request.projectId && request.sessionId
+          ? { projectId: request.projectId, sessionId: request.sessionId, path: filePath }
+          : undefined
+      const sceneFilmPlayer =
+        localFile &&
+        mimeType === 'text/html; charset=utf-8' &&
+        (await this.options.isSceneVideoFile?.(localFile))
       const sourceChecksum = trustedLease?.version?.checksum ?? trustedLease?.checksum
       const id = this.createId()
       const resource: ManagedPreviewResource = {
         id,
         url: `${PREVIEW_SCHEME}://${id}/${encodeURIComponent(basename(filePath))}`,
+        ...(sceneFilmPlayer && { sceneFilmPlayer: true as const }),
         size: imagePreview?.data.byteLength ?? fileSnapshot.size,
         mimeType,
         version: fileSnapshot.version,
@@ -455,15 +467,7 @@ class ManagedPreviewResources {
       this.resources.set(id, {
         ...resource,
         ownerId,
-        ...(request.source === 'local' &&
-          request.projectId &&
-          request.sessionId && {
-            localFile: {
-              projectId: request.projectId,
-              sessionId: request.sessionId,
-              path: filePath
-            }
-          }),
+        localFile,
         filePath,
         releasePath,
         ...(trustedLease ? { trustedLease } : {}),
@@ -747,6 +751,7 @@ class ManagedPreviewResources {
       }
 
       return {
+        ...(resource.sceneFilmPlayer && { sceneFilmPlayer: true as const }),
         fileHandle: pinnedHandle,
         mimeType: resource.mimeType,
         size: resource.size,

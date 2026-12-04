@@ -4,6 +4,8 @@
     "src/main/project-files/mutation-projection.ts",
     "src/main/project-files/query-owner.ts",
     "src/main/project-files/query-support.ts",
+    "src/main/project-files/session-file-versions.ts",
+    "src/main/project-files/session-file-versions.test.ts",
     "src/main/project-files/repository.ts",
     "src/main/project-files/content-search.test.ts",
     "src/main/project-files/content-search.ts",
@@ -13,10 +15,15 @@
     "src/main/project-files/repository.architecture.test.ts",
     "src/main/project-files/repository.test.ts"
   ],
-  "interfacePaths": ["src/main/project-files/repository.ts", "src/main/project-files/ipc.ts"],
-  "consumerModules": ["session_persistence"],
+  "interfacePaths": [
+    "src/main/project-files/repository.ts",
+    "src/main/project-files/ipc.ts",
+    "src/main/project-files/session-file-versions.ts"
+  ],
+  "consumerModules": ["session_persistence", "research_video", "desktop_composition"],
   "testFiles": {
     "owner": [
+      "src/main/project-files/session-file-versions.test.ts",
       "src/main/project-files/repository.architecture.test.ts",
       "src/main/project-files/repository.test.ts",
       "src/main/project-files/content-search.test.ts",
@@ -355,5 +362,6 @@
     ]
   },
   "capabilityOverlays": ["windows_sensitive", "e2e_regressions", "e2e_delegation"],
-  "fallbackCapability": "main_runtime"
+  "fallbackCapability": "main_runtime",
+  "fullTestReason": "Film generation reads branch-pinned versions through the project file catalog. Run full CI for this expanded consumer boundary."
 }

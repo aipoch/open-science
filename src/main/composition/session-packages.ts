@@ -1,3 +1,4 @@
+import type { FilmFileAccess } from '../research-video/stored-presentation'
 import type { ImageTask, ImageTaskScope } from '../../shared/image-task'
 import { resolveReviewedWebPolicy } from '../session-package/web-evidence'
 import { createLiteraturePackageSource } from '../literature/package-source'
@@ -61,6 +62,7 @@ export async function composeSessionPackages({
   listSpecialists,
   getSpecialistPackages,
   readImageTasks,
+  filmFileAccess,
   modules
 }: {
   settingsRepository: SettingsRepository
@@ -80,6 +82,7 @@ export async function composeSessionPackages({
       'waitForSessionTeardown' | 'currentExecutionIntent'
     >
   }
+  filmFileAccess?: FilmFileAccess
   readImageTasks: (scope: ImageTaskScope) => Promise<ImageTask[]>
   modules: ApplicationModuleBuilder
 }): Promise<{
@@ -190,6 +193,7 @@ export async function composeSessionPackages({
         listSpecialists,
         getSpecialistPackages
       ),
+      filmFileAccess,
       readImageTasks,
       webEvidence: {
         resolvePolicy: resolveReviewedWebPolicy,
