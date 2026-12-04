@@ -214,6 +214,7 @@ describe('Project-owned data catalog architecture', () => {
       'bookmarks',
       'project-memory',
       'permission-grants',
+      'project-folder-grants',
       'project-preview-state',
       'session-replay',
       'session-history-index',

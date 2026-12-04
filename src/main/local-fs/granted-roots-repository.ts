@@ -78,7 +78,13 @@ class GrantedLocalRootsRepository {
     const client = await this.clientForProject(projectId)
     const row = await client.grantedLocalRoot.upsert({
       where: { projectId_path: { projectId, path: root.path } },
-      create: { projectId, id: root.id, path: root.path, name: root.name, access: root.access },
+      create: {
+        project: { connect: { id: projectId, deletedAt: null } },
+        id: root.id,
+        path: root.path,
+        name: root.name,
+        access: root.access
+      },
       update: { access: root.access, name: root.name }
     })
 

@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import type { GrantedLocalRoot } from '../../shared/local-fs'
 import { createProjectDbClient, migrateApplicationDatabase } from '../projects/prisma-client'
+import { ProjectRepository } from '../projects/repository'
 import { GrantedLocalRootsRepository } from './granted-roots-repository'
 
 // Integration tests against a real (temp) SQLite database, mirroring the projects/prisma-client
@@ -143,6 +144,10 @@ describe('granted local roots repository', () => {
     await repository.remove('one', 'b')
     expect((await repository.list('a'))[0]).toMatchObject({ id: 'one', access: 'rw' })
     expect((await repository.list('b'))[0]).toMatchObject({ id: 'two', access: 'ro' })
+    await new ProjectRepository(() => Promise.resolve(client!)).delete('a')
+    expect(await repository.list('a')).toEqual([])
+    await expect(repository.upsertByPath(root('late', '/data/shared'), 'a')).rejects.toThrow()
+    expect(await repository.list('b')).toEqual([root('two', '/data/shared', 'ro')])
   })
 
   it('enforces path uniqueness at the database level', async () => {

@@ -11,8 +11,11 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@/stores/navigation-store', () => ({
-  useNavigationStore: <T,>(selector: (state: { activeProjectId?: string }) => T): T =>
-    selector({ activeProjectId: mocks.activeProjectId })
+  useNavigationStore: Object.assign(
+    <T,>(selector: (state: { activeProjectId?: string }) => T): T =>
+      selector({ activeProjectId: mocks.activeProjectId }),
+    { subscribe: () => () => {} }
+  )
 }))
 vi.mock('@/stores/review-store', () => ({
   selectProjectSessionReviewSnapshot: () => mocks.reviews,

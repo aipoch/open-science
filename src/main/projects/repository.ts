@@ -311,6 +311,7 @@ class ProjectRepository {
         'PRAGMA secure_delete = ON'
       )
       await transaction.projectLiterature.deleteMany({ where: { projectId: id } })
+      await transaction.grantedLocalRoot.deleteMany({ where: { projectId: id } })
       await transaction.projectPreviewState.deleteMany({ where: { projectId: id } })
       await transaction.sessionReplayProgress.deleteMany({ where: { projectId: id } })
       await transaction.sessionDiscussionSnapshot.deleteMany({ where: { sourceProjectId: id } })

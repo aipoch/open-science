@@ -59,6 +59,7 @@ const createMockClient = (
   }
   const executeRaw = vi.fn().mockResolvedValue(1)
   const projectLiterature = { deleteMany: vi.fn(() => Promise.resolve({ count: 1 })) }
+  const grantedLocalRoot = { deleteMany: vi.fn().mockResolvedValue({ count: 1 }) }
   const projectPreviewState = { deleteMany: vi.fn().mockResolvedValue({ count: 1 }) }
   const sessionReplayProgress = { deleteMany: vi.fn().mockResolvedValue({ count: 1 }) }
   const sessionDiscussionSnapshot = { deleteMany: vi.fn().mockResolvedValue({ count: 1 }) }
@@ -87,6 +88,7 @@ const createMockClient = (
     $transaction: vi.fn((operation: (transaction: unknown) => unknown) => operation(client)),
     project,
     projectDeletionIntent,
+    grantedLocalRoot,
     projectPreviewState,
     sessionReplayProgress,
     sessionDiscussionSnapshot,

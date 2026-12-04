@@ -232,6 +232,32 @@ const PROJECT_OWNED_DATA_CATALOG: readonly ProjectOwnedDataCatalogEntry[] = [
     }
   },
   {
+    id: 'project-folder-grants',
+    medium: 'sqlite',
+    resources: ['GrantedLocalRoot'],
+    prismaModels: [
+      {
+        name: 'GrantedLocalRoot',
+        ownerFields: [requiredOwner('projectId')],
+        relationContracts: [
+          {
+            field: 'project',
+            target: 'Project',
+            fromFields: ['projectId'],
+            onDelete: 'Cascade'
+          }
+        ]
+      }
+    ],
+    policy: {
+      kind: 'coordinator-cleanup',
+      effect: 'hard-delete',
+      path: 'project-metadata-soft-delete',
+      operation: 'ProjectRepository.delete',
+      note: 'Folder grants are revoked when their Project is deleted.'
+    }
+  },
+  {
     id: 'project-preview-state',
     medium: 'sqlite',
     resources: ['ProjectPreviewState'],
