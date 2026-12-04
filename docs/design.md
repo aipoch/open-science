@@ -462,7 +462,7 @@ inside `SplitButton`. Labels arrive translated from the caller.
 
 - Use DropdownMenu for action menus, Popover for lightweight auxiliary layers, and Select for single-value selection.
 - `DropdownMenuContent`: `overscroll-contain rounded-[15px] border border-border bg-popover p-1.5 text-popover-foreground shadow-menu`; `shadow-menu` is `0 2px 8px rgb(0 0 0 / 0.08)`. Popovers may keep their domain-specific layout.
-- Shared `PopoverContent` uses `border border-border bg-popover text-popover-foreground shadow-menu`. Nested notices, forms and secondary copy use normal foreground and muted tokens; do not depend on inverse Tooltip colors. Compact Tooltips retain the shared theme-aware inverse treatment; callers must not replace it with fixed black/white colors.
+- Use the shared borderless `PopoverPanel` surface for anchored popovers. Nested notices, forms and secondary copy use normal foreground and muted tokens; do not depend on inverse Tooltip colors. Compact Tooltips retain the shared theme-aware inverse treatment; callers must not replace it with fixed black/white colors.
 - Shared menu label: `px-2 py-1 text-xs text-muted-foreground`.
 - Shared menu items have `min-h-8`, 8px horizontal padding and 6px vertical padding; labels may wrap without a forced 32px height.
 - Shared item hover / keyboard highlight: `bg-muted text-foreground`; disabled items are non-interactive at `opacity-50`.
@@ -479,7 +479,7 @@ inside `SplitButton`. Labels arrive translated from the caller.
 
 For composition and caller responsibilities, see [PopoverPanel in the component guide](components.md#popoverpanel).
 
-The panel uses borderless surfaces and a shadow in both themes. Its arrow follows collision flips
+The panel uses borderless surfaces and a shadow in both themes. The standard layout’s arrow follows collision flips
 on all four sides. Use `Button size="xs"` in the footer. Notebook network settings use this layout
 to confirm address removal and access revocation.
 

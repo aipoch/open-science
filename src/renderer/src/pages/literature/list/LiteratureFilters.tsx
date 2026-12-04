@@ -18,7 +18,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import {
   Select,
   SelectContent,
@@ -100,9 +100,11 @@ function FieldPicker({
           ) : null}
         </Button>
       </PopoverTrigger>
-      <PopoverContent
+      <PopoverPanel
+        aria-label={value ? t('Filter field') : t('Add condition')}
         align="start"
-        className="w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-popover p-2 text-popover-foreground shadow-menu"
+        className="w-80 max-w-[calc(100vw-2rem)]"
+        bodyClassName="p-2"
       >
         <Input
           autoFocus
@@ -148,7 +150,7 @@ function FieldPicker({
             <p className="p-3 text-xs text-muted-foreground">{t('No results found')}</p>
           ) : null}
         </div>
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
 }

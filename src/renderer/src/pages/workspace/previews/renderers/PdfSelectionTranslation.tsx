@@ -9,7 +9,7 @@ import { ProviderKindIcon } from '@/pages/settings/provider-icons'
 import { providerKindKey } from '@/pages/settings/provider-form-value'
 import { resolveProviderEffectiveModel } from '../../../../../../shared/provider-reasoning-effort'
 import { Button } from '@/components/ui/button'
-import { PopoverContent } from '@/components/ui/popover'
+import { PopoverPanel } from '@/components/ui/popover'
 import {
   Select,
   SelectContent,
@@ -148,11 +148,12 @@ export function PdfSelectionTranslation({
     <Cpu className="size-4 shrink-0" aria-hidden="true" />
   )
   return (
-    <PopoverContent
+    <PopoverPanel
+      layout="custom"
       align="start"
       collisionPadding={8}
       aria-labelledby={titleId}
-      className="annotation-popover z-[110] flex w-80 flex-col gap-2 rounded-xl px-3 pb-1.5 pt-3"
+      className="annotation-popover z-[110] flex w-80 flex-col gap-2 px-3 pb-1.5 pt-3"
     >
       <div className="flex items-center justify-between gap-2">
         <h2 id={titleId} className="text-xs font-medium text-muted-foreground">
@@ -286,6 +287,6 @@ export function PdfSelectionTranslation({
           </SelectContent>
         </Select>
       </div>
-    </PopoverContent>
+    </PopoverPanel>
   )
 }

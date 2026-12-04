@@ -17,7 +17,7 @@ import { useTranslation } from 'react-i18next'
 import { ActionMenuTarget, useActionMenu } from '@/components/action-menu'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
+import { Popover, PopoverAnchor, PopoverPanel } from '@/components/ui/popover'
 import {
   Select,
   SelectContent,
@@ -166,9 +166,10 @@ export function JournalColumnHeader({
           </div>
         </ActionMenuTarget>
       </PopoverAnchor>
-      <PopoverContent
+      <PopoverPanel
         align="start"
-        className="w-80 max-w-[calc(100vw-2rem)] space-y-4 rounded-xl border border-border bg-card p-4 text-sm text-foreground shadow-dialog"
+        className="w-80 max-w-[calc(100vw-2rem)]"
+        bodyClassName="space-y-4 p-4 text-sm"
         aria-label={t('Edit column')}
         onCloseAutoFocus={(event) => {
           event.preventDefault()
@@ -256,7 +257,7 @@ export function JournalColumnHeader({
             </div>
           </form>
         ) : null}
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
 }

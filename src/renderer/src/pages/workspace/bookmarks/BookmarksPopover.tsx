@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import type { Bookmark } from '../../../../../shared/bookmarks'
 import { requestBookmarkReveal } from '../annotations/annotation-reveal'
 import { useBookmarks } from './bookmark-context'
@@ -117,12 +117,14 @@ const BookmarksPopover = (): React.JSX.Element | null => {
           </TooltipContent>
         </Tooltip>
       </TooltipProvider>
-      <PopoverContent
+      <PopoverPanel
+        layout="custom"
+        aria-label={t('Bookmarks')}
         align="start"
         side="top"
         sideOffset={6}
         collisionPadding={12}
-        className="z-modal w-[410px] max-w-[calc(100vw-24px)] rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-menu"
+        className="z-modal w-[410px] max-w-[calc(100vw-24px)] p-1.5"
       >
         <section aria-label={t('Bookmarks')}>
           <div className={loading ? 'flex items-center justify-between px-2 py-1' : 'sr-only'}>
@@ -259,7 +261,7 @@ const BookmarksPopover = (): React.JSX.Element | null => {
             </p>
           ) : null}
         </section>
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
 }

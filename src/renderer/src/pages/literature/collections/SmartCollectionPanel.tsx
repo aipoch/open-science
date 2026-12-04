@@ -30,7 +30,7 @@ import {
   ChevronDown
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { ErrorNotice } from '@/components/error-notice'
 import { useLiteratureScreeningExport } from '../workflows/useLiteratureScreeningExport'
@@ -389,7 +389,12 @@ export function SmartCollectionPanel({
                 <span className="truncate">{t('Analysis failed')}</span>
               </Button>
             </PopoverTrigger>
-            <PopoverContent align="end" className="w-80">
+            <PopoverPanel
+              aria-label={t('Analysis failed')}
+              align="end"
+              className="w-80"
+              bodyClassName="p-2"
+            >
               <ErrorNotice
                 inline
                 tone="amber"
@@ -403,7 +408,7 @@ export function SmartCollectionPanel({
                   onClick: () => useSettingsStore.getState().openSettingsToClassification()
                 }}
               />
-            </PopoverContent>
+            </PopoverPanel>
           </Popover>
           <Button
             variant="outline"

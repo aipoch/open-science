@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
+import { Popover, PopoverAnchor, PopoverPanel } from '@/components/ui/popover'
 import type { ImageEditRegion } from '../../../../../shared/image-edit-contract'
 import {
   IMAGE_EDIT_LASSO_POINT_LIMIT,
@@ -334,7 +334,8 @@ export function ImageEditCanvas({
             return (
               <Popover key={region.id} open onOpenChange={(open) => !open && onCloseInstruction()}>
                 <PopoverAnchor asChild>{marker}</PopoverAnchor>
-                <PopoverContent
+                <PopoverPanel
+                  layout="custom"
                   side="top"
                   sideOffset={8}
                   collisionBoundary={popupBoundary}
@@ -355,7 +356,7 @@ export function ImageEditCanvas({
                   }}
                 >
                   {instructionEditor}
-                </PopoverContent>
+                </PopoverPanel>
               </Popover>
             )
           })}

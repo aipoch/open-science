@@ -1,6 +1,6 @@
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverClose, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import {
   Select,
   SelectContent,
@@ -77,10 +77,11 @@ function JournalChoiceColor({
           />
         </Button>
       </PopoverTrigger>
-      <PopoverContent
+      <PopoverPanel
         align="start"
         side="left"
-        className="w-48 space-y-3 rounded-xl border border-border bg-card p-3 text-sm text-foreground shadow-dialog"
+        className="w-48"
+        bodyClassName="space-y-3 p-3 text-sm"
         aria-label={t('Color for {{value}}', { value: choice })}
       >
         <div className="grid grid-cols-4 gap-2">
@@ -115,7 +116,7 @@ function JournalChoiceColor({
           {t('Automatic')}
           {selected === undefined ? <Check className="ml-auto size-4" aria-hidden="true" /> : null}
         </Button>
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
 }
@@ -268,9 +269,10 @@ export function JournalColumnEditor({
                           {t('Edit category colors')}
                         </Button>
                       </PopoverTrigger>
-                      <PopoverContent
+                      <PopoverPanel
                         align="end"
-                        className="flex w-60 max-w-[calc(100vw-2rem)] flex-col gap-3 rounded-xl border border-border bg-card p-3 text-sm text-foreground shadow-dialog"
+                        className="w-60 max-w-[calc(100vw-2rem)]"
+                        bodyClassName="flex flex-col gap-3 p-3 text-sm"
                         aria-label={`${field.label}: ${t('Edit category colors')}`}
                       >
                         <div className="flex items-center justify-between gap-3">
@@ -369,7 +371,7 @@ export function JournalColumnEditor({
                             </Button>
                           </div>
                         ) : null}
-                      </PopoverContent>
+                      </PopoverPanel>
                     </Popover>
                   ) : null}
                 </div>

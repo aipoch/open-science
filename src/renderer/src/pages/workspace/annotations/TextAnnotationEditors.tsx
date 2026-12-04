@@ -14,7 +14,7 @@ import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
+import { Popover, PopoverAnchor, PopoverPanel } from '@/components/ui/popover'
 import { Textarea } from '@/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
@@ -56,7 +56,7 @@ const editorPresentation = {
     markerClassName: 'absolute z-10 -translate-x-1/3 -translate-y-2/3',
     hoverClassName:
       'pointer-events-none absolute z-20 max-w-72 truncate rounded-md bg-muted px-2 py-1 text-xs text-foreground shadow-sm',
-    contentClassName: 'w-80 space-y-3 border border-border bg-popover p-3 text-popover-foreground',
+    contentClassName: 'w-80',
     collisionPadding: undefined,
     noteIdPrefix: 'source-annotation-note'
   },
@@ -64,8 +64,7 @@ const editorPresentation = {
     markerClassName: 'absolute z-30 -translate-x-1/3 -translate-y-2/3',
     hoverClassName:
       'pointer-events-none absolute z-40 max-w-72 truncate rounded-md bg-muted px-2 py-1 text-xs text-foreground shadow-sm',
-    contentClassName:
-      'z-[70] w-80 space-y-3 border border-border bg-popover p-3 text-popover-foreground',
+    contentClassName: 'z-[70] w-80',
     collisionPadding: 8,
     noteIdPrefix: 'preview-source-note'
   }
@@ -135,15 +134,56 @@ const AnnotationMarkers = ({
               </Tooltip>
             </span>
           </PopoverAnchor>
-          <PopoverContent
+          <PopoverPanel
+            aria-label={t('Edit annotation note')}
             align="start"
             side="bottom"
             collisionPadding={presentation.collisionPadding}
             className={presentation.contentClassName}
+            bodyClassName="space-y-3 p-3"
             onCloseAutoFocus={(event) => {
               event.preventDefault()
               queueMicrotask(() => editButtons.current.get(annotation.id)?.focus())
             }}
+            footer={
+              <>
+                {onRemove ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    className="mr-auto text-destructive hover:text-destructive"
+                    aria-label={t('Remove annotation')}
+                    onClick={() => {
+                      onRemove(annotation.id)
+                      setEditingAnnotationId(undefined)
+                    }}
+                  >
+                    <Trash2 className="size-4" aria-hidden="true" />
+                  </Button>
+                ) : null}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setEditingAnnotationId(undefined)}
+                >
+                  {t('Cancel')}
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={!onUpdateNote}
+                  onClick={() => {
+                    const error = onUpdateNote?.(annotation.id, editingNote)
+                    if (error) onError?.(error)
+                    else setEditingAnnotationId(undefined)
+                  }}
+                >
+                  {t('Save')}
+                </Button>
+              </>
+            }
           >
             <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
               {t('For agent')}
@@ -160,44 +200,7 @@ const AnnotationMarkers = ({
               placeholder={t('Add context for the Agent')}
               onChange={(event) => setEditingNote(event.target.value)}
             />
-            <div className="flex justify-end gap-2">
-              {onRemove ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  className="mr-auto text-destructive hover:text-destructive"
-                  aria-label={t('Remove annotation')}
-                  onClick={() => {
-                    onRemove(annotation.id)
-                    setEditingAnnotationId(undefined)
-                  }}
-                >
-                  <Trash2 className="size-4" aria-hidden="true" />
-                </Button>
-              ) : null}
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => setEditingAnnotationId(undefined)}
-              >
-                {t('Cancel')}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                disabled={!onUpdateNote}
-                onClick={() => {
-                  const error = onUpdateNote?.(annotation.id, editingNote)
-                  if (error) onError?.(error)
-                  else setEditingAnnotationId(undefined)
-                }}
-              >
-                {t('Save')}
-              </Button>
-            </div>
-          </PopoverContent>
+          </PopoverPanel>
           {hoveredAnnotationId === annotation.id ? (
             <div
               data-text-annotation-hover-note="true"
@@ -452,13 +455,15 @@ const AnnotationDraftEditor = ({
       />
       {alternateContent}
       {blockedOpen && !alternateContent ? (
-        <PopoverContent
+        <PopoverPanel
+          layout="custom"
+          aria-label={t('Annotate')}
           role="alert"
           align="start"
           side="bottom"
           sideOffset={6}
           collisionPadding={presentation.collisionPadding}
-          className="annotation-popover z-[110] w-72 border border-destructive/30 bg-popover p-3 text-popover-foreground"
+          className="annotation-popover z-[110] w-72 p-3"
           onOpenAutoFocus={(event) => event.preventDefault()}
         >
           <div className="flex items-start gap-2 text-xs leading-5 text-destructive">
@@ -469,16 +474,19 @@ const AnnotationDraftEditor = ({
               )}
             </span>
           </div>
-        </PopoverContent>
+        </PopoverPanel>
       ) : null}
       {!blockedOpen && !alternateContent ? (
-        <PopoverContent
+        <PopoverPanel
+          layout="custom"
+          aria-label={bookmarkOnly ? t('Bookmark note') : t('Annotate')}
           align="start"
           side="bottom"
           sideOffset={0}
           collisionPadding={presentation.collisionPadding}
           className={cn(
             presentation.contentClassName,
+            'space-y-3 p-3',
             'annotation-popover',
             bookmark &&
               'max-w-[calc(100vw-1rem)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto'
@@ -662,7 +670,7 @@ const AnnotationDraftEditor = ({
               </div>
             </>
           )}
-        </PopoverContent>
+        </PopoverPanel>
       ) : null}
     </Popover>
   )

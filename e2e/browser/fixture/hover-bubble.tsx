@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { initI18n } from '@/i18n'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { SkillUsageAgents } from '@/pages/settings/SkillUsageAgents'
 import { SpecialistAvatar } from '@/pages/settings/specialist-avatar'
 import { SessionPackageEntryRow } from '@/pages/workspace/EmptyConversationBanner'
@@ -113,7 +113,9 @@ export function Fixture(): React.JSX.Element {
         </div>
         <Popover>
           <PopoverTrigger>Click panel</PopoverTrigger>
-          <PopoverContent data-testid="click-panel">Click-only content</PopoverContent>
+          <PopoverPanel aria-label="Click panel" data-testid="click-panel">
+            Click-only content
+          </PopoverPanel>
         </Popover>
       </section>
       <output aria-label="Opened specialist">{opened}</output>

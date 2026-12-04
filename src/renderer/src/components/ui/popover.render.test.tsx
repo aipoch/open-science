@@ -8,7 +8,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger
 } from './dropdown-menu'
-import { Popover, PopoverClose, PopoverContent, PopoverPanel, PopoverTrigger } from './popover'
+import { Popover, PopoverClose, PopoverPanel, PopoverTrigger } from './popover'
 import { Select, SelectContent, SelectItem, SelectTrigger } from './select'
 
 if (!Element.prototype.hasPointerCapture) {
@@ -57,9 +57,9 @@ it('mounts content in an explicit portal container', () => {
   const { unmount } = render(
     <Popover defaultOpen>
       <PopoverTrigger>Filters</PopoverTrigger>
-      <PopoverContent container={host} aria-label="Filters">
+      <PopoverPanel layout="custom" container={host} aria-label="Filters">
         <input aria-label="Year" />
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
   expect(host.contains(screen.getByRole('dialog', { name: 'Filters' }))).toBe(true)
@@ -71,7 +71,7 @@ const renderPopover = (menu = false): void => {
   render(
     <Popover>
       <PopoverTrigger>Filters</PopoverTrigger>
-      <PopoverContent>
+      <PopoverPanel layout="custom" aria-label="Filters">
         {menu ? (
           <DropdownMenu>
             <DropdownMenuTrigger>Actions</DropdownMenuTrigger>
@@ -88,7 +88,7 @@ const renderPopover = (menu = false): void => {
           </Select>
         )}
         <input aria-label="Year" />
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
   fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
@@ -155,10 +155,10 @@ it('preserves selection and closes one layer at a time with Escape, restoring fo
 it('uses a theme-matched surface for nested notices and secondary copy', () => {
   renderPopover()
   const content = screen.getByRole('dialog')
-  expect(content.className).toContain('bg-popover')
+  expect(content.hasAttribute('data-popover-panel')).toBe(true)
   expect(content.className).toContain('text-popover-foreground')
-  expect(content.className).toContain('border-border')
-  expect(content.className).toContain('shadow-menu')
+  expect(content.className).toContain('border-0')
+  expect(content.querySelector('input')?.parentElement).toBe(content)
   expect(content.className).not.toContain('bg-text-000')
   expect(content.className).not.toContain('text-bg-000')
 })

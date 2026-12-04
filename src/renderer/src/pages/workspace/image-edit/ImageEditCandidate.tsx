@@ -7,7 +7,7 @@ import { ErrorNotice } from '@/components/error-notice'
 import { ChevronDown, Info } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 import type { ImageEditSnapshot } from '../../../../../shared/image-edit-contract'
@@ -211,7 +211,9 @@ export function ImageEditDetails({
           <Info className="size-3.5" />
         </button>
       </PopoverTrigger>
-      <PopoverContent
+      <PopoverPanel
+        layout="custom"
+        aria-label={t('Image generation details')}
         align="end"
         className={`z-[80] ${details?.notebookKernel ? 'w-auto' : 'w-80'} max-w-[calc(100vw-2rem)] space-y-3 p-3`}
         onMouseEnter={enter}
@@ -301,7 +303,7 @@ export function ImageEditDetails({
             </div>
           </>
         )}
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
 }
