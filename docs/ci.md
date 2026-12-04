@@ -184,15 +184,17 @@ diagnosis. Classification and gate validation continue to use trusted base code.
 
 Package Smoke runs `e2e/certification/update-occupancy.spec.ts` against the exact candidate package
 on all five platform/architecture rows. In-place candidates' real `update.recheck()` must admit their
-own runtime, reject a foreign bundled-Node process, recover after that process exits, and pass again
-after restart. Ad-hoc macOS nightlies intentionally use the manual installer strategy, which has no
+own runtime and pass again after restart. A foreign bundled-Node process blocks update readiness on
+Linux until it exits. Windows defers live file locks to the installer, and macOS records foreign
+processes as diagnostics while admitting the update. Ad-hoc macOS nightlies use the manual
+installer strategy, which has no
 update admission API: those candidates instead verify the actual packaged reader's owner identity,
 held SQLite lease and native occupancy, distinguish an unregistered foreign Node, and repeat after
 restart. Reports identify this narrower coverage explicitly; a stable macOS candidate selecting the
 manual fallback fails. Signed stable macOS packages must pass the real updater path. IPC and OS
-occupancy are not mocked. Positive readiness checks wait at most 60 seconds for real admission
-(e.g. a hosted Windows provisioning agent releasing a freshly installed executable); they never
-exempt that agent, and the controlled foreign Node must still block by exact PID. Missing packaged identity or prerequisites fail
+occupancy are not mocked. Positive readiness checks wait at most 60 seconds for real admission,
+including transient provisioning processes. The test checks the controlled foreign Node by exact PID
+on Linux and macOS. Missing packaged identity or prerequisites fail
 the job. Nightly and Release already require Package Smoke before publication, so this is a blocking
 pre-publication check. The existing post-release Windows Upgrade Smoke still covers actual binary
 replacement from older versions; its failure is advisory and cannot retroactively stop a release.
@@ -249,10 +251,10 @@ application in Finder or marking the update ready. An interrupted preparation pr
 application and the authenticated delta. On restart the updater can verify and reuse a completed
 bundle, or restart an unfinished reconstruction from the cached delta.
 
-Explicit installation and eligible ordinary quit verify the prepared bundle and check occupancy
-before atomically exchanging it with the installed app. If another process occupies the installation,
-the prepared app remains available. Across filesystems the updater copies and verifies the prepared
-bundle on the installation volume before the exchange. Subsequent clients reclaim superseded bundles
+Explicit installation and eligible ordinary quit record external file references and scan failures,
+verify the prepared bundle, and recheck the bundle identities and operation record under the
+installation lock before exchanging the bundles. Across filesystems the updater copies and verifies
+the prepared bundle on the installation volume before the exchange. Subsequent clients reclaim superseded bundles
 and abandoned preparation directories at startup. A failed reconstruction falls back to the signed ZIP.
 
 ### Reviewed macOS self-update acceptance
