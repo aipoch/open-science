@@ -122,7 +122,7 @@ describe('sandboxedPackageSpawn', () => {
     }
     const spawn = sandboxedPackageSpawn({
       processSandbox,
-      request: { language: 'python', packages: [] },
+      request: { language: 'python', packages: [], projectId: 'project-1' },
       runtimeRoot,
       storageRoot,
       platform: 'win32',

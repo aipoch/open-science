@@ -91,6 +91,7 @@
       "src/shared/pdf-annotations.test.ts"
     ],
     "consumer": [
+      "src/main/local-fs/granted-roots-repository.test.ts",
       "src/main/application-command-wiring.test.ts",
       "src/main/composition/project-lifecycle.test.ts",
       "src/main/storage/wsl-npm-migration.integration.test.ts",

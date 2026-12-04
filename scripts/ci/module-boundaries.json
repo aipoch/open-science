@@ -10132,6 +10132,7 @@
       "sources": [
         "src/renderer/src/stores/archive-undo-store.ts",
         "src/renderer/src/stores/navigation-store.ts",
+        "src/renderer/src/stores/active-project-scope.ts",
         "src/renderer/src/stores/project-background-activity-store.ts",
         "src/renderer/src/stores/project-store.ts",
         "src/renderer/src/stores/search-message-focus-store.ts",

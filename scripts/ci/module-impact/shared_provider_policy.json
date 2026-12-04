@@ -60,6 +60,7 @@
     ],
     "contract": [],
     "consumer": [
+      "src/main/local-fs/granted-roots-repository.test.ts",
       "src/shared/application-command-contract.test.ts",
       "src/shared/in-flight-promise.test.ts",
       "src/shared/pdf-text.test.ts",

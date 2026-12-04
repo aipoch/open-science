@@ -28,7 +28,10 @@
       "src/shared/uploads.test.ts"
     ],
     "contract": [],
-    "consumer": ["src/shared/notebook-env.typecheck.test.ts"]
+    "consumer": [
+      "src/main/local-fs/granted-roots-repository.test.ts",
+      "src/shared/notebook-env.typecheck.test.ts"
+    ]
   },
   "capabilityOverlays": [],
   "fallbackCapability": "shared_contract"
