@@ -40,6 +40,7 @@ export class ConnectorHttpError extends Error {
 
 class ConnectorRequestTimeoutError extends Error {
   override readonly name = 'ConnectorRequestTimeoutError'
+  readonly code = 'timeout'
 
   constructor(target: string, timeoutMs: number, attempts?: number) {
     super(
@@ -54,6 +55,7 @@ class ConnectorRequestTimeoutError extends Error {
 
 class ConnectorResponseTooLargeError extends Error {
   override readonly name = 'ConnectorResponseTooLargeError'
+  readonly code = 'response_too_large'
 
   constructor(url: string, maxResponseBytes: number) {
     super(`Connector response exceeded the ${maxResponseBytes}-byte limit for ${redactUrl(url)}`)
@@ -107,17 +109,50 @@ export class ParserEngine {
     for (const key of descriptor.required ?? []) {
       if (args[key] == null) throw new Error(`missing required arg: ${key}`)
     }
-    const totalTimeoutMs = descriptor.totalTimeoutMs ?? this.totalTimeoutMs
+    return this.withTransport(
+      descriptor.credentialKeys
+        ? Object.fromEntries(descriptor.credentialKeys.map((key) => [key, credentials[key]]))
+        : credentials,
+      async (ctx) => {
+        if (descriptor.run) return descriptor.run(ctx, args)
+        if (!descriptor.url || !descriptor.parse) {
+          throw new Error(`descriptor ${descriptor.id} needs either run() or url()+parse()`)
+        }
+        const url = descriptor.url(args)
+        const raw =
+          descriptor.format === 'text' ? await ctx.fetchText(url) : await ctx.fetchJson(url)
+        return descriptor.parse(raw, args)
+      },
+      {
+        signal,
+        totalTimeoutMs: descriptor.totalTimeoutMs,
+        maxResponseBytes: descriptor.maxResponseBytes,
+        target: `${descriptor.connector}/${descriptor.id}`
+      }
+    )
+  }
+
+  /** Run a provider operation through the bounded HTTP pipeline without a tool descriptor. */
+  async withTransport<T>(
+    credentials: ConnectorCredentials,
+    operation: (context: ToolContext) => Promise<T>,
+    options?: {
+      signal?: AbortSignal
+      totalTimeoutMs?: number
+      maxResponseBytes?: number
+      target?: string
+    }
+  ): Promise<T> {
+    const signal = options?.signal
+    signal?.throwIfAborted()
+    const totalTimeoutMs = options?.totalTimeoutMs ?? this.totalTimeoutMs
     const deadline = Date.now() + totalTimeoutMs
     const controller = new AbortController()
     const callSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
     const totalTimer = setTimeout(
       () =>
         controller.abort(
-          new ConnectorRequestTimeoutError(
-            `${descriptor.connector}/${descriptor.id}`,
-            totalTimeoutMs
-          )
+          new ConnectorRequestTimeoutError(options?.target ?? 'HTTP operation', totalTimeoutMs)
         ),
       totalTimeoutMs
     )
@@ -126,27 +161,14 @@ export class ParserEngine {
       onAbort = () => reject(callSignal.reason)
       callSignal.addEventListener('abort', onAbort, { once: true })
     })
-    const execute = async (): Promise<unknown> => {
+    const execute = async (): Promise<T> => {
       const ctx = this.makeContext(
-        descriptor.credentialKeys
-          ? Object.fromEntries(descriptor.credentialKeys.map((key) => [key, credentials[key]]))
-          : credentials,
+        credentials,
         callSignal,
         deadline,
-        descriptor.maxResponseBytes ?? this.maxResponseBytes
+        options?.maxResponseBytes ?? this.maxResponseBytes
       )
-      let result: unknown
-      if (descriptor.run) {
-        result = await descriptor.run(ctx, args)
-      } else {
-        if (!descriptor.url || !descriptor.parse) {
-          throw new Error(`descriptor ${descriptor.id} needs either run() or url()+parse()`)
-        }
-        const url = descriptor.url(args)
-        const raw =
-          descriptor.format === 'text' ? await ctx.fetchText(url) : await ctx.fetchJson(url)
-        result = await descriptor.parse(raw, args)
-      }
+      const result = await operation(ctx)
       callSignal.throwIfAborted()
       return result
     }
@@ -155,7 +177,7 @@ export class ParserEngine {
     } finally {
       clearTimeout(totalTimer)
       callSignal.removeEventListener('abort', onAbort)
-      // Stop sibling requests if a run-style descriptor fails partway through a batch.
+      // Stop sibling requests if the provider operation fails partway through a batch.
       controller.abort()
     }
   }

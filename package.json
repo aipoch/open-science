@@ -196,6 +196,7 @@
     "@aipoch/durable-files": "file:packages/durable-files",
     "@aipoch/resilient-download": "file:packages/resilient-download",
     "@aipoch/literature-library": "file:packages/literature-library",
+    "@aipoch/research-sources": "file:packages/research-sources",
     "@aipoch/literature-reading": "file:packages/literature-reading",
     "@aipoch/providers": "file:packages/providers",
     "@aipoch/research-film": "file:packages/research-film",

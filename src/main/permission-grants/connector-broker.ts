@@ -8,6 +8,8 @@ import type { PermissionGrantRegistry } from './registry'
 import { logPermissionDiagnostic, type PermissionDiagnostic } from './diagnostics'
 import { randomUUID } from 'node:crypto'
 
+export type ConnectorApprovalResult = ApprovalDecision | 'expired'
+
 type ConnectorPermissionPrompt = (
   info: {
     connector: string
@@ -18,7 +20,7 @@ type ConnectorPermissionPrompt = (
     approvalTarget?: ConnectorApprovalTarget
   },
   signal?: AbortSignal
-) => Promise<ApprovalDecision>
+) => Promise<ConnectorApprovalResult>
 
 type ConnectorApprovalTarget = {
   connectorId: string
@@ -47,6 +49,15 @@ type ConnectorPermissionRequest = {
 
 type ConnectorPolicyDecision = 'allow' | 'require_approval'
 type ConnectorAuthorizationOptions = { deferRemember?: boolean; signal?: AbortSignal }
+
+export class ConnectorPermissionError extends Error {
+  constructor(
+    readonly category: 'connector_policy_blocked' | 'approval_unavailable' | 'user_denied',
+    message: string
+  ) {
+    super(message)
+  }
+}
 
 class ConnectorPermissionBroker {
   constructor(
@@ -78,7 +89,10 @@ class ConnectorPermissionBroker {
         reason: 'connector_policy_blocked',
         outcome: 'rejected'
       })
-      throw new Error(`tool blocked by policy: ${request.connector}/${request.method}`)
+      throw new ConnectorPermissionError(
+        'connector_policy_blocked',
+        `tool blocked by policy: ${request.connector}/${request.method}`
+      )
     }
     const skipApprovals = request.policy.aliases.some((alias) =>
       request.policy.autoAllowIds?.includes(alias)
@@ -128,7 +142,10 @@ class ConnectorPermissionBroker {
         reason: 'approval_unavailable',
         outcome: 'rejected'
       })
-      throw new Error(`approval unavailable: ${request.connector}/${request.method}`)
+      throw new ConnectorPermissionError(
+        'approval_unavailable',
+        `approval unavailable: ${request.connector}/${request.method}`
+      )
     }
 
     const availableScopes: ConnectorApprovalScope[] = ['once']
@@ -158,14 +175,25 @@ class ConnectorPermissionBroker {
       ? await this.prompt(prompt, options.signal)
       : await this.prompt(prompt)
     options.signal?.throwIfAborted()
-    if (decision === 'deny' || !availableScopes.includes(decision)) {
+    if (decision === 'deny' || decision === 'expired' || !availableScopes.includes(decision)) {
       this.trace(request, {
         stage: 'settlement',
         requestId,
-        authority: 'human',
+        authority: decision === 'expired' ? 'system' : 'human',
         outcome: 'rejected'
       })
-      throw new Error(`tool call denied by user: ${request.connector}/${request.method}`)
+      if (decision === 'deny') {
+        throw new ConnectorPermissionError(
+          'user_denied',
+          `tool call denied by user: ${request.connector}/${request.method}`
+        )
+      }
+      throw new ConnectorPermissionError(
+        'approval_unavailable',
+        decision === 'expired'
+          ? `approval expired: ${request.connector}/${request.method}`
+          : `approval scope unavailable: ${request.connector}/${request.method}`
+      )
     }
     if (decision === 'once') {
       this.trace(request, {

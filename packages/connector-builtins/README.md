@@ -28,6 +28,9 @@ Representative public entries (the full whitelist is in `package.json#exports`):
 - `./cellosaurus`: `CELLOSAURUS_TOOLS`; no credential configuration.
 - `./ncbi`: `ncbiEtiquette`, shared NCBI URL parameter encoding.
 
+`@aipoch/research-sources/pubmed` supplies shared PubMed search and metadata data access;
+Connector descriptors retain tool schemas, dispatch metadata and attribution notices.
+
 Only the caller resolves credentials; this package has no credential storage,
 application configuration or authorization implementation. Descriptors provide schema-valid
 `exampleArgs` data; consumers render their own invocation syntax. Settings groups and

@@ -48,7 +48,7 @@ describe('ApprovalBroker', () => {
     await expect(decision).resolves.toBe('once')
   })
 
-  it('auto-denies when the request times out', async () => {
+  it('expires when the request times out', async () => {
     const timer = makeTimer()
     const broker = new ApprovalBroker({
       generateId: () => 'id-1',
@@ -59,7 +59,7 @@ describe('ApprovalBroker', () => {
 
     const decision = broker.request({ connector: 'biomart', method: 'get_data', argsPreview: '{}' })
     timer.fire()
-    await expect(decision).resolves.toBe('deny')
+    await expect(decision).resolves.toBe('expired')
   })
 
   it('cancels and removes a pending request when its caller aborts', async () => {
@@ -117,7 +117,7 @@ describe('ApprovalBroker', () => {
     expect(clearTimer).toHaveBeenCalledWith(1)
     expect(timers.map(({ ms }) => ms)).toEqual([1_000, 750])
     timers[1]?.fn()
-    await expect(decision).resolves.toBe('deny')
+    await expect(decision).resolves.toBe('expired')
   })
 
   it('ignores a response for an unknown or already-settled id', async () => {

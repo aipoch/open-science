@@ -1454,10 +1454,22 @@ const rpcCases = [
     'literature:import-records',
     [{ mode: 'preview', content: '@article{a}' }]
   ],
+  [
+    'search_literature_source',
+    { source: 'pubmed', query: 'sleep AND running', offset: 9998, limit: 1 },
+    'literature:search-source',
+    [{ source: 'pubmed', query: 'sleep AND running', offset: 9998, limit: 1 }]
+  ],
   ['get_reference_metadata', { identifier: 'pmid:123' }, 'literature:lookup-metadata', ['pmid:123']]
 ] as const
 
 const writeRpcCases = [
+  [
+    'import_literature',
+    { mode: 'commit', content: '@article{a}', onTrashedMatch: 'reject' },
+    'literature:import-records',
+    [{ mode: 'commit', content: '@article{a}', duplicatePolicy: 'reuse', onTrashedMatch: 'reject' }]
+  ],
   [
     'import_literature',
     { mode: 'preview', content: '@article{a}' },
@@ -1626,6 +1638,37 @@ describe('research MCP tools', () => {
     ])
   })
 
+  it('reports a rejected Trash import without linking the Project', async () => {
+    const fetch = rpcFetch(() =>
+      Response.json(
+        {
+          ok: false,
+          error: { code: 'command-failed', message: '[literature-import:trashed-match]' }
+        },
+        { status: 500 }
+      )
+    )
+    const sdk = new OpenScienceClient({ baseUrl: 'http://127.0.0.1:44100', token: 't', fetch })
+    const { client } = await harness(vi.fn(async () => sdk))
+    const response = await client.callTool({
+      name: 'import_literature',
+      arguments: {
+        mode: 'commit',
+        content: '@article{a}',
+        projectId: 'p1',
+        onTrashedMatch: 'reject'
+      }
+    })
+    expect(response.isError).toBe(true)
+    expect(response.structuredContent).toMatchObject({
+      error: {
+        code: 'literature_import_trashed_match',
+        next: [{ action: 'preview_literature_import' }]
+      }
+    })
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
   it('links committed imports to a project and reports committed IDs when linking fails', async () => {
     const fetch = rpcFetch((channel) =>
       channel === 'literature:import-records'
@@ -1710,6 +1753,8 @@ describe('research MCP tools', () => {
     ['preview_literature_import', { content: 'x', projectId: 'p1' }],
     ['preview_literature_import', {}],
     ['import_literature', { mode: 'commit' }],
+    ['import_literature', { mode: 'preview', content: 'x', onTrashedMatch: 'reject' }],
+    ['import_literature', { mode: 'commit', content: 'x', onTrashedMatch: 'restore' }],
     ['import_literature', { mode: 'preview', content: 'x', projectId: 'p1' }],
     ['set_literature_lifecycle', { itemIds: ['i1'], state: 'purged' }],
     ['execute', { command: 'stop' }]

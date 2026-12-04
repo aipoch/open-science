@@ -1183,17 +1183,30 @@ export class OpenScienceClient {
     }
   }
 
+  searchLiteratureSource(request, options) {
+    return callLiteratureRpc(this, 'literature:search-source', [request], options)
+  }
+
   getReferenceMetadata(identifier, options) {
     return callLiteratureRpc(this, 'literature:lookup-metadata', [identifier], options)
   }
 
   async importLiterature(
-    { mode, content, items, selectedItemIndexes, duplicatePolicy, collectionId, projectId },
+    {
+      mode,
+      content,
+      items,
+      selectedItemIndexes,
+      duplicatePolicy,
+      onTrashedMatch,
+      collectionId,
+      projectId
+    },
     options
   ) {
     if (mode !== 'preview' && mode !== 'commit')
       throw new TypeError('Literature import mode must be preview or commit.')
-    if (mode === 'preview' && (duplicatePolicy || collectionId || projectId))
+    if (mode === 'preview' && (duplicatePolicy || onTrashedMatch || collectionId || projectId))
       throw new TypeError('Import destinations and duplicate policy require commit mode.')
     const result = await callLiteratureRpc(
       this,
@@ -1204,11 +1217,23 @@ export class OpenScienceClient {
           ...(content === undefined ? { items } : { content }),
           ...(selectedItemIndexes ? { selectedItemIndexes } : {}),
           ...(duplicatePolicy ? { duplicatePolicy } : {}),
+          ...(onTrashedMatch ? { onTrashedMatch } : {}),
           ...(collectionId ? { collectionId } : {})
         }
       ],
       options
-    )
+    ).catch((error) => {
+      if (
+        error instanceof OpenScienceApiError &&
+        error.code === 'command-failed' &&
+        error.message === '[literature-import:trashed-match]'
+      )
+        throw new OpenScienceApiError(error.message, {
+          code: 'literature_import_trashed_match',
+          status: error.status
+        })
+      throw error
+    })
     const itemIds = result.imported?.itemIds ?? []
     if (projectId && itemIds.length) {
       try {

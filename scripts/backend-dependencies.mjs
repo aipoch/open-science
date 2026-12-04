@@ -549,6 +549,7 @@ export function backendDependencyIncludes(manifest, relativePath) {
       '@aipoch/notebook-syntax',
       '@aipoch/pdf-structure',
       '@aipoch/pdf-translation',
+      '@aipoch/research-sources',
       '@aipoch/literature-citations',
       '@aipoch/journal-catalog',
       '@aipoch/literature-discovery',

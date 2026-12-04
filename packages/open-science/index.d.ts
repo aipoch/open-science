@@ -1127,7 +1127,15 @@ export type LiteratureReceipt = { kind: 'item' | 'collection' | 'candidate'; id:
 
 export type LiteratureImportResult = {
   format: 'bibtex' | 'ris' | 'nbib' | 'items'
-  entries: Array<{ index: number; title: string; status: string } & Record<string, unknown>>
+  entries: Array<
+    {
+      index: number
+      title: string
+      status: string
+      existingItemId?: string
+      existingItemInTrash?: true
+    } & Record<string, unknown>
+  >
   errors: Array<{ preview: string; error: string }>
   truncated: boolean
   imported?: { itemIds: string[]; createdCount: number; reusedCount: number }
@@ -1725,6 +1733,21 @@ export class OpenScienceClient {
     request: { itemIds: string[]; styleId: string; locale: CitationLocale },
     options?: RequestOptions
   ): Promise<FormattedReferences>
+  /** Searches PubMed's first 9,999 matches; offset is 0–9,998 and limit is 1–50. */
+  searchLiteratureSource(
+    request: { source: 'pubmed'; query: string; offset?: number; limit?: number },
+    options?: RequestOptions
+  ): Promise<{
+    source: 'pubmed'
+    query: string
+    total: number
+    searchableTotal: number
+    offset: number
+    nextOffset: number | null
+    items: Record<string, unknown>[]
+    omittedPmids: string[]
+    unmatchedTerms?: string[]
+  }>
   /** Resolves a DOI, pmid:, pmcid: or arxiv: identifier through the service without saving it. */
   getReferenceMetadata(
     identifier: string,
@@ -1736,6 +1759,7 @@ export class OpenScienceClient {
       { content: string; items?: never } | { items: Record<string, unknown>[]; content?: never }
     ) & {
         duplicatePolicy?: LiteratureDuplicatePolicy
+        onTrashedMatch?: 'reject'
         collectionId?: string
         projectId?: string
       },
