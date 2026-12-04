@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react'
-import { ChevronDown, Folder, Link2, Paperclip, Plug, ScrollText, Users } from 'lucide-react'
+import { ChevronDown, Files, Folder, Link2, Paperclip, Plug, ScrollText, Users } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { packageAttachmentDescription } from '@/lib/package-attachment-description'
@@ -13,6 +13,11 @@ import { usePackageAttachments } from './use-package-attachments'
 
 const attachmentGrid =
   'grid grid-cols-1 gap-x-2 @lg/attachments:grid-cols-2 @3xl/attachments:grid-cols-3'
+const attachmentLists = {
+  grid: attachmentGrid,
+  files: 'space-y-1 px-2 pb-1',
+  directory: `${attachmentGrid} ms-4 border-s border-border ps-2`
+}
 const MIN_LIST_HEIGHT = 48
 const MAX_LIST_HEIGHT = 480
 const LIST_RESIZE_STEP = 24
@@ -26,18 +31,21 @@ function AttachmentGroup({
   name,
   icon,
   children,
-  onToggle
+  onToggle,
+  layout = 'grid'
 }: {
   name: string
   icon: React.ReactNode
   children: React.ReactNode
   onToggle: () => void
+  layout?: keyof typeof attachmentLists
 }): React.JSX.Element {
   const listId = useId()
   const [expanded, setExpanded] = useState(true)
+  const Heading = layout === 'directory' ? 'h4' : 'h3'
   return (
-    <li className="rounded-lg bg-primary/8">
-      <h3>
+    <li className={layout === 'directory' ? undefined : 'rounded-lg bg-primary/8'}>
+      <Heading>
         <button
           type="button"
           aria-expanded={expanded}
@@ -55,7 +63,7 @@ function AttachmentGroup({
             aria-hidden="true"
           />
         </button>
-      </h3>
+      </Heading>
       <div
         id={listId}
         inert={!expanded}
@@ -63,7 +71,7 @@ function AttachmentGroup({
         className={`grid transition-[grid-template-rows] duration-150 ease-out motion-reduce:transition-none ${expanded ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}
       >
         <div className="min-h-0 overflow-hidden">
-          <ul className={attachmentGrid}>{children}</ul>
+          <ul className={attachmentLists[layout]}>{children}</ul>
         </div>
       </div>
     </li>
@@ -245,6 +253,39 @@ export function PackageAttachmentBanner({
           </p>
           <ul className="space-y-2">
             {note && renderFile(note)}
+            {files.some((file) => file !== note) && (
+              <AttachmentGroup
+                name={t('Files')}
+                icon={<Files className="size-4 shrink-0" aria-hidden="true" />}
+                layout="files"
+                onToggle={syncClippedHeight}
+              >
+                {group.index.categories.map(({ id, name }) => {
+                  const categoryFiles = files.filter(
+                    (file) => file !== note && file.categoryId === id
+                  )
+                  if (!categoryFiles.length) return null
+                  return (
+                    <AttachmentGroup
+                      key={id}
+                      name={name}
+                      icon={<Folder className="size-4 shrink-0" aria-hidden="true" />}
+                      layout="directory"
+                      onToggle={syncClippedHeight}
+                    >
+                      {categoryFiles.map((file) => renderFile(file))}
+                    </AttachmentGroup>
+                  )
+                })}
+                {uncategorized.length > 0 && (
+                  <li>
+                    <ul className={attachmentGrid}>
+                      {uncategorized.map((file) => renderFile(file))}
+                    </ul>
+                  </li>
+                )}
+              </AttachmentGroup>
+            )}
             {resourceGroups.map(({ kind, name, icon: Icon }) => {
               const packaged = resourceFiles.filter((file) => file.resource?.kind === kind)
               const linked = references.filter((resource) => resource.kind === kind)
@@ -271,25 +312,6 @@ export function PackageAttachmentBanner({
                 </AttachmentGroup>
               )
             })}
-            {group.index.categories.map(({ id, name }) => {
-              const categoryFiles = files.filter((file) => file.categoryId === id)
-              if (categoryFiles.length === 0) return null
-              return (
-                <AttachmentGroup
-                  key={id}
-                  name={name}
-                  icon={<Folder className="size-4 shrink-0" aria-hidden="true" />}
-                  onToggle={syncClippedHeight}
-                >
-                  {categoryFiles.map((file) => renderFile(file))}
-                </AttachmentGroup>
-              )
-            })}
-            {uncategorized.length > 0 && (
-              <li>
-                <ul className={attachmentGrid}>{uncategorized.map((file) => renderFile(file))}</ul>
-              </li>
-            )}
           </ul>
         </div>
         {expanded && listSize.max > MIN_LIST_HEIGHT && (

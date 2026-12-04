@@ -1485,6 +1485,9 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(noteFile).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   await expect(toggle).toHaveAccessibleDescription('3 files')
   await expect(banner.getByText('Uncategorized', { exact: true })).toHaveCount(0)
+  await expect(
+    banner.getByRole('heading', { name: /^(Skills|Connectors|Specialists)$/ })
+  ).toHaveCount(0)
   const dataFile = banner.getByRole('button', { name: 'measurements.csv', exact: true })
   await expect(dataFile).toBeVisible()
   const categoryGrid = dataFile.locator('../..')
@@ -1633,11 +1636,9 @@ test('waits for native folder enumeration and keeps nested files in the highligh
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await expect(categoryHeading).toHaveCSS('font-size', '14px')
   await expect(file).toBeVisible()
-  const categoryBackground = await categoryHeading
-    .locator('../..')
-    .evaluate((group) => getComputedStyle(group).backgroundColor)
-  expect(categoryBackground).not.toBe('rgba(0, 0, 0, 0)')
+  await expect(categoryHeading.locator('../..')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   await expect(file.locator('../..')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await expect(file.locator('../..')).toHaveCSS('border-inline-start-width', '1px')
   await expect(banner.locator(':scope > div')).not.toHaveCSS('box-shadow', 'none')
   const categoryPanel = banner.locator(
     `[id="${await categoryHeading.getAttribute('aria-controls')}"]`
@@ -2395,17 +2396,31 @@ test('validates local resources and exports selected session resources flat', as
   await expectDuplicateSkipped(skills, 'omit-methods', skillFile('omit-methods'))
   await expectDuplicateSkipped(skills, 'package-methods', repackedSkill)
   await savedSkill.uncheck()
+  await filesTab.click()
+  await dialog.getByRole('textbox', { name: 'attachment.md', exact: true }).fill('Resource notes')
+  await filesPanel.getByRole('button', { name: 'New category', exact: true }).click()
+  await filesPanel.getByRole('textbox', { name: 'Category', exact: true }).fill('Data')
+  await filesPanel.getByRole('button', { name: 'Confirm', exact: true }).click()
+  await filesPanel.locator('input[type=file][multiple]').setInputFiles([
+    { name: 'grouped.txt', mimeType: 'text/plain', buffer: Buffer.from('Grouped file') },
+    { name: 'plain.txt', mimeType: 'text/plain', buffer: Buffer.from('Uncategorized file') }
+  ])
+  const groupedRow = filesPanel
+    .getByTitle('grouped.txt', { exact: true })
+    .locator('xpath=ancestor::*[@draggable="true"][1]')
+  await groupedRow.getByRole('combobox', { name: 'Move to category' }).click()
+  await page.getByRole('option', { name: 'Data', exact: true }).click()
   await dialog.getByRole('button', { name: 'Choose save location…' }).click()
   await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
   const repeated = testInfo.outputPath('repeated')
   await readPackageArchive(archive, repeated)
   expect((await readdir(join(repeated, 'attachment'))).sort()).toEqual(
-    (await readdir(attachment)).sort()
+    [...(await readdir(attachment)), 'attachment.md', 'grouped.txt', 'plain.txt'].sort()
   )
   expect(await readFile(join(repeated, 'attachment', 'fixture-specialist.zip'))).toEqual(
     Buffer.from(specialistArchive)
   )
-  expect(await listSaved()).toEqual(legacyIndex.files)
+  expect((await listSaved()).filter(({ resource }) => resource)).toEqual(legacyIndex.files)
 
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await page.evaluate((projectId) => {
@@ -2415,7 +2430,30 @@ test('validates local resources and exports selected session resources flat', as
   await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
   const banner = page.getByRole('region', { name: 'Science package attachments', exact: true })
   const bannerToggle = banner.getByRole('button', { name: 'Science package attachments' })
-  await expect(bannerToggle).toHaveAccessibleDescription('6 resources')
+  await expect(bannerToggle).toHaveAccessibleDescription('3 files · 6 resources')
+  const bannerRows = banner.locator(
+    `[id="${await bannerToggle.getAttribute('aria-controls')}"] > ul > li`
+  )
+  const rowOrder = ['attachment.md', 'Files', 'Skills', 'Connectors', 'Specialists']
+  await expect(bannerRows).toHaveCount(rowOrder.length)
+  for (const [i, name] of rowOrder.entries()) {
+    await expect(bannerRows.nth(i).getByRole('button', { name, exact: true })).toBeAttached({
+      timeout: 5000
+    })
+  }
+  const filesGroup = bannerRows.nth(1)
+  const filesToggle = filesGroup.getByRole('button', { name: 'Files', exact: true })
+  const dataHeading = filesGroup.getByRole('heading', { name: 'Data', exact: true })
+  const plainFile = filesGroup.getByRole('button', { name: 'plain.txt', exact: true })
+  await expect(dataHeading).toBeAttached()
+  await expect(plainFile).toBeAttached()
+  await filesToggle.click()
+  await expect(filesToggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(dataHeading).toBeHidden()
+  await expect(plainFile).toBeHidden()
+  await expect(banner.getByRole('heading', { name: 'Skills', exact: true })).toBeAttached()
+  await filesToggle.click()
+  await expect(plainFile).toBeVisible()
   await page.mouse.move(0, 0)
   const bannerSurface = banner.locator(':scope > div')
   const restingFill = await bannerSurface.evaluate(
@@ -2437,7 +2475,7 @@ test('validates local resources and exports selected session resources flat', as
     projectId
   )
   expect(imported?.resourceReferences).toEqual(index.resourceReferences)
-  expect(imported?.files.map(({ resource }) => resource)).toEqual(
+  expect(imported?.files.flatMap(({ resource }) => (resource ? [resource] : []))).toEqual(
     index.files.map(({ resource }: { resource: unknown }) => resource)
   )
 })
