@@ -1,4 +1,4 @@
-import sharp from 'sharp'
+import type Sharp from 'sharp'
 import { z } from 'zod'
 
 const region = z.object({
@@ -23,7 +23,8 @@ export async function verifySceneOpeningBrand(
   time: number,
   viewport: { width: number; height: number },
   evaluate: (script: string) => Promise<unknown>,
-  capture: (region: Region) => Promise<Buffer>
+  capture: (region: Region) => Promise<Buffer>,
+  imageDecoder?: typeof Sharp
 ): Promise<void> {
   if (!Number.isFinite(time) || time < 0) throw Error('Invalid opening review time.')
   const paint = 'new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))'
@@ -56,6 +57,7 @@ export async function verifySceneOpeningBrand(
     )
       throw Error('Opening brand placement is invalid: ' + labels[i])
   }
+  const sharp = imageDecoder ?? (await import('sharp')).default
   const pixels = async (box: Region): Promise<Buffer> =>
     sharp(await capture(box))
       .resize(box.width, box.height)
