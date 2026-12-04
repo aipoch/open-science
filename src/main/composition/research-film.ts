@@ -44,7 +44,10 @@ import {
 } from '../research-video/presentation'
 import { waitForFilmStep } from '../research-video/wait'
 import { runtimeMetadata } from '../runtime-metadata'
-import type { SessionPackageService } from '../session-package/service'
+import { readFilmEvidence } from '../research-video/session-evidence'
+import { readSessionFileVersions } from '../project-files/session-file-versions'
+import { getProjectDbClient } from '../projects/prisma-client'
+import type { FilmFileAccess } from '../research-video/stored-presentation'
 import type { SessionAuxiliaryTurnUsageRecord } from '../session-persistence/auxiliary-turn-usage'
 import type { SessionPersistenceCommands } from '../session-persistence/coordinator'
 import type { createDefaultSessionRepository } from '../session-persistence/ipc'
@@ -91,7 +94,9 @@ export async function composeResearchFilm({
   settingsService,
   sessionRepository,
   sessionPersistenceCoordinator,
-  sessionPackageService,
+  loadImportedFilm,
+  readImportedJobs,
+  filmFileAccess,
   researchFilmLifecycle,
   previewResources,
   recordAuxiliaryUsage,
@@ -105,10 +110,9 @@ export async function composeResearchFilm({
   settingsService: SettingsService
   sessionRepository: ReturnType<typeof createDefaultSessionRepository>
   sessionPersistenceCoordinator: Pick<SessionPersistenceCommands, 'runSessionMutation'>
-  sessionPackageService: Pick<
-    SessionPackageService,
-    'readResearchFilm' | 'readFilmEvidence' | 'withFilmRetention' | 'readSceneFiles'
-  >
+  loadImportedFilm?: Parameters<typeof createResearchVideoPresentationOwner>[0]['loadImportedFilm']
+  readImportedJobs?: Parameters<typeof readFilmEvidence>[2]
+  filmFileAccess: FilmFileAccess
   researchFilmLifecycle: ResearchFilmLifecycle
   previewResources: Pick<ManagedPreviewResources, 'withUnusedFiles'>
   recordAuxiliaryUsage(record: SessionAuxiliaryTurnUsageRecord): Promise<void>
@@ -467,12 +471,10 @@ export async function composeResearchFilm({
       sessionPersistenceCoordinator.runSessionMutation(request.projectId, request.sessionId, work),
     lifecycle: researchFilmLifecycle,
     withUnusedFilmFiles: (paths, remove) =>
-      sessionPackageService.withFilmRetention(() =>
-        previewResources.withUnusedFiles(paths, remove)
-      ),
-    loadImportedFilm: (request, options) =>
-      sessionPackageService.readResearchFilm(request, options),
-    loadSceneFiles: (session, refs) => sessionPackageService.readSceneFiles(session, refs),
+      filmFileAccess.retire(() => previewResources.withUnusedFiles(paths, remove)),
+    loadImportedFilm,
+    loadSceneFiles: async (session, refs) =>
+      readSessionFileVersions(await getProjectDbClient(configRoot), session, refs),
     loadReplayRecords: async (session) => {
       const root = resolveDataRoot()
       if (!replayNotebook || replayNotebookRoot !== root) {
@@ -480,7 +482,7 @@ export async function composeResearchFilm({
         replayNotebookRoot = root
       }
       const [evidence, runs] = await Promise.all([
-        sessionPackageService.readFilmEvidence(session),
+        readFilmEvidence(() => getProjectDbClient(configRoot), session, readImportedJobs),
         replayNotebook.readSessionRuns(session.projectId, session.id)
       ])
       return {

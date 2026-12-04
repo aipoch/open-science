@@ -1,12 +1,7 @@
 import { pendingDirectoryIdentity } from '../notebook/pending-run-files'
 import { readStoredImageTasks, withImageTaskSnapshot } from '../image-model/stored-tasks'
 import { imageTaskIsActive, type ImageTaskScope, type ImageTask } from '../../shared/image-task'
-import type { SceneFile, SceneFileRef } from '../research-video/scene-source'
-import { queryAuthoritativeFiles } from '../project-files/query-support'
-import { readResearchFilmCard } from '../research-video/stored-presentation'
-import { ReviewRepository } from '../reviewer/repository'
-import { ComputeJobRepository } from '../compute/job-repository'
-import type { ReplayRecords } from '@aipoch/research-film'
+import { createFilmFileAccess, type FilmFileAccess } from '../research-video/stored-presentation'
 import {
   captureResearchFilms,
   appendResearchFilms,
@@ -18,10 +13,7 @@ import {
   packageFilms,
   type PackageModeFilms as PackageResearchFilms
 } from './research-films-contract'
-import type {
-  ResearchVideoPresentationRequest,
-  ResearchVideoPresentation
-} from '../../shared/research-video-presentation'
+import { readStoredOrigin } from './stored-origin'
 import {
   withWorkingFileEvidenceRead,
   updateImportedEvidencePool,
@@ -254,6 +246,7 @@ const PACKAGE_README =
   '# Open-Science Session package\n\nOpen-Science can inspect and import this archive as read-only research history. Import does not execute code or restore account credentials. Checksums verify bytes, not scientific claims or the identity of the sender.\n'
 
 type PackageOptions = {
+  filmFileAccess?: FilmFileAccess
   webEvidence?: Pick<PrepareWebEvidenceOptions, 'resolvePolicy'> & {
     loadSnapshot?: (
       session: PersistedChatSession,
@@ -863,12 +856,13 @@ const assertShareableFile = async (
 export class SessionPackageService {
   // Imports and recovery share one owner. A recovery call must never reap live staging.
   private operationTail: Promise<unknown> = Promise.resolve()
-  private queuedOperations = 0
+  private readonly filmFileAccess: FilmFileAccess
   private closed = false
   private readonly shutdown = new AbortController()
   private signal = this.shutdown.signal
   private readonly deletion: SessionPackageDeletion
   constructor(readonly options: PackageOptions) {
+    this.filmFileAccess = options.filmFileAccess ?? createFilmFileAccess()
     this.deletion = new SessionPackageDeletion({
       ...options,
       configRoot: options.configRoot ?? options.storageRoot
@@ -943,7 +937,6 @@ export class SessionPackageService {
 
   private serialize<Result>(work: () => Promise<Result>, signal?: AbortSignal): Promise<Result> {
     if (this.closed) return Promise.reject(new Error('Session package service is closed.'))
-    this.queuedOperations++
     const result = this.operationTail.then(() =>
       withPackageTransfer(async (transfer) => {
         this.shutdown.signal.throwIfAborted()
@@ -956,19 +949,11 @@ export class SessionPackageService {
         return work()
       })
     )
-    const settled = result.finally(() => {
-      this.queuedOperations--
-    })
-    this.operationTail = settled.then(
+    this.operationTail = result.then(
       () => undefined,
       () => undefined
     )
-    return settled
-  }
-
-  /** Film retirement shares export's queue so a captured package source cannot disappear. */
-  withFilmRetention(work: () => Promise<boolean>): Promise<boolean> {
-    return this.queuedOperations ? Promise.resolve(false) : this.serialize(work)
+    return result
   }
 
   private async waitForUser<T>(work: () => Promise<T>): Promise<T> {
@@ -1083,7 +1068,10 @@ export class SessionPackageService {
       const result = await withWorkingFileEvidenceRead(
         this.options.storageRoot,
         request.projectId,
-        () => withImageTaskSnapshot(() => this.exportSnapshot(request, path, options, diagnostic))
+        () =>
+          this.filmFileAccess.capture(() =>
+            withImageTaskSnapshot(() => this.exportSnapshot(request, path, options, diagnostic))
+          )
       )
       diagnostic.complete()
       return result
@@ -3095,264 +3083,8 @@ export class SessionPackageService {
     }
   }
 
-  async readResearchFilm(
-    request: ResearchVideoPresentationRequest,
-    options: { includeUnavailable?: boolean; filmId?: string } = {}
-  ): Promise<ResearchVideoPresentation | undefined> {
-    const loaded = await loadSessionMutationAuthority(
-      new SessionRepository(this.configRoot),
-      request.projectId,
-      request.sessionId
-    )
-    if (loaded.status !== 'found' || (!loaded.session.packageOrigin && !loaded.session.forkOrigin))
-      return undefined
-    const graph = loaded.session.conversationGraph
-    const branchId =
-      request.branchId ??
-      graph?.frames.find((frame) => frame.id === graph.rootFrameId)?.activeBranchId
-    const origin = await this.readOrigin({
-      projectId: request.projectId,
-      sessionId: request.sessionId
-    })
-    const films = mapPackageReferences(
-      origin.researchFilms ?? [],
-      origin.identities
-    ) as PackageResearchFilms
-    const film = films.find(
-      (film) =>
-        (options.filmId ? film.id === options.filmId : film.branchId === branchId) &&
-        (film.mode ?? 'research-explanation') === (request.mode ?? 'research-explanation')
-    )
-    if (!film) return undefined
-    if (!options.includeUnavailable) {
-      for (const key of [film.playerStorageKey, film.sourceStorageKey]) {
-        const exists = await assertPackageSourcePath(this.options.storageRoot, key).then(
-          () => true,
-          (error: NodeJS.ErrnoException) => {
-            if (error.code === 'ENOENT') return false
-            throw error
-          }
-        )
-        if (!exists) return undefined
-        if (!(await lstat(join(this.options.storageRoot, key))).isFile())
-          throw new Error('Research presentation is unavailable.')
-      }
-    }
-    const playerPath = join(this.options.storageRoot, film.playerStorageKey)
-    return {
-      ...(!options.includeUnavailable && (await readResearchFilmCard(playerPath))),
-      id: film.id,
-      title: film.title,
-      duration: film.duration,
-      playerPath,
-      sourcePath: join(this.options.storageRoot, film.sourceStorageKey)
-    }
-  }
-
-  async readSceneFiles(
-    session: Pick<PersistedChatSession, 'id' | 'projectId'>,
-    refs: SceneFileRef[]
-  ): Promise<SceneFile[]> {
-    if (!refs.length) return []
-    const client = await this.options.getClient()
-    const rows = await queryAuthoritativeFiles(client, {
-      projectIds: [session.projectId],
-      sessionId: session.id
-    })
-    // The catalog controls visibility of the logical file. A message may pin an older version.
-    const visible = new Map(rows.map((row) => [row.source + ':' + row.sourceFileId, row]))
-    const versions = { artifact: new Map<string, string>(), upload: new Map<string, string>() }
-    for (const ref of refs) {
-      const row = visible.get(ref.source + ':' + ref.id)
-      if (!row) continue
-      const version = ref.versionId ?? row.sourceVersionId
-      if (version) versions[ref.source].set(version, ref.id)
-    }
-    const select = {
-      id: true,
-      versionNumber: true,
-      filename: true,
-      contentStorageKey: true,
-      checksum: true,
-      sizeBytes: true
-    } as const
-    const [artifacts, uploads] = await Promise.all([
-      client.artifactVersion.findMany({
-        where: {
-          id: { in: [...versions.artifact.keys()] },
-          state: 'finalized',
-          OR: [{ originKind: { not: 'agent_generated' } }, { managedVisibleAt: { not: null } }]
-        },
-        select: { ...select, artifactId: true, messageId: true }
-      }),
-      client.uploadVersion.findMany({
-        where: { id: { in: [...versions.upload.keys()] }, state: 'ready' },
-        select: { ...select, uploadFileId: true, originalFilename: true }
-      })
-    ])
-    return [
-      ...artifacts
-        .filter((v) => versions.artifact.get(v.id) === v.artifactId)
-        .map((v) => ({
-          ...v,
-          source: 'artifact' as const,
-          fileId: v.artifactId,
-          name: v.filename
-        })),
-      ...uploads
-        .filter((v) => versions.upload.get(v.id) === v.uploadFileId)
-        .map((v) => ({
-          ...v,
-          source: 'upload' as const,
-          fileId: v.uploadFileId,
-          name: v.originalFilename || v.filename
-        }))
-    ].map((v) => ({
-      source: v.source,
-      id: v.fileId,
-      versionId: v.id,
-      versionNumber: v.versionNumber,
-      name: v.name,
-      storageKey: v.contentStorageKey,
-      checksum: v.checksum,
-      messageId: v.source === 'artifact' ? v.messageId : undefined,
-      size: Number(v.sizeBytes)
-    }))
-  }
-
-  /** Read-only film evidence; imported jobs remain history and acquire no execution authority. */
-  async readFilmEvidence(session: PersistedChatSession): Promise<ReplayRecords> {
-    const scope = { projectId: session.projectId, sessionId: session.id }
-    const [reviews, jobs, origin] = await Promise.all([
-      new ReviewRepository(this.options.getClient).getReviewSummariesForProjectSession(
-        scope.projectId,
-        scope.sessionId
-      ),
-      new ComputeJobRepository(this.options.getClient).findByOwner(scope),
-      session.packageOrigin || session.forkOrigin ? this.readOrigin(scope) : undefined
-    ])
-    const inherited = origin
-      ? (mapPackageReferences(
-          origin.history?.computeJobs ?? [],
-          origin.identities
-        ) as NonNullable<PackageHistory>['computeJobs'])
-      : []
-    if (reviews.length + jobs.length + inherited.length > 2000)
-      throw new Error('Too many records for an operation replay.')
-    return {
-      reviews: reviews.map((r) => ({
-        id: r.id,
-        messageId: r.turnMessageId,
-        status: r.outcome ?? r.lifecycle,
-        text: JSON.stringify({
-          scope: r.scope,
-          lifecycle: r.lifecycle,
-          outcome: r.outcome,
-          error: r.errorMessage,
-          checks: r.checks
-        }),
-        recordedAt: r.createdAt
-      })),
-      jobs: [
-        ...inherited.map((j) => ({
-          id: j.id,
-          status: j.status,
-          text: JSON.stringify({
-            command: j.command,
-            stdout: j.stdout,
-            stderr: j.stderr,
-            exitCode: j.exitCode,
-            unavailable: j.protectedContentUnavailable
-          }),
-          producerRunId: j.producerRunId,
-          recordedAt: j.createdAt
-        })),
-        ...jobs.map((j) => ({
-          id: j.job_id,
-          status: j.status,
-          text: JSON.stringify({
-            command: j.command,
-            stdout: j.stdout_tail,
-            stderr: j.stderr_tail,
-            exitCode: j.exit_code,
-            error: j.error_code
-          }),
-          producerRunId: j.producer_run_id,
-          recordedAt: j.created_at
-        }))
-      ]
-    }
-  }
-
-  async readOrigin(request: SessionPackageRequest): Promise<{
-    nativeLogOrigin?: true
-    sourceManifest: SessionPackageManifest
-    identities: Record<string, string>
-    files: SessionPackageReceipt['files']
-    history?: PackageHistory
-    literature?: import('./literature').PackageLiterature
-    pdfNotes?: PackagePdfNotes
-    researchFilms?: PackageResearchFilms
-    webEvidence?: PackageRecords['webEvidence']
-    originSessionIds: string[]
-    logSessionIds: string[]
-  }> {
-    const safe = sessionPackageRequestSchema.parse(request)
-    const root = join(this.options.storageRoot, 'artifacts', safe.projectId, safe.sessionId)
-    const forkReceipt = await lstat(join(root, '.session-fork')).catch(
-      (error: NodeJS.ErrnoException) => {
-        if (error.code === 'ENOENT') return undefined
-        throw error
-      }
-    )
-    const directory = join(root, forkReceipt ? '.session-fork' : '.session-package')
-    const receipt = sessionPackageReceiptSchema.parse(
-      await readPackageJson(join(directory, 'receipt.json'))
-    )
-    const metadataDirectory = receipt.nativeLogOrigin ? 'origin-metadata' : 'source'
-    if (
-      receipt.projectId !== safe.projectId ||
-      receipt.sessionId !== safe.sessionId ||
-      receipt.manifestChecksum !==
-        (await fileChecksum(join(directory, metadataDirectory, 'manifest.json')))
-    )
-      throw new Error('Session package receipt integrity mismatch.')
-    const sourceManifest = sessionPackageManifestSchema.parse(
-      await readPackageJson(join(directory, metadataDirectory, 'manifest.json'))
-    )
-    if (
-      sourceManifest.source.projectId !== receipt.sourceProjectId ||
-      sourceManifest.source.sessionId !== receipt.sourceSessionId
-    )
-      throw new Error('Session package receipt source identity mismatch.')
-    const recordsEntry = sourceManifest.inventory.find((entry) => entry.path === 'records.json')
-    if (
-      recordsEntry?.checksum !==
-      (await fileChecksum(join(directory, metadataDirectory, 'records.json')))
-    )
-      throw new Error('Session package source records checksum mismatch.')
-    const records = parseNativeRecords(
-      await readPackageJson(join(directory, metadataDirectory, 'records.json'))
-    )
-    return {
-      nativeLogOrigin: receipt.nativeLogOrigin,
-      sourceManifest,
-      identities: receipt.identities,
-      files: receipt.files,
-      history: records.history,
-      literature: records.literature,
-      pdfNotes: records.pdfNotes,
-      researchFilms: packageFilms(records),
-      webEvidence: records.webEvidence,
-      logSessionIds: [
-        ...new Set(
-          (records.logEvidence ?? []).map((lane) => receipt.identities[lane.key.split('/')[2]])
-        )
-      ],
-      originSessionIds: records.tables.FileOriginSession.map(
-        (row) => receipt.identities[String(row.sessionId)]
-      )
-    }
+  readOrigin(request: SessionPackageRequest): ReturnType<typeof readStoredOrigin> {
+    return readStoredOrigin(this.options.storageRoot, request)
   }
 
   private async assertImportProject(

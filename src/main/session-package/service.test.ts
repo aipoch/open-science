@@ -1,3 +1,5 @@
+import { readImportedComputeJobs } from './stored-origin'
+import { readFilmEvidence } from '../research-video/session-evidence'
 import sharp from 'sharp'
 import type { ImageTask, ImageTaskResult } from '../../shared/image-task'
 import { ImageTaskOwner } from '../image-model/tasks'
@@ -82,65 +84,6 @@ vi.mock('electron', () => ({
 }))
 
 const fixtures: Awaited<ReturnType<typeof createProvenanceTestFixture>>[] = []
-
-it('resolves the branch-pinned scene versions within their visible file lineages', async () => {
-  const f = await createProvenanceTestFixture()
-  fixtures.push(f)
-  const origin = { projectId: 'film-project', sessionId: 'film-session' }
-  const session = { projectId: origin.projectId, id: origin.sessionId }
-  const name = 'scene.html'
-  await f.client.fileOriginSession.create({ data: origin })
-  await f.client.artifactLineage.create({
-    data: { ...origin, id: 'artifact', filename: name, normalizedFilename: name }
-  })
-  await f.client.uploadFile.create({
-    data: { ...origin, id: 'upload', filename: name, originalFilename: name }
-  })
-  for (const versionNumber of [1, 2]) {
-    const fields = {
-      versionNumber,
-      filename: name,
-      checksum: String(versionNumber),
-      sizeBytes: 10n
-    }
-    await f.client.artifactVersion.create({
-      data: {
-        ...fields,
-        id: 'a' + versionNumber,
-        artifactId: 'artifact',
-        state: 'finalized',
-        originKind: 'legacy',
-        contentStorageKey: 'artifacts/' + versionNumber
-      }
-    })
-    await f.client.uploadVersion.create({
-      data: {
-        ...fields,
-        id: 'u' + versionNumber,
-        uploadFileId: 'upload',
-        originalFilename: name,
-        state: 'ready',
-        contentStorageKey: 'uploads/' + versionNumber
-      }
-    })
-  }
-  await f.client.artifactLineage.update({
-    where: { id: 'artifact' },
-    data: { currentVersionId: 'a2' }
-  })
-  await f.client.uploadFile.update({ where: { id: 'upload' }, data: { currentVersionId: 'u2' } })
-  const service = new SessionPackageService({
-    storageRoot: f.storageRoot,
-    getClient: async () => f.client
-  })
-  for (const n of [1, 2]) {
-    const files = await service.readSceneFiles(session, [
-      { source: 'artifact', id: 'artifact', versionId: 'a' + n },
-      { source: 'upload', id: 'upload', versionId: 'u' + n }
-    ])
-    expect(files.map((f) => f.storageKey)).toEqual(['artifacts/' + n, 'uploads/' + n])
-  }
-})
 
 it('round-trips a compaction activity and its conversation through a science package', async () => {
   const source = await createProvenanceTestFixture()
@@ -1154,10 +1097,7 @@ it.each(['commit', 'rollback'] as const)(
         imported.projectId,
         imported.sessionId
       )
-      const filmEvidence = await new SessionPackageService({
-        storageRoot: target.storageRoot,
-        getClient: async () => client
-      }).readFilmEvidence(filmSession!)
+      const filmEvidence = await readFilmEvidence(async () => client, filmSession!)
       expect(filmEvidence.reviews[0]).toMatchObject({
         id: reviews[0].id,
         messageId: reviews[0].turnMessageId,
@@ -2037,7 +1977,11 @@ it('keeps terminal Task and Compute results as evidence without installing jobs 
     imported.projectId,
     imported.sessionId
   )
-  const filmEvidence = await importer.readFilmEvidence(importedSession!)
+  const filmEvidence = await readFilmEvidence(
+    async () => target.client,
+    importedSession!,
+    (scope) => readImportedComputeJobs(target.storageRoot, scope)
+  )
   expect(filmEvidence.jobs).toEqual([
     expect.objectContaining({ status: 'success', text: expect.stringContaining('42') })
   ])

@@ -1,3 +1,4 @@
+import { createFilmFileAccess } from '../research-video/stored-presentation'
 import * as inputContext from '../research-video/input-context'
 import * as presentation from '../research-video/presentation'
 import type { ResearchVideoSessionSource } from '@aipoch/research-film'
@@ -286,7 +287,7 @@ it.each(outcomes)(
         })
       },
       sessionPersistenceCoordinator: { runSessionMutation: vi.fn() },
-      sessionPackageService: { readResearchFilm: vi.fn() },
+      filmFileAccess: createFilmFileAccess(),
       researchFilmLifecycle: createResearchFilmLifecycle({ dataRoot: () => mocks.root }),
       applicationEvents: { publish: vi.fn() },
       taskNotifications: { handleResearchFilmOutcome: vi.fn(async () => undefined) },

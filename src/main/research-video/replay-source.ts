@@ -37,11 +37,17 @@ const referencesJob = (value: unknown, id: string, depth = 0): boolean => {
 }
 
 /** Only the selected frame/branch supplies actors, activities and causal source identities. */
-export function operationReplaySource(
+function collectBranchEvidence(
   session: PersistedChatSession,
   request: ResearchVideoPresentationRequest,
-  records: ReplayRecords = { reviews: [], jobs: [] }
-): ResearchVideoSessionSource {
+  records: ReplayRecords,
+  includeReplayDetails: boolean
+): {
+  branchId: string | undefined
+  events: ReplayEvidence[]
+  messages: PersistedChatSession['messages']
+  omissions: string[]
+} {
   if (
     session.id !== request.sessionId ||
     session.projectId !== request.projectId ||
@@ -157,34 +163,36 @@ export function operationReplaySource(
   if (records.reviews.some((r) => !messageIds.has(r.messageId)))
     omissions.push('Reviews outside this branch are omitted.')
   for (const message of messages) {
-    const human = isHumanUserMessage(message)
-    const kind = human
-      ? 'human-input'
-      : message.role === 'user'
-        ? 'application-event'
-        : 'agent-message'
-    if (message.content.trim())
-      add({
-        id: `message:${message.id}`,
-        messageId: message.id,
-        kind,
-        title: human
-          ? 'User request'
-          : kind === 'application-event'
-            ? 'Application event'
-            : 'Agent response',
-        text: message.content,
-        recordedAt: message.createdAt
-      })
-    for (const upload of message.uploads ?? [])
-      add({
-        id: `attachment:${message.id}:${upload.id}`,
-        messageId: message.id,
-        kind: 'attachment',
-        title: upload.name,
-        text: `${upload.name}\n${upload.mimeType ?? 'File'} · ${upload.size} bytes\nRecorded attachment; file contents are not reproduced.`,
-        recordedAt: message.createdAt
-      })
+    if (includeReplayDetails) {
+      const human = isHumanUserMessage(message)
+      const kind = human
+        ? 'human-input'
+        : message.role === 'user'
+          ? 'application-event'
+          : 'agent-message'
+      if (message.content.trim())
+        add({
+          id: `message:${message.id}`,
+          messageId: message.id,
+          kind,
+          title: human
+            ? 'User request'
+            : kind === 'application-event'
+              ? 'Application event'
+              : 'Agent response',
+          text: message.content,
+          recordedAt: message.createdAt
+        })
+      for (const upload of message.uploads ?? [])
+        add({
+          id: `attachment:${message.id}:${upload.id}`,
+          messageId: message.id,
+          kind: 'attachment',
+          title: upload.name,
+          text: `${upload.name}\n${upload.mimeType ?? 'File'} · ${upload.size} bytes\nRecorded attachment; file contents are not reproduced.`,
+          recordedAt: message.createdAt
+        })
+    }
     for (const p of planRecords.filter((p) => p.messageId === message.id))
       add({
         id: `plan:${p.id}`,
@@ -195,25 +203,27 @@ export function operationReplaySource(
         text: p.text,
         recordedAt: p.at
       })
-    for (const a of activities.filter((a) => a.promptMessageId === message.id))
-      add({
-        id: `activity:${a.id}`,
-        messageId: message.id,
-        kind: 'execution',
-        title: a.title,
-        status: a.status,
-        text:
-          [
-            a.providerToolName,
-            a.rawInput === undefined ? '' : `Recorded input: ${printable(a.rawInput)}`,
-            a.terminalOutput,
-            printable(a.rawOutput),
-            a.terminalExitCode === undefined ? '' : `Exit code: ${a.terminalExitCode}`
-          ]
-            .filter(Boolean)
-            .join('\n') || 'No execution output is recorded.',
-        recordedAt: a.createdAt
-      })
+    if (includeReplayDetails) {
+      for (const a of activities.filter((a) => a.promptMessageId === message.id))
+        add({
+          id: `activity:${a.id}`,
+          messageId: message.id,
+          kind: 'execution',
+          title: a.title,
+          status: a.status,
+          text:
+            [
+              a.providerToolName,
+              a.rawInput === undefined ? '' : `Recorded input: ${printable(a.rawInput)}`,
+              a.terminalOutput,
+              printable(a.rawOutput),
+              a.terminalExitCode === undefined ? '' : `Exit code: ${a.terminalExitCode}`
+            ]
+              .filter(Boolean)
+              .join('\n') || 'No execution output is recorded.',
+          recordedAt: a.createdAt
+        })
+    }
     for (const run of runsByMessage.get(message.id) ?? []) {
       add({
         id: `notebook:${run.id}`,
@@ -236,18 +246,20 @@ export function operationReplaySource(
         text: j.text,
         recordedAt: j.recordedAt
       })
-    for (const id of message.artifactIds ?? []) {
-      const artifact = session.artifacts?.find((a) => a.id === id)
-      if (artifact)
-        add({
-          id: `result:${message.id}:${id}`,
-          messageId: message.id,
-          kind: 'result',
-          title: artifact.name ?? 'Result',
-          text: `${artifact.name ?? 'Result'}\nRecorded output; its claims have not been independently verified.`,
-          artifactId: id,
-          recordedAt: message.createdAt
-        })
+    if (includeReplayDetails) {
+      for (const id of message.artifactIds ?? []) {
+        const artifact = session.artifacts?.find((a) => a.id === id)
+        if (artifact)
+          add({
+            id: `result:${message.id}:${id}`,
+            messageId: message.id,
+            kind: 'result',
+            title: artifact.name ?? 'Result',
+            text: `${artifact.name ?? 'Result'}\nRecorded output; its claims have not been independently verified.`,
+            artifactId: id,
+            recordedAt: message.createdAt
+          })
+      }
     }
     for (const r of records.reviews.filter((r) => r.messageId === message.id))
       add({
@@ -260,12 +272,41 @@ export function operationReplaySource(
         recordedAt: r.recordedAt
       })
   }
-  if (events.length > 2000)
+  if (includeReplayDetails && events.length > 2000)
     throw new Error('This branch exceeds the replay evidence limit (2000 records).')
   const times = new Map(messages.map((message, i) => [message.id, message.createdAt ?? i]))
   events.sort(
     (a, b) =>
       (a.recordedAt ?? times.get(a.messageId) ?? 0) - (b.recordedAt ?? times.get(b.messageId) ?? 0)
+  )
+  return { branchId, events, messages, omissions }
+}
+
+export function sceneResearchEvidence(
+  session: PersistedChatSession,
+  request: ResearchVideoPresentationRequest,
+  records: ReplayRecords
+): NonNullable<ResearchVideoSessionSource['researchEvidence']> {
+  const { events } = collectBranchEvidence(session, request, records, false)
+  return events.map((event) => ({
+    messageId: event.messageId,
+    title: event.title,
+    text: event.execution?.output ?? event.text
+  }))
+}
+
+export function operationReplaySource(
+  session: PersistedChatSession,
+  request: ResearchVideoPresentationRequest,
+  records: ReplayRecords = { reviews: [], jobs: [] }
+): ResearchVideoSessionSource {
+  if (records.reviews.length + records.jobs.length > 2000)
+    throw new Error('Too many records for an operation replay.')
+  const { branchId, events, messages, omissions } = collectBranchEvidence(
+    session,
+    request,
+    records,
+    true
   )
   return {
     sessionTitle: session.title,

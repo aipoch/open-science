@@ -305,3 +305,34 @@ export async function deleteStoredResearchFilms(
     })
   }
 }
+
+export type FilmFileAccess = {
+  capture<T>(work: () => Promise<T>): Promise<T>
+  retire(work: () => Promise<boolean>): Promise<boolean>
+}
+
+/** A captured export keeps its source files until the export finishes. */
+export function createFilmFileAccess(): FilmFileAccess {
+  let readers = 0
+  let retirement: Promise<boolean> | undefined
+  return {
+    async capture<T>(work: () => Promise<T>): Promise<T> {
+      readers++
+      try {
+        await retirement?.catch(() => false)
+        return await work()
+      } finally {
+        readers--
+      }
+    },
+    async retire(work: () => Promise<boolean>): Promise<boolean> {
+      if (readers || retirement) return false
+      retirement = Promise.resolve().then(work)
+      try {
+        return await retirement
+      } finally {
+        retirement = undefined
+      }
+    }
+  }
+}

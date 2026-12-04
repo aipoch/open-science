@@ -559,6 +559,66 @@ it.each([undefined, 'scene-video'] as const)(
   }
 )
 
+it.each(['research-explanation', 'operation-replay', 'scene-video'] as const)(
+  'publishes %s for an ordinary session without package services',
+  async (mode) => {
+    const { options } = await fixture()
+    const directory = join(options.dataRoot(), 'artifacts', 'project', 'session')
+    await mkdir(directory, { recursive: true })
+    const path = join(directory, 'lab.html')
+    await writeFile(path, '<meta name="open-science-film" content="scene-v1"><canvas></canvas>')
+    options.loadSession = async () => ({
+      ...session,
+      packageOrigin: undefined,
+      artifacts: [{ id: 'lab', name: 'lab.html', kind: 'managed-file', path }],
+      messages: [session.messages[0], { ...session.messages[1], artifactIds: ['lab'] }]
+    })
+    options.loadReplayRecords = async () => ({ reviews: [], jobs: [] })
+    options.writeReplay = async () =>
+      JSON.stringify({
+        schemaVersion: 1,
+        title: 'Lab',
+        scenes: [
+          { id: 's1', evidenceIds: ['message:result'], narration: 'The trend was uncertain.' }
+        ]
+      })
+    const camera = { eye: [5, 4, 6], aim: [0, 0, 0], fov: 42 }
+    options.writeSceneTour = async () =>
+      JSON.stringify({
+        title: 'Lab',
+        titleLines: ['Lab'],
+        series: '3D Studio',
+        duration: 12,
+        shots: [
+          { at: 0, title: 'Lab', treatment: 'open', start: camera, finish: camera },
+          { at: 4, title: 'End', treatment: 'close', start: camera, finish: camera }
+        ],
+        narration: [
+          { at: 0.3, text: 'Explore the lab.' },
+          { at: 5, role: 'signoff', text: 'Science, Open to All' }
+        ]
+      })
+    const loadImportedFilm = vi.fn(async () => {
+      throw new Error('Ordinary sessions must not read an imported film.')
+    })
+    const owner = createResearchVideoPresentationOwner({ ...options, loadImportedFilm })
+    const scope = { ...request, mode }
+    try {
+      await owner.start(scope)
+      await vi.waitFor(async () => {
+        const status = await owner.status(scope)
+        expect(status.error).toBeUndefined()
+        expect(status.result).toBeDefined()
+      })
+      expect(options.generate).toHaveBeenCalledOnce()
+      expect((await owner.remove(scope)).result).toBeUndefined()
+      expect(loadImportedFilm).not.toHaveBeenCalled()
+    } finally {
+      await owner.close()
+    }
+  }
+)
+
 it('offers to resume an interrupted scene video after reopening with replay evidence enabled', async () => {
   const { options } = await fixture()
   const scope = { ...request, mode: 'scene-video' as const }

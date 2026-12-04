@@ -1,3 +1,4 @@
+import type { SessionFileVersion, SessionFileRef } from '../project-files/session-file-versions'
 import { createHash } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { basename, join, relative, sep } from 'node:path'
@@ -14,27 +15,16 @@ import { SAFE_SEGMENT_PATTERN } from '../artifacts/storage-layout'
 const MAX_SCENE_LAYERS = 32
 const SCENE_LAYER_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/u
 
-export type SceneFile = {
-  id: string
-  versionId: string
-  versionNumber?: number
-  name: string
-  storageKey: string
-  checksum?: string
-  messageId?: string | null
-  source: 'artifact' | 'upload'
-  size: number
-}
-
-export type SceneFileRef = Pick<SceneFile, 'source' | 'id'> & { versionId?: string }
-
 export async function stageSceneVideoSource(
   source: ResearchVideoSessionSource,
   session: PersistedChatSession,
   dataRoot: string,
   job: string | undefined,
   signal: AbortSignal,
-  loadFiles?: (session: PersistedChatSession, refs: SceneFileRef[]) => Promise<SceneFile[]>
+  loadFiles?: (
+    session: PersistedChatSession,
+    refs: SessionFileRef[]
+  ) => Promise<SessionFileVersion[]>
 ): Promise<ResearchVideoSessionSource> {
   if (![session.projectId, session.id].every((id) => SAFE_SEGMENT_PATTERN.test(id)))
     throw new Error('Invalid research session')
@@ -44,12 +34,12 @@ export async function stageSceneVideoSource(
       : session.messages
   const sourceMessageIds = new Set(source.messages.map((m) => m.id))
   const artifacts = new Map(session.artifacts?.map((a) => [a.id, a]))
-  const linked = new Map<string, SceneFileRef>()
-  const link = (ref: SceneFileRef): void => {
+  const linked = new Map<string, SessionFileRef>()
+  const link = (ref: SessionFileRef): void => {
     const key = ref.source + ':' + ref.id
     if (!linked.has(key)) linked.set(key, ref)
   }
-  const legacy: SceneFile[] = []
+  const legacy: SessionFileVersion[] = []
   for (const message of branchMessages.filter((m) => sourceMessageIds.has(m.id)).reverse()) {
     for (const id of [...(message.artifactIds ?? [])].reverse()) {
       const a = artifacts.get(id)
@@ -73,7 +63,7 @@ export async function stageSceneVideoSource(
 
   const refs = [...linked.values()]
   const rows = loadFiles ? await loadFiles(session, refs) : []
-  const filesByKey = new Map<string, SceneFile>()
+  const filesByKey = new Map<string, SessionFileVersion>()
   for (const file of [...rows, ...legacy]) {
     const key = file.source + ':' + file.id
     const ref = linked.get(key)

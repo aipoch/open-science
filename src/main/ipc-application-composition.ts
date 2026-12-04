@@ -1,3 +1,5 @@
+import { readImportedFilm, readImportedComputeJobs } from './session-package/stored-origin'
+import { createFilmFileAccess } from './research-video/stored-presentation'
 import { composeImageTasks } from './composition/image-tasks'
 import { RestrictedInferenceRunner } from './acp/restricted-inference-runner'
 import { PromptOptimizationService } from './projects/prompt-optimization'
@@ -8,7 +10,7 @@ import { ScheduleRepository } from './schedules/repository'
 import { ScheduleDispatcher } from './schedules/dispatcher'
 import { createScheduleExecution } from './schedules/execution'
 import { getProjectDbClient as getScheduleDatabase } from './projects/prisma-client'
-import { resolveConfigRoot as scheduleConfigRoot } from './storage-root'
+import { resolveConfigRoot as scheduleConfigRoot, resolveDataRoot } from './storage-root'
 import { composeResearchFilm } from './composition/research-film'
 import { composeImageModel } from './composition/image-model'
 import { createLocalModelApi } from './local-models/owner'
@@ -321,7 +323,9 @@ export const createApplicationModules = async (
     ...sessionFoundation,
     modules
   })
+  const filmFileAccess = createFilmFileAccess()
   const sessionPackages = await composeSessionPackages({
+    filmFileAccess,
     ...settingsBootstrap,
     ...storageStartup,
     uploadRepository: uploadStorage.uploadRepository,
@@ -416,7 +420,10 @@ export const createApplicationModules = async (
     ...settingsBootstrap,
     ...sessionFoundation,
     ...sessionAuthority,
-    ...sessionPackages,
+    filmFileAccess,
+    loadImportedFilm: (request, options) =>
+      readImportedFilm(resolveDataRoot(), sessionAuthority.configRoot, request, options),
+    readImportedJobs: (scope) => readImportedComputeJobs(resolveDataRoot(), scope),
     modules
   })
   const localModels = createLocalModelApi(

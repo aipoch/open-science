@@ -51,7 +51,7 @@ import {
 import { stageResearchVideoSessionImages } from './session-images'
 import { stageFilmSessionApp } from './session-app'
 import { stageSceneVideoSource } from './scene-source'
-import { operationReplaySource } from './replay-source'
+import { operationReplaySource, sceneResearchEvidence } from './replay-source'
 import { waitForFilmStep } from './wait'
 import type { ResearchFilmLifecycle } from './lifecycle'
 
@@ -574,24 +574,7 @@ export function createResearchVideoPresentationOwner(options: {
       const conversation = filmConversationDigest(source)
       if (request.mode === 'scene-video' && options.loadReplayRecords) {
         const records = await checkFilmReadiness(() => options.loadReplayRecords!(session), signal)
-        const history = operationReplaySource(
-          session,
-          { ...request, mode: 'operation-replay' },
-          records
-        )
-        source.researchEvidence = history.replay?.events
-          .filter(
-            (event) =>
-              event.kind === 'review' ||
-              event.kind === 'plan' ||
-              event.kind === 'remote-job' ||
-              event.execution
-          )
-          .map((event) => ({
-            messageId: event.messageId,
-            title: event.title,
-            text: event.execution?.output ?? event.text
-          }))
+        source.researchEvidence = sceneResearchEvidence(session, request, records)
       }
       activeBranchId = source.provenance.branchId
       const checksums: string[] = []
@@ -1281,7 +1264,10 @@ export function createResearchVideoPresentationOwner(options: {
           request.branchId ??
           graph?.frames.find((frame) => frame.id === graph.rootFrameId)?.activeBranchId
         const scope = { ...request, branchId }
-        const imported = await options.loadImportedFilm?.(scope, { includeUnavailable: true })
+        const imported =
+          session.packageOrigin || session.forkOrigin
+            ? await options.loadImportedFilm?.(scope, { includeUnavailable: true })
+            : undefined
         const base = await directory(scopeKey(scope))
         if (base) {
           await rm(join(base, 'pending'), { recursive: true, force: true })
