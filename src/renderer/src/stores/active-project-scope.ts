@@ -1,5 +1,6 @@
 type ActiveProjectListener = (projectId: string | undefined) => void
 
+// Keeps project ownership available to renderer stores without importing the navigation graph.
 let activeProjectId: string | undefined
 const listeners = new Set<ActiveProjectListener>()
 
