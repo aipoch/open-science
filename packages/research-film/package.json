@@ -31,6 +31,10 @@
       "types": "./dist/resources.d.ts",
       "default": "./dist/resources.js"
     },
+    "./opening-brand-review": {
+      "types": "./dist/opening-brand-review.d.ts",
+      "default": "./dist/opening-brand-review.js"
+    },
     "./chromium": {
       "types": "./dist/chromium.d.ts",
       "default": "./dist/chromium.js"
@@ -47,6 +51,7 @@
     "@babel/core": "7.29.7",
     "@babel/plugin-transform-modules-commonjs": "7.29.7",
     "zod": "^4.6.6",
+    "marked": "^17.0.6",
     "papaparse": "^5.7.0",
     "fflate": "0.8.3",
     "sharp": "0.35.5",

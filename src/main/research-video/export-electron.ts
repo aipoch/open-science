@@ -19,6 +19,8 @@ import {
   readFilmNarration,
   ResearchVideoEncoderCleanupError
 } from '@aipoch/research-film/export'
+import { verifySceneOpeningBrand } from '@aipoch/research-film/opening-brand-review'
+import { scenePlayerPolicy } from '../managed-preview-policy'
 import { waitForFilmStep } from './wait'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 
@@ -170,9 +172,9 @@ async function openFilmPlayer<T>(
         new Response(request.url === playerUrl ? html : '', {
           status: request.url === playerUrl ? 200 : 403,
           headers: {
-            'content-type': 'text/html',
+            'content-type': 'text/html; charset=utf-8',
             'content-security-policy': sceneVideo
-              ? "default-src 'none'; script-src 'unsafe-inline' data: blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src data: blob:; worker-src blob:; base-uri 'none'; form-action 'none'; frame-src about:"
+              ? scenePlayerPolicy
               : "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src about:"
           }
         })
@@ -234,6 +236,35 @@ async function openFilmPlayer<T>(
     )
   }
 }
+// Use the dominant shade of the rendered overview. Sparse highlights and the color of the
+// surrounding workbench should not determine the title treatment. Electron bitmaps are BGRA.
+function sceneBackdrop(bitmap: Buffer): string | undefined {
+  if (bitmap.length < 4) return undefined
+  const bins = new Map<number, number[]>()
+  for (let i = 0; i + 3 < bitmap.length; i += 4) {
+    const b = bitmap[i]!,
+      g = bitmap[i + 1]!,
+      r = bitmap[i + 2]!
+    const key = (r >> 4) * 256 + (g >> 4) * 16 + (b >> 4)
+    const bin = bins.get(key) ?? [0, 0, 0, 0]
+    bin[0]!++
+    bin[1]! += r
+    bin[2]! += g
+    bin[3]! += b
+    bins.set(key, bin)
+  }
+  const [count, ...rgb] = [...bins.values()].sort((a, b) => b[0]! - a[0]!)[0]!
+  return (
+    '#' +
+    rgb
+      .map((value) =>
+        Math.round(value / count!)
+          .toString(16)
+          .padStart(2, '0')
+      )
+      .join('')
+  )
+}
 export async function checkResearchVideoHtml(
   request: { htmlPath: string; includeFrames: boolean; sceneVideo?: true },
   parentSignal: AbortSignal
@@ -248,6 +279,14 @@ export async function checkResearchVideoHtml(
         const result = filmVisualCheckSchema.parse(
           await inspect(() => window.webContents.executeJavaScript('window.__checkFilm()'))
         )
+        if (request.sceneVideo && !result.sceneStudy && !result.issues.length) {
+          await verifySceneOpeningBrand(
+            result.frames[0]!.time,
+            { width: stage.W, height: stage.H },
+            (script) => inspect(() => window.webContents.executeJavaScript(script)),
+            (box) => inspect(async () => (await window.webContents.capturePage(box)).toPNG())
+          )
+        }
         const frames: FilmVisualResult['frames'] = []
         if (aspect === '16x9' && request.includeFrames && !result.issues.length) {
           for (const { scene, time } of result.frames) {
@@ -268,7 +307,19 @@ export async function checkResearchVideoHtml(
             frames.push({ scene, time, jpeg })
           }
         }
+        let sceneColor: string | undefined
+        if (request.sceneVideo && result.sceneStudy) {
+          const image = await inspect(() => window.webContents.capturePage())
+          if (!image.isEmpty())
+            sceneColor = sceneBackdrop(image.resize({ width: 64, height: 36 }).toBitmap())
+        }
         return {
+          ...(request.sceneVideo &&
+            result.sceneStudy && {
+              sceneStudy: result.sceneStudy,
+              sceneTitle: result.sceneTitle,
+              sceneColor
+            }),
           issues: result.issues.map((issue) => ({
             ...issue,
             message: (aspect + ': ' + issue.message).slice(0, 500)

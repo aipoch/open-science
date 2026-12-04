@@ -22,7 +22,10 @@ const registerManagedPreviewProtocol = (
 ): (() => void) => {
   targetProtocol.handle(
     PREVIEW_SCHEME,
-    createManagedPreviewProtocolHandler(resources, undefined, options)
+    createManagedPreviewProtocolHandler(resources, undefined, {
+      ...options,
+      isolatedDesktopOrigin: true
+    })
   )
   return () => targetProtocol.unhandle(PREVIEW_SCHEME)
 }
