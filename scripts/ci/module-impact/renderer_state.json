@@ -4,6 +4,7 @@
     "src/renderer/src/stores/archive-undo-store.ts",
     "src/renderer/src/stores/navigation-store.test.ts",
     "src/renderer/src/stores/navigation-store.ts",
+    "src/renderer/src/stores/active-project-scope.ts",
     "src/renderer/src/stores/project-background-activity-store.test.ts",
     "src/renderer/src/stores/project-background-activity-store.ts",
     "src/renderer/src/stores/project-store.test.ts",
