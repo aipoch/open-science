@@ -191,8 +191,6 @@ import type { ComposerEditorHandle } from './composer/ComposerEditor'
 import {
   appendArtifactMention,
   docFromTemplate,
-  docFromText,
-  docFromMessageParts,
   docToSkillIds,
   docToText,
   pastedTextAttachmentDomId,
@@ -1005,12 +1003,6 @@ const ConversationPanel = ({
   const saveAsSkillDisabledReason = hasRunningSubagents
     ? t('Wait for all subagents to finish.')
     : saveAsSkillDisabledReasonFromParent
-  const effectiveCanSend =
-    canSendMessage &&
-    !specialistSwitchInFlight &&
-    !pendingInteractionFacts?.rootPermissionPending &&
-    !isStopping &&
-    !isResuming
   const activePendingPlan = activeBranchPlan?.approval === 'pending' ? activeBranchPlan : undefined
   // Keep the mounted editor stable across receipts and run completion. Only a
   // different Plan or an explicit review request owns a fresh draft/collapse state.
@@ -1319,7 +1311,15 @@ const ConversationPanel = ({
     ]
   })
   const authenticationRequired =
-    view.authenticationRecovery?.required ?? composerNotices.authenticationRequired
+    teamSignInExpired ||
+    (view.authenticationRecovery?.required ?? composerNotices.authenticationRequired)
+  const effectiveCanSend =
+    canSendMessage &&
+    !authenticationRequired &&
+    !specialistSwitchInFlight &&
+    !pendingInteractionFacts?.rootPermissionPending &&
+    !isStopping &&
+    !isResuming
   const activeSpecialist = specialistId
     ? specialistItems.find((item) => item.kind === 'custom' && item.id === specialistId)
     : undefined
@@ -1465,12 +1465,12 @@ const ConversationPanel = ({
     !blockingInteraction && !packageLocked && !authenticationRequired && !isImported
   )
   const ordinaryComposerBlocked = Boolean(
-    blockingInteraction || packageLocked || authenticationRequired || imageComposerActive
+    blockingInteraction || packageLocked || imageComposerActive
   )
   // Session wait state and request data arrive separately. Keep the draft in view and inert
   // until an actual card can take its place.
   const ordinaryComposerCovered = Boolean(
-    visibleBlockingInteraction || packageLocked || authenticationRequired || imageComposerActive
+    visibleBlockingInteraction || packageLocked || imageComposerActive
   )
   const pendingChoiceQuestions = resolveAgentUserChoiceQuestions(
     pendingElicitationRequest?.fields ?? pendingElicitation?.fields ?? []
@@ -1552,11 +1552,13 @@ const ConversationPanel = ({
     activeSession?.compacting ||
     activeSession?.fixLoopActive
   )
+  const recoveryDisabled =
+    !canResumeSession || authenticationRequired || isResuming || isStopping || rootTurnBusy
 
   // Re-attaches the interrupted session; on success the banner unmounts, so guard the state update.
   const handleResume = async (): Promise<void> => {
     const sessionId = activeSession?.id
-    if (!canResumeSession || !sessionId || isResuming || isStopping || rootTurnBusy) return
+    if (!sessionId || recoveryDisabled) return
 
     await submissions.submitResume(sessionId, onResumeSession)
   }
@@ -1655,31 +1657,22 @@ const ConversationPanel = ({
     resume: {
       run: () => handleResume(),
       busy: isResuming,
-      disabled: () => !canResumeSession || isResuming || isStopping || rootTurnBusy
+      disabled: () => recoveryDisabled
     },
     retry: {
       available: (notice) =>
         notice.operation === 'reconfigure' ||
         notice.recovery === 'retry-artifact-publication' ||
-        Boolean(notice.promptMessageId) ||
+        Boolean(notice.promptMessageId && conversation.actions.retry && !isImported) ||
         (notice.operation === 'action' && operationDiagnostic?.operation === 'resume'),
       run: async (notice) => {
         if (notice.operation === 'reconfigure') return onReconfigureRetry()
         if (notice.recovery === 'retry-artifact-publication' && notice.promptMessageId)
           return transcriptHandlers.retryArtifact(notice.promptMessageId)
         if (notice.promptMessageId) {
-          const prompt = activeSession?.messages.find(({ id }) => id === notice.promptMessageId)
-          if (!prompt) return
-          const result = await conversation.actions.revise(
-            prompt.id,
-            prompt.parts?.length ? docFromMessageParts(prompt.parts) : docFromText(prompt.content),
-            prompt.annotations ?? []
-          )
-          if (!result.ok)
-            throw new Error(
-              result.displayMessage ??
-                t('The action could not be completed. See details and try again.')
-            )
+          if (!conversation.actions.retry)
+            throw new Error(t('The action could not be completed. See details and try again.'))
+          await conversation.actions.retry(notice.promptMessageId)
           return
         }
         return handleResume()
@@ -1689,9 +1682,7 @@ const ConversationPanel = ({
           ? specialistSwitchInFlight
           : notice.recovery === 'retry-artifact-publication'
             ? artifactRetryDisabled
-            : notice.promptMessageId
-              ? isImported || !conversation.availability.revise || rootTurnBusy
-              : !canResumeSession || isResuming || isStopping || rootTurnBusy
+            : recoveryDisabled
     },
     'open-provider-settings': {
       run: (notice) => {
@@ -1800,7 +1791,7 @@ const ConversationPanel = ({
       setSpecialistNoticeTarget({ sessionId: activeSession.id, specialistId })
       return
     }
-    if (!canEditDraft || !effectiveCanSend || authenticationRequired) return
+    if (!canEditDraft || !effectiveCanSend) return
     const flushedDoc = composerEditorHandleRef.current?.flush()
     if (docToText(flushedDoc ?? draftDoc).trim() === '/setup-wsl') {
       void handleWslSetupCommand()
@@ -2464,7 +2455,6 @@ const ConversationPanel = ({
                     className={cn(
                       'relative -mb-8 rounded-2xl bg-bg-200 pb-8',
                       (imageComposerActive ||
-                        authenticationRequired ||
                         packageLocked ||
                         hasPendingPermission ||
                         pendingElicitation ||

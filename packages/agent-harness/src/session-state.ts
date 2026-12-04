@@ -251,6 +251,25 @@ export function checkState(state: AgentCheckpoint, sessionId: string): void {
     )
       throw new Error('Orphan tool result')
   }
+  if (state.deferred !== undefined) {
+    if (!Array.isArray(state.deferred)) throw new Error('Invalid deferred tools')
+    const deferredIds = new Set<string>()
+    for (const deferred of state.deferred) {
+      if (
+        deferred?.status !== 'unknown' ||
+        typeof deferred.invocationId !== 'string' ||
+        !deferred.invocationId.trim() ||
+        deferredIds.has(deferred.invocationId) ||
+        typeof deferred.call?.name !== 'string' ||
+        !deferred.call.name.trim() ||
+        typeof deferred.call.id !== 'string' ||
+        !deferred.call.id.trim()
+      )
+        throw new Error('Invalid deferred tool')
+      json(deferred.call.arguments)
+      deferredIds.add(deferred.invocationId)
+    }
+  }
   const pendingIds = new Set<string>()
   for (const pending of state.pending) {
     if (

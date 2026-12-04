@@ -200,6 +200,7 @@ const options = (
       }),
       resendEditedMessage: vi.fn(() => Promise.resolve(true)),
       cancelRun: vi.fn(() => Promise.resolve()),
+      retryMessage: vi.fn(async () => {}),
       resumeInterruptedSession: vi.fn(() =>
         Promise.resolve({ continued: true, resumeRecovery: undefined })
       ),
@@ -2627,9 +2628,30 @@ describe('workspace conversation controller', () => {
       mounted.push(hook)
       expect(hook.result.current.availability.resume).toBe(false)
       await act(async () => hook.result.current.actions.resume())
+      await expect(hook.result.current.actions.retry?.('message-user-a')).rejects.toThrow(
+        'Conversation is not ready for recovery.'
+      )
       expect(input.runtime.resumeInterruptedSession).not.toHaveBeenCalled()
+      expect(input.runtime.retryMessage).not.toHaveBeenCalled()
     }
   )
+
+  it('retries the recorded prompt without reading or clearing the draft', async () => {
+    const input = options({ activeSession: session({ status: 'error' }) })
+    const hook = renderController(input)
+    mounted.push(hook)
+
+    await act(async () => hook.result.current.actions.retry?.('message-user-a'))
+
+    expect(input.runtime.retryMessage).toHaveBeenCalledExactlyOnceWith(
+      'session-a',
+      'message-user-a'
+    )
+    expect(input.runtime.sendMessage).not.toHaveBeenCalled()
+    expect(input.runtime.resendEditedMessage).not.toHaveBeenCalled()
+    expect(input.composer.lifecycle.captureSend).not.toHaveBeenCalled()
+    expect(input.composer.lifecycle.clearDraft).not.toHaveBeenCalled()
+  })
 
   it('gates resume and delegates deletion to the Session transaction owner', async () => {
     const input = options({ isPersistenceReady: false })

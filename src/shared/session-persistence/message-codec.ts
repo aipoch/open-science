@@ -489,6 +489,21 @@ export const sanitizeMessage = (
   if (role === 'user') {
     const outcome = sanitizeTurnOutcome(message.turnOutcome)
     if (outcome) sanitized.turnOutcome = outcome
+    if (message.failureHistory !== undefined) {
+      const suppliedHistory = Array.isArray(message.failureHistory) ? message.failureHistory : []
+      const history = suppliedHistory
+        .map(sanitizeTurnOutcome)
+        .filter(
+          (attempt): attempt is Exclude<NonNullable<typeof attempt>, { kind: 'completed' }> =>
+            attempt !== undefined && attempt.kind !== 'completed'
+        )
+      if (history.length) sanitized.failureHistory = history
+      if (
+        (!Array.isArray(message.failureHistory) || history.length !== suppliedHistory.length) &&
+        sanitized.turnOutcome?.kind === 'failed'
+      )
+        sanitized.turnOutcome = { ...sanitized.turnOutcome, execution: undefined }
+    }
   }
   if (role === 'user' && message.interrupted === true) sanitized.interrupted = true
   if (role === 'user') {

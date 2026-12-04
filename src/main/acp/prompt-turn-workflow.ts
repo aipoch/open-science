@@ -729,6 +729,7 @@ class AcpPromptTurnWorkflow {
     let skillFinalized = false
     let userMessageEmitted = false
     let notebookProviderDispatched = false
+    let everDispatched = false
     let sideChatRelay: ReturnType<NonNullable<typeof env.sideChatRelays>['claim']>
     let sideChatRelaySettled = false
     const notebookWorkingFiles = new NotebookWorkingFileObserver()
@@ -996,6 +997,7 @@ class AcpPromptTurnWorkflow {
               }
             })
             // A synchronous throw from session.prompt cannot prove that no request left.
+            everDispatched = true
             if (turn.mode.kind === 'app-continuation') {
               turn.mode.onProviderDispatched?.()
             }
@@ -1154,7 +1156,11 @@ class AcpPromptTurnWorkflow {
       if (preDispatchOutcome?.kind === 'not-dispatched') await this.checkpoint(interaction)
       outcome = preDispatchOutcome ?? (await execute())
     } catch (error) {
-      outcome = Object.freeze({ kind: 'failed', error })
+      outcome = Object.freeze({
+        kind: 'failed',
+        error,
+        ...(!everDispatched ? { execution: 'not-started' as const } : {})
+      })
     } finally {
       scheduleTurn?.close()
     }

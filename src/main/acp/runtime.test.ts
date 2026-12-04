@@ -22762,11 +22762,11 @@ describe('ACP runtime session management', () => {
     expect(fakeAgent.newSessions).toEqual([])
   })
 
-  it('adopts a fresh session when the ACP agent wraps a resume failure in Internal error details', async () => {
+  it('adopts a fresh session when Internal error details identify a missing conversation', async () => {
     infoLogSpy.mockClear()
     const process = new FakeAgentProcess()
     const fakeAgent = startFakeAgent(process, ['adopted-session-1'], {
-      resumeInternalErrorDetails: 'Failed to restore the previous conversation'
+      resumeInternalErrorDetails: 'The previous conversation was not found'
     })
     const runtime = new AcpRuntime({
       appVersion: '0.1.0',
@@ -22937,6 +22937,7 @@ describe('ACP runtime session management', () => {
   })
 
   it.each([
+    'Failed to restore the previous conversation',
     'Authentication failed while configuring the provider',
     'Failed to load session provider credentials',
     'Unable to load Model Context Protocol server for this session',
@@ -22980,9 +22981,9 @@ describe('ACP runtime session management', () => {
     expect(fakeAgent.newSessions).toEqual([])
   })
 
-  it('adopts a fresh session when opencode tags a lost session with its failing service', async () => {
+  it('preserves the original failure when OpenCode identifies only the failing service', async () => {
     const process = new FakeAgentProcess()
-    const fakeAgent = startFakeAgent(process, ['adopted-session-1'], {
+    const fakeAgent = startFakeAgent(process, [], {
       resumeServiceFailure: { service: 'session', message: 'OpenCode service failure' }
     })
     const runtime = new AcpRuntime({
@@ -22993,11 +22994,8 @@ describe('ACP runtime session management', () => {
 
     await expect(
       runtime.resumeSession({ sessionId: 'restarted-session', cwd: '/workspace' })
-    ).resolves.toMatchObject({ sessionId: 'restarted-session', contextReset: true })
-    expect(fakeAgent.newSessions).toHaveLength(1)
-
-    await runtime.sendPrompt({ sessionId: 'restarted-session', text: 'keep going' })
-    expect(fakeAgent.prompts).toEqual([{ sessionId: 'adopted-session-1', text: 'keep going' }])
+    ).rejects.toMatchObject({ code: -32603, data: { service: 'session' } })
+    expect(fakeAgent.newSessions).toEqual([])
   })
 
   it('keeps an Internal error from a non-session service visible', async () => {
