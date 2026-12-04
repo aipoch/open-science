@@ -1,4 +1,5 @@
 import { lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { lstat, readdir, realpath, rmdir, unlink } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 const MARKER_FILE = '.open-science-notebook-cache.json'
@@ -37,6 +38,42 @@ const isExpectedPhysicalChild = (parent: string, child: string, name: string): b
 export const notebookWorkloadCacheRoot = (runtimeRoot: string): string =>
   join(runtimeRoot, 'cache', 'notebook')
 
+export const NOTEBOOK_WORKLOAD_CACHE_MAINTENANCE = 'NOTEBOOK_WORKLOAD_CACHE_MAINTENANCE'
+
+// Raised when a kernel, shell or package operation tries to prepare the cache while a user-initiated
+// clear owns it. Admission fails fast instead of racing the recursive removal.
+export class NotebookWorkloadCacheMaintenanceError extends Error {
+  readonly code = NOTEBOOK_WORKLOAD_CACHE_MAINTENANCE
+  constructor() {
+    super(
+      `${NOTEBOOK_WORKLOAD_CACHE_MAINTENANCE}: Notebook caches are being cleared. Try again when clearing finishes.`
+    )
+    this.name = 'NotebookWorkloadCacheMaintenanceError'
+  }
+}
+
+// Process-wide admission fence keyed by cache root. Every workload spawn prepares the cache first,
+// so holding this key keeps new kernels, shells and package operations out of the subtree.
+const maintenanceRoots = new Set<string>()
+
+export const isNotebookWorkloadCacheUnderMaintenance = (runtimeRoot: string): boolean =>
+  maintenanceRoots.has(pathKey(notebookWorkloadCacheRoot(runtimeRoot)))
+
+// Returns a release callback, or undefined when another maintenance operation already holds the root.
+export const beginNotebookWorkloadCacheMaintenance = (
+  runtimeRoot: string
+): (() => void) | undefined => {
+  const key = pathKey(notebookWorkloadCacheRoot(runtimeRoot))
+  if (maintenanceRoots.has(key)) return undefined
+  maintenanceRoots.add(key)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    maintenanceRoots.delete(key)
+  }
+}
+
 export const notebookWorkloadCacheEnv = (runtimeRoot: string): NodeJS.ProcessEnv => {
   const cacheRoot = notebookWorkloadCacheRoot(runtimeRoot)
   return {
@@ -61,6 +98,9 @@ export const notebookWorkloadCacheEnv = (runtimeRoot: string): NodeJS.ProcessEnv
 export const prepareNotebookWorkloadCache = (runtimeRoot: string): NodeJS.ProcessEnv => {
   if (!runtimeRoot || !isAbsolute(runtimeRoot)) {
     throw new Error('Notebook workload cache requires an absolute runtime root.')
+  }
+  if (isNotebookWorkloadCacheUnderMaintenance(runtimeRoot)) {
+    throw new NotebookWorkloadCacheMaintenanceError()
   }
   const cacheRoot = notebookWorkloadCacheRoot(runtimeRoot)
   const cacheParent = dirname(cacheRoot)
@@ -180,4 +220,141 @@ export const removeNotebookWorkloadCache = (runtimeRoot: string): boolean => {
   } catch {
     return false
   }
+}
+
+export type NotebookWorkloadCacheClearResult = {
+  // Bytes released by unlinking files whose last hard link lived in the cache. Hard-linked package
+  // files still referenced by an environment do not free space and are not counted.
+  removedBytes: number
+  // Entries that could not be removed (for example, files another process still holds open).
+  retainedEntries: number
+}
+
+type ClearTally = { removedBytes: number; retainedEntries: number }
+
+const isMissing = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === 'ENOENT'
+
+const removeLinkEntry = async (path: string): Promise<void> => {
+  try {
+    await unlink(path)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    // Windows directory symlinks and junctions are removed as directories; rmdir deletes only the
+    // reparse point, never the target's contents.
+    if (code !== 'EPERM' && code !== 'EISDIR') throw error
+    await rmdir(path)
+  }
+}
+
+// Removes one cache entry without following links. `expectedPhysical` is the canonical path the entry
+// must resolve to; a directory that resolves elsewhere is a redirect (a junction, mount or link the
+// platform does not report as such), so only the link entry itself is removed.
+const removeCacheEntry = async (
+  path: string,
+  expectedPhysical: string,
+  tally: ClearTally
+): Promise<boolean> => {
+  let state: Awaited<ReturnType<typeof lstat>>
+  try {
+    state = await lstat(path)
+  } catch (error) {
+    if (isMissing(error)) return true
+    tally.retainedEntries++
+    return false
+  }
+  try {
+    if (state.isSymbolicLink()) {
+      await removeLinkEntry(path)
+      return true
+    }
+    if (state.isDirectory()) {
+      const physical = await realpath(path)
+      if (pathKey(physical) !== pathKey(expectedPhysical)) {
+        await removeLinkEntry(path)
+        return true
+      }
+      const names = await readdir(path)
+      const results = await Promise.all(
+        names.map((name) => removeCacheEntry(join(path, name), join(expectedPhysical, name), tally))
+      )
+      // Retained children are already counted; their non-empty parent is not a separate entry.
+      if (results.some((removed) => !removed)) return false
+      await rmdir(path)
+      return true
+    }
+    await unlink(path)
+    if (state.nlink <= 1) tally.removedBytes += state.size
+    return true
+  } catch (error) {
+    if (isMissing(error)) return true
+    tally.retainedEntries++
+    return false
+  }
+}
+
+// Mirrors prepare/remove validation: the parent and root must be real directories at their expected
+// physical locations, and the protected ownership marker must name this root.
+const trustedCacheRoot = (runtimeRoot: string): string | undefined => {
+  const cacheRoot = notebookWorkloadCacheRoot(runtimeRoot)
+  const cacheParent = dirname(cacheRoot)
+  let parentState: ReturnType<typeof lstatSync>
+  try {
+    parentState = lstatSync(cacheParent)
+  } catch (error) {
+    if (isMissing(error)) return undefined
+    throw error
+  }
+  if (!parentState.isDirectory() || parentState.isSymbolicLink()) {
+    throw new Error('Notebook workload cache parent is not a trusted directory.')
+  }
+  if (!isExpectedPhysicalChild(runtimeRoot, cacheParent, 'cache')) {
+    throw new Error('Notebook workload cache parent resolves to an unexpected physical path.')
+  }
+  let state: ReturnType<typeof lstatSync>
+  try {
+    state = lstatSync(cacheRoot)
+  } catch (error) {
+    if (isMissing(error)) return undefined
+    throw error
+  }
+  if (!state.isDirectory() || state.isSymbolicLink()) {
+    throw new Error('Notebook workload cache path is not a trusted directory.')
+  }
+  if (!isExpectedPhysicalChild(cacheParent, cacheRoot, 'notebook')) {
+    throw new Error('Notebook workload cache resolves to an unexpected physical path.')
+  }
+  const marker = expectedMarker(cacheRoot)
+  let existing: WorkloadCacheMarker
+  try {
+    existing = JSON.parse(
+      readFileSync(join(cacheParent, MARKER_FILE), 'utf8')
+    ) as WorkloadCacheMarker
+  } catch {
+    throw new Error('Notebook workload cache ownership marker is missing or unreadable.')
+  }
+  if (!markerMatches(existing, marker)) {
+    throw new Error('Notebook workload cache ownership marker does not match this location.')
+  }
+  return marker.canonicalRoot
+}
+
+// Empties the marker-owned cache root in place. The root directory and its ownership marker survive,
+// so later preparation, sandbox write grants and tools that only create their own leaf directories
+// keep working. The caller owns admission (beginNotebookWorkloadCacheMaintenance) and must ensure
+// no workload is using the cache.
+export const clearNotebookWorkloadCacheContents = async (
+  runtimeRoot: string
+): Promise<NotebookWorkloadCacheClearResult> => {
+  if (!runtimeRoot || !isAbsolute(runtimeRoot)) {
+    throw new Error('Notebook workload cache requires an absolute runtime root.')
+  }
+  const tally: ClearTally = { removedBytes: 0, retainedEntries: 0 }
+  const canonicalRoot = trustedCacheRoot(runtimeRoot)
+  if (!canonicalRoot) return tally
+  const cacheRoot = notebookWorkloadCacheRoot(runtimeRoot)
+  const names = await readdir(cacheRoot)
+  await Promise.all(
+    names.map((name) => removeCacheEntry(join(cacheRoot, name), join(canonicalRoot, name), tally))
+  )
+  return tally
 }

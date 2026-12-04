@@ -950,3 +950,85 @@ const createRecoveryCoordinator = (
   deps: Partial<import('./recovery-coordinator').NotebookRecoveryCoordinatorDeps> = {}
 ): NotebookRecoveryCoordinator =>
   new NotebookRecoveryCoordinator(root, policy, { verifyExecutable, ...deps })
+
+describe('startup retry of Windows legacy default-prefix cleanup', () => {
+  const prepareCommittedShortPython = async (runtimeRoot: string): Promise<string> => {
+    const shortPrefix = runtimePaths.envPrefix(runtimeRoot, DEFAULT_PY_ENV, 'linux')
+    const short = join(dirname(shortPrefix), runtimePaths.envDirectoryName(DEFAULT_PY_ENV, 'win32'))
+    await mkdir(short, { recursive: true })
+    await writeFile(pythonBin(short, 'win32'), 'python')
+    runtimePaths.writeReadyMarker(
+      runtimeRoot,
+      runtimePaths.DEFAULT_ENV_VERSION,
+      't',
+      runtimePaths.envDirectoryName(DEFAULT_PY_ENV, 'win32')
+    )
+    const legacy = runtimePaths.legacyDefaultEnvPrefix(runtimeRoot, DEFAULT_PY_ENV)
+    await mkdir(join(legacy, 'Lib'), { recursive: true })
+    await writeFile(join(legacy, 'Lib', 'locked.pyd'), 'old')
+    return legacy
+  }
+
+  it('removes the legacy prefix once the short prefix is committed, ready and unused', async () => {
+    const runtimeRoot = await createRuntimeRoot()
+    const legacy = await prepareCommittedShortPython(runtimeRoot)
+    const hasUnreapedKernelProcesses = vi.fn(() => false)
+
+    await createRecoveryCoordinator(runtimeRoot, undefined, {
+      platform: 'win32',
+      hasUnreapedKernelProcesses
+    }).recover()
+
+    expect(existsSync(legacy)).toBe(false)
+    expect(hasUnreapedKernelProcesses).toHaveBeenCalledWith(DEFAULT_PY_ENV)
+    // R was never provisioned, so its legacy prefix is not considered.
+    expect(hasUnreapedKernelProcesses).not.toHaveBeenCalledWith(DEFAULT_R_ENV)
+  })
+
+  it('keeps the legacy prefix while a kernel receipt may still use it', async () => {
+    const runtimeRoot = await createRuntimeRoot()
+    const legacy = await prepareCommittedShortPython(runtimeRoot)
+
+    await createRecoveryCoordinator(runtimeRoot, undefined, {
+      platform: 'win32',
+      hasUnreapedKernelProcesses: (environment) => environment === DEFAULT_PY_ENV
+    }).recover()
+
+    expect(existsSync(join(legacy, 'Lib', 'locked.pyd'))).toBe(true)
+  })
+
+  it('keeps the legacy prefix without in-use evidence, off Windows, or before the short prefix is ready', async () => {
+    const runtimeRoot = await createRuntimeRoot()
+    const legacy = await prepareCommittedShortPython(runtimeRoot)
+
+    await createRecoveryCoordinator(runtimeRoot, undefined, { platform: 'win32' }).recover()
+    await createRecoveryCoordinator(runtimeRoot, undefined, {
+      platform: 'linux',
+      hasUnreapedKernelProcesses: () => false
+    }).recover()
+    // A legacy-layout marker still names the legacy prefix as the committed environment.
+    runtimePaths.writeReadyMarker(runtimeRoot, runtimePaths.DEFAULT_ENV_VERSION, 't')
+    await createRecoveryCoordinator(runtimeRoot, undefined, {
+      platform: 'win32',
+      hasUnreapedKernelProcesses: () => false
+    }).recover()
+
+    expect(existsSync(join(legacy, 'Lib', 'locked.pyd'))).toBe(true)
+  })
+
+  it('keeps a legacy prefix that recovery still blocks', async () => {
+    const runtimeRoot = await createRuntimeRoot()
+    const legacy = await prepareCommittedShortPython(runtimeRoot)
+    await beginInterruptedMaterialize(runtimeRoot, 'legacy-writer', legacy)
+    recordSpawnIntentSync(runtimeRoot, 'legacy-writer')
+
+    const coordinator = createRecoveryCoordinator(runtimeRoot, undefined, {
+      platform: 'win32',
+      hasUnreapedKernelProcesses: () => false
+    })
+    await coordinator.recover()
+
+    expect(coordinator.isPrefixBlocked(legacy)).toBe(true)
+    expect(existsSync(join(legacy, 'Lib', 'locked.pyd'))).toBe(true)
+  })
+})

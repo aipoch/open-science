@@ -25,11 +25,19 @@ import { buildManagedRuntimeProcessEnvironment } from './process-environment'
 import type { VerifyExecutableOptions } from './provisioner-runtime'
 import {
   addRepairRequired,
+  DEFAULT_ENV_VERSION,
   DEFAULT_PY_ENV,
   DEFAULT_R_ENV,
+  envDirectoryName,
+  envPrefix,
   importedEnvironmentLockMarkerPath,
+  legacyDefaultEnvPrefix,
   pythonBin,
-  rBin
+  pythonReady,
+  rBin,
+  readReadyMarker,
+  readRReadyMarker,
+  rReady
 } from './runtime-paths'
 import { NotebookRuntimeRepairPolicy } from './runtime-repair-policy'
 
@@ -67,6 +75,11 @@ export type NotebookRecoveryCoordinatorDeps = {
     publications: readonly WorkingCacheArchivePublication[]
   ) => Promise<void>
   workingCacheKey?: (path: string) => string
+  // Reports on-disk kernel receipts for a logical environment (the same evidence the provisioner
+  // consults before removing a prefix). Startup retries Windows legacy default-prefix cleanup only
+  // when this is wired; without in-use evidence the legacy prefixes are left untouched.
+  hasUnreapedKernelProcesses?: (environment: string) => boolean
+  platform?: NodeJS.Platform
 }
 
 export class NotebookRecoveryCoordinator {
@@ -504,6 +517,41 @@ export class NotebookRecoveryCoordinator {
       !recoveryIncomplete
     ) {
       await this.deps.finalizeWorkingCache?.(this.runtimeRoot, { mode: 'current-candidates' })
+    }
+    if (initialRecovery) await this.cleanupLegacyDefaultPrefixes()
+  }
+
+  // Windows defaults moved from envs/default-python|default-r to short reserved directories. The
+  // provisioner removes the old prefix after a provision or restore, but a locked file (for example a
+  // kernel that was still running) leaves it behind. Retry once per startup after journal recovery,
+  // only when the short prefix is the committed, ready environment and nothing may still use the old
+  // one: no recovery block on it and no unreaped kernel receipt for that environment.
+  private async cleanupLegacyDefaultPrefixes(): Promise<void> {
+    const platform = this.deps.platform ?? process.platform
+    const hasUnreapedKernelProcesses = this.deps.hasUnreapedKernelProcesses
+    if (platform !== 'win32' || !hasUnreapedKernelProcesses) return
+    for (const name of [DEFAULT_PY_ENV, DEFAULT_R_ENV] as const) {
+      const legacy = legacyDefaultEnvPrefix(this.runtimeRoot, name)
+      if (envPrefix(this.runtimeRoot, name, platform) === legacy) continue
+      // Only a marker written for the short prefix proves the migration committed there.
+      const marker =
+        name === DEFAULT_PY_ENV
+          ? readReadyMarker(this.runtimeRoot)
+          : readRReadyMarker(this.runtimeRoot)
+      if (marker?.prefixDirectory?.toLowerCase() !== envDirectoryName(name, platform).toLowerCase())
+        continue
+      const ready =
+        name === DEFAULT_PY_ENV
+          ? pythonReady(this.runtimeRoot, DEFAULT_ENV_VERSION, platform)
+          : rReady(this.runtimeRoot, DEFAULT_ENV_VERSION, platform)
+      if (!ready || this.isPrefixBlocked(legacy) || hasUnreapedKernelProcesses(name)) continue
+      if (!(await lstat(legacy).catch(() => undefined))) continue
+      await rm(legacy, { recursive: true, force: true }).catch((error: unknown) => {
+        log.warn('legacy default environment prefix was not removed', {
+          environment: name,
+          error: error instanceof Error ? error.message : String(error)
+        })
+      })
     }
   }
 }
