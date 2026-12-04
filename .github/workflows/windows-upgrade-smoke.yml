@@ -72,8 +72,15 @@ jobs:
           ABA_PROJECT_READBACK: '1'
           OPEN_SCIENCE_E2E_STORAGE_ROOT: ${{ runner.temp }}\open-science-updater-aba
         run: |
-          node scripts/windows-updater-certification.mjs --current-dir current --previous-dir previous --rollback --output aba.json
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $observer = Start-Process pwsh -ArgumentList '-NoProfile','-File','scripts/windows-aba-install-observer.ps1' -WindowStyle Hidden -PassThru
+          try {
+            node scripts/windows-updater-certification.mjs --current-dir current --previous-dir previous --rollback --output aba.json
+            $certificationExit = $LASTEXITCODE
+          } finally {
+            New-Item aba-finished.marker -ItemType File -Force | Out-Null
+            $null = $observer.WaitForExit(30000)
+          }
+          if ($certificationExit) { exit $certificationExit }
           $result = Get-Content aba.json -Raw | ConvertFrom-Json
           $reads = @(Get-Content project-readback.json -Raw | ConvertFrom-Json)
           if ($result.installedVersionVerified -cne '1.4.2' -or !$result.rollback.healthy -or $result.rollback.version -cne '1.4.1' -or $reads.Count -ne 3 -or $reads[2].phase -cne 'rollback') { throw 'Incomplete Windows ABA readback' }
@@ -85,6 +92,7 @@ jobs:
           name: windows-aba-4906
           path: |
             aba.json
+            aba-install-observer.jsonl
             signing-manifest.json
             project-readback.json
           if-no-files-found: warn
