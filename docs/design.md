@@ -307,6 +307,8 @@ roles remain explicit in the tables above.
 
 ## Component Guidelines
 
+Choose a shared renderer component in the [component guide](components.md).
+
 ### App Shell
 
 - Root node: `min-h-svh bg-background text-foreground`.
@@ -472,6 +474,14 @@ inside `SplitButton`. Labels arrive translated from the caller.
 - Select trigger: `h-8 rounded-lg border border-border bg-card px-2.5`; hover and `data-state=open` use `bg-muted`, and keyboard focus uses the shared 3px ring.
 - Select content uses the same overscroll containment, surface, border, radius, and shadow as DropdownMenu. Options are `min-h-8 rounded-lg`; keyboard highlight uses `bg-muted text-foreground`.
 - Menus do not use a page scrim.
+
+#### PopoverPanel
+
+For composition and caller responsibilities, see [PopoverPanel in the component guide](components.md#popoverpanel).
+
+The panel uses borderless surfaces and a shadow in both themes. Its arrow follows collision flips
+on all four sides. Use `Button size="xs"` in the footer. Notebook network settings use this layout
+to confirm address removal and access revocation.
 
 ### Shared context menus
 

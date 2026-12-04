@@ -8,7 +8,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger
 } from './dropdown-menu'
-import { Popover, PopoverContent, PopoverTrigger } from './popover'
+import { Popover, PopoverClose, PopoverContent, PopoverPanel, PopoverTrigger } from './popover'
 import { Select, SelectContent, SelectItem, SelectTrigger } from './select'
 
 if (!Element.prototype.hasPointerCapture) {
@@ -19,6 +19,37 @@ if (!Element.prototype.hasPointerCapture) {
 if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = (): void => undefined
 
 afterEach(cleanup)
+
+it.each([true, false])('composes a quick edit with an optional footer (%s)', async (withFooter) => {
+  render(
+    <Popover defaultOpen>
+      <PopoverTrigger>Edit year</PopoverTrigger>
+      <PopoverPanel aria-label="Edit year" footer={withFooter && <PopoverClose>Done</PopoverClose>}>
+        <input aria-label="Year" />
+      </PopoverPanel>
+    </Popover>
+  )
+  const panel = screen.getByRole('dialog', { name: 'Edit year' })
+  expect(panel.contains(screen.getByRole('textbox', { name: 'Year' }))).toBe(true)
+  expect(Boolean(panel.querySelector('[data-slot="popover-panel-footer"]'))).toBe(withFooter)
+  if (withFooter) {
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  }
+})
+
+it('keeps a numeric footer inside the footer region and uses the visible heading as its name', () => {
+  render(
+    <Popover defaultOpen>
+      <PopoverTrigger>Results</PopoverTrigger>
+      <PopoverPanel aria-labelledby="results-heading" footer={0}>
+        <h2 id="results-heading">Search results</h2>
+      </PopoverPanel>
+    </Popover>
+  )
+  const panel = screen.getByRole('dialog', { name: 'Search results' })
+  expect(panel.querySelector('[data-slot="popover-panel-footer"]')?.textContent).toBe('0')
+})
 
 it('mounts content in an explicit portal container', () => {
   const host = document.createElement('div')

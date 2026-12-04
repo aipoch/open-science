@@ -45,4 +45,58 @@ function PopoverContent({
   )
 }
 
-export { Popover, PopoverAnchor, PopoverClose, PopoverContent, PopoverTrigger }
+const panelArrowHeight = 6
+
+type PopoverPanelProps = Omit<React.ComponentProps<typeof PopoverContent>, 'asChild'> &
+  ({ 'aria-label': string } | { 'aria-labelledby': string }) & { footer?: React.ReactNode }
+
+function PopoverPanel({
+  children,
+  footer,
+  side = 'bottom',
+  align = side === 'left' || side === 'right' ? 'center' : 'end',
+  className,
+  ...props
+}: PopoverPanelProps): React.JSX.Element {
+  const hasFooter = footer != null && typeof footer !== 'boolean'
+
+  return (
+    <PopoverContent
+      side={side}
+      align={align}
+      // Radix includes the arrow height in the distance from the trigger.
+      sideOffset={8 - panelArrowHeight}
+      arrowPadding={8}
+      {...props}
+      className={cn(
+        'flex w-[328px] max-w-[min(calc(100vw-1rem),var(--radix-popover-content-available-width,100vw))] max-h-(--radix-popover-content-available-height) flex-col rounded-xl border-0 p-0',
+        'bg-(--popover-panel-surface) [--popover-panel-surface:var(--popover)] dark:[--popover-panel-surface:var(--bg-400)]',
+        '[--popover-panel-actions:color-mix(in_srgb,var(--muted)_32%,var(--popover-panel-surface))] dark:[--popover-panel-actions:color-mix(in_srgb,var(--popover-panel-surface)_95%,var(--popover-foreground))]',
+        'shadow-[0_2px_5px_rgb(27_30_26/0.08),0_8px_24px_-5px_rgb(27_30_26/0.18)] dark:shadow-[0_3px_7px_rgb(0_0_0/0.42),0_12px_26px_-6px_rgb(0_0_0/0.55)] dark:[--ring:var(--color-status-info-dark-foreground)]',
+        '[--popover-panel-arrow:var(--popover-panel-surface)]',
+        hasFooter && 'data-[side=top]:[--popover-panel-arrow:var(--popover-panel-actions)]',
+        className
+      )}
+    >
+      <div data-slot="popover-panel-body" className="min-h-0 overflow-y-auto p-4">
+        {children}
+      </div>
+      {hasFooter && (
+        <div
+          data-slot="popover-panel-footer"
+          className="flex shrink-0 flex-wrap justify-end gap-1 rounded-b-xl bg-(--popover-panel-actions) px-2.5 py-1.5 dark:[&_[data-variant=destructive]]:text-rose-100"
+        >
+          {footer}
+        </div>
+      )}
+      <PopoverPrimitive.Arrow
+        aria-hidden="true"
+        width={12}
+        height={panelArrowHeight}
+        className="fill-(--popover-panel-arrow)"
+      />
+    </PopoverContent>
+  )
+}
+
+export { Popover, PopoverPanel, PopoverAnchor, PopoverClose, PopoverContent, PopoverTrigger }
