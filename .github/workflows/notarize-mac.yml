@@ -57,6 +57,9 @@ on:
         type: string
         default: ''
     secrets:
+      MAC_SPARKLE_PRIVATE_KEY:
+        description: Release-only signing key for certified adjacent patches.
+        required: false
       ACCEPTANCE_APPLE_API_KEY_P8_BASE64:
         required: false
       ACCEPTANCE_APPLE_API_KEY_ID:

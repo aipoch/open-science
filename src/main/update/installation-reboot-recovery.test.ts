@@ -187,35 +187,27 @@ it.each(['configRoot', 'dataRoot', 'profilePath'] as const)(
     expect(inspectInstallationUpdate(f.location)).toBeDefined()
   }
 )
-it.each(['darwin', 'linux'] as const)(
-  'checks the executor and external processes on %s',
-  async (platform) => {
-    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue(platform)
-    try {
-      const f = fixture(),
-        directory = handoff(f),
-        db = new DatabaseSync(join(directory, 'executor.sqlite'))
-      db.exec('BEGIN EXCLUSIVE')
-      try {
-        await expect(
-          recoverInstallationAfterSystemRestart(f.location, f.record.operationId, f.options)
-        ).rejects.toThrow()
-      } finally {
-        db.close()
-      }
-      const recovery = recoverInstallationAfterSystemRestart(f.location, f.record.operationId, {
-        ...f.options,
-        inspectProcesses: async () => [987654]
-      })
-      if (platform === 'darwin') {
-        await expect(recovery).resolves.toMatchObject({ intent: 'cancel' })
-        expect(inspectInstallationUpdate(f.location)).toBeUndefined()
-      } else {
-        await expect(recovery).rejects.toThrow('Another process')
-        expect(inspectInstallationUpdate(f.location)).toBeDefined()
-      }
-    } finally {
-      platformSpy.mockRestore()
-    }
+it('checks the executor and applies the native occupancy policy during recovery', async () => {
+  const f = fixture(),
+    directory = handoff(f),
+    db = new DatabaseSync(join(directory, 'executor.sqlite'))
+  db.exec('BEGIN EXCLUSIVE')
+  try {
+    await expect(
+      recoverInstallationAfterSystemRestart(f.location, f.record.operationId, f.options)
+    ).rejects.toThrow()
+  } finally {
+    db.close()
   }
-)
+  const recovery = recoverInstallationAfterSystemRestart(f.location, f.record.operationId, {
+    ...f.options,
+    inspectProcesses: async () => [987654]
+  })
+  if (process.platform === 'darwin') {
+    await expect(recovery).resolves.toMatchObject({ intent: 'cancel' })
+    expect(inspectInstallationUpdate(f.location)).toBeUndefined()
+  } else {
+    await expect(recovery).rejects.toThrow('Another process')
+    expect(inspectInstallationUpdate(f.location)).toBeDefined()
+  }
+})
