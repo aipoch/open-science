@@ -36,6 +36,25 @@ const snapshot = (): NotebookProcessMonitorSnapshot => ({
   }))
 })
 
+const installerResources = (target: ComputeResourceTarget): NotebookProjectResources => ({
+  groups: [
+    {
+      ...target,
+      revision: 'resources',
+      resources: [
+        {
+          id: 'installer',
+          group: 'installer',
+          phase: 'starting',
+          memory: { metric: 'rss', coverage: 'unknown' }
+        }
+      ]
+    }
+  ],
+  pendingDecisions: [],
+  releases: []
+})
+
 describe('Compute process monitoring', () => {
   let root: Root
   let container: HTMLDivElement
@@ -275,34 +294,114 @@ describe('Compute process monitoring', () => {
     }
   )
 
-  it('can reveal a delayed resource row when the process monitor read fails', async () => {
+  it.each(['p1', 'p2'])(
+    'reveals a resource row in %s even when process monitoring cannot discover it',
+    async (projectId) => {
+      const empty = { groups: [], pendingDecisions: [], releases: [] }
+      read.mockResolvedValue({ ...snapshot(), instances: [], resourceProjectIds: [] })
+      await mount()
+
+      const resources = Promise.withResolvers<NotebookProjectResources>()
+      read.mockRejectedValue(new Error('Process monitor unavailable'))
+      readResources.mockImplementation(({ projectId: id }) =>
+        id === projectId ? resources.promise : Promise.resolve(empty)
+      )
+      const request = { projectId, sessionId: 'same-session' }
+      await mount(true, request)
+      expect(readResources).toHaveBeenCalledWith({ projectId })
+      expect(onResourceRequestHandled).not.toHaveBeenCalled()
+
+      await act(async () => resources.resolve(installerResources(request)))
+      expect(onResourceRequestHandled).toHaveBeenCalledExactlyOnceWith(request)
+      await mount()
+      expect(container.querySelector('button[aria-controls][aria-expanded="true"]')).toBeTruthy()
+    }
+  )
+
+  it.each(['manual refresh', 'polling'])(
+    'retains a failed lookup and reveals the target after retry by %s',
+    async (retry) => {
+      const empty = { groups: [], pendingDecisions: [], releases: [] }
+      read.mockResolvedValue({ ...snapshot(), instances: [], resourceProjectIds: [] })
+      const request = { projectId: 'p2', sessionId: 'same-session' }
+      let failed = true
+      readResources.mockImplementation(async ({ projectId }) => {
+        if (projectId !== request.projectId) return empty
+        if (failed) throw new Error('Temporary resource lookup failure')
+        return installerResources(request)
+      })
+
+      await mount(true, request)
+      expect(container.textContent).toContain('Could not refresh Notebook resources')
+      expect(onResourceRequestHandled).not.toHaveBeenCalled()
+
+      failed = false
+      if (retry === 'manual refresh') await click('Refresh')
+      else await act(async () => vi.advanceTimersByTimeAsync(3000))
+
+      expect(container.textContent).not.toContain('Could not refresh Notebook resources')
+      expect(container.querySelector('button[aria-controls][aria-expanded="true"]')).toBeTruthy()
+      expect(onResourceRequestHandled).toHaveBeenCalledExactlyOnceWith(request)
+    }
+  )
+
+  it('reveals a target confirmed by fresh process metrics while its resource read is pending', async () => {
+    const request = { projectId: 'p2', sessionId: 'same-session' }
     const resources = Promise.withResolvers<NotebookProjectResources>()
+    readResources.mockImplementation(({ projectId }) =>
+      projectId === request.projectId
+        ? resources.promise
+        : Promise.resolve({ groups: [], pendingDecisions: [], releases: [] })
+    )
+    await mount(true, request)
+
+    expect(readResources).toHaveBeenCalledWith({ projectId: request.projectId })
+    expect(container.querySelector('button[aria-controls][aria-expanded="true"]')).toBeTruthy()
+    expect(onResourceRequestHandled).toHaveBeenCalledExactlyOnceWith(request)
+    await act(async () => resources.reject(new Error('Temporary resource lookup failure')))
+  })
+
+  it('does not infer absence from an empty resource response when process metrics fail', async () => {
     read.mockRejectedValue(new Error('Process monitor unavailable'))
-    readResources.mockReturnValue(resources.promise)
-    const request = { projectId: 'p1', sessionId: 'same-session' }
+    const request = { projectId: 'p2', sessionId: 'same-session' }
     await mount(true, request)
     expect(onResourceRequestHandled).not.toHaveBeenCalled()
 
+    read.mockResolvedValue(snapshot())
+    await click('Refresh')
+    expect(container.querySelector('button[aria-controls][aria-expanded="true"]')).toBeTruthy()
+    expect(onResourceRequestHandled).toHaveBeenCalledExactlyOnceWith(request)
+  })
+
+  it('retries the reveal when its project read is superseded by discovery', async () => {
+    const request = { projectId: 'p2', sessionId: 'same-session' }
+    const empty = { groups: [], pendingDecisions: [], releases: [] }
+    const sample = { ...snapshot(), instances: [] }
+    read.mockResolvedValue({ ...sample, resourceProjectIds: [request.projectId] })
+    await mount()
+
+    const nextSample = Promise.withResolvers<NotebookProcessMonitorSnapshot>()
+    const requestedRead = Promise.withResolvers<NotebookProjectResources>()
+    const departureRead = Promise.withResolvers<NotebookProjectResources>()
+    let targetReads = 0
+    read.mockReturnValue(nextSample.promise)
+    readResources.mockImplementation(({ projectId }) => {
+      if (projectId !== request.projectId) return Promise.resolve(empty)
+      targetReads += 1
+      if (targetReads === 1) return requestedRead.promise
+      if (targetReads === 2) return departureRead.promise
+      return Promise.resolve(installerResources(request))
+    })
+    await mount(true, request)
     await act(async () =>
-      resources.resolve({
-        groups: [
-          {
-            ...request,
-            revision: 'resources',
-            resources: [
-              {
-                id: 'installer',
-                group: 'installer',
-                phase: 'starting',
-                memory: { metric: 'rss', coverage: 'unknown' }
-              }
-            ]
-          }
-        ],
-        pendingDecisions: [],
-        releases: []
-      })
+      nextSample.resolve({ ...sample, resourceProjectIds: [], sampledAt: sample.sampledAt + 1 })
     )
+    expect(targetReads).toBe(2)
+
+    await act(async () => requestedRead.resolve(empty))
+    expect(onResourceRequestHandled).not.toHaveBeenCalled()
+    await act(async () => departureRead.resolve(installerResources(request)))
+    await act(async () => vi.advanceTimersByTimeAsync(3000))
     expect(container.querySelector('button[aria-controls][aria-expanded="true"]')).toBeTruthy()
     expect(onResourceRequestHandled).toHaveBeenCalledExactlyOnceWith(request)
   })
@@ -326,6 +425,7 @@ describe('Compute process monitoring', () => {
       const request = { projectId, sessionId: 'missing' }
       await mount(true, request)
 
+      expect(readResources).toHaveBeenCalledWith({ projectId })
       const allProjects = [...container.querySelectorAll('button')].find(
         (button) => button.textContent === 'All projects'
       )

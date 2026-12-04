@@ -45,6 +45,9 @@ const resourceStopIconClassName =
 const sessionGroupKey = ({ projectId, sessionId }: ComputeResourceTarget): string =>
   JSON.stringify([projectId, sessionId])
 
+const hasVisibleResources = ({ resources }: NotebookSessionResources): boolean =>
+  resources.some(({ group }) => group !== 'operation')
+
 const bytes = (value: number): string => `${(value / 1024 ** 3).toFixed(1)} GB`
 const megabytes = (value: number): string => `${(value / 1024 ** 2).toFixed(1)} MB`
 const formatCpuCores = (value: number | undefined): string => {
@@ -141,7 +144,8 @@ export function ComputeProcessMonitor({
       active.current = false
     }
   }, [isActive])
-  const processRead = useRef<Promise<NotebookProcessMonitorSnapshot | null | undefined>>(undefined)
+  const processRead = useRef<Promise<NotebookProcessMonitorSnapshot | undefined>>(undefined)
+  const checkResourceRequest = useRef<() => Promise<void>>(undefined)
   const [checkedResourceRequest, setCheckedResourceRequest] = useState<ComputeResourceTarget>()
   const [error, setError] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
@@ -163,13 +167,25 @@ export function ComputeProcessMonitor({
   const [resourceSnapshots, setResourceSnapshots] = useState(
     new Map<string, { value: NotebookProjectResources; observedAt: number }>()
   )
+  // Keep the last explicitly discovered resources visible and refreshed after navigating to them.
+  const checkedProjectId = checkedResourceRequest?.projectId
+  const retainedProjectId =
+    checkedProjectId &&
+    (resourceReadFailures.has(checkedProjectId) ||
+      resourceSnapshots.get(checkedProjectId)?.value.groups.some(hasVisibleResources))
+      ? checkedProjectId
+      : undefined
   const discoveredProjects = useRef<ReadonlySet<string>>(new Set())
   const unsettledProjects = useRef(new Set<string>())
   const resourceReads = useRef(new Map<string, Promise<NotebookProjectResources>>())
   const readResources = useCallback(
-    (id: string, afterCommand = false): Promise<NotebookProjectResources> => {
+    (
+      id: string,
+      force = false,
+      onAccepted?: (value: NotebookProjectResources) => void
+    ): Promise<NotebookProjectResources> => {
       const pending = resourceReads.current.get(id)
-      if (pending && !afterCommand) return pending
+      if (pending && !force) return pending
       const read: Promise<NotebookProjectResources> = window.api.notebook
         .getProjectResources({ projectId: id })
         .then(
@@ -187,6 +203,7 @@ export function ComputeProcessMonitor({
                 remaining.delete(id)
                 return remaining
               })
+              onAccepted?.(value)
             }
             return value
           },
@@ -219,9 +236,10 @@ export function ComputeProcessMonitor({
     if (allProjects) {
       for (const id of discoveredProjects.current) projectIds.add(id)
       for (const id of unsettledProjects.current) projectIds.add(id)
+      if (retainedProjectId) projectIds.add(retainedProjectId)
     }
     for (const id of projectIds) refreshResources(id)
-  }, [allProjects, projectId, refreshResources])
+  }, [allProjects, projectId, refreshResources, retainedProjectId])
   const prepareSessionStop = async (
     id: string,
     sessionId: string,
@@ -279,11 +297,11 @@ export function ComputeProcessMonitor({
   const [stopping, setStopping] = useState<string>()
   const [actionError, setActionError] = useState(false)
   const refresh = useCallback(
-    (showIndicator = false): Promise<NotebookProcessMonitorSnapshot | null | undefined> => {
+    (showIndicator = false): Promise<NotebookProcessMonitorSnapshot | undefined> => {
       if (!active.current || document.hidden) return Promise.resolve(undefined)
       if (processRead.current) return processRead.current
       if (showIndicator) setRefreshing(true)
-      const read = async (): Promise<NotebookProcessMonitorSnapshot | null | undefined> => {
+      const read = async (): Promise<NotebookProcessMonitorSnapshot | undefined> => {
         try {
           const value = await window.api.notebook.getProcessMonitor({
             sourceIds: sourceIds.current
@@ -311,13 +329,13 @@ export function ComputeProcessMonitor({
             })
             lastSample.current = value.sampledAt
           }
-          if (value.sampledAt >= lastSample.current) setSnapshot(value)
+          if (value.sampledAt < lastSample.current) return undefined
+          setSnapshot(value)
           setError(false)
           return value
         } catch {
-          if (!active.current || document.hidden) return undefined
-          setError(true)
-          return null
+          if (active.current && !document.hidden) setError(true)
+          return undefined
         }
       }
       const pending = read().finally(() => {
@@ -331,40 +349,55 @@ export function ComputeProcessMonitor({
   )
 
   useEffect(() => {
-    if (!isActive || !resourceRequest) return
+    if (!isActive || !resourceRequest || checkedResourceRequest === resourceRequest) return
     let disposed = false
     let checking = false
-    const requestProject = resourceRequest.projectId
+    let completed = false
+    const targetKey = sessionGroupKey(resourceRequest)
+    const complete = (): void => {
+      if (disposed || completed || document.hidden) return
+      completed = true
+      setCheckedResourceRequest(resourceRequest)
+    }
     const check = async (): Promise<void> => {
-      if (disposed || checking || document.hidden) return
+      if (disposed || completed || checking || document.hidden) return
       checking = true
       try {
+        let projectReadAccepted = false
+        // Only a read that updates the list can establish presence or absence.
+        const projectRead = readResources(resourceRequest.projectId, true, (value) => {
+          projectReadAccepted = true
+          if (
+            value.groups.some(
+              (group) => sessionGroupKey(group) === targetKey && hasVisibleResources(group)
+            )
+          ) {
+            complete()
+          }
+        }).catch(() => undefined)
+
         // A poll that started before the click cannot establish that the target is absent.
         await processRead.current
         if (disposed || document.hidden) return
         const sample = await refresh()
-        if (disposed || document.hidden || sample === undefined) return
-        if (
-          requestProject === projectId ||
-          sample?.resourceProjectIds?.includes(requestProject) ||
-          (sample === null && discoveredProjects.current.has(requestProject))
-        ) {
-          // Project resources can contain a row even when process metrics could not be read.
-          await readResources(requestProject, true).catch(() => undefined)
-        }
-        if (!disposed && !document.hidden) setCheckedResourceRequest(resourceRequest)
+        if (sample?.instances.some((item) => sessionGroupKey(item) === targetKey)) complete()
+
+        await projectRead
+        // With neither source confirming the row, both reads must succeed before falling back.
+        if (sample && projectReadAccepted) complete()
+      } catch {
+        // The next refresh retries an unresolved request.
       } finally {
         checking = false
       }
     }
-    const onVisibility = (): void => void check()
-    document.addEventListener('visibilitychange', onVisibility)
+    checkResourceRequest.current = check
     void check()
     return () => {
       disposed = true
-      document.removeEventListener('visibilitychange', onVisibility)
+      checkResourceRequest.current = undefined
     }
-  }, [isActive, projectId, readResources, refresh, resourceRequest])
+  }, [checkedResourceRequest, isActive, readResources, refresh, resourceRequest])
 
   useEffect(() => {
     sourceIds.current = [...expanded]
@@ -390,6 +423,7 @@ export function ComputeProcessMonitor({
       if (disposed || polling || document.hidden) return
       polling = true
       refreshVisibleResources()
+      void checkResourceRequest.current?.()
       await refresh()
       polling = false
       if (!disposed && !document.hidden) timer = setTimeout(() => void poll(), 3000)
@@ -442,7 +476,12 @@ export function ComputeProcessMonitor({
     (item) => allProjects || item.projectId === projectId
   )
   const resourceInScope = (id: string): boolean =>
-    id === projectId || (allProjects && (!resourceProjectIds || resourceProjectIds.includes(id)))
+    id === projectId ||
+    (allProjects &&
+      (id === resourceRequest?.projectId ||
+        id === retainedProjectId ||
+        !resourceProjectIds ||
+        resourceProjectIds.includes(id)))
   const resourceReadFailed = [...resourceReadFailures].some(
     (id) =>
       resourceInScope(id) ||
@@ -464,8 +503,7 @@ export function ComputeProcessMonitor({
     )
   )
   for (const [key, group] of resourceGroups) {
-    if (!groups.has(key) && group.resources.some(({ group }) => group !== 'operation'))
-      groups.set(key, [])
+    if (!groups.has(key) && hasVisibleResources(group)) groups.set(key, [])
   }
   const requestedKey = resourceRequest && sessionGroupKey(resourceRequest)
   const hasRequestedSession = requestedKey !== undefined && groups.has(requestedKey)
@@ -601,6 +639,7 @@ export function ComputeProcessMonitor({
             className="text-muted-foreground"
             onClick={() => {
               refreshVisibleResources()
+              void checkResourceRequest.current?.()
               void refresh(true)
             }}
             disabled={refreshing}
