@@ -1,4 +1,4 @@
-import { readImportedFilm, readImportedComputeJobs } from './session-package/stored-origin'
+import { readImportedFilm } from './session-package/stored-origin'
 import { createFilmFileAccess } from './research-video/stored-presentation'
 import { composeImageTasks } from './composition/image-tasks'
 import { RestrictedInferenceRunner } from './acp/restricted-inference-runner'
@@ -423,7 +423,6 @@ export const createApplicationModules = async (
     filmFileAccess,
     loadImportedFilm: (request, options) =>
       readImportedFilm(resolveDataRoot(), sessionAuthority.configRoot, request, options),
-    readImportedJobs: (scope) => readImportedComputeJobs(resolveDataRoot(), scope),
     modules
   })
   const localModels = createLocalModelApi(

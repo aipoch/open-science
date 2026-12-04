@@ -1,4 +1,3 @@
-import { readImportedComputeJobs } from './stored-origin'
 import { readFilmEvidence } from '../research-video/session-evidence'
 import sharp from 'sharp'
 import type { ImageTask, ImageTaskResult } from '../../shared/image-task'
@@ -1977,15 +1976,8 @@ it('keeps terminal Task and Compute results as evidence without installing jobs 
     imported.projectId,
     imported.sessionId
   )
-  const filmEvidence = await readFilmEvidence(
-    async () => target.client,
-    importedSession!,
-    (scope) => readImportedComputeJobs(target.storageRoot, scope)
-  )
-  expect(filmEvidence.jobs).toEqual([
-    expect.objectContaining({ status: 'success', text: expect.stringContaining('42') })
-  ])
-  expect(filmEvidence.jobs[0].id).toBe(origin.identities['job-1'] ?? 'job-1')
+  const filmEvidence = await readFilmEvidence(async () => target.client, importedSession!)
+  expect(filmEvidence.jobs).toEqual([])
   const fork = await importer.fork(imported)
   expect((await importer.readOrigin(fork)).history).toEqual(origin.history)
   const refork = await importer.fork(fork)

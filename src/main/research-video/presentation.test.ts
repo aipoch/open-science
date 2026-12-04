@@ -1,6 +1,7 @@
 import { writeDurableJsonFile } from '@aipoch/durable-files'
 import {
   parseResearchVideoScreenplay,
+  SCENE_VIDEO_ALIGNMENT_ENGINE,
   ResearchVideoBuildCleanupError,
   ResearchVideoSpeechCleanupError
 } from '@aipoch/research-film'
@@ -23,6 +24,7 @@ import {
   type ResearchVideoActiveSession
 } from '../../shared/research-video-presentation'
 import {
+  digestFilmInput,
   filmAuthoringCheckpoint,
   PENDING_FILM_OWNER,
   pendingFilmSchema,
@@ -609,6 +611,7 @@ it.each(['research-explanation', 'operation-replay', 'scene-video'] as const)(
         const status = await owner.status(scope)
         expect(status.error).toBeUndefined()
         expect(status.result).toBeDefined()
+        expect(owner.activeSessions()).toEqual([])
       })
       expect(options.generate).toHaveBeenCalledOnce()
       expect((await owner.remove(scope)).result).toBeUndefined()
@@ -619,7 +622,7 @@ it.each(['research-explanation', 'operation-replay', 'scene-video'] as const)(
   }
 )
 
-it('offers to resume an interrupted scene video after reopening with replay evidence enabled', async () => {
+it('retains a v1 scene checkpoint without extra evidence and restarts when a review is added', async () => {
   const { options } = await fixture()
   const scope = { ...request, mode: 'scene-video' as const }
   const directory = join(options.dataRoot(), 'artifacts', request.projectId, request.sessionId)
@@ -644,8 +647,37 @@ it('offers to resume an interrupted scene video after reopening with replay evid
     expect((await owner.status(scope)).error).toContain('Model interrupted')
   )
   await owner.close()
+  const base = join(options.dataRoot(), 'research-video-presentations', researchFilmScopeKey(scope))
+  const pointer = join(base, 'pending.json')
+  const pending = JSON.parse(await readFile(pointer, 'utf8'))
+  const { scene } = JSON.parse(await readFile(join(base, 'pending', 'session.json'), 'utf8'))
+  // A scene without additional materials or evidence retains the original v1 input signature.
+  expect(pending.source).toBe(
+    digestFilmInput(
+      JSON.stringify([
+        pending.conversation,
+        [],
+        'session-scene-v1',
+        SCENE_VIDEO_ALIGNMENT_ENGINE,
+        scene
+      ])
+    )
+  )
   const reopened = createResearchVideoPresentationOwner(options)
   expect((await reopened.status(scope)).canResume).toBe(true)
+  options.loadReplayRecords = async () => ({
+    reviews: [
+      { id: 'review', messageId: 'result', status: 'complete', text: 'New finding', recordedAt: 1 }
+    ],
+    jobs: []
+  })
+  await reopened.start({ ...scope, resume: true })
+  await vi.waitFor(async () =>
+    expect((await reopened.status(scope)).error).toContain('Model interrupted')
+  )
+  const refreshed = JSON.parse(await readFile(pointer, 'utf8'))
+  expect(refreshed.source).not.toBe(pending.source)
+  expect(refreshed.id).not.toBe(pending.id)
   await reopened.close()
 })
 

@@ -80,17 +80,6 @@ export async function readImportedFilm(
   }
 }
 
-export async function readImportedComputeJobs(
-  storageRoot: string,
-  scope: SessionPackageRequest
-): Promise<PackageHistory['computeJobs']> {
-  const origin = await readStoredOrigin(storageRoot, scope)
-  return mapPackageReferences(
-    origin.history?.computeJobs ?? [],
-    origin.identities
-  ) as PackageHistory['computeJobs']
-}
-
 export async function readStoredOrigin(
   storageRoot: string,
   request: SessionPackageRequest

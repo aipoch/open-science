@@ -95,7 +95,6 @@ export async function composeResearchFilm({
   sessionRepository,
   sessionPersistenceCoordinator,
   loadImportedFilm,
-  readImportedJobs,
   filmFileAccess,
   researchFilmLifecycle,
   previewResources,
@@ -111,7 +110,6 @@ export async function composeResearchFilm({
   sessionRepository: ReturnType<typeof createDefaultSessionRepository>
   sessionPersistenceCoordinator: Pick<SessionPersistenceCommands, 'runSessionMutation'>
   loadImportedFilm?: Parameters<typeof createResearchVideoPresentationOwner>[0]['loadImportedFilm']
-  readImportedJobs?: Parameters<typeof readFilmEvidence>[2]
   filmFileAccess: FilmFileAccess
   researchFilmLifecycle: ResearchFilmLifecycle
   previewResources: Pick<ManagedPreviewResources, 'withUnusedFiles'>
@@ -482,7 +480,7 @@ export async function composeResearchFilm({
         replayNotebookRoot = root
       }
       const [evidence, runs] = await Promise.all([
-        readFilmEvidence(() => getProjectDbClient(configRoot), session, readImportedJobs),
+        readFilmEvidence(() => getProjectDbClient(configRoot), session),
         replayNotebook.readSessionRuns(session.projectId, session.id)
       ])
       return {

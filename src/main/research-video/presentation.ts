@@ -649,11 +649,13 @@ export function createResearchVideoPresentationOwner(options: {
           ...(request.mode === 'operation-replay' ? [REPLAY_RUNTIME_VERSION] : []),
           ...(request.mode === 'scene-video'
             ? [
-                'session-scene-v9',
+                'session-scene-v1',
                 SCENE_VIDEO_ALIGNMENT_ENGINE,
                 source.scene,
-                source.materials,
-                source.researchEvidence
+                ...(source.materials?.length ? [{ materials: source.materials }] : []),
+                ...(source.researchEvidence?.length
+                  ? [{ researchEvidence: source.researchEvidence }]
+                  : [])
               ]
             : [])
         ])
