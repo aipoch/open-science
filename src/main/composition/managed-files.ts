@@ -22,7 +22,7 @@ import { GrantedLocalRootsRepository } from '../local-fs/granted-roots-repositor
 import { LocalFsService } from '../local-fs/service'
 import { ManagedFileVersionService } from '../managed-file-versions/service'
 import { createManagedPreviewOwnerRegistry } from '../managed-preview-owner-registry'
-import { ManagedPreviewResources } from '../managed-preview-resources'
+import { ManagedPreviewResources, type LocalPreviewFile } from '../managed-preview-resources'
 
 import { NotebookInputRegistry } from '../notebook/input-registry'
 import type { NotebookNetworkSandboxOwner } from '../notebook/network-sandbox-owner'
@@ -42,6 +42,7 @@ export function composeManagedFiles({
   sessionRepository,
   notebookNetworkSandbox,
   getNotebookInputRegistry,
+  isSceneVideoFile,
   captureImageGenerationPreviewScope,
   readLiteratureItems
 }: {
@@ -54,6 +55,7 @@ export function composeManagedFiles({
   sessionRepository: ReturnType<typeof createDefaultSessionRepository>
   notebookNetworkSandbox: NotebookNetworkSandboxOwner
   getNotebookInputRegistry: () => NotebookInputRegistry
+  isSceneVideoFile: (file: LocalPreviewFile) => Promise<boolean>
   captureImageGenerationPreviewScope?: (request: {
     projectId: string
     sessionId: string
@@ -185,6 +187,7 @@ export function composeManagedFiles({
   const pptxDraftReview = new PptxDraftReview(managedFileVersionService, pptxDrafts)
   // One registry owns short-lived capability URLs for both managed artifact repositories.
   const previewResources = new ManagedPreviewResources({
+    isSceneVideoFile,
     openStagedEdit: async (key) => pptxEditSessions.openStaged(key),
     resolvePath: resolveManagedFilePath,
     openComputeOutput: openComputeOutputPreview,

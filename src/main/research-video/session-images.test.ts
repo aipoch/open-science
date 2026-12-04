@@ -2,6 +2,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
+import { createLinearConversationGraph } from '../../shared/conversation-graph'
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import { researchVideoSessionSource } from './session-source'
 import { stageSceneVideoSource } from './scene-source'
@@ -220,3 +221,116 @@ it.each([
     expect(await readFile(join(root, 'scene.html'), 'utf8')).toBe(html)
   }
 )
+
+it('uses the catalog head of the most recent scene lineage on the selected branch', async () => {
+  const { root, session, source } = await fixture()
+  const [older, recent] = session.artifacts!
+  older.artifactId = 'older'
+  recent.artifactId = 'recent'
+  older.name = recent.name = 'scene.html'
+  const html = '<meta name="open-science-film" content="scene-v1">'
+  const rows = [older, recent].map((artifact) => ({
+    id: artifact.artifactId!,
+    versionId: artifact.id + '-current',
+    versionNumber: 4,
+    name: artifact.name!,
+    storageKey: 'artifacts/p/s/' + artifact.id + '-current',
+    source: 'artifact' as const,
+    size: html.length
+  }))
+  for (const row of rows) await writeFile(join(root, row.storageKey), html + row.id)
+  const result = await stageSceneVideoSource(
+    source,
+    session,
+    root,
+    root,
+    new AbortController().signal,
+    async () => rows
+  )
+  expect(result.scene).toMatchObject({ artifactId: recent.id + '-current', versionNumber: 4 })
+  expect(await readFile(join(root, 'scene.html'), 'utf8')).toBe(html + 'recent')
+})
+
+it.each(['flat', 'branched'])(
+  'stages an upload-only scene message in a %s session',
+  async (kind) => {
+    const { root, session } = await fixture()
+    const html = '<meta name="open-science-film" content="scene-v1"><canvas></canvas>'
+    const upload = {
+      id: 'lab',
+      versionId: 'lab-v1',
+      versionNumber: 1,
+      name: 'lab.html',
+      originalName: 'lab.html',
+      size: Buffer.byteLength(html),
+      sessionId: session.id
+    }
+    const message = {
+      ...session.messages[0],
+      role: 'user' as const,
+      content: '',
+      uploads: [upload],
+      artifactIds: []
+    }
+    session.messages = [
+      message,
+      { ...session.messages[1], content: 'The lab is ready.', status: 'complete' }
+    ]
+    if (kind === 'branched') {
+      session.conversationGraph = createLinearConversationGraph({
+        sessionId: session.id,
+        messages: session.messages,
+        createdAt: 0,
+        updatedAt: 0
+      })
+      session.messages = []
+    }
+    const storageKey = 'uploads/p/s/lab.html'
+    await mkdir(join(root, 'uploads/p/s'), { recursive: true })
+    await writeFile(join(root, storageKey), html)
+    const source = researchVideoSessionSource(session, {
+      projectId: 'p',
+      sessionId: 's',
+      mode: 'scene-video'
+    })
+    const file = { ...upload, source: 'upload' as const, storageKey, messageId: null }
+    const result = await stageSceneVideoSource(
+      source,
+      session,
+      root,
+      root,
+      new AbortController().signal,
+      async (_session, refs) => {
+        expect(refs).toContainEqual({ source: 'upload', id: 'lab', versionId: 'lab-v1' })
+        return [{ ...file, versionId: 'off-branch' }, file]
+      }
+    )
+    expect(result.scene).toMatchObject({ artifactId: upload.versionId, filename: upload.name })
+    expect(await readFile(join(root, 'scene.html'), 'utf8')).toBe(html)
+  }
+)
+
+it('recognizes an older interactive exhibit without a film declaration and validates any declared layers', async () => {
+  const { root, session, source } = await fixture()
+  const artifact = session.artifacts![1]
+  artifact.name = 'lab.html'
+  const native = `<script>
+const stations = []
+PANELS.ice = {}
+renderer.render(scene, camera)
+window.__lab.ready = true;
+</script>`
+  const stage = (): Promise<typeof source> =>
+    stageSceneVideoSource(source, session, root, undefined, new AbortController().signal)
+  await writeFile(artifact.path, native)
+  expect((await stage()).scene).toMatchObject({
+    artifactId: artifact.id,
+    exhibits: ['ice'],
+    layers: []
+  })
+  await writeFile(
+    artifact.path,
+    '<meta name="open-science-film" content="scene-v1" data-layers="bad!">' + native
+  )
+  expect((await stage()).scene).toBeUndefined()
+})
