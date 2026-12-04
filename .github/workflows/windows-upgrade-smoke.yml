@@ -31,19 +31,21 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Generate Prisma client
         run: npx prisma generate
+      - name: Check opening brand review and desktop startup import
+        run: npx --no-install vitest run --config packages/research-film/vitest.config.ts packages/research-film/src/visual-review.test.ts
       - name: Download signed pre-merge A
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: windows-x64
           path: previous
-          run-id: '47317446059'
+          run-id: '47330095180'
           github-token: ${{ github.token }}
       - name: Download signed post-merge B
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: windows-x64
           path: current
-          run-id: '47317466284'
+          run-id: '47330112374'
           github-token: ${{ github.token }}
       - name: Verify the two pinned signing runs and Windows x64 runner
         env:
@@ -54,8 +56,8 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           if ($env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Expected Windows x64' }
           $pins = @(
-            @{ run = '47317446059'; sha = 'a1600ba8a94dd15750880116ae7d1aabcafc308b'; branch = 'test/windows-aba-4906-a'; dir = 'previous'; version = '1.4.1' },
-            @{ run = '47317466284'; sha = 'a3fde175a7e8d9cacb156e67278988925ae4613b'; branch = 'test/windows-aba-4906-b'; dir = 'current'; version = '1.4.2' }
+            @{ run = '47330095180'; sha = '96294b02c2555ed03a140b197caa7fc219e93c79'; branch = 'test/windows-aba-4906-a'; dir = 'previous'; version = '1.4.1' },
+            @{ run = '47330112374'; sha = 'f0980842755edc699a47479de6b8a8614e40d597'; branch = 'test/windows-aba-4906-b'; dir = 'current'; version = '1.4.2' }
           )
           $env:AZURE_SIGNING_PUBLISHER = 'AIPOCH PTE. LTD.'
           $manifest = foreach ($pin in $pins) {
