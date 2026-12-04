@@ -10,6 +10,14 @@ import { sanitizeSettings } from './document-codec'
 import { PROVIDER_RESOURCE_LIMITS } from './provider-resource-limits'
 
 describe('settings document codec', () => {
+  it('discards legacy folder grants without a project owner', () => {
+    expect(
+      sanitizeSettings({
+        grantedLocalRoots: [{ id: 'legacy', path: '/old', name: 'Old', access: 'rw' }]
+      })
+    ).not.toHaveProperty('grantedLocalRoots')
+  })
+
   it('round-trips library consent without converting historical booleans to library grants', () => {
     const input = {
       notebookRuntimeEnablement: {

@@ -5,7 +5,7 @@ import { basename, dirname } from 'node:path'
 import { promisify } from 'node:util'
 import { expect } from '@playwright/test'
 import { test } from './fixtures/electron-app'
-import { createProjectViaUi } from './fixtures/project'
+import { createProject } from './certification/helpers'
 import { submitPromptViaUi } from './fixtures/conversation'
 
 // Shell runs in the default regression suite. Set OPEN_SCIENCE_E2E_PYTHON and
@@ -28,6 +28,7 @@ for (const mode of ['shell', 'python', 'ssh'] as const) {
     const remoteScratch = `/tmp/open-science-completion-${randomUUID()}`
     await app.completeOnboarding()
     const page = await app.configureFakeAgent()
+    const projectId = await createProject(page, 'Background completion regression')
     if (mode === 'python') {
       const interpreter = await realpath(process.env.OPEN_SCIENCE_E2E_PYTHON!)
       const interpreterDirectory = dirname(interpreter)
@@ -36,8 +37,8 @@ for (const mode of ['shell', 'python', 'ssh'] as const) {
         ? dirname(interpreterDirectory)
         : interpreterDirectory
       await page.evaluate(
-        async ({ path, root }) => {
-          await window.api.localFs.grantRoot({ path: root, access: 'ro' })
+        async ({ projectId, path, root }) => {
+          await window.api.localFs.grantRoot({ projectId, path: root, access: 'ro' })
           await window.api.runtime.registerInterpreter('python', path)
           const { python } = await window.api.runtime.listEnvironments()
           const external = python.find(
@@ -46,10 +47,9 @@ for (const mode of ['shell', 'python', 'ssh'] as const) {
           if (!external) throw new Error(JSON.stringify({ path, python }))
           await window.api.runtime.setEnvironmentEnabled('python', external.envId, true)
         },
-        { path: interpreter, root: runtimeRoot }
+        { projectId, path: interpreter, root: runtimeRoot }
       )
     }
-    await createProjectViaUi(page, 'Background completion regression')
     if (mode === 'ssh') {
       await submitPromptViaUi(page, 'Initialize completion test.')
       await expect

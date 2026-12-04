@@ -48,8 +48,9 @@ export const registerLocalFsIpcHandlers = (
   ipcMainHandle(LOCAL_FS_OPEN_IN_BROWSER_CHANNEL, (_event, path: string): Promise<void> =>
     service.openInBrowser(path)
   )
-  ipcMainHandle(LOCAL_FS_GRANTED_ROOTS_LIST_CHANNEL, (): Promise<GrantedLocalRoot[]> =>
-    service.listGrantedRoots()
+  ipcMainHandle(
+    LOCAL_FS_GRANTED_ROOTS_LIST_CHANNEL,
+    (_event, projectId: string): Promise<GrantedLocalRoot[]> => service.listGrantedRoots(projectId)
   )
   ipcMainHandle(
     LOCAL_FS_GRANT_ROOT_CHANNEL,

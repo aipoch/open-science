@@ -48,7 +48,7 @@ type PackageProcessSandboxOptions = Readonly<{
   interpreter?: Readonly<{ command: string; condaPrefix?: string; library?: string }>
   platform?: NodeJS.Platform
   terminateTree?: typeof terminateProcessTree
-  getGrantedLocalRoots?: () => Promise<readonly GrantedLocalRoot[]>
+  getGrantedLocalRoots?: (projectId: string) => Promise<readonly GrantedLocalRoot[]>
 }>
 
 const packageMirrorHosts = (mirror: PackageMirror | undefined): string[] => {
@@ -279,7 +279,10 @@ export const sandboxedPackageSpawn =
     const { processSandbox, request, runtimeRoot } = options
     const platform = options.platform ?? process.platform
     assertProcessTreeSupport(platform)
-    const grantedRoots = options.getGrantedLocalRoots ? await options.getGrantedLocalRoots() : []
+    const grantedRoots =
+      request.projectId && options.getGrantedLocalRoots
+        ? await options.getGrantedLocalRoots(request.projectId)
+        : []
     const projectedEnv = packageEnvironment(env ?? {}, platform)
     const externalR = request.language === 'r' && Boolean(options.interpreter?.library)
     // External R consent covers one library and the workload cache, never managed environments

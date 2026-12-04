@@ -37,8 +37,9 @@ describe('database domain constraints', () => {
     await client.$executeRawUnsafe(
       `INSERT INTO "ComputeHost" ("id","providerId","displayName","sshAlias","updatedAt") VALUES ('base-host','ssh:h','h','h',CURRENT_TIMESTAMP)`
     )
+    await client.project.create({ data: { id: 'grant-owner', name: 'Grant owner' } })
     await client.$executeRawUnsafe(
-      `INSERT INTO "GrantedLocalRoot" ("id","path","name","access","updatedAt") VALUES ('base-root','/tmp/base','base','ro',CURRENT_TIMESTAMP)`
+      `INSERT INTO "GrantedLocalRoot" ("projectId","id","path","name","access","updatedAt") VALUES ('grant-owner','base-root','/tmp/base','base','ro',CURRENT_TIMESTAMP)`
     )
 
     const invalidWrites = [

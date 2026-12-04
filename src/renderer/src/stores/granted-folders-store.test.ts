@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useNavigationStore } from './navigation-store'
 import type { GrantedLocalRoot } from '../../../shared/local-fs'
 import { createInitialGrantedFoldersState, useGrantedFoldersStore } from './granted-folders-store'
 
@@ -19,6 +20,7 @@ const setLocalFsApi = (api: Partial<Window['api']['localFs']>): void => {
 
 describe('granted-folders-store', () => {
   beforeEach(() => {
+    useNavigationStore.setState({ activeProjectId: 'project-a' })
     useGrantedFoldersStore.setState(createInitialGrantedFoldersState())
   })
 
@@ -33,6 +35,21 @@ describe('granted-folders-store', () => {
     expect(useGrantedFoldersStore.getState().loaded).toBe(true)
   })
 
+  it('clears the visible list on project switch and discards a late response', async () => {
+    const pending = Promise.withResolvers<GrantedLocalRoot[]>()
+    const listGrantedRoots = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValueOnce([])
+    setLocalFsApi({ listGrantedRoots })
+    useGrantedFoldersStore.setState({ roots: [createRoot()], loaded: true })
+    const older = useGrantedFoldersStore.getState().refresh()
+    useNavigationStore.setState({ activeProjectId: 'project-b' })
+    expect(useGrantedFoldersStore.getState().roots).toEqual([])
+    await useGrantedFoldersStore.getState().refresh()
+    pending.resolve([createRoot()])
+    await older
+    expect(listGrantedRoots.mock.calls).toEqual([['project-a'], ['project-b']])
+    expect(useGrantedFoldersStore.getState().roots).toEqual([])
+  })
+
   it('grant stores the updated list returned by the API', async () => {
     const updated = [
       createRoot(),
@@ -43,7 +60,11 @@ describe('granted-folders-store', () => {
 
     await useGrantedFoldersStore.getState().grant('/data/shared', 'rw')
 
-    expect(grantRoot).toHaveBeenCalledWith({ path: '/data/shared', access: 'rw' })
+    expect(grantRoot).toHaveBeenCalledWith({
+      projectId: 'project-a',
+      path: '/data/shared',
+      access: 'rw'
+    })
     expect(useGrantedFoldersStore.getState().roots).toEqual(updated)
   })
 
@@ -65,7 +86,11 @@ describe('granted-folders-store', () => {
 
     await useGrantedFoldersStore.getState().setAccess('root-1', 'rw')
 
-    expect(setGrantedRootAccess).toHaveBeenCalledWith({ id: 'root-1', access: 'rw' })
+    expect(setGrantedRootAccess).toHaveBeenCalledWith({
+      projectId: 'project-a',
+      id: 'root-1',
+      access: 'rw'
+    })
     expect(useGrantedFoldersStore.getState().roots).toEqual(updated)
   })
 
@@ -76,7 +101,7 @@ describe('granted-folders-store', () => {
 
     await useGrantedFoldersStore.getState().remove('root-1')
 
-    expect(removeGrantedRoot).toHaveBeenCalledWith({ id: 'root-1' })
+    expect(removeGrantedRoot).toHaveBeenCalledWith({ projectId: 'project-a', id: 'root-1' })
     expect(useGrantedFoldersStore.getState().roots).toEqual([])
   })
 
@@ -168,7 +193,10 @@ describe('granted-folders-store', () => {
     releaseFirst.resolve()
     expect(await first).toEqual([b])
     expect(await second).toEqual([])
-    expect(removeGrantedRoot.mock.calls).toEqual([[{ id: a.id }], [{ id: b.id }]])
+    expect(removeGrantedRoot.mock.calls).toEqual([
+      [{ id: a.id, projectId: 'project-a' }],
+      [{ id: b.id, projectId: 'project-a' }]
+    ])
     expect(useGrantedFoldersStore.getState().roots).toEqual(authority)
     expect(authority).toEqual([])
     expect(callsBeforeRelease).toBe(1)
@@ -203,8 +231,12 @@ describe('granted-folders-store', () => {
     expect(await first).toEqual([granted])
     expect(await second).toEqual([writable])
     expect(await third).toEqual([])
-    expect(setGrantedRootAccess).toHaveBeenCalledWith({ id: granted.id, access: 'rw' })
-    expect(removeGrantedRoot).toHaveBeenCalledWith({ id: granted.id })
+    expect(setGrantedRootAccess).toHaveBeenCalledWith({
+      projectId: 'project-a',
+      id: granted.id,
+      access: 'rw'
+    })
+    expect(removeGrantedRoot).toHaveBeenCalledWith({ projectId: 'project-a', id: granted.id })
     expect(useGrantedFoldersStore.getState().roots).toEqual([])
   })
 

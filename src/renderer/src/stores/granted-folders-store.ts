@@ -4,6 +4,7 @@
 // distinguishes "never fetched" from "fetched, user granted nothing" so surfaces don't flash an
 // empty state on first paint.
 import { create } from 'zustand'
+import { useNavigationStore } from './navigation-store'
 
 import type { GrantedLocalRoot, GrantedLocalRootAccess } from '../../../shared/local-fs'
 
@@ -26,9 +27,22 @@ export const createInitialGrantedFoldersState = (): GrantedFoldersStoreData => (
 })
 
 export const useGrantedFoldersStore = create<GrantedFoldersStore>((set, get) => {
+  let projectRevision = 0
   let mutationRevision = 0
   let refreshSequence = 0
   let mutationQueue: Promise<void> = Promise.resolve()
+
+  const projectId = (): string => {
+    const id = useNavigationStore.getState().activeProjectId
+    if (!id) throw new Error('Project ID is required.')
+    return id
+  }
+
+  useNavigationStore.subscribe((next, previous) => {
+    if (next.activeProjectId === previous.activeProjectId) return
+    projectRevision += 1
+    set(createInitialGrantedFoldersState())
+  })
 
   const apply = (roots: GrantedLocalRoot[]): GrantedLocalRoot[] => {
     set({ roots, loaded: true })
@@ -42,7 +56,10 @@ export const useGrantedFoldersStore = create<GrantedFoldersStore>((set, get) => 
 
   // Full-list responses must publish in submission order within this renderer.
   const mutate = (operation: () => Promise<GrantedLocalRoot[]>): Promise<GrantedLocalRoot[]> => {
-    const result = mutationQueue.then(operation).then(applyMutation)
+    const revision = projectRevision
+    const result = mutationQueue
+      .then(operation)
+      .then((roots) => (revision === projectRevision ? applyMutation(roots) : []))
     mutationQueue = result.then(
       () => undefined,
       () => undefined
@@ -54,9 +71,11 @@ export const useGrantedFoldersStore = create<GrantedFoldersStore>((set, get) => 
     ...createInitialGrantedFoldersState(),
 
     refresh: async () => {
+      const revision = projectRevision
       const sequence = ++refreshSequence
       const startedAtRevision = mutationRevision
-      const roots = await window.api.localFs.listGrantedRoots()
+      const roots = await window.api.localFs.listGrantedRoots(projectId())
+      if (revision !== projectRevision) return []
       return sequence === refreshSequence && startedAtRevision === mutationRevision
         ? apply(roots)
         : get().roots
@@ -64,11 +83,19 @@ export const useGrantedFoldersStore = create<GrantedFoldersStore>((set, get) => 
 
     // Rejections carry a user-presentable message from main; callers surface them and the store
     // keeps the previous list.
-    grant: (path, access) => mutate(() => window.api.localFs.grantRoot({ path, access })),
+    grant: (path, access) => {
+      const request = { projectId: projectId(), path, access }
+      return mutate(() => window.api.localFs.grantRoot(request))
+    },
 
-    setAccess: (id, access) =>
-      mutate(() => window.api.localFs.setGrantedRootAccess({ id, access })),
+    setAccess: (id, access) => {
+      const request = { projectId: projectId(), id, access }
+      return mutate(() => window.api.localFs.setGrantedRootAccess(request))
+    },
 
-    remove: (id) => mutate(() => window.api.localFs.removeGrantedRoot({ id }))
+    remove: (id) => {
+      const request = { projectId: projectId(), id }
+      return mutate(() => window.api.localFs.removeGrantedRoot(request))
+    }
   }
 })

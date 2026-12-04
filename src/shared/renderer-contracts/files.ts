@@ -108,10 +108,10 @@ export const localFsGetRootsContracts = {
     'local-fs:list-drives',
     LOCAL
   ]),
-  'localFs.listGrantedRoots': callable<() => Promise<GrantedLocalRoot[]>>()('local-fs', [
-    'local-fs:granted-roots:list',
-    LOCAL
-  ]),
+  'localFs.listGrantedRoots': callable<(projectId: string) => Promise<GrantedLocalRoot[]>>()(
+    'local-fs',
+    ['local-fs:granted-roots:list', LOCAL]
+  ),
   'localFs.openPath': callable<(path: string) => Promise<string>>()('local-fs', [
     'local-fs:open-path',
     LOCAL

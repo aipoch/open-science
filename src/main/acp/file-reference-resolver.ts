@@ -397,7 +397,10 @@ export const createManagedFileReferenceResolver = (dependencies: {
   // Resolves a granted local root id and current access level (settings-backed). Absent ⇒
   // linked-folder references stay unavailable, matching the pre-grant behavior.
   grantedRoots?: {
-    resolveRoot: (rootId: string) => Promise<Pick<GrantedLocalRoot, 'path' | 'access'> | undefined>
+    resolveRoot: (
+      rootId: string,
+      projectId: string
+    ) => Promise<Pick<GrantedLocalRoot, 'path' | 'access'> | undefined>
   }
   managedFileVersions?: Pick<ManagedFileVersionService, 'openLatest' | 'openVersion'>
 }): FileReferenceResolver => {
@@ -535,11 +538,11 @@ export const createManagedFileReferenceResolver = (dependencies: {
   if (dependencies.grantedRoots) {
     adapters.push({
       source: 'linked-folder',
-      resolve: async ({ sessionId, connectionGeneration = 0 }, reference) => {
+      resolve: async ({ projectId, sessionId, connectionGeneration = 0 }, reference) => {
         if (reference.source !== 'linked-folder') {
           throw new Error('Invalid linked-folder reference.')
         }
-        const root = await dependencies.grantedRoots!.resolveRoot(reference.rootId)
+        const root = await dependencies.grantedRoots!.resolveRoot(reference.rootId, projectId)
         if (!root) throw new Error(`Unknown granted folder root: ${reference.rootId}`)
         // The join is only lexical — the confinement proof is the realpath comparison below:
         // canonicalizing both sides catches '..' segments AND symlinks that point outside the
@@ -567,7 +570,10 @@ export const createManagedFileReferenceResolver = (dependencies: {
                   resolvedFile,
                   fileInfo,
                   async () => {
-                    const current = await dependencies.grantedRoots!.resolveRoot(reference.rootId)
+                    const current = await dependencies.grantedRoots!.resolveRoot(
+                      reference.rootId,
+                      projectId
+                    )
                     if (
                       !current ||
                       current.path !== root.path ||

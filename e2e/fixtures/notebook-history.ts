@@ -96,17 +96,17 @@ export const prepareHistory = async (
   const png = (await readFile('e2e/fixtures/sanitized-performance.png')).toString('base64')
   await app.completeOnboarding()
   let page = await app.configureFakeAgent()
-  await page.evaluate(
-    async ({ path, root }) => {
-      await window.api.localFs.grantRoot({ path: root, access: 'ro' })
-      await window.api.runtime.registerInterpreter('python', path)
-      await window.api.runtime.setEnvironmentEnabled('python', path, true)
-      await window.api.settings.setDefaultPermissionProfile({ profile: 'auto' })
-    },
-    { path: python, root: dirname(dirname(python)) }
-  )
+  await page.evaluate(async (path) => {
+    await window.api.runtime.registerInterpreter('python', path)
+    await window.api.runtime.setEnvironmentEnabled('python', path, true)
+    await window.api.settings.setDefaultPermissionProfile({ profile: 'auto' })
+  }, python)
   await page.reload({ waitUntil: 'domcontentloaded' })
   const projectId = await createProject(page, 'Notebook panel performance')
+  await page.evaluate(
+    ({ projectId, path }) => window.api.localFs.grantRoot({ projectId, path, access: 'ro' }),
+    { projectId, path: dirname(dirname(python)) }
+  )
   await sendPrompt(page, NOTEBOOK_WARM_PROMPT, 'Notebook benchmark kernel ready.', 120_000)
   const session = await page.evaluate(async (projectId) => {
     const session = (await window.api.sessions.loadAll()).sessions.find(

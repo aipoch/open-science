@@ -14618,7 +14618,7 @@ describe('ACP runtime session management', () => {
     expect(agent.prompts.at(-1)?.text).toContain('Local directory authorization has changed.')
   })
 
-  it('keeps current granted roots in the sandbox context without exposing them in prompts', async () => {
+  it('keeps project folder grants out of process-wide backend configuration and prompts', async () => {
     const process = new FakeAgentProcess()
     startFakeAgent(process, ['granted-context-session'], {
       modes: {
@@ -14632,7 +14632,6 @@ describe('ACP runtime session management', () => {
     ]
     let resolvedContext:
       | {
-          grantedLocalRoots?: readonly { path: string; access: 'ro' | 'rw' }[]
           systemPromptAppends?: string[]
         }
       | undefined
@@ -14656,7 +14655,8 @@ describe('ACP runtime session management', () => {
 
     await runtime.createSession({ cwd: '/workspace' })
 
-    expect(resolvedContext?.grantedLocalRoots).toEqual(grantedLocalRoots)
+    expect(resolvedContext).toBeDefined()
+    expect(resolvedContext).not.toHaveProperty('grantedLocalRoots')
     const guidance = resolvedContext?.systemPromptAppends?.join('\n') ?? ''
     expect(guidance).toContain('list_authorized_directories')
     expect(guidance).not.toContain('open_science_granted_local_roots')

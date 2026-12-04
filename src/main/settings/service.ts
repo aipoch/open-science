@@ -73,7 +73,6 @@ import type {
 import { SAFE_SKILL_NAME, parseFrontmatter } from '@aipoch/skills/document'
 import type { FetchLike, SkillExportArchive } from '@aipoch/skills/sources'
 import { SKILL_IMPORT_LIMITS } from '@aipoch/skills/sources'
-import type { GrantedLocalRoot } from '../../shared/local-fs'
 import type { PackageMirror } from '../../shared/mirror'
 import type { ReasoningEffort } from '../../shared/model-preference-contract'
 import type { ResolvedReasoningEffort } from '@aipoch/providers'
@@ -2335,27 +2334,6 @@ class SettingsService {
   // Sets the bookmark folders for a provider. Replaces the full array for that provider.
   async setComputeBookmarks(providerId: string, folders: string[]): Promise<void> {
     await this.repository.setComputeBookmarks(providerId, folders)
-  }
-
-  // Reads the legacy settings.json granted-roots field for the one-time import into the
-  // GrantedLocalRoot table (see local-fs/granted-roots-repository.ts). Malformed entries (e.g. from
-  // a hand-edited settings.json) are dropped rather than failing the import. Production reads and
-  // writes of granted roots go through the SQLite repository, never here.
-  async getGrantedLocalRoots(): Promise<GrantedLocalRoot[]> {
-    const settings = await this.repository.getSettings()
-    return (settings.grantedLocalRoots ?? []).filter(
-      (root): root is GrantedLocalRoot =>
-        typeof root?.id === 'string' &&
-        typeof root?.path === 'string' &&
-        typeof root?.name === 'string' &&
-        (root?.access === 'ro' || root?.access === 'rw')
-    )
-  }
-
-  // Removes the legacy settings.json granted-roots field once the import into the GrantedLocalRoot
-  // table has completed (see getGrantedLocalRoots).
-  async clearGrantedLocalRoots(): Promise<void> {
-    await this.repository.clearGrantedLocalRoots()
   }
 
   // Captures only non-secret backend identity. Runtime generations resolve credentials again at spawn,

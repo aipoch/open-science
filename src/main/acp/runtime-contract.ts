@@ -121,7 +121,6 @@ export type AcpRuntimeOptions = {
     forcedSkillIds: string[]
     skillWhitelist?: string[]
     systemPromptAppends: string[]
-    grantedLocalRoots?: readonly Pick<GrantedLocalRoot, 'path' | 'access'>[]
   }) => Promise<ResolvedAgentBackend> | ResolvedAgentBackend
   artifacts?: AcpRuntimeArtifactOptions
   runtimeSessions?: RuntimeSessionOwner
@@ -131,8 +130,11 @@ export type AcpRuntimeOptions = {
   // stay unavailable.
   authorizedDirectories?: Pick<AuthorizedDirectoryNotices, 'initialize' | 'prepareNotice'>
   grantedRoots?: {
-    list?: () => Promise<readonly Pick<GrantedLocalRoot, 'path' | 'access'>[]>
-    resolveRoot: (rootId: string) => Promise<Pick<GrantedLocalRoot, 'path' | 'access'> | undefined>
+    list?: (projectId: string) => Promise<readonly Pick<GrantedLocalRoot, 'path' | 'access'>[]>
+    resolveRoot: (
+      rootId: string,
+      projectId: string
+    ) => Promise<Pick<GrantedLocalRoot, 'path' | 'access'> | undefined>
   }
   notebook?: AcpRuntimeNotebookOptions
   wslSetupSessions?: Readonly<{

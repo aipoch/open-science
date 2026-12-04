@@ -1272,15 +1272,6 @@ class SettingsRepository {
     return this.mutate((settings) => ({ ...settings, projectFilesFilter: filter }))
   }
 
-  // Removes settings.grantedLocalRoots after its one-time import; production never writes it again.
-  async clearGrantedLocalRoots(): Promise<void> {
-    await this.mutate((settings) => {
-      const next = { ...settings }
-      delete next.grantedLocalRoots
-      return next
-    })
-  }
-
   // Records the detected opencode executable path + version for later spawns + the settings status card.
   async setOpencodeInfo(resolvedPath: string, version?: string): Promise<StoredSettings> {
     return this.mutate((settings) => ({

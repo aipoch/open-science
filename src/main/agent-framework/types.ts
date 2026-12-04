@@ -5,7 +5,6 @@ import type { ClientConnection, McpServer, SessionModeState } from '@agentclient
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 
 import type { AcpModelStepTokenUsage } from '../../shared/acp-usage-contract'
-import type { GrantedLocalRoot } from '../../shared/local-fs'
 import type {
   ModelProtocol,
   OfficialVendorId,
@@ -147,9 +146,6 @@ export type ModelConfigContext = {
     allowedNames: readonly string[]
     allowedPaths: readonly string[]
   }
-  // Current GUI-authorized local roots. Frameworks may translate write-capable roots into their
-  // native sandbox configuration; access remains advisory to the model, never an authorization.
-  grantedLocalRoots?: readonly Pick<GrantedLocalRoot, 'path' | 'access'>[]
   // Absolute path to the detected framework executable (claude / opencode).
   executablePath: string
   // Detected version of the native CLI behind an adapter. Codex uses this to trust bundled model

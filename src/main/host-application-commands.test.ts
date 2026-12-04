@@ -351,11 +351,14 @@ describe('Host application commands', () => {
     await router.dispatcher.invoke(hostApplicationCommands.localFs.getRoots, invocation([]))
     await router.dispatcher.invoke(
       hostApplicationCommands.localFs.grantRoot,
-      invocation([{ path: '/data', access: 'ro' }])
+      invocation([{ projectId: 'project', path: '/data', access: 'ro' }])
     )
     await router.dispatcher.invoke(hostApplicationCommands.localFs.listDir, invocation(['/data']))
     await router.dispatcher.invoke(hostApplicationCommands.localFs.listDrives, invocation([]))
-    await router.dispatcher.invoke(hostApplicationCommands.localFs.listGrantedRoots, invocation([]))
+    await router.dispatcher.invoke(
+      hostApplicationCommands.localFs.listGrantedRoots,
+      invocation(['project'])
+    )
     await router.dispatcher.invoke(
       hostApplicationCommands.localFs.openPath,
       invocation(['/data/a'])
@@ -370,12 +373,12 @@ describe('Host application commands', () => {
     )
     await router.dispatcher.invoke(
       hostApplicationCommands.localFs.removeGrantedRoot,
-      invocation([{ id: 'root-1' }])
+      invocation([{ projectId: 'project', id: 'root-1' }])
     )
     await router.dispatcher.invoke(hostApplicationCommands.localFs.reveal, invocation(['/data/a']))
     await router.dispatcher.invoke(
       hostApplicationCommands.localFs.setGrantedRootAccess,
-      invocation([{ id: 'root-1', access: 'rw' }])
+      invocation([{ projectId: 'project', id: 'root-1', access: 'rw' }])
     )
     await router.dispatcher.invoke(
       hostApplicationCommands.notifications.getDesktopAvailability,
@@ -683,9 +686,10 @@ describe('Host application commands', () => {
     const argsByChannel: Readonly<Record<string, readonly unknown[]>> = {
       'storage:accept-missing-data-root': [],
       'storage:ack-data-root-handoff-flush': [{ requestId: 'flush-1', status: 'completed' }],
-      'local-fs:grant-root': [{ path: '/data', access: 'ro' }],
-      'local-fs:granted-roots:remove': [{ id: 'root-1' }],
-      'local-fs:granted-roots:set-access': [{ id: 'root-1', access: 'rw' }],
+      'local-fs:grant-root': [{ projectId: 'project', path: '/data', access: 'ro' }],
+      'local-fs:granted-roots:list': ['project'],
+      'local-fs:granted-roots:remove': [{ projectId: 'project', id: 'root-1' }],
+      'local-fs:granted-roots:set-access': [{ projectId: 'project', id: 'root-1', access: 'rw' }],
       'local-fs:list-dir': ['/data'],
       'local-fs:open-path': ['/data/result.txt'],
       'local-fs:read-preview': [previewRequest],

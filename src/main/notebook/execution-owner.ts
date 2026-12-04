@@ -190,7 +190,7 @@ type NotebookExecutionOwnerOptions = {
   shellProcess?: NotebookShellProcess
   shellConcurrencyLimit?: number
   shellRuntimeBinding?: ShellRuntimeBinding
-  getGrantedLocalRoots?: () => Promise<readonly GrantedLocalRoot[]>
+  getGrantedLocalRoots?: (projectId: string) => Promise<readonly GrantedLocalRoot[]>
 }
 
 const errorToExecutionResult = (error: unknown, cwd: string): NotebookSessionExecutionResult => {
@@ -1787,7 +1787,7 @@ class NotebookExecutionOwner {
         // Fetch granted roots with cancellation coverage via liveRun lifecycle
         // Only await if the function exists to avoid unnecessary async overhead
         const grantedRoots = this.options.getGrantedLocalRoots
-          ? await this.options.getGrantedLocalRoots()
+          ? await this.options.getGrantedLocalRoots(session.projectId)
           : []
         // Recheck admission after async lookup - shutdown or revocation could have happened
         this.assertShellAdmissionAvailable(session)

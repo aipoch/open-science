@@ -272,7 +272,7 @@ export async function composeNotebookBridge({
   )
   const notebookRpcServer = await modules.add(
     new NotebookLocalRpcServer(notebookLocalRpc, {
-      authorizedDirectories: () => grantedRootsRepository.authorizedSnapshot(),
+      authorizedDirectories: (projectId) => grantedRootsRepository.authorizedSnapshot(projectId),
       // The Notebook REPL runs in a process sandbox whose only TCP egress is the approval gateway.
       // Keep its privileged Host SDK channel on an explicitly shared local socket instead.
       transport: 'pipe',

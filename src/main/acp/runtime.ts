@@ -43,7 +43,6 @@ import type { AppGeneratedArtifactProducer } from '../../shared/artifact-provena
 import type { ArtifactFile } from '../../shared/artifacts'
 import type { AgentUserChoiceRequest, AgentUserChoiceResult } from '../../shared/elicitation'
 import { resolveFileTextBudget } from '../../shared/history-preamble'
-import type { GrantedLocalRoot } from '../../shared/local-fs'
 import type { ResolvedReasoningEffort } from '@aipoch/providers'
 import { sanitizeSessionReferences } from '../../shared/session-persistence'
 import type { MessageAttribution } from '../../shared/session-message-contract'
@@ -1073,7 +1072,11 @@ class AcpRuntime {
         onSessionReady
       )
       const session = this.activeSessionFor(request.sessionId)
-      if (session) await this.options.authorizedDirectories?.initialize(session)
+      if (session)
+        await this.options.authorizedDirectories?.initialize(
+          session,
+          this.resolveSessionProjectId(request.sessionId)
+        )
       if (resumed.contextReset) {
         this.durableContinuationContext.markContextReset(request.sessionId)
       }
@@ -1538,7 +1541,9 @@ class AcpRuntime {
       filesystem: {
         resolveSessionCwd: (sessionId) => this.resolveSessionCwd(sessionId),
         protectedReadRoots: () => this.protectedReadRoots(),
-        listGrantedRoots: () => this.options.grantedRoots?.list?.() ?? Promise.resolve([])
+        listGrantedRoots: (sessionId) =>
+          this.options.grantedRoots?.list?.(this.resolveSessionProjectId(sessionId)) ??
+          Promise.resolve([])
       },
       onBackendResolved: (framework) => {
         onFrameworkResolved(framework)
@@ -1588,12 +1593,6 @@ class AcpRuntime {
           return disposition === 'stale' ? undefined : disposition === 'expected'
         },
         resolveBackend: async () => {
-          let grantedLocalRoots: readonly Pick<GrantedLocalRoot, 'path' | 'access'>[] = []
-          try {
-            grantedLocalRoots = (await this.options.grantedRoots?.list?.()) ?? []
-          } catch (error) {
-            log.warn('granted local roots unavailable for backend context', errorLogFields(error))
-          }
           const backend: ResolvedAgentBackend | undefined = this.options.resolveBackend
             ? await this.options.resolveBackend({
                 forcedSkillIds: [...this.turnSkills.backendPreparation().forcedSkillIds],
@@ -1602,8 +1601,7 @@ class AcpRuntime {
                   : {}),
                 systemPromptAppends: [
                   ...(await this.sessionEnvironment.backendSystemPromptAppends())
-                ],
-                grantedLocalRoots
+                ]
               })
             : this.spawnAgent
               ? { framework: this.framework, executablePath: '', env: {} }

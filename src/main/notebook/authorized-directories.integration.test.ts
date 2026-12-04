@@ -62,6 +62,7 @@ describe('authorized directories through authenticated MCP', () => {
     const call = (): ReturnType<Client['callTool']> =>
       client!.callTool({ name: 'list_authorized_directories', arguments: {} })
     const success = await call()
+    expect(read).toHaveBeenCalledWith('project-1')
     expect(success.isError).not.toBe(true)
     expect(success.structuredContent).toEqual(records)
     read.mockRejectedValueOnce(new Error('record query failed'))

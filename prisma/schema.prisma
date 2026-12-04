@@ -32,6 +32,7 @@ model Project {
   deletedAt                  DateTime?
   createdAt                  DateTime                    @default(now())
   updatedAt                  DateTime                    @updatedAt
+  grantedLocalRoots          GrantedLocalRoot[]
   permissionGrants           PermissionGrant[]
   previewState               ProjectPreviewState?
   sessionReplayProgress      SessionReplayProgress[]
@@ -1271,17 +1272,18 @@ model ComputeAuthOperation {
   @@index([providerId])
 }
 
-// A local folder the user explicitly granted the app access to ("Grant folder access"). `path` is
-// the realpath'd absolute folder and is unique, so re-granting a folder updates its access in place.
-// `access` is 'ro' | 'rw'. Legacy installs import settings.json's grantedLocalRoots on first use (see
-// src/main/local-fs/granted-roots-repository.ts); production never writes the settings field again.
+// Sessions in a project share folder grants, keyed by the canonical directory path.
 model GrantedLocalRoot {
   id        String   @id
-  path      String   @unique
+  projectId String
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  path      String
   name      String
   access    String
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  @@unique([projectId, path])
 }
 
 // User-defined cross-resource labels plus application-owned built-ins such as Favorites. System

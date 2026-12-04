@@ -46,11 +46,19 @@ describe('application database (integration)', () => {
     })
     const readLedger = (): Promise<Array<{ id: string; checksum: string }>> =>
       client.$queryRawUnsafe('SELECT id, checksum FROM "_open_science_migrations" ORDER BY id')
+    await client.$executeRaw`INSERT INTO "GrantedLocalRoot" ("id", "path", "name", "access", "updatedAt")
+      VALUES ('legacy', '/legacy', 'Legacy folder', 'rw', CURRENT_TIMESTAMP)`
     const before = await readLedger()
     await expect(migrateApplicationDatabase(client)).resolves.toMatchObject({
       from: '0057_project_optimization_prompt',
-      applied: ['0058_session_schedules', '0059_session_history', '0060_image_models']
+      applied: [
+        '0058_session_schedules',
+        '0059_session_history',
+        '0060_image_models',
+        '0061_project_folder_grants'
+      ]
     })
+    expect(await client.grantedLocalRoot.count()).toBe(0)
     expect((await readLedger()).slice(0, before.length)).toEqual(before)
     await expect(
       client.project.findUniqueOrThrow({ where: { id: project.id } })
@@ -190,7 +198,8 @@ describe('application database (integration)', () => {
         '0057_project_optimization_prompt',
         '0058_session_schedules',
         '0059_session_history',
-        '0060_image_models'
+        '0060_image_models',
+        '0061_project_folder_grants'
       ]
     })
 
@@ -239,7 +248,7 @@ describe('application database (integration)', () => {
     ).resolves.toEqual([])
   })
 
-  it('creates the Granted Local Root table with a unique path index', async () => {
+  it('creates the Granted Local Root table with a project-scoped path index', async () => {
     storageRoot = await mkdtemp(join(tmpdir(), 'open-science-granted-root-schema-'))
 
     const client = createProjectDbClient(storageRoot)
@@ -252,6 +261,7 @@ describe('application database (integration)', () => {
     )
     expect(columns.map((column) => column.name)).toEqual([
       'id',
+      'projectId',
       'path',
       'name',
       'access',
@@ -262,14 +272,15 @@ describe('application database (integration)', () => {
     const indexes = await client.$queryRawUnsafe<Array<{ name: string }>>(
       `SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'GrantedLocalRoot'`
     )
-    expect(indexes.map((index) => index.name)).toContain('GrantedLocalRoot_path_key')
+    expect(indexes.map((index) => index.name)).toContain('GrantedLocalRoot_projectId_path_key')
 
+    await client.project.create({ data: { id: 'owner', name: 'Owner' } })
     await client.$executeRawUnsafe(
-      `INSERT INTO "GrantedLocalRoot" ("id", "path", "name", "access", "updatedAt") VALUES ('root-1', '/data/one', 'one', 'ro', CURRENT_TIMESTAMP)`
+      `INSERT INTO "GrantedLocalRoot" ("projectId", "id", "path", "name", "access", "updatedAt") VALUES ('owner', 'root-1', '/data/one', 'one', 'ro', CURRENT_TIMESTAMP)`
     )
     await expect(
       client.$executeRawUnsafe(
-        `INSERT INTO "GrantedLocalRoot" ("id", "path", "name", "access", "updatedAt") VALUES ('root-2', '/data/one', 'one', 'rw', CURRENT_TIMESTAMP)`
+        `INSERT INTO "GrantedLocalRoot" ("projectId", "id", "path", "name", "access", "updatedAt") VALUES ('owner', 'root-2', '/data/one', 'one', 'rw', CURRENT_TIMESTAMP)`
       )
     ).rejects.toThrow()
 
@@ -1225,7 +1236,8 @@ describe('application database (integration)', () => {
         '0057_project_optimization_prompt',
         '0058_session_schedules',
         '0059_session_history',
-        '0060_image_models'
+        '0060_image_models',
+        '0061_project_folder_grants'
       ]
     })
 

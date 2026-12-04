@@ -4647,7 +4647,11 @@ describe('ProjectFilesView — granted local folders', () => {
       'Changing Notebook file access will stop active Notebook kernels.'
     )
     await confirmRootMutation()
-    expect(setGrantedRootAccess).toHaveBeenCalledWith({ id: 'root-1', access: 'rw' })
+    expect(setGrantedRootAccess).toHaveBeenCalledWith({
+      projectId: 'default',
+      id: 'root-1',
+      access: 'rw'
+    })
     expect(useGrantedFoldersStore.getState().roots[0]?.access).toBe('rw')
 
     // The toggle flips to "Make read-only" once the root is rw.
@@ -4663,7 +4667,7 @@ describe('ProjectFilesView — granted local folders', () => {
 
     await clickElement(document.body.querySelector('[data-testid="granted-root-remove-root-1"]'))
     await confirmRootMutation()
-    expect(removeGrantedRoot).toHaveBeenCalledWith({ id: 'root-1' })
+    expect(removeGrantedRoot).toHaveBeenCalledWith({ projectId: 'default', id: 'root-1' })
     expect(useGrantedFoldersStore.getState().roots).toEqual([])
   })
 
@@ -4701,7 +4705,11 @@ describe('ProjectFilesView — granted local folders', () => {
       document.body.querySelector('[data-testid="granted-root-allow-writes-root-1"]')
     )
     await confirmRootMutation()
-    expect(setGrantedRootAccess).toHaveBeenCalledWith({ id: 'root-1', access: 'rw' })
+    expect(setGrantedRootAccess).toHaveBeenCalledWith({
+      projectId: 'default',
+      id: 'root-1',
+      access: 'rw'
+    })
 
     await waitFor(() => {
       expect(document.body.querySelector('[data-testid="granted-root-error-toast"]')).not.toBeNull()
@@ -4735,7 +4743,7 @@ describe('ProjectFilesView — granted local folders', () => {
     })
     await clickElement(document.body.querySelector('[data-testid="granted-root-remove-root-1"]'))
     await confirmRootMutation()
-    expect(removeGrantedRoot).toHaveBeenCalledWith({ id: 'root-1' })
+    expect(removeGrantedRoot).toHaveBeenCalledWith({ projectId: 'default', id: 'root-1' })
 
     await waitFor(() => {
       expect(document.body.querySelector('[data-testid="granted-root-error-toast"]')).not.toBeNull()
@@ -4809,7 +4817,11 @@ describe('ProjectFilesView — granted local folders', () => {
         ?.querySelector('button:last-of-type')
     )
 
-    expect(grantRoot).toHaveBeenCalledWith({ path: '/Users/roxi/Projects', access: 'ro' })
+    expect(grantRoot).toHaveBeenCalledWith({
+      projectId: 'default',
+      path: '/Users/roxi/Projects',
+      access: 'ro'
+    })
     // Dialog closed; the new root is selected in the local browser.
     expect(document.body.textContent).not.toContain('Grant folder access')
     expect(container.querySelector('[aria-label="Local file browser"]')).not.toBeNull()

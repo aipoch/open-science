@@ -2,6 +2,7 @@
 import { act, type PropsWithChildren } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { fireEvent } from '@testing-library/react'
+import { useNavigationStore } from '@/stores/navigation-store'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NotebookRunRecord } from '../../../../shared/notebook'
 import type { GrantedLocalRoot } from '../../../../shared/local-fs'
@@ -70,6 +71,7 @@ const open = async (run = record): Promise<void> => {
   await flush()
 }
 beforeEach(() => {
+  useNavigationStore.setState({ activeProjectId: 'default' })
   roots = []
   useGrantedFoldersStore.setState(createInitialGrantedFoldersState())
   listDir.mockReset().mockImplementation(async (candidate: string) => {
@@ -128,7 +130,11 @@ describe('Notebook folder access recovery', () => {
       expect(grantRoot).not.toHaveBeenCalled()
       await click('[data-testid="grant-access-grant"]')
       await click('[data-testid="grant-folder-access-confirmation"] button:last-of-type')
-      expect(grantRoot).toHaveBeenCalledExactlyOnceWith({ path: parent, access: 'ro' })
+      expect(grantRoot).toHaveBeenCalledExactlyOnceWith({
+        projectId: 'default',
+        path: parent,
+        access: 'ro'
+      })
       expect(execute).not.toHaveBeenCalled()
     }
   )
@@ -146,7 +152,11 @@ describe('Notebook folder access recovery', () => {
     expect(document.body.textContent).toContain('stop active Notebook kernels')
     expect(grantRoot).not.toHaveBeenCalled()
     await click('[data-testid="grant-folder-access-confirmation"] button:last-of-type')
-    expect(grantRoot).toHaveBeenCalledExactlyOnceWith({ path: folder, access: 'ro' })
+    expect(grantRoot).toHaveBeenCalledExactlyOnceWith({
+      projectId: 'default',
+      path: folder,
+      access: 'ro'
+    })
     expect(document.body.textContent).toContain('Run the command again when you are ready.')
     expect(execute).not.toHaveBeenCalled()
     expect(record.text.stdout).toBe('{"error":"access failed"}')
@@ -168,7 +178,11 @@ describe('Notebook folder access recovery', () => {
     await click('[role="radio"][value="rw"]')
     await click('[data-testid="grant-access-grant"]')
     await click('[data-testid="grant-folder-access-confirmation"] button:last-of-type')
-    expect(grantRoot).toHaveBeenCalledExactlyOnceWith({ path: folder, access: 'rw' })
+    expect(grantRoot).toHaveBeenCalledExactlyOnceWith({
+      projectId: 'default',
+      path: folder,
+      access: 'rw'
+    })
     expect(execute).not.toHaveBeenCalled()
   })
 
@@ -200,7 +214,7 @@ describe('Notebook folder access recovery', () => {
     expect(listDir).not.toHaveBeenCalledWith(folder)
     await click('[data-testid="grant-access-grant"]')
     await click('[data-testid="grant-folder-access-confirmation"] button:last-of-type')
-    expect(grantRoot).toHaveBeenCalledExactlyOnceWith({ path, access: 'ro' })
+    expect(grantRoot).toHaveBeenCalledExactlyOnceWith({ projectId: 'default', path, access: 'ro' })
   })
 
   it.each(['/settings.json', '/fixture/home/settings.json'])(

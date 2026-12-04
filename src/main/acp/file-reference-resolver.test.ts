@@ -522,8 +522,10 @@ describe('managed file reference resolver', () => {
     await writeFile(join(root, 'data', 'study.csv'), 'id,value\n1,2\n')
     const resolver = createManagedFileReferenceResolver({
       grantedRoots: {
-        resolveRoot: async (rootId) =>
-          rootId === 'root-1' ? { path: root!, access: 'rw' } : undefined
+        resolveRoot: async (rootId, projectId) =>
+          rootId === 'root-1' && projectId === 'default-project'
+            ? { path: root!, access: 'rw' }
+            : undefined
       }
     })
 

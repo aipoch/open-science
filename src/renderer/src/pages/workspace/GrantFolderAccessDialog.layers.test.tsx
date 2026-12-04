@@ -9,6 +9,7 @@
 // pointer-capture and scrollIntoView shims below cover jsdom gaps Radix menus hit on open.
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import { useNavigationStore } from '@/stores/navigation-store'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 
 import {
@@ -41,6 +42,7 @@ const flush = async (): Promise<void> => {
 }
 
 beforeEach(() => {
+  useNavigationStore.setState({ activeProjectId: 'default' })
   useGrantedFoldersStore.setState(createInitialGrantedFoldersState())
   onOpenChange = vi.fn()
   listDir = vi.fn(async (path: string) => ({ entries: [], truncated: false, resolvedPath: path }))

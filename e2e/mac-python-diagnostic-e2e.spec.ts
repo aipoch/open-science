@@ -124,8 +124,8 @@ for (const scenario of ['normal', 'stale-live', 'orphan-group'] as const) {
         '# Research\n\nFirst version. Revised 中文结果.\n\n## Results\n\nPython should produce results.\n'
       await writeFile(sourcePath, inputText, 'utf8')
       evidence.sourceAccess = await page.evaluate(
-        (path) => window.api.localFs.grantRoot({ path, access: 'ro' }),
-        session.cwd
+        ({ projectId, path }) => window.api.localFs.grantRoot({ projectId, path, access: 'ro' }),
+        { projectId, path: session.cwd }
       )
       evidence.session = { projectId, sessionId: session.id, cwd: session.cwd }
       const request = async (stage: string, code: string, publish = false): Promise<void> => {

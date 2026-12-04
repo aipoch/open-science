@@ -2,6 +2,7 @@
 import { act, cloneElement, isValidElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { PropsWithChildren, ReactElement } from 'react'
+import { useNavigationStore } from '@/stores/navigation-store'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { GrantedLocalRoot, LocalDirEntry, LocalDirListing } from '../../../../shared/local-fs'
@@ -109,6 +110,7 @@ const click = async (element: Element | null | undefined): Promise<void> => {
 }
 
 beforeEach(() => {
+  useNavigationStore.setState({ activeProjectId: 'default' })
   useGrantedFoldersStore.setState({
     ...createInitialGrantedFoldersState(),
     roots: [ROOT],
@@ -283,7 +285,7 @@ describe('ComposerYourFilesMenu', () => {
     await click(removeButton)
     await flush()
 
-    expect(removeGrantedRoot).toHaveBeenCalledWith({ id: 'root-1' })
+    expect(removeGrantedRoot).toHaveBeenCalledWith({ projectId: 'default', id: 'root-1' })
     expect(container.querySelector('[data-testid="your-files-root-root-1"]')).toBeNull()
   })
 

@@ -23,7 +23,7 @@ export const createArtifactSaveFixture = async (readItems?: ReadArtifactLiteratu
   })
   const grantedRoots = new GrantedLocalRootsRepository(async () => fixture.client)
   const server = new NotebookLocalRpcServer(service, {
-    authorizedDirectories: () => grantedRoots.authorizedSnapshot(),
+    authorizedDirectories: (projectId) => grantedRoots.authorizedSnapshot(projectId),
     transport: 'tcp',
     artifactProvenance: fixture.repository
   })
@@ -35,6 +35,7 @@ export const createArtifactSaveFixture = async (readItems?: ReadArtifactLiteratu
     artifactStorageSessionId: 'artifact-session-1',
     artifactRunId: 'artifact-run-1'
   }
+  await fixture.client.project.create({ data: { id: binding.projectId, name: 'Research' } })
   const environment = async (
     scope: ArtifactWriteSourceScope = { allowedImportRoots: [] },
     overrides: Partial<ArtifactRpcCapabilityBinding> = {}

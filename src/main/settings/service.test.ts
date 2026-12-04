@@ -7583,30 +7583,6 @@ describe('SettingsService: compatibility projections', () => {
       '/data/results'
     ])
   })
-
-  it('returns and clears the valid legacy granted roots', async () => {
-    await writeFile(
-      join(storageRoot, 'settings.json'),
-      JSON.stringify({
-        version: 1,
-        providers: [],
-        grantedLocalRoots: [
-          { id: 'root-1', path: '/data/project', name: 'Project data', access: 'rw' },
-          { id: 'invalid-root', path: '/data/private', name: 'Private data', access: 'owner' }
-        ]
-      })
-    )
-    const service = createService()
-
-    await expect(service.getGrantedLocalRoots()).resolves.toEqual([
-      { id: 'root-1', path: '/data/project', name: 'Project data', access: 'rw' }
-    ])
-    await service.clearGrantedLocalRoots()
-
-    expect(
-      JSON.parse(await readFile(join(storageRoot, 'settings.json'), 'utf8'))
-    ).not.toHaveProperty('grantedLocalRoots')
-  })
 })
 
 describe('SettingsService: listAgentHomeSkills framework routing', () => {

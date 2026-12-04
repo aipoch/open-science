@@ -273,12 +273,15 @@ describe('complete Artifact save over the production local RPC', () => {
       await expect(
         writeArtifactFileForCurrentRun(f.compatibilityRepository, env, input)
       ).rejects.toThrow('outside allowed artifact import roots')
-      await f.grantedRoots.upsertByPath({
-        id: 'downloads',
-        path: await realpath(downloads),
-        name: 'Downloads',
-        access
-      })
+      await f.grantedRoots.upsertByPath(
+        {
+          id: 'downloads',
+          path: await realpath(downloads),
+          name: 'Downloads',
+          access
+        },
+        f.binding.projectId
+      )
       const result = await writeArtifactFileForCurrentRun(f.compatibilityRepository, env, input)
       expect(await readFile(result.path, 'utf8')).toBe('downloaded bytes')
       expect(result.producerRunId).toBeUndefined()
@@ -297,7 +300,7 @@ describe('complete Artifact save over the production local RPC', () => {
           })
         ).rejects.toThrow()
       }
-      await f.grantedRoots.remove('downloads')
+      await f.grantedRoots.remove('downloads', f.binding.projectId)
       await expect(
         writeArtifactFileForCurrentRun(f.compatibilityRepository, env, input)
       ).rejects.toThrow('outside allowed artifact import roots')
@@ -722,12 +725,15 @@ describe('complete Artifact save over the production local RPC', () => {
           : undefined
       )
       if (location === 'granted-folder')
-        await f.grantedRoots.upsertByPath({
-          id: 'reports',
-          path: await realpath(workspace),
-          name: 'Reports',
-          access: 'ro'
-        })
+        await f.grantedRoots.upsertByPath(
+          {
+            id: 'reports',
+            path: await realpath(workspace),
+            name: 'Reports',
+            access: 'ro'
+          },
+          f.binding.projectId
+        )
       await f.client.literatureItem.create({
         data: { id: 'paper', title: 'A cited paper', itemType: 'journalArticle' }
       })

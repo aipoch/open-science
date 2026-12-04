@@ -153,7 +153,7 @@ const localFsCommands = Object.freeze({
   ),
   listGrantedRoots: defineApplicationCommand<
     'local-fs:granted-roots:list',
-    readonly [],
+    readonly [projectId: string],
     GrantedLocalRoot[]
   >('local-fs:granted-roots:list'),
   openPath: defineApplicationCommand<'local-fs:open-path', readonly [path: string], string>(
@@ -720,9 +720,9 @@ const registerHostApplicationCommands = (
         localCommand(callerContext, 'local-fs:list-drives', () =>
           dependencies.localFs.listDrives()
         ),
-      'local-fs:granted-roots:list': ({ callerContext }) =>
+      'local-fs:granted-roots:list': ({ args, callerContext }) =>
         localCommand(callerContext, 'local-fs:granted-roots:list', () =>
-          dependencies.localFs.listGrantedRoots()
+          dependencies.localFs.listGrantedRoots(args[0])
         ),
       'local-fs:open-path': ({ args, callerContext }) =>
         localCommand(callerContext, 'local-fs:open-path', () =>

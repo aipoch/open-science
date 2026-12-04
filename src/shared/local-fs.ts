@@ -63,9 +63,17 @@ export type GrantedLocalRootAccess = 'ro' | 'rw'
 
 // IPC request shapes for the granted-root channels (local-fs:*); shared so preload, main, and the
 // renderer agree on the payloads.
-export type GrantLocalRootRequest = { path: string; access: GrantedLocalRootAccess }
-export type SetGrantedLocalRootAccessRequest = { id: string; access: GrantedLocalRootAccess }
-export type RemoveGrantedLocalRootRequest = { id: string }
+export type GrantLocalRootRequest = {
+  projectId: string
+  path: string
+  access: GrantedLocalRootAccess
+}
+export type SetGrantedLocalRootAccessRequest = {
+  projectId: string
+  id: string
+  access: GrantedLocalRootAccess
+}
+export type RemoveGrantedLocalRootRequest = { projectId: string; id: string }
 
 // Max directory entries returned by a single listDir before truncation kicks in. Keeps the
 // renderer responsive on huge directories (e.g. node_modules).

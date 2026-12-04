@@ -32,12 +32,12 @@ const LOCAL_DIR_STAT_CONCURRENCY = 16
 // The slice of the granted-roots repository the feature persists through. Structural so tests can
 // inject an in-memory store; production wires the SQLite-backed GrantedLocalRootsRepository.
 export type GrantedLocalRootsStore = {
-  list: () => Promise<GrantedLocalRoot[]>
+  list: (projectId: string) => Promise<GrantedLocalRoot[]>
   // Insert-or-update-by-path: re-granting an already granted path updates its access while keeping
   // the existing id. Returns the stored row.
-  upsertByPath: (root: GrantedLocalRoot) => Promise<GrantedLocalRoot>
-  setAccess: (id: string, access: GrantedLocalRootAccess) => Promise<void>
-  remove: (id: string) => Promise<void>
+  upsertByPath: (root: GrantedLocalRoot, projectId: string) => Promise<GrantedLocalRoot>
+  setAccess: (id: string, access: GrantedLocalRootAccess, projectId: string) => Promise<void>
+  remove: (id: string, projectId: string) => Promise<void>
 }
 
 export type PreflightGrantedLocalRoot = (
@@ -171,8 +171,8 @@ export class LocalFsService {
   }
 
   // Returns the folders the user has granted the app access to.
-  async listGrantedRoots(): Promise<GrantedLocalRoot[]> {
-    return this.requireGrantedRootsStore().list()
+  async listGrantedRoots(projectId: string): Promise<GrantedLocalRoot[]> {
+    return this.requireGrantedRootsStore().list(projectId)
   }
 
   // Grants a folder (or updates its access when already granted) and returns the updated list.
@@ -198,17 +198,20 @@ export class LocalFsService {
     if (!(await stat(resolvedPath)).isDirectory()) throw new Error('Grant path is not a directory.')
     await this.preflightGrantedRoot(resolvedPath, request.access, request.path)
     return this.changeGrantedRoots(async () => {
-      const roots = await store.list()
+      const roots = await store.list(request.projectId)
       if (roots.some((root) => root.path === resolvedPath))
         await this.ensureGrantedRootsChangeAllowed()
       // New paths only add authority; existing paths still require verified cleanup before upsert.
-      await store.upsertByPath({
-        id: randomUUID(),
-        path: resolvedPath,
-        name: basename(resolvedPath),
-        access: request.access
-      })
-      return store.list()
+      await store.upsertByPath(
+        {
+          id: randomUUID(),
+          path: resolvedPath,
+          name: basename(resolvedPath),
+          access: request.access
+        },
+        request.projectId
+      )
+      return store.list(request.projectId)
     })
   }
 
@@ -219,13 +222,13 @@ export class LocalFsService {
     const store = this.requireGrantedRootsStore()
     assertValidAccess(request.access)
     return this.changeGrantedRoots(async () => {
-      const roots = await store.list()
+      const roots = await store.list(request.projectId)
       const root = roots.find((entry) => entry.id === request.id)
       if (!root) throw new Error(`Unknown granted root: ${request.id}`)
       await this.preflightGrantedRoot(root.path, request.access)
       await this.ensureGrantedRootsChangeAllowed()
-      await store.setAccess(request.id, request.access)
-      return store.list()
+      await store.setAccess(request.id, request.access, request.projectId)
+      return store.list(request.projectId)
     })
   }
 
@@ -233,9 +236,11 @@ export class LocalFsService {
   async removeGrantedRoot(request: RemoveGrantedLocalRootRequest): Promise<GrantedLocalRoot[]> {
     const store = this.requireGrantedRootsStore()
     return this.changeGrantedRoots(async () => {
+      const roots = await store.list(request.projectId)
+      if (!roots.some((root) => root.id === request.id)) return roots
       await this.ensureGrantedRootsChangeAllowed()
-      await store.remove(request.id)
-      return store.list()
+      await store.remove(request.id, request.projectId)
+      return store.list(request.projectId)
     })
   }
 

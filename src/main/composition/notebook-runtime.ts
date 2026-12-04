@@ -135,7 +135,7 @@ export async function composeNotebookRuntime({
       translate,
       helperModuleCatalog: settingsService.registeredHelperCatalog(),
       processSandbox: notebookNetworkSandbox,
-      getGrantedLocalRoots: () => grantedRootsRepository.list(),
+      getGrantedLocalRoots: (projectId) => grantedRootsRepository.list(projectId),
       onBackgroundRunTerminal: (source) =>
         backgroundResultDelivery.enqueue(source).then(() => undefined),
       onBackgroundRunAdmitted: (source) =>

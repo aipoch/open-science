@@ -57,7 +57,7 @@ it.skipIf(process.platform !== 'win32' || process.env.OPEN_SCIENCE_TEST_PATH_ACL
       mode: 'read' | 'write' = 'read',
       output = 'stderr'
     ): Promise<SpawnSyncReturns<string>> => {
-      const grants = await service.listGrantedRoots()
+      const grants = await service.listGrantedRoots('project')
       const script = `
         const fs = require('node:fs');
         try {
@@ -117,10 +117,10 @@ it.skipIf(process.platform !== 'win32' || process.env.OPEN_SCIENCE_TEST_PATH_ACL
           `OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: ${file}`
         )
         expect(denied.stdout).toBe(stdout)
-        expect(await service.listGrantedRoots()).toEqual([])
+        expect(await service.listGrantedRoots('project')).toEqual([])
         expect(policyChange).not.toHaveBeenCalled()
       }
-      const [grant] = await service.grantRoot({ path: folder, access: 'ro' })
+      const [grant] = await service.grantRoot({ projectId: 'project', path: folder, access: 'ro' })
       expect(policyChange).not.toHaveBeenCalled()
       for (const session of [sessionA, sessionB]) {
         const retried = await execute(session)
@@ -129,11 +129,11 @@ it.skipIf(process.platform !== 'win32' || process.env.OPEN_SCIENCE_TEST_PATH_ACL
       }
       expect((await execute(sessionB, 'write')).status).not.toBe(0)
       expect(await readFile(file, 'utf8')).toBe('{"fixture":true}')
-      await service.setGrantedRootAccess({ id: grant.id, access: 'rw' })
+      await service.setGrantedRootAccess({ projectId: 'project', id: grant.id, access: 'rw' })
       const written = await execute(sessionB, 'write')
       expect(written.status, written.stderr).toBe(0)
       expect(await readFile(file, 'utf8')).toContain('changed')
-      await service.removeGrantedRoot({ id: grant.id })
+      await service.removeGrantedRoot({ projectId: 'project', id: grant.id })
       for (const session of [sessionA, sessionB]) {
         expect((await execute(session)).status).not.toBe(0)
       }

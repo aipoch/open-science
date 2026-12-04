@@ -30,14 +30,12 @@ import { NotebookRunRepository } from '../notebook/repository'
 import { getProjectDbClient } from '../projects/prisma-client'
 import { PackageLiteratureReader } from '../session-package/literature-reader'
 import { createDefaultSessionRepository } from '../session-persistence/ipc'
-import { SettingsService } from '../settings/service'
 import { resolveConfigRoot, resolveDataRoot } from '../storage-root'
 import { ContentRepository } from '../storage/content-repository'
 
 export function composeManagedFiles({
   grantedRootsRepositoryRef,
   shutdownNotebooksBeforePolicyChange,
-  settingsService,
   managedFileVersionService,
   sessionRepository,
   notebookNetworkSandbox,
@@ -50,7 +48,6 @@ export function composeManagedFiles({
   shutdownNotebooksBeforePolicyChange: (
     trigger: 'ca-bundle' | 'granted-roots'
   ) => Promise<{ reaped: boolean }>
-  settingsService: SettingsService
   managedFileVersionService: ManagedFileVersionService
   sessionRepository: ReturnType<typeof createDefaultSessionRepository>
   notebookNetworkSandbox: NotebookNetworkSandboxOwner
@@ -146,12 +143,9 @@ export function composeManagedFiles({
   // and previews all observe one durable Version authority.
   // Shared local-fs service backs both the "This computer" browser IPC and the managed-preview
   // resolver below, so path validation stays identical across both entry points. Granted folder
-  // roots persist in the SQLite project DB behind the local-fs:granted-roots:* channels; the
-  // settings service is passed as the legacy store so a pre-existing settings.json
-  // grantedLocalRoots field is imported into the DB once on first use.
-  const grantedRootsRepository = new GrantedLocalRootsRepository(
-    () => getProjectDbClient(resolveConfigRoot()),
-    settingsService
+  // roots belong to the authorizing project in SQLite.
+  const grantedRootsRepository = new GrantedLocalRootsRepository(() =>
+    getProjectDbClient(resolveConfigRoot())
   )
   grantedRootsRepositoryRef.current = grantedRootsRepository
   const localFsService = new LocalFsService(

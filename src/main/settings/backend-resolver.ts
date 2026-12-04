@@ -6,7 +6,6 @@ import type { StoredProvider } from './types'
 import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 
-import type { GrantedLocalRoot } from '../../shared/local-fs'
 import type { ReasoningEffort } from '../../shared/model-preference-contract'
 import type { ReasoningEffortProfile } from '../../shared/reasoning-effort'
 import type { ResolvedReasoningEffort } from '@aipoch/providers'
@@ -84,7 +83,6 @@ export type AgentBackendResolutionContext = {
   forcedSkillIds?: string[]
   skillWhitelist?: string[]
   systemPromptAppends?: string[]
-  grantedLocalRoots?: readonly Pick<GrantedLocalRoot, 'path' | 'access'>[]
   includeSkillAndConnectorContext?: boolean
   forceCodexNativeResponsesCompatibility?: boolean
   isolateConfiguration?: boolean
@@ -806,9 +804,6 @@ export class AgentBackendResolver {
         ...(codeBuddySession ? { codeBuddySession } : {}),
         executablePath,
         ...(skillDiscovery ? { skillDiscovery } : {}),
-        ...(context.grantedLocalRoots?.length
-          ? { grantedLocalRoots: context.grantedLocalRoots }
-          : {}),
         ...(codexNativeVersion || opencodeVersion
           ? { nativeVersion: codexNativeVersion ?? opencodeVersion }
           : {}),

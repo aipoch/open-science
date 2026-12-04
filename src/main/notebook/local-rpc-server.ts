@@ -160,7 +160,7 @@ type NotebookLocalRpcServerOptions = {
   host?: string
   requestBytes?: number
   now?: () => number
-  authorizedDirectories?: () => Promise<AuthorizedDirectoriesSnapshot>
+  authorizedDirectories?: (projectId: string) => Promise<AuthorizedDirectoriesSnapshot>
   onSessionReleased?: (sessionId: string) => void
   isHostSkillsAvailable?: (sessionId: string) => boolean
   resolveSpecialistSkillIds?: (specialistId: string) => Promise<readonly string[]>
@@ -3174,6 +3174,11 @@ class NotebookLocalRpcServer {
       // Resolve pre-session aliases before the runtime service looks up persistent state.
       if (method === 'planCall' && lifecycle.closing) disconnect.abort()
       let resolvedParams = { ...this.resolveSessionAlias(params) }
+      if (method === 'listAuthorizedDirectories') {
+        if (!authenticatedSessionBinding?.projectId)
+          throw new RpcHttpError(403, 'Authorized directories require a project-bound token.')
+        resolvedParams.projectId = authenticatedSessionBinding.projectId
+      }
       delete resolvedParams.rootExecutionId
       // Background control runs also retain their submitting execution; they must never borrow
       // a later foreground turn's delegation authority when their queued work starts.
@@ -3602,7 +3607,9 @@ class NotebookLocalRpcServer {
       // sources keep their original authority and cannot traverse into granted external folders.
       const grantedImportRoots =
         request.source.kind === 'localPath' && isAbsolute(request.source.path)
-          ? ((await this.authorizedDirectories?.())?.directories.map((root) => root.path) ?? [])
+          ? ((await this.authorizedDirectories?.(request.projectId))?.directories.map(
+              (root) => root.path
+            ) ?? [])
           : []
       return this.artifactProvenance.saveVersion(
         request,
@@ -3905,7 +3912,7 @@ class NotebookLocalRpcServer {
       const sessionId = typeof params.sessionId === 'string' ? params.sessionId : ''
       if (!sessionId)
         throw new RpcHttpError(403, 'Authorized directories require a session-bound token.')
-      return this.authorizedDirectories()
+      return this.authorizedDirectories(String(params.projectId))
     }
 
     // mcpCall carries no runtime routing fields, so it bypasses assertSessionParams below. It does

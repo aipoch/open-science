@@ -244,6 +244,10 @@ const EXPECTED_MIGRATION_LEDGER = [
   {
     id: '0060_image_models',
     checksum: '549a15be3440345a2278522be0928cf3d0652e1e0eacb5c373ac32b91421a035'
+  },
+  {
+    id: '0061_project_folder_grants',
+    checksum: 'a917f591cfd5c5f1d3c4e7ea8528d262f28a4f1257ab855e5cc6c2f5dc605a86'
   }
 ]
 const LEGACY_PROJECT_ID = 'package-smoke-legacy-project'

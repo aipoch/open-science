@@ -7,7 +7,6 @@ import { computePythonSelectionSchema } from '../../shared/compute-python-runtim
 import { isAbsolute } from 'node:path'
 import { classificationSettingsSchema } from './classification-config'
 
-import type { GrantedLocalRoot } from '../../shared/local-fs'
 import { isAgentFrameworkId } from '../../shared/agent-framework-id'
 import { isLanguagePreference } from '../../shared/locale'
 import { isReasoningEffort } from '../../shared/model-preference-contract'
@@ -64,18 +63,6 @@ const asStringArray = (value: unknown): string[] =>
 
 const asBoolean = (value: unknown): boolean | undefined =>
   typeof value === 'boolean' ? value : undefined
-
-// Rebuilds one legacy granted local root, dropping records with missing required fields or an
-// unknown access level. Kept only for the one-time import into the GrantedLocalRoot table.
-const sanitizeGrantedLocalRoot = (value: unknown): GrantedLocalRoot | undefined => {
-  if (!isRecord(value)) return undefined
-  const id = asString(value.id)
-  const path = asString(value.path)
-  const name = asString(value.name)
-  const access = asString(value.access)
-  if (!id || !path || !name || (access !== 'ro' && access !== 'rw')) return undefined
-  return { id, path, name, access }
-}
 
 // Rebuilds the persisted Files-tab source filter from untrusted JSON. Returns undefined unless a
 // known sourceMode survives; the optional ids are kept only as plain strings.
@@ -455,15 +442,6 @@ const sanitizeSettings = (value: unknown): StoredSettings => {
     : undefined
   if (computeGrants?.length) settings.computeGrants = computeGrants
 
-  // Legacy granted local roots ("Grant folder access"): well-formed entries are preserved so the
-  // one-time import into the GrantedLocalRoot table can read them; corrupt entries are dropped.
-  // Production never appends to this field — the import removes it once the rows land in the DB.
-  const grantedLocalRoots = Array.isArray(value.grantedLocalRoots)
-    ? value.grantedLocalRoots
-        .map(sanitizeGrantedLocalRoot)
-        .filter((root): root is GrantedLocalRoot => root !== undefined)
-    : undefined
-  if (grantedLocalRoots?.length) settings.grantedLocalRoots = grantedLocalRoots
   return settings
 }
 

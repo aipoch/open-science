@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { PropsWithChildren } from 'react'
+import { useNavigationStore } from '@/stores/navigation-store'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { i18next } from '@/i18n'
@@ -77,6 +78,7 @@ const deferGrant = (): ((roots: GrantedLocalRoot[]) => void) => {
 }
 
 beforeEach(() => {
+  useNavigationStore.setState({ activeProjectId: 'default' })
   useGrantedFoldersStore.setState(createInitialGrantedFoldersState())
   listDir = vi.fn(async (path: string): Promise<LocalDirListing> => ({
     entries: (SUBFOLDERS[path] ?? []).map((name) => ({
@@ -586,7 +588,11 @@ describe('GrantFolderAccessDialog', () => {
     await click(document.body.querySelector('[data-testid="grant-access-grant"]'))
     await confirmGrant()
 
-    expect(grantRoot).toHaveBeenCalledWith({ path: `${HOME}/Projects`, access: 'ro' })
+    expect(grantRoot).toHaveBeenCalledWith({
+      projectId: 'default',
+      path: `${HOME}/Projects`,
+      access: 'ro'
+    })
     expect(useGrantedFoldersStore.getState().roots).toEqual([])
     expect(
       document.body.querySelector('[data-testid="grant-folder-access-dialog"]')?.textContent
@@ -796,7 +802,11 @@ describe('GrantFolderAccessDialog', () => {
     await click(document.body.querySelector('[data-testid="grant-access-grant"]'))
     await confirmGrant()
 
-    expect(grantRoot).toHaveBeenCalledWith({ path: `${HOME}/Projects`, access: 'rw' })
+    expect(grantRoot).toHaveBeenCalledWith({
+      projectId: 'default',
+      path: `${HOME}/Projects`,
+      access: 'rw'
+    })
     expect(onOpenChange).toHaveBeenCalledWith(false)
     expect(onGranted).toHaveBeenCalledWith(grantedRoot)
     expect(useGrantedFoldersStore.getState().roots).toEqual([grantedRoot])

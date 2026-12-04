@@ -1,3 +1,4 @@
+import { projectFolderGrantsMigration } from './migrations/0061-project-folder-grants'
 import { sessionSchedulesMigration } from './migrations/0058-session-schedules'
 import {
   imageModelsMigration,
@@ -1083,6 +1084,16 @@ const MIGRATION_MANIFEST = [
       imageModelsMigration.statements,
       imageModelsMigration.verifiers,
       imageModelsMigration.operations
+    ),
+    backupOnApply: 'required',
+    backupRetention: 'retain'
+  },
+  {
+    ...projectFolderGrantsMigration,
+    checksum: checksumMigrationPayload(
+      projectFolderGrantsMigration.id,
+      projectFolderGrantsMigration.statements,
+      projectFolderGrantsMigration.verifiers
     ),
     backupOnApply: 'required',
     backupRetention: 'retain'
@@ -2632,9 +2643,10 @@ const migrateApplicationDatabaseWithManifest = async (
       adoptsManagedFileVersionFoundation,
       {
         // The frozen Literature foundation verifies this released index before its replacement.
-        ...(adoptsLiteratureFoundation
-          ? { indexNames: ['LiteratureSourceRecord_provider_externalId_key'] }
-          : {}),
+        indexNames: [
+          ...(adoptsLiteratureFoundation ? ['LiteratureSourceRecord_provider_externalId_key'] : []),
+          'GrantedLocalRoot_path_key'
+        ],
         ...(adoptsAgentMemoryProjectScope || adoptsBackgroundResultDelivery
           ? {
               tableNames: [

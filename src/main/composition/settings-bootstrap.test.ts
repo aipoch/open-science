@@ -219,10 +219,10 @@ it('uses the live protection policy, trust bundle and granted roots at execution
   await expect(options.getSettings()).resolves.toMatchObject({ allowedDomains: [] })
   await expect(options.getFolderRestrictionEnabled!()).resolves.toBe(true)
   await expect(options.getCaBundlePath!()).resolves.toBe('/ca.pem')
-  await expect(options.getGrantedLocalRoots!()).resolves.toEqual([])
+  await expect(options.getGrantedLocalRoots!('project')).resolves.toEqual([])
   const roots = [{ id: 'grant', path: '/allowed' }]
   settings.grantedRootsRepositoryRef.current = { list: async () => roots } as never
-  await expect(options.getGrantedLocalRoots!()).resolves.toBe(roots)
+  await expect(options.getGrantedLocalRoots!('project')).resolves.toBe(roots)
   await expect(options.persistAlwaysAllow('example.org')).resolves.toMatchObject({
     allowedDomains: ['example.org']
   })

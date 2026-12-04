@@ -205,7 +205,8 @@ export async function composeSettingsBootstrap({
         if (!service) throw new Error('Settings are not ready.')
         return (await service.getPackageMirror()).caBundle
       },
-      getGrantedLocalRoots: async () => grantedRootsRepositoryRef.current?.list() ?? [],
+      getGrantedLocalRoots: async (projectId) =>
+        grantedRootsRepositoryRef.current?.list(projectId) ?? [],
       recordStatus: (projectId, sessionId, recordId) =>
         getRuntimeRef().current?.networkApprovalRecordStatus(projectId, sessionId, recordId) ??
         Promise.resolve(undefined),

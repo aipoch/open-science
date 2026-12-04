@@ -1,18 +1,13 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import type { PrismaClient } from '@prisma/client'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { SETTINGS_FILE_VERSION } from '../../shared/settings-runtime'
 import type { GrantedLocalRoot } from '../../shared/local-fs'
 import { createProjectDbClient, migrateApplicationDatabase } from '../projects/prisma-client'
-import { SettingsRepository } from '../settings/repository'
-import {
-  GrantedLocalRootsRepository,
-  type LegacyGrantedLocalRootsStore
-} from './granted-roots-repository'
+import { GrantedLocalRootsRepository } from './granted-roots-repository'
 
 // Integration tests against a real (temp) SQLite database, mirroring the projects/prisma-client
 // harness. Requires the query engine, which is present in dev installs.
@@ -30,14 +25,18 @@ afterEach(async () => {
   }
 })
 
-const createRepository = async (
-  legacy?: LegacyGrantedLocalRootsStore
-): Promise<GrantedLocalRootsRepository> => {
+const createRepository = async (): Promise<GrantedLocalRootsRepository> => {
   storageRoot = await mkdtemp(join(tmpdir(), 'open-science-granted-roots-'))
   client = createProjectDbClient(storageRoot)
   await migrateApplicationDatabase(client)
 
-  return new GrantedLocalRootsRepository(() => Promise.resolve(client!), legacy)
+  await client.project.createMany({
+    data: [
+      { id: 'a', name: 'A' },
+      { id: 'b', name: 'B' }
+    ]
+  })
+  return new GrantedLocalRootsRepository(() => Promise.resolve(client!))
 }
 
 const root = (id: string, path: string, access: 'ro' | 'rw' = 'ro'): GrantedLocalRoot => ({
@@ -50,11 +49,11 @@ const root = (id: string, path: string, access: 'ro' | 'rw' = 'ro'): GrantedLoca
 describe('granted local roots repository', () => {
   it('returns record creation times and stable revisions without touching granted paths', async () => {
     const repository = await createRepository()
-    const empty = await repository.authorizedSnapshot()
+    const empty = await repository.authorizedSnapshot('a')
     expect(empty.directories).toEqual([])
     const before = Date.now()
-    await repository.upsertByPath(root('id-1', '/nonexistent/authorized', 'rw'))
-    const first = await repository.authorizedSnapshot()
+    await repository.upsertByPath(root('id-1', '/nonexistent/authorized', 'rw'), 'a')
+    const first = await repository.authorizedSnapshot('a')
     expect(first.revision).not.toBe(empty.revision)
     expect(first.directories).toEqual([
       {
@@ -67,47 +66,36 @@ describe('granted local roots repository', () => {
     const grantedAt = first.directories[0].grantedAt
     expect(new Date(grantedAt).toISOString()).toBe(grantedAt)
     expect(Date.parse(grantedAt)).toBeGreaterThanOrEqual(before)
-    expect(await repository.authorizedSnapshot()).toEqual(first)
-    await repository.setAccess('id-1', 'ro')
-    const changed = await repository.authorizedSnapshot()
+    expect(await repository.authorizedSnapshot('a')).toEqual(first)
+    await repository.setAccess('id-1', 'ro', 'a')
+    const changed = await repository.authorizedSnapshot('a')
     expect(changed.revision).not.toBe(first.revision)
     expect(changed.directories[0]).toMatchObject({ access: 'ro', grantedAt })
-    await repository.remove('id-1')
-    expect((await repository.authorizedSnapshot()).directories).toEqual([])
-  })
-
-  it('uses import time as the creation time of legacy grants', async () => {
-    const before = Date.now()
-    const repository = await createRepository({
-      getGrantedLocalRoots: async () => [root('legacy', '/legacy')],
-      clearGrantedLocalRoots: async () => {}
-    })
-    const result = await repository.authorizedSnapshot()
-    expect(Date.parse(result.directories[0].grantedAt)).toBeGreaterThanOrEqual(before)
-    expect(Date.parse(result.directories[0].grantedAt)).toBeLessThanOrEqual(Date.now())
+    await repository.remove('id-1', 'a')
+    expect((await repository.authorizedSnapshot('a')).directories).toEqual([])
   })
 
   it('keeps an unchanged grant revision stable across repeated saves', async () => {
     const repository = await createRepository()
-    await repository.upsertByPath(root('id-1', '/data/one', 'rw'))
-    const before = await repository.authorizedSnapshot()
-    await repository.setAccess('id-1', 'rw')
-    await repository.upsertByPath(root('ignored-new-id', '/data/one', 'rw'))
-    expect(await repository.authorizedSnapshot()).toEqual(before)
+    await repository.upsertByPath(root('id-1', '/data/one', 'rw'), 'a')
+    const before = await repository.authorizedSnapshot('a')
+    await repository.setAccess('id-1', 'rw', 'a')
+    await repository.upsertByPath(root('ignored-new-id', '/data/one', 'rw'), 'a')
+    expect(await repository.authorizedSnapshot('a')).toEqual(before)
   })
 
   it('starts empty on a fresh database', async () => {
     const repository = await createRepository()
 
-    await expect(repository.list()).resolves.toEqual([])
+    await expect(repository.list('a')).resolves.toEqual([])
   })
 
   it('inserts a grant and lists it back', async () => {
     const repository = await createRepository()
 
-    await repository.upsertByPath(root('id-1', '/data/one', 'rw'))
+    await repository.upsertByPath(root('id-1', '/data/one', 'rw'), 'a')
 
-    await expect(repository.list()).resolves.toEqual([
+    await expect(repository.list('a')).resolves.toEqual([
       { id: 'id-1', path: '/data/one', name: 'one', access: 'rw' }
     ])
   })
@@ -115,12 +103,12 @@ describe('granted local roots repository', () => {
   it('de-dupes by path: a re-grant updates access and keeps the existing id', async () => {
     const repository = await createRepository()
 
-    await repository.upsertByPath(root('id-1', '/data/one'))
+    await repository.upsertByPath(root('id-1', '/data/one'), 'a')
     // A different id must not create a second row for the same path.
-    const stored = await repository.upsertByPath(root('id-2', '/data/one', 'rw'))
+    const stored = await repository.upsertByPath(root('id-2', '/data/one', 'rw'), 'a')
 
     expect(stored.id).toBe('id-1')
-    const roots = await repository.list()
+    const roots = await repository.list('a')
     expect(roots).toHaveLength(1)
     expect(roots[0]).toMatchObject({ id: 'id-1', path: '/data/one', access: 'rw' })
   })
@@ -128,142 +116,45 @@ describe('granted local roots repository', () => {
   it('updates the access level of one root by id', async () => {
     const repository = await createRepository()
 
-    await repository.upsertByPath(root('id-1', '/data/one'))
-    await repository.setAccess('id-1', 'rw')
+    await repository.upsertByPath(root('id-1', '/data/one'), 'a')
+    await repository.setAccess('id-1', 'rw', 'a')
 
-    const roots = await repository.list()
+    const roots = await repository.list('a')
     expect(roots[0]).toMatchObject({ id: 'id-1', access: 'rw' })
   })
 
   it('removes a root by id; removing an unknown id is a no-op', async () => {
     const repository = await createRepository()
 
-    await repository.upsertByPath(root('id-1', '/data/one'))
-    await repository.remove('id-1')
-    await repository.remove('id-missing')
+    await repository.upsertByPath(root('id-1', '/data/one'), 'a')
+    await repository.remove('id-1', 'a')
+    await repository.remove('id-missing', 'a')
 
-    await expect(repository.list()).resolves.toEqual([])
+    await expect(repository.list('a')).resolves.toEqual([])
+  })
+
+  it('isolates grants, snapshots, access changes and revocation by project', async () => {
+    const repository = await createRepository()
+    await repository.upsertByPath(root('one', '/data/shared', 'rw'), 'a')
+    expect(await repository.list('b')).toEqual([])
+    expect((await repository.authorizedSnapshot('b')).directories).toEqual([])
+    await repository.upsertByPath(root('two', '/data/shared', 'ro'), 'b')
+    await expect(repository.setAccess('one', 'ro', 'b')).rejects.toThrow()
+    await repository.remove('one', 'b')
+    expect((await repository.list('a'))[0]).toMatchObject({ id: 'one', access: 'rw' })
+    expect((await repository.list('b'))[0]).toMatchObject({ id: 'two', access: 'ro' })
   })
 
   it('enforces path uniqueness at the database level', async () => {
     await createRepository()
 
     await client!.grantedLocalRoot.create({
-      data: { id: 'id-1', path: '/data/one', name: 'one', access: 'ro' }
+      data: { projectId: 'a', id: 'id-1', path: '/data/one', name: 'one', access: 'ro' }
     })
     await expect(
       client!.grantedLocalRoot.create({
-        data: { id: 'id-2', path: '/data/one', name: 'one', access: 'rw' }
+        data: { projectId: 'a', id: 'id-2', path: '/data/one', name: 'one', access: 'rw' }
       })
     ).rejects.toThrow()
-  })
-})
-
-describe('granted local roots legacy settings.json import', () => {
-  // Writes a raw settings.json holding the legacy field, then exposes it through the real
-  // SettingsRepository so malformed-entry dropping is exercised exactly as production reads it.
-  const writeLegacySettings = async (
-    settingsDir: string,
-    grantedLocalRoots: unknown[]
-  ): Promise<SettingsRepository> => {
-    await writeFile(
-      join(settingsDir, 'settings.json'),
-      JSON.stringify({ version: SETTINGS_FILE_VERSION, providers: [], grantedLocalRoots }),
-      'utf8'
-    )
-    return new SettingsRepository(settingsDir)
-  }
-
-  const legacyStoreFor = (
-    settingsRepository: SettingsRepository
-  ): LegacyGrantedLocalRootsStore => ({
-    getGrantedLocalRoots: async () =>
-      (await settingsRepository.getSettings()).grantedLocalRoots ?? [],
-    clearGrantedLocalRoots: () => settingsRepository.clearGrantedLocalRoots()
-  })
-
-  it('imports legacy settings roots into the DB, drops malformed entries, and clears the field', async () => {
-    const settingsDir = await mkdtemp(join(tmpdir(), 'open-science-granted-roots-settings-'))
-    try {
-      const settingsRepository = await writeLegacySettings(settingsDir, [
-        { id: 'id-1', path: '/data/one', name: 'one', access: 'ro' },
-        { id: 'id-2', path: '/data/two', name: 'two', access: 'rw' },
-        // Malformed: unknown access level and a missing path must not reach the DB.
-        { id: 'id-3', path: '/data/three', name: 'three', access: 'admin' },
-        { id: 'id-4', name: 'four', access: 'ro' }
-      ])
-      const repository = await createRepository(legacyStoreFor(settingsRepository))
-
-      const roots = await repository.list()
-      expect(roots).toHaveLength(2)
-      expect(roots.find((entry) => entry.path === '/data/one')).toMatchObject({
-        id: 'id-1',
-        access: 'ro'
-      })
-      expect(roots.find((entry) => entry.path === '/data/two')).toMatchObject({
-        id: 'id-2',
-        access: 'rw'
-      })
-
-      // The legacy field is gone from settings.json once every row has landed in the DB.
-      const raw = JSON.parse(await readFile(join(settingsDir, 'settings.json'), 'utf8')) as Record<
-        string,
-        unknown
-      >
-      expect('grantedLocalRoots' in raw).toBe(false)
-    } finally {
-      await rm(settingsDir, { recursive: true, force: true })
-    }
-  })
-
-  it('is idempotent: a second run imports nothing and keeps access changes intact', async () => {
-    const settingsDir = await mkdtemp(join(tmpdir(), 'open-science-granted-roots-settings-'))
-    try {
-      const settingsRepository = await writeLegacySettings(settingsDir, [
-        { id: 'id-1', path: '/data/one', name: 'one', access: 'ro' }
-      ])
-      const legacy = legacyStoreFor(settingsRepository)
-      const repository = await createRepository(legacy)
-      await repository.list()
-
-      // Change access in the DB, then replay the import (a new process would construct a fresh
-      // repository; here the migration cache is per instance, so a second instance replays).
-      await repository.setAccess('id-1', 'rw')
-      await writeLegacySettings(settingsDir, [
-        { id: 'id-1', path: '/data/one', name: 'one', access: 'ro' }
-      ])
-      const replay = new GrantedLocalRootsRepository(() => Promise.resolve(client!), legacy)
-
-      const roots = await replay.list()
-      expect(roots).toHaveLength(1)
-      // The existing DB row wins — the legacy value never clobbers a post-import change.
-      expect(roots[0]).toMatchObject({ id: 'id-1', access: 'rw' })
-      // The replayed import clears the field again.
-      expect((await settingsRepository.getSettings()).grantedLocalRoots).toBeUndefined()
-    } finally {
-      await rm(settingsDir, { recursive: true, force: true })
-    }
-  })
-
-  it('keeps settings.json as the retry source when the import fails before clearing', async () => {
-    const rows = [root('id-1', '/data/one')]
-    let clears = 0
-    let failClear = true
-    const legacy: LegacyGrantedLocalRootsStore = {
-      getGrantedLocalRoots: async () => rows,
-      clearGrantedLocalRoots: async () => {
-        clears += 1
-        if (failClear) throw new Error('settings write failed')
-      }
-    }
-    const repository = await createRepository(legacy)
-
-    await expect(repository.list()).rejects.toThrow('settings write failed')
-    // The failed migration is not cached: the next call retries the import.
-    failClear = false
-    await expect(repository.list()).resolves.toEqual([
-      { id: 'id-1', path: '/data/one', name: 'one', access: 'ro' }
-    ])
-    expect(clears).toBe(2)
   })
 })

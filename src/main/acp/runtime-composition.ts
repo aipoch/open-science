@@ -1046,14 +1046,16 @@ const createAcpRuntime = ({
           : {}),
         ...(delegateMode ? {} : { uploads: { repository: uploadRepository } }),
         authorizedDirectories: grantedRootsRepository?.authorizedSnapshot
-          ? new AuthorizedDirectoryNotices(() => grantedRootsRepository.authorizedSnapshot!())
+          ? new AuthorizedDirectoryNotices((projectId) =>
+              grantedRootsRepository.authorizedSnapshot!(projectId)
+            )
           : undefined,
         grantedRoots: grantedRootsRepository
           ? {
-              list: () => grantedRootsRepository.list(),
+              list: (projectId) => grantedRootsRepository.list(projectId),
               // Read fresh so revocation and access changes govern every subsequent resolution.
-              resolveRoot: async (rootId) =>
-                (await grantedRootsRepository.list()).find((root) => root.id === rootId)
+              resolveRoot: async (rootId, projectId) =>
+                (await grantedRootsRepository.list(projectId)).find((root) => root.id === rootId)
             }
           : undefined,
         notebook: {

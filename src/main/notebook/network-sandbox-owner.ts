@@ -276,7 +276,7 @@ type NotebookNetworkSandboxOwnerOptions = Readonly<{
     Readonly<{ http?: string; https?: string; noProxy?: string }> | undefined
   >
   getCaBundlePath?: () => Promise<string | undefined>
-  getGrantedLocalRoots?: () => Promise<readonly GrantedLocalRoot[]>
+  getGrantedLocalRoots?: (projectId: string) => Promise<readonly GrantedLocalRoot[]>
   platform?: NodeJS.Platform
   logger?: Logger
   temporaryRoot?: string
@@ -648,7 +648,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
     await this.reconcilePendingCommandCleanups(target)
     await this.updateTrustBundle()
     const grantedRoots = includeExecutionRoots
-      ? ((await this.options.getGrantedLocalRoots?.()) ?? [])
+      ? ((await this.options.getGrantedLocalRoots?.(invocation.projectId)) ?? [])
       : []
     // Directories under \\wsl.localhost (or \\wsl$) belong to one guest. Native protected
     // execution cannot use them, and another distro must not map them to its own guest paths.

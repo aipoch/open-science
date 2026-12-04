@@ -1,7 +1,7 @@
 import { dirname } from 'node:path'
 import { expect } from '@playwright/test'
 import { test } from './fixtures/electron-app'
-import { createProjectViaUi } from './fixtures/project'
+import { createProject } from './certification/helpers'
 import { submitPromptViaUi } from './fixtures/conversation'
 import { setTheme } from './fixtures/settings-preferences'
 
@@ -12,14 +12,17 @@ test('monitors real owned kernels through Compute and delivers stop feedback to 
   test.setTimeout(240_000)
   await app.completeOnboarding()
   const page = await app.configureFakeAgent()
+  await page.evaluate(() => window.api.settings.setDefaultPermissionProfile({ profile: 'auto' }))
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  const projectId = await createProject(page, 'Compute monitor acceptance')
   for (const [language, path] of [
     ['python', process.env.OPEN_SCIENCE_TEST_PYTHON],
     ['r', process.env.OPEN_SCIENCE_TEST_R]
   ] as const) {
     if (!path) continue
     await page.evaluate(
-      async ({ language, path, runtimeRoot }) => {
-        await window.api.localFs.grantRoot({ path: runtimeRoot, access: 'ro' })
+      async ({ projectId, language, path, runtimeRoot }) => {
+        await window.api.localFs.grantRoot({ projectId, path: runtimeRoot, access: 'ro' })
         await window.api.runtime.registerInterpreter(language, path)
         const runtimes = await window.api.runtime.listEnvironments()
         const runtime = runtimes[language].find(
@@ -28,12 +31,9 @@ test('monitors real owned kernels through Compute and delivers stop feedback to 
         if (!runtime) throw new Error(`Missing ${language} runtime`)
         await window.api.runtime.setEnvironmentEnabled(language, runtime.envId, true)
       },
-      { language, path, runtimeRoot: dirname(dirname(path)) }
+      { projectId, language, path, runtimeRoot: dirname(dirname(path)) }
     )
   }
-  await page.evaluate(() => window.api.settings.setDefaultPermissionProfile({ profile: 'auto' }))
-  await page.reload({ waitUntil: 'domcontentloaded' })
-  await createProjectViaUi(page, 'Compute monitor acceptance')
   await submitPromptViaUi(page, 'Start Compute monitor kernels.')
   await expect(page.getByText('Compute kernels ready.', { exact: true })).toBeVisible({
     timeout: 120_000
@@ -144,7 +144,7 @@ test('delivers the reason in the interrupted running kernel tool response', asyn
   await app.completeOnboarding()
   const page = await app.configureFakeAgent()
   await page.evaluate(() => window.api.settings.setDefaultPermissionProfile({ profile: 'auto' }))
-  await createProjectViaUi(page, 'Compute running stop acceptance')
+  await createProject(page, 'Compute running stop acceptance')
   await submitPromptViaUi(page, 'Start busy Compute kernel.')
   await page.getByRole('button', { name: 'Compute', exact: true }).click()
   const monitor = page.getByRole('region', { name: 'Local process monitor', exact: true })

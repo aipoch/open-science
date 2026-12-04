@@ -1818,11 +1818,11 @@ describe('authorization change notices at user prompt admission', () => {
     let revision = 'a'
     const discovery = new AuthorizedDirectoryNotices(async () => ({ revision, directories: [] }))
     const session = {}
-    await discovery.initialize(session)
+    await discovery.initialize(session, 'project')
     let failure = false
     let changeDuringSend = false
     const harness = createHarness({
-      authorizedDirectories: { prepareNotice: () => discovery.prepareNotice(session) },
+      authorizedDirectories: { prepareNotice: () => discovery.prepareNotice(session, 'project') },
       finalize: (handles, outcome) => new AcpPromptOutcomeFinalizer().finalize(handles, outcome),
       execute: async (input) => {
         if (failure) throw new Error('send failed')

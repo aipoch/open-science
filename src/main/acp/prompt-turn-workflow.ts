@@ -791,7 +791,10 @@ class AcpPromptTurnWorkflow {
       // Only an explicit user send carries the notice; continuations never consume it.
       const authorizationNotice =
         turn.mode.kind === 'user' && !request.continuation && !request.suppressUserMessage
-          ? await env.authorizedDirectories?.prepareNotice(session)
+          ? await env.authorizedDirectories?.prepareNotice(
+              session,
+              this.options.resolveProjectId(sessionId)
+            )
           : undefined
       prepared = await preparation.prepare({
         request: preparationRequest,

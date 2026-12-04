@@ -393,28 +393,32 @@ describe('NotebookNetworkSandboxOwner', () => {
     })
 
     try {
-      await expect(service.grantRoot({ path: project, access: 'rw' })).rejects.toThrow(
-        'WINDOWS_ACL_POLICY_CONFLICT'
-      )
+      await expect(
+        service.grantRoot({ projectId: 'project', path: project, access: 'rw' })
+      ).rejects.toThrow('WINDOWS_ACL_POLICY_CONFLICT')
       expect(upsert).not.toHaveBeenCalled()
       expect(shutdown).not.toHaveBeenCalled()
       expect(roots).toEqual([])
 
       // A read-only grant under sessions does not create a writable conflict.
-      await expect(service.grantRoot({ path: project, access: 'ro' })).resolves.toHaveLength(1)
+      await expect(
+        service.grantRoot({ projectId: 'project', path: project, access: 'ro' })
+      ).resolves.toHaveLength(1)
       expect(upsert).toHaveBeenCalledTimes(1)
 
       // Upgrading that stored grant to rw must fail before access or notebook policy changes.
       const [readOnly] = roots
       await expect(
-        service.setGrantedRootAccess({ id: readOnly!.id, access: 'rw' })
+        service.setGrantedRootAccess({ projectId: 'project', id: readOnly!.id, access: 'rw' })
       ).rejects.toThrow('WINDOWS_ACL_POLICY_CONFLICT')
       expect(setAccess).not.toHaveBeenCalled()
       expect(shutdown).not.toHaveBeenCalled()
       expect(roots).toEqual([expect.objectContaining({ id: readOnly!.id, access: 'ro' })])
 
       // Ordinary external grants remain unaffected.
-      await expect(service.grantRoot({ path: external, access: 'rw' })).resolves.toHaveLength(2)
+      await expect(
+        service.grantRoot({ projectId: 'project', path: external, access: 'rw' })
+      ).resolves.toHaveLength(2)
       expect(upsert).toHaveBeenCalledTimes(2)
     } finally {
       await owner.dispose()
@@ -497,12 +501,12 @@ describe('NotebookNetworkSandboxOwner', () => {
     )
 
     try {
-      await expect(service.setGrantedRootAccess({ id: 'wsl', access: 'rw' })).resolves.toEqual([
-        expect.objectContaining({ id: 'wsl', access: 'rw' })
-      ])
+      await expect(
+        service.setGrantedRootAccess({ projectId: 'project', id: 'wsl', access: 'rw' })
+      ).resolves.toEqual([expect.objectContaining({ id: 'wsl', access: 'rw' })])
       expect(backend.isWindowsProtectionConfigured).not.toHaveBeenCalled()
       expect(backend.preflightGrantedRoot).not.toHaveBeenCalled()
-      expect(store.setAccess).toHaveBeenCalledExactlyOnceWith('wsl', 'rw')
+      expect(store.setAccess).toHaveBeenCalledExactlyOnceWith('wsl', 'rw', 'project')
       expect(shutdown).toHaveBeenCalledOnce()
     } finally {
       await owner.dispose()
