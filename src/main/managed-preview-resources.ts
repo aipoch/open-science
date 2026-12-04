@@ -161,7 +161,7 @@ type ResourceEntry = ManagedPreviewResource & {
 
 type PreviewProtocolFileHandle = RangeReader & { close: () => Promise<void> }
 
-type PreviewProtocolResource = Pick<ManagedPreviewResource, 'sceneVideo'> &
+type PreviewProtocolResource = Pick<ManagedPreviewResource, 'sceneFilmPlayer'> &
   (
     | Pick<ResourceEntry, 'filePath' | 'mimeType'>
     | {
@@ -434,7 +434,7 @@ class ManagedPreviewResources {
         request.source === 'local' && request.projectId && request.sessionId
           ? { projectId: request.projectId, sessionId: request.sessionId, path: filePath }
           : undefined
-      const sceneVideo =
+      const sceneFilmPlayer =
         localFile &&
         mimeType === 'text/html; charset=utf-8' &&
         (await this.options.isSceneVideoFile?.(localFile))
@@ -443,7 +443,7 @@ class ManagedPreviewResources {
       const resource: ManagedPreviewResource = {
         id,
         url: `${PREVIEW_SCHEME}://${id}/${encodeURIComponent(basename(filePath))}`,
-        ...(sceneVideo && { sceneVideo: true as const }),
+        ...(sceneFilmPlayer && { sceneFilmPlayer: true as const }),
         size: imagePreview?.data.byteLength ?? fileSnapshot.size,
         mimeType,
         version: fileSnapshot.version,
@@ -742,7 +742,7 @@ class ManagedPreviewResources {
       }
 
       return {
-        ...(resource.sceneVideo && { sceneVideo: true as const }),
+        ...(resource.sceneFilmPlayer && { sceneFilmPlayer: true as const }),
         fileHandle: pinnedHandle,
         mimeType: resource.mimeType,
         size: resource.size,

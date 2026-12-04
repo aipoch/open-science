@@ -1573,7 +1573,7 @@ describe('PreviewFileContent', () => {
       size: 300,
       version: 1,
       mimeType: 'text/html',
-      sceneVideo: true
+      sceneFilmPlayer: true
     })
     await renderFile(createFileItem({ format: 'html', name: 'player.html' }))
     const frame = container.querySelector('iframe')

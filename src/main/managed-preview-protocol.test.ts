@@ -195,7 +195,7 @@ describe('managed preview protocol', () => {
           path
         })
         const published = sessionId === 'published-session'
-        expect(!!resource.sceneVideo).toBe(published)
+        expect(!!resource.sceneFilmPlayer).toBe(published)
         for (const isolatedDesktopOrigin of [true, false]) {
           const handle = createManagedPreviewProtocolHandler(resources, undefined, {
             isolatedDesktopOrigin

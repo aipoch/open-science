@@ -126,7 +126,8 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
   )
   const renderedFrameUrl =
     mode === 'render' && resourceState.status === 'ready' ? resourceState.resource.url : ''
-  const sceneFilm = resourceState.status === 'ready' && resourceState.resource.sceneVideo === true
+  const sceneFilm =
+    resourceState.status === 'ready' && resourceState.resource.sceneFilmPlayer === true
   const isolatedDesktopFilm =
     sceneFilm && resourceState.resource.url.startsWith('open-science-preview://')
   useRegisterPreviewContextMenuFrame({

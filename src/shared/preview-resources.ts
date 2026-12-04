@@ -39,7 +39,7 @@ export type AcquireManagedPreviewRequest =
   AcquireManagedVersionPreviewRequest | AcquirePathPreviewRequest
 
 export type ManagedPreviewResource = {
-  sceneVideo?: true
+  sceneFilmPlayer?: true
   id: string
   url: string
   size: number
