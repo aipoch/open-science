@@ -990,7 +990,8 @@ const reconcileCompletedTaskReply = (
     'completedAt',
     'turnUsage',
     'turnUsageUnavailable',
-    'modelCallUsage'
+    'modelCallUsage',
+    'teamTurnBilling'
   ] as const) {
     Reflect.deleteProperty(normalized, key)
     if (Object.hasOwn(durable, key)) Object.assign(normalized, { [key]: durable[key] })

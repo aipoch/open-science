@@ -3,6 +3,7 @@ import { SCHEDULE_TURN_META, scheduleTurnPromptText } from '../../shared/session
 import { taskPromptOwnerOf } from '../../shared/task-continuation'
 import { SessionPromptAdmissionError } from './runtime-activity-port'
 import type { AuthorizedDirectoryNotices } from '../local-fs/authorized-directories'
+import { mergeTeamTurnBilling, type TeamTurnBilling } from '../../shared/team'
 import type {
   ActiveSession,
   ClientConnection,
@@ -725,6 +726,7 @@ class AcpPromptTurnWorkflow {
       })
     }
     let scheduleTurn: { ref: string; close: () => void } | undefined
+    let teamTurnBilling: TeamTurnBilling | undefined
     const execute = async (): Promise<ProviderPromptOutcome> => {
       artifact = await artifacts.open(sessionId, turnToken, request.provenanceContext)
       if ((await this.checkpoint(interaction)) === 'cancelled') {
@@ -881,6 +883,9 @@ class AcpPromptTurnWorkflow {
             : providerContent,
           cwd,
           frameworkId,
+          onTeamTurnBilling: (billing) => {
+            teamTurnBilling = mergeTeamTurnBilling(teamTurnBilling, billing)
+          },
           signal: interaction.signal,
           cancellationCheckpoint: () => this.checkpoint(interaction),
           ...(turn.traceThisRun
@@ -1144,6 +1149,7 @@ class AcpPromptTurnWorkflow {
         ...(context ? { context } : {}),
         skill,
         ...(model ? { model } : {}),
+        ...(teamTurnBilling ? { teamTurnBilling } : {}),
         providerName: promptBackend?.providerName,
         emitUserMessage,
         emitArtifact: (onPublished) => artifacts.publish(sessionId, artifact, onPublished),

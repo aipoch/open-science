@@ -8,6 +8,7 @@
     "src/main/settings/native-responses-compatibility.ts",
     "src/main/settings/messages-bridge.ts",
     "src/main/settings/protocol-forwarding-bridge.ts",
+    "src/main/settings/team-turn-receipts.ts",
     "src/main/settings/xai-oauth-provider-bridge.ts",
     "src/main/settings/provider-error-replay.ts",
     "src/main/settings/provider-transport-owner.ts",

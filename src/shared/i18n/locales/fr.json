@@ -1286,6 +1286,8 @@
     "This Session has no Project yet, so its Artifacts cannot be listed.": "Cette Session n'a pas encore de projet, ses artefacts ne peuvent pas être listés.",
     "This Session may predate call tracking, or its framework reported only aggregate turn usage.": "Cette Session peut être antérieure au suivi des appels, ou son framework n’a signalé que l’utilisation agrégée du tour.",
     "Call history": "Historique des appels",
+    "Team points used": "Points d’équipe consommés",
+    "Team points used this turn": "Points d’équipe consommés pendant ce tour",
     "One bar per model call; hover or focus to preview, then select to keep details visible.": "Une barre par appel de modèle ; survolez-la ou placez le focus dessus pour afficher un aperçu, puis sélectionnez-la pour conserver les détails à l’écran.",
     "{{count}} calls_one": "{{count}} appel",
     "{{count}} calls_many": "{{count}} appels",

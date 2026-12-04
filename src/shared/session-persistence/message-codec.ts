@@ -9,6 +9,7 @@ import type { DelegatedCallerSource } from '../delegated-work-contract'
 import { isReasoningEffort } from '../model-preference-contract'
 import type { AgentFrameworkId } from '../settings'
 import type { PersistedUploadedAttachment } from '../uploads'
+import { isTeamUsageRecordRef, MAX_TEAM_TURN_RECORDS } from '../team'
 import {
   sanitizeMessageImages,
   sanitizeMessageParts,
@@ -453,6 +454,19 @@ export const sanitizeMessage = (
     if (sessionId && messageId) sanitized.usageOrigin = { sessionId, messageId }
   }
   if (turnUsage) sanitized.turnUsage = turnUsage
+  const billing = message.teamTurnBilling
+  if (role === 'agent' && isRecord(billing) && Array.isArray(billing.recordRefs)) {
+    const recordRefs = [
+      ...new Set(billing.recordRefs.slice(0, MAX_TEAM_TURN_RECORDS).filter(isTeamUsageRecordRef))
+    ]
+    const incomplete =
+      billing.incomplete === true ||
+      billing.recordRefs.length > MAX_TEAM_TURN_RECORDS ||
+      !billing.recordRefs.every(isTeamUsageRecordRef)
+    if (recordRefs.length || incomplete) {
+      sanitized.teamTurnBilling = { recordRefs, ...(incomplete ? { incomplete: true } : {}) }
+    }
+  }
   if (hasMatchingModelCallTotals) sanitized.modelCallUsage = modelCallUsage
   if (contextWindowSamples.length > 0) sanitized.contextWindowSamples = contextWindowSamples
   if (turnUsageUnavailable) sanitized.turnUsageUnavailable = true

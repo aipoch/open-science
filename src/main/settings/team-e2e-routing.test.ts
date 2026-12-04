@@ -1,7 +1,10 @@
 import { createServer, type Server } from 'node:http'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { spawn } from 'node:child_process'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { Readable, Writable } from 'node:stream'
+import * as acp from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('./crypto', () => ({
@@ -15,9 +18,11 @@ vi.mock('./crypto', () => ({
 import { buildConfiguredModelCatalog } from '../../shared/configured-model-catalog'
 import { TEAM_PROVIDER_ID } from '../../shared/team'
 import { getAgentFramework } from '../agent-framework'
+import { AcpProviderPromptExecutor } from '../acp/provider-prompt-executor'
+import { AcpBackendGenerationOwner } from '../acp/backend-generation-owner'
 import { BackendRoutePlanner } from './backend-route-planner'
 import { TeamAccountOwner } from './team-account-owner'
-import type { TeamApi } from './team-api'
+import { teamUsageDeploymentKey, type TeamApi } from './team-api'
 import { TeamCredentialStore } from './team-credential-store'
 import { ProviderRuntimeProjectionOwner } from './provider-runtime-projection'
 import { ProviderTransportOwner } from './provider-transport-owner'
@@ -26,6 +31,8 @@ import { SettingsRepository } from './repository'
 
 let root: string | undefined
 const servers: Server[] = []
+const requestId = 'req_abcdefghijklmnop'
+const piAdapter = process.env.PI_ACP_TEST_PATH
 
 afterEach(async () => {
   if (root) {
@@ -262,4 +269,147 @@ describe('Team end-to-end model routing', () => {
       }
     }
   })
+
+  it.runIf(piAdapter)(
+    'collects a Team receipt from a real Pi ACP prompt',
+    async () => {
+      const workspace = await mkdtemp(join(tmpdir(), 'open-science-pi-team-'))
+      root = workspace
+      const framework = getAgentFramework('pi')
+      const serverUrl = 'https://team.example.test'
+      const forward: typeof fetch = async (_url, init) => {
+        expect(new Headers(init?.headers).get('authorization')).toBe('Bearer team-token')
+        expect(JSON.parse(String(init?.body)).model).toBe('probe')
+        const chunk = (delta: object, finishReason: string | null): string =>
+          `data: ${JSON.stringify({
+            id: 'trial',
+            object: 'chat.completion.chunk',
+            created: 1,
+            model: 'probe',
+            choices: [{ index: 0, delta, finish_reason: finishReason }],
+            ...(finishReason
+              ? { usage: { prompt_tokens: 6, completion_tokens: 2, total_tokens: 8 } }
+              : {})
+          })}\n\n`
+        return new Response(
+          chunk({ role: 'assistant', content: 'OK' }, null) +
+            chunk({}, 'stop') +
+            'data: [DONE]\n\n',
+          {
+            headers: { 'content-type': 'text/event-stream', 'x-request-id': requestId }
+          }
+        )
+      }
+      const owner = new ProviderTransportOwner({
+        getTeamAccessToken: async () => 'team-token',
+        createProtocolForwardingBridge: (targets, id, options) =>
+          new ProtocolForwardingBridge(targets, id, forward, options)
+      })
+      const stored = {
+        id: TEAM_PROVIDER_ID,
+        type: 'lab',
+        name: 'Team',
+        baseUrl: `${serverUrl}/v1`,
+        teamServerUrl: serverUrl,
+        model: 'team:probe',
+        apiEndpoints: ['chat-completions']
+      } as const
+      const projection = new ProviderRuntimeProjectionOwner()
+      const target = projection.resolveRuntimeTarget(
+        { ...stored, apiEndpoints: [...stored.apiEndpoints], fetchedModels: [stored.model] },
+        { kind: 'required', model: stored.model },
+        framework
+      )
+      const plan = new BackendRoutePlanner({ providers: projection }).planBackend({
+        settings: { version: 2, providers: [] },
+        frameworkId: 'pi',
+        target,
+        effortIntent: 'default',
+        conversationSkillImportEnabled: false
+      })
+      const generation = await owner.acquire({ activeTarget: target, plan })
+      try {
+        const config = framework.prepareModelConfig(generation.provider!, {
+          storageRoot: workspace,
+          executablePath: piAdapter!,
+          piModelBridge: generation.piModelBridge,
+          providerModelCatalog: generation.providerModelCatalog
+        })
+        for (const file of config.configFiles ?? []) {
+          await mkdir(dirname(file.path), { recursive: true })
+          await writeFile(file.path, file.content)
+        }
+        const child = spawn(process.execPath, [piAdapter!, ...(config.args ?? [])], {
+          cwd: workspace,
+          stdio: 'pipe',
+          env: { PATH: process.env.PATH, ...config.env, PI_OFFLINE: '1' }
+        })
+        const exit = new Promise<void>((resolve) => child.once('close', () => resolve()))
+        const deadline = setTimeout(() => child.kill('SIGKILL'), 15_000)
+        child.stderr.resume()
+        try {
+          const backend = new AcpBackendGenerationOwner(framework)
+          backend
+            .prepare(
+              { epoch: 1, assertCurrent: () => undefined },
+              {
+                framework,
+                executablePath: piAdapter!,
+                env: config.env ?? {},
+                providerTransportLease: generation.providerTransportLease
+              }
+            )
+            .publish()
+          const onTeamTurnBilling = vi.fn()
+          await acp
+            .client({ name: 'pi-team-receipt-test' })
+            .connectWith(
+              acp.ndJsonStream(
+                Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
+                Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>
+              ),
+              async (connection) => {
+                await connection.request(acp.methods.agent.initialize, {
+                  protocolVersion: acp.PROTOCOL_VERSION,
+                  clientCapabilities: {}
+                })
+                await connection.request(acp.methods.agent.authenticate, config.authentication!)
+                await connection
+                  .buildSession({ cwd: workspace, mcpServers: [] })
+                  .withSession(async (session) => {
+                    const result = await new AcpProviderPromptExecutor({
+                      backendGeneration: backend
+                    }).execute({
+                      session,
+                      cwd: workspace,
+                      frameworkId: 'pi',
+                      content: [{ type: 'text', text: 'Reply with OK' }],
+                      isCurrent: () => true,
+                      beforeDispatch: async () => 'active',
+                      captureStop: () => true,
+                      onAccepted: () => undefined,
+                      routeNotification: () => undefined,
+                      onTeamTurnBilling
+                    })
+                    expect(result).toMatchObject({
+                      kind: 'stopped',
+                      facts: { turnUsage: { inputTokens: 6, outputTokens: 2 } }
+                    })
+                    expect(onTeamTurnBilling).toHaveBeenCalledExactlyOnceWith({
+                      recordRefs: [`${teamUsageDeploymentKey(serverUrl)}:${requestId}`]
+                    })
+                  })
+              }
+            )
+        } finally {
+          clearTimeout(deadline)
+          child.kill('SIGKILL')
+          await exit
+        }
+      } finally {
+        await generation.release()
+      }
+    },
+    20_000
+  )
 })

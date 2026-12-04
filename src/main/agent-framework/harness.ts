@@ -5,7 +5,7 @@ import {
   resolveResponsesReasoningTransport
 } from '@aipoch/providers/protocol'
 import { resolveProviderOutputLimit } from '../settings/provider-env'
-import { preferredEndpoint } from '../../shared/settings-runtime'
+import { isTeamProvider, preferredEndpoint } from '../../shared/settings-runtime'
 import { spawn } from 'node:child_process'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { runtimeMetadataIfConfigured } from '../runtime-metadata'
@@ -122,6 +122,7 @@ export const harnessFramework: AgentFramework<'open-science-agent'> = {
       token: connection.token,
       model: provider.model,
       modelIdentity: provider.agentProviderId,
+      ...(isTeamProvider(provider.type) ? { teamUsage: true } : {}),
       ...(provider.vendorId === 'minimax'
         ? {
             inputCapabilities: {

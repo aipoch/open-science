@@ -1,6 +1,11 @@
 import { z } from 'zod'
 import { providerErrorExcerpt } from '@aipoch/providers/errors'
 import { SCHEDULE_TURN_META } from '../../shared/session-schedules'
+import {
+  isTeamUsageRecordRef,
+  TEAM_USAGE_RECORD_HEADER,
+  TEAM_USAGE_SESSION_HEADER
+} from '../../shared/team'
 import * as acp from '@agentclientprotocol/sdk'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, writeFile, rename } from 'node:fs/promises'
@@ -241,6 +246,7 @@ type Entry = {
   cancelWebTools(): void
   setScheduleTurn(ref: string | undefined): void
   session: AgentSession
+  teamUsageRecordRefs?: Map<string, string>
   tracing?: HarnessSessionTracing
   /** True once per provider context-overflow rejection observed since the last call. */
   takeOverflow(): boolean
@@ -548,6 +554,8 @@ export function createHarnessAcpAgent(
         }
       }
       const target = config
+      const teamUsageRecordRefs = target.teamUsage ? new Map<string, string>() : undefined
+      const teamRequestIds = target.teamUsage ? new WeakMap<AbortSignal, string>() : undefined
       const sessionTracing = owner
         ? tracing?.session(id, {
             model: target.model,
@@ -576,8 +584,16 @@ export function createHarnessAcpAgent(
           const headers = new Headers(init?.headers)
           headers.set('user-agent', 'open-science-agent/0.1.0')
           if (target.sessionHeader) headers.set(target.sessionHeader, id)
+          if (target.teamUsage) headers.set(TEAM_USAGE_SESSION_HEADER, id)
           sessionTracing?.captureModelRequest(init?.body)
           let response = await fetch(url, { ...init, headers })
+          if (response.ok && init?.signal && teamRequestIds) {
+            const requestId = teamRequestIds.get(init.signal)
+            const usageRef = response.headers.get(TEAM_USAGE_RECORD_HEADER)
+            if (requestId && isTeamUsageRecordRef(usageRef)) {
+              teamUsageRecordRefs?.set(requestId, usageRef)
+            }
+          }
           if (
             !response.ok &&
             response.headers.get('x-open-science-provider-failure') === 'connection'
@@ -618,6 +634,12 @@ export function createHarnessAcpAgent(
       const sessionModel: AgentModel = {
         ...model,
         stream(request, signal) {
+          if (teamRequestIds) {
+            // The protocol adapters pass this per-call signal to fetch. A turn may reuse its
+            // original signal for several calls, so key the response against a fresh signal.
+            signal = AbortSignal.any([signal])
+            teamRequestIds.set(signal, request.requestId)
+          }
           if (request.useProviderOutputDefault) return tracedModel.stream(request, signal)
           const available = target.contextWindow - meter.measure(request)
           return tracedModel.stream(
@@ -676,6 +698,7 @@ export function createHarnessAcpAgent(
           inputBudget
         },
         session,
+        teamUsageRecordRefs,
         tracing: sessionTracing,
         setScheduleTurn: mcp.setScheduleTurn,
         takeOverflow: () => {
@@ -814,6 +837,7 @@ export function createHarnessAcpAgent(
           })
           if (references.length > 1) throw new Error('Ambiguous Schedule turn context')
           entry.setScheduleTurn(references[0])
+          entry.teamUsageRecordRefs?.clear()
           entry.active = true
           entry.cancelled = false
           const finishTrace =
@@ -906,11 +930,15 @@ export function createHarnessAcpAgent(
             return {
               stopReason,
               _meta: {
-                'open-science-agent/requests': requests.map(({ id, status, usage }) => ({
-                  id,
-                  status,
-                  ...(usage ? { usage } : {})
-                })),
+                'open-science-agent/requests': requests.map(({ id, status, usage }) => {
+                  const teamUsageRecordRef = entry.teamUsageRecordRefs?.get(id)
+                  return {
+                    id,
+                    status,
+                    ...(usage ? { usage } : {}),
+                    ...(teamUsageRecordRef ? { teamUsageRecordRef } : {})
+                  }
+                }),
                 // A budget stop with no request receipt means the input was too large to dispatch.
                 // Send only the session's route and token limits to the host logger.
                 ...(!entry.cancelled &&
@@ -920,6 +948,7 @@ export function createHarnessAcpAgent(
             }
           } finally {
             entry.setScheduleTurn(undefined)
+            entry.teamUsageRecordRefs?.clear()
             entry.active = false
             finishTrace?.(entry.cancelled ? 'cancelled' : traceOutcome, traceRequestCount)
           }

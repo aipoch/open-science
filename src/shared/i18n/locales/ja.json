@@ -1260,6 +1260,8 @@
     "This Session has no Project yet, so its Artifacts cannot be listed.": "このセッションにはまだプロジェクトがないため、アーティファクトを一覧表示できません。",
     "This Session may predate call tracking, or its framework reported only aggregate turn usage.": "このセッションは呼び出し追跡より前に作成されたか、フレームワークがターンの集計使用量のみを報告した可能性があります。",
     "Call history": "呼び出し履歴",
+    "Team points used": "消費したチームポイント",
+    "Team points used this turn": "このターンで消費したチームポイント",
     "One bar per model call; hover or focus to preview, then select to keep details visible.": "モデル呼び出しごとに1本のバー。ホバーまたはフォーカスでプレビューし、選択すると詳細が固定表示されます。",
     "{{count}} calls_other": "{{count}}件の呼び出し",
     "Call usage chart across {{count}} model calls_other": "{{count}} 件のモデル呼び出しの使用量チャート",

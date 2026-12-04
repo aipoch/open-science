@@ -7,6 +7,7 @@ import { WebSnapshotStore } from '../web/snapshot-store'
 import { ScheduleMcp } from '../schedules/mcp'
 import type { ScheduleManagement } from '../schedules/management'
 import { SCHEDULE_TURN_META, type ScheduleCreateRequest } from '../../shared/session-schedules'
+import { sanitizeAcpModelCallUsage } from '../../shared/acp'
 import * as acp from '@agentclientprotocol/sdk'
 import { flushLogs, initLogger } from '@aipoch/diagnostics/node'
 import { createServer, type ServerResponse } from 'node:http'
@@ -182,7 +183,8 @@ it('retrieves a large MCP result through the session reader with no repeated eff
   expect(JSON.stringify(result.modelContent)).not.toContain('EXACT_MIDDLE=42')
 })
 async function modelServer(
-  reply?: (body: WireRequest, response: ServerResponse) => void
+  reply?: (body: WireRequest, response: ServerResponse) => void,
+  headers?: () => Record<string, string>
 ): Promise<{ endpoint: string; requests: WireRequest[]; rawRequests: string[] }> {
   const requests: WireRequest[] = []
   const rawRequests: string[] = []
@@ -196,7 +198,7 @@ async function modelServer(
     if (request.url?.endsWith('/messages'))
       expect(request.headers['x-api-key']).toBe('local-test-token')
     else expect(request.headers.authorization).toBe('Bearer local-test-token')
-    response.writeHead(200, { 'content-type': 'text/event-stream' })
+    response.writeHead(200, { 'content-type': 'text/event-stream', ...headers?.() })
     if (reply) reply(body, response)
     else finish(response, 'answer')
   })
@@ -315,7 +317,8 @@ async function fixture(
   contextWindow = 32768,
   inputCapabilities?: { images?: boolean; files?: boolean; audio?: boolean; video?: boolean },
   token = 'local-test-token',
-  tracing?: HarnessTracing
+  tracing?: HarnessTracing,
+  teamUsage?: true
 ): Promise<{
   directory: string
   owner: ReturnType<typeof createHarnessAcpAgent>
@@ -376,6 +379,7 @@ async function fixture(
         token,
         model: 'test',
         modelIdentity: 'provider:test',
+        teamUsage,
         contextWindow,
         inputCapabilities
       }
@@ -564,6 +568,59 @@ it('keeps streamed chunks in one message per request and separates reasoning and
   )
   expect(thoughts).toHaveLength(2)
   expect(new Set([...thoughts, messages[0].messageId, messages[3].messageId]).size).toBe(4)
+})
+
+it('traces distinct Team gateway request IDs for calls within one turn', async () => {
+  const gatewayIds = ['req_abcdefghijklmnop', 'req_qrstuvwxyz012345']
+  const deploymentKey = 'a'.repeat(64)
+  let step = 0
+  const managed = await mcpServer()
+  const model = await modelServer(
+    (body, response) => {
+      if (step++ === 0) finish(response, '', body.tools![0].function.name)
+      else finish(response, 'done')
+    },
+    () => ({ 'x-request-id': gatewayIds[step] })
+  )
+  const bridge = new ProtocolForwardingBridge(
+    [
+      {
+        id: 'team',
+        wire: 'chat-completions',
+        endpoint: model.endpoint,
+        model: 'test',
+        teamUsageDeploymentKey: deploymentKey,
+        resolveConnection: async () => ({ endpoint: model.endpoint, key: 'local-test-token' })
+      }
+    ],
+    'team'
+  )
+  const connection = await bridge.start()
+  cleanup.push(() => bridge.close())
+  const f = await fixture(
+    `${connection.baseUrl}/v1/chat/completions`,
+    undefined,
+    true,
+    32768,
+    undefined,
+    connection.token,
+    undefined,
+    true
+  )
+  const { sessionId } = await f.connection.agent.request(acp.methods.agent.session.new, {
+    cwd: f.directory,
+    mcpServers: [managed.config]
+  })
+  const response = await prompt(f.connection, sessionId)
+  const probe = await harnessTurnAdapter.begin({ providerSessionId: sessionId, cwd: f.directory })
+  const { modelCalls } = await probe.finalize({ response })
+  expect(response.stopReason).toBe('end_turn')
+  expect(
+    modelCalls?.map(
+      (call, index) =>
+        sanitizeAcpModelCallUsage({ ...call, index, id: String(index) })?.teamUsageRecordRef
+    )
+  ).toEqual(gatewayIds.map((id) => `${deploymentKey}:${id}`))
 })
 
 type Attribute = {

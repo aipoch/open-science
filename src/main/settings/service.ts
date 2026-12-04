@@ -1953,6 +1953,10 @@ class SettingsService {
     return this.team.getView()
   }
 
+  getTeamCallPoints(reference: unknown, signal: AbortSignal): Promise<number | undefined> {
+    return this.team.callPoints(reference, signal)
+  }
+
   executeTeamSkill(
     request: unknown,
     connection: string,

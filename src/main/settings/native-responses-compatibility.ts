@@ -6,6 +6,7 @@ import {
 } from '@aipoch/providers/protocol'
 import { randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
+import { teamUsageRef, type TeamReceiptCapture } from './team-turn-receipts'
 import {
   observeProviderFailure,
   safeNetworkErrorCode,
@@ -67,6 +68,8 @@ import {
 type JsonObject = Record<string, any>
 
 type NativeResponsesCompatibilityTarget = {
+  teamUsageDeploymentKey?: string
+  captureTeamReceipt?: TeamReceiptCapture
   onProviderFailure?: ProviderFailureObserver
   allowInsecureHttp?: boolean
   isInsecureHttpAllowed?: (url: string) => Promise<boolean>
@@ -862,6 +865,7 @@ export class NativeResponsesCompatibilityProxy {
     }
 
     const target = this.target
+    const finishTeamReceipt = target.captureTeamReceipt?.(request.headers)
     const requestId = randomUUID()
     const startedAt = Date.now()
     const upstreamAbort = new AbortController()
@@ -1003,6 +1007,7 @@ export class NativeResponsesCompatibilityProxy {
       const allowInsecureHttp = await resolveProviderHttpAccess(target, upstreamUrl)
       const replay = this.deterministicErrors.get(replayKey)
       if (replay) {
+        finishTeamReceipt?.()
         phase = 'forward-response'
         response.writeHead(replay.status, replay.headers)
         response.end(replay.body)
@@ -1039,6 +1044,8 @@ export class NativeResponsesCompatibilityProxy {
         })
       }
       clearUpstreamTimeout()
+      const reference = teamUsageRef(target.teamUsageDeploymentKey, upstream)
+      if (reference || !upstream.ok) finishTeamReceipt?.(reference)
       const contentType = upstream.headers.get('content-type') ?? ''
       const responseType = upstreamResponseType(contentType)
       log.info('native Responses compatibility upstream response', {

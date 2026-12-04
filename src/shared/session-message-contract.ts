@@ -163,6 +163,7 @@ export type PersistedChatMessage = {
   // Copied history remains visible, but its execution belongs to the original Session.
   usageOrigin?: Readonly<{ sessionId: string; messageId: string }>
   turnUsage?: AcpTurnTokenUsage
+  teamTurnBilling?: import('./team').TeamTurnBilling
   // Exact per-inference usage; absent for older sessions/providers and whenever coverage is partial.
   modelCallUsage?: AcpModelCallUsage[]
   // Terminal last-model-step context-window snapshots for each visible execution of this user Message.

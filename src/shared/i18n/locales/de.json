@@ -1225,6 +1225,8 @@
     "This Session has no Project yet, so its Artifacts cannot be listed.": "Diese Session gehört noch zu keinem Projekt, daher können ihre Artefakte nicht aufgelistet werden.",
     "This Session may predate call tracking, or its framework reported only aggregate turn usage.": "Diese Sitzung stammt möglicherweise aus der Zeit vor der Aufrufverfolgung oder ihr Framework hat nur die zusammengefasste Nutzung pro Interaktion gemeldet.",
     "Call history": "Aufrufverlauf",
+    "Team points used": "Verbrauchte Teampunkte",
+    "Team points used this turn": "Verbrauchte Teampunkte in dieser Interaktion",
     "One bar per model call; hover or focus to preview, then select to keep details visible.": "Ein Balken pro Modellaufruf; bewegen Sie den Mauszeiger darüber oder fokussieren Sie ihn, um eine Vorschau anzuzeigen, und wählen Sie ihn dann aus, damit die Details sichtbar bleiben.",
     "{{count}} calls_one": "{{count}} Aufruf",
     "{{count}} calls_other": "{{count}} Aufrufe",

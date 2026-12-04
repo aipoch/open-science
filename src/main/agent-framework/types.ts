@@ -422,10 +422,16 @@ export type ResolvedAgentBackend = {
   // targets carry only an opaque id into this lease.
   messagesBridgeLease?: {
     setTarget: (targetId: string) => boolean
+    beginTeamTurn?: (
+      sessionId: string
+    ) => () => import('../../shared/team').TeamTurnBilling | undefined
     release: () => Promise<void>
   }
   providerTransportLease?: {
     setTarget: (targetId: string) => boolean
+    beginTeamTurn?: (
+      sessionId: string
+    ) => () => import('../../shared/team').TeamTurnBilling | undefined
     selectSkills?: (
       text: string,
       catalog: ResponsesSkillCandidate[],

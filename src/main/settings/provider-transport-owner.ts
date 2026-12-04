@@ -8,11 +8,14 @@ import {
 } from '../../shared/settings-runtime'
 import {
   TEAM_PROVIDER_TYPE,
+  TEAM_USAGE_SESSION_HEADER,
   isTeamDeploymentUrl,
   TeamApiError,
   teamModelWireId,
   mapTeamGatewayError
 } from '../../shared/team'
+import { teamUsageDeploymentKey } from './team-api'
+import { TeamTurnReceipts } from './team-turn-receipts'
 import type {
   ProviderFailureObservation,
   ProviderFailureObserver
@@ -229,6 +232,7 @@ export type HarnessProviderLease = Readonly<{
     protocol: 'chat-completions' | 'responses' | 'messages'
   }>
   connection: Readonly<{ baseUrl: string; token: string }>
+  beginTeamTurn?: NonNullable<ResolvedAgentBackend['providerTransportLease']>['beginTeamTurn']
   release: () => Promise<void>
 }>
 
@@ -417,6 +421,7 @@ class ProviderTransportOwner {
       model,
       protocol: wire
     })
+    const teamTurnReceipts = usesTeam ? new TeamTurnReceipts() : undefined
     const bridge = usesCodexOAuth
       ? await this.createCodexHarnessBridge(snapshot, route.id, model, signal)
       : usesXaiOAuth
@@ -428,7 +433,11 @@ class ProviderTransportOwner {
           )
         : usesTeam
           ? this.createProtocolForwardingBridge(
-              [this.teamForwardingTarget(route.id, wire, endpoint!, snapshot)],
+              [
+                this.teamForwardingTarget(route.id, wire, endpoint!, snapshot, {
+                  captureTeamReceipt: teamTurnReceipts?.forHeaders(TEAM_USAGE_SESSION_HEADER)
+                })
+              ],
               route.id
             )
           : wire === 'messages'
@@ -476,6 +485,7 @@ class ProviderTransportOwner {
           baseUrl: connection.baseUrl,
           token: connection.token
         }),
+        beginTeamTurn: teamTurnReceipts?.begin,
         release
       })
     } catch (error) {
@@ -552,6 +562,9 @@ class ProviderTransportOwner {
   ): Promise<ProviderTransportGeneration> {
     const transport = input.plan.transport
     if (transport.kind !== 'pi') throw new Error('Pi provider transport is unavailable.')
+    const teamTurnReceipts = transport.targets.some(({ oauth }) => oauth === 'team')
+      ? new TeamTurnReceipts()
+      : undefined
     // Every bridge accepts the one key Pi receives over ACP authentication.
     const token = randomBytes(24).toString('hex')
     const bridges: Array<
@@ -587,7 +600,8 @@ class ProviderTransportOwner {
                       planned.id,
                       planned.wire,
                       planned.endpoint!,
-                      candidate
+                      candidate,
+                      { captureTeamReceipt: teamTurnReceipts?.forHeaders('x-session-id') }
                     )
                   ],
                   planned.id,
@@ -665,6 +679,7 @@ class ProviderTransportOwner {
         providerTransportLease: {
           // Pi selects among catalog models itself; each target keeps its own bridge.
           setTarget: (targetId: string) => !released && targetIds.has(targetId),
+          beginTeamTurn: teamTurnReceipts?.begin,
           release
         },
         release
@@ -685,6 +700,7 @@ class ProviderTransportOwner {
     const transport = input.plan.transport
     const usesXaiOAuth = provider.type === 'xai-subscription'
     const usesTeam = isTeamProvider(provider.type)
+    const teamTurnReceipts = usesTeam ? new TeamTurnReceipts() : undefined
     const maxOutputTokens =
       transport.kind === 'codebuddy-provider-compatibility' && transport.wire === 'messages'
         ? resolveProviderOutputLimit({ ...provider, model })
@@ -723,7 +739,10 @@ class ProviderTransportOwner {
                       'chat-completions',
                       endpoint,
                       input.activeTarget,
-                      { adaptRequest: adaptCodeBuddyChatCompletionsRequest }
+                      {
+                        adaptRequest: adaptCodeBuddyChatCompletionsRequest,
+                        captureTeamReceipt: teamTurnReceipts?.captureOnlyActive
+                      }
                     )
                   ],
                   targetId
@@ -793,6 +812,7 @@ class ProviderTransportOwner {
         environment: loopbackProxyBypassEnvironment(process.env),
         providerTransportLease: {
           setTarget: () => false,
+          beginTeamTurn: teamTurnReceipts?.begin,
           ...(selectSkills ? { selectSkills } : {}),
           release
         },
@@ -814,6 +834,11 @@ class ProviderTransportOwner {
     if (transport.kind !== 'codex-native-responses') {
       throw new Error('Native Codex provider transport is unavailable.')
     }
+    const teamTurnReceipts = transport.targets.some(({ target }) =>
+      isTeamProvider(target.provider.type)
+    )
+      ? new TeamTurnReceipts()
+      : undefined
     const targets = transport.targets.map((planned): ProtocolForwardingBridgeTarget => {
       const candidate = planned.target
       const model = candidate.effectiveModel ?? candidate.provider.model
@@ -821,7 +846,9 @@ class ProviderTransportOwner {
       if (!model || !baseUrl) throw new Error('The native Responses provider target is incomplete.')
       if (isTeamProvider(candidate.provider.type)) {
         return Object.freeze(
-          this.teamForwardingTarget(planned.id, 'responses', `${baseUrl}/responses`, candidate)
+          this.teamForwardingTarget(planned.id, 'responses', `${baseUrl}/responses`, candidate, {
+            captureTeamReceipt: teamTurnReceipts?.forHeaders('thread-id', 'session-id')
+          })
         )
       }
       return Object.freeze({
@@ -861,6 +888,7 @@ class ProviderTransportOwner {
         environment: loopbackProxyBypassEnvironment(process.env),
         providerTransportLease: {
           setTarget: (targetId: string) => bridge.setTarget(targetId),
+          beginTeamTurn: teamTurnReceipts?.begin,
           release
         },
         release
@@ -879,6 +907,11 @@ class ProviderTransportOwner {
       throw new Error('OpenCode provider transport is unavailable.')
     }
     const bridges: Array<MessagesBridgePort | ProtocolForwardingBridgePort> = []
+    const teamTurnReceipts = transport.targets.some(({ target }) =>
+      isTeamProvider(target.provider.type)
+    )
+      ? new TeamTurnReceipts()
+      : undefined
     const targetIds = new Set<string>()
     const catalog: AgentModelCatalogEntry[] = []
     let activeProvider: ProviderRuntimeTarget['provider'] | undefined
@@ -909,6 +942,7 @@ class ProviderTransportOwner {
                   return this.createProtocolForwardingBridge(
                     [
                       this.teamForwardingTarget(targetId, wire, endpoint, candidate, {
+                        captureTeamReceipt: teamTurnReceipts?.forHeaders(TEAM_USAGE_SESSION_HEADER),
                         ...(this.healthObservation(candidate) ?? {}),
                         ...(wire === 'chat-completions'
                           ? { adaptStream: bufferChatCompletionsToolNames }
@@ -1005,6 +1039,7 @@ class ProviderTransportOwner {
         providerModelCatalog: Object.freeze(catalog),
         environment: loopbackProxyBypassEnvironment(process.env),
         providerTransportLease: {
+          beginTeamTurn: teamTurnReceipts?.begin,
           setTarget: (targetId: string) => {
             if (!targetIds.has(targetId)) return false
             if (activeTargetId !== targetId) {
@@ -1031,6 +1066,7 @@ class ProviderTransportOwner {
   ): Readonly<{
     endpoint: string
     model: string
+    serverUrl: string
     resolveCredential: (forceRefresh?: boolean) => Promise<string>
   }> {
     const { effectiveModel, provider } = target
@@ -1045,6 +1081,7 @@ class ProviderTransportOwner {
     return Object.freeze({
       endpoint,
       model,
+      serverUrl: expectedServerUrl,
       resolveCredential: (forceRefresh?: boolean) =>
         this.requireTeamAccessToken(forceRefresh, expectedServerUrl)
     })
@@ -1063,6 +1100,7 @@ class ProviderTransportOwner {
       wire,
       endpoint: prepared.endpoint,
       model: prepared.model,
+      teamUsageDeploymentKey: teamUsageDeploymentKey(prepared.serverUrl),
       resolveConnection: async (_signal, forceRefresh) => ({
         endpoint: prepared.endpoint,
         key: await prepared.resolveCredential(forceRefresh)
@@ -1098,6 +1136,9 @@ class ProviderTransportOwner {
     if (transport.kind !== 'claude-anthropic') {
       throw new Error('Claude Anthropic transport is unavailable.')
     }
+    const teamTurnReceipts = isTeamProvider(input.activeTarget.provider.type)
+      ? new TeamTurnReceipts()
+      : undefined
     const bridge =
       input.activeTarget.provider.type === 'xai-subscription'
         ? this.createXaiOAuthProviderBridge(
@@ -1116,7 +1157,8 @@ class ProviderTransportOwner {
                   id,
                   'messages',
                   resolveMessagesUrl(baseUrl),
-                  runtimeTarget
+                  runtimeTarget,
+                  { captureTeamReceipt: teamTurnReceipts?.forHeaders('x-claude-code-session-id') }
                 )
               }),
               transport.initialTargetId
@@ -1157,6 +1199,7 @@ class ProviderTransportOwner {
         },
         messagesBridgeLease: {
           setTarget: (targetId: string) => bridge.setTarget(targetId),
+          beginTeamTurn: teamTurnReceipts?.begin,
           release
         },
         release
@@ -1174,6 +1217,12 @@ class ProviderTransportOwner {
     if (transport.kind !== 'codex-responses-compatibility') {
       throw new Error('Native Responses compatibility transport is unavailable.')
     }
+    const teamTurnReceipts = [
+      input.activeTarget,
+      ...transport.targets.map(({ target }) => target)
+    ].some(({ provider }) => isTeamProvider(provider.type))
+      ? new TeamTurnReceipts()
+      : undefined
     const createTarget = (candidate: ProviderRuntimeTarget): NativeResponsesProxyTarget => {
       const targetBaseUrl = resolveResponsesBaseUrl(candidate.provider)
       if (!targetBaseUrl) throw new Error('The native Responses provider has no base URL.')
@@ -1195,7 +1244,12 @@ class ProviderTransportOwner {
             }
           : {}),
         ...(team
-          ? { resolveKey: team.resolveCredential, model: team.model }
+          ? {
+              resolveKey: team.resolveCredential,
+              model: team.model,
+              teamUsageDeploymentKey: teamUsageDeploymentKey(team.serverUrl),
+              captureTeamReceipt: teamTurnReceipts?.forHeaders('thread-id', 'session-id')
+            }
           : { model: targetModel }),
         reviewerScope: { namespacedTools: [...(input.plan.reviewerBridgeTools ?? [])] }
       }
@@ -1256,9 +1310,10 @@ class ProviderTransportOwner {
         setModelTarget: (target) => entry.proxy.setModelTarget(target),
         release
       },
-      ...(targets.size > 0
+      ...(targets.size > 0 || teamTurnReceipts
         ? {
             providerTransportLease: {
+              beginTeamTurn: teamTurnReceipts?.begin,
               setTarget: (targetId: string) => {
                 const providerTarget = targets.get(targetId)
                 if (!providerTarget) return false

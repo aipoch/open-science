@@ -1,4 +1,5 @@
 import { classifyFailure } from '../../../../shared/failure/classify'
+import type { TeamTurnBilling } from '../../../../shared/team'
 import {
   ACP_APP_CONTINUATION_FAILED_EVENT_TITLE,
   ACP_ARTIFACT_CLEANUP_FAILED_EVENT_TITLE,
@@ -94,6 +95,7 @@ type PendingArtifactTurnUsage = {
   turnUsage?: AcpTurnTokenUsage
   turnUsageUnavailable?: true
   modelCallUsage?: readonly AcpModelCallUsage[]
+  teamTurnBilling?: TeamTurnBilling
 }
 
 // The runtime deliberately publishes generated files immediately before its stop event. Providers may
@@ -287,7 +289,8 @@ const attachArtifactEvent = (
     artifacts: event.artifacts,
     turnUsage: turnUsage?.turnUsage,
     turnUsageUnavailable: turnUsage?.turnUsageUnavailable,
-    modelCallUsage: turnUsage?.modelCallUsage
+    modelCallUsage: turnUsage?.modelCallUsage,
+    ...(turnUsage?.teamTurnBilling ? { teamTurnBilling: turnUsage.teamTurnBilling } : {})
   })
 
 const finalizeArtifactEvent = async (
@@ -903,7 +906,8 @@ const applyWorkspaceRuntimeEvent = async (
         terminalPromptMessageId,
         contextWindowSample,
         event.turnUsage,
-        event.modelCallUsage
+        event.modelCallUsage,
+        ...(event.teamTurnBilling ? ([event.teamTurnBilling] as const) : [])
       )
       return true
     }
@@ -931,7 +935,8 @@ const applyWorkspaceRuntimeEvent = async (
       event.turnUsage,
       terminalPromptMessageId,
       contextWindowSample,
-      event.modelCallUsage
+      event.modelCallUsage,
+      ...(event.teamTurnBilling ? ([event.teamTurnBilling] as const) : [])
     )
 
     const terminalSession = useSessionStore
@@ -975,7 +980,8 @@ const applyWorkspaceRuntimeEvent = async (
         ...(event.turnUsage
           ? { turnUsage: event.turnUsage }
           : { turnUsageUnavailable: true as const }),
-        modelCallUsage: event.modelCallUsage
+        modelCallUsage: event.modelCallUsage,
+        ...(event.teamTurnBilling ? { teamTurnBilling: event.teamTurnBilling } : {})
       })
       if (pendingByPrompt.size > MAX_PENDING_ARTIFACT_TURNS_PER_SESSION) {
         const oldestPromptMessageId = pendingByPrompt.keys().next().value
@@ -1196,14 +1202,16 @@ const applyWorkspaceRuntimeEvent = async (
         event.promptMessageId ?? activeSession?.activeRun?.promptMessageId,
         getTerminalContextWindowSample(event),
         event.turnUsage,
-        event.modelCallUsage
+        event.modelCallUsage,
+        ...(event.teamTurnBilling ? ([event.teamTurnBilling] as const) : [])
       )
     } else {
       // Preserve the runtime's classification, including overflow failures that could not recover.
       store.failRun(event.sessionId, errorText, {
         failure: event.failure,
         promptMessageId: event.promptMessageId ?? activeSession?.activeRun?.promptMessageId,
-        contextWindowSample: getTerminalContextWindowSample(event)
+        contextWindowSample: getTerminalContextWindowSample(event),
+        ...(event.teamTurnBilling ? { teamTurnBilling: event.teamTurnBilling } : {})
       })
     }
     const failedSession = useSessionStore

@@ -15,7 +15,7 @@ import type { TeamBootstrap, TeamUsage } from '../../shared/team'
 import { TEAM_PROVIDER_ID } from '../../shared/team'
 import { TeamAccountOwner } from './team-account-owner'
 import { buildTeamProviderRecord } from './team-provider'
-import { TeamApi, TeamApiError } from './team-api'
+import { TeamApi, TeamApiError, teamUsageDeploymentKey } from './team-api'
 import { TeamCredentialStore } from './team-credential-store'
 import { buildConfiguredModelCatalog } from '../../shared/configured-model-catalog'
 import { defaultVendorModel } from '../../shared/provider-model-policy'
@@ -108,6 +108,7 @@ const USAGE: TeamUsage = {
 const createApi = (): Record<string, ReturnType<typeof vi.fn>> => ({
   bootstrap: vi.fn(async () => BOOTSTRAP),
   usage: vi.fn(async () => USAGE),
+  callMilliPoints: vi.fn(),
   refreshToken: vi.fn(),
   logout: vi.fn(async () => undefined),
   clientBootstrap: vi.fn(async () => undefined),
@@ -157,6 +158,85 @@ afterEach(async () => {
 })
 
 describe('Team account owner', () => {
+  it('looks up call points only against the issuing deployment and discards a late result after sign-out', async () => {
+    const dir = await createRoot()
+    const api = createApi()
+    const { owner, credentials } = await createOwner(dir, api)
+    await seedSession(credentials)
+    await owner.check()
+    const requestId = 'req_abcdefghijklmnop'
+    const reference = `${teamUsageDeploymentKey(SERVER)}:${requestId}`
+    await expect(
+      owner.callPoints(`${teamUsageDeploymentKey('https://other.example.com')}:${requestId}`)
+    ).resolves.toBeUndefined()
+    expect(api.callMilliPoints).not.toHaveBeenCalled()
+
+    api.callMilliPoints.mockResolvedValueOnce(2385)
+    await expect(owner.callPoints(reference)).resolves.toBe(2.385)
+    expect(api.callMilliPoints).toHaveBeenLastCalledWith(SERVER, 'at_1', requestId, undefined)
+
+    const response = Promise.withResolvers<number>()
+    const pendingRef = `${teamUsageDeploymentKey(SERVER)}:req_qrstuvwxyzABCDEF`
+    api.callMilliPoints.mockReturnValueOnce(response.promise)
+    const pending = owner.callPoints(pendingRef)
+    await vi.waitFor(() => expect(api.callMilliPoints).toHaveBeenCalledTimes(2))
+    await owner.logout()
+    response.resolve(2385)
+    await expect(pending).resolves.toBeUndefined()
+    await expect(owner.callPoints(reference)).resolves.toBeUndefined()
+
+    await seedSession(credentials)
+    api.bootstrap.mockResolvedValueOnce({ ...BOOTSTRAP, user: { ...BOOTSTRAP.user, id: 'usr_2' } })
+    await owner.check()
+    api.callMilliPoints.mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined)
+    await expect(owner.callPoints(reference)).resolves.toBeUndefined()
+    await expect(owner.callPoints(pendingRef)).resolves.toBeUndefined()
+    expect(api.callMilliPoints).toHaveBeenCalledTimes(4)
+  })
+
+  it('reuses settled records across turn and call lookups and retries unsettled records', async () => {
+    const api = createApi()
+    let now = Date.now()
+    const { owner, credentials } = await createOwner(await createRoot(), api, { now: () => now })
+    await seedSession(credentials)
+    await owner.check()
+    const ids = ['req_abcdefghijklmnop', 'req_qrstuvwxyzABCDEF']
+    const references = ids.map((id) => `${teamUsageDeploymentKey(SERVER)}:${id}`)
+    api.callMilliPoints.mockResolvedValueOnce(2385).mockResolvedValueOnce(undefined)
+    await expect(owner.callPoints([...references, references[0]])).resolves.toBeUndefined()
+    await expect(owner.callPoints(references[0])).resolves.toBe(2.385)
+    expect(api.callMilliPoints.mock.calls.map(([, , id]) => id)).toEqual(ids)
+
+    api.callMilliPoints.mockResolvedValueOnce(0)
+    await expect(owner.callPoints(references)).resolves.toBe(2.385)
+    await expect(owner.callPoints(references[1])).resolves.toBe(0)
+    expect(api.callMilliPoints.mock.calls.map(([, , id]) => id)).toEqual([...ids, ids[1]])
+
+    now += 5 * 60_000
+    api.callMilliPoints.mockResolvedValueOnce(3125).mockResolvedValueOnce(1000)
+    await expect(owner.callPoints(references)).resolves.toBe(4.125)
+    expect(api.callMilliPoints).toHaveBeenCalledTimes(5)
+  })
+
+  it('shares a pending bill lookup between views with the same caller signal', async () => {
+    const api = createApi()
+    const { owner, credentials } = await createOwner(await createRoot(), api)
+    await seedSession(credentials)
+    await owner.check()
+    const reference = `${teamUsageDeploymentKey(SERVER)}:req_abcdefghijklmnop`
+    const signal = new AbortController().signal
+    const pending = Promise.withResolvers<number>()
+    api.callMilliPoints.mockReturnValue(pending.promise)
+    const turn = owner.callPoints([reference], signal)
+    await vi.waitFor(() => expect(api.callMilliPoints).toHaveBeenCalledOnce())
+    const call = owner.callPoints(reference, signal)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(api.callMilliPoints).toHaveBeenCalledOnce()
+    pending.resolve(2385)
+    await expect(Promise.all([turn, call])).resolves.toEqual([2.385, 2.385])
+    expect(api.callMilliPoints).toHaveBeenCalledOnce()
+  })
+
   it('adds the Team provider without changing any existing model selection', async () => {
     const dir = await createRoot()
     await seedSettings(dir)
