@@ -24,6 +24,7 @@ type WorkflowStep = {
 type WorkflowJob = {
   'continue-on-error'?: boolean
   env?: Record<string, string>
+  environment?: string
   if?: string
   needs?: string | string[]
   outputs?: Record<string, string>
@@ -569,7 +570,8 @@ describe('post-merge Windows validation', () => {
 
     expect(names).not.toContain('Require Windows signing credentials')
     expect(job.environment).toBe(
-      "${{ inputs.sign_windows && matrix.platform == 'win' && 'windows-signing' || '' }}"
+      "${{ inputs.sign_windows && matrix.platform == 'win' && 'windows-signing' || " +
+        "(inputs.acceptance_sha != '' && matrix.platform == 'mac' && 'macos-self-update-acceptance' || '') }}"
     )
     expect(job.permissions).toMatchObject({ contents: 'read', 'id-token': 'write' })
     expect(azureLogin).toMatchObject({

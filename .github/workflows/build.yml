@@ -278,16 +278,19 @@ jobs:
     outputs:
       matrix: ${{ steps.set.outputs.matrix }}
     steps:
+      - name: Validate acceptance build inputs
+        if: inputs.acceptance_sha != ''
+        shell: bash
+        env:
+          ACCEPTANCE_SHA: ${{ inputs.acceptance_sha }}
+          ACCEPTANCE_MODE: ${{ inputs.mac_only && inputs.skip_verify && !inputs.nightly && !inputs.sign_windows }}
+        run: |
+          [[ "$ACCEPTANCE_SHA" =~ ^[0-9a-f]{40}$ && "$ACCEPTANCE_SHA" == "$GITHUB_SHA" && "$ACCEPTANCE_MODE" == true ]]
       - id: set
         shell: bash
         env:
           PLATFORM_NAME: ${{ inputs.platform_name }}
-          ACCEPTANCE_SHA: ${{ inputs.acceptance_sha }}
-          ACCEPTANCE_MODE: ${{ inputs.mac_only && inputs.skip_verify && !inputs.nightly && !inputs.sign_windows }}
         run: |
-          if [ -n "$ACCEPTANCE_SHA" ]; then
-            [[ "$ACCEPTANCE_SHA" =~ ^[0-9a-f]{40}$ && "$ACCEPTANCE_SHA" == "$GITHUB_SHA" && "$ACCEPTANCE_MODE" == true ]]
-          fi
           # Build each macOS package on its native macOS 26 architecture while Xcode 26 compiles
           # build/icon.icon. Downstream validation uses the same native runner mapping. Windows'
           # engine is query_engine-windows.dll.node (no `lib`
@@ -325,7 +328,9 @@ jobs:
     # workflow's result, so release/nightly callers cannot reach publish if verification fails.
     if: ${{ !cancelled() && needs.setup.result == 'success' }}
     runs-on: ${{ matrix.os }}
-    environment: ${{ inputs.acceptance_sha != '' && 'macos-self-update-acceptance' || (inputs.sign_windows && matrix.platform == 'win' && 'windows-signing' || '') }}
+    environment: >-
+      ${{ inputs.sign_windows && matrix.platform == 'win' && 'windows-signing' ||
+      (inputs.acceptance_sha != '' && matrix.platform == 'mac' && 'macos-self-update-acceptance' || '') }}
     permissions:
       contents: read
       id-token: write
