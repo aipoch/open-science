@@ -1,6 +1,6 @@
 import type { Dirent } from 'node:fs'
 import { readdir, stat, statfs } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 
 import {
   ARTIFACT_QUARANTINE_USAGE_CHILD,
@@ -10,6 +10,7 @@ import {
   type UsageChild
 } from '../../shared/storage'
 import { logicalEnvNameFromDirectory } from '@aipoch/environment'
+import { DATA_ROOT_MIGRATION_PATHS } from './data-directories'
 import { MANAGED_WORKSPACE_OWNERSHIP_DIR } from './managed-workspace-ownership-dir'
 
 // Ownership enrichment is injected by the electron-side wrapper (usage-ownership.ts) so this module
@@ -38,6 +39,28 @@ const isMissingPathError = (error: unknown): boolean => {
 // artifacts/<project>/ — so summing the rows would double-count those bytes. `totalBytes` comes from
 // this tracker instead and can therefore be smaller than the sum of the category rows.
 type UniqueBytes = { seen: Set<string>; bytes: number }
+// Scan-wide trackers. `migratable` mirrors the storage move's copy set (DATA_ROOT_MIGRATION_PATHS):
+// copyAndVerify recreates repeated file identities as hard links, so the move copies each identity
+// once and its free-space precheck counts it once. Files outside those paths (runtime envs,
+// micromamba, other runtime plumbing) are not copied and never reach this tracker.
+type UsageTotals = {
+  all: UniqueBytes
+  migratable: UniqueBytes
+  migratableRoots: readonly string[]
+}
+
+const addUnique = (tracker: UniqueBytes, key: string | undefined, size: number): void => {
+  if (key === undefined) {
+    tracker.bytes += size
+    return
+  }
+  if (tracker.seen.has(key)) return
+  tracker.seen.add(key)
+  tracker.bytes += size
+}
+
+const isMigratablePath = (path: string, roots: readonly string[]): boolean =>
+  roots.some((root) => path === root || path.startsWith(`${root}${sep}`))
 
 // Recursively sums UNIQUE file sizes under `dir`, deduping hard links by (dev, ino) through `seen`
 // (like `du`): a file whose inode was already counted contributes 0. This is essential for the runtime
@@ -47,7 +70,7 @@ type UniqueBytes = { seen: Set<string>; bytes: number }
 // conda+envs so the shared inodes are attributed to conda (counted first) and not re-counted per env.
 // Every file is also offered to the scan-wide `unique` tracker that produces the overall total.
 // Missing dirs contribute 0; symlinks are skipped (not followed) to avoid cycles and double-counting.
-const dirSize = async (dir: string, seen: Set<string>, unique: UniqueBytes): Promise<number> => {
+const dirSize = async (dir: string, seen: Set<string>, unique: UsageTotals): Promise<number> => {
   let entries
   try {
     entries = await readdir(dir, { withFileTypes: true })
@@ -71,7 +94,7 @@ const dirSize = async (dir: string, seen: Set<string>, unique: UniqueBytes): Pro
 // Size of one file, or 0 if its inode was already counted via `seen` (hard-link dedup). BigInt stats
 // keep 64-bit file IDs (e.g. NTFS) exact. A zero inode means the filesystem has no stable file
 // identity (e.g. FAT/exFAT), so such files are never treated as links of each other.
-const fileSize = async (path: string, seen: Set<string>, unique: UniqueBytes): Promise<number> => {
+const fileSize = async (path: string, seen: Set<string>, unique: UsageTotals): Promise<number> => {
   let info
   try {
     info = await stat(path, { bigint: true })
@@ -80,15 +103,10 @@ const fileSize = async (path: string, seen: Set<string>, unique: UniqueBytes): P
     throw error
   }
   const size = Number(info.size)
-  if (info.ino === 0n) {
-    unique.bytes += size
-    return size
-  }
-  const key = `${info.dev}:${info.ino}`
-  if (!unique.seen.has(key)) {
-    unique.seen.add(key)
-    unique.bytes += size
-  }
+  const key = info.ino === 0n ? undefined : `${info.dev}:${info.ino}`
+  addUnique(unique.all, key, size)
+  if (isMigratablePath(path, unique.migratableRoots)) addUnique(unique.migratable, key, size)
+  if (key === undefined) return size
   if (seen.has(key)) return 0
   seen.add(key)
   return size
@@ -100,7 +118,7 @@ const fileSize = async (path: string, seen: Set<string>, unique: UniqueBytes): P
 // are skipped rather than followed or offered as workspace roots.
 const workspaceUsage = async (
   dir: string,
-  unique: UniqueBytes,
+  unique: UsageTotals,
   readOwnership?: StorageUsageOwnershipReader
 ): Promise<{ bytes: number; children: UsageChild[] }> => {
   let entries
@@ -160,7 +178,7 @@ const RUNTIME_HIDDEN_DIRS = ['envs.lock']
 
 const runtimeUsage = async (
   dir: string,
-  unique: UniqueBytes
+  unique: UsageTotals
 ): Promise<{ bytes: number; children: UsageChild[] }> => {
   const children: UsageChild[] = []
   let looseBytes = 0
@@ -242,7 +260,7 @@ const subdirectories = async (dir: string): Promise<string[]> => {
 
 const artifactsUsage = async (
   dir: string,
-  unique: UniqueBytes
+  unique: UsageTotals
 ): Promise<{ bytes: number; children?: UsageChild[] }> => {
   const seen = new Set<string>()
   let quarantineBytes = 0
@@ -272,7 +290,11 @@ export const computeStorageUsage = async (
   readOwnership?: StorageUsageOwnershipReader
 ): Promise<StorageUsage> => {
   const categories: StorageUsage['categories'] = []
-  const unique: UniqueBytes = { seen: new Set(), bytes: 0 }
+  const unique: UsageTotals = {
+    all: { seen: new Set(), bytes: 0 },
+    migratable: { seen: new Set(), bytes: 0 },
+    migratableRoots: DATA_ROOT_MIGRATION_PATHS.map((path) => join(dataRoot, path))
+  }
   for (const key of STORAGE_USAGE_CATEGORY_KEYS) {
     const dir = join(dataRoot, key)
     if (key === 'runtime') {
@@ -311,7 +333,7 @@ export const computeStorageUsage = async (
       categories.push({ key, bytes: await dirSize(dir, new Set(), unique) })
     }
   }
-  return { categories, totalBytes: unique.bytes }
+  return { categories, totalBytes: unique.all.bytes, migratableBytes: unique.migratable.bytes }
 }
 
 export const availableBytes = async (targetPath: string): Promise<number> => {

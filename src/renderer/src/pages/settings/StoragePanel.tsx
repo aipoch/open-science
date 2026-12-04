@@ -396,10 +396,10 @@ const StoragePanel = ({ onContinueToAgent }: StoragePanelProps): React.JSX.Eleme
   // categories once, so it can be smaller than the rows' sum; segments use the sum to fit the bar.
   const categoryBytes = categories.reduce((sum, category) => sum + category.bytes, 0)
   const storageStatus = info ?? status
-  // What migration actually moves: everything except runtime/ (rebuilt on demand at the new root).
-  const migratableBytes = categories
-    .filter((category) => category.key !== 'runtime')
-    .reduce((sum, category) => sum + category.bytes, 0)
+  // What a move actually copies, computed by main over the migration's own path set: relocatable
+  // data plus the copied runtime subtrees, each hard-linked file once. Summing the category rows
+  // would double-count links shared between rows and misattribute runtime/.
+  const migratableBytes = info?.usage.migratableBytes ?? 0
   const scanTime = scannedAt === null ? undefined : formatDate(scannedAt, 'dateTime')
 
   return (

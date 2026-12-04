@@ -189,6 +189,29 @@ describe('computeStorageUsage', () => {
     expect(usage.totalBytes).toBe(100)
   })
 
+  it('estimates the move size over the copied paths, counting hard links once', async () => {
+    await writeSized(join(dataRoot, 'uploads', 'project-1', 'dataset.csv'), 100)
+    await mkdir(join(dataRoot, 'execution-file-evidence-blobs', 'ab'), { recursive: true })
+    await link(
+      join(dataRoot, 'uploads', 'project-1', 'dataset.csv'),
+      join(dataRoot, 'execution-file-evidence-blobs', 'ab', 'blob.bin')
+    )
+    await writeSized(join(dataRoot, 'notebook-inputs', 'project-1', 'session-1', 'input.csv'), 30)
+    await writeSized(join(dataRoot, 'notebooks', 'project-1', 'session-1', 'run.json'), 20)
+    await writeSized(join(dataRoot, 'runtime', 'pkgs', 'cache.bin'), 400)
+    await writeSized(join(dataRoot, 'runtime', 'provenance', 'environment-locks', 'lock.json'), 5)
+    await writeSized(join(dataRoot, 'runtime', 'envs', 'default-python', 'p.bin'), 200)
+
+    const usage = await computeStorageUsage(dataRoot)
+
+    expect(usage.categories.find(({ key }) => key === 'notebooks')?.bytes).toBe(50)
+    expect(usage.categories.find(({ key }) => key === 'execution-file-evidence')?.bytes).toBe(100)
+    // uploads + its linked evidence blob (once) + inputs + notebooks + pkgs cache + provenance lock;
+    // runtime envs are rebuilt at the new root, not copied.
+    expect(usage.migratableBytes).toBe(100 + 30 + 20 + 400 + 5)
+    expect(usage.totalBytes).toBe(100 + 30 + 20 + 400 + 5 + 200)
+  })
+
   it('accounts for every relocatable data directory', () => {
     expect(STORAGE_USAGE_CATEGORY_KEYS.filter((key) => key !== 'runtime').sort()).toEqual(
       [...RELOCATABLE_DATA_DIRS].sort()

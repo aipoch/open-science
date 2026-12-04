@@ -33,8 +33,16 @@ export const ARTIFACT_SAVED_USAGE_CHILD = 'saved'
 export const ARTIFACT_QUARANTINE_USAGE_CHILD = 'recovery-quarantine'
 export type UsageCategory = { key: UsageCategoryKey; bytes: number; children?: UsageChild[] }
 // totalBytes counts each file identity once across all categories, so it can be smaller than the
-// sum of category bytes when hard links cross category boundaries.
-export type StorageUsage = { categories: UsageCategory[]; totalBytes: number }
+// sum of category bytes when hard links cross category boundaries. migratableBytes is the size a
+// storage move copies: every relocatable directory plus the copied runtime subtrees (package cache,
+// npm tree, provenance), each file identity once, matching the move's own free-space precheck when
+// the destination supports hard links. computeStorageUsage always sets it; it is optional only so
+// usage-less fixtures and empty placeholders need not invent a value.
+export type StorageUsage = {
+  categories: UsageCategory[]
+  totalBytes: number
+  migratableBytes?: number
+}
 
 export type StorageStatus = {
   dataRoot: string

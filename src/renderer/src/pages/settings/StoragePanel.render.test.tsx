@@ -56,7 +56,10 @@ const richInfo: StorageInfo = {
         children: [{ name: 'workspace-id', bytes: 17 }]
       }
     ],
-    totalBytes: 3_731_000_125
+    totalBytes: 3_731_000_125,
+    // Main's move estimate: the 8.3 MB of evidence blobs hard-linked to artifacts count once, so it
+    // is smaller than the 31.0 MB sum of the non-runtime rows.
+    migratableBytes: 22_700_142
   },
   availableBytes: 530_600_000_000
 }
@@ -1110,8 +1113,9 @@ describe('StoragePanel', () => {
     expect(container.textContent).toContain('Data will be stored in')
     expect(container.textContent).toContain('/mnt/data/OpenScience')
     expect(container.textContent).toContain('Available on target disk: 100.0 MB')
-    // Migration excludes runtime but includes the independently stored execution evidence.
-    expect(container.textContent).toContain('Your existing data (~31.0 MB) will be moved')
+    // The estimate is main's unique-identity move size, not the sum of rows that share hard links.
+    expect(container.textContent).toContain('Your existing data (~22.7 MB) will be moved')
+    expect(container.textContent).not.toContain('Your existing data (~31.0 MB)')
     expect(container.textContent).not.toContain('Your existing data (~3.7 GB)')
     expect(container.textContent).toContain(
       'Python/R environments are rebuilt at the new location after restart (not copied).'
