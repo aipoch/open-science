@@ -1,11 +1,14 @@
 import {
+  parseApplicationCommandError,
+  type ApplicationCommandErrorCode
+} from '../../../../shared/application-command-contract'
+import {
   getDesktopRuntimeEpoch,
   registerDesktopRecoveryReader,
   useDesktopRuntimeRecoveryStore
 } from '../../stores/desktop-runtime-recovery-store'
 import type {
   AcpContinueInterruptedTurnRequest,
-  AcpContinueNotebookExecutionRequest,
   AcpCreateSessionRequest,
   AcpCreateSessionResponse,
   AcpSessionAgentTarget,
@@ -14,6 +17,7 @@ import type {
   AcpPromptRequest,
   AcpSteerFollowUpRequest,
   AcpSteerFollowUpResult,
+  AcpResetSessionContextRequest,
   AcpResumeSessionRequest,
   AcpRevokePermissionGrantRequest,
   AcpRuntimeEvent,
@@ -56,9 +60,13 @@ type ValueAction<Value> = () => Promise<Value>
 type PendingSetter = Dispatch<SetStateAction<boolean>>
 
 // Normalizes thrown values from IPC calls into UI-safe text.
-const getErrorMessage = (error: unknown): string => {
-  if (error instanceof Error) return error.message
-  return String(error)
+const actionErrorDetail = (
+  error: unknown
+): { message: string; code?: ApplicationCommandErrorCode } => {
+  const commandError = parseApplicationCommandError(error)
+  return commandError
+    ? { message: commandError.message, code: commandError.code }
+    : { message: error instanceof Error ? error.message : String(error) }
 }
 
 const awaitCurrentEpoch = async <Value>(epoch: number, work: Promise<Value>): Promise<Value> => {
@@ -81,7 +89,9 @@ const useAcpRuntime = (): {
   reconcileSnapshot: (snapshot: AcpStateSnapshot) => void
   subscribeRuntimeEvents?: (listener: RuntimeEventListener) => () => void
   currentRuntimeEvents: () => readonly AcpRuntimeEvent[]
+  actionErrorCode?: ApplicationCommandErrorCode
   actionError: string | null
+  clearActionError: () => void
   isConnecting: boolean
   isDisconnecting: boolean
   connect: (cwd?: string) => Promise<AcpRuntimeState | undefined>
@@ -112,16 +122,16 @@ const useAcpRuntime = (): {
     memoryEnabled?: boolean,
     sendAttempt?: AcpResumeSessionRequest['sendAttempt']
   ) => Promise<AcpCreateSessionResponse>
-  continueNotebookExecution?: (
-    request: AcpContinueNotebookExecutionRequest
-  ) => Promise<AcpRuntimeState>
   continueInterruptedTurn: (request: AcpContinueInterruptedTurnRequest) => Promise<AcpRuntimeState>
   resetSessionContext: (
     sessionId: AcpResumeSessionRequest['sessionId'],
     cwd: AcpResumeSessionRequest['cwd'],
     projectId?: string,
     permissionProfile?: PermissionProfileId,
-    memoryEnabled?: boolean
+    memoryEnabled?: boolean,
+    agentTarget?: AcpSessionAgentTarget,
+    specialistId?: string,
+    options?: Pick<AcpResetSessionContextRequest, 'persistAttachment'>
   ) => Promise<AcpCreateSessionResponse>
   compactSession: (
     sessionId: string,
@@ -147,6 +157,7 @@ const useAcpRuntime = (): {
     referencedSessions?: AcpPromptRequest['referencedSessions'],
     currentImages?: AcpPromptRequest['currentImages'],
     parts?: AcpPromptRequest['parts'],
+    notebookSubmission?: AcpPromptRequest['notebookSubmission'],
     sendAttempt?: AcpPromptRequest['sendAttempt']
   ) => Promise<AcpRuntimeState>
   respondToPermission: (
@@ -167,7 +178,7 @@ const useAcpRuntime = (): {
   const [state, setState] = useState<AcpStateSnapshot>(emptyAcpState)
   const stateRef = useRef(state)
   const serviceScopeRef = useRef(getAcpRuntimeSnapshotScope())
-  const [actionError, setActionError] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<ReturnType<typeof actionErrorDetail> | null>(null)
   const [isConnecting, setIsConnecting] = useState(false)
   const [isDisconnecting, setIsDisconnecting] = useState(false)
   const actionGenerationRef = useRef(0)
@@ -275,7 +286,7 @@ const useAcpRuntime = (): {
       } catch (error) {
         if (isMounted && epoch === getDesktopRuntimeEpoch()) {
           runtimeEventOwner.observeInitialSnapshot([])
-          setActionError(getErrorMessage(error))
+          setActionError(actionErrorDetail(error))
         }
       }
     }
@@ -318,16 +329,24 @@ const useAcpRuntime = (): {
     []
   )
 
-  const beginAction = useCallback((setPending?: PendingSetter): number => {
-    const generation = ++actionGenerationRef.current
+  // A fresh draft must also ignore failures from actions still running in the previous conversation.
+  const clearActionError = useCallback((): void => {
+    actionGenerationRef.current += 1
     setActionError(null)
-    if (setPending) {
-      const count = (pendingActionCountsRef.current.get(setPending) ?? 0) + 1
-      pendingActionCountsRef.current.set(setPending, count)
-      if (count === 1) setPending(true)
-    }
-    return generation
   }, [])
+
+  const beginAction = useCallback(
+    (setPending?: PendingSetter): number => {
+      clearActionError()
+      if (setPending) {
+        const count = (pendingActionCountsRef.current.get(setPending) ?? 0) + 1
+        pendingActionCountsRef.current.set(setPending, count)
+        if (count === 1) setPending(true)
+      }
+      return actionGenerationRef.current
+    },
+    [clearActionError]
+  )
 
   const finishPendingAction = useCallback((setPending?: PendingSetter): void => {
     if (!setPending) return
@@ -356,7 +375,7 @@ const useAcpRuntime = (): {
         return state
       } catch (error) {
         if (epoch === getDesktopRuntimeEpoch() && generation === actionGenerationRef.current)
-          setActionError(getErrorMessage(error))
+          setActionError(actionErrorDetail(error))
         return undefined
       } finally {
         if (epoch === getDesktopRuntimeEpoch()) finishPendingAction(setPending)
@@ -387,7 +406,7 @@ const useAcpRuntime = (): {
           epoch === getDesktopRuntimeEpoch() &&
           generation === actionGenerationRef.current
         )
-          setActionError(getErrorMessage(error))
+          setActionError(actionErrorDetail(error))
         throw error
       } finally {
         if (epoch === getDesktopRuntimeEpoch()) finishPendingAction(setPending)
@@ -505,12 +524,6 @@ const useAcpRuntime = (): {
     [runPromptAction]
   )
 
-  const continueNotebookExecution = useCallback(
-    (request: AcpContinueNotebookExecutionRequest) =>
-      runPromptAction(() => window.api.acp.continueNotebookExecution(request)),
-    [runPromptAction]
-  )
-
   // Drops the agent-side context for a session whose accumulated history outgrew the request limit,
   // adopting a fresh agent session so the next prompt can replay a bounded text transcript.
   const resetSessionContext = useCallback(
@@ -519,16 +532,25 @@ const useAcpRuntime = (): {
       cwd: AcpResumeSessionRequest['cwd'],
       projectId?: string,
       permissionProfile?: PermissionProfileId,
-      memoryEnabled = true
+      memoryEnabled = true,
+      agentTarget?: AcpSessionAgentTarget,
+      specialistId?: string,
+      options?: Pick<AcpResetSessionContextRequest, 'persistAttachment'>
     ) =>
-      runValueAction(setIsConnecting, () =>
-        window.api.acp.resetSessionContext({
-          sessionId,
-          cwd,
-          projectId,
-          permissionProfile,
-          memoryEnabled
-        })
+      runValueAction(
+        setIsConnecting,
+        () =>
+          window.api.acp.resetSessionContext({
+            sessionId,
+            cwd,
+            projectId,
+            permissionProfile,
+            memoryEnabled,
+            ...(agentTarget ? { agentTarget } : {}),
+            ...(specialistId ? { specialistId } : {}),
+            ...(options?.persistAttachment ? { persistAttachment: true } : {})
+          }),
+        !agentTarget
       ),
     [runValueAction]
   )
@@ -579,6 +601,7 @@ const useAcpRuntime = (): {
       referencedSessions?: AcpPromptRequest['referencedSessions'],
       currentImages?: AcpPromptRequest['currentImages'],
       parts?: AcpPromptRequest['parts'],
+      notebookSubmission?: AcpPromptRequest['notebookSubmission'],
       sendAttempt?: AcpPromptRequest['sendAttempt']
     ) =>
       runPromptAction(() =>
@@ -602,7 +625,8 @@ const useAcpRuntime = (): {
           ...(resumeFallback ? { resumeFallback } : {}),
           ...(provenanceContext ? { provenanceContext } : {}),
           ...(contextReset ? { contextReset: true } : {}),
-          ...(turnIntent ? { turnIntent } : {})
+          ...(turnIntent ? { turnIntent } : {}),
+          ...(notebookSubmission ? { notebookSubmission } : {})
         })
       ),
     [runPromptAction]
@@ -630,7 +654,7 @@ const useAcpRuntime = (): {
         return state
       } catch (error) {
         if (epoch === getDesktopRuntimeEpoch() && generation === actionGenerationRef.current)
-          setActionError(getErrorMessage(error))
+          setActionError(actionErrorDetail(error))
         throw error
       }
     },
@@ -648,7 +672,7 @@ const useAcpRuntime = (): {
         return state
       } catch (error) {
         if (epoch === getDesktopRuntimeEpoch() && generation === actionGenerationRef.current)
-          setActionError(getErrorMessage(error))
+          setActionError(actionErrorDetail(error))
         throw error
       }
     },
@@ -682,7 +706,9 @@ const useAcpRuntime = (): {
     reconcileSnapshot: applySnapshot,
     subscribeRuntimeEvents,
     currentRuntimeEvents: runtimeEventOwner.currentEvents,
-    actionError,
+    actionError: actionError?.message ?? null,
+    actionErrorCode: actionError?.code,
+    clearActionError,
     isConnecting,
     isDisconnecting,
     connect,
@@ -690,7 +716,6 @@ const useAcpRuntime = (): {
     createSession,
     resumeSession,
     continueInterruptedTurn,
-    continueNotebookExecution,
     resetSessionContext,
     compactSession,
     deleteSession,

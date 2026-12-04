@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { findAlgorithmCandidates } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 
 const fixture = (): {

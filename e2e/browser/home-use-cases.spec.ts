@@ -3,7 +3,14 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 async function openUseCases(page: Page, surface: 'panel' | 'full'): Promise<void> {
   await page.getByRole('button', { name: 'Resource center', exact: true }).click()
   if (surface === 'panel') {
-    await page.getByRole('combobox', { name: 'Resource type' }).click()
+    const panel = page.getByRole('tabpanel', { name: 'Resource center', exact: true })
+    const selector = panel.getByRole('combobox', { name: 'Resource type' })
+    // The loading header exposes the same selector and unmounts with its open menu.
+    await expect(selector).toBeVisible()
+    await expect(
+      panel.getByRole('status').filter({ hasText: /^Loading(?: Skills)?…$/ })
+    ).toHaveCount(0)
+    await selector.press('ArrowDown')
     await page.getByRole('option', { name: 'Use Cases', exact: true }).click()
   } else {
     await page
@@ -418,7 +425,13 @@ test('downloads inside the detail dialog and keeps cancellation and progress on 
   await expect(dialog.getByRole('progressbar')).toHaveCount(0)
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(card.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '35')
+  const otherCase = page.getByRole('article').nth(1).getByRole('button').first()
+  await otherCase.click()
+  await expect(dialog.getByRole('button', { name: 'Importing another case' })).toBeDisabled()
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await card.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await otherCase.click()
+  await expect(dialog.getByRole('button', { name: 'Import', exact: true })).toBeEnabled()
 })
 
 test('continues the existing import from the card at project selection and confirmation', async ({

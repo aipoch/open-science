@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { nativeDisplayProductTerms } from '../../src/reader/native-display-packets.js'
-import type { PdfLayoutTextItem, PdfLayoutPage } from '../../src/reader/layout.js'
-import type { PdfTranslationSource } from '../../src/reader/source.js'
+import { nativeDisplayProductTerms } from '../../src/reader/displays/display-packets.js'
+import type { PdfLayoutTextItem, PdfLayoutPage } from '../../src/reader/layout/types.js'
+import type { PdfTranslationSource } from '../../src/reader/extraction/source.js'
 
 type Unit = PdfTranslationSource['units'][number]
 

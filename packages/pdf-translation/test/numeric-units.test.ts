@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   pdfTranslationMissingNumericUnits as missing,
   pdfTranslationNumericUnitLiterals as literals
-} from '../src/numeric-units.js'
+} from '../src/translation/numeric-units.js'
 
 describe('numeric unit bindings', () => {
   it.each([
@@ -135,6 +135,7 @@ describe('numeric unit bindings', () => {
     ['5 mg and 10 mg', '5 en 10 milligrammen'],
     ['5–10 mg', '5 tot 10 milligrammen'],
     ['5 mg/L', '5 milligrammi per litro'],
+    ['5 mg/mL', '5 mg\t /\t mL'],
     ['5 mg/L', '5 miligramas por litro'],
     ['5 mg/L', '5 मिलीग्राम प्रति लीटर'],
     ['5 mg/L', '5 مليغرام لكل لتر'],

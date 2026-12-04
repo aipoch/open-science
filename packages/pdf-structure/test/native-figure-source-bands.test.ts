@@ -5,7 +5,7 @@ import { resolve } from './paths'
 import { readPdfFixture } from './read-fixture'
 
 const { associateFigures, associatePreviousPageRasterFigure, recoverIsolatedNativeVectorBand } =
-  await import(pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href)
+  await import(pathToFileURL(resolve('resources/figure/association.mjs')).href)
 type Rect = number[]
 type Caption = { page: number; lines: string[]; rect: Rect }
 type Line = { text: string; x: number; y: number; width: number; height: number; fontSize: number }

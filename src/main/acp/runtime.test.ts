@@ -119,15 +119,25 @@ import {
 } from '../../shared/session-persistence'
 import { SessionPersistenceCoordinator } from '../session-persistence/coordinator'
 import { SessionRepository } from '../session-persistence/repository'
-import { initDataRoot } from '../storage-root'
+import { initDataRoot, resolveDataRoot } from '../storage-root'
+import { composeApplicationRuntime } from '../application-runtime'
+import { composeBackgroundResults } from '../composition/background-results'
+
 import { HeadlessTaskApi } from '../web-service/task-api'
-import type { ActivePlanProjection } from '../../shared/session-plan/contract'
+import { createPlanDocumentV1, type ActivePlanProjection } from '../../shared/session-plan/contract'
 import { UploadRepository } from '../uploads/repository'
 import { stageUploadFixtures } from '../uploads/repository.test-utils'
 import { MAX_INLINE_IMAGE_TOTAL_BASE64_BYTES } from '../uploads/attachment-media'
 import { ConversationSkillImporter, SkillImportApprovalBroker } from '../skills/conversation-import'
 import type { PermissionGrantRegistry } from '../permission-grants/registry'
-import { createProjectDbClient, migrateApplicationDatabase } from '../projects/prisma-client'
+import {
+  createProjectDbClient,
+  disconnectProjectDbClient,
+  getProjectDbClient,
+  migrateApplicationDatabase
+} from '../projects/prisma-client'
+import { ComputeJobRepository } from '../compute/job-repository'
+import { toJobSummary } from '../compute/job-notifier'
 import { NotebookLocalRpcServer } from '../notebook/local-rpc-server'
 import { healthyNotebookMemoryPolicy } from '../notebook/memory-policy.test-support'
 import {
@@ -1574,6 +1584,87 @@ describe('completed coordinator process release', () => {
     }
   })
 
+  it.each(['same context', 'other runtime', 'other provider Session', 'history replay'] as const)(
+    'scopes successive Main sends after native OpenCode reconnects with %s',
+    async (transition) => {
+      const processes: FakeAgentProcess[] = []
+      const agents: ReturnType<typeof startFakeAgent>[] = []
+      const coordinator = new AcpRuntimeCoordinator(
+        (callbacks) =>
+          new AcpRuntime({
+            appVersion: 'test',
+            defaultCwd: '/workspace',
+            callbacks,
+            resolveBackend: () => {
+              const process = new FakeAgentProcess()
+              processes.push(process)
+              agents.push(startFakeAgent(process, [`opencode-session-${processes.length}`]))
+              return {
+                framework: { ...opencodeFramework, spawn: () => asAgentProcess(process) },
+                executablePath: '/bin/opencode',
+                env: {}
+              }
+            }
+          }),
+        {},
+        '/workspace'
+      )
+      const cwd = '/workspace'
+      const agentTarget = {
+        frameworkId: 'opencode',
+        providerId: 'test-provider',
+        reasoningEffort: 'medium'
+      } as const
+      try {
+        const { sessionId, providerSessionId } = await coordinator.createSession({
+          cwd,
+          agentTarget
+        })
+        for (const [index, text] of ['First task', 'Second task', 'Third task'].entries()) {
+          const targetProviderSessionId =
+            transition === 'other provider Session' && index === 1
+              ? 'another-provider-session'
+              : providerSessionId
+          if (index > 0) {
+            const resumed = await coordinator.resumeSession({
+              sessionId,
+              providerSessionId: targetProviderSessionId,
+              cwd,
+              agentTarget:
+                transition === 'other runtime' && index === 1
+                  ? { ...agentTarget, model: 'other-model' }
+                  : agentTarget
+            })
+            expect(resumed.providerSessionId).toBe(targetProviderSessionId)
+            expect(resumed.contextReset).not.toBe(true)
+            expect(agents[index].newSessions).toHaveLength(0)
+            expect(agents[index].resumedSessions).toMatchObject([
+              { sessionId: targetProviderSessionId }
+            ])
+          }
+          await coordinator.sendPrompt({
+            sessionId,
+            text,
+            ...(transition === 'history replay' && index === 1
+              ? { historyPreamble: 'Earlier conversation' }
+              : {})
+          })
+          expect(agents[index].prompts).toMatchObject([
+            { sessionId: targetProviderSessionId, text: expect.stringContaining(text) }
+          ])
+          await vi.waitFor(() => expect(processes[index].killed).toBe(true))
+          expect(coordinator.getSnapshot().sessionIds).not.toContain(sessionId)
+        }
+        const requiresRevocation = transition !== 'same context'
+        expect(
+          agents.map(({ prompts }) => prompts[0].text.includes('<open_science_main_agent_scope>'))
+        ).toEqual([false, requiresRevocation, requiresRevocation])
+      } finally {
+        await coordinator.shutdownForQuit()
+      }
+    }
+  )
+
   it.each([
     ['Claude Code', claudeCodeFramework, 'claude-anthropic'],
     ['OpenCode', opencodeFramework, 'opencode-openai'],
@@ -1666,6 +1757,10 @@ describe('completed coordinator process release', () => {
         })
         await vi.waitFor(() => expect(processes[1].killed).toBe(true))
         expect(agents[1].prompts).toHaveLength(1)
+        expect(agents[0].prompts[0].text).not.toContain('<open_science_main_agent_scope>')
+        expect(agents[1].prompts[0].text.includes('<open_science_main_agent_scope>')).toBe(
+          resumed.contextReset === true
+        )
         if (resumed.contextReset)
           expect(JSON.stringify(agents[1].prompts)).toContain('First task persisted transcript')
       } finally {
@@ -14452,7 +14547,7 @@ describe('ACP runtime session management', () => {
     expect(fakeAgent.prompts).toHaveLength(0)
   })
 
-  it('keeps backend-persistent Codex guidance out while adding current turn scope', async () => {
+  it('keeps backend-persistent guidance and Main scope out of fresh Codex turns', async () => {
     const process = new FakeAgentProcess()
     const fakeAgent = startFakeAgent(process, ['codex-session'], {
       modes: {
@@ -14484,10 +14579,13 @@ describe('ACP runtime session management', () => {
       expect.arrayContaining([expect.stringContaining('open_science_large_file_instructions')])
     )
     expect(fakeAgent.prompts.map(({ text }) => text)).toEqual([
-      expect.stringMatching(/Current agent: Main Agent\.[\s\S]+search PubMed$/),
-      expect.stringMatching(/Current agent: Main Agent\.[\s\S]+summarize the results$/)
+      expect.stringMatching(/search PubMed$/),
+      expect.stringMatching(/summarize the results$/)
     ])
-    expect(fakeAgent.prompts.every(({ text }) => !text.includes(persistentInstructions))).toBe(true)
+    for (const { text } of fakeAgent.prompts) {
+      expect(text).not.toContain(persistentInstructions)
+      expect(text).not.toContain('<open_science_main_agent_scope>')
+    }
   })
 
   it('initializes directory notice baselines on create and resume before the first user send', async () => {
@@ -14613,7 +14711,7 @@ describe('ACP runtime session management', () => {
     })
   })
 
-  it('keeps backend-persistent OpenCode guidance out while adding current turn scope', async () => {
+  it('keeps OpenCode Main scope out after reselecting the same fresh attachment', async () => {
     const process = new FakeAgentProcess()
     const fakeAgent = startFakeAgent(process, ['oc-session'])
     let resolvedContext: { forcedSkillIds: string[]; systemPromptAppends?: string[] } | undefined
@@ -14628,24 +14726,50 @@ describe('ACP runtime session management', () => {
           env: {},
           persistentSystemPrompt: 'Stable OpenCode instructions.'
         }
+      },
+      skills: {
+        needForceLoad: async (ids) => ids.filter((id) => id === 'mcp-disabled'),
+        namesForIds: async (ids) => ids
       }
     })
 
     const session = await runtime.createSession({ cwd: '/workspace' })
-    await runtime.sendPrompt({ sessionId: session.sessionId, text: 'hello opencode' })
-    await runtime.sendPrompt({ sessionId: session.sessionId, text: 'continue' })
+    await runtime.sendPrompt({
+      sessionId: session.sessionId,
+      text: 'hello opencode',
+      forcedSkillIds: ['mcp-enabled']
+    })
+    await expect(
+      runtime.sendPrompt({
+        sessionId: session.sessionId,
+        text: 'forged connector selection',
+        forcedSkillIds: ['mcp-disabled']
+      })
+    ).rejects.toThrow('Skill "mcp-disabled" is not available to Main Agent.')
+    await runtime.resumeSession({ sessionId: session.sessionId, cwd: '/workspace' })
+    const fallbackHistory = 'Only replay this after a provider context reset.'
+    await runtime.sendPrompt({
+      sessionId: session.sessionId,
+      text: 'continue',
+      resumeFallback: { historyPreamble: fallbackHistory }
+    })
 
     expect(fakeAgent.newSessions[0]._meta).toBeUndefined()
+    expect(fakeAgent.resumedSessions).toHaveLength(0)
     expect(resolvedContext?.systemPromptAppends).toEqual(
       expect.arrayContaining([expect.stringContaining('open_science_large_file_instructions')])
     )
     expect(fakeAgent.prompts.map(({ text }) => text)).toEqual([
-      expect.stringMatching(/Current agent: Main Agent\.[\s\S]+hello opencode$/),
-      expect.stringMatching(/Current agent: Main Agent\.[\s\S]+continue$/)
+      expect.stringMatching(
+        /Use the following skill\(s\) for this task: mcp-enabled\.[\s\S]+hello opencode$/
+      ),
+      expect.stringMatching(/continue$/)
     ])
-    expect(
-      fakeAgent.prompts.every(({ text }) => !text.includes('Stable OpenCode instructions.'))
-    ).toBe(true)
+    for (const { text } of fakeAgent.prompts) {
+      expect(text).not.toContain('Stable OpenCode instructions.')
+      expect(text).not.toContain(fallbackHistory)
+      expect(text).not.toContain('<open_science_main_agent_scope>')
+    }
   })
 
   it('waits for session-scoped MCP capability readiness before creating the agent session', async () => {
@@ -27081,6 +27205,7 @@ describe('ACP runtime session management', () => {
       {
         getSnapshot: () => runtime.getSnapshot(),
         resumeSession: (request) => runtime.resumeSession(request),
+        resetSessionContext: (request) => runtime.resetSessionContext(request),
         setPermissionProfile: (request) => runtime.setPermissionProfile(request),
         setMemoryEnabled: (sessionId, enabled) => runtime.setMemoryEnabled(sessionId, enabled),
         sendPrompt: (request) => runtime.sendPrompt(request),
@@ -27955,6 +28080,7 @@ describe('ACP runtime session management', () => {
           captureNotebookTaskIntent: (request) => runtime.captureNotebookTaskIntent(request),
           getSnapshot: () => runtime.getSnapshot(),
           resumeSession: (request) => runtime.resumeSession(request),
+          resetSessionContext: (request) => runtime.resetSessionContext(request),
           setPermissionProfile: (request) => runtime.setPermissionProfile(request),
           setMemoryEnabled: (sessionId, enabled) => runtime.setMemoryEnabled(sessionId, enabled),
           sendPrompt: (request) => runtime.sendPrompt(request),
@@ -32816,6 +32942,113 @@ describe('Specialist Skill scoping', () => {
     }
   )
 
+  it('retains Main revocation after a Specialist is bound and unbound before the first turn', async () => {
+    const process = new FakeAgentProcess()
+    const agent = startFakeAgent(process, ['unprompted-specialist-session'])
+    const runtime = new AcpRuntime({
+      appVersion: '0.1.0',
+      defaultCwd: '/workspace',
+      spawnAgent: () => asAgentProcess(process),
+      framework: opencodeFramework,
+      resolveSpecialistIdentity: async () => ({ append: '', prefix: 'Specialist identity' }),
+      resolveSpecialistSkills: specialistSkillResolver
+    })
+
+    const { sessionId } = await runtime.createSession({ cwd: '/workspace' })
+    await runtime.switchSpecialist(sessionId, 'sp-1')
+    await runtime.switchSpecialist(sessionId, undefined)
+    await runtime.sendPrompt({ sessionId, text: 'start as Main' })
+
+    expect(agent.prompts).toHaveLength(1)
+    expect(agent.prompts[0].text).toContain('<open_science_main_agent_scope>')
+  })
+
+  it.each(['resume', 'adoption', 'reset'] as const)(
+    'sends Main revocation after provider %s',
+    async (operation) => {
+      const process = new FakeAgentProcess()
+      const agent = startFakeAgent(process, ['initial-provider', 'replacement-provider'], {
+        supportsResume: operation !== 'adoption'
+      })
+      const runtime = new AcpRuntime({
+        appVersion: '0.1.0',
+        defaultCwd: '/workspace',
+        spawnAgent: () => asAgentProcess(process),
+        framework: opencodeFramework
+      })
+
+      const cwd = '/workspace'
+      const sessionId =
+        operation === 'reset' ? (await runtime.createSession({ cwd })).sessionId : 'stored-session'
+      const session =
+        operation === 'reset'
+          ? await runtime.resetSessionContext({ sessionId, cwd })
+          : await runtime.resumeSession({ sessionId, cwd })
+      expect(session.contextReset === true).toBe(operation !== 'resume')
+      await runtime.sendPrompt({ sessionId, text: 'continue as Main' })
+
+      expect(agent.prompts).toEqual([
+        {
+          sessionId: session.providerSessionId,
+          text: expect.stringContaining('<open_science_main_agent_scope>')
+        }
+      ])
+    }
+  )
+
+  it.each(['text', 'images', 'attachments', 'reset marker'] as const)(
+    'retains Main revocation after admitting history via %s',
+    async (replay) => {
+      const process = new FakeAgentProcess()
+      const agent = startFakeAgent(process, ['main-replay-session'])
+      const repository =
+        replay === 'attachments' ? new UploadRepository(await createTemporaryRoot()) : undefined
+      const historyAttachments = repository
+        ? await stageUploadFixtures(repository, {
+            files: [
+              {
+                name: 'history.txt',
+                mimeType: 'text/plain',
+                content: Buffer.from('history upload').toString('base64')
+              }
+            ]
+          })
+        : undefined
+      const runtime = new AcpRuntime({
+        appVersion: '0.1.0',
+        defaultCwd: '/workspace',
+        spawnAgent: () => asAgentProcess(process),
+        framework: opencodeFramework,
+        ...(repository ? { uploads: { repository } } : {})
+      })
+
+      const { sessionId } = await runtime.createSession({ cwd: '/workspace' })
+      await runtime.sendPrompt({
+        sessionId,
+        text: 'restore context',
+        historyPreamble: replay === 'text' ? 'Prior conversation' : undefined,
+        historyImages:
+          replay === 'images'
+            ? [
+                {
+                  mimeType: 'image/png',
+                  data: imageBytes.toString('base64'),
+                  byteLength: imageBytes.length
+                }
+              ]
+            : undefined,
+        historyAttachments,
+        contextReset: replay === 'reset marker'
+      })
+      await runtime.sendPrompt({ sessionId, text: 'continue as Main' })
+
+      expect(agent.prompts).toHaveLength(2)
+      for (const { text } of agent.prompts) {
+        expect(text).toContain('<open_science_main_agent_scope>')
+      }
+    }
+  )
+
   it.each(['user', 'application', 'continuation'] as const)(
     'requires recovery before %s prompting after a writer close timeout',
     async (route) => {
@@ -33864,6 +34097,7 @@ it.each([
   'task',
   'task-relay',
   'task-invalid-runtime',
+  'plan-feedback',
   'schedule',
   'schedule-without-origin'
 ] as const)(
@@ -33932,12 +34166,31 @@ it.each([
       beforePrompt.push(await call('state'), await call('executeControl'))
     }
     let promptResult: string | undefined
+    let stopApprovedPlan: ReturnType<typeof createDeferred<PromptResponse>> | undefined
+    const planRepository = entry === 'plan-feedback' ? new SessionRepository(root) : undefined
+    const planSessions =
+      planRepository &&
+      new SessionPersistenceCoordinator(planRepository, {
+        syncSession: async () => [],
+        softDeleteSession: async () => 'deleted',
+        restoreSession: async () => undefined,
+        softDeleteProject: async () => 'deleted',
+        reconcileActiveSessions: async () => undefined,
+        reconcileProjectSessions: async () => undefined,
+        markReconciliationIncomplete: () => undefined
+      })
     const agent = startFakeAgent(child, [scope.sessionId], {
       supportsResume: true,
       onNewSession: bootstrap,
       onResumeRequest: bootstrap,
-      onPrompt: async () => {
+      onPrompt: async ({ text }) => {
+        if (
+          entry === 'plan-feedback' &&
+          text.includes('The user provided review feedback for the pending Session Plan.')
+        )
+          return
         promptResult = await call('executeControl')
+        return stopApprovedPlan?.promise
       }
     })
     const runtime = new AcpRuntime({
@@ -33948,6 +34201,27 @@ it.each([
         executablePath: '/agent',
         env: {}
       }),
+      ...(planSessions
+        ? {
+            artifacts: {
+              configRoot: root,
+              dataRoot: root,
+              projectId: scope.projectId,
+              mcpEntryPath: '/app/main.js',
+              managedFileVersions: {
+                openLatest: vi.fn(),
+                openVersion: vi.fn(),
+                openUnpublishedVersion: vi.fn()
+              }
+            },
+            plan: {
+              sessions: planSessions,
+              mcpEntryPath: '/app/main.js',
+              getRpcConnection: async () => ({ endpoint: 'http://127.0.0.1:1', token: 'unused' })
+            },
+            permissionWait: { sessions: planSessions }
+          }
+        : {}),
       notebook: {
         projectId: scope.projectId,
         mcpEntryPath: '/app/main.js',
@@ -33980,6 +34254,143 @@ it.each([
       expect(execute).not.toHaveBeenCalled()
       expect(service.currentExecutionIntent(scope)).toBeUndefined()
 
+      if (entry === 'plan-feedback') {
+        const document = createPlanDocumentV1({
+          task_summary: 'Analyze the data.',
+          phases: [
+            {
+              name: 'Analysis',
+              delegations: [
+                { name: 'Main', steps: [{ title: 'Analyze', description: 'Check the data.' }] }
+              ]
+            }
+          ],
+          desired_outputs: ['Result'],
+          feasibility: { confidence: 'high', rationale: 'Ready.' }
+        })
+        const record = await planRepository!.saveSession(
+          materializeSessionConversationGraph({
+            id: scope.sessionId,
+            projectId: scope.projectId,
+            cwd: root,
+            title: 'Plan',
+            status: 'idle',
+            createdAt: 1,
+            updatedAt: 1,
+            messages: [
+              {
+                id: 'A',
+                role: 'user',
+                content: 'Plan the analysis.',
+                status: 'complete',
+                eventIds: [],
+                createdAt: 1,
+                updatedAt: 1
+              }
+            ],
+            runtimeContext: {
+              version: 1,
+              revision: 1,
+              plan: {
+                artifactId: 'plan',
+                artifactVersionId: 'version-1',
+                originatingPromptMessageId: 'A',
+                artifactChecksum: createHash('sha256')
+                  .update(JSON.stringify(document, null, 2))
+                  .digest('hex'),
+                approval: 'pending',
+                stepStatuses: {},
+                document
+              }
+            }
+          })
+        )
+        const branch = {
+          ...scope,
+          messageBranchId: getActiveConversationContext(record.conversationGraph!, 'A')
+            .messageBranchId
+        }
+        await runtime.sendPrompt(
+          withNotebookUserOperation(
+            {
+              sessionId: scope.sessionId,
+              text: 'Plan the analysis.',
+              provenanceContext: { ...branch, promptMessageId: 'A' }
+            },
+            { assertCurrent: () => undefined }
+          )
+        )
+        const original = service.resolveExecutionIntent(branch, 'A')!
+        const feedback = await runtime.respondSessionPlan({
+          ...scope,
+          feedback: 'Check both cohorts.'
+        })
+        if (!('message' in feedback)) throw new Error('Expected a committed feedback message.')
+        const feedbackId = feedback.message.id
+        expect(feedback.message.responseToMessageId).toBe('A')
+        expect(service.resolveExecutionIntent(branch, feedbackId)).toBe(original)
+        await vi.waitFor(
+          async () => {
+            expect(
+              (await planSessions!.readSessionRuntimeContext(scope.projectId, scope.sessionId)).plan
+                ?.delivery
+            ).toBeUndefined()
+            expect(runtime.getState().promptInFlightSessionIds).not.toContain(scope.sessionId)
+          },
+          { timeout: 5000 }
+        )
+        const run = (
+          text: string,
+          messageBranchId = branch.messageBranchId
+        ): Promise<PromptResponse> =>
+          runtime.sendAppContinuation({
+            sessionId: scope.sessionId,
+            text,
+            suppressUserMessage: true,
+            provenanceContext: {
+              messageBranchId,
+              promptMessageId: feedbackId,
+              messageAncestry: ['A', feedbackId]
+            }
+          })
+        const stopExecution = async (
+          messageBranchId: string,
+          hasAuthority: boolean
+        ): Promise<void> => {
+          stopApprovedPlan = createDeferred<PromptResponse>()
+          promptResult = undefined
+          const execution = run('Execute the approved revision.', messageBranchId)
+          try {
+            await vi.waitFor(() =>
+              expect(promptResult).toContain(
+                hasAuthority ? '"status":"completed"' : 'NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION'
+              )
+            )
+            if (!hasAuthority)
+              await runtime.cancelPrompt({ sessionId: scope.sessionId, userInitiated: false })
+            await runtime.cancelPrompt({ sessionId: scope.sessionId, userInitiated: true })
+          } finally {
+            stopApprovedPlan.resolve({ stopReason: 'cancelled' })
+            stopApprovedPlan = undefined
+            await execution
+          }
+          const stop = runtime
+            .getSnapshot()
+            .events.findLast(
+              (event) => event.kind === 'stop' && event.promptMessageId === feedbackId
+            )
+          expect(stop?.text).toBe('cancelled')
+          expect(stop?.interruptionCause).toBe(hasAuthority ? undefined : 'notebook-authority-lost')
+        }
+        await stopExecution(branch.messageBranchId, true)
+        promptResult = undefined
+        await run('Continue the interrupted turn from where it stopped.')
+        expect(promptResult).toContain('"status":"completed"')
+        expect(service.currentExecutionIntent(scope)).toBe(original)
+        await stopExecution('sibling', false)
+        expect(execute).toHaveBeenCalledTimes(3)
+        return
+      }
       if (entry === 'schedule' || entry === 'schedule-without-origin') {
         const scheduledPrompt = (promptMessageId?: string): Promise<unknown> =>
           runtime.sendApplicationPrompt(
@@ -34034,6 +34445,7 @@ it.each([
             captureNotebookTaskIntent: (request) => runtime.captureNotebookTaskIntent(request),
             getSnapshot: () => runtime.getSnapshot(),
             resumeSession: (request) => runtime.resumeSession(request),
+            resetSessionContext: (request) => runtime.resetSessionContext(request),
             setPermissionProfile: (request) => runtime.setPermissionProfile(request),
             setMemoryEnabled: (sessionId, enabled) => runtime.setMemoryEnabled(sessionId, enabled),
             sendPrompt: (request) => runtime.sendPrompt(request),
@@ -34166,53 +34578,63 @@ it.each([
           expect(execute).toHaveBeenCalledTimes(2)
           return
         }
-        await expect(
+        const sendMessage = (
+          promptMessageId: string,
+          messageBranchId: string,
+          refusalId = stopped.refusalId!
+        ): Promise<PromptResponse> =>
           runtime.sendPrompt(
             withNotebookUserOperation(
               {
                 sessionId: scope.sessionId,
-                text: 'Continue on a different branch.',
-                provenanceContext: { promptMessageId: 'wrong-branch', messageBranchId: 'other' }
+                text: 'Try the analysis with a smaller dataset.',
+                notebookSubmission: { refusalId, sessionId: scope.sessionId, messageBranchId },
+                provenanceContext: { promptMessageId, messageBranchId }
               },
-              {
-                projectId: scope.projectId,
-                refusalId: stopped.refusalId,
-                assertCurrent: () => undefined
-              }
+              { assertCurrent: () => undefined }
             )
           )
-        ).rejects.toThrow('Notebook refusal changed')
+        await sendMessage('wrong-branch', 'other')
+        expect(promptResult).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
         expect(service.currentExecutionIntent(scope)).toBe(stopped)
-        await runtime.sendPrompt(
-          withNotebookUserOperation(
-            {
-              sessionId: scope.sessionId,
-              text: 'Explicitly continue a new Notebook execution.',
-              provenanceContext: {
-                promptMessageId: 'continue-task',
-                messageBranchId: 'task-branch'
-              }
-            },
-            {
-              projectId: scope.projectId,
-              refusalId: stopped.refusalId,
-              assertCurrent: () => undefined
-            }
-          )
-        )
+        await sendMessage('new-user-message', 'task-branch')
         expect(promptResult).toContain('"status":"completed"')
         expect(execute).toHaveBeenCalledTimes(2)
-        await expect(
-          service.inspectTaskExecution({ ...scope, promptMessageId: 'continue-task' })
-        ).resolves.toMatchObject({
-          continuedFromRefusalId: stopped.refusalId,
-          promptMessageId: 'continue-task',
-          messageBranchId: 'task-branch'
-        })
+        await sendMessage('queued-on-other-branch', 'other', 'older-observed-refusal')
+        expect(promptResult).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+        await sendMessage('fresh-on-other-branch', 'other')
+        expect(promptResult).toContain('"status":"completed"')
+        expect(execute).toHaveBeenCalledTimes(3)
+        await sendMessage('back-on-task-branch', 'task-branch')
+        expect(promptResult).toContain('"status":"completed"')
+        expect(execute).toHaveBeenCalledTimes(4)
+        const resumed = service.currentExecutionIntent(scope)!
         await task.prompt(acceptedTask)
         expect(service.currentExecutionIntent(scope)).toBe(stopped)
         expect(promptResult).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
-        expect(execute).toHaveBeenCalledTimes(2)
+        expect(execute).toHaveBeenCalledTimes(4)
+        const oldRefusalId = stopped.refusalId
+        service.blockExecutionIntents(scope)
+        expect(stopped.refusalId).toBe(oldRefusalId)
+        expect(stopped.latestRefusal).toBe(resumed)
+        expect(service.getProjectActivity(scope).executionRefusals).toEqual([
+          expect.objectContaining({ refusalId: resumed.refusalId })
+        ])
+        await sendMessage('queued-before-manual-stop', 'task-branch', oldRefusalId)
+        expect(promptResult).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+        await sendMessage('after-manual-stop', 'task-branch', resumed.refusalId)
+        expect(promptResult).toContain('"status":"completed"')
+        expect(execute).toHaveBeenCalledTimes(5)
+        const reproduction = service.createExecutionIntent({ ...scope, source: 'reproduction' })
+        const reproductionRefusalId = reproduction.block('pressured')
+        await sendMessage('before-reproduction-retry', 'task-branch', reproductionRefusalId)
+        expect(promptResult).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+        service.createExecutionIntent({ ...scope, source: 'reproduction' }).commitUserExecution()
+        await sendMessage('queued-before-reproduction-refusal', 'task-branch', stopped.refusalId)
+        expect(promptResult).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+        await sendMessage('after-reproduction-retry', 'task-branch', reproductionRefusalId)
+        expect(promptResult).toContain('"status":"completed"')
+        expect(execute).toHaveBeenCalledTimes(6)
         return
       } else
         await runtime.sendPrompt(
@@ -34237,7 +34659,7 @@ it.each([
   }
 )
 
-it.each(['Stop', 'caller revocation', 'refusal replacement'] as const)(
+it.each(['Stop', 'caller revocation', 'refusal replacement', 'a newer refusal'] as const)(
   'does not consume a Notebook memory refusal when %s wins during the durable write',
   async (change) => {
     const child = new FakeAgentProcess()
@@ -34300,15 +34722,23 @@ it.each(['Stop', 'caller revocation', 'refusal replacement'] as const)(
         messageBranchId: provenanceContext.messageBranchId
       }
       const refused = intents.create(scope)
-      const refusalId = refused.block('memory', async () => undefined)
+      refused.block('memory')
+      const current = change === 'a newer refusal' ? intents.create(scope) : refused
       let callerCurrent = true
       const starting = runtime.startPrompt(
         withNotebookUserOperation(
-          { sessionId, text: 'Continue the blocked Notebook work.', provenanceContext },
+          {
+            sessionId,
+            text: 'Continue the blocked Notebook work.',
+            provenanceContext,
+            notebookSubmission: {
+              refusalId: refused.refusalId!,
+              sessionId,
+              messageBranchId: scope.messageBranchId
+            }
+          },
           {
             projectId: scope.projectId,
-            refusalId,
-            desktopContinuation: true,
             assertCurrent: () => {
               if (!callerCurrent) throw new Error('Notebook caller is no longer current')
             }
@@ -34320,9 +34750,10 @@ it.each(['Stop', 'caller revocation', 'refusal replacement'] as const)(
         (error: Error) => error.message
       )
       await Promise.race([writeStarted.promise, starting])
-      let expected = refused
+      let expected = current
       if (change === 'Stop') await runtime.cancelPrompt({ sessionId, userInitiated: true })
       else if (change === 'caller revocation') callerCurrent = false
+      else if (change === 'a newer refusal') current.block('memory')
       else expected = intents.create(scope)
       finishWrite.resolve()
       expect(await admission).not.toBe('accepted')
@@ -34332,7 +34763,7 @@ it.each(['Stop', 'caller revocation', 'refusal replacement'] as const)(
       )
       expect(onPromptStarted).not.toHaveBeenCalled()
       expect(provider.prompts).toEqual([])
-      expect(refused.hasClaimedContinuation).toBe(false)
+      expect(refused.refusalWasContinued).toBe(false)
       expect(intents.current(scope)).toBe(expected)
     } finally {
       finishWrite.resolve()
@@ -34362,7 +34793,6 @@ it('pins each trusted Notebook user intent before provider dispatch and keeps re
   })
   let pressured = false
   const forcedSamples: boolean[] = []
-  let refusalId: string | undefined
   const healthy = healthyNotebookMemoryPolicy()
   const service = new NotebookRuntimeService({
     configRoot: root,
@@ -34389,11 +34819,6 @@ it('pins each trusted Notebook user intent before provider dispatch and keeps re
               reason: { code: 'low-memory' }
             }
           : healthy.currentState()
-    },
-    callbacks: {
-      onMemoryPolicyRejected: (context) => {
-        refusalId = context.refusalId
-      }
     }
   })
   const rpc = new NotebookLocalRpcServer(service, { transport: 'tcp' })
@@ -34468,38 +34893,22 @@ it('pins each trusted Notebook user intent before provider dispatch and keeps re
       )
       return response.text()
     }
+    const observedSubmission = (): NonNullable<AcpPromptRequest['notebookSubmission']> => ({
+      refusalId: service.currentExecutionIntent({
+        projectId: 'project',
+        sessionId: session.sessionId
+      })!.latestRefusal!.refusalId!,
+      sessionId: session.sessionId
+    })
     pressured = true
     expect(await run(old)).toContain('NOTEBOOK_MEMORY_PRESSURE')
     expect(forcedSamples).not.toContain(true)
-    const continuedScope = { projectId: 'project', sessionId: session.sessionId }
-    const stopped = service.currentExecutionIntent(continuedScope)!
-    const continueFromDesktop = (): ReturnType<typeof runtime.sendPrompt> =>
-      runtime.sendPrompt(
-        withNotebookUserOperation(
-          {
-            sessionId: session.sessionId,
-            text: 'Continue the blocked Notebook work.',
-            provenanceContext: { promptMessageId: 'desktop-notebook-continuation' }
-          },
-          {
-            projectId: 'project',
-            refusalId: stopped.refusalId,
-            desktopContinuation: true,
-            assertCurrent
-          }
-        )
-      )
-    await expect(continueFromDesktop()).rejects.toThrow('NOTEBOOK_MEMORY_PRESSURE')
-    expect(forcedSamples.at(-1)).toBe(true)
-    expect(agent.prompts).toHaveLength(1)
-    expect(service.currentExecutionIntent(continuedScope)).toBe(stopped)
-    expect(stopped.hasClaimedContinuation).toBe(false)
     pressured = false
     await runtime.sendPrompt(
       withNotebookUserOperation(
         {
           sessionId: session.sessionId,
-          text: 'Explain the refusal.',
+          text: 'Queued before the refusal.',
           provenanceContext: { promptMessageId: 'user-chat' }
         },
         { assertCurrent }
@@ -34512,6 +34921,7 @@ it('pins each trusted Notebook user intent before provider dispatch and keeps re
         captureNotebookTaskIntent: (request) => runtime.captureNotebookTaskIntent(request),
         getSnapshot: () => runtime.getSnapshot(),
         resumeSession: (request) => runtime.resumeSession(request),
+        resetSessionContext: (request) => runtime.resetSessionContext(request),
         setPermissionProfile: (request) => runtime.setPermissionProfile(request),
         setMemoryEnabled: (sessionId, enabled) => runtime.setMemoryEnabled(sessionId, enabled),
         sendPrompt: (request) => runtime.sendPrompt(request),
@@ -34542,9 +34952,10 @@ it('pins each trusted Notebook user intent before provider dispatch and keeps re
         {
           sessionId: session.sessionId,
           text: 'Continue execution after checking memory.',
+          notebookSubmission: observedSubmission(),
           provenanceContext: { promptMessageId: 'user-two' }
         },
-        { projectId: 'project', refusalId, assertCurrent }
+        { assertCurrent }
       )
     )
     expect(agent.resumedSessions).toHaveLength(3)
@@ -34583,9 +34994,10 @@ it('pins each trusted Notebook user intent before provider dispatch and keeps re
           {
             sessionId: session.sessionId,
             text: 'Start a new execution context.',
+            notebookSubmission: observedSubmission(),
             provenanceContext: { promptMessageId: 'failed-user-three' }
           },
-          { projectId: 'project', refusalId: oldIntent.refusalId, assertCurrent }
+          { assertCurrent }
         )
       )
     ).rejects.toThrow('Internal error')
@@ -34601,9 +35013,10 @@ it('pins each trusted Notebook user intent before provider dispatch and keeps re
         {
           sessionId: session.sessionId,
           text: 'Continue with a new execution after the failed preparation.',
+          notebookSubmission: observedSubmission(),
           provenanceContext: { promptMessageId: 'retry-failed-user-three' }
         },
-        { projectId: 'project', refusalId: failedIntent.refusalId, assertCurrent }
+        { assertCurrent }
       )
     )
     // Recovery is immediately usable; neither a reconnect nor the previous credential is needed.
@@ -34628,14 +35041,10 @@ it('pins each trusted Notebook user intent before provider dispatch and keeps re
           {
             sessionId: session.sessionId,
             text: 'Continue with a current human lease.',
+            notebookSubmission: observedSubmission(),
             provenanceContext: { promptMessageId: 'expired-user-four' }
           },
           {
-            projectId: 'project',
-            refusalId: service.currentExecutionIntent({
-              projectId: 'project',
-              sessionId: session.sessionId
-            })!.refusalId,
             assertCurrent: () => {
               if (!leaseCurrent) throw new Error('Human execution lease expired')
             }
@@ -35295,4 +35704,708 @@ it('dispatches a tracked child settlement after the originating prompt has compl
     await runtime.shutdownForQuit()
     await rm(root, { recursive: true, force: true })
   }
+})
+
+describe('background result delivery Notebook execution', () => {
+  type TurnContext = ReturnType<typeof getActiveConversationContext>
+
+  // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
+  async function setup() {
+    const previousDataRoot = resolveDataRoot()
+    const cwd = await mkdtemp(join(tmpdir(), 'acp-background-result-execution-'))
+    vi.stubEnv('OPEN_SCIENCE_CONFIG_ROOT', cwd)
+    initDataRoot(cwd)
+    const projectId = 'project'
+    const repository = new SessionRepository(cwd, {
+      hasLiveRuntimeSession: () => true,
+      hasActiveRuntimePrompt: () => true
+    })
+    const persistence = new SessionPersistenceCoordinator(repository, {
+      syncSession: async () => [],
+      softDeleteSession: async () => 'deleted',
+      restoreSession: async () => undefined,
+      softDeleteProject: async () => 'deleted',
+      reconcileActiveSessions: async () => undefined,
+      reconcileProjectSessions: async () => undefined,
+      markReconciliationIncomplete: () => undefined
+    })
+    const sessions = new RuntimeSessionOwner({
+      loadSession: ({ projectId, sessionId }) =>
+        persistence.loadSessionForContinuation(projectId, sessionId),
+      mutateSession: (scope, mutate) => persistence.mutateRuntimeSession(scope, mutate),
+      finalizeArtifacts: async () => []
+    })
+    const child = new FakeAgentProcess()
+    let onPrompt: ((text: string) => Promise<void>) | undefined
+    let beforeNextResume: (() => Promise<void>) | undefined
+    let beforeNextConnection: (() => Promise<void>) | undefined
+    const provider = startFakeAgent(child, ['background-results-provider'], {
+      supportsResume: true,
+      onResume: async () => {
+        const callback = beforeNextResume
+        beforeNextResume = undefined
+        await callback?.()
+      },
+      onPrompt: async ({ text }) => {
+        await onPrompt?.(text)
+        return { stopReason: 'end_turn' }
+      }
+    })
+    const execute = vi.fn(async () => ({
+      status: 'completed' as const,
+      stdout: 'plot generated',
+      stderr: '',
+      traceback: '',
+      cwdAfter: cwd,
+      outputs: [],
+      kernelDispatched: true
+    }))
+    const service = new NotebookRuntimeService({
+      configRoot: cwd,
+      dataRoot: cwd,
+      projectId,
+      memoryPolicy: healthyNotebookMemoryPolicy(),
+      executorFactory: () => ({ execute, shutdown: async () => ({ reaped: true }) }),
+      onBackgroundRunTerminal: async (source) => {
+        await results.interfaces.backgroundResultDelivery.enqueue(source)
+      }
+    })
+    const rpc = new NotebookLocalRpcServer(service, { transport: 'tcp' })
+    let connection: Awaited<ReturnType<typeof rpc.issueSessionConnection>>
+    const runtime = new AcpRuntime({
+      appVersion: 'test',
+      defaultCwd: cwd,
+      resolveBackend: () => ({
+        framework: { ...claudeCodeFramework, spawn: () => asAgentProcess(child) },
+        executablePath: '/agent',
+        env: {}
+      }),
+      artifacts: { configRoot: cwd, dataRoot: cwd, projectId, mcpEntryPath: '/app/main.js' },
+      runtimeSessions: sessions,
+      callbacks: { onEvent: (event) => sessions.accept(event) },
+      notebook: {
+        projectId,
+        mcpEntryPath: '/app/main.js',
+        createExecutionIntent: (scope) => service.createExecutionIntent(scope),
+        currentExecutionIntent: (scope) => service.currentExecutionIntent(scope),
+        rememberExecutionIntent: (scope, id, intent) =>
+          service.rememberExecutionIntent(scope, id, intent),
+        resolveExecutionIntent: (scope, id) => service.resolveExecutionIntent(scope, id),
+        registerSessionAlias: (alias, id) => rpc.registerSessionAlias(alias, id),
+        releaseSessionCapabilities: (id, tokens) =>
+          rpc.releaseSessionCapabilitiesIfOwned(id, tokens),
+        setArtifactTurnBinding: (id, binding) => rpc.setArtifactTurnBinding(id, binding),
+        clearArtifactTurnBinding: (id, owner) => rpc.clearArtifactTurnBinding(id, owner),
+        getRpcConnection: async ({
+          sessionId,
+          projectId,
+          memoryTools,
+          executionIntent,
+          preserveSessionIntent
+        }) => {
+          const callback = beforeNextConnection
+          beforeNextConnection = undefined
+          await callback?.()
+          connection = await rpc.issueSessionConnection(
+            sessionId,
+            projectId,
+            `root-frame-${sessionId}`,
+            memoryTools,
+            executionIntent,
+            { preserveSessionIntent, dispatchScoped: true }
+          )
+          return connection
+        }
+      }
+    })
+    const jobs = new ComputeJobRepository(() => getProjectDbClient(cwd))
+    const results = await composeApplicationRuntime((modules) =>
+      composeBackgroundResults({
+        modules,
+        applicationEvents: { publish: () => undefined },
+        runtimeRef: { current: runtime },
+        resolveSessionAgentTarget: async () => undefined,
+        getSessionRepository: () => repository,
+        getSessionPersistenceCoordinator: () => persistence,
+        getNotebookCommands: () => service,
+        getJobRepository: () => jobs,
+        getHostRepository: () => ({ get: async () => null })
+      } as unknown as Parameters<typeof composeBackgroundResults>[0])
+    )
+    results.interfaces.markNotebookResultAuthorityReady()
+    const { sessionId } = await runtime.createSession({ cwd, projectId })
+    const scope = { projectId, sessionId, workspaceCwd: cwd }
+    await repository.saveSession(
+      materializeSessionConversationGraph({
+        id: sessionId,
+        projectId,
+        title: 'Plot analysis',
+        cwd,
+        status: 'idle',
+        agentFrameworkId: 'claude-code',
+        messages: [],
+        filesRevision: 0,
+        createdAt: 1,
+        updatedAt: 1
+      })
+    )
+    const persistUserPrompt = async (
+      id: string,
+      text: string,
+      active = false
+    ): Promise<TurnContext> => {
+      const session = await persistence.loadSessionForContinuation(projectId, sessionId)
+      const provenanceContext = getActiveConversationContext(session.conversationGraph!, id)
+      const now = Date.now()
+      await repository.saveSession(
+        materializeSessionConversationGraph({
+          ...session,
+          ...(active
+            ? { status: 'running', activeRun: { promptMessageId: id, startedAt: now } }
+            : {}),
+          messages: [
+            ...session.messages,
+            {
+              id,
+              role: 'user',
+              content: text,
+              status: 'complete',
+              eventIds: [],
+              createdAt: now,
+              updatedAt: now
+            }
+          ]
+        })
+      )
+      return provenanceContext
+    }
+    const sendUser = async (
+      id: string,
+      text: string,
+      options: {
+        run?: () => Promise<void>
+        refusalId?: string
+      } = {}
+    ): Promise<TurnContext> => {
+      const provenanceContext = await persistUserPrompt(id, text, true)
+      const previousOnPrompt = onPrompt
+      if (options.run) {
+        onPrompt = async (prompt) => {
+          if (prompt.includes(text)) await options.run?.()
+          else await previousOnPrompt?.(prompt)
+        }
+      }
+      try {
+        await runtime.sendPrompt(
+          withNotebookUserOperation(
+            {
+              sessionId,
+              text,
+              provenanceContext,
+              ...(options.refusalId
+                ? {
+                    notebookSubmission: {
+                      sessionId,
+                      messageBranchId: provenanceContext.messageBranchId,
+                      refusalId: options.refusalId
+                    }
+                  }
+                : {})
+            },
+            { assertCurrent: () => undefined }
+          )
+        )
+      } finally {
+        onPrompt = previousOnPrompt
+      }
+      return provenanceContext
+    }
+    const rpcCall = async (
+      method: 'execute' | 'executeControl' | 'state',
+      params: Record<string, unknown>
+    ): Promise<string> => {
+      const reply = await fetchLocalRpc(
+        connection,
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${connection.token}`,
+            'content-type': 'application/json'
+          },
+          body: JSON.stringify({
+            method,
+            params: { sessionId, workspaceCwd: cwd, ...params }
+          })
+        },
+        'background result execution'
+      )
+      return reply.text()
+    }
+    const executeRpc = (cellId: string, options: Record<string, unknown> = {}): Promise<string> =>
+      rpcCall('execute', { language: 'r', code: 'print(1)', cellId, ...options })
+    const waitForDelivery = async (...sourceIds: string[]): Promise<void> => {
+      results.interfaces.markComputeResultAuthorityReady()
+      await vi.waitFor(
+        () => {
+          expect(
+            provider.prompts.some(
+              ({ text }) =>
+                text.includes('Background execution outcomes') &&
+                sourceIds.every((id) => text.includes(id))
+            )
+          ).toBe(true)
+          expect(runtime.getState().promptInFlightSessionIds).not.toContain(sessionId)
+        },
+        { timeout: 5000 }
+      )
+    }
+    const waitForNotebookDelivery = async (runId: string): Promise<void> => {
+      // RPC returns a receipt at admission. Start watching for delivery after the
+      // background work has persisted its terminal result and enqueued notification.
+      await service.waitForBackgroundRun(runId)
+      await waitForDelivery(runId)
+    }
+    const deliverComputeJob = async (producerRunId: string): Promise<void> => {
+      const job = await jobs.create({
+        projectId,
+        sessionId,
+        id: 'remote-plot',
+        providerId: 'ssh:test',
+        shape: 'direct_ssh',
+        intent: 'Plot',
+        command: 'true',
+        commandHash: 'test',
+        initialStatus: 'queued',
+        producerRunId,
+        allowUnencryptedPersistence: true
+      })
+      const adapter = results.interfaces.computeJobResultDelivery
+      await adapter.observeJob(await toJobSummary(job, 'Test Host', cwd))
+      const completed = await jobs.update(job.job_id, {
+        status: 'success',
+        notifiedAt: new Date(),
+        harvestedAt: new Date(),
+        exitCode: 0
+      })
+      await adapter.observeNotification(await toJobSummary(completed, 'Test Host', cwd))
+      await waitForDelivery(job.job_id)
+    }
+
+    const enqueueRun = async (cellId: string, provenanceContext?: TurnContext): Promise<string> => {
+      const run = await service.executeBackground({
+        ...scope,
+        cellId,
+        language: 'r',
+        code: 'print(1)',
+        source: 'agent',
+        background: true,
+        provenanceContext
+      })
+      await service.waitForBackgroundRun(run.runId)
+      return run.runId
+    }
+    return {
+      execute,
+      executeRpc,
+      rpcCall,
+      sendUser,
+      persistUserPrompt,
+      enqueueRun,
+      deliverComputeJob,
+      waitForDelivery,
+      waitForBackgroundRun: (runId: string) => service.waitForBackgroundRun(runId),
+      waitForNotebookDelivery,
+      provider,
+      forkAt: async (promptMessageId: string, parentBranchId: string) =>
+        persistence.mutateRuntimeSession(scope, (session) =>
+          applySessionConversationCommands(session, [
+            {
+              id: 'fork-plot',
+              kind: 'fork-message',
+              timestamp: Date.now(),
+              messageId: promptMessageId,
+              parentBranchId,
+              branchId: 'revised-branch'
+            }
+          ])
+        ),
+      stop: () => service.blockExecutionIntents(scope)[0]?.refusalId,
+      refuseCurrentDuringNextResume: () => {
+        beforeNextResume = async () => {
+          const current = service.currentExecutionIntent(scope)
+          expect(current?.scope.promptMessageId).toBe('new-request')
+          const memory = await service.getMemoryPolicy()
+          const sample = vi.spyOn(memory, 'getState').mockResolvedValueOnce({
+            status: 'pressured',
+            source: 'test',
+            executionScope: 'test:host',
+            reason: { code: 'low-memory' }
+          })
+          try {
+            await expect(
+              service
+                .createExecutionAdmission(undefined, undefined, undefined, current)
+                .prepare('submit')
+            ).rejects.toMatchObject({ code: 'NOTEBOOK_MEMORY_PRESSURE' })
+          } finally {
+            sample.mockRestore()
+          }
+        }
+      },
+      currentRefusal: () => service.currentExecutionIntent(scope)?.refusalId,
+      currentPrompt: () => service.currentExecutionIntent(scope)?.scope.promptMessageId,
+      beforeNextNotebookConnection: (callback: () => Promise<void>) => {
+        beforeNextConnection = callback
+      },
+      onResult: (run: () => Promise<void>) => {
+        onPrompt = async (text) => {
+          if (text.includes('Background execution outcomes')) await run()
+        }
+      },
+      close: async () => {
+        await results.dispose()
+        await runtime.shutdownForQuit()
+        await rpc.close()
+        await service.dispose()
+        await disconnectProjectDbClient()
+        vi.unstubAllEnvs()
+        initDataRoot(previousDataRoot)
+        await rm(cwd, { recursive: true, force: true })
+      }
+    }
+  }
+
+  it.each(['r', 'repl'] as const)(
+    'lets a delivered %s Notebook result use the live authority of its recorded prompt',
+    async (language) => {
+      const fixture = await setup()
+      const finishBackground = Promise.withResolvers<void>()
+      let runId: string | undefined
+      if (language === 'r') {
+        const execute = fixture.execute.getMockImplementation()!
+        fixture.execute.mockImplementationOnce(async () => {
+          await finishBackground.promise
+          return execute()
+        })
+      }
+      try {
+        let result: string | undefined
+        fixture.onResult(async () => {
+          result = await fixture.executeRpc('next-plot')
+        })
+        await fixture.sendUser('plot-request', 'Create plots.', {
+          run: async () => {
+            const reply =
+              language === 'r'
+                ? await fixture.executeRpc('first-plot', { background: true })
+                : await fixture.rpcCall('executeControl', {
+                    code: 'console.log("plot")',
+                    background: true
+                  })
+            expect(JSON.parse(reply)).toMatchObject({ result: { runId: expect.any(String) } })
+            runId = JSON.parse(reply).result.runId
+          }
+        })
+        // The admitted R run finishes only after its submitting dispatch has closed.
+        finishBackground.resolve()
+        await fixture.waitForNotebookDelivery(runId!)
+        expect(result).toContain('plot generated')
+        expect(JSON.parse(result!).result).not.toHaveProperty('originMessageId')
+        expect(fixture.execute).toHaveBeenCalledTimes(2)
+      } finally {
+        finishBackground.resolve()
+        if (runId) await fixture.waitForBackgroundRun(runId)
+        await fixture.close()
+      }
+    }
+  )
+
+  it('keeps a result without an origin readable without stopping the next user turn', async () => {
+    const fixture = await setup()
+    try {
+      await fixture.sendUser('plot-request', 'Create plots.')
+      let deniedResult: string | undefined
+      fixture.onResult(async () => {
+        deniedResult = await fixture.executeRpc('delivery-plot')
+      })
+      await fixture.waitForDelivery(await fixture.enqueueRun('unlinked-plot'))
+      expect(deniedResult).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+      expect(fixture.provider.cancelledSessions).toEqual([])
+
+      let followUp: string | undefined
+      await fixture.sendUser('follow-up', 'Create the remaining plots.', {
+        run: async () => {
+          followUp = await fixture.executeRpc('remaining-plot')
+        }
+      })
+      expect(followUp).toContain('plot generated')
+      expect(fixture.execute).toHaveBeenCalledTimes(2)
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  it('lets a delivered Compute result use the live authority of its submitting REPL run', async () => {
+    const fixture = await setup()
+    try {
+      let producerRunId: string | undefined
+      await fixture.sendUser('plot-request', 'Submit a remote job.', {
+        run: async () => {
+          const reply = await fixture.rpcCall('executeControl', {
+            code: 'console.log("Submitted")'
+          })
+          expect(JSON.parse(reply)).toMatchObject({ result: { status: 'completed' } })
+          producerRunId = JSON.parse(reply).result.runId
+        }
+      })
+      expect(producerRunId).toEqual(expect.any(String))
+      let result: string | undefined
+      fixture.onResult(async () => {
+        result = await fixture.executeRpc('summarize-remote-result')
+      })
+      await fixture.deliverComputeJob(producerRunId!)
+      expect(result).toContain('plot generated')
+      expect(fixture.execute).toHaveBeenCalledTimes(2)
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  it('does not attribute a background run to a prompt ID supplied by an RPC caller', async () => {
+    const fixture = await setup()
+    try {
+      const claimedOrigin = await fixture.sendUser('claimed-origin', 'Review the plan.')
+      let runId: string | undefined
+      await fixture.sendUser('actual-origin', 'Create the plot in the background.', {
+        run: async () => {
+          const reply = await fixture.executeRpc('record-actual-origin', {
+            background: true,
+            provenanceContext: claimedOrigin
+          })
+          expect(JSON.parse(reply)).toMatchObject({ result: { runId: expect.any(String) } })
+          runId = JSON.parse(reply).result.runId
+        }
+      })
+      await fixture.waitForNotebookDelivery(runId!)
+      const continuation = fixture.provider.prompts.find(({ text }) => text.includes(runId!))
+      expect(continuation?.text).toContain('"promptMessageId":"actual-origin"')
+      expect(continuation?.text).not.toContain('"promptMessageId":"claimed-origin"')
+      expect(fixture.execute).toHaveBeenCalledOnce()
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  it.each([false, true])(
+    'rejects new execution after its dispatch ends but still allows reads (background: %s)',
+    async (background) => {
+      const fixture = await setup()
+      try {
+        await fixture.sendUser('finished-request', 'Summarize what we know.')
+
+        expect(JSON.parse(await fixture.rpcCall('state', {}))).toHaveProperty('result')
+        const { error, result } = JSON.parse(
+          await fixture.executeRpc('after-dispatch', { background })
+        )
+        if (background && result?.runId) await fixture.waitForBackgroundRun(result.runId)
+        expect(error).toBe('Notebook execution turn ended before request admission.')
+        expect(fixture.execute).not.toHaveBeenCalled()
+      } finally {
+        await fixture.close()
+      }
+    }
+  )
+
+  it('does not reuse an abandoned Notebook preparation for fresh messages on a revised branch', async () => {
+    const fixture = await setup()
+    try {
+      const first = await fixture.sendUser('first', 'Start the analysis.')
+      fixture.beforeNextNotebookConnection(async () => {
+        throw new Error('Notebook connection preparation failed')
+      })
+      await expect(fixture.sendUser('failed', 'Prepare the next analysis.')).rejects.toThrow(
+        'Notebook connection preparation failed'
+      )
+      const refusalId = fixture.currentRefusal()
+      expect(refusalId).toEqual(expect.any(String))
+      await fixture.forkAt(first.promptMessageId, first.messageBranchId)
+      let reply: string | undefined
+      await fixture.sendUser('revised', 'Run the revised analysis.', {
+        refusalId,
+        run: async () => {
+          reply = await fixture.executeRpc('revised')
+        }
+      })
+      expect(JSON.parse(reply!)).toMatchObject({ result: { status: 'completed' } })
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  it('rejects an old credential after the next dispatch installs its Artifact turn', async () => {
+    const fixture = await setup()
+    try {
+      await fixture.sendUser('old-request', 'Create the first plot.')
+      let oldExecution: string | undefined
+      fixture.beforeNextNotebookConnection(async () => {
+        oldExecution = await fixture.executeRpc('late-old-plot', { background: true })
+      })
+      let newExecution: string | undefined
+      await fixture.sendUser('new-request', 'Create the second plot.', {
+        run: async () => {
+          newExecution = await fixture.executeRpc('second-plot')
+        }
+      })
+      expect(oldExecution).toContain('Notebook execution turn ended before request admission')
+      expect(JSON.parse(newExecution!)).toMatchObject({
+        result: { promptMessageId: 'new-request', status: 'completed' }
+      })
+      expect(fixture.execute).toHaveBeenCalledTimes(1)
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  it('delivers results read-only if current user execution is refused during provider refresh', async () => {
+    const fixture = await setup()
+    try {
+      const origin = await fixture.sendUser('old-request', 'Create the first plot.')
+      const runId = await fixture.enqueueRun('old-plot', origin)
+      await fixture.sendUser('new-request', 'Summarize the rest of the analysis.')
+
+      fixture.refuseCurrentDuringNextResume()
+      let state: string | undefined
+      let execution: string | undefined
+      fixture.onResult(async () => {
+        state = await fixture.rpcCall('state', {})
+        execution = await fixture.executeRpc('late-result-follow-up')
+      })
+      await fixture.waitForDelivery(runId)
+      expect(fixture.currentRefusal()).toEqual(expect.any(String))
+      expect(state).toContain(runId)
+      expect(execution).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+      expect(fixture.execute).toHaveBeenCalledTimes(1)
+      expect(fixture.provider.cancelledSessions).toEqual([])
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  it('lets a late result use a live older grant while a session stop still targets the newer user turn', async () => {
+    const fixture = await setup()
+    try {
+      const origin = await fixture.sendUser('old-request', 'Create the first plot.')
+      const runId = await fixture.enqueueRun('old-plot', origin)
+      await fixture.sendUser('new-request', 'Summarize the rest of the analysis.')
+
+      let result: string | undefined
+      fixture.onResult(async () => {
+        result = await fixture.executeRpc('late-result-follow-up')
+      })
+      await fixture.waitForDelivery(runId)
+      expect(result).toContain('plot generated')
+      expect(fixture.currentPrompt()).toBe('new-request')
+
+      const refusalId = fixture.stop()
+      expect(refusalId).toEqual(expect.any(String))
+      expect(fixture.currentPrompt()).toBe('new-request')
+      expect(fixture.currentRefusal()).toBe(refusalId)
+
+      let afterStop: string | undefined
+      await fixture.sendUser('after-stop', 'Try the plot again.', {
+        run: async () => {
+          afterStop = await fixture.executeRpc('after-stop')
+        }
+      })
+      expect(afterStop).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+
+      let resumed: string | undefined
+      await fixture.sendUser('resumed', 'Resume the analysis.', {
+        refusalId,
+        run: async () => {
+          resumed = await fixture.executeRpc('after-resume')
+        }
+      })
+      expect(resumed).toContain('plot generated')
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  it('does not replace a recovered user grant with the stopped origin of a late result', async () => {
+    const fixture = await setup()
+    try {
+      const origin = await fixture.sendUser('plot-request', 'Create plots.')
+      const refusalId = fixture.stop()
+      expect(refusalId).toEqual(expect.any(String))
+      await fixture.sendUser('plot-recovered', 'Resume the remaining work.', { refusalId })
+      expect(fixture.currentRefusal()).toBeUndefined()
+
+      let lateFollowUp: string | undefined
+      fixture.onResult(async () => {
+        lateFollowUp = await fixture.executeRpc('late-follow-up')
+      })
+      await fixture.waitForDelivery(await fixture.enqueueRun('late-plot', origin))
+      expect(lateFollowUp).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+      expect(fixture.currentPrompt()).toBe('plot-recovered')
+      expect(fixture.currentRefusal()).toBeUndefined()
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  it.each(['same', 'different', 'missing'] as const)(
+    'requires one common origin for batched results with %s origins',
+    async (origins) => {
+      const fixture = await setup()
+      try {
+        const first = await fixture.sendUser('first-request', 'Create the first plot.')
+        const second =
+          origins === 'same'
+            ? first
+            : origins === 'different'
+              ? await fixture.sendUser('second-request', 'Create the second plot.')
+              : undefined
+        const firstRun = await fixture.enqueueRun('first-plot', first)
+        const secondRun = await fixture.enqueueRun('second-plot', second)
+        let result: string | undefined
+        fixture.onResult(async () => {
+          result = await fixture.executeRpc('batch-follow-up')
+        })
+        await fixture.waitForDelivery(firstRun, secondRun)
+        expect(result).toContain(
+          origins === 'same' ? 'plot generated' : 'NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION'
+        )
+        expect(fixture.execute).toHaveBeenCalledTimes(origins === 'same' ? 3 : 2)
+      } finally {
+        await fixture.close()
+      }
+    }
+  )
+
+  it.each(['branch changed', 'recovered without a live grant'] as const)(
+    'delivers a saved result without authority when %s',
+    async (scenario) => {
+      const fixture = await setup()
+      try {
+        const origin =
+          scenario === 'branch changed'
+            ? await fixture.sendUser('old-prompt', 'Create plots.')
+            : await fixture.persistUserPrompt('old-prompt', 'Create plots before restart.')
+        const runId = await fixture.enqueueRun('saved-plot', origin)
+        if (scenario === 'branch changed') {
+          await fixture.forkAt(origin.promptMessageId, origin.messageBranchId)
+        }
+        let result: string | undefined
+        fixture.onResult(async () => {
+          result = await fixture.executeRpc('saved-result-follow-up')
+        })
+        await fixture.waitForDelivery(runId)
+        expect(result).toContain('NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION')
+        expect(fixture.execute).toHaveBeenCalledOnce()
+      } finally {
+        await fixture.close()
+      }
+    }
+  )
 })

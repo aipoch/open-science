@@ -5319,7 +5319,7 @@ it('keeps transient generation failures retryable', async () => {
 
 it.each([
   'owned',
-  'retry without the rejected link',
+  'structured writer result',
   'stale claim',
   'geometry-owned',
   'geometry-stale claim',
@@ -5329,11 +5329,12 @@ it.each([
   'changed action after retry'
 ] as const)('retains a rejected link only with one exact native owner: %s', async (kind) => {
   const f = fixture()
-  const omitLink = kind === 'retry without the rejected link'
+  const structuredResult = kind === 'structured writer result'
   const geometry = kind.startsWith('geometry-')
   const prime = kind.startsWith('prime-')
   const staleClaim = kind.endsWith('stale claim')
-  const ownsLink = kind === 'owned' || kind === 'geometry-owned' || kind === 'prime-below'
+  const ownsLink =
+    structuredResult || kind === 'owned' || kind === 'geometry-owned' || kind === 'prime-below'
   const source = [
     geometry ? 'Compare the results from 2010.' : 'Compare Eq. (4) after 4 independent trials.',
     'An independent paragraph.'
@@ -5410,13 +5411,15 @@ it.each([
     url: 'https://example.invalid/unrelated'
   }
   f.originalPage.getAnnotations.mockResolvedValue(
-    omitLink ? [annotation, unrelatedLink] : withDistinctActions(annotation)
+    structuredResult ? [annotation, unrelatedLink] : withDistinctActions(annotation)
   )
   let attempt = 0
   let opens = 0
   const generatePdf = vi.fn(async (input: PdfTranslationPdfRequest) => {
+    expect(input.allowLinkOmission).toBe(false)
+    expect(input.dropLinks).toBeUndefined()
     const data = new Uint8Array([++attempt])
-    return omitLink ? { data, layoutFailures: [], omittedLinks: input.dropLinks } : data
+    return structuredResult ? { data, layoutFailures: [] } : data
   })
   const releaseRebuild = Promise.withResolvers<typeof f.target>()
   const rejectedOwner = staleClaim || kind === 'prime-inside'
@@ -5451,28 +5454,23 @@ it.each([
                     glyph(') after 4 independent trials.', 136, 700, 150),
                     glyph(target[1], 60, 655, 200)
                   ])
-                : generation === 2 && omitLink
-                  ? [glyph(target[0], 60, 700, 260), glyph(target[1], 60, 655, 200)]
-                  : generation === 2 && !rejectedOwner
-                    ? withPrime([before[0], glyph(target[1], 60, 655, 200)])
-                    : before
+                : generation === 2 && !rejectedOwner
+                  ? withPrime([before[0], glyph(target[1], 60, 655, 200)])
+                  : before
         }),
-        getAnnotations: async (): Promise<Record<string, unknown>[]> =>
-          omitLink && generation === 2
-            ? [unrelatedLink]
-            : [
-                ...withDistinctActions(
-                  generation === 1
-                    ? {
-                        ...annotation,
-                        rect: geometry ? [555, 698, 563, 710] : [129, 698, 137, 710]
-                      }
-                    : generation === 2 && !rejectedOwner
-                      ? repaired
-                      : annotation
-                ),
-                ...(omitLink ? [unrelatedLink] : [])
-              ]
+        getAnnotations: async (): Promise<Record<string, unknown>[]> => [
+          ...withDistinctActions(
+            generation === 1
+              ? {
+                  ...annotation,
+                  rect: geometry ? [555, 698, 563, 710] : [129, 698, 137, 710]
+                }
+              : generation === 2 && !rejectedOwner
+                ? repaired
+                : annotation
+          ),
+          ...(structuredResult ? [unrelatedLink] : [])
+        ]
       }))
     }
     if (generation === 2 && ownsLink) {
@@ -5496,15 +5494,8 @@ it.each([
   await waitFor(() => expect(hook.result.current.state.status).toBe('ready'))
   expect(generatePdf).toHaveBeenCalledTimes(rejectedOwner ? 1 : 2)
   expect(hook.result.current.ready?.retainedUnitIds).toEqual(
-    omitLink ? [] : ownsLink ? ['paragraph-0'] : ['paragraph-0', 'paragraph-1']
+    ownsLink ? ['paragraph-0'] : ['paragraph-0', 'paragraph-1']
   )
-  if (omitLink) {
-    expect(generatePdf.mock.calls[1][0].dropLinks).toEqual([
-      { pageNumber: 1, index: 0, rect: annotation.rect }
-    ])
-    expect(generatePdf.mock.calls[1][0].units.map((unit) => unit.translation)).toEqual(target)
-    expect(hook.result.current.layoutFailures).toEqual({})
-  }
   if (ownsLink)
     expect(hook.result.current.layoutFailures['paragraph-0']).toMatchObject({
       code: 'validation-failed',
@@ -6974,6 +6965,10 @@ it.each(['valid', 'changed-action', 'changed-vector'] as const)(
 
 it.each([
   'same-ink',
+  'batch-same',
+  'batch-second-changed',
+  'batch-second-blank',
+  'batch-distant',
   'split-final-space',
   'final-space-wrong-font',
   'final-space-changed-ink',
@@ -6995,6 +6990,7 @@ it.each([
   'verifies a split untouched neighboring run with complete geometry and rendered ink: %s',
   async (kind) => {
     const { createCanvas } = await import('@napi-rs/canvas')
+    const batched = kind.startsWith('batch-')
     const staggered = kind.startsWith('staggered-'),
       splitSpace = kind === 'split-final-space' || kind.startsWith('final-space-'),
       moved = kind === 'moved-piece' || kind === 'staggered-moved'
@@ -7055,17 +7051,26 @@ it.each([
                 rect: {
                   x: 100 / 600,
                   y: 90 / 800,
-                  width: before.width / 600,
-                  height: (staggered ? 14 : 10) / 800
+                  width: (before.width + (batched ? 45 : 0)) / 600,
+                  height: (kind === 'batch-distant' ? 310 : staggered ? 14 : 10) / 800
                 },
-                items: [{ index: 1, text: before.str }]
+                items: batched
+                  ? [
+                      { index: 1, text: before.str },
+                      { index: 2, text: before.str }
+                    ]
+                  : [{ index: 1, text: before.str }]
               }
             ]
           }
         ]
       })
+    const beside = (item: typeof before): typeof before => ({
+      ...item,
+      transform: [10, 0, 0, 10, item.transform[4] + 45, kind === 'batch-distant' ? 400 : 700]
+    })
     const originalText = {
-      items: [{ ...f.item, str: 'cell' }, before],
+      items: [{ ...f.item, str: 'cell' }, before, ...(batched ? [beside(before)] : [])],
       styles:
         staggered || kind === 'neighbor-ink' || kind === 'invalid-font-metrics'
           ? {
@@ -7083,6 +7088,7 @@ it.each([
         f.item,
         first,
         ...(splitSpace ? [space] : kind === 'staggered-missing' ? [] : [last]),
+        ...(batched ? [beside(first), beside(last)] : []),
         ...(['duplicate-piece', 'staggered-duplicate'].includes(kind) ? [last] : [])
       ],
       styles: staggered ? originalText.styles : {}
@@ -7121,6 +7127,10 @@ it.each([
                   3,
                   3
                 )
+              if (batched && kind !== 'batch-second-blank') {
+                const x = 145 * 4 + 4 + transform[4]
+                context.fillRect(x + (changed ? 1 : 0), 4, 3, 3)
+              }
               if (changed && ['neighbor-ink', 'invalid-font-metrics'].includes(kind))
                 context.fillRect(4, 440 + transform[5], 3, 3)
             }
@@ -7130,6 +7140,7 @@ it.each([
       originalRender = render(false),
       targetRender = render(
         [
+          'batch-second-changed',
           'changed-ink',
           'staggered-changed-ink',
           'neighbor-ink',
@@ -7156,12 +7167,20 @@ it.each([
       )
       await waitFor(() =>
         expect(hook.result.current.state.status).toBe(
-          ['same-ink', 'neighbor-ink', 'staggered-same-ink', 'split-final-space'].includes(kind)
+          [
+            'same-ink',
+            'batch-same',
+            'batch-distant',
+            'neighbor-ink',
+            'staggered-same-ink',
+            'split-final-space'
+          ].includes(kind)
             ? 'ready'
             : 'error'
         )
       )
       if (
+        batched ||
         [
           'staggered-same-ink',
           'staggered-changed-ink',
@@ -7175,8 +7194,9 @@ it.each([
           'transparent-ink'
         ].includes(kind)
       ) {
-        expect(originalRender).toHaveBeenCalledOnce()
-        expect(targetRender).toHaveBeenCalledOnce()
+        const expectedRenders = kind === 'batch-distant' ? 2 : 1
+        expect(originalRender).toHaveBeenCalledTimes(expectedRenders)
+        expect(targetRender).toHaveBeenCalledTimes(expectedRenders)
       } else {
         expect(originalRender).not.toHaveBeenCalled()
         expect(targetRender).not.toHaveBeenCalled()
@@ -7741,14 +7761,18 @@ it('keeps all accepted text marked unfilled when first PDF generation fails', as
   expect(f.results.units[0].translation).toBe('细胞')
 })
 
-it.each([false, true, 'automatic', 'automatic-cache'] as const)(
-  'retries one retained paragraph page with new pending results: %s',
-  async (pendingResults) => {
+it.each([false, true, 'automatic', 'automatic-cache', 'batch'] as const)(
+  'retries retained paragraph pages: %s',
+  async (mode) => {
+    const batch = mode === 'batch'
+    const pendingResults = batch ? false : mode
     const fixtures = Array.from({ length: 3 }, () => fixture())
     for (const f of fixtures) {
       f.originalPage.getTextContent.mockResolvedValue({ items: [{ ...f.item, str: 'cell' }] })
       f.targetPage.getTextContent.mockResolvedValue({ items: [{ ...f.item, str: 'cell' }] })
     }
+    if (batch)
+      fixtures[2].targetPage.getTextContent.mockResolvedValue({ items: [fixtures[2].item] })
     const source = createPdfTranslationSource({
       ...fixtures[0].results.source,
       pages: Array.from({ length: 3 }, () => ({ width: 600, height: 800 })),
@@ -7807,6 +7831,22 @@ it.each([false, true, 'automatic', 'automatic-cache'] as const)(
       }
     )
     await waitFor(() => expect(hook.result.current.state.status).toBe('ready'))
+    if (batch) {
+      expect(hook.result.current.isCurrent).toBe(true)
+      expect(hook.result.current.updateAvailable).toBe(false)
+      expect(hook.result.current.unfilledUnitIds).toEqual(['page-1', 'page-2'])
+      for (const f of fixtures.slice(0, 2))
+        f.targetPage.getTextContent.mockResolvedValue({ items: [f.item] })
+      act(() => hook.result.current.refresh())
+      await waitFor(() => expect(generatePdf).toHaveBeenCalledTimes(2))
+      await waitFor(() => expect(hook.result.current.unfilledUnitIds).toEqual([]))
+      expect(generatePdf.mock.calls[1][0]).toMatchObject({
+        incremental: { pageNumbers: [1, 2] },
+        units: results.units.map(({ translation }) => expect.objectContaining({ translation }))
+      })
+      expect(fixtures[2].targetPage.getTextContent).toHaveBeenCalledTimes(1)
+      return
+    }
     expect(hook.result.current.unfilledUnitIds).toEqual(
       pendingResults ? ['page-1', 'page-2'] : ['page-1', 'page-2', 'page-3']
     )

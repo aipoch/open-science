@@ -10,18 +10,18 @@ const {
   collectGraphicsBounds,
   excludeRepeatedMarginContent,
   excludeRemovedMarginTokens
-} = await import(pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/paint/graphics.mjs')).href)
 const { getDocument, OPS } = await import(
   pathToFileURL(createRequire(import.meta.url).resolve('pdfjs-dist/legacy/build/pdf.mjs')).href
 )
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const {
   captureNativeFigureRenderContext,
   matchNativeFigureRenderContext,
   recordNativeFigurePaths
-} = await import(pathToFileURL(resolve('resources/literature-pdf-render-bounds.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/paint/render-bounds.mjs')).href)
 
 it.each(['closeFillStroke', 'closeEOFillStroke'])(
   'accepts an explicitly closed native rectangle painted with %s',
@@ -893,7 +893,7 @@ it('excludes only repeated, pixel-identical raster logos separated from figure c
 
 it('recovers a missed captioned numeric table region without guessing its cell structure', async () => {
   const { findCaptionedNumericTableRegions } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+    pathToFileURL(resolve('resources/paint/graphics.mjs')).href
   )
   const item = (
     text: string,

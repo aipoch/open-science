@@ -5,13 +5,13 @@ import * as fontkit from 'fontkit'
 import { PDFDict, PDFDocument, PDFName } from 'pdf-lib'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { expect, it } from 'vitest'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
 import {
   createNativeFunctionDisplayReader,
   nativeFunctionDisplayOwners,
   sameNativeFunctionDisplay
-} from '../../src/reader/native-function-display.js'
-import { getPdfTranslationTextContent } from '../../src/reader/text-content.js'
+} from '../../src/reader/displays/function-display.js'
+import { getPdfTranslationTextContent } from '../../src/reader/extraction/text-content.js'
 
 // Self-authored Type2 curves, not a font or excerpt from an external paper.
 function enclosureFont(): Uint8Array {

@@ -5,7 +5,7 @@ import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { readPdfFixture } from './read-fixture'
 
 const { repairPdfSymbolText } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-symbol-text.mjs')).href
+  pathToFileURL(resolve('resources/shared/symbol-text.mjs')).href
 )
 
 it.each(['native', 'wrong-family', 'wrong-width', 'wrong-slot', 'wrong-unicode'])(

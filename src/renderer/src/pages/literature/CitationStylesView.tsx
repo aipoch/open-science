@@ -254,7 +254,11 @@ const CitationStylesView = ({
       case 'csl-missing-sections':
         return t('Open-Science requires CSL styles with both citation and bibliography sections.')
       case 'csl-undefined-macro':
-        if (error instanceof ApplicationCommandError && error.parameters) {
+        if (
+          error instanceof ApplicationCommandError &&
+          error.parameters &&
+          'macro' in error.parameters
+        ) {
           return t('The CSL style references an undefined macro: {{macro}}', {
             macro: error.parameters.macro
           })

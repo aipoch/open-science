@@ -1,3 +1,4 @@
+import { MODEL_HTTP_DESTINATION_NOT_ALLOWED } from '../application-command-contract'
 import { providerErrorExcerpt } from '@aipoch/providers/errors'
 import { readHarnessErrorDiagnostics } from '../failure/contract'
 import type {
@@ -49,6 +50,11 @@ export const readPersistedFailure = (value: Record<string, unknown>): Classified
       if (typeof source[key] === 'string') diagnostics[key] = source[key]
     if (harness) {
       Object.assign(diagnostics, readHarnessErrorDiagnostics(source), { protocol })
+      if (
+        failure.reason === 'configuration/model-http-destination-not-allowed' &&
+        source.code === MODEL_HTTP_DESTINATION_NOT_ALLOWED
+      )
+        diagnostics.code = source.code
     } else {
       for (const key of ['code', 'requestId', 'raw', 'adapterCode', 'phase'] as const)
         if (typeof source[key] === 'string') diagnostics[key] = source[key]
@@ -70,6 +76,11 @@ export const readPersistedFailure = (value: Record<string, unknown>): Classified
       failure.reason.startsWith(`${category}/`) &&
       failure.reason.length > category.length + 1
         ? { reason: failure.reason as FailureReason }
+        : {}),
+      ...(category === 'input' &&
+      failure.reason === 'input/context-overflow' &&
+      (failure.contextOverflowSource === 'local' || failure.contextOverflowSource === 'provider')
+        ? { contextOverflowSource: failure.contextOverflowSource }
         : {}),
       diagnostics
     }
@@ -122,7 +133,9 @@ export const sanitizeTurnOutcome = (value: unknown): TurnOutcome | undefined => 
   if (value.kind === 'interrupted') {
     // Terminal commit exhaustion is deliberately live-only; never accept it from Session JSON.
     if (
-      (value.cause !== 'app-restart' && value.cause !== 'connection-lost') ||
+      (value.cause !== 'app-restart' &&
+        value.cause !== 'connection-lost' &&
+        value.cause !== 'notebook-authority-lost') ||
       value.recovery !== 'resume'
     )
       return undefined

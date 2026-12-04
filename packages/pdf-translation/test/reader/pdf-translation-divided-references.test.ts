@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
 import { dividedNativeReferences } from '../fixtures/divided-native-references.js'
 
 test.each(['one-rule', 'redundant-rules', 'renamed-font-ids'])(

@@ -7,19 +7,19 @@ import * as fontkit from 'fontkit'
 import { createCanvas } from '@napi-rs/canvas'
 import { PDFDocument, drawObject } from 'pdf-lib'
 import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { collectGraphicsBounds } from '../resources/literature-pdf-graphics.mjs'
+import { collectGraphicsBounds } from '../resources/paint/graphics.mjs'
 import {
   recordPaintedOperationBounds,
   captureNativeFigureRenderContext,
   matchNativeFigureRenderContext
-} from '../resources/literature-pdf-render-bounds.mjs'
-import { tableTextToken } from '../resources/literature-pdf-orientation.mjs'
-import { nativeFigureLabelBounds } from '../resources/literature-pdf-figure-crop-geometry.mjs'
+} from '../resources/paint/render-bounds.mjs'
+import { tableTextToken } from '../resources/shared/orientation.mjs'
+import { nativeFigureLabelBounds } from '../resources/figure/crop-geometry.mjs'
 import {
   nativeCaptionedFormPixelCrop,
   nativeCaptionedFormPixelPngSafe,
   nativeCaptionedFormScope
-} from '../resources/literature-pdf-figure-native-captioned-form.mjs'
+} from '../resources/figure/native/captioned-form.mjs'
 
 type Fixture = ReturnType<typeof JSON.parse>
 

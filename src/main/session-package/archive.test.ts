@@ -301,7 +301,28 @@ it('deduplicates identical content objects in a self-contained package', async (
   )
   const archive = join(directory, 'deduplicated.science')
 
-  await writePackageArchive(directory, archive)
+  const progress = vi.fn()
+  const digest = vi.fn()
+  await writePackageArchive(directory, archive, undefined, progress, undefined, digest)
+  const archiveBytes = await readFile(archive)
+  expect(archiveBytes[3]! & 0x10).toBe(0x10)
+  expect(archiveBytes.subarray(10, archiveBytes.indexOf(0, 10)).toString('latin1')).toBe(
+    'AIPOCH Open-Science session package.'
+  )
+  expect(digest).toHaveBeenCalledExactlyOnceWith({
+    sizeBytes: archiveBytes.length,
+    checksum: sha256(archiveBytes)
+  })
+  const totalBytes =
+    (await stat(join(directory, 'manifest.json'))).size +
+    Buffer.byteLength(session + records + readme) +
+    content.byteLength
+  const updates = progress.mock.calls.map(([update]) => update)
+  expect(updates[0]).toEqual({ phase: 'compressing', completedBytes: 0, totalBytes })
+  expect(updates.at(-1)).toEqual({ phase: 'compressing', completedBytes: totalBytes, totalBytes })
+  expect(
+    updates.some(({ completedBytes }) => completedBytes > 0 && completedBytes < totalBytes)
+  ).toBe(true)
   const extracted = join(directory, 'extracted')
   const manifest = await readPackageArchive(archive, extracted)
 

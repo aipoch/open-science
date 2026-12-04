@@ -85,6 +85,30 @@ describe('createNotificationInboxController', () => {
     expect(setCount).toHaveBeenCalledOnce()
   })
 
+  it('waits for the viewed film notification to be recorded before marking it read', async () => {
+    const available = Promise.withResolvers<boolean>()
+    const db = repository()
+    const inbox = createNotificationInboxController({ repository: db, onChanged: vi.fn() })
+    inbox.setSessionAvailability(() => available.promise)
+    const id = 'research-film:["p","s","film-1"]'
+    const recording = inbox.record({
+      dedupeKey: id,
+      kind: 'task.completed',
+      projectId: 'p',
+      sessionId: 's',
+      originId: 'film-1',
+      title: 'Research film ready',
+      summary: 'A task completed.'
+    })
+    const reading = inbox.markRead([id])
+    await Promise.resolve()
+    expect(db.markRead).not.toHaveBeenCalled()
+    available.resolve(true)
+    await Promise.all([recording, reading])
+    expect(db.record).toHaveBeenCalledWith(expect.objectContaining({ id }))
+    expect(db.markRead).toHaveBeenCalledWith([id], expect.any(Number))
+  })
+
   it('expires only transient authorization requests during startup restore', async () => {
     const db = repository()
     const inbox = createNotificationInboxController({

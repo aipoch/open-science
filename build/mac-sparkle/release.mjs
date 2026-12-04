@@ -50,7 +50,7 @@ const app = (folder, zip, v) => {
     join(bundle, 'Contents/MacOS', field('CFBundleExecutable')),
     join(bundle, 'Contents/Resources/mac-sparkle.node')
   ])
-    command('lipo', ['-verify_arch', arch === 'x64' ? 'x86_64' : arch, binary])
+    command('lipo', [binary, '-verify_arch', arch === 'x64' ? 'x86_64' : arch])
   command('codesign', ['--verify', '--deep', '--strict', bundle])
   return { bundle, build }
 }
@@ -119,7 +119,12 @@ try {
       const size = statSync(patch).size
       if (size < file.size && size <= 64 * 1024 ** 2) {
         const rebuilt = join(temp, 'rebuilt.app')
-        command(tool, ['apply', old.bundle, rebuilt, patch])
+        command(join(target.bundle, 'Contents/MacOS/BinaryDelta'), [
+          'apply',
+          old.bundle,
+          rebuilt,
+          patch
+        ])
         command('codesign', ['--verify', '--deep', '--strict', rebuilt])
         command('xcrun', ['stapler', 'validate', rebuilt])
         const cdhash = (bundle) => {

@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
 const { findCaptionCandidates } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
 const load = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(

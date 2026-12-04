@@ -127,6 +127,9 @@ const dispatchQueuedSession = (
         : await current.runtime.sendMessage({
             sessionId,
             ...(item.snapshot ? { composerSnapshot: item.snapshot } : {}),
+            ...(item.kind === 'user' && item.notebookSubmission
+              ? { notebookSubmission: item.notebookSubmission }
+              : {}),
             onMessageAppended: () => {
               if (owner.dispatches.get(sessionId) !== activeDispatch) return
               owner.replaceItem(sessionId, item.id, { messageAppended: true })

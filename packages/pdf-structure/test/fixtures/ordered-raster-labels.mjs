@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { tableTextToken } from '../../resources/literature-pdf-orientation.mjs'
-import { nativeFigureLabelBounds } from '../../resources/literature-pdf-figure-crop-geometry.mjs'
+import { tableTextToken } from '../../resources/shared/orientation.mjs'
+import { nativeFigureLabelBounds } from '../../resources/figure/crop-geometry.mjs'
 
 // Invented operators and literals: no paper content or model output.
 export function anonymousOrderedRasterLabels({ scale = 1, dx = 0, matrix = false } = {}) {

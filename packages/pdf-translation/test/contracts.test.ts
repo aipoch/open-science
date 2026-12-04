@@ -5,7 +5,7 @@ import {
   pdfTranslationCheckpointMatchesSource,
   pdfTranslationCheckpointSchema,
   pdfTranslationSourceKey
-} from '../src/contracts.js'
+} from '../src/contracts/contracts.js'
 
 describe('structured translation glossary', () => {
   it('normalizes surrounding spaces while retaining spaces and equals signs inside terms', () => {

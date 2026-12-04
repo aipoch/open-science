@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { installPdfCanvasReset } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-canvas-reset.mjs')).href
+  pathToFileURL(resolve('resources/runtime/canvas-reset.mjs')).href
 )
 const pixels = (c: ReturnType<typeof createCanvas>): number[] => [
   ...c.getContext('2d').getImageData(0, 0, c.width, c.height).data

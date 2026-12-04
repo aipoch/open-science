@@ -2,10 +2,10 @@ import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 const { findCaptionCandidates, groupPageLines } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
 )
 const { findNativeCenteredVectorCaptionTail } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-centered-vector-caption-tail.mjs')).href
+  pathToFileURL(resolve('resources/caption/native-centered-vector-caption-tail.mjs')).href
 )
 
 function input(): ReturnType<typeof JSON.parse> {

@@ -11,9 +11,32 @@ import {
 } from './encoder-process.js'
 export { assertVideoEncoderReady, ResearchVideoEncoderCleanupError } from './encoder-process.js'
 
+export function readFilmNarration(audio: unknown): { name: string; bytes: Buffer } {
+  if (typeof audio === 'string' && audio.length <= 140 * 1024 * 1024) {
+    for (const format of ['wav', 'flac']) {
+      const prefix = `data:audio/${format};base64,`
+      if (audio.startsWith(prefix))
+        return { name: `audio.${format}`, bytes: Buffer.from(audio.slice(prefix.length), 'base64') }
+    }
+  }
+  throw new Error('Invalid narration audio')
+}
+
 const ENCODER_IDLE_TIMEOUT_MS = 120_000
 const PROBE_TIMEOUT_MS = 120_000
 let exporting = false
+
+type MediaMetadata = {
+  streams: Array<{
+    codec_type?: string
+    codec_name?: string
+    width?: number
+    height?: number
+    sample_rate?: string
+    channels?: number
+  }>
+  format?: { duration: string }
+}
 
 export type VideoFrameRenderer = {
   /** Return a PNG of the stage alone at exactly width × height, after drawing this time. */
@@ -68,8 +91,50 @@ export async function exportResearchVideoMp4(options: {
     await feed?.catch(() => {})
     await rm(directory, { recursive: true, force: true, maxRetries: 3 })
   }
+  async function probe(path: string, entries: string[]): Promise<MediaMetadata> {
+    const verifier = spawn(options.probePath, ['-v', 'error', ...entries, '-of', 'json', path], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true
+    })
+    children.push(ownVideoProcess(verifier))
+    let output = '',
+      probeError = '',
+      outputTooLarge = false
+    verifier.stdout.on('data', (chunk: Buffer) => {
+      if (outputTooLarge) return
+      const text = chunk.toString()
+      if (output.length + text.length > 1024 * 1024) {
+        outputTooLarge = true
+        deadline.abort(new Error('Video verification output exceeds the limit'))
+      } else output += text
+    })
+    verifier.stderr.on('data', (chunk) => {
+      probeError = (probeError + chunk.toString()).slice(-8192)
+    })
+    const verification = new Promise<void>((resolve, reject) => {
+      verifier.once('error', reject)
+      verifier.once('close', (code) =>
+        code === 0 && !outputTooLarge
+          ? resolve()
+          : reject(new Error(`Video verification failed: ${probeError}`))
+      )
+    })
+    await waitForVideoProcess(verification, signal)
+    signal.throwIfAborted()
+    return JSON.parse(output) as MediaMetadata
+  }
   try {
     signal.throwIfAborted()
+    armDeadline('Audio inspection timed out', PROBE_TIMEOUT_MS)
+    const input = await probe(options.audioPath, [
+      '-select_streams',
+      'a:0',
+      '-show_entries',
+      'stream=channels'
+    ])
+    const channels = input.streams[0]?.channels
+    if (channels === undefined || !Number.isInteger(channels) || channels < 1)
+      throw new Error('Film input has no valid audio channel count')
     armDeadline('Video encoding timed out without progress', ENCODER_IDLE_TIMEOUT_MS)
     const encoder = spawn(
       options.encoderPath,
@@ -93,14 +158,21 @@ export async function exportResearchVideoMp4(options: {
         '1:a:0',
         '-c:v',
         'libx264',
+        // Keep flat animation and captions compact for sharing (issue #4666).
+        '-preset',
+        'slow',
+        '-tune',
+        'animation',
+        '-crf',
+        '28',
         '-pix_fmt',
         'yuv420p',
         '-c:a',
         'aac',
         '-ar',
         '48000',
-        '-ac',
-        '2',
+        '-b:a',
+        `${channels * 64}k`,
         '-t',
         String(frames / 30),
         '-movflags',
@@ -155,48 +227,7 @@ export async function exportResearchVideoMp4(options: {
     signal.throwIfAborted()
     options.onPhase?.('verifying')
     armDeadline('Video verification timed out', PROBE_TIMEOUT_MS)
-    const verifier = spawn(
-      options.probePath,
-      ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', temporaryPath],
-      { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
-    )
-    children.push(ownVideoProcess(verifier))
-    let output = '',
-      probeError = '',
-      outputTooLarge = false
-    verifier.stdout.on('data', (chunk: Buffer) => {
-      if (outputTooLarge) return
-      const text = chunk.toString()
-      if (output.length + text.length > 1024 * 1024) {
-        outputTooLarge = true
-        deadline.abort(new Error('Video verification output exceeds the limit'))
-      } else output += text
-    })
-    verifier.stderr.on('data', (chunk) => {
-      probeError = (probeError + chunk.toString()).slice(-8192)
-    })
-    const verification = new Promise<void>((resolve, reject) => {
-      verifier.once('error', reject)
-      verifier.once('close', (code) =>
-        code === 0 && !outputTooLarge
-          ? resolve()
-          : reject(new Error(`Video verification failed: ${probeError}`))
-      )
-    })
-    await waitForVideoProcess(verification, signal)
-    clearTimeout(idleTimer)
-    signal.throwIfAborted()
-    const metadata = JSON.parse(output) as {
-      streams: Array<{
-        codec_type: string
-        codec_name: string
-        width?: number
-        height?: number
-        sample_rate?: string
-        channels?: number
-      }>
-      format: { duration: string }
-    }
+    const metadata = await probe(temporaryPath, ['-show_streams', '-show_format'])
     const video = metadata.streams.find((s) => s.codec_type === 'video'),
       audio = metadata.streams.find((s) => s.codec_type === 'audio')
     if (
@@ -205,9 +236,9 @@ export async function exportResearchVideoMp4(options: {
       video.height !== height ||
       audio?.codec_name !== 'aac' ||
       audio.sample_rate !== '48000' ||
-      audio.channels !== 2 ||
-      !Number.isFinite(Number(metadata.format.duration)) ||
-      Math.abs(Number(metadata.format.duration) - frames / 30) > 0.1
+      audio.channels !== channels ||
+      !Number.isFinite(Number(metadata.format?.duration)) ||
+      Math.abs(Number(metadata.format?.duration) - frames / 30) > 0.1
     )
       throw new Error('Encoded video does not match the requested media contract')
     signal.throwIfAborted()

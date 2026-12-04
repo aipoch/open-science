@@ -24,6 +24,7 @@ import type {
   Preflight,
   RefreshProviderModelsRequest,
   RefreshProviderModelsResult,
+  RestoreCodexSubscriptionTransportRequest,
   SetActiveProviderRequest,
   SetReviewerModelRequest,
   SetPromptOptimizationModelRequest,
@@ -44,11 +45,11 @@ export const settingsBeginXaiOAuthLoginContracts = {
     'settings',
     ['settings:begin-xai-oauth-login', LOCAL]
   ),
-  'settings.cancelClaudeLogin': callable<() => Promise<void>>()('settings', [
-    'settings:cancel-claude-login',
-    LOCAL
-  ]),
-  'settings.cancelCodexLogin': callable<() => Promise<void>>()('settings', [
+  'settings.cancelClaudeLogin': callable<(signInInstallId?: string) => Promise<void>>()(
+    'settings',
+    ['settings:cancel-claude-login', LOCAL]
+  ),
+  'settings.cancelCodexLogin': callable<(signInInstallId?: string) => Promise<void>>()('settings', [
     'settings:cancel-codex-login',
     LOCAL
   ])
@@ -148,6 +149,9 @@ export const settingsLoginIsolatedClaudeContracts = {
     'settings:logout-isolated-codex',
     LOCAL
   ]),
+  'settings.restoreCodexSubscriptionTransport': callable<
+    (request: RestoreCodexSubscriptionTransportRequest) => Promise<SettingsSnapshot>
+  >()('settings', ['settings:restore-codex-subscription-transport', LOCAL]),
   'settings.logoutSharedClaude': callable<() => Promise<ValidateProviderResult>>()('settings', [
     'settings:logout-shared-claude',
     LOCAL

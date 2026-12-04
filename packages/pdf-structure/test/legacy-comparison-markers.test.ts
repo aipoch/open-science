@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 
 const { repairPdfSymbolText } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-symbol-text.mjs')).href
+  pathToFileURL(resolve('resources/shared/symbol-text.mjs')).href
 )
 
 it.each([

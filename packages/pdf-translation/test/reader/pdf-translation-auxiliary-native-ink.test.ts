@@ -12,11 +12,11 @@ import {
   createAuxiliaryNativeCaptionInkReader,
   createNativeInkReader,
   createAuxiliaryNativeNegativeReader
-} from '../../src/reader/auxiliary-native-ink.js'
-import type { AuxiliaryNativeInkReader } from '../../src/reader/auxiliary-native-ink.js'
-import { getPdfTranslationTextContent } from '../../src/reader/text-content.js'
-import { nativeAlgorithmInkRegions } from '../../src/reader/native-source-geometry.js'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
+} from '../../src/reader/native/auxiliary-ink.js'
+import type { AuxiliaryNativeInkReader } from '../../src/reader/native/auxiliary-ink.js'
+import { getPdfTranslationTextContent } from '../../src/reader/extraction/text-content.js'
+import { nativeAlgorithmInkRegions } from '../../src/reader/native/source-geometry.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
 
 type Request = Parameters<AuxiliaryNativeInkReader['read']>[0]
 type Fixture = {

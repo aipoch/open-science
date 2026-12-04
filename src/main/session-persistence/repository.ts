@@ -1,4 +1,5 @@
 import { traceMainSendWait } from '../send-attempt-diagnostics'
+import { removeCodeBuddyProfile } from '../settings/codebuddy-session-profile'
 import { ApplicationCommandError } from '../../shared/application-command-contract'
 import {
   loadSessionHistoryPageRequestSchema,
@@ -2268,6 +2269,7 @@ class SessionRepository {
     this.sessionRevisions.delete(revisionKey)
     await this.removeSessionLocator(safeSessionId)
     try {
+      await removeCodeBuddyProfile(this.storageDir, safeProjectId, safeSessionId)
       const detached = await this.detachDiscussionChildren(safeProjectId, safeSessionId)
       if (this.projectionWritesSuspended) {
         this.suspendedProjectionSessionWrites.set(revisionKey, {
@@ -2395,6 +2397,7 @@ class SessionRepository {
   async completeProjectSessionDeletion(projectId: string): Promise<void> {
     await this.operationScheduler.runProject(projectId, async () => {
       await this.projection?.deleteProjectHistory(assertSafeSegment(projectId))
+      await removeCodeBuddyProfile(this.storageDir, projectId)
       const safeProjectId = assertSafeSegment(projectId)
       const deletedSessionsBoundary = await this.inspectDirectoryBoundary(this.deletedSessionsDir)
       if (deletedSessionsBoundary === 'missing') return
@@ -3328,6 +3331,7 @@ class SessionRepository {
   ): { session: PersistedChatSession; bytes: number } {
     const decoded = decodeSessionFile(document, {
       preserveLegacyUploadPaths: true,
+      requireLegacyCodexReplayApproval: true,
       preserveRuntimeState:
         preserveRuntimeState !== undefined
           ? preserveRuntimeState

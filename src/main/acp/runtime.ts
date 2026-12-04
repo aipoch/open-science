@@ -108,6 +108,7 @@ import type { AcpPromptContentOwner } from './prompt-content-owner'
 import type { AcpPromptTurnWorkflow } from './prompt-turn-workflow'
 import type { AcpProviderPromptExecutor } from './provider-prompt-executor'
 import type { AcpProviderSessionCreator } from './provider-session-creator'
+import type { DelegateSessionContext } from './delegate-session-context'
 import type {
   AcpProviderSessionResumer,
   AcpSessionWriterTransfer
@@ -986,9 +987,12 @@ class AcpRuntime {
   // Creates a protocol session, injects artifact tooling, and uses the returned id as the app session id.
   async createSession(
     request: AcpCreateSessionRequest = {},
-    beforePublish?: () => void
+    beforePublish?: () => void,
+    delegate?: DelegateSessionContext
   ): Promise<AcpCreateSessionResponse> {
-    return this.withOperationLease(() => this.providerSessionCreator.create(request, beforePublish))
+    return this.withOperationLease(() =>
+      this.providerSessionCreator.create(request, beforePublish, delegate)
+    )
   }
 
   async assertAttachedTracingReady(sessionId: string): Promise<void> {
@@ -1214,6 +1218,10 @@ class AcpRuntime {
   // A session keeps its original framework while a different active backend is prepared elsewhere.
   getSessionFramework(sessionId: string): AgentFrameworkId | undefined {
     return this.sessionRegistry.lookup(sessionId)?.aggregate.snapshot().frameworkId
+  }
+
+  clearFreshMainContext(sessionId: string): void {
+    this.sessionRegistry.lookup(sessionId)?.aggregate.clearFreshMainContext()
   }
 
   // Invokes the framework's own context compaction command on the attached agent session. The
@@ -2527,7 +2535,7 @@ class AcpRuntime {
       return
     }
     try {
-      this.options.callbacks?.onCodexWebSocketFallback?.()
+      this.options.callbacks?.onCodexWebSocketFallback?.(this.backend.codexConnection)
     } catch (error) {
       safeLogError('Codex WebSocket fallback observation failed', errorLogFields(error))
     }

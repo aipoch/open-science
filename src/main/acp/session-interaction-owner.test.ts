@@ -225,6 +225,7 @@ describe('AcpSessionInteractionOwner', () => {
       expect((await outcomes).map((outcome) => outcome.status)).toEqual(
         accepted ? ['fulfilled', 'fulfilled'] : ['rejected', 'rejected']
       )
+      expect(owner.isCancellationAccepted(scope, 'runtime')).toBe(accepted)
       expect(owner.isCancellationAccepted(scope, 'user')).toBe(accepted)
       expect(request.notify).toHaveBeenCalledOnce()
       owner.release(scope)

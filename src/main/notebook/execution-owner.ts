@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { NotebookExecutionStopError } from '../../shared/notebook-execution-error'
+import { directNotebookExecutionScope } from './direct-execution-approval'
 import {
   NotebookExecutionAdmissionError,
   notebookExecutionAdmission,
@@ -270,6 +271,7 @@ const dataRunFingerprint = (
         lane: notebookLaneKey(session.lane),
         code: cell.code,
         language: cell.language,
+        ...(request.branchId === undefined ? {} : { branchId: request.branchId }),
         ...(request.background ? { executionMode: 'background' } : {}),
         timeoutMs: request.timeoutMs ?? null,
         source: request.source ?? 'agent',
@@ -353,6 +355,7 @@ const publicShellResult = (
   executionStarted: run.executionStarted,
   kernelDispatched: run.kernelDispatched,
   ...(run.shellRuntimeStatus ? { runtimeStatus: run.shellRuntimeStatus } : {}),
+  runId: run.runId,
   ...(run.shellErrorCode ? { errorCode: run.shellErrorCode } : {}),
   ...(run.recovery ? { recovery: run.recovery } : {}),
   ...((live ? live.truncated : run.truncated) ? { truncated: true } : {})
@@ -743,6 +746,7 @@ class NotebookExecutionOwner {
     helperModuleIds?: readonly string[],
     onAdmitted?: (run: NotebookRunRecord) => void
   ): Promise<{ run: NotebookRunRecord; dependencyProjection: NotebookDependencyProjection }> {
+    const directScope = directNotebookExecutionScope.getStore()
     if ((request.source ?? 'agent') === 'agent') {
       await this.options.prepareRuntimeSelection?.(session, cell.language, request, signal)
     }
@@ -756,11 +760,9 @@ class NotebookExecutionOwner {
     )
     const { environment, processKey } = admission.route
     const { binding, resolvedInterpreter } = admission
-    const kernelWasTerminatedAtAdmission =
-      session.isKernelTerminated(processKey) || session.kernelStatus(processKey) === 'terminated'
     const kernelEpoch = session.kernelEpoch(
       processKey,
-      kernelWasTerminatedAtAdmission,
+      false,
       notebookInterpreterIdentity(resolvedInterpreter)
     )
     const kernelEpochId = kernelEpoch.id
@@ -799,6 +801,8 @@ class NotebookExecutionOwner {
       executionCount,
       environment,
       ...(binding?.source === 'external' ? { runtimeId: binding.runtimeId } : {}),
+      // Direct branch ownership does not grant frame or prompt provenance.
+      ...(directScope ? { messageBranchId: directScope.branchId } : {}),
       ...request.provenanceContext,
       agentFrameId: runAgentFrameId(session, request.provenanceContext),
       text: { stdout: '', stderr: '', traceback: '', plain: [] },
@@ -825,6 +829,7 @@ class NotebookExecutionOwner {
         sessionId: session.sessionId
       })
     }
+    if (directScope) await directScope.assertActiveBranch()
     signal?.throwIfAborted()
     const durableAdmission = await this.options.runTerminalization.admit({
       session,
@@ -846,7 +851,8 @@ class NotebookExecutionOwner {
         processKey,
         async () => {
           // Admission freezes the target and inputs, not the process or directory that survives
-          // preceding executions. Resolve those facts again on this process's serialized turn.
+          // preceding executions. A termination may have arrived after this entry joined the FIFO.
+          await session.drainExecutorLifecycle()
           const cwdBefore = session.cwd
           const kernelStatusBefore = session.kernelStatus(processKey)
           const kernelWasTerminated =
@@ -938,6 +944,14 @@ class NotebookExecutionOwner {
                     if (error instanceof NotebookExecutionAdmissionError)
                       return errorToExecutionResult(error, cwdBefore)
                     throw error
+                  }
+                  if (directScope) {
+                    try {
+                      await directScope.assertActiveBranch()
+                    } catch (error) {
+                      executedOnLiveKernel = false
+                      return errorToExecutionResult(error, cwdBefore)
+                    }
                   }
                   signal?.throwIfAborted()
                   if (
@@ -1392,13 +1406,14 @@ class NotebookExecutionOwner {
     const runId = queuedRun.runId
     const kernelEpochId = epoch.id
     const replEpochId = blockedMutation ? undefined : kernelEpochId
+    const assertCurrentEpoch = (): void => {
+      if (session.currentKernelEpochId('repl') !== kernelEpochId)
+        throw new Error('Notebook interpreter was stopped before execution. Run the code again.')
+    }
     const executionAdmission = guardNotebookExecutionAdmission(
       notebookExecutionAdmission(request),
       signal,
-      () => {
-        if (session.currentKernelEpochId('repl') !== kernelEpochId)
-          throw new Error('Notebook REPL epoch retired before dispatch.')
-      }
+      assertCurrentEpoch
     )
     let executedOnLiveKernel = !blockedMutation
     let reachedExecutor = false
@@ -1437,9 +1452,7 @@ class NotebookExecutionOwner {
               )
               await prepareNotebookExecution(request, 'dispatch')
               signal?.throwIfAborted()
-              if (session.currentKernelEpochId('repl') !== epoch.id) {
-                throw new Error('Notebook REPL epoch retired before dispatch.')
-              }
+              assertCurrentEpoch()
               if (mcpRpc) session.retainControlInvocationConnection(runId, mcpRpc)
               const releaseControlInvocation = mcpRpc?.beginControlInvocation?.(
                 {

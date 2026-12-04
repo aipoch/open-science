@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const profileModule = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-figure-recovery-profile.mjs')).href
+  pathToFileURL(resolve('resources/paint/native-figure-recovery-profile.mjs')).href
 )
 
 const fixture = (): ReturnType<typeof JSON.parse> => {

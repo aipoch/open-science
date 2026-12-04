@@ -3,14 +3,12 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const { recoverNativeTwoTierParentHeaderGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-header-ownership.mjs')).href
+  pathToFileURL(resolve('resources/table/headers/native-header-ownership.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 
 function pairedCountGrid(variant = ''): ReturnType<typeof JSON.parse> {
   const height = 180

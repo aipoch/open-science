@@ -7,10 +7,10 @@ const { anonymousScriptedArray } = await import(
   pathToFileURL(resolve('test/fixtures/open-axis-scripted-array.mjs')).href
 )
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 // Reuse the anonymous native font/operator fixture, preserving its numeric axes.
 // Remove its unrelated mathematical fragments rather than weakening their guards.
@@ -191,7 +191,7 @@ it('checks encoded PNG rounding and refuses low-resolution or malformed exports'
     candidate = associateFigures(...a)[0],
     rect = candidate.rect.map((v, i) => v + (i < 2 ? -4 / 3 : 4 / 3)),
     { nativeCompleteFormCropPngSafe } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-figure-native-complete-form.mjs')).href
+      pathToFileURL(resolve('resources/figure/native/complete-form.mjs')).href
     ),
     png = (scale): Buffer =>
       createCanvas(

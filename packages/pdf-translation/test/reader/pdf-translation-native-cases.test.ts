@@ -1,10 +1,7 @@
 import { expect, it } from 'vitest'
-import {
-  groupPdfTranslationPages,
-  type PdfLayoutPage,
-  type PdfLayoutTextItem
-} from '../../src/reader/layout.js'
-import { nativeCaseDisplayItems } from '../../src/reader/native-case-display.js'
+import { groupPdfTranslationPages } from '../../src/reader/layout/layout.js'
+import { type PdfLayoutPage, type PdfLayoutTextItem } from '../../src/reader/layout/types.js'
+import { nativeCaseDisplayItems } from '../../src/reader/displays/case-display.js'
 
 const item = (
   str: string,

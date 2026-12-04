@@ -1,10 +1,11 @@
+import type { SkillReleasePackage, SkillReleasePolicy } from '@aipoch/skills/sources'
 import {
   AgentHomeSkillCatalog,
   mergeSkillCatalog,
   type AgentHomeSkillDirectory
 } from '@aipoch/skills'
 import type { SpecialistListItem } from '../../shared/specialist'
-import { realpath } from 'node:fs/promises'
+import { lstat, readdir, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import type { MarketplacePackage } from '../skill-marketplace/package'
 import type {
@@ -15,7 +16,7 @@ import type {
   SkillMarketplaceUpdateImpact,
   SkillMarketplaceUpdatePreview
 } from '../../shared/skill-marketplace'
-import { dirname, join, resolve, sep } from 'node:path'
+import { dirname, join, posix, resolve, sep } from 'node:path'
 
 import type {
   CreateSkillRequest,
@@ -56,7 +57,11 @@ import {
   searchGitHubSkillRepositories,
   type FetchLike
 } from '@aipoch/skills/sources'
-import { decodeBoundedBase64, SKILL_IMPORT_LIMITS } from '@aipoch/skills/sources'
+import {
+  decodeBoundedBase64,
+  isSkillPackageIgnoredPath,
+  SKILL_IMPORT_LIMITS
+} from '@aipoch/skills/sources'
 import { ClaudeCodeSkillMaterializer } from './materializer'
 import { OS_SKILL_PREFIX, type SkillMaterializationOptions } from '@aipoch/skills/projection'
 import { netFetch } from '../network-fetch'
@@ -98,6 +103,50 @@ type AdditionalSkillCatalogEntries =
       settings: StoredSettings
     ) => readonly AdditionalSkillCatalogEntry[] | Promise<readonly AdditionalSkillCatalogEntry[]>)
 const log = createLogger('skills')
+
+export class TeamSkillHiddenFilesError extends Error {
+  constructor(readonly files: readonly string[]) {
+    super('Skill contains hidden local files that would be deleted on replacement.')
+    this.name = 'TeamSkillHiddenFilesError'
+  }
+}
+
+const findIgnoredLocalSkillPaths = async (
+  sourceDir: string,
+  signal: AbortSignal
+): Promise<string[]> => {
+  const ignored: string[] = []
+  const maxEntries = 20
+  const visit = async (
+    directory: string,
+    relativeDirectory: string,
+    depth: number
+  ): Promise<void> => {
+    signal.throwIfAborted()
+    if (depth > SKILL_IMPORT_LIMITS.maxDepth || ignored.length >= maxEntries) return
+    const entries = (await readdir(directory, { withFileTypes: true })).sort((a, b) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0
+    )
+    for (const entry of entries) {
+      signal.throwIfAborted()
+      if (ignored.length >= maxEntries) return
+      const relativePath = relativeDirectory
+        ? posix.join(relativeDirectory, entry.name)
+        : entry.name
+      if (isSkillPackageIgnoredPath(relativePath)) {
+        ignored.push(relativePath)
+        continue
+      }
+      const absolutePath = join(directory, entry.name)
+      const metadata = await lstat(absolutePath)
+      if (!metadata.isSymbolicLink() && metadata.isDirectory()) {
+        await visit(absolutePath, relativePath, depth + 1)
+      }
+    }
+  }
+  await visit(sourceDir, '', 0)
+  return ignored
+}
 
 type SkillCatalogModuleOptions = {
   repository: SettingsRepository
@@ -259,13 +308,13 @@ class SkillCatalogModule {
     return (await this.catalog()).filter((skill) => skill.exposure !== 'internal')
   }
 
-  private async settingsCatalog(): Promise<
-    Array<{ skill: BundledSkill; available: boolean; catalogEntryKey: string }>
-  > {
+  private async settingsCatalog(
+    includeInternal = false
+  ): Promise<Array<{ skill: BundledSkill; available: boolean; catalogEntryKey: string }>> {
     const [featured, user] = await Promise.all([this.skillRegistry.list(), this.listUserSkills()])
     const available = new Set(mergeSkillCatalog(featured, user))
     return [...featured, ...user].flatMap((skill, index) =>
-      skill.exposure === 'internal'
+      !includeInternal && skill.exposure === 'internal'
         ? []
         : [
             {
@@ -776,6 +825,98 @@ class SkillCatalogModule {
     )
     if (!impact) throw new Error('Skill update impact was not inspected.')
     return { ...preview, ...impact }
+  }
+
+  async organizationLocalSkills(): Promise<
+    Array<{ skill: BundledSkill; available: boolean; enabled: boolean }>
+  > {
+    const [entries, settings] = await Promise.all([
+      this.settingsCatalog(true),
+      this.options.repository.getSettings()
+    ])
+    const disabled = new Set(settings.disabledSkillIds ?? [])
+    return entries.map(({ skill, available }) => ({
+      skill,
+      available,
+      enabled: isSkillEffectivelyEnabled(skill, disabled)
+    }))
+  }
+
+  private async snapshotUserSkillDirs(): Promise<Map<string, string>> {
+    return new Map((await this.userSkills.list()).map((entry) => [entry.id, entry.sourceDir]))
+  }
+
+  private async assertNoIgnoredLocalSkillFiles(
+    id: string,
+    knownDirs: ReadonlyMap<string, string>,
+    signal: AbortSignal
+  ): Promise<void> {
+    let sourceDir = knownDirs.get(id)
+    if (!sourceDir) {
+      const match = /^(personal|imported)-(.+)$/.exec(id)
+      if (match) sourceDir = join(this.options.storageRoot, 'skills', match[1], match[2])
+    }
+    if (!sourceDir) return
+    const hidden = await findIgnoredLocalSkillPaths(sourceDir, signal)
+    if (hidden.length > 0) throw new TeamSkillHiddenFilesError(hidden)
+  }
+
+  async previewTeamSkill(
+    pkg: SkillReleasePackage,
+    policy: SkillReleasePolicy,
+    signal: AbortSignal
+  ): Promise<SkillMarketplaceUpdatePreview> {
+    const [reserved, knownDirs] = await Promise.all([
+      this.bundledSkillNames(),
+      this.snapshotUserSkillDirs()
+    ])
+    signal.throwIfAborted()
+    let impact: SkillMarketplaceUpdateImpact | undefined
+    const preview = await this.userSkills.previewReleaseUpdate(
+      policy,
+      pkg,
+      reserved,
+      async (id, owners) => {
+        signal.throwIfAborted()
+        await this.assertNoIgnoredLocalSkillFiles(id, knownDirs, signal)
+        impact = await this.marketplaceImpact(id, owners)
+        return JSON.stringify(impact)
+      }
+    )
+    if (!impact) throw new Error('Skill update impact was not inspected.')
+    return { ...preview, ...impact }
+  }
+
+  async installTeamSkill(
+    pkg: SkillReleasePackage,
+    policy: SkillReleasePolicy,
+    signal: AbortSignal,
+    token?: string
+  ): Promise<{ id: string; refreshFailed?: boolean }> {
+    const [reserved, knownDirs] = await Promise.all([
+      this.bundledSkillNames(),
+      this.snapshotUserSkillDirs()
+    ])
+    signal.throwIfAborted()
+    const outcome = await this.userSkills.installRelease(
+      policy,
+      pkg,
+      null,
+      reserved,
+      token,
+      async (id, owners) => {
+        signal.throwIfAborted()
+        await this.assertNoIgnoredLocalSkillFiles(id, knownDirs, signal)
+        return this.marketplaceUsageRevision(id, owners)
+      },
+      this.options.withMarketplaceImpactLock
+    )
+    try {
+      await this.refreshRegisteredHelpers()
+      return { id: outcome.id }
+    } catch {
+      return { id: outcome.id, refreshFailed: true }
+    }
   }
 
   async refreshMarketplace(): Promise<void> {

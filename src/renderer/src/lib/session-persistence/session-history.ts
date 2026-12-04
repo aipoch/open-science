@@ -4,11 +4,15 @@ import {
   type LoadSessionHistoryPageRequest,
   type SessionHistoryPage
 } from '../../../../shared/session-history'
+import { parseApplicationCommandError } from '../../../../shared/application-command-contract'
+import { isDesktopRuntimeConnectionError } from '../../../../shared/desktop-runtime-recovery'
 import type {
   LoadSessionRequest,
   PersistedChatSession
 } from '../../../../shared/session-persistence'
+import { reportSessionRecovery } from '../../renderer-diagnostics'
 import { hydrateSession, useSessionStore, type ChatSession } from '../../stores/session-store'
+import { useDesktopRuntimeRecoveryStore } from '../../stores/desktop-runtime-recovery-store'
 
 // Only reviewed messages reach the UI. Native and Web errors may contain filesystem paths.
 export const sessionReadErrorMessage = (error: unknown): string => {
@@ -28,7 +32,10 @@ export const sessionReadErrorMessage = (error: unknown): string => {
       return 'The requested conversation history exceeds the transfer limit.'
     case 'desktop-runtime-disconnected':
     case 'desktop-runtime-not-submitted':
+    case 'payload-caller-released':
       return 'The local service disconnected. Reconnect and try again.'
+    case 'payload-expired':
+      return 'The conversation transfer expired. Reload the conversation and try again.'
     case SESSION_HISTORY_CURSOR_STALE:
       return 'The conversation changed while loading. Try again to load the latest history.'
     default:
@@ -53,6 +60,76 @@ const findSession = (request: LoadSessionRequest): ChatSession | undefined =>
     .sessions.find(
       (session) => session.id === request.sessionId && session.projectId === request.projectId
     )
+
+const readActiveSession = async <T>(source: ChatSession, read: () => Promise<T>): Promise<T> => {
+  const runtime = useDesktopRuntimeRecoveryStore
+  const initial = runtime.getState()
+  const stillSelected = (): boolean => {
+    const current = findSession({ projectId: source.projectId, sessionId: source.id })
+    return (
+      current?.contentLoaded === false &&
+      current.historyPage === source.historyPage &&
+      useSessionStore.getState().selectedSessionId === source.id
+    )
+  }
+  try {
+    return await read()
+  } catch (error) {
+    if (!stillSelected()) throw error
+    const code = parseApplicationCommandError(error)?.code
+    const retryRead = async (): Promise<T> => {
+      const epoch = runtime.getState().epoch
+      const result = await read()
+      if (result !== undefined && stillSelected()) {
+        reportSessionRecovery({
+          recoveryEvent: 'history-read-recovered',
+          sessionId: source.id,
+          epoch
+        })
+      }
+      return result
+    }
+    if (code === 'payload-expired') return retryRead()
+    if (code !== 'payload-caller-released' && !isDesktopRuntimeConnectionError(error)) throw error
+    const current = runtime.getState()
+    if (
+      code === 'payload-caller-released' &&
+      current.epoch === initial.epoch &&
+      (current.phase === 'connected' || current.phase === 'reconciling')
+    )
+      throw error
+    // Read during reconciliation because the barrier itself depends on session reads.
+    const ready = await new Promise<boolean>((resolve) => {
+      const finish = (canRead: boolean): void => {
+        clearTimeout(timer)
+        unsubscribe()
+        unsubscribeSelection()
+        resolve(canRead)
+      }
+      const check = (): void => {
+        const state = runtime.getState()
+        if (
+          !stillSelected() ||
+          state.closing ||
+          state.phase === 'unavailable' ||
+          state.reason === 'recovery-timeout'
+        )
+          finish(false)
+        else if (
+          state.epoch !== initial.epoch &&
+          (state.phase === 'connected' || state.phase === 'reconciling')
+        )
+          finish(true)
+      }
+      const timer = setTimeout(() => finish(false), 12_000)
+      const unsubscribe = runtime.subscribe(check)
+      const unsubscribeSelection = useSessionStore.subscribe(check)
+      check()
+    })
+    if (!ready || !stillSelected()) throw error
+    return retryRead()
+  }
+}
 
 const mergeRows = <T extends { id: string; createdAt: number }>(
   earlier: readonly T[],
@@ -165,8 +242,7 @@ export const ensureSessionContentLoaded = (
   const key = keyFor(request)
   const pending = pendingAuthorities.get(key)
   if (pending) return pending
-  const load = api
-    .loadOne(request)
+  const load = readActiveSession(source, () => api.loadOne(request))
     .then((authority) => {
       if (
         !authority ||
@@ -214,11 +290,13 @@ export const loadSessionHistoryPage = (
     let page: SessionHistoryPage | undefined
     let append = earlier
     try {
-      page = await api.loadHistoryPage!({
-        ...pageRequest,
-        ...(limit === undefined ? {} : { limit }),
-        ...(beforeCursor ? { beforeCursor } : {})
-      })
+      page = await readActiveSession(source, () =>
+        api.loadHistoryPage!({
+          ...pageRequest,
+          ...(limit === undefined ? {} : { limit }),
+          ...(beforeCursor ? { beforeCursor } : {})
+        })
+      )
     } catch (error) {
       const stale =
         error &&

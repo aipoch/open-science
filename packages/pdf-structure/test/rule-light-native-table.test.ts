@@ -3,13 +3,13 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { refineTable, recoverCaptionedRuledTables: recoverNativeRuled } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const { associateTableCaptions } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const { recoverCaptionedRuledTables } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-regions.mjs')).href
+  pathToFileURL(resolve('resources/table/regions.mjs')).href
 )
 
 const token = (text: string, x: number, y: number, width = 70): object => ({
@@ -124,7 +124,7 @@ it('keeps a below-table caption outside the table cell grid', () => {
 
 it('does not synthesize a header when the detector supplied no table rows', async () => {
   const { recoverClippedColumnHeader } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-native-header-grid.mjs')).href
+    pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
   )
   const result = recoverClippedColumnHeader(
     {

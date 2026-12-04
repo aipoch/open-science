@@ -5,13 +5,13 @@ import * as fontkit from 'fontkit'
 import { PDFDocument, PDFDict, PDFName, PDFRawStream, decodePDFRawStream } from 'pdf-lib'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { expect, it } from 'vitest'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
 import {
   sameNativeMatrixBody,
   createNativeMatrixReader,
   nativeMatrixOwners
-} from '../../src/reader/native-matrix-packets.js'
-import { getPdfTranslationTextContent } from '../../src/reader/text-content.js'
+} from '../../src/reader/displays/matrix-packets.js'
+import { getPdfTranslationTextContent } from '../../src/reader/extraction/text-content.js'
 
 async function documentWithMatrix(
   fault = '',

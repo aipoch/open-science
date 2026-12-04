@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { recoverNativeHorizontalStubScopes } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-horizontal-stub-scopes.mjs')).href
+  pathToFileURL(resolve('resources/table/headers/native-horizontal-stub-scopes.mjs')).href
 )
 
 // Minimal anonymous native programs: two closed cohorts, compound method

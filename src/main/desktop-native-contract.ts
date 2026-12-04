@@ -194,6 +194,7 @@ export const desktopNativeOperationSchema = z.discriminatedUnion('operation', [
   z
     .object({
       operation: z.literal('research-video-mp4'),
+      sceneVideo: z.literal(true).optional(),
       resolution: researchVideoResolutionSchema.optional(),
       htmlPath: path,
       encoderPath: path,
@@ -205,7 +206,8 @@ export const desktopNativeOperationSchema = z.discriminatedUnion('operation', [
     .object({
       operation: z.literal('research-video-check'),
       htmlPath: path,
-      includeFrames: z.boolean()
+      includeFrames: z.boolean(),
+      sceneVideo: z.literal(true).optional()
     })
     .strict(),
   z.object({ operation: z.literal('open-dialog'), options: desktopOpenOptionsSchema }).strict(),

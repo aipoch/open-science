@@ -897,9 +897,15 @@ it('dismisses the language list before the new translation dialog without closin
   expect(onNewTranslation).not.toHaveBeenCalled()
 })
 
-it.each([true, false])(
-  'shows expandable diagnostics for provider or Agent failures (provider=%s)',
-  (provider) => {
+it.each([
+  { provider: true, errorDetails: 'HTTP 429: request limit reached\nRetry in 30 seconds.' },
+  { provider: true, errorDetails: undefined },
+  { provider: true, errorDetails: '  ' },
+  { provider: false, errorDetails: 'Agent transport: synthetic connection failure' },
+  { provider: false, errorDetails: undefined }
+])(
+  'shows and copies the same diagnostic for provider=$provider, detail=$errorDetails',
+  ({ provider, errorDetails }) => {
     const onStart = vi.fn()
     const options = { targetId: executor.targets[0].id, language: 'Chinese', glossary: [] }
     const { container } = render(
@@ -913,10 +919,8 @@ it.each([true, false])(
           total: 2,
           failure: 'unknown',
           options,
-          errorDetails: provider
-            ? 'HTTP 529: synthetic overload diagnostic'
-            : 'Agent transport: synthetic connection failure',
-          ...(provider ? { providerFailure: { kind: 'unavailable', status: 529 } } : {})
+          errorDetails,
+          ...(provider ? { providerFailure: { kind: 'rate-limit', status: 429 } } : {})
         }}
         onStart={onStart}
         onCancel={vi.fn()}
@@ -926,8 +930,21 @@ it.each([true, false])(
     const details = container.querySelector('details')!
     expect(details.open).toBe(false)
     expect(details.querySelector('summary')?.textContent).toBe('Details')
-    expect(details.textContent).toContain(provider ? 'HTTP 529' : 'Agent transport')
+    const expected = errorDetails?.trim() || (provider ? 'HTTP 429' : 'pdf-translation:unknown')
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal(
+      'navigator',
+      Object.assign(Object.create(navigator), { clipboard: { writeText } })
+    )
+    fireEvent.click(details.querySelector('summary')!)
+    expect(details.open).toBe(true)
+    expect(details.querySelector('pre')?.textContent).toBe(expected)
+    fireEvent.click(within(details).getByRole('button', { name: 'Copy' }))
+    expect(writeText).toHaveBeenCalledWith(expected)
     if (provider) {
+      expect(
+        screen.getByText('The provider is limiting requests. Please wait before retrying.')
+      ).toBeTruthy()
       expect(screen.queryByRole('alert')).toBeNull()
       expect(screen.getByText('Translation paused')).toBeTruthy()
       expect(screen.queryByText('Some paragraphs could not be translated.')).toBeNull()

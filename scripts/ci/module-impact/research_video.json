@@ -1,6 +1,8 @@
 {
   "ownerPaths": [
     "src/main/research-video/checkpoint.ts",
+    "src/main/research-video/shareable-html.test.ts",
+    "src/main/research-video/shareable-html.ts",
     "src/main/research-video/export-control.test.ts",
     "src/main/research-video/export-control.ts",
     "src/main/research-video/export-electron.test.ts",
@@ -17,6 +19,7 @@
     "src/main/research-video/runtime.test.ts",
     "src/main/research-video/session-app.test.ts",
     "src/main/research-video/session-app.ts",
+    "src/main/research-video/scene-source.ts",
     "src/main/research-video/session-images.test.ts",
     "src/main/research-video/session-images.ts",
     "src/main/research-video/session-source.ts",
@@ -55,6 +58,7 @@
   ],
   "testFiles": {
     "owner": [
+      "src/main/research-video/shareable-html.test.ts",
       "src/main/research-video/export-control.test.ts",
       "src/main/research-video/export-electron.test.ts",
       "src/main/research-video/input-context.test.ts",

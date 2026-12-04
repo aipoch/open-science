@@ -4,6 +4,7 @@ import {
   getPdfTranslationLayoutSnapshot,
   extractPdfTranslationSource,
   isPdfTranslationResultExtension,
+  type PdfTranslationFragment,
   type PdfTranslationResults
 } from '@aipoch/pdf-translation/reader'
 import {
@@ -16,6 +17,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { pdfjsLib } from '../pdfjs'
 import { usePdfReflowDocument } from './use-pdf-reflow-document'
+import { fixedFormulaPrefix, unchangedFormulaBand } from './pdf-formula-prefix'
 import { decidePdfTranslationRecovery } from './pdf-translation-recovery'
 import { includeJoinedPdfPages } from './pdf-translation-page-groups'
 import {
@@ -28,8 +30,7 @@ export type { PdfTranslationDocumentState } from './pdf-translation-document-sta
 
 import {
   pdfGenerationFailure,
-  type PdfTranslationLayoutFailure,
-  type PdfTranslationLinkLocation
+  type PdfTranslationLayoutFailure
 } from '@aipoch/pdf-translation/contracts'
 import { type PdfTranslationRecordLayoutRequest } from '../../../../../../shared/pdf-translation'
 
@@ -126,11 +127,6 @@ export function usePdfTranslationDocument(
       original: PDFDocumentProxy
       results: PdfTranslationResults
       ids: ReadonlySet<string>
-    }
-    rejectedLinks?: {
-      original: PDFDocumentProxy
-      results: PdfTranslationResults
-      links: readonly PdfTranslationLinkLocation[]
     }
     originalLinkOwners?: {
       original: PDFDocumentProxy
@@ -253,10 +249,6 @@ export function usePdfTranslationDocument(
         ? request.originalPages.reasons
         : []
     )
-    const rejectedLinks =
-      request.rejectedLinks?.original === original && request.rejectedLinks.results === runResults
-        ? request.rejectedLinks.links
-        : []
     const originalLinkOwners = new Map(
       request.originalLinkOwners?.original === original &&
         request.originalLinkOwners.results === runResults
@@ -327,7 +319,6 @@ export function usePdfTranslationDocument(
     const baseline = request.baseline
     const reusable =
       !useArtifact &&
-      !rejectedLinks.length &&
       !originalPages.size &&
       !preservedIds.size &&
       baseline?.original === original &&
@@ -372,15 +363,12 @@ export function usePdfTranslationDocument(
     let nativeFailures: Record<string, PdfTranslationLayoutFailure> = {}
     let cacheToken: string | undefined
     let cacheHit = false
-    let canOmitLinks = false
-    let omittedLinks: readonly PdfTranslationLinkLocation[] = []
     const bypassCache =
       request.bypassCache?.original === original && request.bypassCache.results === runResults
     let cache =
       complete &&
       !originalPages.size &&
       !preservedIds.size &&
-      !rejectedLinks.length &&
       !(incremental && reusable?.validation?.hasLinkOmissions) &&
       runResults.checkpoint
         ? {
@@ -501,6 +489,37 @@ export function usePdfTranslationDocument(
           throw verification.reject('Retained neighboring PDF glyph changed')
         }
       }
+      const partialOwners = new Map<string, readonly PdfTranslationFragment[]>()
+      let sourceIndex = -1
+      for (const [ordinal, unit] of runResults.source.units.entries()) {
+        if (unit.sourceOnly) continue
+        sourceIndex++
+        if (preservedIds.has(unit.id) || !acceptedById.has(unit.id) || unit.fragments.length < 3)
+          continue
+        const projected = fixedFormulaPrefix(
+          runResults.source,
+          ordinal,
+          runSnapshot.units[sourceIndex].translation
+        )
+        if (!projected) continue
+        partialOwners.set(unit.id, projected.keep)
+        const plan = {
+          source: projected.source,
+          translation: projected.translation,
+          fragments: projected.fragments
+        }
+        units[sourceIndex] = {
+          ...units[sourceIndex],
+          source: plan.source,
+          fragments: plan.fragments
+        }
+        runSnapshot = {
+          ...runSnapshot,
+          units: runSnapshot.units.map((v, j) => (j === sourceIndex ? plan : v))
+        }
+        cache = undefined
+        incremental = undefined
+      }
       let data = useArtifact ? artifact?.data : undefined
       if (!data) {
         const source = await original.getData()
@@ -517,8 +536,6 @@ export function usePdfTranslationDocument(
         const generate = async (): Promise<Uint8Array | undefined> => {
           cacheToken = undefined
           cacheHit = false
-          canOmitLinks = false
-          omittedLinks = []
           nativeFailures = {}
           for (const { unit } of generatedUnits)
             if (preservedIds.has(unit.id))
@@ -537,8 +554,7 @@ export function usePdfTranslationDocument(
             id,
             preserveUnsupported: true,
             preserveUnmatched: true,
-            allowLinkOmission: true,
-            ...(rejectedLinks.length ? { dropLinks: rejectedLinks } : {}),
+            allowLinkOmission: false,
             data: source,
             ...(incremental ? { incremental } : {}),
             ...(cache ? { cache } : {}),
@@ -564,9 +580,7 @@ export function usePdfTranslationDocument(
             })
           })
           if (!output || output instanceof Uint8Array) return output ?? undefined
-          canOmitLinks = true
-          omittedLinks = output.omittedLinks ?? []
-          cacheToken = cache && !omittedLinks.length ? output.cacheToken : undefined
+          cacheToken = cache ? output.cacheToken : undefined
           cacheHit = Boolean(cache && output.cacheHit)
           // A persisted PDF has not been validated in this reader; check every page.
           if (cacheHit) incremental = undefined
@@ -607,6 +621,14 @@ export function usePdfTranslationDocument(
       task = pdfjsLib.getDocument({ data: data.slice() })
       const translated = await task.promise
       if (cancelled) return
+      for (const [unitId, keep] of partialOwners) {
+        if (await unchangedFormulaBand(original, translated, keep)) continue
+        const error = verification.reject('Retained formula line changed')
+        location.reason = 'unit-placement'
+        location.unitId = unitId
+        location.pageNumber = keep[0].pageNumber
+        throw error
+      }
       const verified = await verification.validate({
         original,
         translated,
@@ -621,13 +643,18 @@ export function usePdfTranslationDocument(
         dirtyPages,
         originalPages,
         originalLinkOwners,
-        omittedLinks,
+        omittedLinks: [],
         preservedIds,
         acceptedById,
         useArtifact
       })
       if (!verified) return
-      const { pages, originalUnitCount, retainedUnitIds, validation } = verified
+      const { pages, validation } = verified
+      const extraRetained = [...partialOwners.keys()].filter(
+        (id) => !verified.retainedUnitIds.includes(id)
+      )
+      const retainedUnitIds = [...verified.retainedUnitIds, ...extraRetained],
+        originalUnitCount = verified.originalUnitCount + extraRetained.length
       if (!cancelled) {
         recordLayout(
           generatedUnits.flatMap(({ unit, sourceIndex, snapshot }) => {
@@ -768,21 +795,6 @@ export function usePdfTranslationDocument(
           })
         const recoveryRequest = { ...request, bypassCache: { original, results: runResults } }
         if (recovery.action === 'keep-links') {
-          if (
-            canOmitLinks &&
-            location.failedLinkLocations?.length &&
-            !rejectedLinks.some((link) => link.pageNumber === recovery.pageNumber)
-          ) {
-            setRequest({
-              ...recoveryRequest,
-              rejectedLinks: {
-                original,
-                results: runResults,
-                links: [...rejectedLinks, ...location.failedLinkLocations]
-              }
-            })
-            return
-          }
           setRequest({
             ...recoveryRequest,
             originalLinkOwners: {

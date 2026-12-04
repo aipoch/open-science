@@ -64,7 +64,7 @@ let deleteDialogProps: Parameters<
 const runtime = vi.hoisted(() => ({
   sendMessage: vi.fn(),
   cancelRun: vi.fn(),
-  resumeInterruptedSession: vi.fn(),
+  resumeInterruptedSession: vi.fn(async () => ({ continued: true, resumeRecovery: undefined })),
   respondToPermission: vi.fn()
 }))
 const deleteSession = vi.hoisted(() => vi.fn())
@@ -83,6 +83,7 @@ vi.mock('@/lib/acp/useWorkspaceAgentRuntime', () => ({
   useWorkspaceAgentRuntime: () => ({
     sessionCleanups: {},
     actionError: null,
+    clearActionError: vi.fn(),
     pendingPermissions: [],
     deleteSession,
     sendMessage: runtime.sendMessage,

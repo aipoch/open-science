@@ -19,6 +19,7 @@ import {
   type SessionCapabilityProvision
 } from './session-capability-owner'
 import type { AcpSessionConfigurator } from './session-configurator'
+import type { DelegateSessionContext, DelegateSessionRegistry } from './delegate-session-context'
 import { AcpSessionPresentationPolicy } from './session-presentation-policy'
 import { retainSessionCreationCleanup } from './session-creation-cleanup'
 import type {
@@ -38,6 +39,9 @@ type AcpProviderSessionCreatorDependencies = Readonly<{
   assertCurrentConnection: (connection: ClientConnection) => void
   currentBackend: () => AcpBackendGenerationView
   registry: AcpSessionRegistry
+  // Present only for a runtime that hosts several delegated Attempts; each Session carries its own
+  // notebook route, artifact handoff and listeners.
+  delegateSessions?: DelegateSessionRegistry
   reserveIdentity: (
     sessionId: string,
     startupGeneration: number
@@ -69,7 +73,8 @@ export class AcpProviderSessionCreator {
 
   async create(
     request: AcpCreateSessionRequest = {},
-    beforePublish?: () => void
+    beforePublish?: () => void,
+    delegate?: DelegateSessionContext
   ): Promise<AcpCreateSessionResponse> {
     let capability: SessionCapabilityProvision | undefined
     let provisionalSession: ActiveSession | undefined
@@ -103,6 +108,7 @@ export class AcpProviderSessionCreator {
         projectId,
         memoryEnabled: request.memoryEnabled,
         literatureEnabled: request.literatureContext === true,
+        ...(delegate ? { delegate } : {}),
         ...(request.setupSessionToken ? { setupSessionToken: request.setupSessionToken } : {})
       })
       wslSetup = capability.wslSetup === true
@@ -192,6 +198,10 @@ export class AcpProviderSessionCreator {
         }
         identityReservation.assertCurrent()
         beforePublish?.()
+        const startsFreshMainContext =
+          provisionedCapability.descriptor.role === 'primary' &&
+          request.specialistId === undefined &&
+          !this.deps.registry.lookup(session.sessionId)
         const { aggregate } = this.deps.registry.publish(identityReservation, session.sessionId, {
           session,
           cwd,
@@ -208,6 +218,8 @@ export class AcpProviderSessionCreator {
         aggregate.setSpecialistId(request.specialistId)
         provisionedCapability.commit(session.sessionId)
         provisionedCapability.registerBridgeMcpSession?.(session.sessionId, session.sessionId)
+        if (delegate) this.deps.delegateSessions?.register(session.sessionId, delegate)
+        if (startsFreshMainContext) aggregate.confirmFreshMainContext(session)
         provisionalSession = undefined
         identityReservation.release()
         reservation = undefined

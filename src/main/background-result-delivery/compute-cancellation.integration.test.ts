@@ -79,13 +79,15 @@ it('recovers settled cancellation events, deduplicates each revision and later d
     })
   }
   const first = await reject('First permission denial.')
-  const sendContinuation = vi.fn((request: { text: string; continuationMessageId: string }) => ({
-    admitted: Promise.resolve(),
-    result: Promise.resolve({
-      stopReason: 'end_turn',
-      continuationMessageId: request.continuationMessageId
+  const sendContinuation = vi.fn(
+    (request: { text: string; continuationMessageId: string; deliveryIds: readonly string[] }) => ({
+      admitted: Promise.resolve(),
+      result: Promise.resolve({
+        stopReason: 'end_turn',
+        continuationMessageId: request.continuationMessageId
+      })
     })
-  }))
+  )
   // Construct after settlement: no onFailed callback is needed to recover the durable event.
   owner = new BackgroundResultDeliveryOwner({
     repository,
@@ -101,7 +103,12 @@ it('recovers settled cancellation events, deduplicates each revision and later d
       }),
     waitForAuthoritiesReady: async () => undefined,
     sendContinuation,
-    isContinuationSaved: async () => true,
+    loadContinuation: async (_, id) => {
+      const request = sendContinuation.mock.calls.find(
+        ([request]) => request.continuationMessageId === id
+      )?.[0]
+      return request && { text: request.text, deliveryIds: request.deliveryIds, complete: true }
+    },
     canStartSessionTurn: () => true
   })
   expect(await owner.drainSession(scope.sessionId)).toBe('consumed')

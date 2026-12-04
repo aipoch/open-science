@@ -8,6 +8,10 @@ import type { ApplicationCallerLease } from '../application-command-router'
 import { desktopNativeOperationSchema } from '../desktop-native-contract'
 const native = vi.hoisted(() => ({ chooseSavePath: vi.fn(), renderResearchVideo: vi.fn() }))
 vi.mock('../desktop-interaction', () => ({ desktopFileInteraction: () => native }))
+vi.mock('@aipoch/research-film/chromium', () => ({
+  prepareFilmBrowser: vi.fn(),
+  renderFilmInChromium: vi.fn()
+}))
 const lease = (id: string): ApplicationCallerLease =>
   new ApplicationCallerLeaseRegistry().acquire({ leaseId: id, surface: 'electron' }).lease
 const tools = {
@@ -26,18 +30,20 @@ it.each([
   [
     'generated document over two chunks',
     Buffer.concat([content, Buffer.alloc(1024 * 1024)]),
-    undefined
+    undefined,
+    false
   ],
   [
     'explicit head element',
     Buffer.from(
       '<!doctype html><html><head><meta name="open-science-research-video" content="1"><title>Heat &amp; Light: Where?</title></head><body>player</body></html>'
     ),
-    '4k' as const
+    '4k' as const,
+    true
   ]
 ])(
   'exports %s with its decoded title and atomically replaces the chosen output',
-  async (_shape, content, resolution) => {
+  async (_shape, content, resolution, sceneVideo) => {
     const root = await mkdtemp(join(tmpdir(), 'video-export-control-'))
     let htmlPath = ''
     try {
@@ -56,12 +62,18 @@ it.each([
       native.renderResearchVideo.mockImplementation(async (request) => {
         htmlPath = request.htmlPath
         expect(request.resolution).toBe(resolution ?? '720p')
+        expect(request.sceneVideo).toBe(sceneVideo || undefined)
         expect(await readFile(destination, 'utf8')).toBe('old')
         expect(await readFile(htmlPath, 'utf8')).toBe(content.toString())
         await writeFile(`${htmlPath}.mp4`, 'new')
         return `${htmlPath}.mp4`
       })
-      const control = createResearchVideoExportControl({ readRange }, tools)
+      const file = { projectId: 'p', sessionId: 's', path: '/owned/player.html' }
+      const control = createResearchVideoExportControl(
+        { readRange, getLocalFile: () => file },
+        tools,
+        async (source) => source === file && sceneVideo
+      )
       await expect(control.export(lease('other'), { resourceId: 'r' })).rejects.toThrow('not owned')
       await expect(
         control.export(lease('owner'), { resourceId: 'r', resolution })
@@ -195,3 +207,45 @@ it('offers installation only after authorizing the preview, without opening a sa
   expect(native.chooseSavePath).toHaveBeenCalledTimes(chooseCalls)
   await control.close()
 })
+
+it.each([true, false])(
+  'passes the scoped scene decision (%s) to the Web renderer',
+  async (approved) => {
+    const chromium = await import('@aipoch/research-film/chromium')
+    const prepared = vi.mocked(chromium.prepareFilmBrowser).mockResolvedValue()
+    const render = vi
+      .mocked(chromium.renderFilmInChromium)
+      .mockRejectedValue(new Error('capture reached'))
+    const file = { projectId: 'p', sessionId: 's', path: '/owned/player.html' }
+    const verify = vi.fn(async () => approved)
+    const control = createResearchVideoExportControl(
+      {
+        getLocalFile: () => file,
+        readRange: async (_lease, { begin, end }) => ({
+          begin,
+          end,
+          total: content.length,
+          data: content.subarray(begin, end)
+        }),
+        acquire: vi.fn(),
+        release: vi.fn()
+      },
+      tools,
+      verify
+    )
+    try {
+      const caller = new ApplicationCallerLeaseRegistry().acquire({
+        leaseId: 'web',
+        surface: 'web'
+      }).lease
+      await expect(control.export(caller, { resourceId: 'r' }, undefined, true)).rejects.toThrow(
+        'capture reached'
+      )
+      expect(verify).toHaveBeenCalledWith(file)
+      expect(render.mock.calls[0]?.[0].sceneVideo).toBe(approved || undefined)
+    } finally {
+      prepared.mockReset()
+      render.mockReset()
+    }
+  }
+)

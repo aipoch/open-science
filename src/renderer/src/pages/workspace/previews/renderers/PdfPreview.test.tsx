@@ -89,7 +89,8 @@ vi.mock('pdfjs-dist/web/pdf_viewer.mjs', () => ({
         const span = document.createElement('span')
         span.textContent = item.str ?? ''
         const left = item.transform?.[4] ?? 0
-        const top = item.transform?.[5] ?? 0
+        // PDF baselines increase upward, while DOM coordinates increase downward.
+        const top = -(item.transform?.[5] ?? 0)
         const width = item.width ?? 0
         const height = item.height ?? 0
         span.getBoundingClientRect = () =>
@@ -120,6 +121,7 @@ vi.mock('pdfjs-dist/web/pdf_viewer.mjs', () => ({
 vi.mock('../pdfjs', () => ({
   pdfjsLib: {
     getDocument: vi.fn(),
+    OPS: { constructPath: 91 },
     AnnotationMode: { ENABLE_STORAGE: 3 },
     TextLayer: class {
       constructor(
@@ -325,6 +327,80 @@ describe('PdfPreviewContent', () => {
         expect(window.api.previewResources.acquire).toHaveBeenCalledTimes(1)
       }
     )
+
+    it('shows a low-resolution poster before refining a dense single-page PDF', async () => {
+      vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(600)
+      vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(800)
+      vi.spyOn(window, 'devicePixelRatio', 'get').mockReturnValue(2)
+      const render = vi.fn((parameters: { viewport: { width: number; height: number } }) => {
+        void parameters
+        return { promise: Promise.resolve(), cancel: vi.fn() }
+      })
+      const densePage = {
+        getViewport: vi.fn(({ scale }: { scale: number }) => ({
+          width: 600 * scale,
+          height: 800 * scale
+        })),
+        getOperatorList: vi.fn().mockResolvedValue({
+          fnArray: Array.from({ length: 10_001 }, () => 91),
+          argsArray: []
+        }),
+        getTextContent: vi.fn().mockResolvedValue({ items: [], styles: {} }),
+        render,
+        cleanup: vi.fn()
+      }
+      getPage.mockResolvedValue(densePage)
+      vi.mocked(createManagedPdfLoadingTask).mockReturnValue({
+        promise: Promise.resolve({
+          numPages: 1,
+          getPage,
+          destroy: destroyDocument
+        }),
+        destroy: vi.fn().mockResolvedValue(undefined)
+      } as never)
+
+      await act(async () => {
+        root.render(<PdfPreviewContent path="dense.pdf" name="dense.pdf" />)
+      })
+      await waitFor(() => expect(render).toHaveBeenCalledTimes(2))
+
+      const firstViewport = render.mock.calls[0][0].viewport
+      const refinedViewport = render.mock.calls[1][0].viewport
+      expect(firstViewport.width).toBeLessThan(refinedViewport.width)
+      expect(densePage.getOperatorList).toHaveBeenCalledOnce()
+    })
+
+    it('does not render a duplicate poster when the target fits the poster scale', async () => {
+      vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(600)
+      vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(800)
+      vi.spyOn(window, 'devicePixelRatio', 'get').mockReturnValue(1)
+      const render = vi.fn((parameters: { viewport: { width: number; height: number } }) => {
+        void parameters
+        return { promise: Promise.resolve(), cancel: vi.fn() }
+      })
+      const densePage = {
+        getViewport: vi.fn(({ scale }: { scale: number }) => ({
+          width: 600 * scale,
+          height: 800 * scale
+        })),
+        getOperatorList: vi.fn().mockResolvedValue({
+          fnArray: Array.from({ length: 10_001 }, () => 91),
+          argsArray: []
+        }),
+        getTextContent: vi.fn().mockResolvedValue({ items: [], styles: {} }),
+        render,
+        cleanup: vi.fn()
+      }
+      getPage.mockResolvedValue(densePage)
+      vi.mocked(createManagedPdfLoadingTask).mockReturnValue({
+        promise: Promise.resolve({ numPages: 1, getPage, destroy: destroyDocument }),
+        destroy: vi.fn().mockResolvedValue(undefined)
+      } as never)
+
+      await act(async () => root.render(<PdfPreviewContent path="fits.pdf" name="fits.pdf" />))
+      await waitFor(() => expect(render).toHaveBeenCalledOnce())
+      expect(render.mock.calls[0][0].viewport.width).toBe(600)
+    })
 
     it('cancels a pending single-page render before destroying its document and resource', async () => {
       const cancel = vi.fn()
@@ -1704,14 +1780,19 @@ describe('PdfPreviewContent', () => {
 
   it.each([
     { layout: 'reflow', status: 'ready' },
+    { layout: 'reflow', status: 'current' },
+    { layout: 'reflow', status: 'preserved' },
     { layout: 'reflow', status: 'idle' },
     { layout: 'reflow', status: 'error' },
     { layout: 'reflow', status: 'unsupported' },
     { layout: 'reflow', status: 'loading' },
-    { layout: undefined, status: 'ready' }
+    { layout: undefined, status: 'ready' },
+    { layout: undefined, status: 'current' },
+    { layout: undefined, status: 'loading' }
   ] as const)(
     'offers whole-document refresh for $layout output in $status state',
     async ({ layout, status }) => {
+      const hasReadyPdf = status === 'ready' || status === 'current' || status === 'preserved'
       observe()
       vi.mocked(createManagedPdfLoadingTask).mockReturnValue({
         promise: Promise.resolve({
@@ -1775,27 +1856,26 @@ describe('PdfPreviewContent', () => {
         status: 'ready' as const,
         document: { numPages: 1, getPage },
         pages: [{ width: 600, height: 800, rotation: 0 }],
-        retainedUnitIds: ['a'],
-        originalUnitCount: 1
+        retainedUnitIds: status === 'current' ? [] : ['a'],
+        originalUnitCount: status === 'current' ? 0 : 1
       }
       const refresh = vi.fn(),
         retry = vi.fn()
       vi.spyOn(translationDocuments, 'usePdfTranslationDocument').mockReturnValue({
-        state:
-          status === 'ready'
-            ? ready
-            : status === 'error'
-              ? { status, failure: { code: 'worker-failed' } }
-              : status === 'unsupported'
-                ? { status: 'error', failure: { code: 'unsupported-layout' } }
-                : status === 'loading'
-                  ? { status, phase: 'generating' }
-                  : { status },
-        ready: status === 'ready' ? ready : undefined,
-        updateAvailable: false,
-        isCurrent: status === 'ready',
+        state: hasReadyPdf
+          ? ready
+          : status === 'error'
+            ? { status, failure: { code: 'worker-failed' } }
+            : status === 'unsupported'
+              ? { status: 'error', failure: { code: 'unsupported-layout' } }
+              : status === 'loading'
+                ? { status, phase: 'generating' }
+                : { status },
+        ready: hasReadyPdf || (layout === undefined && status === 'loading') ? ready : undefined,
+        updateAvailable: status === 'idle',
+        isCurrent: hasReadyPdf,
         unchangedLayoutUnitIds: [],
-        unfilledUnitIds: ['a'],
+        unfilledUnitIds: status === 'current' || status === 'preserved' ? [] : ['a'],
         layoutFailures: {},
         refresh,
         retry,
@@ -1825,6 +1905,7 @@ describe('PdfPreviewContent', () => {
       if (status !== 'loading') {
         await act(async () => retranslate.click())
         expect(retryUnit).toHaveBeenCalledWith('a')
+        retryUnit.mockClear()
       }
       if (status === 'unsupported') {
         expect(screen.queryByRole('button', { name: 'Update PDF preview' })).toBeNull()
@@ -1832,6 +1913,16 @@ describe('PdfPreviewContent', () => {
         expect(screen.queryByRole('button', { name: 'Retry PDF layout' })).toBeNull()
       } else if (layout === 'reflow') {
         expect(screen.queryByRole('button', { name: 'Retry PDF layout' })).toBeNull()
+        if (status === 'current' || status === 'preserved')
+          expect(screen.getByRole('button', { name: '0 Not in PDF' })).toBeTruthy()
+        if (hasReadyPdf) {
+          const sidebar = container.querySelector<HTMLElement>('[data-pdf-translation-sidebar]')!
+          expect(within(sidebar).getByRole('button', { name: 'Update PDF preview' })).toBeTruthy()
+          await act(async () => screen.getByRole('button', { name: 'Close translation' }).click())
+          expect(sidebar.contains(screen.getByRole('button', { name: 'Update PDF preview' }))).toBe(
+            false
+          )
+        }
         const update = screen.getByRole('button', { name: 'Update PDF preview' })
         await act(async () => update.click())
         if (status === 'loading') expect(refresh).not.toHaveBeenCalled()
@@ -1846,11 +1937,27 @@ describe('PdfPreviewContent', () => {
           )
           expect(retry).toHaveBeenCalledOnce()
         }
-      } else {
+      } else if (status === 'current') {
         expect(screen.queryByRole('button', { name: 'Update PDF preview' })).toBeNull()
-        await act(async () => screen.getByRole('button', { name: 'Retry PDF layout' }).click())
-        expect(refresh).toHaveBeenCalledWith('a')
+        expect(screen.queryByRole('button', { name: 'Retry PDF layout' })).toBeNull()
+      } else {
+        const sidebar = container.querySelector<HTMLElement>('[data-pdf-translation-sidebar]')!
+        const update = within(sidebar).getByRole('button', { name: 'Update PDF preview' })
+        const busy = status === 'loading'
+        expect(update.getAttribute('aria-busy')).toBe(String(busy))
+        await act(async () => update.click())
+        if (busy) expect(refresh).not.toHaveBeenCalled()
+        else {
+          expect(refresh).toHaveBeenCalledExactlyOnceWith(undefined)
+          await act(async () => screen.getByRole('button', { name: 'Retry PDF layout' }).click())
+          expect(refresh).toHaveBeenLastCalledWith('a')
+        }
+        await act(async () => screen.getByRole('button', { name: 'Close translation' }).click())
+        expect(sidebar.contains(screen.getByRole('button', { name: 'Update PDF preview' }))).toBe(
+          false
+        )
       }
+      expect(retryUnit).not.toHaveBeenCalled()
       expect(translate).not.toHaveBeenCalled()
     }
   )
@@ -2274,7 +2381,8 @@ describe('PdfPreviewContent', () => {
           expect(details.open).toBe(false)
           await act(async () => screen.getByText('Details').click())
           expect(details.open).toBe(true)
-          expect(details.textContent).toContain('Retained PDF source text or placement changed')
+          expect(details.textContent).not.toContain('Retained PDF source text or placement changed')
+          expect(details.textContent).toContain('pdf-generation:validation-failed')
           await act(async () => screen.getByRole('button', { name: 'Locate issue' }).click())
           await act(
             async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
@@ -2409,6 +2517,17 @@ describe('PdfPreviewContent', () => {
           .getByRole('button', { name: 'View translated PDF' })
           .getAttribute('aria-pressed')
       ).toBe('true')
+      if (kind === 'artifact') {
+        const paragraph = translationSidebar.querySelector('[data-translation-text]')!
+        window.getSelection()!.selectAllChildren(paragraph)
+        await act(async () => fireEvent.keyDown(paragraph, { key: 'f', metaKey: true }))
+        const input = within(translationSidebar).getByRole<HTMLInputElement>('textbox', {
+          name: 'Search translation'
+        })
+        expect(input.value).toBe('细胞')
+        window.getSelection()!.removeAllRanges()
+        await act(async () => fireEvent.keyDown(input, { key: 'Escape' }))
+      }
       vi.mocked(Element.prototype.scrollIntoView).mockClear()
       await act(async () =>
         within(translationSidebar)
@@ -2501,6 +2620,22 @@ describe('PdfPreviewContent', () => {
           row.querySelector('[data-pdf-translated-page] [data-pdf-text-layer]')?.textContent
         ).toContain('细胞')
       )
+      if (kind === 'artifact') {
+        const originalText = row.querySelector('[data-pdf-text-layer] span')!
+        const translatedSpan = row.querySelector(
+          '[data-pdf-translated-page] [data-pdf-text-layer] span'
+        )!
+        // Keyboard selection may be in the other column from the last pointer interaction.
+        await act(async () => fireEvent.pointerDown(originalText))
+        window.getSelection()!.selectAllChildren(translatedSpan)
+        await act(async () => fireEvent.keyDown(translatedSpan, { key: 'f', ctrlKey: true }))
+        expect(
+          screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search document' }).value
+        ).toBe('细胞')
+        expect(screen.getByRole('button', { name: 'Search in Translation' })).toBeTruthy()
+        window.getSelection()!.removeAllRanges()
+        await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Close search' })))
+      }
       await openReadingView()
       await act(async () => {
         fireEvent.click(
@@ -3126,7 +3261,20 @@ describe('PdfPreviewContent', () => {
     expect(paragraph.getAttribute('aria-expanded')).toBe('true')
     expect(document.activeElement).toBe(paragraph)
     expect(Element.prototype.scrollIntoView).toHaveBeenCalledWith({ block: 'center' })
-    await act(async () => paragraph.click())
+    const text = container.querySelector<HTMLElement>('[data-translation-text]')!
+    const node = text.firstChild!
+    window.getSelection()!.setBaseAndExtent(node, 0, node, 'Translated'.length)
+    await act(async () => fireEvent.keyDown(text, { key: 'f', metaKey: true }))
+    const searchInput = screen.getByRole<HTMLInputElement>('textbox', {
+      name: 'Search translation'
+    })
+    expect(searchInput.value).toBe('Translated')
+    await waitFor(() => expect(document.activeElement).toBe(searchInput))
+    window.getSelection()!.removeAllRanges()
+    await act(async () => {
+      paragraph.focus()
+      paragraph.click()
+    })
     expect(paragraph.getAttribute('aria-expanded')).toBe('false')
     expect(document.activeElement).toBe(paragraph)
     await act(async () =>
@@ -3564,7 +3712,9 @@ describe('PdfPreviewContent', () => {
     expect(textLayer?.classList.contains('pdf-text-layer')).toBe(true)
     expect(container.querySelector('[data-pdf-text-layer] .endOfContent')).not.toBeNull()
 
+    cancelTextLayer.mockClear()
     await act(async () => root.unmount())
+    expect(cancelTextLayer).toHaveBeenCalled()
     expect(window.api.previewResources.release).toHaveBeenCalledWith({ resourceId: 'resource-1' })
     expect(destroyDocument).toHaveBeenCalled()
     expect(destroyDocument.mock.invocationCallOrder[0]).toBeLessThan(
@@ -5187,6 +5337,62 @@ describe('PdfPreviewContent', () => {
     expect(outsideShortcut.defaultPrevented).toBe(false)
   })
 
+  it('finds selected PDF text and preserves a typed query on repeated Ctrl+F', async () => {
+    await act(async () => {
+      root.render(<PdfPreviewContent path="/workspace/selected.pdf" name="selected.pdf" />)
+    })
+    const span = await waitFor(() => {
+      const text = container.querySelector('[data-pdf-text-layer] span')
+      expect(text?.textContent?.trim()).toBeTruthy()
+      return text!
+    })
+    const selection = window.getSelection()!
+    selection.selectAllChildren(span)
+    const term = selection.toString().trim()
+    await act(async () => fireEvent.keyDown(span, { key: 'f', ctrlKey: true }))
+    const input = screen.getByRole('searchbox', { name: 'Search document' }) as HTMLInputElement
+    expect(input.value).toBe(term)
+    await waitFor(() => expect(input.parentElement?.textContent).toContain('1/1'))
+    await act(async () => fireEvent.change(input, { target: { value: 'custom' } }))
+    selection.selectAllChildren(span)
+    await act(async () => fireEvent.keyDown(input, { key: 'f', ctrlKey: true }))
+    expect(input.value).toBe('custom')
+    const multiline = document.createTextNode('First line\nsecond line')
+    span.append(multiline)
+    selection.selectAllChildren(multiline)
+    await act(async () => fireEvent.keyDown(span, { key: 'f', ctrlKey: true }))
+    expect(input.value).toBe('custom')
+    multiline.remove()
+    selection.selectAllChildren(screen.getByRole('button', { name: 'Next match' }))
+    await act(async () => fireEvent.keyDown(span, { key: 'f', metaKey: true }))
+    expect(input.value).toBe('custom')
+    selection.removeAllRanges()
+  })
+
+  it('ignores a selection owned by another PDF reader', async () => {
+    await act(async () => {
+      root.render(
+        <>
+          <PdfPreviewContent path="/workspace/first.pdf" name="first.pdf" />
+          <PdfPreviewContent path="/workspace/second.pdf" name="second.pdf" />
+        </>
+      )
+    })
+    const first = screen.getByRole('region', { name: 'first.pdf scrollable preview' })
+    const second = screen.getByRole('region', { name: 'second.pdf scrollable preview' })
+    const span = await waitFor(() => {
+      const text = first.querySelector('[data-pdf-text-layer] span')
+      expect(text?.textContent?.trim()).toBeTruthy()
+      return text!
+    })
+    window.getSelection()!.selectAllChildren(span)
+    await act(async () => fireEvent.keyDown(second, { key: 'f', ctrlKey: true }))
+    expect(screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search document' }).value).toBe(
+      ''
+    )
+    window.getSelection()!.removeAllRanges()
+  })
+
   it('preserves word gaps and line endings while searching PDF text items', async () => {
     const highlights = { delete: vi.fn(), set: vi.fn() }
     const constructedHighlights: Range[][] = []
@@ -5227,30 +5433,206 @@ describe('PdfPreviewContent', () => {
       root.render(<PdfPreviewContent path="/workspace/search-spacing.pdf" name="search.pdf" />)
     })
     await vi.waitFor(() => expect(container.querySelector('canvas')).not.toBeNull())
-    const scroll = container.querySelector<HTMLElement>('[role="region"]')!
-    await act(async () =>
-      scroll.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'f',
-          metaKey: true,
-          bubbles: true,
-          cancelable: true
-        })
-      )
-    )
-    const input = container.querySelector<HTMLInputElement>('[aria-label="Search document"]')!
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(
-        input,
-        'method uses retrieval'
-      )
-      input.dispatchEvent(new Event('input', { bubbles: true }))
+    const layer = await vi.waitFor(() => {
+      const layer = container.querySelector('[data-pdf-text-layer]')
+      expect(layer?.querySelectorAll('span')).toHaveLength(2)
+      return layer!
     })
+    const [first, second] = layer.querySelectorAll('span')
+    const selection = window.getSelection()!
+    selection.setBaseAndExtent(second!.firstChild!, 4, first!.firstChild!, 4)
+    expect(selection.toString()).toBe('methoduses')
+    await act(async () => fireEvent.keyDown(layer, { key: 'f', ctrlKey: true }))
+    const input = screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search document' })
+    expect(input.value).toBe('method uses')
 
     await vi.waitFor(() => expect(input.parentElement?.textContent).toContain('1/1'))
     await vi.waitFor(() => expect(highlights.set).toHaveBeenCalledWith('pdf-search-results', {}))
     expect(constructedHighlights.some((ranges) => ranges.length > 0)).toBe(true)
   })
+
+  it('preserves user input while a selected PDF phrase is being indexed', async () => {
+    const content = { items: [{ str: 'first ' }, { str: 'second' }], styles: {} }
+    const read = vi.fn(async () => content)
+    getPage.mockResolvedValue({
+      getViewport: () => ({ width: 600, height: 800 }),
+      getTextContent: read,
+      render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }),
+      cleanup: vi.fn()
+    })
+    await act(async () =>
+      root.render(<PdfPreviewContent path="/workspace/pending.pdf" name="pending.pdf" />)
+    )
+    const layer = await waitFor(() => {
+      const layer = container.querySelector('[data-pdf-text-layer]')!
+      expect(layer?.querySelectorAll('span')).toHaveLength(2)
+      return layer
+    })
+    const pending = Promise.withResolvers<typeof content>()
+    read.mockClear().mockReturnValueOnce(pending.promise)
+    window.getSelection()!.selectAllChildren(layer)
+    await act(async () => fireEvent.keyDown(layer, { key: 'f', metaKey: true }))
+    expect(read).toHaveBeenCalledOnce()
+    const input = screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search document' })
+    await act(async () => fireEvent.change(input, { target: { value: 'my query' } }))
+    await act(async () => pending.resolve(content))
+    expect(input.value).toBe('my query')
+  })
+
+  it('counts and highlights wrapped phrases only within the same column', async () => {
+    vi.useFakeTimers()
+    const highlights = new Map<string, Set<Range>>()
+    vi.stubGlobal('CSS', { highlights })
+    vi.stubGlobal(
+      'Highlight',
+      class extends Set<Range> {
+        constructor(...ranges: Range[]) {
+          super(ranges)
+        }
+      }
+    )
+    const run = (
+      str: string,
+      x: number,
+      y: number,
+      hasEOL = false
+    ): { str: string; transform: number[]; width: number; height: number; hasEOL: boolean } => ({
+      str,
+      transform: [10, 0, 0, 10, x, y],
+      width: 40,
+      height: 10,
+      hasEOL
+    })
+    const items = [
+      run('study', 10, 90),
+      run('protein', 55, 90, true),
+      run('expression', 10, 78, true),
+      run('protein', 10, 50, true),
+      run('expression', 260, 38, true),
+      run('protein', 260, 26, true),
+      run('expression', 260, 4, true),
+      run('protein', 260, -8, true),
+      { str: '', hasEOL: true },
+      run('expression', 260, -20, true),
+      run('protein ', 260, -32, true),
+      run(' expression!', 260, -44),
+      { ...run('protein', 260, -80, true), dir: 'ttb' },
+      { ...run('expression', 260, -92), dir: 'ttb' }
+    ]
+    getPage.mockResolvedValue({
+      getViewport: () => ({ width: 600, height: 800 }),
+      getTextContent: async () => ({ items, styles: {} }),
+      render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }),
+      cleanup: vi.fn()
+    })
+    await act(async () =>
+      root.render(<PdfPreviewContent path="/workspace/wrapped.pdf" name="wrapped.pdf" />)
+    )
+    const spans = [...container.querySelectorAll('[data-pdf-text-layer] span')].filter(
+      (span) => span.textContent
+    )
+    const selectAndFind = async (first: number, last: number, endOffset: number): Promise<void> => {
+      window
+        .getSelection()!
+        .setBaseAndExtent(spans[last].firstChild!, endOffset, spans[first].firstChild!, 0)
+      await act(async () => fireEvent.keyDown(spans[first], { key: 'f', ctrlKey: true }))
+    }
+    await selectAndFind(1, 2, 10)
+    const input = screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search document' })
+    expect(input.value).toBe('protein expression')
+    await act(async () => vi.advanceTimersByTimeAsync(180))
+    expect(input.parentElement?.textContent).toContain('1/2')
+    await act(async () => fireEvent.change(input, { target: { value: 'previous' } }))
+    await selectAndFind(3, 4, 10)
+    expect(input.value).toBe('previous')
+    await selectAndFind(7, 8, 10)
+    expect(input.value).toBe('previous')
+    await selectAndFind(9, 10, 11)
+    expect(input.value).toBe('protein expression')
+    await act(async () => vi.advanceTimersByTimeAsync(180))
+    const ranges = [...(highlights.get('pdf-search-results') ?? [])]
+    expect(ranges).toHaveLength(2)
+    expect(ranges[0].startContainer).toBe(spans[1].firstChild)
+    expect(ranges[0].endContainer).toBe(spans[2].firstChild)
+    await act(async () => screen.getByRole('button', { name: 'Next match' }).click())
+    expect(input.parentElement?.textContent).toContain('2/2')
+    const [current] = highlights.get('pdf-search-current')!
+    expect(current.startContainer).toBe(spans[9].firstChild)
+    expect(current.endContainer).toBe(spans[10].firstChild)
+    expect(current.startOffset).toBe(0)
+    expect(current.endOffset).toBe(11)
+    expect(current.toString()).toBe('protein  expression')
+  })
+
+  it('finds a formula across an inline subscript baseline shift', async () => {
+    vi.useFakeTimers()
+    // PDF.js text runs from H₂O with a 7-point subscript in 12-point body text.
+    const items = [
+      { str: 'H', transform: [12, 0, 0, 12, 20, 100], height: 12, width: 8.66 },
+      { str: '2', transform: [7, 0, 0, 7, 28.66, 96], height: 7, width: 3.89 },
+      { str: 'O', transform: [12, 0, 0, 12, 32.55, 100], height: 12, width: 9 }
+    ]
+    getPage.mockResolvedValue({
+      getViewport: () => ({ width: 600, height: 800 }),
+      getTextContent: async () => ({ items, styles: {} }),
+      render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }),
+      cleanup: vi.fn()
+    })
+    await act(async () =>
+      root.render(<PdfPreviewContent path="/workspace/formula.pdf" name="formula.pdf" />)
+    )
+    const input = await openSearch('H2O')
+    expect(input.parentElement?.textContent).toContain('1/1')
+  })
+
+  it.each([
+    { rendered: 'needle nee', tail: 'dle needle', query: 'needle', total: 3 },
+    { rendered: 'needle ', tail: 'next needle word', query: 'needle ', total: 2 }
+  ])(
+    'keeps complete hits for "$query" in a truncated text layer',
+    async ({ rendered, tail, query, total }) => {
+      vi.useFakeTimers()
+      const highlights = new Map<string, Set<Range>>()
+      vi.stubGlobal('CSS', { highlights })
+      vi.stubGlobal(
+        'Highlight',
+        class extends Set<Range> {
+          constructor(...ranges: Range[]) {
+            super(ranges)
+          }
+        }
+      )
+      getPage.mockResolvedValue({
+        getViewport: () => ({ width: 600, height: 800 }),
+        getTextContent: async () => ({
+          items: [{ str: rendered }, { str: tail }],
+          styles: {}
+        }),
+        render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }),
+        cleanup: vi.fn()
+      })
+      await act(async () =>
+        root.render(<PdfPreviewContent path="/workspace/truncated.pdf" name="truncated.pdf" />)
+      )
+      // PDF.js may stop appending spans while getTextContent still indexes the full page.
+      const spans = container.querySelectorAll('[data-pdf-text-layer] span')
+      expect(spans).toHaveLength(2)
+      spans[1].remove()
+      const input = await openSearch(query)
+      expect(input.parentElement?.textContent).toContain(`1/${total}`)
+      expect(Array.from(highlights.get('pdf-search-results') ?? [], (r) => r.toString())).toEqual([
+        query
+      ])
+      expect(Array.from(highlights.get('pdf-search-current') ?? [], (r) => r.startOffset)).toEqual([
+        0
+      ])
+      for (let occurrence = 2; occurrence <= total; occurrence++) {
+        await act(async () => screen.getByRole('button', { name: 'Next match' }).click())
+        expect(input.parentElement?.textContent).toContain(`${occurrence}/${total}`)
+        expect(highlights.has('pdf-search-current')).toBe(false)
+      }
+    }
+  )
 
   const openSearch = async (query: string): Promise<HTMLInputElement> => {
     const scroll = container.querySelector<HTMLElement>('[role="region"]')!
@@ -5696,6 +6078,21 @@ describe('PdfPreviewContent', () => {
       expect(screen.getByRole('button', { name: 'Previous match' }).hasAttribute('disabled')).toBe(
         true
       )
+    })
+
+    it('coalesces rapid warm queries without waiting for the cold extraction debounce', async () => {
+      const getPage = vi.fn(async () => textPage('first last last'))
+      await renderSearchDocument(getPage)
+      const input = await openSearch('first')
+      expect(input.parentElement?.textContent).toContain('1/3')
+      await changeQuery(input, 'absent')
+      await act(async () => vi.advanceTimersByTimeAsync(20))
+      await changeQuery(input, 'last')
+      await act(async () => vi.advanceTimersByTimeAsync(39))
+      expect(input.parentElement?.textContent).toContain('0/0')
+      await act(async () => vi.advanceTimersByTimeAsync(1))
+      expect(input.parentElement?.textContent).toContain('1/6')
+      expect(getPage).toHaveBeenCalledTimes(3)
     })
 
     it('announces a failed page while preserving matches before the remaining scan finishes', async () => {
@@ -7724,6 +8121,18 @@ describe('PdfPreviewContent', () => {
     // Displayed width is responsive (300px), while the backing store never drops below the page's
     // intrinsic 400px width — the crisp bitmap simply downscales via CSS.
     expect(container.querySelector<HTMLCanvasElement>('canvas')?.width).toBe(400)
+
+    for (const width of [320, 340, 360]) {
+      await act(async () => {
+        measuredWidth = width
+        resizeCallbacks[0]?.([] as unknown as ResizeObserverEntry[], {} as ResizeObserver)
+      })
+      expect(container.querySelector<HTMLElement>('[data-page-number="1"]')?.style.width).toBe(
+        `${width}px`
+      )
+    }
+    expect(render).toHaveBeenCalledTimes(3)
+    expect(getPage).toHaveBeenCalledTimes(1)
 
     clientWidthSpy.mockRestore()
   })

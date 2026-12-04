@@ -57,7 +57,6 @@ import {
 import {
   resendEditedWorkspaceMessage,
   deleteWorkspaceSession,
-  NotebookContinuationBranchError,
   readWorkspaceSendPreview,
   sendWorkspaceMessage,
   subscribeWorkspaceSendPreview,
@@ -84,7 +83,10 @@ import {
   useWorkspaceRuntimeSelectionOwner,
   type WorkspaceSessionRuntimeSelection
 } from './workspace-runtime-selection-owner'
-import { createWorkspaceRuntimeSessionLifecycleOwner } from './workspace-runtime-session-lifecycle-owner'
+import {
+  recoverCodexWorkspaceSession,
+  createWorkspaceRuntimeSessionLifecycleOwner
+} from './workspace-runtime-session-lifecycle-owner'
 import {
   retryWorkspaceSessionCleanup,
   useWorkspaceSessionCleanups,
@@ -157,6 +159,8 @@ const workspaceSendPreview = {
 
 type WorkspaceAgentRuntime = {
   sendPreview?: typeof workspaceSendPreview
+  actionErrorCode?: ReturnType<typeof useAcpRuntime>['actionErrorCode']
+  clearActionError: () => void
   actionError: string | null
   isConnecting: boolean
   pendingPermissions: AcpPermissionRequest[]
@@ -192,7 +196,13 @@ type WorkspaceAgentRuntime = {
       expectedFrameworkId?: AgentFrameworkId
     }
   ) => Promise<AcpSteerFollowUpResult>
-  resumeInterruptedSession: (sessionId: string) => Promise<void>
+  resumeInterruptedSession: (
+    sessionId: string
+  ) => Promise<{ continued: boolean; resumeRecovery: ChatSession['resumeRecovery'] }>
+  recoverCodexSession: (
+    sessionId: string,
+    action: 'restore-transport' | 'continue-with-current-setup'
+  ) => Promise<void>
   respondToPermission: (requestId: string, optionId?: string) => Promise<void>
   setPermissionProfile: (sessionId: string, profile: PermissionProfileId) => Promise<boolean>
   setMemoryEnabled: (sessionId: string, enabled: boolean) => Promise<void>
@@ -481,7 +491,9 @@ const useOwnedWorkspaceAgentRuntime = (
     drainRuntimeEvents
   })
   const resumeInterruptedSession = useCallback(
-    (sessionId: string): Promise<void> => {
+    async (
+      sessionId: string
+    ): Promise<{ continued: boolean; resumeRecovery: ChatSession['resumeRecovery'] }> => {
       const selected = getSessionRuntimeSelection(sessionId)
       return lifecycleOwner.resume(runtime, sessionId, drainRuntimeEvents, {
         historyReplayDescriptor: getSessionHistoryReplayDescriptor(sessionId),
@@ -497,6 +509,20 @@ const useOwnedWorkspaceAgentRuntime = (
       runtime,
       visionRelayAvailable
     ]
+  )
+  const recoverCodexSession = useCallback<WorkspaceAgentRuntime['recoverCodexSession']>(
+    (sessionId, action) =>
+      recoverCodexWorkspaceSession(
+        runtime,
+        sessionId,
+        action,
+        getSessionAgentTarget(sessionId),
+        async () => {
+          await resumeInterruptedSession(sessionId)
+        },
+        handleSendPreparationStateChange
+      ),
+    [getSessionAgentTarget, handleSendPreparationStateChange, resumeInterruptedSession, runtime]
   )
   const cancelRun = useCallback(
     (sessionId: string): Promise<void> => lifecycleOwner.cancel(runtime, sessionId),
@@ -636,8 +662,10 @@ const useOwnedWorkspaceAgentRuntime = (
   )
 
   return {
+    clearActionError: runtime.clearActionError,
     actionError: runtime.actionError,
     sendPreview: workspaceSendPreview,
+    actionErrorCode: runtime.actionErrorCode,
     isConnecting: runtime.isConnecting,
     pendingPermissions: visiblePendingPermissions,
     permissionProfiles: runtime.state.permissionProfiles,
@@ -661,6 +689,7 @@ const useOwnedWorkspaceAgentRuntime = (
     retrySessionCleanup: retryWorkspaceSessionCleanup,
     steerFollowUp,
     resumeInterruptedSession,
+    recoverCodexSession,
     respondToPermission,
     setPermissionProfile,
     revokePermissionGrant,
@@ -700,7 +729,6 @@ export {
   createWorkspaceRuntimeEventProcessor,
   drainWorkspaceRuntimeEventsForPersistence,
   getResumeFailureMessage,
-  NotebookContinuationBranchError,
   pendingWorkspacePermissions,
   processVisibleWorkspaceRuntimeEvents,
   setWorkspacePermissionProfile,

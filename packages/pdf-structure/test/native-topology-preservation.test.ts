@@ -8,17 +8,15 @@ import { readWorkerResult } from '../src/worker-result.js'
 import { resolve } from './paths'
 
 const { recoverNativeScalarRecordPlan } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-scalar-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-scalar-record-grid.mjs')).href
 )
 const { recoverNativeTextRecordGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-text-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-text-record-grid.mjs')).href
 )
 const { nativeTableSourceConflicts } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-source-integrity.mjs')).href
+  pathToFileURL(resolve('resources/table/source-integrity.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 type Fixture = ReturnType<typeof JSON.parse>
 const columnFixture = (fused: boolean): Fixture => {
   const items: Fixture[] = [],
@@ -268,10 +266,10 @@ it.each(['detached exponent', 'zero advance exponent', 'ordinary prose', 'missin
 )
 
 const { nativeTableLayoutConflicts } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-layout-conflicts.mjs')).href
+  pathToFileURL(resolve('resources/table/conflicts/layout-conflicts.mjs')).href
 )
 const { reviewFinalNativeTableSources, retainNativeCenteredRecordGraphic } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-source-integrity.mjs')).href
+  pathToFileURL(resolve('resources/table/source-integrity.mjs')).href
 )
 
 const topologyFixture = (): Fixture => ({

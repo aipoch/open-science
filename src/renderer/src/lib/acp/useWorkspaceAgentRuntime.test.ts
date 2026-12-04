@@ -4,7 +4,11 @@ import { visibleProjectSessions } from '../../pages/workspace/visible-project-se
 import { sanitizeRendererSaveSessionOptions } from '../../../../main/session-persistence/renderer-save-options'
 import { LiteratureDocumentReader } from '../../../../main/literature/document-reader'
 import { initI18n, prepareI18nLocale } from '../../i18n'
-import { useWorkspaceOperationErrors } from './workspace-operation-error'
+import {
+  reportWorkspaceOperationError,
+  useWorkspaceOperationErrors
+} from './workspace-operation-error'
+import { CODEX_SESSION_PROVIDER_MISMATCH } from '../../../../shared/application-command-contract'
 import { RuntimeSessionOwner } from '../../../../main/session-persistence/runtime-session-owner'
 import { SessionPromptPreparationOwner } from '../../../../main/session-persistence/prompt-preparation-owner'
 import { SessionPersistenceStateOwner } from '../../../../main/session-persistence/state-owner'
@@ -82,6 +86,7 @@ import {
   resendEditedWorkspaceMessage,
   sendWorkspaceMessage
 } from './workspace-runtime-command-owner'
+import { resetWorkspacePromptRollbacksForTests } from './workspace-prompt-preparation'
 import { respondToWorkspaceElicitation } from './workspace-elicitation-runtime'
 import { pendingWorkspaceElicitations } from './useWorkspaceElicitation'
 import { AcpDurableContinuationContextOwner } from '../../../../main/acp/durable-continuation-context-owner'
@@ -98,6 +103,7 @@ import {
   createWorkspaceRuntimeSessionLifecycleOwner,
   processContextOverflowRecovery,
   recoverContextOverflowWorkspaceSession,
+  recoverCodexWorkspaceSession,
   resumeInterruptedWorkspaceSession
 } from './workspace-runtime-session-lifecycle-owner'
 
@@ -400,7 +406,8 @@ beforeEach(() => {
   resetSessionConversationIntentsForTests()
   resetSessionContentCacheForTests()
   resetSessionPersistenceWriteFailuresForTests()
-  useWorkspaceOperationErrors.setState({ errors: {} })
+  resetWorkspacePromptRollbacksForTests()
+  useWorkspaceOperationErrors.setState({ errors: {}, codexResumeRecoveries: {} })
   vi.stubGlobal('window', { api: { sessions: createSessionPolicyApi() } })
 })
 
@@ -9677,7 +9684,7 @@ describe('resuming an interrupted session on demand', () => {
           workflows.continueInterruptedTurn(request)
         )
       }
-      const resume = (): Promise<void> =>
+      const resume = (): ReturnType<typeof resumeInterruptedWorkspaceSession> =>
         resumeInterruptedWorkspaceSession(runtime, 'session-1', undefined, {
           agentTarget: { frameworkId: to, providerId: to, reasoningEffort: 'default' },
           historyReplayDescriptor: { target },
@@ -9761,6 +9768,49 @@ describe('resuming an interrupted session on demand', () => {
     expect(userMessages[0].interrupted).toBeUndefined()
     expect(session.activeRun?.promptMessageId).toBe(originalUserMessageId)
     expect(session.interrupted).toBeUndefined()
+  })
+
+  it('leaves a lost Notebook turn for a new message instead of continuing its old prompt', async () => {
+    useSessionStore.getState().appendUserMessage({
+      sessionId: 'session-1',
+      content: 'Run the original Notebook cell',
+      cwd: '/workspace/project',
+      projectId: 'default-project',
+      permissionProfile: 'ask'
+    })
+    const originalUserMessageId = useSessionStore.getState().sessions[0].messages[0].id
+    useSessionStore.getState().markDisconnected('session-1')
+    useSessionStore.setState((state) => ({
+      sessions: state.sessions.map((session) => ({
+        ...session,
+        resumeRecovery: {
+          kind: 'resume-required' as const,
+          promptMessageId: originalUserMessageId,
+          cause: 'notebook-authority-lost' as const
+        }
+      }))
+    }))
+
+    const runtime = {
+      state: createSnapshot(),
+      createSession: vi.fn(),
+      resumeSession: vi
+        .fn()
+        .mockResolvedValue({ sessionId: 'session-1', cwd: '/workspace/project' }),
+      resetSessionContext: vi.fn(),
+      continueInterruptedTurn: vi.fn(acceptTestMainContinuation),
+      sendPrompt: vi.fn().mockResolvedValue(createSnapshot(['session-1']))
+    }
+
+    await expect(resumeInterruptedWorkspaceSession(runtime, 'session-1')).resolves.toEqual({
+      continued: false,
+      resumeRecovery: expect.objectContaining({
+        promptMessageId: originalUserMessageId,
+        cause: 'notebook-authority-lost'
+      })
+    })
+    expect(runtime.continueInterruptedTurn).not.toHaveBeenCalled()
+    expect(useSessionStore.getState().sessions[0].messages).toHaveLength(1)
   })
 
   it('auto-reviews a resumed turn when the refresh precedes its lifecycle event', async ({
@@ -11884,16 +11934,20 @@ describe('recovering from a request-size overflow', () => {
         const api = createSessionPolicyApi()
         const saveSession = vi.fn(
           async (submitted: PersistedChatSession, options?: SaveSessionOptions) => {
-            if (options?.conversationCommands?.some(({ kind }) => kind === 'rollback-prompt')) {
+            const commands = options?.conversationCommands ?? []
+            const rollbackCommand = commands.find(({ kind }) => kind === 'rollback-prompt')
+            if (rollbackCommand) {
               rollbackStarted()
               await rollback.promise
-              // Main's conditional receipt sees a newer concurrent result and preserves its run/graph.
+              // Main clears the matching marker while preserving the newer run and graph.
               const authority = toPersistedSession(useSessionStore.getState().sessions[0])
+              if (authority.promptPreparation?.id === rollbackCommand.preparationId)
+                delete authority.promptPreparation
               return {
                 ...authority,
                 runtimeConversationCommandIds: [
                   ...(authority.runtimeConversationCommandIds ?? []),
-                  ...options.conversationCommands.map(({ id }) => id)
+                  ...commands.map(({ id }) => id)
                 ]
               }
             }
@@ -14962,4 +15016,128 @@ describe('sendWorkspaceMessage replay image filtering', () => {
       { ...originalImage, sourceMessageId: 'user-1', sourceImageId: 'img-1' }
     ])
   })
+})
+
+describe('Codex conversation recovery', () => {
+  const sessionId = 'codex-mismatch'
+  const priorProviderSessionId = 'original-provider-session'
+  type RecoveryRuntime = Parameters<typeof recoverCodexWorkspaceSession>[0]
+  const seed = (
+    recoverableTransport?: 'auto'
+  ): RecoveryRuntime & {
+    resetSessionContext: Mock<RecoveryRuntime['resetSessionContext']>
+  } => {
+    useSessionStore.setState({ sessions: [] })
+    useSessionStore.getState().appendUserMessage({
+      sessionId,
+      cwd: '/workspace/project',
+      content: 'Existing conversation history',
+      agentFrameworkId: 'codex',
+      agentBackendId: 'codex:current-provider'
+    })
+    useSessionStore.getState().finishRun(sessionId)
+    useSessionStore.getState().markResumed(sessionId, { providerSessionId: priorProviderSessionId })
+    const rawError = {
+      code: CODEX_SESSION_PROVIDER_MISMATCH,
+      message: 'Provider mismatch details',
+      parameters: {
+        savedProvider: 'openai',
+        currentProvider: recoverableTransport ? 'open-science-chatgpt-https' : 'imported',
+        ...(recoverableTransport ? { recoverableTransport } : {})
+      }
+    }
+    reportWorkspaceOperationError(sessionId, getResumeFailureMessage(rawError), { rawError })
+    return {
+      state: createSnapshot(),
+      createSession: vi.fn(),
+      resumeSession: vi.fn(),
+      resetSessionContext: vi.fn(),
+      sendPrompt: vi.fn()
+    }
+  }
+
+  it('waits for the connection change before resuming the original subscription thread', async () => {
+    const runtime = seed('auto')
+    const sequence: string[] = []
+    const restore = vi.fn(async () => {
+      sequence.push('restore')
+    })
+    const resume = vi.fn(async () => {
+      sequence.push('resume')
+    })
+    vi.stubGlobal('window', {
+      api: {
+        sessions: createSessionPolicyApi(),
+        settings: {
+          restoreCodexSubscriptionTransport: restore
+        }
+      }
+    })
+    await recoverCodexWorkspaceSession(
+      runtime,
+      sessionId,
+      'restore-transport',
+      {
+        frameworkId: 'codex',
+        providerId: 'builtin-codex-subscription',
+        reasoningEffort: 'default'
+      },
+      resume
+    )
+    expect(sequence).toEqual(['restore', 'resume'])
+    expect(restore).toHaveBeenCalledWith({
+      transport: 'auto',
+      currentProvider: 'open-science-chatgpt-https'
+    })
+    expect(runtime.resetSessionContext).not.toHaveBeenCalled()
+    expect(useSessionStore.getState().sessions[0].providerSessionId).toBe(priorProviderSessionId)
+  })
+
+  it.each([true, false])(
+    'updates history replay only after the user-approved reset succeeds (%s)',
+    async (succeeds) => {
+      const runtime = seed()
+      const target = {
+        frameworkId: 'codex',
+        providerId: 'current-provider',
+        reasoningEffort: 'default'
+      } as const
+      if (succeeds) {
+        runtime.resetSessionContext.mockResolvedValueOnce({
+          sessionId,
+          frameworkId: 'codex',
+          backendId: 'codex:current-provider',
+          providerSessionId: 'replacement-provider-session'
+        })
+      } else runtime.resetSessionContext.mockRejectedValueOnce(new Error('Replacement failed'))
+
+      const recover = recoverCodexWorkspaceSession(
+        runtime,
+        sessionId,
+        'continue-with-current-setup',
+        target,
+        vi.fn()
+      )
+      if (succeeds) await recover
+      else await expect(recover).rejects.toThrow('Replacement failed')
+
+      expect(runtime.resetSessionContext).toHaveBeenCalledWith(
+        sessionId,
+        '/workspace/project',
+        expect.any(String),
+        expect.any(String),
+        true,
+        target,
+        undefined,
+        { persistAttachment: true }
+      )
+      const session = useSessionStore.getState().sessions[0]
+      expect(session.providerSessionId).toBe(
+        succeeds ? 'replacement-provider-session' : priorProviderSessionId
+      )
+      expect(session.pendingHistoryReplay).toEqual(succeeds ? { kind: 'all' } : undefined)
+      expect(session.messages[0].content).toBe('Existing conversation history')
+      expect(runtime.sendPrompt).not.toHaveBeenCalled()
+    }
+  )
 })

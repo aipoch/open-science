@@ -81,6 +81,7 @@ export const registerMcpGroup = async ({
   const startedAt = now()
   let closed = false
   let state = 'starting'
+  let toolsListed = false
   let pending = Promise.resolve()
   const enqueue = (task) => {
     const current = pending.then(task)
@@ -99,6 +100,7 @@ export const registerMcpGroup = async ({
         processId,
         pid: process.pid,
         state,
+        ...(toolsListed ? { toolsListed: true } : {}),
         startedAt,
         lastSeenAt: now()
       })
@@ -117,6 +119,11 @@ export const registerMcpGroup = async ({
       await write()
     },
     async heartbeat() {
+      await write()
+    },
+    async recordToolsListed() {
+      if (toolsListed) return
+      toolsListed = true
       await write()
     },
     async close() {
@@ -200,6 +207,7 @@ export const readMcpGroupStatus = async ({
             capabilityDigest: current.capabilityDigest,
             processId: current.processId,
             pid: current.pid,
+            ...(current.toolsListed === true ? { toolsListed: true } : {}),
             lastSeenAt: current.lastSeenAt
           }
         : {}),

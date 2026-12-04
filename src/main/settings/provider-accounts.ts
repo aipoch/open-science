@@ -1,3 +1,13 @@
+import type {
+  CodexSubscriptionTransport,
+  RestoreCodexSubscriptionTransportRequest
+} from '../../shared/settings-types'
+import {
+  CODEX_SUBSCRIPTION_MODEL_PROVIDERS,
+  codexSubscriptionTransportForProvider
+} from '../../shared/codex-runtime'
+import { inspectCodexAutoFallbackRollouts } from './codex-auto-fallback-migration'
+import { codexSubscriptionStorageDir } from './codex-paths'
 import { decodeLocalProviderModels } from '../../shared/local-provider-preset'
 import { decodeProviderModels } from '../../shared/configured-provider-model'
 import {
@@ -32,6 +42,8 @@ import {
   configuredProviderConnectionKind,
   isLocalProviderPresetId,
   isOfficialVendorId,
+  normalizeLocalModelReasoningOverrides,
+  resolveLocalModelCatalogOptions,
   sameConfiguredProviderConnection,
   sameProviderCredentialScope,
   selectConfiguredModelId,
@@ -44,6 +56,10 @@ import {
   getCustomProviderBaseUrlError
 } from '../../shared/provider-url-policy'
 import { type ReasoningEffortProfile } from '../../shared/reasoning-effort'
+import {
+  providerNetworkDestination,
+  providerNetworkDestinationIsTrusted
+} from '../../shared/provider-network-authorization'
 import { isModelStreamingCompatible } from '../../shared/agent-framework-id'
 
 import type {
@@ -65,7 +81,7 @@ import {
   CLAUDE_ISOLATED_PROVIDER_ID,
   CLAUDE_SHARED_PROVIDER_ID,
   ENDPOINT_PATHS,
-  LAB_PROVIDER_ID,
+  TEAM_PROVIDER_ID,
   XAI_SUBSCRIPTION_PROVIDER_ID,
   claudeIsolatedProviderIdentity,
   claudeSharedProviderIdentity,
@@ -74,7 +90,7 @@ import {
   isCodexSubscriptionProvider,
   isProviderUsableByFramework,
   subscriptionFrameworks,
-  isLabProvider,
+  isTeamProvider,
   isXaiSubscriptionProvider,
   DEFAULT_ENDPOINT_ORDER,
   preferredEndpoint,
@@ -91,7 +107,14 @@ import {
 import { netFetchStandard } from '../network-fetch'
 import { type ClaudeIsolatedAuthControllerPort } from './claude-isolated-auth'
 import { type ClaudeSharedAuthControllerPort } from './claude-shared-auth'
-import { ensureCodexAuthHome, type CodexAuthControllerPort } from './codex-auth'
+import {
+  ensureCodexAuthHome,
+  readCodexSubscriptionRoute,
+  resolveEffectiveCodexSubscriptionTransport,
+  stageCodexSubscription,
+  verifyCodexSubscriptionAuthentication,
+  type CodexAuthControllerPort
+} from './codex-auth'
 import { encryptKey, maskKey, tryDecryptKey } from './crypto'
 import { requireConfiguredProviderConnection } from './manual-provider-target'
 import type { DeviceCredentialStore } from './device-credentials'
@@ -121,12 +144,15 @@ import {
 } from './provider-validation-state'
 import type { SettingsRepository } from './repository'
 import type { SystemProxyEnvironment } from './system-proxy'
-import type { StoredProvider, StoredSettings } from './types'
+import type { ApplySharedDestination, StoredProvider, StoredSettings } from './types'
 import { buildValidationRequest, validateProvider as validateProviderTarget } from './validate'
 import type { XaiOAuthControllerPort } from './xai-oauth'
 import { XaiProviderAccountOwner } from './xai-provider-account-owner'
 type ProviderAccountsModuleOptions = {
   repository: SettingsRepository
+  commitSharedDestination?: (
+    write: (apply: ApplySharedDestination) => Promise<void>
+  ) => Promise<void>
   storageRoot: string
   userClaudeDir: string
   userCodexDir: string
@@ -144,14 +170,15 @@ type ProviderAccountsModuleOptions = {
   ) => Promise<ValidateProviderResult>
   runAcpValidation?: (
     provider: ResolvedProvider,
-    settings: StoredSettings
+    settings: StoredSettings,
+    codexAuthenticationHome?: string
   ) => Promise<ValidateProviderResult>
   codexAuth?: CodexAuthControllerPort
   claudeIsolatedAuth?: ClaudeIsolatedAuthControllerPort
   claudeSharedAuth?: ClaudeSharedAuthControllerPort
   xaiOAuth?: XaiOAuthControllerPort
-  // The optional Lab account owner; supplies the "signed in" probe without owning provider records.
-  lab?: { isUsable: () => Promise<boolean> }
+  // The optional Team account owner; supplies the "signed in" probe without owning provider records.
+  team?: { isUsable: () => Promise<boolean> }
 }
 type PreparedProvider = {
   provider: StoredProvider
@@ -162,7 +189,11 @@ type TaskProviderSetupRequest = Extract<
   BootstrapRequest,
   {
     action:
-      'provider-options' | 'provider-save' | 'provider-activate' | 'provider-credential-target'
+      | 'provider-options'
+      | 'provider-save'
+      | 'provider-activate'
+      | 'provider-credential-target'
+      | 'provider-import-subscription'
   }
 >
 type TaskProviderDraft = Extract<
@@ -172,7 +203,7 @@ type TaskProviderDraft = Extract<
 
 const log = createLogger('settings:provider-connection')
 
-const LAB_PROVIDER_MANAGED_MESSAGE = 'The Lab provider is managed in Settings → Lab.'
+const TEAM_PROVIDER_MANAGED_MESSAGE = 'Manage the team provider in Settings → team.'
 
 // Owns durable provider records and every provider-specific validation/authentication lifecycle;
 // executable installation, runtime spawn, live ACP reconnect, and transports remain outside.
@@ -364,6 +395,8 @@ class ProviderAccountsModule {
       throw new BootstrapError('configuration_conflict')
 
     const { framework, model } = request
+    if (request.action === 'provider-import-subscription')
+      return this.saveValidatedTaskSubscriptionProvider(request)
     if (request.action === 'provider-credential-target') {
       return {
         ok: true,
@@ -385,6 +418,167 @@ class ProviderAccountsModule {
         active: request.action === 'provider-activate'
       }
     }
+  }
+
+  private async saveValidatedTaskSubscriptionProvider(
+    request: Extract<TaskProviderSetupRequest, { action: 'provider-import-subscription' }>,
+    useSavedCodexAccount = false
+  ): Promise<BootstrapResult> {
+    if ((request.framework === 'codebuddy') !== Boolean(request.site))
+      throw new BootstrapError('invalid_request')
+    return this.auth.serializeAccountMutation(async () => {
+      const settings = await this.repository.getSettings()
+      if (settings.agentFrameworkId !== request.framework)
+        throw new BootstrapError('configuration_conflict')
+      const identity =
+        request.framework === 'codex'
+          ? codexSubscriptionProviderIdentity()
+          : request.framework === 'claude-code'
+            ? claudeSharedProviderIdentity()
+            : codeBuddyAccounts[request.site!]
+      const existing = settings.providers.find(({ id }) => id === identity.id)
+      const expectedType =
+        request.framework === 'codex'
+          ? 'codex-isolated'
+          : request.framework === 'claude-code'
+            ? 'claude-shared'
+            : 'codebuddy-subscription'
+      if (useSavedCodexAccount && !existing) throw new BootstrapError('configuration_conflict')
+      if (
+        existing &&
+        (existing.type !== expectedType ||
+          existing.disconnectedAt !== undefined ||
+          (request.framework === 'codex' &&
+            existing.codexAuthMode !== 'imported' &&
+            !(useSavedCodexAccount && existing.codexAuthMode === 'isolated')) ||
+          (request.framework === 'codebuddy' && existing.codeBuddyAuthMode !== 'shared'))
+      )
+        throw new BootstrapError('configuration_conflict')
+      if (
+        request.framework === 'claude-code' &&
+        settings.providers.some(({ type }) => type === 'claude-isolated')
+      )
+        throw new BootstrapError('configuration_conflict')
+      if (request.framework === 'claude-code' && !settings.claude?.resolvedPath)
+        throw new BootstrapError('runtime_unavailable')
+      assertProviderCapacity(settings.providers.length, existing !== undefined)
+      let provider: StoredProvider = existing ?? {
+        ...identity,
+        type: expectedType,
+        ...(request.framework === 'codex'
+          ? { codexAuthMode: 'imported' as const, apiEndpoints: ['responses'] as ModelProtocol[] }
+          : request.framework === 'codebuddy'
+            ? {
+                codeBuddyAuthMode: 'shared' as const,
+                apiEndpoints: ['chat-completions'] as ModelProtocol[]
+              }
+            : { model: request.model, apiEndpoints: ['messages'] as ModelProtocol[] })
+      }
+      let stagedCodex: Awaited<ReturnType<typeof stageCodexSubscription>> | undefined
+      try {
+        if (request.framework === 'codex') {
+          if (!settings.codex?.resolvedPath || !this.options.runAcpValidation)
+            throw new BootstrapError('runtime_unavailable')
+          // Validate the requested model before copying an account into this Profile.
+          this.taskModelTarget(provider, request.model, request.framework)
+          try {
+            if (!existing) {
+              stagedCodex = await stageCodexSubscription(this.options.userCodexDir)
+            } else {
+              if (!useSavedCodexAccount)
+                await this.auth.prepareCodexProviderUpsert(
+                  { type: 'codex-shared' },
+                  existing,
+                  () => {},
+                  true
+                )
+              await verifyCodexSubscriptionAuthentication(
+                codexSubscriptionStorageDir(this.options.storageRoot)
+              )
+            }
+          } catch {
+            throw new BootstrapError('credential_invalid')
+          }
+        } else if (request.framework === 'codebuddy') {
+          if (!settings.codebuddyPath || !this.options.runAcpValidation)
+            throw new BootstrapError('runtime_unavailable')
+          const outcome = await this.withCodeBuddyOperation(request.site!, 'login', (signal) =>
+            this.runCodeBuddy(request.site!, 'login', signal, 'shared')
+          )
+          if (!outcome.authenticated) throw new BootstrapError('credential_invalid')
+          if (!outcome.models?.includes(request.model))
+            throw new BootstrapError('provider_validation_failed', 'model-not-found')
+          provider = {
+            ...provider,
+            fetchedModels: outcome.models,
+            model: existing?.model ?? request.model,
+            modelReasoningEfforts: outcome.modelReasoningEfforts
+          }
+        }
+        const tested = this.taskModelTarget(provider, request.model, request.framework)
+        let validation: ValidateProviderResult
+        if (request.framework === 'codebuddy' || stagedCodex) {
+          validation = await this.options.runAcpValidation!(tested, settings, stagedCodex?.home)
+        } else {
+          const auth = await this.auth.validateProviderAuth(tested, settings, existing, true)
+          if (!auth?.ok)
+            throw new BootstrapError(
+              auth?.category === 'auth' ? 'credential_invalid' : 'provider_validation_failed',
+              auth?.category
+            )
+          validation =
+            request.framework === 'codex'
+              ? await this.options.runAcpValidation!(tested, settings)
+              : auth
+        }
+        if (!validation.ok || validation.frameworkIncompatible)
+          throw new BootstrapError(
+            'provider_validation_failed',
+            validation.frameworkIncompatible ? 'incompatible' : validation.category
+          )
+        if (validation.applied === false) throw new BootstrapError('configuration_conflict')
+        if (validation.testedTarget?.model && validation.testedTarget.model !== request.model)
+          throw new BootstrapError('provider_validation_failed', 'model-not-found')
+        const target: ProviderValidationTarget = {
+          ...validation.testedTarget,
+          model: request.model,
+          endpoint:
+            request.framework === 'codex'
+              ? 'responses'
+              : request.framework === 'codebuddy'
+                ? 'chat-completions'
+                : 'messages'
+        }
+        const saveProvider = (): Promise<StoredSettings> =>
+          this.repository.upsertProvider(
+            { ...provider, ...buildProviderValidationPatch(provider, validation, target) },
+            existing?.id,
+            {
+              expectedFramework: request.framework,
+              createOnly: !existing,
+              ...(existing ? { expectedConfigRevision: existing.configRevision ?? 0 } : {})
+            }
+          )
+        if (stagedCodex)
+          await this.auth.publishImportedCodexSubscription(stagedCodex.home, saveProvider)
+        else await saveProvider()
+        const current = await this.repository.getSettings()
+        return {
+          ok: true,
+          providerSetup: {
+            providerId: provider.id,
+            model: request.model,
+            framework: request.framework,
+            saved: true,
+            validation: 'passed',
+            active:
+              current.activeProviderId === provider.id && current.activeModel === request.model
+          }
+        }
+      } finally {
+        await stagedCodex?.dispose()
+      }
+    })
   }
 
   private async taskProviderOptions(
@@ -432,7 +626,7 @@ class ProviderAccountsModule {
         authentication:
           provider.type === 'official' || provider.type === 'custom'
             ? 'api'
-            : isLabProvider(provider.type)
+            : isTeamProvider(provider.type)
               ? 'app-managed'
               : 'user-sign-in'
       })),
@@ -585,6 +779,47 @@ class ProviderAccountsModule {
     }
     checkSelection(settings)
     const provider = settings.providers.find(({ id }) => id === providerId)
+    if (
+      provider &&
+      ((framework === 'codex' && isCodexSubscriptionProvider(provider.type)) ||
+        (framework === 'claude-code' && provider.type === 'claude-shared') ||
+        (framework === 'codebuddy' && provider.type === 'codebuddy-subscription'))
+    ) {
+      await this.saveValidatedTaskSubscriptionProvider(
+        {
+          action: 'provider-import-subscription',
+          framework,
+          model,
+          ...(framework === 'codebuddy' ? { site: codeBuddySiteForId(providerId) } : {})
+        },
+        framework === 'codex'
+      )
+      const verified = await this.repository.getSettings()
+      checkSelection(verified)
+      const candidate = verified.providers.find(({ id }) => id === providerId)
+      if (
+        !candidate ||
+        candidate.lastValidatedTarget?.model !== model ||
+        candidate.lastValidatedTarget.endpoint !==
+          (framework === 'codex'
+            ? 'responses'
+            : framework === 'codebuddy'
+              ? 'chat-completions'
+              : 'messages')
+      )
+        throw new BootstrapError('configuration_conflict')
+      await this.repository.setActiveProvider(providerId, model, (current) => {
+        checkSelection(current)
+        if (
+          !isDeepStrictEqual(
+            current.providers.find(({ id }) => id === providerId),
+            candidate
+          )
+        )
+          throw new BootstrapError('configuration_conflict')
+      })
+      return providerId
+    }
     if (!provider || (provider.type !== 'official' && provider.type !== 'custom'))
       throw new BootstrapError('invalid_request')
     const tested = this.taskModelTarget(provider, model, framework)
@@ -636,11 +871,96 @@ class ProviderAccountsModule {
     return changed
   }
   async upsertProvider(request: UpsertProviderRequest): Promise<void> {
-    return this.auth.serializeAccountMutation(() => this.upsertProviderNow(request))
+    return this.auth.serializeAccountMutation(() =>
+      this.upsertProviderNow({ ...request, allowInsecureHttp: false })
+    )
   }
+  initializeCodexAutoFallbackMigration(): Promise<void> {
+    return this.auth.serializeAccountMutation(async () => {
+      const { providers } = await this.repository.getSettings()
+      const provider = providers.find(({ type }) => isCodexSubscriptionProvider(type))
+      if (
+        !provider ||
+        (provider.codexTransport ?? 'auto') !== 'auto' ||
+        provider.codexAutoUseHttps !== true
+      )
+        return
+
+      const route = await readCodexSubscriptionRoute(this.options.storageRoot)
+      if (route.hasExternalRoute) return
+      const result = await inspectCodexAutoFallbackRollouts(
+        codexSubscriptionStorageDir(this.options.storageRoot)
+      )
+      if (result === 'safe')
+        await this.commitCodexSubscriptionTransport(provider, 'auto', 'legacy-auto-cleanup')
+      log.info('Checked legacy Codex automatic fallback', { result })
+    })
+  }
+
+  setCodexSubscriptionTransport(
+    request: RestoreCodexSubscriptionTransportRequest
+  ): Promise<boolean> {
+    return this.auth.serializeAccountMutation(async () => {
+      const { providers } = await this.repository.getSettings()
+      const provider = providers.find(({ type }) => isCodexSubscriptionProvider(type))
+      const route = await readCodexSubscriptionRoute(this.options.storageRoot)
+      if (
+        !provider ||
+        route.hasExternalRoute ||
+        !codexSubscriptionTransportForProvider(request.currentProvider) ||
+        (route.effectiveProviderId !== request.currentProvider &&
+          route.effectiveProviderId !== CODEX_SUBSCRIPTION_MODEL_PROVIDERS[request.transport])
+      )
+        throw new Error(
+          'The Codex subscription connection changed. Try to resume the conversation again.'
+        )
+
+      return this.commitCodexSubscriptionTransport(
+        provider,
+        request.transport,
+        'one-click-recovery'
+      )
+    })
+  }
+
+  private async commitCodexSubscriptionTransport(
+    provider: StoredProvider,
+    transport: CodexSubscriptionTransport,
+    reason: 'legacy-auto-cleanup' | 'one-click-recovery'
+  ): Promise<boolean> {
+    await ensureCodexAuthHome('isolated', this.options.storageRoot, transport, reason, true)
+    try {
+      return await this.repository.setCodexSubscriptionTransport(
+        provider.id,
+        transport,
+        provider.configRevision ?? 0
+      )
+    } catch (error) {
+      // Settings remains authoritative when its commit fails. Restore the prior projection so the
+      // next native launch sees the same transport even before the resolver reconciles the profile.
+      try {
+        const { providers } = await this.repository.getSettings()
+        const current = providers.find(({ id }) => id === provider.id)
+        if (current) {
+          await ensureCodexAuthHome(
+            'isolated',
+            this.options.storageRoot,
+            resolveEffectiveCodexSubscriptionTransport(current),
+            'profile-sync',
+            true,
+            current.codexAutoUseHttps === true
+          )
+        }
+      } catch {
+        log.warn('Codex subscription connection projection will be reconciled on next launch')
+      }
+      throw error
+    }
+  }
+
   private async prepareProvider(request: UpsertProviderRequest): Promise<PreparedProvider> {
-    if (isLabProvider(request.type) || request.id === LAB_PROVIDER_ID) {
-      throw new Error(LAB_PROVIDER_MANAGED_MESSAGE)
+    if (isTeamProvider(request.type) || request.id === TEAM_PROVIDER_ID) {
+      throw new Error(TEAM_PROVIDER_MANAGED_MESSAGE)
     }
     assertProviderDraftLimits(request)
     const settings = await this.repository.getSettings()
@@ -699,9 +1019,9 @@ class ProviderAccountsModule {
         (request.name?.trim() || existing?.name || 'Untitled provider')
     }
 
-    const carryKey = (): boolean => {
+    const carryKey = (requestedKey = request.key): boolean => {
       const key =
-        provider.cloudflare || provider.manualConnection ? request.key?.trim() : request.key
+        provider.cloudflare || provider.manualConnection ? requestedKey?.trim() : requestedKey
       if (key) {
         provider.keyRef = encryptKey(key)
         provider.keyMask = maskKey(key)
@@ -713,11 +1033,13 @@ class ProviderAccountsModule {
     }
 
     let credentialsChanged = false
+    let catalogBaseline: ProviderCatalogState | undefined
     if (isCodexSubscriptionProvider(request.type)) {
       provider.apiEndpoints = ['responses']
       provider.codexAuthMode = request.type === 'codex-shared' ? 'imported' : 'isolated'
       provider.codexTransport = request.codexTransport ?? existing?.codexTransport ?? 'auto'
       if (
+        request.codexTransport === undefined &&
         provider.codexTransport === 'auto' &&
         (existing?.codexTransport ?? 'auto') === 'auto' &&
         existing?.codexAutoUseHttps !== undefined
@@ -836,31 +1158,59 @@ class ProviderAccountsModule {
       const baseUrl = request.baseUrl?.trim() || existing?.baseUrl
       const tokenLimits = resolveCustomTokenLimits(request, existing)
       if (!baseUrl) throw new Error('Base URL is required for a custom provider.')
-      const baseUrlError = getCustomProviderBaseUrlError(baseUrl)
+      const baseUrlError = getCustomProviderBaseUrlError(baseUrl, {
+        allowInsecureHttp: request.allowInsecureHttp === true
+      })
       if (baseUrlError) throw new Error(baseUrlError)
       const localPresetId =
         request.localPresetId === undefined ? existing?.localPresetId : request.localPresetId
+      if (isLocalProviderPresetId(localPresetId)) provider.localPresetId = localPresetId
+      provider.baseUrl = baseUrl
+
+      const requestedKey = provider.localPresetId ? request.key?.trim() : request.key
+      if (
+        existing &&
+        existing.type === 'custom' &&
+        provider.localPresetId &&
+        provider.localPresetId === existing.localPresetId
+      ) {
+        if (baseUrl === existing.baseUrl?.trim() && !requestedKey) {
+          Object.assign(provider, providerCatalogState(existing))
+        } else {
+          // Keep synced provenance across endpoint or credential changes; capabilities must be re-fetched.
+          provider.fetchedModels =
+            existing.modelCatalog?.models.map(({ id }) => id) ?? existing.fetchedModels
+        }
+      }
+      const hasKey = carryKey(requestedKey)
+      // An empty model list is valid only when the active connection's catalog confirms zero models.
+      catalogBaseline = this.modelCatalog.applyDraft(request.catalogDraftToken, provider, existing)
+      const allowEmptyLocalModels =
+        resolveLocalModelCatalogOptions(provider.localPresetId)?.allowEmpty === true &&
+        provider.modelCatalog?.models.length === 0
       let model = request.model?.trim() || existing?.model
-      if (isLocalProviderPresetId(localPresetId)) {
-        provider.localPresetId = localPresetId
+      if (provider.localPresetId) {
         const models =
           request.localModels === undefined
             ? existing?.localModels
-            : decodeLocalProviderModels(request.localModels)
+            : decodeLocalProviderModels(request.localModels, allowEmptyLocalModels)
         if (request.localModels !== undefined && !models)
           throw new Error('Enter a valid local model list.')
         if (models) {
-          provider.localModels = models
+          provider.localModels =
+            request.localModels === undefined
+              ? models
+              : normalizeLocalModelReasoningOverrides(provider.localPresetId, models, true)
           model = selectConfiguredModelId(
             model,
             models.map(({ id }) => id)
           )
         }
       }
-      if (!model) throw new Error('Model is required for a custom provider.')
-      provider.baseUrl = baseUrl
+      if (!model && !(allowEmptyLocalModels && provider.localModels?.length === 0))
+        throw new Error('Model is required for a custom provider.')
       // Local services may allow anonymous access. Remote gateways require credentials.
-      if (!carryKey() && customProviderRequiresKey(baseUrl)) {
+      if (!hasKey && customProviderRequiresKey(baseUrl)) {
         throw new Error('API key is required for a custom provider.')
       }
       provider.model = model
@@ -874,7 +1224,7 @@ class ProviderAccountsModule {
         request.reasoningEffortTransport ?? existing?.reasoningEffortTransport ?? 'reasoning-effort'
       provider.apiEndpoints = request.apiEndpoints ?? existing?.apiEndpoints ?? ['messages']
       credentialsChanged =
-        Boolean(request.key) ||
+        Boolean(requestedKey) ||
         provider.baseUrl !== existing?.baseUrl ||
         provider.model !== existing?.model ||
         provider.apiEndpoints.join(',') !== (existing?.apiEndpoints ?? []).join(',')
@@ -890,11 +1240,8 @@ class ProviderAccountsModule {
     if (existing?.lastValidationFailure !== undefined && preserveValidationFailure)
       provider.lastValidationFailure = existing.lastValidationFailure
 
-    const catalogBaseline = this.modelCatalog.applyDraft(
-      request.catalogDraftToken,
-      provider,
-      existing
-    )
+    if (request.type !== 'custom')
+      catalogBaseline = this.modelCatalog.applyDraft(request.catalogDraftToken, provider, existing)
     if (
       provider.type === 'official' &&
       !provider.keyRef &&
@@ -925,10 +1272,23 @@ class ProviderAccountsModule {
       return
     }
 
+    const savedLocalProvider = provider.localPresetId
+      ? settings.providers.find(({ id }) => id === provider.id)
+      : undefined
     await this.repository.upsertProvider(provider, editId, {
       catalogBaseline,
-      expectedConfigRevision: request.expectedConfigRevision
+      expectedConfigRevision:
+        request.expectedConfigRevision ??
+        (savedLocalProvider ? (savedLocalProvider.configRevision ?? 0) : undefined)
     })
+    if (provider.localPresetId) {
+      log.info('Local provider configuration saved', {
+        providerId: provider.id,
+        localPresetId: provider.localPresetId,
+        localModelCount: provider.localModels?.length ?? 0,
+        updated: Boolean(editId || savedLocalProvider)
+      })
+    }
   }
 
   private async prepareProviderEdit(request: UpsertProviderRequest): Promise<
@@ -969,9 +1329,13 @@ class ProviderAccountsModule {
     const tested =
       expectedFramework !== undefined && request.model
         ? this.taskModelTarget(prepared.provider, request.model, expectedFramework)
-        : this.resolveProvider(prepared.provider, modelOverride)
+        : this.resolveProvider(prepared.provider, modelOverride, request.allowInsecureHttp === true)
     const expectedValidationState =
-      saved && this.sameValidationTarget(tested, this.resolveProvider(saved))
+      saved &&
+      this.sameValidationTarget(
+        tested,
+        this.resolveProvider(saved, undefined, request.allowInsecureHttp === true)
+      )
         ? {
             lastValidatedAt: saved.lastValidatedAt,
             lastValidatedTarget: saved.lastValidatedTarget,
@@ -1003,25 +1367,38 @@ class ProviderAccountsModule {
           ? new BootstrapError('configuration_conflict')
           : new Error('Provider configuration changed. Your draft has not been saved.')
       assertProviderCapacity(current.providers.length, exists)
-      await this.repository.upsertProvider(
-        provider,
-        prepared.requireExisting ? provider.id : undefined,
-        {
-          expectedFramework,
-          createOnly,
-          catalogBaseline: prepared.catalogBaseline,
-          expectedConfigRevision: prepared.expectedConfigRevision,
-          expectedValidationState,
-          validationMatches: (merged) => {
-            const matches = this.sameValidationTarget(
-              tested,
-              this.resolveProvider(merged, tested.model)
-            )
-            if (!matches) validation.applied = false
-            return matches
+      const networkDestination =
+        provider.type === 'custom' ? providerNetworkDestination(provider.baseUrl ?? '') : undefined
+      const persist = async (applySharedDestination?: ApplySharedDestination): Promise<void> => {
+        await this.repository.upsertProvider(
+          provider,
+          prepared.requireExisting ? provider.id : undefined,
+          {
+            expectedFramework,
+            createOnly,
+            catalogBaseline: prepared.catalogBaseline,
+            expectedConfigRevision: prepared.expectedConfigRevision,
+            expectedValidationState,
+            networkDestination,
+            applySharedDestination,
+            previouslyShared: providerNetworkDestinationIsTrusted(
+              provider.baseUrl ?? '',
+              prepared.settings.notebookNetwork?.trustedPrivateDestinations ?? []
+            ),
+            validationMatches: (merged) => {
+              const matches = this.sameValidationTarget(
+                tested,
+                this.resolveProvider(merged, tested.model, true)
+              )
+              if (!matches) validation.applied = false
+              return matches
+            }
           }
-        }
-      )
+        )
+      }
+      if (networkDestination && this.options.commitSharedDestination)
+        await this.options.commitSharedDestination(persist)
+      else await persist()
     })
     log.info('Validated provider configuration saved', {
       providerType: provider.type,
@@ -1040,8 +1417,10 @@ class ProviderAccountsModule {
     scenarioModelHandling?: ProviderDeletionScenarioModelHandling
   ): Promise<void> {
     const settings = await this.repository.getSettings()
-    if (settings.providers.some((provider) => provider.id === id && isLabProvider(provider.type))) {
-      throw new Error(LAB_PROVIDER_MANAGED_MESSAGE)
+    if (
+      settings.providers.some((provider) => provider.id === id && isTeamProvider(provider.type))
+    ) {
+      throw new Error(TEAM_PROVIDER_MANAGED_MESSAGE)
     }
     if (settings.providers.some((provider) => provider.id === id && isXaiRecord(provider))) {
       await this.xai.logout()
@@ -1267,7 +1646,10 @@ class ProviderAccountsModule {
       throw new Error('Choose exactly one provider validation target.')
     if (request.edit) {
       if (request.model !== undefined) throw new Error('Edit validation uses the form model.')
-      const prepared = await this.prepareProviderEdit(request.edit)
+      const prepared = await this.prepareProviderEdit({
+        ...request.edit,
+        allowInsecureHttp: request.allowInsecureHttp === true
+      })
       const result = await this.validateProviderEdit(prepared.provider, prepared.settings)
       const current = (await this.repository.getSettings()).providers.find(
         ({ id }) => id === prepared.provider.id
@@ -1281,10 +1663,10 @@ class ProviderAccountsModule {
         const model = result.testedTarget.model
         const original = prepared.settings.providers.find(({ id }) => id === current.id)
         if (original && !isDeepStrictEqual(original.modelCatalog, current.modelCatalog)) {
-          const tested = this.resolveProvider(prepared.provider, model)
+          const tested = this.resolveProvider(prepared.provider, model, true)
           if (
-            this.sameValidationTarget(tested, this.resolveProvider(original, model)) &&
-            !this.sameValidationTarget(tested, this.resolveProvider(current, model))
+            this.sameValidationTarget(tested, this.resolveProvider(original, model, true)) &&
+            !this.sameValidationTarget(tested, this.resolveProvider(current, model, true))
           )
             return { ...result, applied: false }
         }
@@ -1292,21 +1674,23 @@ class ProviderAccountsModule {
       return result
     }
     if (request.draft) {
-      if (isLabProvider(request.draft.type)) throw new Error(LAB_PROVIDER_MANAGED_MESSAGE)
+      if (isTeamProvider(request.draft.type)) throw new Error(TEAM_PROVIDER_MANAGED_MESSAGE)
       assertProviderDraftLimits(request.draft)
       if (request.draft.type === 'custom') {
-        const baseUrlError = getCustomProviderBaseUrlError(request.draft.baseUrl?.trim() ?? '')
+        const baseUrlError = getCustomProviderBaseUrlError(request.draft.baseUrl?.trim() ?? '', {
+          allowInsecureHttp: request.allowInsecureHttp === true
+        })
         if (baseUrlError) throw new Error(baseUrlError)
       }
     }
     assertProviderModelLimit(request.model)
     const settings = await this.repository.getSettings()
     const stored = settings.providers.find((provider) => provider.id === request.providerId)
-    if (request.providerId === LAB_PROVIDER_ID || (stored && isLabProvider(stored.type))) {
+    if (request.providerId === TEAM_PROVIDER_ID || (stored && isTeamProvider(stored.type))) {
       return {
         ok: false,
         category: 'unknown',
-        message: LAB_PROVIDER_MANAGED_MESSAGE,
+        message: TEAM_PROVIDER_MANAGED_MESSAGE,
         applied: false
       }
     }
@@ -1315,14 +1699,14 @@ class ProviderAccountsModule {
         request.model ??
         (settings.activeProviderId === stored.id ? settings.activeModel : undefined)
       return this.validateResolvedProvider(request, settings, {
-        provider: this.resolveProvider(stored, model),
+        provider: this.resolveProvider(stored, model, request.allowInsecureHttp === true),
         storedId: stored.id,
         localPresetId: stored.localPresetId
       })
     }
     if (request.draft) {
       return this.validateResolvedProvider(request, settings, {
-        provider: this.resolveDraft(request.draft),
+        provider: this.resolveDraft(request.draft, request.allowInsecureHttp === true),
         localPresetId: isLocalProviderPresetId(request.draft.localPresetId)
           ? request.draft.localPresetId
           : undefined
@@ -1334,13 +1718,13 @@ class ProviderAccountsModule {
   private async validateProviderEdit(
     candidate: StoredProvider,
     settings: StoredSettings,
-    provider = this.resolveProvider(candidate)
+    provider = this.resolveProvider(candidate, undefined, true)
   ): Promise<ValidateProviderResult & { testedTarget: ProviderValidationTarget }> {
     const saved = settings.providers.find(({ id }) => id === candidate.id)
     // A failure belongs to the saved connection only when the tested input resolves to that exact
     // connection. Candidate credentials and routes must never change the original account's health.
     const storedId =
-      saved && this.sameValidationTarget(provider, this.resolveProvider(saved))
+      saved && this.sameValidationTarget(provider, this.resolveProvider(saved, undefined, true))
         ? saved.id
         : undefined
     const result = await this.validateResolvedProvider(
@@ -1388,10 +1772,23 @@ class ProviderAccountsModule {
     },
     healthPolicy: 'all' | 'definitive-failures' = 'all'
   ): Promise<ValidateProviderResult> {
-    const startedAt = performance.now()
     const storedValidationTarget = resolved.storedId
       ? settings.providers.find((provider) => provider.id === resolved.storedId)
       : undefined
+    // Return the check result without recording connection failure when there is no model to probe.
+    if (
+      resolved.provider.type === 'custom' &&
+      (!resolved.provider.model || storedValidationTarget?.localModels?.length === 0)
+    ) {
+      log.debug('Skipped provider connection probe without a selectable model', {
+        providerId: resolved.storedId,
+        localPresetId: resolved.localPresetId,
+        localModelCount: storedValidationTarget?.localModels?.length
+      })
+      return { ok: false, category: 'model-not-found' }
+    }
+
+    const startedAt = performance.now()
     const validationGeneration = resolved.storedId
       ? this.advanceProviderValidationGeneration(resolved.storedId)
       : undefined
@@ -1425,7 +1822,7 @@ class ProviderAccountsModule {
         }
       }
     }
-    // A model without a route fails locally, but its validation still has to reach the saved card.
+    // Fail locally when the selected model has no route, while still updating its connection status.
     const localResult: ValidateProviderResult | undefined =
       resolved.provider.vendorId && resolved.provider.apiEndpoints?.length === 0
         ? { ok: false, category: 'model-not-found' }
@@ -1556,7 +1953,7 @@ class ProviderAccountsModule {
     const model =
       request.model ??
       (latestSettings.activeProviderId === stored.id ? latestSettings.activeModel : undefined)
-    const latestResolved = this.resolveProvider(stored, model)
+    const latestResolved = this.resolveProvider(stored, model, resolved.provider.allowInsecureHttp)
     if (!this.sameValidationTarget(resolved.provider, latestResolved)) {
       return { ...result, applied: false }
     }
@@ -1617,7 +2014,10 @@ class ProviderAccountsModule {
                 current.lastValidationFailure.target === undefined
               ))) &&
           (current.configRevision ?? 0) === (storedValidationTarget?.configRevision ?? 0) &&
-          this.sameValidationTarget(resolved.provider, this.resolveProvider(current, currentModel))
+          this.sameValidationTarget(
+            resolved.provider,
+            this.resolveProvider(current, currentModel, resolved.provider.allowInsecureHttp)
+          )
         )
       },
       result,
@@ -1653,7 +2053,7 @@ class ProviderAccountsModule {
       )
     }
     if (isXaiSubscriptionProvider(provider.type)) return this.xai.isUsable()
-    if (isLabProvider(provider.type)) return (await this.options.lab?.isUsable()) ?? false
+    if (isTeamProvider(provider.type)) return (await this.options.team?.isUsable()) ?? false
     if (!isCodexSubscriptionProvider(provider.type)) return this.auth.isProviderKeyUsable(provider)
     return this.auth.isProviderKeyUsable(
       provider,
@@ -1670,16 +2070,23 @@ class ProviderAccountsModule {
   resolveRuntimeTarget(
     storedProvider: StoredProvider,
     selection: RuntimeProviderModelSelection,
-    framework: { id: AgentFrameworkId; supportedApiTypes: readonly ModelProtocol[] }
+    framework: { id: AgentFrameworkId; supportedApiTypes: readonly ModelProtocol[] },
+    options: Readonly<{ allowInsecureHttp?: boolean }> = {}
   ): ProviderRuntimeTarget {
-    return this.runtimeProjection.resolveRuntimeTarget(storedProvider, selection, framework)
+    return this.runtimeProjection.resolveRuntimeTarget(
+      storedProvider,
+      selection,
+      framework,
+      options
+    )
   }
 
   resolveRuntimeModelCatalog(
     storedProvider: StoredProvider,
-    framework: { id: AgentFrameworkId; supportedApiTypes: readonly ModelProtocol[] }
+    framework: { id: AgentFrameworkId; supportedApiTypes: readonly ModelProtocol[] },
+    options: Readonly<{ allowInsecureHttp?: boolean }> = {}
   ): ProviderRuntimeTarget[] {
-    return this.runtimeProjection.resolveRuntimeModelCatalog(storedProvider, framework)
+    return this.runtimeProjection.resolveRuntimeModelCatalog(storedProvider, framework, options)
   }
 
   resolveRuntimeReasoningEffortProfile(
@@ -1692,12 +2099,19 @@ class ProviderAccountsModule {
     )
   }
 
-  resolveProvider(provider: StoredProvider, modelOverride?: string): ResolvedProvider {
-    return this.runtimeProjection.resolveProvider(provider, modelOverride)
+  resolveProvider(
+    provider: StoredProvider,
+    modelOverride?: string,
+    allowInsecureHttp = false
+  ): ResolvedProvider {
+    return this.runtimeProjection.resolveProvider(provider, modelOverride, allowInsecureHttp)
   }
 
-  private resolveDraft(draft: ProviderDraft): ResolvedProvider {
-    return resolveProviderDraft(draft)
+  private resolveDraft(draft: ProviderDraft, allowInsecureHttp = false): ResolvedProvider {
+    return {
+      ...resolveProviderDraft(draft),
+      ...(allowInsecureHttp ? { allowInsecureHttp: true } : {})
+    }
   }
 
   // Report framework-bound credentials before falling back to protocol details.

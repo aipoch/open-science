@@ -73,6 +73,8 @@ const WEB_BLOB_DOWNLOAD_MAX_BYTES = 512 * 1024 * 1024
 const EVENT_CONNECTION_ATTEMPTS = 8
 const EVENT_CONNECTION_IDLE_TIMEOUT_MS = 30_000
 const DOMAIN_OWNED_WEB_RPC_CHANNELS = new Set([
+  'research-video:start',
+  'preview-resources:export-research-video',
   'settings:test-image-model',
   'literature:overview-batch',
   'literature:collect',
@@ -669,7 +671,12 @@ const installWebApi = async (): Promise<EventCursor> => {
             throw webManagedFileSizeLimitError()
           }
           await withRequestTimeout(WEB_DOWNLOAD_TIMEOUT_MS, async (signal) => {
-            const response = await fetch(acquiredResource.url, { signal })
+            const response = await fetch(acquiredResource.url, {
+              signal,
+              ...(request.compactResearchFilm && {
+                headers: { 'X-Open-Science-Film-Download': 'flac' }
+              })
+            })
             if (!response.ok) throw new Error(`Download failed: HTTP ${response.status}`)
             if (writable) {
               if (!response.body) throw new Error('Download failed: response body is unavailable.')

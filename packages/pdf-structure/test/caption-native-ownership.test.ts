@@ -10,15 +10,15 @@ const {
   recoverNativeCenteredCaptionTail,
   recoverNativeFolioCaption,
   groupPageLines
-} = await import(pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/caption/group.mjs')).href)
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const { collectTableRules } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 const { preciseNativeGraphicsBounds, nativeCaptionGeometryPage } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-table-boundary-ink.mjs')).href
+  pathToFileURL(resolve('resources/table/crop/native-table-boundary-ink.mjs')).href
 )
 type NativeLine = {
   text: string
@@ -2456,7 +2456,7 @@ const {
   recoverNativeSeparatedFigureBodies,
   nativeSeparatedFigureRecoveryCurrent,
   nativeSeparatedFigureRecoverySourcesCurrent
-} = await import(pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/caption/group.mjs')).href)
 
 const separatedRun = (x: ReturnType<typeof JSON.parse>): ReturnType<typeof JSON.parse>[] =>
   recoverNativeSeparatedFigureBodies(
@@ -2497,7 +2497,7 @@ it.each(['raster', 'vector'])(
 )
 
 const { nativePageTextPacketInventory: separatedPacket } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
 function separatedOutsideText(x: ReturnType<typeof JSON.parse>, top: number): void {
   const paragraph = [

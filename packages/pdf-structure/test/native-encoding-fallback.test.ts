@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   encodedControlImageOnlyTable,
   nativeOwnedControlGlyphs
-} from '../resources/literature-pdf-table-regions.mjs'
+} from '../resources/table/regions.mjs'
 
 type Fixture = {
   glyphs: Array<{

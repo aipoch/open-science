@@ -7,6 +7,7 @@ import {
   resolveInterfaceScaleShortcut,
   type InterfaceScaleShortcut
 } from '../shared/interface-scale'
+import { repositionFindOverlay } from './find-overlay-registry'
 
 const scaleShortcutForInput = (input: Input): InterfaceScaleShortcut | undefined => {
   const modifierPressed = process.platform === 'darwin' ? input.meta : input.control
@@ -30,6 +31,7 @@ const applyInterfaceScaleShortcut = (
   const current = isInterfaceScale(factor) ? factor : 1
   const next = resolveInterfaceScaleShortcut(current, shortcut)
   webContents.setZoomFactor(next)
+  repositionFindOverlay(webContents)
   webContents.send(INTERFACE_SCALE_SHORTCUT_CHANNEL, next)
 }
 

@@ -1,3 +1,5 @@
+import { isCodexSubscriptionProviderId } from '../../../../shared/settings-runtime'
+import { acquireWorkspacePromptPreparation } from './workspace-prompt-preparation-lock'
 import {
   attemptWorkspacePromptRollback,
   describeWorkspacePromptRollbackFailure,
@@ -7,7 +9,8 @@ import {
 } from './workspace-prompt-preparation'
 import {
   reportWorkspaceOperationError,
-  clearWorkspaceOperationError
+  clearWorkspaceOperationError,
+  useWorkspaceOperationErrors
 } from './workspace-operation-error'
 import type { AcpRuntimeEvent, AcpSessionAgentTarget } from '../../../../shared/acp'
 import { reportHandledRendererFailure } from '../handled-failure-diagnostics'
@@ -45,6 +48,11 @@ type ResumeInterruptedWorkspaceSessionOptions = {
   supportsImageInput?: boolean
   agentTarget?: AcpSessionAgentTarget
   flushPersistence?: (target?: string) => Promise<void>
+}
+
+type ResumeInterruptedWorkspaceSessionResult = {
+  continued: boolean
+  resumeRecovery: ChatSession['resumeRecovery']
 }
 
 type WorkspaceMessageRuntime = Pick<
@@ -257,13 +265,17 @@ const resumeInterruptedWorkspaceSession = async (
   sessionId: string,
   drainRuntimeEvents?: RuntimeEventDrain,
   options?: ResumeInterruptedWorkspaceSessionOptions
-): Promise<void> => {
+): Promise<ResumeInterruptedWorkspaceSessionResult> => {
+  const result = (
+    continued = false,
+    resumeRecovery: ChatSession['resumeRecovery'] = undefined
+  ): ResumeInterruptedWorkspaceSessionResult => ({ continued, resumeRecovery })
   clearWorkspaceOperationError(sessionId)
   if (hasPendingWorkspacePromptRollback(sessionId)) {
     const { failure } = await retryPendingWorkspacePromptRollback(sessionId)
     if (failure !== undefined) {
       reportWorkspaceOperationError(sessionId, failure)
-      return
+      return result()
     }
   }
   let session = workspaceSession(sessionId)
@@ -313,20 +325,20 @@ const resumeInterruptedWorkspaceSession = async (
     } catch (error) {
       if (!invalidated && currentRecoverySource())
         reportWorkspaceOperationError(sessionId, resumeOperationMessage(error))
-      return
+      return result()
     } finally {
       unsubscribe()
     }
     session = invalidated ? undefined : currentRecoverySource()
   }
 
-  if (!session || session.contentLoaded === false) return
+  if (!session || session.contentLoaded === false) return result()
   if (session.delegationPolicyAuthorityPending) {
     try {
       await confirmPendingDelegationPolicyAuthority(session)
     } catch (error) {
       reportWorkspaceOperationError(sessionId, getResumeFailureMessage(error))
-      return
+      return result()
     }
   }
 
@@ -379,21 +391,24 @@ const resumeInterruptedWorkspaceSession = async (
   // Otherwise that snapshot can restore an older auto-review setting before continuation.
   try {
     await (options?.flushPersistence ?? flushSessionPersistence)(`session:${sessionId}`)
-    if (!currentRecoverySession()) return
+    if (!currentRecoverySession()) return result()
   } catch (error) {
     reportWorkspaceOperationError(sessionId, resumeOperationMessage(error), {
       operation: 'resume',
       rawError: error,
       providerTarget: options?.agentTarget ?? session.agentConfiguration
     })
-    return
+    return result()
   }
 
   if (runtimeAlreadyAttached) {
     try {
       await drainRuntimeEvents?.(sessionId)
       const current = currentRecoverySession()
-      if (!current) return
+      if (!current) return result()
+      if (current.resumeRecovery?.cause === 'notebook-authority-lost') {
+        return result(false, current.resumeRecovery)
+      }
       const promptMessageId = current.resumeRecovery?.promptMessageId
       if (promptMessageId) {
         if (
@@ -410,6 +425,7 @@ const resumeInterruptedWorkspaceSession = async (
       } else {
         useSessionStore.getState().markResumed(sessionId)
       }
+      return result(true)
     } catch (error) {
       reportWorkspaceOperationError(sessionId, resumeOperationMessage(error), {
         operation: 'resume',
@@ -417,14 +433,14 @@ const resumeInterruptedWorkspaceSession = async (
         providerTarget: options?.agentTarget ?? session.agentConfiguration
       })
     }
-    return
+    return result()
   }
 
   const resumeCwd = session.cwd || runtime.state.cwd
 
   if (!resumeCwd) {
     reportWorkspaceOperationError(sessionId, RESUME_WORKSPACE_MISSING_MESSAGE)
-    return
+    return result()
   }
 
   try {
@@ -449,7 +465,8 @@ const resumeInterruptedWorkspaceSession = async (
     // Attachment commits restart recovery in Main. Its projection can arrive after a metadata
     // save acknowledgement omitted the marker, so choose the prompt only after that lane drains.
     const current = currentRecoverySession()
-    if (!current) return
+    if (!current) return result()
+    const notebookAuthorityRecovery = current.resumeRecovery?.cause === 'notebook-authority-lost'
     const promptMessageId = current.resumeRecovery?.promptMessageId
     const providerUpdate = resumeResult
       ? {
@@ -460,6 +477,11 @@ const resumeInterruptedWorkspaceSession = async (
           wslSetup: resumeResult.wslSetup
         }
       : undefined
+    if (notebookAuthorityRecovery) {
+      const recovery = current.resumeRecovery
+      useSessionStore.getState().markResumed(sessionId, providerUpdate)
+      return result(false, recovery)
+    }
     if (promptMessageId) {
       const continued = await continueInterruptedWorkspaceTurn(
         runtime,
@@ -491,12 +513,14 @@ const resumeInterruptedWorkspaceSession = async (
           : undefined
       )
     }
+    return result(true)
   } catch (error) {
     reportWorkspaceOperationError(sessionId, resumeOperationMessage(error), {
       operation: 'resume',
       rawError: error,
       providerTarget: options?.agentTarget ?? session.agentConfiguration
     })
+    return result()
   }
 }
 
@@ -781,6 +805,78 @@ const recoverContextOverflowWorkspaceSession = async (
   }
 }
 
+const recoverCodexWorkspaceSession = async (
+  runtime: WorkspaceMessageRuntime,
+  sessionId: string,
+  action: 'restore-transport' | 'continue-with-current-setup',
+  agentTarget: AcpSessionAgentTarget | undefined,
+  resume: () => Promise<void>,
+  onPreparationStateChange?: (sessionId: string, inFlight: boolean) => void
+): Promise<void> => {
+  const source = workspaceSession(sessionId)
+  const recovery = useWorkspaceOperationErrors.getState().codexResumeRecoveries[sessionId]
+  if (!source || !recovery || agentTarget?.frameworkId !== 'codex') return
+  const release = acquireWorkspacePromptPreparation(sessionId, onPreparationStateChange)
+  if (!release) return
+  const stillCurrent = (): boolean => {
+    const current = workspaceSession(sessionId)
+    return (
+      current?.createdAt === source.createdAt &&
+      current.projectId === source.projectId &&
+      current.providerSessionId === source.providerSessionId &&
+      useWorkspaceOperationErrors.getState().codexResumeRecoveries[sessionId] === recovery
+    )
+  }
+  try {
+    if (action === 'restore-transport') {
+      if (!recovery.recoverableTransport || !isCodexSubscriptionProviderId(agentTarget.providerId))
+        return
+      await window.api.settings.restoreCodexSubscriptionTransport({
+        transport: recovery.recoverableTransport,
+        currentProvider: recovery.currentProvider
+      })
+      if (!stillCurrent()) return
+    } else {
+      if (recovery.recoverableTransport) return
+      if (source.contentLoaded === false)
+        await ensureSessionContentLoaded({ projectId: source.projectId, sessionId })
+      if (!stillCurrent()) return
+      const cwd = source.cwd || runtime.state.cwd
+      if (!cwd) throw new Error(RESUME_WORKSPACE_MISSING_MESSAGE)
+      const reset = await runtime.resetSessionContext(
+        sessionId,
+        cwd,
+        source.projectId,
+        source.permissionProfile ?? DEFAULT_PERMISSION_PROFILE,
+        source.memoryEnabled !== false,
+        agentTarget,
+        source.specialistId,
+        { persistAttachment: true }
+      )
+      if (!stillCurrent()) return
+      const store = useSessionStore.getState()
+      store.markResumed(sessionId, {
+        agentFrameworkId: reset.frameworkId,
+        agentBackendId: reset.backendId,
+        providerSessionId: reset.providerSessionId,
+        providerContinuityToken: reset.providerContinuityToken,
+        wslSetup: reset.wslSetup,
+        pendingHistoryReplay: { kind: 'all' }
+      })
+      if (!store.openContextResetRuntimeSegment(sessionId))
+        throw new Error('The conversation could not open its new context.')
+      clearWorkspaceOperationError(sessionId)
+      await flushSessionPersistence(`session:${sessionId}`)
+      return
+    }
+  } finally {
+    release()
+  }
+
+  // The ordinary resume path waits for a pending generation reconnect before reattaching.
+  await resume()
+}
+
 const cancelWorkspaceRun = async (
   runtime: WorkspaceCancellationRuntime,
   sessionId: string,
@@ -902,7 +998,7 @@ const createWorkspaceRuntimeSessionLifecycleOwner = () => {
   const overflowRecoveryCooldownSessionIds = new Set<string>()
   const activeOverflowRecoverySessionIds = new Set<string>()
   const cancelledOverflowRecoverySessionIds = new Set<string>()
-  const resumeOperations = new Map<string, Promise<void>>()
+  const resumeOperations = new Map<string, Promise<ResumeInterruptedWorkspaceSessionResult>>()
   const memoryReconfigurationTails = new Map<string, Promise<void>>()
   const admittedAgentTargetBySessionId = new Map<string, AcpSessionAgentTarget>()
   const pruneAdmittedAgentTargets = (): void => {
@@ -999,7 +1095,7 @@ const createWorkspaceRuntimeSessionLifecycleOwner = () => {
       sessionId: string,
       drainRuntimeEvents: RuntimeEventDrain,
       options: ResumeInterruptedWorkspaceSessionOptions
-    ): Promise<void> {
+    ): Promise<ResumeInterruptedWorkspaceSessionResult> {
       const existing = resumeOperations.get(sessionId)
       if (existing) return existing
       const operation = resumeInterruptedWorkspaceSession(
@@ -1037,3 +1133,5 @@ export {
   recoverContextOverflowWorkspaceSession,
   resumeInterruptedWorkspaceSession
 }
+
+export { recoverCodexWorkspaceSession }

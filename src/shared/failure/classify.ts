@@ -1,3 +1,4 @@
+import { MODEL_HTTP_DESTINATION_NOT_ALLOWED } from '../application-command-contract'
 import { readProviderErrorCode } from './contract'
 import type { ClassifiedFailure, FailureFacts } from './contract'
 import { recognizeProvider } from './recognizers/provider'
@@ -7,6 +8,19 @@ import { recognizeEnvironment } from './recognizers/environment'
 import { recognizeSession } from './recognizers/session'
 
 export const classifyFailure = (facts: FailureFacts): ClassifiedFailure => {
+  if (facts.origin === 'operation' && facts.code === MODEL_HTTP_DESTINATION_NOT_ALLOWED)
+    return {
+      category: 'configuration',
+      reason: 'configuration/model-http-destination-not-allowed',
+      diagnostics: {
+        code: facts.code,
+        model: facts.model,
+        provider: facts.provider,
+        protocol: facts.protocol,
+        status: facts.status,
+        requestId: facts.requestId
+      }
+    }
   let recognized: ClassifiedFailure | undefined
   for (const recognize of [
     recognizeSession,
@@ -39,6 +53,10 @@ export const classifyFailure = (facts: FailureFacts): ClassifiedFailure => {
       : facts.origin === 'provider'
         ? { reason: 'service/provider-error' as const }
         : {}),
+    ...(recognized?.reason === 'input/context-overflow' &&
+    (facts.origin === 'operation' || facts.origin === 'provider')
+      ? { contextOverflowSource: facts.origin === 'operation' ? 'local' : 'provider' }
+      : {}),
     diagnostics: {
       ...(facts.status === undefined ? {} : { status: facts.status }),
       ...(facts.code === undefined || (facts.protocol && !readProviderErrorCode(facts.code))

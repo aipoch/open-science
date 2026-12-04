@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { nativeCaptionedPlotBand } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-bands.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-bands.mjs')).href
 )
 
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type -- synthetic geometry

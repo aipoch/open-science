@@ -327,6 +327,36 @@ const useProjectFilesIndex = (
 
     if (!projectId) return
 
+    if (scopeSessionId !== undefined) {
+      // Session-scoped reads still need the overview's index-completeness verdict: an
+      // incomplete index can return zero or partial rows, which must never read as an
+      // empty Session. The Files surface owns the same check for its own scope.
+      void window.api.projectFiles
+        .getOverview({
+          projectId,
+          sessionId: scopeSessionId,
+          ...withProjectFilesSearch(filenameContains, excludedSessionIds)
+        })
+        .then((nextOverview) => {
+          if (
+            generation !== generationRef.current ||
+            overviewRequest !== overviewRequestRef.current
+          )
+            return
+          setOverview(nextOverview)
+          setIsOverviewLoaded(true)
+        })
+        .catch((error: unknown) => {
+          if (
+            generation !== generationRef.current ||
+            overviewRequest !== overviewRequestRef.current
+          )
+            return
+          setOverviewError(projectFilesError(error))
+          setIsOverviewLoaded(true)
+        })
+    }
+
     if (scopeKind === 'all') {
       startInitialProjectFilesLoad({
         projectId,
@@ -456,6 +486,7 @@ const useProjectFilesIndex = (
     try {
       const next = await window.api.projectFiles.getOverview({
         projectId,
+        ...(scopeSessionId === undefined ? {} : { sessionId: scopeSessionId }),
         ...withProjectFilesSearch(filenameContains, excludedSessionIds)
       })
       if (request !== overviewRequestRef.current) return
@@ -472,7 +503,7 @@ const useProjectFilesIndex = (
     } finally {
       if (request === overviewRequestRef.current) setIsOverviewLoaded(true)
     }
-  }, [excludedSessionIds, filenameContains, projectId, repairError])
+  }, [excludedSessionIds, filenameContains, projectId, repairError, scopeSessionId])
 
   const handleIndexChanged = useCallback(
     (event: ProjectFilesChangedEvent): void => {
@@ -483,7 +514,12 @@ const useProjectFilesIndex = (
         event.kind === 'reset' || (event.sources.includes('artifact') && !event.sessionId)
 
       const generation = generationRef.current
-      if (scopeKind === 'all') void reloadOverview()
+      // Both Artifact and Upload changes can change the Session's index completeness.
+      const refreshSessionOverview =
+        scopeSessionId !== undefined && (refreshAll || event.sessionId === scopeSessionId)
+      if (scopeKind === 'all' || refreshSessionOverview) {
+        void reloadOverview()
+      }
 
       if (
         (refreshAll || event.sources.includes('upload')) &&

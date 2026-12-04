@@ -19,6 +19,7 @@ import {
 } from './application-command-contract'
 import type { ArtifactFile } from './artifacts'
 import type { ExecutionFileEvidenceSummary } from './execution-file-evidence'
+import type { NotebookExecutionRefusal } from './execution-recovery'
 import type { NotebookRuntimeBindings } from './notebook-runtime'
 import type { OptionalProjectIdScope, ProjectIdScope } from './project-scope'
 
@@ -106,6 +107,13 @@ export type NotebookBackgroundRunResult = Readonly<{
   // Present on Agent queries. Terminal results report whether this query suppressed the fallback
   // or automatic delivery was already committed; non-terminal snapshots remain `pending`.
   followUpDelivery?: 'pending' | 'suppressed' | 'committed'
+}>
+
+export type DirectNotebookExecutionStatus = Readonly<{
+  requestId: string
+  status: 'starting' | 'waiting_for_user' | 'failed' | 'unconfirmed'
+  interactionId?: string
+  code?: 'notebook_review_declined' | 'notebook_execution_admission_failed'
 }>
 
 export type NotebookBackgroundRunErrorDetail = Readonly<{
@@ -645,6 +653,7 @@ export type NotebookProjectActivityRequest = ProjectIdScope
 export type NotebookProjectActivity = Readonly<{
   kernels: readonly NotebookProjectKernelActivity[]
   backgroundRuns: readonly NotebookProjectBackgroundRunActivity[]
+  executionRefusals?: readonly NotebookExecutionRefusal[]
 }>
 
 // Bounded, non-persisted discovery metadata for one Agent's complete durable history. The renderer
@@ -818,6 +827,10 @@ export type NotebookSessionRequest = OptionalProjectIdScope & {
   // Main-owned root execution captured at RPC admission; public adapters strip it.
   rootExecutionId?: string
   sessionId: string
+  // External Task callers bind execution and later lookup to the active message branch. The
+  // backend verifies this value against the Session graph; it is never treated as trusted frame
+  // provenance.
+  branchId?: string
   workspaceCwd: string
   provenanceContext?: NotebookRunProvenanceContext
   // Injected only by the authenticated local RPC bridge. Public/renderer adapters strip it.

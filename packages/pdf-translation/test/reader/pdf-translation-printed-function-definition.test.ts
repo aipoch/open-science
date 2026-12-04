@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
 
 it.each([false, true])(
   'joins an inline definition after a displayed equation only if its closing prose shares the native row (%s)',

@@ -4,7 +4,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const fixture = (name: string): ReturnType<typeof readPdfFixture> =>
   readPdfFixture(resolve(`test/fixtures/${name}.jsonl`))
@@ -58,7 +58,7 @@ it.each(['foreign title', 'missing marker', 'missing grid cells', 'distant title
 )
 
 const { ownedRasterKeyBand } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-panel-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native-panel-labels.mjs')).href
 )
 it.each(['prose', 'repeated key', 'distant label', 'missing key', 'competing caption'])(
   'rejects raster key ownership with %s',
@@ -238,7 +238,7 @@ it.each([
 })
 
 const { nativeMultirowRasterPanelEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-panel-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native-panel-labels.mjs')).href
 )
 it.each([
   'caption',

@@ -23,7 +23,7 @@ import {
   type ManualProviderConnection
 } from '@aipoch/providers'
 import { type ReasoningEffort } from './model-preference-contract'
-import type { LabModelCapabilities, LabView } from './lab'
+import type { TEAM_PROVIDER_TYPE, TeamModelCapabilities, TeamView } from './team'
 import { type ReasoningEffortPresetSetting } from './reasoning-effort'
 import type { AgentModelRoute, AgentFrameworkId } from './agent-framework-id'
 export type { AgentFrameworkId } from './agent-framework-id'
@@ -57,13 +57,17 @@ export type ProviderType =
   | 'codex-isolated'
   | 'codebuddy-subscription'
   | 'xai-subscription'
-  | 'lab'
+  | typeof TEAM_PROVIDER_TYPE
 
 // The stored Codex subscription always uses the app-owned runtime type. This discriminator preserves
 // which setup choice produced it so editing an imported profile does not masquerade as an isolated
 // sign-in and accidentally discard its imported loopback route.
 export type CodexSubscriptionAuthMode = 'imported' | 'isolated'
 export type CodexSubscriptionTransport = 'auto' | 'https' | 'websocket'
+export type RestoreCodexSubscriptionTransportRequest = Readonly<{
+  transport: CodexSubscriptionTransport
+  currentProvider: string
+}>
 export type ClaudeSubscriptionProviderId = 'builtin-claude-shared' | 'builtin-claude-isolated'
 
 // Detected claude executable metadata, persisted so later spawns skip re-detection.
@@ -176,19 +180,21 @@ export type ProviderView = {
   manualConnection?: ManualProviderConnection
   localPresetId?: LocalProviderPresetId
   localModels?: readonly LocalProviderModel[]
+  /** Previously synced model IDs kept for editing and refresh after a catalog snapshot is invalidated. */
+  syncedLocalModelIds?: readonly string[]
   manualModels?: readonly ProviderModel[]
   // Models selectable in the composer, projected by main from the provider configuration.
   models: string[]
-  // Per-model protocol sets for app-managed providers whose catalog is heterogeneous (Lab). Absent
+  // Per-model protocol sets for app-managed providers whose catalog is heterogeneous (Team). Absent
   // means the provider-level apiEndpoints apply to every model.
   modelProtocols?: Record<string, ModelProtocol[]>
-  // Per-model streaming support for app-managed catalogs (Lab). Absent means streaming is
+  // Per-model streaming support for app-managed catalogs (Team). Absent means streaming is
   // supported; false makes the model unavailable to streaming-only runtimes.
   modelStreaming?: Record<string, boolean>
-  // Exact Lab deployment address for app-managed Lab providers; non-secret.
+  // Exact Team deployment address for app-managed Team providers; non-secret.
   labServerUrl?: string
-  // Raw per-model capability documents from Lab, keyed by namespaced stored model id.
-  modelCapabilities?: Record<string, LabModelCapabilities>
+  // Raw per-model capability documents from Team, keyed by namespaced stored model id.
+  modelCapabilities?: Record<string, TeamModelCapabilities>
   // Per-model reasoning levels advertised by CodeBuddy's ACP catalog.
   modelReasoningEfforts?: Record<string, ModelReasoningEffort[]>
   // A short, non-secret hint like "sk-…abcd" for display only.
@@ -323,9 +329,8 @@ export type SettingsSnapshot = {
   // for official providers it's the chosen catalog entry. Undefined until a provider exists.
   activeModel?: string
   providers: ProviderView[]
-  // Optional Lab enterprise connection status. Absent on builds without the Lab feature and on
-  // every snapshot produced before the Lab owner has been constructed.
-  lab?: LabView
+  // Team connection status on the settings IPC contract.
+  lab?: TeamView
   // The selected agent backend, and the frameworks available to choose from.
   agentFrameworkId: AgentFrameworkId
   agentFrameworks: AgentFrameworkView[]
@@ -534,6 +539,8 @@ export type UpsertProviderRequest = ProviderDraft & {
   // renderer loaded it. It affects command semantics only and is never persisted.
   requireExisting?: boolean
   expectedConfigRevision?: number
+  /** Main-owned capability; IPC writers set this only for a local explicit test/save. */
+  allowInsecureHttp?: boolean
   // Explicitly refreshes an existing imported Codex subscription from the user's CLI profile.
   // Ordinary edits remain app-owned and never cross that external profile boundary.
   reimportCodexAuthentication?: boolean
@@ -565,6 +572,8 @@ export type ValidateProviderRequest = {
   draft?: ProviderDraft
   // Optional model override for validating a saved provider before that model becomes active.
   model?: string
+  /** Main-owned capability; never accepted from remote callers. */
+  allowInsecureHttp?: boolean
 }
 
 // Structured validation outcome so the renderer can render an actionable message per category.
@@ -582,6 +591,8 @@ export type ValidationCategory =
   | 'unknown'
 
 export type ValidateProviderResult = {
+  // The login process could not be launched locally, before account authorization.
+  cliLaunchFailed?: boolean
   // Exact prospective model and route tested by the edit/save operation.
   testedTarget?: ProviderValidationTarget
   ok: boolean
@@ -683,6 +694,8 @@ export type NodeInstallHint = {
 }
 
 export type InstallClaudeRequest = {
+  // Correlates a cancellable onboarding install without affecting installs started in Settings.
+  signInAttemptId?: string
   source: ClaudeInstallSource
   // Optional trusted-source preference for an explicit install request. Automatic setup omits this
   // field and lets the installer try the official registry and China-friendly mirror in order.
@@ -708,6 +721,8 @@ export type CodexInstallSource = Exclude<ClaudeInstallSource, 'official-script'>
 // Codex supports only an app-managed bundle or the upstream npm-global adapter. Authentication is
 // always provider API-key based; ChatGPT/local Codex login is intentionally absent.
 export type InstallCodexRequest = {
+  // Onboarding probes the pair before installing and can cancel its own attempt.
+  signInAttemptId?: string
   source: CodexInstallSource
 }
 

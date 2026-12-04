@@ -40,14 +40,61 @@ import {
   PdfGenerationError,
   pdfGenerationFailure,
   type PdfTranslationPdfRequest
-} from '../src/contracts.js'
-import { extractPdfTranslationSource } from '../src/reader/extraction.js'
-import { pdfTranslationLayoutFragments } from '../src/reader/fragments.js'
-import { createPdfTranslationSource } from '../src/reader/source.js'
-import { getPdfTranslationTextContent } from '../src/reader/text-content.js'
+} from '../src/contracts/contracts.js'
+import { extractPdfTranslationSource } from '../src/reader/extraction/extraction.js'
+import { pdfTranslationLayoutFragments } from '../src/reader/extraction/fragments.js'
+import { createPdfTranslationSource } from '../src/reader/extraction/source.js'
+import { getPdfTranslationTextContent } from '../src/reader/extraction/text-content.js'
 import { PdfTranslationWriter } from '../src/writer.js'
 import { readPdfTranslationCases } from './fixtures/read-cases.js'
 import { TestCallerRegistry } from './support/callers.js'
+
+it('round-trips modifier glyphs distinctly from ASCII comparisons in fixed-layout text', async () => {
+  const pdf = await PDFDocument.create(),
+    page = pdf.addPage([480, 400]),
+    caller = lease()
+  const source = 'A note about the two ranges in this chart.',
+    translation = '注：a˂3，b˃2；x<4，y>1。'
+  page.drawText(source, { x: 40, y: 300, size: 12 })
+  let task: ReturnType<typeof getDocument> | undefined
+  try {
+    const out = await new PdfTranslationWriter(entry).generateDetailed(
+      {
+        id: 'modifier-roundtrip',
+        data: await pdf.save(),
+        pages: [page.getSize()],
+        preserveUnsupported: true,
+        preserveUnmatched: true,
+        units: [
+          {
+            source,
+            translation,
+            fragments: [
+              {
+                pageNumber: 1,
+                rect: { x: 38 / 480, y: 83 / 400, width: 315 / 480, height: 22 / 400 },
+                items: [{ index: 0, text: source }]
+              }
+            ]
+          }
+        ]
+      },
+      caller.lease
+    )
+    expect(out!.layoutFailures).toEqual([])
+    task = getDocument({ data: out!.data.slice(), useSystemFonts: false })
+    const content = await (await (await task.promise).getPage(1)).getTextContent()
+    expect(
+      content.items
+        .map((i) => ('str' in i ? i.str : ''))
+        .join('')
+        .replace(/\s/gu, '')
+    ).toBe(translation)
+  } finally {
+    await task?.destroy()
+    caller.release()
+  }
+})
 
 it.each([false, true])(
   'checks the right ink overhang of an owned paragraph row (occupied strip: %s)',
@@ -5431,6 +5478,35 @@ describe('translated PDF writer', () => {
     }
   })
 
+  it('accepts link omission for content-first reflow requests', async () => {
+    const input = await fixture()
+    const writer = new PdfTranslationWriter(() => {
+      throw new Error('must not start')
+    })
+    expect(
+      writer.valid({
+        ...input,
+        layout: 'reflow',
+        allowLinkOmission: true
+      })
+    ).toBe(true)
+    const navigationPolicy = 'content-first-best-effort' as const
+    expect(
+      writer.valid({ ...input, layout: 'reflow', navigationPolicy, allowLinkOmission: true })
+    ).toBe(true)
+    expect(
+      writer.valid({ ...input, layout: 'reflow', navigationPolicy, allowLinkOmission: false })
+    ).toBe(false)
+    expect(
+      writer.valid({
+        ...input,
+        preserveUnsupported: true,
+        navigationPolicy,
+        allowLinkOmission: true
+      })
+    ).toBe(false)
+  })
+
   it('writes a single-page translation after the optional form pass exhausts the worker heap', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'pdf-form-memory-')),
       caller = lease()
@@ -6229,19 +6305,31 @@ describe('translated PDF writer', () => {
     }
   )
 
-  it('cancels only the owning caller and reaps its worker before resolving', async () => {
-    const owner = lease(),
-      foreign = lease(),
-      writer = new PdfTranslationWriter(entry),
-      input = await fixture()
-    const active = writer.generate(input, owner.lease)
-    writer.cancel(input.id, foreign.lease)
-    owner.release()
-    expect(await active).toBeNull()
-    // The same ID/slot is available after cancellation has resolved.
-    expect(await writer.generate(input, foreign.lease)).toBeInstanceOf(Uint8Array)
-    foreign.release()
-  })
+  it.each(['parent cancel', 'scoped abort'] as const)(
+    'cancels only the owning caller and reaps its worker on %s',
+    async (reason) => {
+      const owner = lease(),
+        foreign = lease(),
+        writer = new PdfTranslationWriter(entry),
+        input = await fixture()
+      const execution = new AbortController()
+      const scoped = {
+        ...owner.lease,
+        owner: owner.lease,
+        signal: AbortSignal.any([owner.lease.signal, execution.signal])
+      }
+      const active = writer.generate(input, scoped)
+      writer.cancel(input.id, foreign.lease)
+      if (reason === 'parent cancel') writer.cancel(input.id, owner.lease)
+      else execution.abort()
+      expect(await active).toBeNull()
+      expect(owner.lease.signal.aborted).toBe(false)
+      // The same ID/slot is available after cancellation has resolved.
+      expect(await writer.generate(input, foreign.lease)).toBeInstanceOf(Uint8Array)
+      owner.release()
+      foreign.release()
+    }
+  )
 
   it('rejects malformed IPC and already-disconnected callers without starting workers', async () => {
     const owner = lease(),

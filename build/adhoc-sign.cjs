@@ -51,6 +51,8 @@ exports.default = async function adhocSign(context) {
       path.join(sdk, 'Sparkle.framework'),
       path.join(contents, 'Frameworks/Sparkle.framework')
     ])
+    fs.copyFileSync(path.join(sdk, 'bin/BinaryDelta'), path.join(contents, 'MacOS/BinaryDelta'))
+    fs.chmodSync(path.join(contents, 'MacOS/BinaryDelta'), 0o755)
     fs.copyFileSync(path.join(sdk, 'LICENSE'), path.join(contents, 'Resources/Sparkle-LICENSE'))
     const plist = path.join(contents, 'Info.plist')
     for (const [key, type, value] of [
@@ -67,15 +69,9 @@ exports.default = async function adhocSign(context) {
       '-fobjc-arc',
       '-mmacosx-version-min=12.0',
       '-I' + path.resolve(path.dirname(process.execPath), '../include/node'),
-      '-F' + sdk,
-      '-framework',
-      'Cocoa',
-      '-framework',
-      'Sparkle',
       '-bundle',
       '-undefined',
       'dynamic_lookup',
-      '-Wl,-rpath,@executable_path/../Frameworks',
       path.join(__dirname, 'mac-sparkle/driver.m'),
       '-o',
       path.join(contents, 'Resources/mac-sparkle.node')

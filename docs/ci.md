@@ -82,18 +82,20 @@ tests of each changed path that has its own bounded selection. A rename joins on
 are bounded and selects both owners; deleted, type-changed, unmerged, unowned and global paths add
 no floor.
 See [Package workflows](package-workflows.md) for selection details.
-Desktop changes run the Windows
-mainline E2E journeys on one test runner, selected from the changed modules and their declared
-consumers: projects/sessions, conversation/approval, files/previews, Notebook analysis, and native
-Windows behavior. The Notebook journey uploads CSV data, runs real Python through the Agent/MCP
-path, previews the generated report, and resumes the saved research after relaunch. Only the Agent
-responses are deterministic; computation and persistence use the production application.
-Keep one reviewed `@pr-mainline-<group>` representative per group: project creation/relaunch,
-Agent Allow/Deny, uploaded Markdown editing/preview, real Python analysis/resumption, and
-Windows tray/second-launch lifecycle. New cases and additional variants stay untagged in
-complete scheduled/manual regression; adding a mainline tag requires CI policy review.
-The discovery guard asserts these five exact test identities to prevent silent growth.
-PR Windows E2E installs, builds and runs on one runner; the six-runner scheduled regression
+Desktop changes select Windows mainline E2E groups from the changed modules and their declared
+consumers. Each selected group runs its tagged cases on a Windows runner.
+
+| Mainline group   | Reviewed desktop cases                                                                                                                                                                                                   |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Projects (1)     | Create a project and find it in the home catalog after relaunch.                                                                                                                                                         |
+| Conversation (5) | Grant HTTP access, recover blocked drafts and sessions, allow and deny permissions, and resume a Plan-approved CSV analysis to publish its chosen cohort chart.                                                          |
+| Files (2)        | Edit an uploaded Markdown file and navigate its version diffs. Replace a published Markdown head and retain edits, restoration and drafts.                                                                               |
+| Notebook (1)     | Attach a CSV in a new project, plot its measurements in real Python, publish the chart as an Artifact Version and open it from the conversation. Reopen the chart after relaunch. Only the Agent's choices are scripted. |
+| Windows (1)      | Persist minimize-to-tray behavior across titlebar close, relaunch and Ctrl+W.                                                                                                                                            |
+
+The [discovery guard](../scripts/ci/windows-e2e-regression.test.ts) checks the exact test identities.
+New cases and additional variants stay untagged in complete scheduled/manual regression;
+adding a mainline tag requires CI policy review. The six-runner scheduled regression
 retains its shared setup snapshot. Selection uses the trusted base module owners and consumer graph and explains every chosen group
 in the preflight summary. Unknown/shared/build changes select all mainline groups, never complete
 E2E suites. Windows core checks remain blocking when selected. The trusted selector uses the existing module
@@ -102,7 +104,10 @@ Direct process/framework, Notebook/sandbox and environment changes retain their 
 checks in PRs. The bounded check inventory is `scripts/ci/windows-core-checks.json`; its explicit input
 prefixes preserve security/runtime boundaries beyond static imports. Path and general Windows behavior
 checks also retain affected consumer evidence in PRs. Other affected consumer-only integration groups
-run in queue. Unknown/full plans or missing selection metadata retain all existing lane checks; a
+run in queue. The historical scheduled-failure replay runs in merge groups that select the Windows
+runtime lane and in manual Windows runtime validation. Classified PRs defer the replay even on
+full plans. Unknown/full plans retain all other selected-lane checks. Legacy plans without selection
+metadata retain all lane checks. A
 platform overlay without mapped check evidence also retains its complete inventory. The selected
 set and deferred groups appear in preflight reason chains. Checks retain complete test files within
 each selected group, so this is group selection rather than individual-test pruning. Native supervisor
@@ -237,11 +242,18 @@ the previous stable release with the same key. Release checks the reconstructed 
 notarization ticket and code directory hash. Clearing the public variable returns future releases
 to ZIP/blockmap delivery. A key rotation uses another bridge release.
 
-The desktop caches one verified patch per installation under
-`~/Library/Caches/com.aipoch.open-science.sparkle/`. At handoff it records the attempted digest
-and removes the consumed patch. An interrupted or rejected handoff uses the ZIP path on the next
-download. Explicit restart restores the stopped service and rechecks installation admission before
-retrying with a ZIP. Ordinary quit leaves that download for the next launch.
+The desktop authenticates the delta and applies it to a separate application under the
+installation-specific `~/Library/Caches/com.aipoch.open-science.sparkle/` directory. It verifies the
+publisher, bundle identifier, architecture, version, build and code signature before offering the
+application in Finder or marking the update ready. An interrupted preparation preserves the installed
+application and the authenticated delta. On restart the updater can verify and reuse a completed
+bundle, or restart an unfinished reconstruction from the cached delta.
+
+Explicit installation and eligible ordinary quit verify the prepared bundle and check occupancy
+before atomically exchanging it with the installed app. If another process occupies the installation,
+the prepared app remains available. Across filesystems the updater copies and verifies the prepared
+bundle on the installation volume before the exchange. Subsequent clients reclaim superseded bundles
+and abandoned preparation directories at startup. A failed reconstruction falls back to the signed ZIP.
 
 Process Lifecycle runs its fixed source process collection daily on
 macOS, Linux and Windows at **19:23 UTC** (02:23 the next day in Asia/Saigon), even when the

@@ -13,7 +13,7 @@ import {
   type ProviderRequestPolicy
 } from '../protocols/gateway-policies'
 import type { ModelProtocol } from '../protocols/types'
-import type { OfficialVendorId } from './types'
+import type { OfficialVendorId, PromptCachePlacement } from './types'
 import { sameLocalProviderCredentialScope, type LocalProviderConnection } from './local-connection'
 
 export const DEFAULT_CLOUDFLARE_GATEWAY: CloudflareGateway = {
@@ -54,6 +54,24 @@ type ManualProviderDefinition = Readonly<{
 }>
 
 const vectrustLocations = ['api.openai-next.com', 'us.api.openai-next.com'] as const
+
+// promptCache specifies how this route encodes the outbound cache marker; none omits it.
+export const bedrockPresets = {
+  messages: [
+    { id: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0', promptCache: 'none' },
+    // AWS lists explicit caching for Sonnet 4.6 but marks the bedrock-runtime Messages API unsupported.
+    // https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-4-6.html
+    { id: 'us.anthropic.claude-sonnet-4-6', promptCache: 'none' },
+    { id: 'us.anthropic.claude-haiku-4-5-20251001-v1:0', promptCache: 'last-eligible-block' }
+  ],
+  'chat-completions': [
+    { id: 'openai.gpt-oss-120b-1:0', promptCache: 'none' },
+    { id: 'openai.gpt-oss-20b-1:0', promptCache: 'none' }
+  ]
+} as const satisfies Record<
+  'messages' | 'chat-completions',
+  readonly { id: string; promptCache: PromptCachePlacement | 'none' }[]
+>
 
 const definitions: Partial<Record<OfficialVendorId, ManualProviderDefinition>> = {
   vectrust: {
@@ -163,12 +181,8 @@ const definitions: Partial<Record<OfficialVendorId, ManualProviderDefinition>> =
     editableModelList: true,
     protocols: ['messages', 'chat-completions'],
     models: {
-      messages: [
-        'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
-        'us.anthropic.claude-sonnet-4-6',
-        'us.anthropic.claude-haiku-4-5-20251001-v1:0'
-      ],
-      'chat-completions': ['openai.gpt-oss-120b-1:0', 'openai.gpt-oss-20b-1:0']
+      messages: bedrockPresets.messages.map(({ id }) => id),
+      'chat-completions': bedrockPresets['chat-completions'].map(({ id }) => id)
     },
     // A commercial AWS region must fit in one label of the Bedrock hostname.
     parseLocation: (location) =>

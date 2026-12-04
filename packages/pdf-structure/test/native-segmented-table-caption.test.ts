@@ -3,10 +3,10 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { associateTableCaptions } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const { joinHorizontalTableRules } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-rules.mjs')).href
+  pathToFileURL(resolve('resources/shared/table-rules.mjs')).href
 )
 
 import fixture from './fixtures/segmented-native-table-titles.json'

@@ -2,7 +2,7 @@ import type {
   TranslationDatabase,
   TranslationTransaction,
   TranslationStoredCheckpoint
-} from '../../src/storage.js'
+} from '../../src/storage/storage.js'
 /** Standalone transactional consumer. No SQL, application schema, source taxonomy or host imports. */
 export function memoryCheckpoints(): {
   database: TranslationDatabase

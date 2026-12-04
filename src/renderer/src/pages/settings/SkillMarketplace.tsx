@@ -1,3 +1,6 @@
+import { TeamSkillMarket } from './team-skills/TeamSkillMarket'
+import { useTeamSkillConnection, useTeamSkillContext } from './team-skills/team-skill-api'
+import { TeamSkillUpdateBadge } from './team-skills/TeamSkillProvider'
 import { ResourceDetailActions, ResourceDetailHeader } from '../marketplace/ResourceDetailLayout'
 import { ScrollText } from 'lucide-react'
 import type { SkillMarketplaceView } from '../../lib/settings-navigation'
@@ -537,14 +540,83 @@ function MarketplaceInstallControls({
   )
 }
 
-export function SkillMarketplace({
+export function SkillMarketplace(
+  props: Omit<Parameters<typeof OfficialSkillMarketplace>[0], 'sourceSwitch'>
+): React.JSX.Element {
+  const { t } = useTranslation()
+  const connection = useTeamSkillConnection()
+  const { marketIntent } = useTeamSkillContext()
+  const [source, setSource] = useState({ connection, team: false, intentKey: 0 })
+  const [teamBatchActive, setTeamBatchActive] = useState(false)
+  if (source.connection !== connection) {
+    setSource({ connection, team: false, intentKey: marketIntent?.key ?? 0 })
+    if (teamBatchActive) setTeamBatchActive(false)
+  } else if (marketIntent && marketIntent.key !== source.intentKey) {
+    setSource({ connection, team: true, intentKey: marketIntent.key })
+  }
+  const showTeam =
+    source.connection === connection && source.team && props.view.kind === 'marketplace'
+  const sourceSwitch =
+    connection && props.view.kind === 'marketplace' ? (
+      <div
+        role="group"
+        aria-label={t('Marketplace source')}
+        className="inline-flex h-8 items-center rounded-lg border border-border/70 bg-muted/60 p-0.5"
+      >
+        <button
+          type="button"
+          aria-pressed={!showTeam}
+          disabled={showTeam && teamBatchActive}
+          onClick={() => setSource({ connection, team: false, intentKey: source.intentKey })}
+          className={`inline-flex h-7 cursor-pointer items-center rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 ${
+            !showTeam
+              ? 'bg-background text-foreground shadow-xs'
+              : 'text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          {t('Official')}
+        </button>
+        <button
+          type="button"
+          aria-pressed={showTeam}
+          onClick={() => setSource({ connection, team: true, intentKey: source.intentKey })}
+          className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+            showTeam
+              ? 'bg-background text-foreground shadow-xs'
+              : 'text-muted-foreground hover:text-foreground'
+          }`}
+        >
+          <span>{t('Team')}</span>
+          <TeamSkillUpdateBadge />
+        </button>
+      </div>
+    ) : undefined
+  return showTeam ? (
+    <TeamSkillMarket
+      key={connection}
+      sourceSwitch={sourceSwitch}
+      addAction={props.addAction}
+      onImportFromGitHub={props.onImportFromGitHub}
+      onInstalled={props.onInstallationChanged}
+      localRevisionKey={props.localRevisionKey}
+      onManageLocal={props.onManageLocal}
+      onInstalledTab={() => props.onManageLocal?.()}
+      onBatchActiveChange={setTeamBatchActive}
+    />
+  ) : (
+    <OfficialSkillMarketplace {...props} sourceSwitch={sourceSwitch} />
+  )
+}
+
+function OfficialSkillMarketplace({
   view,
   onNavigate,
   onImportFromGitHub,
   localRevisionKey = 0,
   onInstallationChanged,
   addAction,
-  onManageLocal
+  onManageLocal,
+  sourceSwitch
 }: {
   view: SkillMarketplaceView
   onNavigate: (view: SkillMarketplaceView) => void
@@ -553,6 +625,7 @@ export function SkillMarketplace({
   onInstallationChanged?: () => void
   addAction?: React.ReactNode
   onImportFromGitHub?: () => void
+  sourceSwitch?: React.ReactNode
 }): React.JSX.Element {
   const { t, i18n } = useTranslation()
   const installedCount = useSettingsStore(
@@ -1082,13 +1155,16 @@ export function SkillMarketplace({
                 selectionBar={selectionControls}
                 toolbar={renderCatalogToolbar(toolbarActions)}
               >
-                <ResourceCenterModeTabs
-                  count={installedCount}
-                  value="marketplace"
-                  onChange={(value) => {
-                    if (value === 'installed') onManageLocal?.()
-                  }}
-                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <ResourceCenterModeTabs
+                    count={installedCount}
+                    value="marketplace"
+                    onChange={(value) => {
+                      if (value === 'installed') onManageLocal?.()
+                    }}
+                  />
+                  {sourceSwitch}
+                </div>
               </ResourceCatalogHeader>
             ) : null}
             {view.kind !== 'marketplace-detail' ? (

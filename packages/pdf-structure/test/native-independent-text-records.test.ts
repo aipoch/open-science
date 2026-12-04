@@ -4,10 +4,10 @@ import { expect, it } from 'vitest'
 import { readPdfFixture } from './read-fixture'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 const { recoverNativeProseLaneRecords } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-bounded-text-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-bounded-text-record-grid.mjs')).href
 )
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 
 const closedPairs = (): ReturnType<typeof JSON.parse> => {
@@ -158,14 +158,12 @@ it.each([
   ).toBeUndefined()
   expect(f.tokens).toEqual(original)
 })
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { collectTableRules } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 const { recoverNativeFencedGroupLabels } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-leaf-record-repair.mjs')).href
+  pathToFileURL(resolve('resources/table/native-leaf-record-repair.mjs')).href
 )
 
 // Three unequal closed scopes, two complete peers per physical baseline and
@@ -1050,7 +1048,7 @@ it('attaches three simultaneous first-record continuations through the actual re
 })
 
 const { recoverNativeFirstRecordContinuations } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-leaf-record-repair.mjs')).href
+  pathToFileURL(resolve('resources/table/native-leaf-record-repair.mjs')).href
 )
 
 it.each([
@@ -1176,7 +1174,7 @@ it('preserves normal rich runs and cloneable cell metadata when appending proved
 })
 
 const { recoverNativeTextRecordGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-text-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-text-record-grid.mjs')).href
 )
 const fixture = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids/native-independent-text-records.jsonl'))
@@ -1500,7 +1498,7 @@ function doublePaintRecords(scale = 1, pageHeight = 200): ReturnType<typeof JSON
 }
 
 const { refineNativeTableVisualCrop } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 
 function finalPaintTable(f: ReturnType<typeof doublePaintRecords>): ReturnType<typeof JSON.parse> {
@@ -1765,7 +1763,7 @@ it.each([
 })
 
 const { orderNativeTableHeaderPeers } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 function nativeHeaderPeerTables(): ReturnType<typeof JSON.parse> {
   const viewport = {
@@ -2080,7 +2078,7 @@ it.each(['missing cell proof', 'duplicate cell proof'])(
   'requires complete one-to-one cell proof for bottom contraction: %s',
   async (mode) => {
     const { completeNativeTableVisualCrop } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-native-text-record-grid.mjs')).href
+      pathToFileURL(resolve('resources/table/grids/native-text-record-grid.mjs')).href
     )
     const { f, table } = ruledBottomNote()
     const proof = { proved: table.cells.map((cell, n) => ({ cell, fonts: [f.items[n]] })) }
@@ -2283,7 +2281,7 @@ it.each(['intact', 'missing-value', 'non-parameter-heading', 'crossing-divider']
   'recovers complete parameter-by-scale native rows independently of model bands: %s',
   async (kind) => {
     const { recoverNativeTextRecordGrid } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-native-text-record-grid.mjs')).href
+      pathToFileURL(resolve('resources/table/grids/native-text-record-grid.mjs')).href
     )
     const token = (
       text: string,

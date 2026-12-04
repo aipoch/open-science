@@ -12,6 +12,8 @@ vi.mock('electron', () => ({
   BrowserWindow: {}
 }))
 
+const { registerFindOverlayRepositioner, unregisterFindOverlayRepositioner } =
+  await import('./find-overlay-registry')
 const { registerWindowIpcHandlers } = await import('./window-ipc')
 const { WINDOW_CLOSE_CHANNEL } = await import('../shared/window-controls')
 const ZOOM_CHANNEL = 'window:set-zoom-factor'
@@ -46,19 +48,27 @@ describe('window IPC handler', () => {
     expect(() => invoke({})).not.toThrow()
   })
 
-  it('sets an allowed zoom factor on the owning window', () => {
+  it('sets an allowed zoom factor on the owning window and repositions its find overlay', () => {
     handlers.clear()
     const setZoomFactor = vi.fn()
+    const reposition = vi.fn()
+    const webContents = { getZoomFactor: () => 1, setZoomFactor }
+    registerFindOverlayRepositioner(webContents, reposition)
     const sender = {}
     const resolveWindow = vi.fn().mockReturnValue({
       close: vi.fn(),
-      webContents: { getZoomFactor: () => 1, setZoomFactor }
+      webContents
     })
     registerWindowIpcHandlers({ resolveWindow })
 
-    handlers.get(ZOOM_CHANNEL)!({ sender }, 1.25)
+    try {
+      handlers.get(ZOOM_CHANNEL)!({ sender }, 1.25)
+    } finally {
+      unregisterFindOverlayRepositioner(webContents)
+    }
 
     expect(setZoomFactor).toHaveBeenCalledWith(1.25)
+    expect(reposition).toHaveBeenCalledOnce()
   })
 
   it('avoids resetting an already matching zoom factor', () => {

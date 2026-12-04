@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict'
 import { it } from 'vitest'
-import {
-  groupPdfTranslationPages,
-  type PdfLayoutTextItem,
-  type PdfTranslationLayout
-} from '../../src/reader/layout.js'
+import { groupPdfTranslationPages } from '../../src/reader/layout/layout.js'
+import { type PdfLayoutTextItem, type PdfTranslationLayout } from '../../src/reader/layout/types.js'
 
 const item = (
   str: string,

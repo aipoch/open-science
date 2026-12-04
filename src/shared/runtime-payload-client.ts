@@ -1,5 +1,10 @@
 import {
+  ApplicationCommandError,
+  parseApplicationCommandError
+} from './application-command-contract'
+import {
   MAX_RUNTIME_PAYLOAD_BYTES,
+  RUNTIME_PAYLOAD_READ_CHANNELS,
   RUNTIME_PAYLOAD_CHANNELS,
   RUNTIME_PAYLOAD_UPLOAD_CHANNELS,
   RUNTIME_PAYLOAD_INLINE_BYTES,
@@ -29,13 +34,18 @@ export function createRuntimePayloadClient(options: {
     signal: AbortSignal
   ): Promise<unknown> => {
     signal.throwIfAborted()
+    const isWrite = !RUNTIME_PAYLOAD_READ_CHANNELS.has(channel)
+    let submitted = false
+    let readingResult = false
     let snapshotId: string | undefined
     const call = async (
       args: readonly unknown[],
       transfer?: RuntimePayloadOptions['transfer']
     ): Promise<unknown> => {
       signal.throwIfAborted()
-      const result = await options.invoke(channel, args, { acceptPayload: 1, transfer })
+      const response = options.invoke(channel, args, { acceptPayload: 1, transfer })
+      if (isWrite && (!transfer || transfer.kind === 'commit')) submitted = true
+      const result = await response
       signal.throwIfAborted()
       return result
     }
@@ -78,6 +88,7 @@ export function createRuntimePayloadClient(options: {
         snapshotId = undefined
         return result
       }
+      readingResult = true
       const descriptor = runtimePayloadDescriptorSchema.parse(result)
       snapshotId = descriptor.$payload.snapshotId
       const byteLength = descriptor.$payload.byteLength
@@ -105,12 +116,35 @@ export function createRuntimePayloadClient(options: {
       }
       parts.push(decoder.decode())
       return options.decode(parts.join(''))
+    } catch (error) {
+      if (!submitted) throw error
+      const code = parseApplicationCommandError(error)?.code
+      if (code === 'desktop-runtime-disconnected' || code === 'payload-write-unconfirmed')
+        throw error
+      if (
+        signal.aborted &&
+        parseApplicationCommandError(signal.reason)?.code === 'desktop-runtime-disconnected'
+      )
+        throw signal.reason
+      if (!signal.aborted && !readingResult && code && code !== 'payload-caller-released')
+        throw error
+      throw new ApplicationCommandError(
+        'payload-write-unconfirmed',
+        'The result of the submitted operation could not be confirmed.',
+        undefined,
+        { cause: error }
+      )
     } finally {
       if (snapshotId) {
         // Cleanup cannot turn a confirmed save into an unknown outcome. The server also expires leases.
-        await options
-          .invoke(channel, [], { acceptPayload: 1, transfer: { kind: 'release', snapshotId } })
-          .catch(() => undefined)
+        try {
+          await options.invoke(channel, [], {
+            acceptPayload: 1,
+            transfer: { kind: 'release', snapshotId }
+          })
+        } catch {
+          // Release is best effort, including when the invocation cannot be queued.
+        }
       }
     }
   }

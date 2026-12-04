@@ -1,18 +1,22 @@
+import { confirmWorkspaceSendRollback, type WorkspaceSendCheck } from './workspace-operation-error'
 import { i18next } from '../../i18n'
+import { ApplicationCommandError } from '../../../../shared/application-command-contract'
 import type { PersistedChatSession } from '../../../../shared/session-persistence'
+import { reportSessionRecovery } from '../../renderer-diagnostics'
+import { useDesktopRuntimeRecoveryStore } from '../../stores/desktop-runtime-recovery-store'
 import { discardPreparedSessionConversationIntents } from '../../stores/session-conversation-intents'
 import { toPersistedSession, useSessionStore } from '../../stores/session-store'
 import {
   loadPersistedSession,
   saveSessionInOrder
 } from '../session-persistence/session-persistence'
+import {
+  hasNewPromptAdmission,
+  type SessionPromptPreparation
+} from '../session-persistence/session-write-recovery'
 
-export type WorkspacePromptPreparation = {
-  id: string
-  sessionId: string
-  promptMessageId: string
-  authority: PersistedChatSession
-  previousAdmissionIds: ReadonlySet<string>
+export type WorkspacePromptPreparation = SessionPromptPreparation & {
+  alreadyAdmitted?: true
 }
 
 type WorkspacePromptReceipt = Pick<
@@ -43,6 +47,7 @@ export const prepareWorkspacePrompt = async (
   session: PersistedChatSession,
   promptMessageId: string,
   mode: 'new' | 'resume' | 'rearm',
+  onPreparing?: (check: WorkspaceSendCheck) => void,
   options?: { id: string; signal: AbortSignal }
 ): Promise<WorkspacePromptPreparation> => {
   // Main holds one witness per Session. A new preparation built over a retained one could never
@@ -55,11 +60,34 @@ export const prepareWorkspacePrompt = async (
   if (liveSource) session = toPersistedSession(liveSource)
   options?.signal.throwIfAborted()
   const id = options?.id ?? `prompt-preparation-${crypto.randomUUID()}`
-  const authority = await saveSessionInOrder(session, undefined, undefined, {
-    conversationCommands: [
-      { kind: 'prepare-prompt', id, timestamp: Date.now(), promptMessageId, mode }
-    ]
+  const previousAdmissionIds = new Set(
+    session.runtimeSessionAdmissions?.map(({ executionId }) => executionId)
+  )
+  onPreparing?.({
+    projectId: session.projectId,
+    sessionId: session.id,
+    promptMessageId,
+    id,
+    previousAdmissionIds
   })
+  let recovered: { error: unknown; id: string } | undefined
+  const authority = await saveSessionInOrder(
+    session,
+    undefined,
+    undefined,
+    {
+      conversationCommands: [
+        { kind: 'prepare-prompt', id, timestamp: Date.now(), promptMessageId, mode }
+      ]
+    },
+    (error, options) => {
+      const submitted = options?.conversationCommands?.find(
+        (command) =>
+          command.kind === 'prepare-prompt' && command.promptMessageId === promptMessageId
+      )
+      recovered = { error, id: submitted?.id ?? id }
+    }
+  )
   const source = useSessionStore
     .getState()
     .sessions.find((candidate) => candidate.id === session.id)
@@ -69,15 +97,36 @@ export const prepareWorkspacePrompt = async (
       session: authority,
       mode: 'runtime-transcript-authority'
     })
-  return {
-    id: authority.promptPreparation?.id ?? id,
+  const preparation: WorkspacePromptPreparation = {
+    id: recovered?.id ?? authority.promptPreparation?.id ?? id,
     sessionId: session.id,
     promptMessageId,
     authority,
-    previousAdmissionIds: new Set(
-      authority.runtimeSessionAdmissions?.map(({ executionId }) => executionId)
-    )
+    previousAdmissionIds: recovered
+      ? previousAdmissionIds
+      : new Set(authority.runtimeSessionAdmissions?.map(({ executionId }) => executionId))
   }
+  if (recovered) {
+    if (hasNewPromptAdmission(authority, promptMessageId, previousAdmissionIds))
+      return { ...preparation, alreadyAdmitted: true }
+    // Roll back only this preparation. Main rechecks turn admission before undoing it.
+    if (
+      authority.promptPreparation?.id === preparation.id &&
+      authority.promptPreparation.promptMessageId === promptMessageId
+    ) {
+      const rollback = await attemptWorkspacePromptRollback(preparation)
+      if (rollback.rolledBack)
+        throw new ApplicationCommandError(
+          'payload-prompt-not-sent',
+          'The message was not sent. Try again.',
+          undefined,
+          { cause: recovered.error }
+        )
+      if (rollback.failure === undefined) return { ...preparation, alreadyAdmitted: true }
+    }
+    throw recovered.error
+  }
+  return preparation
 }
 
 // Check the exact write receipt before releasing the preparation. Keep saved messages for retries with the same ID.
@@ -143,19 +192,20 @@ export const rollbackWorkspacePrompt = async (
       ]
     }
   )
-  const admitted =
-    authority.runtimeSessionAdmissions?.some(
-      ({ promptMessageId, executionId }) =>
-        promptMessageId === preparation.promptMessageId &&
-        !preparation.previousAdmissionIds.has(executionId)
-    ) === true
+  const admitted = hasNewPromptAdmission(
+    authority,
+    preparation.promptMessageId,
+    preparation.previousAdmissionIds
+  )
+  if (!admitted && authority.promptPreparation?.id === preparation.id)
+    throw new Error('Prompt preparation rollback left its marker in storage.')
   if (source)
     useSessionStore.getState().applyDurableSessionProjection({
       source,
       session: authority,
       mode: 'prompt-rollback-authority'
     })
-  if (preserveSubmittedMessage && !admitted && authority.promptPreparation?.id !== preparation.id) {
+  if (preserveSubmittedMessage && !admitted) {
     const current = useSessionStore
       .getState()
       .sessions.find(({ id }) => id === preparation.sessionId)
@@ -165,6 +215,14 @@ export const rollbackWorkspacePrompt = async (
       useSessionStore
         .getState()
         .clearPendingContextReplay(preparation.sessionId, preparation.promptMessageId)
+  }
+  if (!admitted) {
+    confirmWorkspaceSendRollback(preparation.id)
+    reportSessionRecovery({
+      recoveryEvent: 'prompt-rollback-confirmed',
+      sessionId: preparation.sessionId,
+      epoch: useDesktopRuntimeRecoveryStore.getState().epoch
+    })
   }
   return !admitted
 }
@@ -285,6 +343,13 @@ export const attemptWorkspacePromptRollback = (
       pendingPromptRollbacks.delete(preparation.sessionId)
   })
   return result
+}
+
+export const rollbackRecoveredWorkspacePrompt = async (
+  preparation: SessionPromptPreparation
+): Promise<void> => {
+  const { failure } = await attemptWorkspacePromptRollback(preparation)
+  if (failure !== undefined) describeWorkspacePromptRollbackFailure(undefined, failure)
 }
 
 // Replays a retained rollback before any new preparation. `rolledBack` is true only when a retained

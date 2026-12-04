@@ -24,7 +24,7 @@ it.each(['anthropic', 'deepseek', 'minimax'] as const)(
   }
 )
 it.each(['global', 'china'])('preserves minimax %s initial model', (region) => {
-  expect(defaultVendorModel('minimax', region)).toBe('MiniMax-M3.1-Flash')
+  expect(defaultVendorModel('minimax', region)).toBe('MiniMax-M4')
 })
 it('does not infer context limits from removed or unknown suffix aliases', () => {
   expect(resolveModelContextWindow('anthropic', 'claude-opus-4-8[1m]')).toBe(200_000)
@@ -62,10 +62,10 @@ it.each([
   ['tencentcodingplan', undefined, 'deepseek-v4-flash-202605'],
   ['tencenttokenplan', undefined, 'glm-5.2'],
   ['apodex', undefined, 'apodex-1.1'],
-  ['stepfun', undefined, 'step-5-preview'],
+  ['stepfun', undefined, 'step-5'],
   ['bailian', undefined, 'qwen4-max-preview'],
   ['bailianplan', undefined, 'qwen4-max-preview'],
-  ['stepplan', undefined, 'step-5-preview']
+  ['stepplan', undefined, 'step-5']
 ] as const)('preserves the initial model for %s/%s', (vendor, region, expected) => {
   expect(defaultVendorModel(vendor, region)).toBe(expected)
 })

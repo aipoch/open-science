@@ -6,8 +6,7 @@ import { readPdfFixture } from './read-fixture'
 const module = await import(
   pathToFileURL(
     resolve(
-      process.env.PDF_QUESTION_GRID_MODULE ??
-        'resources/literature-pdf-long-question-record-grid.mjs'
+      process.env.PDF_QUESTION_GRID_MODULE ?? 'resources/table/grids/long-question-record-grid.mjs'
     )
   ).href
 )
@@ -61,12 +60,8 @@ it.each(['missing caption', 'nonsequential questions', 'missing value', 'crossin
     expect(recover(x)).toBeUndefined()
   }
 )
-const { groupTableParts } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-group.mjs')).href
-)
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { groupTableParts } = await import(pathToFileURL(resolve('resources/table/group.mjs')).href)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 function mixedFixture(): ReturnType<typeof fixture> {
   const a = fixture('native-numbered-questions-with-wrapped-stubs'),
     b = fixture('native-qualitative-quotes-with-shared-question'),

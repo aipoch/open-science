@@ -1,8 +1,8 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { collectTableRules } from '../../resources/literature-pdf-graphics.mjs'
-import { tableTextToken } from '../../resources/literature-pdf-orientation.mjs'
-import { nativeWhitespaceGaps } from '../../resources/literature-pdf-symbol-text.mjs'
+import { collectTableRules } from '../../resources/paint/graphics.mjs'
+import { tableTextToken } from '../../resources/shared/orientation.mjs'
+import { nativeWhitespaceGaps } from '../../resources/shared/symbol-text.mjs'
 
 export function anonymousMeasuredHeadingOwners({
   studyX = 47,

@@ -5,17 +5,23 @@ import type {
 
 // Version of the logical Session document stored in legacy JSON and reconstructed from JSONL.
 export const SESSION_FILE_VERSION = 2
+export const SESSION_FILE_HEADER = {
+  version: SESSION_FILE_VERSION,
+  codexReplayApprovalVersion: 1
+} as const
 // Small manifest (sessions/manifest.json) that restores the user's last-open project + session.
 export const SESSION_MANIFEST_VERSION = 1
 
 // Durable envelope for a single session file; the version allows future per-file migrations.
 export type PersistedSessionFile = {
   version: typeof SESSION_FILE_VERSION
+  codexReplayApprovalVersion?: typeof SESSION_FILE_HEADER.codexReplayApprovalVersion
   session: MaterializedPersistedChatSession
 }
 
 export type SessionFileReadOptions = {
   preserveLegacyUploadPaths?: boolean
+  requireLegacyCodexReplayApproval?: boolean
   preserveRuntimeState?: boolean | ((sessionId: string) => boolean)
 }
 
@@ -35,7 +41,7 @@ const asString = (value: unknown): string | undefined =>
 export const decodeSessionEnvelope = (
   value: unknown
 ):
-  | { status: 'ok'; session: Record<string, unknown> }
+  | { status: 'ok'; session: Record<string, unknown>; hasCodexReplayApprovalPolicy: boolean }
   | { status: 'invalid' | 'unsupported-version' } => {
   if (!isRecord(value)) return { status: 'invalid' }
 
@@ -52,7 +58,10 @@ export const decodeSessionEnvelope = (
 
   return {
     status: 'ok',
-    session: hasEnvelopeField ? (value.session as Record<string, unknown>) : value
+    session: hasEnvelopeField ? (value.session as Record<string, unknown>) : value,
+    hasCodexReplayApprovalPolicy:
+      hasEnvelopeField &&
+      value.codexReplayApprovalVersion === SESSION_FILE_HEADER.codexReplayApprovalVersion
   }
 }
 

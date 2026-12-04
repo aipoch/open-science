@@ -3,15 +3,16 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { isLoopbackProviderBaseUrl } from '@aipoch/providers/transport'
 import {
   isCodexSubscriptionProvider,
-  isLabProvider,
+  isTeamProvider,
   preferredEndpoint
 } from '../../shared/settings-runtime'
 import {
-  isLabDeploymentUrl,
-  LabApiError,
-  labModelWireId,
-  mapLabGatewayError
-} from '../../shared/lab'
+  TEAM_PROVIDER_TYPE,
+  isTeamDeploymentUrl,
+  TeamApiError,
+  teamModelWireId,
+  mapTeamGatewayError
+} from '../../shared/team'
 import type {
   ProviderFailureObservation,
   ProviderFailureObserver
@@ -22,7 +23,8 @@ import {
   type ModelProtocol,
   type ModelReasoningEffort
 } from '@aipoch/providers'
-import { resolveProviderOutputLimit } from './provider-env'
+import { resolveProviderOutputLimit, type ResolvedProvider } from './provider-env'
+import { providerNetworkAuthority } from '../../shared/provider-network-authorization'
 
 import {
   CLAUDE_ACP_CONFIGURABLE_PROVIDER_ID,
@@ -40,6 +42,7 @@ import {
   normalizeMessagesRootUrl,
   resolveChatCompletionsUrl,
   resolveChatCompletionsBaseUrl,
+  resolveMessagesUrl,
   bufferChatCompletionsToolNames,
   type ResponsesNamespacedTool
 } from '@aipoch/providers/protocol'
@@ -158,7 +161,8 @@ type ProviderTransportOwnerOptions = {
     failure: ProviderFailureObservation
   ) => Promise<void>
   getXaiOAuthAccessToken?: (forceRefresh?: boolean) => Promise<string>
-  getLabAccessToken?: (forceRefresh?: boolean, expectedServerUrl?: string) => Promise<string>
+  isProviderHttpAllowed?: (url: string) => Promise<boolean>
+  getTeamAccessToken?: (forceRefresh?: boolean, expectedServerUrl?: string) => Promise<string>
   bindCodexHarnessConnection?: BindCodexHarnessConnection
   createResponsesToChatCompletionsBridge?: (
     target: ResponsesToChatCompletionsBridgeTarget,
@@ -252,8 +256,9 @@ class ProviderTransportOwner {
   ) => ChatCompletionsCompatibilityBridgePort
   private readonly createXaiOAuthProviderBridge: CreateXaiOAuthProviderBridge
   private readonly nextGenerationId: () => string
+  private readonly isProviderHttpAllowed: ProviderTransportOwnerOptions['isProviderHttpAllowed']
   private readonly getXaiOAuthAccessToken?: (forceRefresh?: boolean) => Promise<string>
-  private readonly getLabAccessToken?: (
+  private readonly getTeamAccessToken?: (
     forceRefresh?: boolean,
     expectedServerUrl?: string
   ) => Promise<string>
@@ -266,6 +271,17 @@ class ProviderTransportOwner {
     string,
     NativeResponsesCompatibilityEntry
   >()
+
+  private providerHttpAccess(provider: ResolvedProvider): Readonly<{
+    allowInsecureHttp?: true
+    isInsecureHttpAllowed?: (url: string) => Promise<boolean>
+  }> {
+    if (providerNetworkAuthority(provider.baseUrl ?? '')?.protocol !== 'http') return {}
+    return {
+      ...(provider.allowInsecureHttp ? { allowInsecureHttp: true as const } : {}),
+      ...(this.isProviderHttpAllowed ? { isInsecureHttpAllowed: this.isProviderHttpAllowed } : {})
+    }
+  }
 
   constructor(options: ProviderTransportOwnerOptions = {}) {
     this.onProviderFailure = options.onProviderFailure
@@ -290,8 +306,9 @@ class ProviderTransportOwner {
     this.createXaiOAuthProviderBridge =
       options.createXaiOAuthProviderBridge ?? createXaiOAuthProviderBridge
     this.nextGenerationId = options.nextGenerationId ?? randomUUID
+    this.isProviderHttpAllowed = options.isProviderHttpAllowed
     this.getXaiOAuthAccessToken = options.getXaiOAuthAccessToken
-    this.getLabAccessToken = options.getLabAccessToken
+    this.getTeamAccessToken = options.getTeamAccessToken
     this.bindCodexHarnessConnection = options.bindCodexHarnessConnection
   }
 
@@ -343,18 +360,28 @@ class ProviderTransportOwner {
     const { provider, providerId, configRevision } = snapshot
     const model = snapshot.effectiveModel ?? provider.model
     const usesXaiOAuth = snapshot.providerType === 'xai-subscription'
-    const usesLab = isLabProvider(snapshot.providerType)
+    const usesTeam = isTeamProvider(snapshot.providerType)
     const usesCodexOAuth = isCodexSubscriptionProvider(snapshot.providerType)
     const wire = preferredEndpoint(snapshot.apiEndpoints, harnessFramework.supportedApiTypes)
     if (
-      !['custom', 'official', 'xai-subscription', 'lab', 'codex-isolated', 'codex-shared'].includes(
-        snapshot.providerType
-      ) ||
-      !['custom', 'official', 'xai-subscription', 'lab', 'codex-isolated', 'codex-shared'].includes(
-        provider.type
-      ) ||
+      ![
+        'custom',
+        'official',
+        'xai-subscription',
+        TEAM_PROVIDER_TYPE,
+        'codex-isolated',
+        'codex-shared'
+      ].includes(snapshot.providerType) ||
+      ![
+        'custom',
+        'official',
+        'xai-subscription',
+        TEAM_PROVIDER_TYPE,
+        'codex-isolated',
+        'codex-shared'
+      ].includes(provider.type) ||
       usesXaiOAuth !== (provider.type === 'xai-subscription') ||
-      usesLab !== isLabProvider(provider.type) ||
+      usesTeam !== isTeamProvider(provider.type) ||
       usesCodexOAuth !== isCodexSubscriptionProvider(provider.type) ||
       snapshot.disconnectedAt !== undefined ||
       !providerId.trim() ||
@@ -367,8 +394,6 @@ class ProviderTransportOwner {
     ) {
       throw new Error('Harness requires a connected, versioned provider target.')
     }
-    if (usesLab && wire === 'messages')
-      throw new Error('Lab models do not expose the Messages API.')
     const endpoint =
       usesXaiOAuth || usesCodexOAuth
         ? undefined
@@ -376,7 +401,7 @@ class ProviderTransportOwner {
           ? resolveChatCompletionsUrl(provider)
           : wire === 'responses'
             ? `${resolveResponsesBaseUrl(provider)}/responses`
-            : `${normalizeMessagesRootUrl(provider.baseUrl ?? '')}/v1/messages`
+            : resolveMessagesUrl(provider.baseUrl ?? '')
     if (!usesXaiOAuth && !usesCodexOAuth) {
       if (!endpoint) throw new Error('Harness provider endpoint is unavailable.')
       const url = new URL(endpoint)
@@ -401,9 +426,9 @@ class ProviderTransportOwner {
             wire,
             this.getXaiOAuthAccessToken
           )
-        : usesLab
+        : usesTeam
           ? this.createProtocolForwardingBridge(
-              [this.labForwardingTarget(route.id, wire, endpoint!, snapshot)],
+              [this.teamForwardingTarget(route.id, wire, endpoint!, snapshot)],
               route.id
             )
           : wire === 'messages'
@@ -412,6 +437,7 @@ class ProviderTransportOwner {
                   {
                     ...this.healthObservation(snapshot),
                     id: route.id,
+                    ...this.providerHttpAccess(provider),
                     baseUrl: normalizeMessagesRootUrl(provider.baseUrl ?? ''),
                     key: provider.key,
                     ...(provider.requestPolicy && { requestPolicy: provider.requestPolicy }),
@@ -428,6 +454,7 @@ class ProviderTransportOwner {
                   {
                     ...this.healthObservation(snapshot),
                     id: route.id,
+                    ...this.providerHttpAccess(provider),
                     wire,
                     endpoint: endpoint!,
                     key: provider.key,
@@ -553,10 +580,15 @@ class ProviderTransportOwner {
                 this.getXaiOAuthAccessToken,
                 { token }
               )
-            : planned.oauth === 'lab'
+            : planned.oauth === 'team'
               ? this.createProtocolForwardingBridge(
                   [
-                    this.labForwardingTarget(planned.id, planned.wire, planned.endpoint!, candidate)
+                    this.teamForwardingTarget(
+                      planned.id,
+                      planned.wire,
+                      planned.endpoint!,
+                      candidate
+                    )
                   ],
                   planned.id,
                   { token }
@@ -567,6 +599,7 @@ class ProviderTransportOwner {
                       {
                         ...this.healthObservation(candidate),
                         id: planned.id,
+                        ...this.providerHttpAccess(candidate.provider),
                         baseUrl: planned.endpoint!,
                         ...credentials,
                         model,
@@ -584,6 +617,7 @@ class ProviderTransportOwner {
                       {
                         ...this.healthObservation(candidate),
                         id: planned.id,
+                        ...this.providerHttpAccess(candidate.provider),
                         wire: planned.wire,
                         endpoint: planned.endpoint!,
                         ...credentials,
@@ -650,7 +684,7 @@ class ProviderTransportOwner {
     const targetId = JSON.stringify(['codebuddy', input.activeTarget.providerId, model])
     const transport = input.plan.transport
     const usesXaiOAuth = provider.type === 'xai-subscription'
-    const usesLab = isLabProvider(provider.type)
+    const usesTeam = isTeamProvider(provider.type)
     const maxOutputTokens =
       transport.kind === 'codebuddy-provider-compatibility' && transport.wire === 'messages'
         ? resolveProviderOutputLimit({ ...provider, model })
@@ -660,6 +694,7 @@ class ProviderTransportOwner {
         ? this.createChatCompletionsCompatibilityBridge({
             ...this.healthObservation(input.activeTarget),
             wire: transport.wire,
+            ...this.providerHttpAccess(provider),
             endpoint: codeBuddyCompatibilityEndpoint(provider, transport.wire),
             ...(provider.requestPolicy && { requestPolicy: provider.requestPolicy }),
             ...(provider.key ? { key: provider.key } : {}),
@@ -677,20 +712,18 @@ class ProviderTransportOwner {
               this.getXaiOAuthAccessToken,
               { adaptChatCompletionsRequest: adaptCodeBuddyChatCompletionsRequest }
             )
-          : usesLab
+          : usesTeam
             ? (() => {
                 const endpoint = resolveChatCompletionsUrl(provider)
                 if (!endpoint) throw new Error('The CodeBuddy provider target is incomplete.')
                 return this.createProtocolForwardingBridge(
                   [
-                    this.labForwardingTarget(
+                    this.teamForwardingTarget(
                       targetId,
                       'chat-completions',
                       endpoint,
                       input.activeTarget,
-                      {
-                        adaptRequest: adaptCodeBuddyChatCompletionsRequest
-                      }
+                      { adaptRequest: adaptCodeBuddyChatCompletionsRequest }
                     )
                   ],
                   targetId
@@ -703,6 +736,7 @@ class ProviderTransportOwner {
                   [
                     {
                       ...this.healthObservation(input.activeTarget),
+                      ...this.providerHttpAccess(provider),
                       id: targetId,
                       wire: 'chat-completions',
                       endpoint,
@@ -716,12 +750,16 @@ class ProviderTransportOwner {
                 )
               })()
     let selector: ReturnType<typeof createCodeBuddySkillSelectorTransport> | undefined =
-      transport.kind === 'codebuddy-provider-compatibility' || usesXaiOAuth || usesLab
+      transport.kind === 'codebuddy-provider-compatibility' || usesXaiOAuth || usesTeam
         ? undefined
         : createCodeBuddySkillSelectorTransport({
             activeTarget: input.activeTarget,
             ...(input.plan.sessionEffort ? { reasoningEffort: input.plan.sessionEffort } : {}),
-            createSelector: this.createResponsesToChatCompletionsBridge
+            createSelector: (target, options) =>
+              this.createResponsesToChatCompletionsBridge(
+                { ...target, ...this.providerHttpAccess(provider) },
+                options
+              )
           })
     try {
       const connection = await bridge.start()
@@ -781,14 +819,15 @@ class ProviderTransportOwner {
       const model = candidate.effectiveModel ?? candidate.provider.model
       const baseUrl = resolveResponsesBaseUrl(candidate.provider)
       if (!model || !baseUrl) throw new Error('The native Responses provider target is incomplete.')
-      if (isLabProvider(candidate.provider.type)) {
+      if (isTeamProvider(candidate.provider.type)) {
         return Object.freeze(
-          this.labForwardingTarget(planned.id, 'responses', `${baseUrl}/responses`, candidate)
+          this.teamForwardingTarget(planned.id, 'responses', `${baseUrl}/responses`, candidate)
         )
       }
       return Object.freeze({
         ...this.healthObservation(candidate),
         id: planned.id,
+        ...this.providerHttpAccess(candidate.provider),
         wire: 'responses',
         endpoint: `${baseUrl}/responses`,
         ...(candidate.provider.key ? { key: candidate.provider.key } : {}),
@@ -858,17 +897,22 @@ class ProviderTransportOwner {
                 'chat-completions',
                 this.getXaiOAuthAccessToken
               )
-            : isLabProvider(candidate.provider.type)
+            : isTeamProvider(candidate.provider.type)
               ? (() => {
-                  if (transport.kind !== 'opencode-openai')
-                    throw new Error('Lab models do not expose the Messages API.')
-                  const endpoint = resolveChatCompletionsUrl(candidate.provider)
-                  if (!endpoint) throw new Error('The OpenCode Lab target is incomplete.')
+                  const wire =
+                    transport.kind === 'opencode-openai' ? 'chat-completions' : 'messages'
+                  const endpoint =
+                    wire === 'chat-completions'
+                      ? resolveChatCompletionsUrl(candidate.provider)
+                      : resolveMessagesUrl(candidate.provider.baseUrl ?? '')
+                  if (!endpoint) throw new Error('The OpenCode team target is incomplete.')
                   return this.createProtocolForwardingBridge(
                     [
-                      this.labForwardingTarget(targetId, 'chat-completions', endpoint, candidate, {
+                      this.teamForwardingTarget(targetId, wire, endpoint, candidate, {
                         ...(this.healthObservation(candidate) ?? {}),
-                        adaptStream: bufferChatCompletionsToolNames
+                        ...(wire === 'chat-completions'
+                          ? { adaptStream: bufferChatCompletionsToolNames }
+                          : {})
                       })
                     ],
                     targetId
@@ -880,6 +924,7 @@ class ProviderTransportOwner {
                       {
                         ...this.healthObservation(candidate),
                         id: targetId,
+                        ...this.providerHttpAccess(candidate.provider),
                         wire: 'chat-completions',
                         endpoint: resolveChatCompletionsUrl(candidate.provider)!,
                         adaptStream: bufferChatCompletionsToolNames,
@@ -897,6 +942,7 @@ class ProviderTransportOwner {
                       {
                         ...this.healthObservation(candidate),
                         id: targetId,
+                        ...this.providerHttpAccess(candidate.provider),
                         baseUrl: normalizeMessagesRootUrl(candidate.provider.baseUrl ?? ''),
                         ...(candidate.provider.key ? { key: candidate.provider.key } : {}),
                         ...(candidate.provider.requestPolicy && {
@@ -977,9 +1023,9 @@ class ProviderTransportOwner {
     }
   }
 
-  // The one place that binds a Lab request to its institution: validate the deployment boundary,
+  // The one place that binds a Team request to its institution: validate the deployment boundary,
   // translate the namespaced model id, and resolve a fresh host-owned credential per request.
-  private prepareLabRequest(
+  private prepareTeamRequest(
     target: ProviderRuntimeTarget,
     endpoint: string
   ): Readonly<{
@@ -988,31 +1034,30 @@ class ProviderTransportOwner {
     resolveCredential: (forceRefresh?: boolean) => Promise<string>
   }> {
     const { effectiveModel, provider } = target
-    const { labServerUrl } = provider
-    if (labServerUrl && !isLabDeploymentUrl(labServerUrl, endpoint)) {
-      throw new Error('The Lab gateway endpoint left the configured deployment.')
+    const { teamServerUrl } = provider
+    if (teamServerUrl && !isTeamDeploymentUrl(teamServerUrl, endpoint)) {
+      throw new Error('The team gateway endpoint left the configured deployment.')
     }
     // Projection has already decoded provider.model. Only effectiveModel is namespaced.
-    const model = effectiveModel === undefined ? provider.model : labModelWireId(effectiveModel)
-    if (!model) throw new Error('The Lab gateway model is missing.')
-    const expectedServerUrl = labServerUrl ?? new URL(endpoint).origin
+    const model = effectiveModel === undefined ? provider.model : teamModelWireId(effectiveModel)
+    if (!model) throw new Error('The team gateway model is missing.')
+    const expectedServerUrl = teamServerUrl ?? new URL(endpoint).origin
     return Object.freeze({
       endpoint,
       model,
       resolveCredential: (forceRefresh?: boolean) =>
-        this.requireLabAccessToken(forceRefresh, expectedServerUrl)
+        this.requireTeamAccessToken(forceRefresh, expectedServerUrl)
     })
   }
 
-  private labForwardingTarget(
+  private teamForwardingTarget(
     id: string,
     wire: ModelProtocol,
     endpoint: string,
     target: ProviderRuntimeTarget,
     extra: Partial<ProtocolForwardingBridgeTarget> = {}
   ): ProtocolForwardingBridgeTarget {
-    if (wire === 'messages') throw new Error('Lab models do not expose the Messages API.')
-    const prepared = this.prepareLabRequest(target, endpoint)
+    const prepared = this.prepareTeamRequest(target, endpoint)
     return Object.freeze({
       id,
       wire,
@@ -1025,25 +1070,25 @@ class ProviderTransportOwner {
       refreshOnUnauthorized: true,
       terminalUpstreamStatuses: [401, 502, 503],
       mapConnectionError: (error) =>
-        error instanceof LabApiError && error.code === 'unauthorized'
+        error instanceof TeamApiError && error.code === 'unauthorized'
           ? {
               status: 401,
               code: 'unauthorized',
-              message: 'Your Lab sign-in expired. Sign in again.'
+              message: 'Your team sign-in expired. Sign in again.'
             }
           : undefined,
-      mapUpstreamError: mapLabGatewayError,
-      privateCredentialsErrorMessage: 'The Lab request failed.',
+      mapUpstreamError: mapTeamGatewayError,
+      privateCredentialsErrorMessage: 'The team request failed.',
       ...extra
     })
   }
 
-  private async requireLabAccessToken(
+  private async requireTeamAccessToken(
     forceRefresh?: boolean,
     expectedServerUrl?: string
   ): Promise<string> {
-    if (!this.getLabAccessToken) throw new Error('Lab sign-in is unavailable.')
-    return this.getLabAccessToken(forceRefresh, expectedServerUrl)
+    if (!this.getTeamAccessToken) throw new Error('team sign-in is unavailable.')
+    return this.getTeamAccessToken(forceRefresh, expectedServerUrl)
   }
 
   private async startClaudeTransport(
@@ -1061,13 +1106,33 @@ class ProviderTransportOwner {
             'messages',
             this.getXaiOAuthAccessToken
           )
-        : this.createMessagesBridge(
-            transport.targets.map(({ runtimeTarget, ...target }) => ({
-              ...target,
-              ...(runtimeTarget ? this.healthObservation(runtimeTarget) : {})
-            })),
-            transport.initialTargetId
-          )
+        : isTeamProvider(input.activeTarget.provider.type)
+          ? this.createProtocolForwardingBridge(
+              transport.targets.map(({ id, runtimeTarget }) => {
+                const baseUrl = runtimeTarget?.provider.baseUrl
+                if (!runtimeTarget || !baseUrl)
+                  throw new Error('The Claude team target is incomplete.')
+                return this.teamForwardingTarget(
+                  id,
+                  'messages',
+                  resolveMessagesUrl(baseUrl),
+                  runtimeTarget
+                )
+              }),
+              transport.initialTargetId
+            )
+          : this.createMessagesBridge(
+              transport.targets.map(({ runtimeTarget, ...target }) => ({
+                ...target,
+                ...(runtimeTarget
+                  ? {
+                      ...this.healthObservation(runtimeTarget),
+                      ...this.providerHttpAccess(runtimeTarget.provider)
+                    }
+                  : {})
+              })),
+              transport.initialTargetId
+            )
     try {
       const connection = await bridge.start()
       let released = false
@@ -1113,13 +1178,14 @@ class ProviderTransportOwner {
       const targetBaseUrl = resolveResponsesBaseUrl(candidate.provider)
       if (!targetBaseUrl) throw new Error('The native Responses provider has no base URL.')
       const targetModel = candidate.effectiveModel ?? candidate.provider.model
-      const lab =
-        isLabProvider(candidate.provider.type) && targetModel
-          ? this.prepareLabRequest(candidate, targetBaseUrl)
+      const team =
+        isTeamProvider(candidate.provider.type) && targetModel
+          ? this.prepareTeamRequest(candidate, targetBaseUrl)
           : undefined
       return {
         ...this.healthObservation(candidate),
-        baseUrl: lab?.endpoint ?? targetBaseUrl,
+        baseUrl: team?.endpoint ?? targetBaseUrl,
+        ...(!team ? this.providerHttpAccess(candidate.provider) : {}),
         vendorId: candidate.provider.vendorId,
         key: candidate.provider.key,
         ...(candidate.provider.type === 'xai-subscription'
@@ -1128,7 +1194,9 @@ class ProviderTransportOwner {
               sanitizeRequest: sanitizeXaiResponsesRequest
             }
           : {}),
-        ...(lab ? { resolveKey: lab.resolveCredential, model: lab.model } : { model: targetModel }),
+        ...(team
+          ? { resolveKey: team.resolveCredential, model: team.model }
+          : { model: targetModel }),
         reviewerScope: { namespacedTools: [...(input.plan.reviewerBridgeTools ?? [])] }
       }
     }
@@ -1218,6 +1286,7 @@ class ProviderTransportOwner {
       return {
         ...this.healthObservation(candidate),
         baseUrl: targetBaseUrl,
+        ...this.providerHttpAccess(candidate.provider),
         key: candidate.provider.key,
         vendorId: candidate.provider.vendorId,
         ...(candidate.provider.requestPolicy && {

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import { researchVideoSessionSource } from './session-source'
+import { stageSceneVideoSource } from './scene-source'
 import { stageResearchVideoSessionImages } from './session-images'
 const roots: string[] = []
 afterEach(async () => {
@@ -173,3 +174,49 @@ it('freezes linked result text with checksum validation and leaves unlinked file
     stageResearchVideoSessionImages(source, session, root, undefined, new AbortController().signal)
   ).rejects.toThrow('content changed')
 })
+
+it('reuses only a linked playable scene and ignores Session packages', async () => {
+  const { root, session, source } = await fixture()
+  const [archive, unrelated, otherBranch] = session.artifacts!
+  archive.name = 'input.science'
+  unrelated.name = otherBranch.name = 'scene.html'
+  const html =
+    '<meta name="open-science-film" content="scene-v1" data-layers="reveal"><canvas></canvas>'
+  await writeFile(unrelated.path, '<canvas></canvas><script>function draw(t, pose) {}</script>')
+  await writeFile(otherBranch.path, html)
+  const signal = new AbortController().signal
+  expect(
+    (await stageSceneVideoSource(source, session, root, undefined, signal)).scene
+  ).toBeUndefined()
+  await writeFile(unrelated.path, html)
+  const staged = await stageSceneVideoSource(source, session, root, root, signal)
+  expect(staged.scene).toMatchObject({ artifactId: unrelated.id, layers: ['reveal'] })
+  expect(await readFile(join(root, 'scene.html'), 'utf8')).toBe(html)
+})
+
+it.each([
+  '',
+  'lift invalid!',
+  'a'.repeat(65),
+  Array.from({ length: 33 }, (_, i) => 'layer' + i).join(' ')
+])(
+  'skips invalid layer declarations and falls back to a linked camera-only scene',
+  async (value) => {
+    const { root, session, source } = await fixture()
+    const [older, newer] = session.artifacts!
+    older.name = newer.name = 'scene.html'
+    await writeFile(
+      newer.path,
+      `<meta name="open-science-film" content="scene-v1" data-layers="${value}">`
+    )
+    const signal = new AbortController().signal
+    expect(
+      (await stageSceneVideoSource(source, session, root, undefined, signal)).scene
+    ).toBeUndefined()
+    const html = '<meta name="open-science-film" content="scene-v1">'
+    await writeFile(older.path, html)
+    const staged = await stageSceneVideoSource(source, session, root, root, signal)
+    expect(staged.scene).toMatchObject({ artifactId: older.id, layers: [] })
+    expect(await readFile(join(root, 'scene.html'), 'utf8')).toBe(html)
+  }
+)

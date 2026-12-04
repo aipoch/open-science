@@ -1,6 +1,6 @@
 import type { PackageProgress } from '../../shared/session-package'
 import { parentPort, workerData } from 'node:worker_threads'
-import { isInvalidPackageArchive } from './archive'
+import { isInvalidPackageArchive, type VerifiedArchive } from './archive'
 import { inspectSessionPackage } from './inspection'
 import { withFileIoPacing } from '../file-io-pacing'
 import { PackageCapacityError } from './capacity'
@@ -39,6 +39,7 @@ const reportProgress = (progress: PackageProgress): void => {
     post({ kind: 'progress', progress })
   }
 }
+let verified: VerifiedArchive | undefined
 void withFileIoPacing(
   (bytes) =>
     new Promise<void>((resolve) => {
@@ -52,11 +53,16 @@ void withFileIoPacing(
       input.directory,
       new AbortController().signal,
       input.temporaryRoot,
-      reportProgress
+      reportProgress,
+      input.verifySource
+        ? (result) => {
+            verified = result
+          }
+        : undefined
     )
 )
   .then(
-    (preview) => post({ kind: 'result', preview }),
+    (preview) => post({ kind: 'result', preview, ...(verified ? { verified } : {}) }),
     (error: unknown) =>
       post({
         kind: 'error',

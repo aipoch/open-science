@@ -1,10 +1,12 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { platform, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { promisify } from 'node:util'
 import { describe, expect, it, vi } from 'vitest'
 import { configureTestElectronHost } from '../../../test/runtime-host'
+import * as runtimeMetadata from '../runtime-metadata'
 
 vi.mock('electron', () => ({
   app: { isPackaged: false, getAppPath: () => process.cwd() }
@@ -154,6 +156,31 @@ describe('ComputeConnectionBroker SSH configuration compatibility', () => {
         expect(askpass.wasUnsupportedPromptRejected?.()).toBe(true)
       } finally {
         await askpass.dispose()
+      }
+    }
+  )
+
+  it.runIf(platform() !== 'win32')(
+    'launches the bundled password helper in packaged standalone Node',
+    async () => {
+      const metadata = vi.spyOn(runtimeMetadata, 'runtimeMetadata').mockReturnValue({
+        ...runtimeMetadata.runtimeMetadata(),
+        packaged: true,
+        resourcesPath: join(process.cwd(), 'resources')
+      })
+      const password = 'standalone fixture password'
+      const askpass = await createAskpassEnvironment(password, ['researcher@cluster'])
+      try {
+        const result = await promisify(execFile)(
+          askpass.env['SSH_ASKPASS']!,
+          ["researcher@cluster's password:"],
+          { env: askpass.env }
+        )
+        expect(result.stdout).toBe(password)
+        expect(askpass.wasAnswered()).toBe(true)
+      } finally {
+        await askpass.dispose()
+        metadata.mockRestore()
       }
     }
   )

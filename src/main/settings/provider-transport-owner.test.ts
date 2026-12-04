@@ -955,7 +955,7 @@ describe('ProviderTransportOwner generations', () => {
     await generation.release()
   })
 
-  it('routes CodeBuddy Lab skill selection through the local forwarding bridge', async () => {
+  it('routes CodeBuddy Team skill selection through the local forwarding bridge', async () => {
     const selector = makeResponsesToChatCompletionsBridge(0)
     const bridge = makeOpenAiBridge(0)
     let targets: readonly ProtocolForwardingBridgeTarget[] = []
@@ -967,22 +967,22 @@ describe('ProviderTransportOwner generations', () => {
     const owner = new ProviderTransportOwner({
       createResponsesToChatCompletionsBridge,
       createProtocolForwardingBridge,
-      getLabAccessToken: vi.fn(async () => 'lab-access-token')
+      getTeamAccessToken: vi.fn(async () => 'lab-access-token')
     })
     const base = makeTarget()
     const activeTarget: ProviderRuntimeTarget = {
       ...base,
       providerId: 'builtin-lab',
       providerType: 'lab',
-      effectiveModel: 'lab:research-default',
+      effectiveModel: 'team:research-default',
       provider: {
         ...base.provider,
         type: 'lab',
         baseUrl: 'https://lab.example.com/v1',
         chatCompletionsBaseUrl: 'https://lab.example.com/v1',
-        model: 'lab:research-default',
+        model: 'team:research-default',
         key: undefined,
-        labServerUrl: 'https://lab.example.com',
+        teamServerUrl: 'https://lab.example.com',
         apiEndpoints: ['chat-completions']
       }
     }
@@ -1003,7 +1003,7 @@ describe('ProviderTransportOwner generations', () => {
     expect(createResponsesToChatCompletionsBridge).toHaveBeenCalledWith(
       expect.objectContaining({
         baseUrl: 'http://127.0.0.1:44000/v1',
-        model: 'lab:research-default'
+        model: 'team:research-default'
       }),
       { skillSelectorFailureMode: 'throw' }
     )
@@ -1274,23 +1274,23 @@ describe('ProviderTransportOwner generations', () => {
     await generation.release()
   })
 
-  it('prepares Lab credentials and wire model for the native Responses path', async () => {
+  it('prepares Team credentials and wire model for the native Responses path', async () => {
     const proxy = makeNativeProxy()
     let captured:
       { baseUrl?: string; model?: string; resolveKey?: () => Promise<string> } | undefined
-    const getLabAccessToken = vi.fn(async () => 'lab-access-token')
+    const getTeamAccessToken = vi.fn(async () => 'lab-access-token')
     const owner = new ProviderTransportOwner({
       createNativeResponsesProxy: (target) => {
         captured = target
         return proxy
       },
-      getLabAccessToken
+      getTeamAccessToken
     })
     const activeTarget: ProviderRuntimeTarget = {
       ...makeTarget(),
       providerId: 'builtin-lab',
       providerType: 'lab',
-      effectiveModel: 'lab:research-default',
+      effectiveModel: 'team:research-default',
       apiEndpoints: ['responses'],
       needsChatResponsesToChatCompletionsBridge: false,
       needsNativeResponsesCompatibility: true,
@@ -1298,8 +1298,8 @@ describe('ProviderTransportOwner generations', () => {
         type: 'lab',
         baseUrl: 'https://lab.example.com/v1',
         chatCompletionsBaseUrl: 'https://lab.example.com/v1',
-        labServerUrl: 'https://lab.example.com',
-        model: 'lab:research-default',
+        teamServerUrl: 'https://lab.example.com',
+        model: 'team:research-default',
         apiEndpoints: ['responses']
       }
     }
@@ -1313,9 +1313,9 @@ describe('ProviderTransportOwner generations', () => {
       baseUrl: 'https://lab.example.com/v1',
       model: 'research-default'
     })
-    if (!captured?.resolveKey) throw new Error('expected a prepared Lab target')
+    if (!captured?.resolveKey) throw new Error('expected a prepared Team target')
     await expect(captured.resolveKey()).resolves.toBe('lab-access-token')
-    expect(getLabAccessToken).toHaveBeenCalledWith(undefined, 'https://lab.example.com')
+    expect(getTeamAccessToken).toHaveBeenCalledWith(undefined, 'https://lab.example.com')
     await generation.release()
   })
 
@@ -1340,6 +1340,69 @@ describe('ProviderTransportOwner generations', () => {
     ).rejects.toBe(startError)
 
     expect(proxy.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('passes live HTTP authorization to Pi messages and protocol bridges', async () => {
+    let allowed = true
+    let messageTargets: readonly MessagesBridgeTarget[] = []
+    let protocolTargets: readonly ProtocolForwardingBridgeTarget[] = []
+    const owner = new ProviderTransportOwner({
+      isProviderHttpAllowed: async () => allowed,
+      createMessagesBridge: (targets) => {
+        messageTargets = targets
+        return makeMessagesBridge()
+      },
+      createProtocolForwardingBridge: (targets) => {
+        protocolTargets = targets
+        return makeOpenAiBridge(9)
+      }
+    })
+    const makeHttpTarget = (providerId: string): ProviderRuntimeTarget => ({
+      ...makeTarget(),
+      providerId,
+      provider: {
+        ...makeTarget().provider,
+        type: 'custom',
+        baseUrl: 'http://gateway.example/v1',
+        apiEndpoints: ['messages', 'chat-completions']
+      },
+      apiEndpoints: ['messages', 'chat-completions']
+    })
+    const messageTarget = makeHttpTarget('message-provider')
+    const protocolTarget = makeHttpTarget('protocol-provider')
+
+    const generation = await owner.acquire({
+      activeTarget: messageTarget,
+      plan: {
+        ...makePlan({ kind: 'direct' }),
+        transport: {
+          kind: 'pi',
+          initialTargetId: 'message',
+          targets: [
+            {
+              id: 'message',
+              target: messageTarget,
+              wire: 'messages',
+              endpoint: 'http://gateway.example/v1/messages'
+            },
+            {
+              id: 'protocol',
+              target: protocolTarget,
+              wire: 'chat-completions',
+              endpoint: 'http://gateway.example/v1/chat/completions'
+            }
+          ]
+        }
+      }
+    })
+
+    for (const expected of [true, false]) {
+      allowed = expected
+      for (const target of [messageTargets[0], protocolTargets[0]]) {
+        expect(await target?.isInsecureHttpAllowed?.('http://gateway.example/v1')).toBe(expected)
+      }
+    }
+    await generation.release()
   })
 
   it('owns Claude bridge credentials, retargeting, bypass aliases, and idempotent release', async () => {

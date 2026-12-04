@@ -130,13 +130,13 @@ const createHarness = (
   const startContinuationWhenDispatchAdmitted = vi.fn(
     async (
       request: unknown,
-      validate: () => Promise<void>,
+      validate: (resume: typeof resumeSession) => Promise<void>,
       _messageId?: string,
       _queued?: () => void,
       admitDispatch?: (operation: () => Promise<void>) => Promise<void>
     ) => {
       const dispatch = async (): Promise<void> => {
-        await validate()
+        await validate(resumeSession)
         await startContinuation(request)
       }
       return admitDispatch ? admitDispatch(dispatch) : dispatch()
@@ -148,6 +148,7 @@ const createHarness = (
       hasLiveSession,
       captureSessionBackend,
       resumeSession,
+      resetSessionContext: vi.fn(),
       startPrompt,
       getLatestUserPrompt: vi.fn(),
       startContinuation,

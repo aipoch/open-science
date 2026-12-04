@@ -58,7 +58,8 @@ const assertFileObservation = (
 const countingHashTransform = (
   maxBytes: number,
   onComplete: (digest: FileDigest) => void,
-  onProgress?: (sizeBytes: number) => void
+  onProgress?: (sizeBytes: number) => void,
+  onChunk?: (chunk: Buffer) => void
 ): Transform => {
   const hash = createHash('sha256')
   let sizeBytes = 0
@@ -69,6 +70,7 @@ const countingHashTransform = (
       try {
         assertWithinResourceBudget('file', sizeBytes, maxBytes)
         hash.update(chunk)
+        onChunk?.(chunk)
         onProgress?.(sizeBytes)
         callback(null, chunk)
       } catch (error) {
@@ -87,7 +89,8 @@ const copyFileWithinBudget = async (
   targetPath: string,
   maxBytes: number,
   signal?: AbortSignal,
-  onProgress?: (sizeBytes: number) => void
+  onProgress?: (sizeBytes: number) => void,
+  onChunk?: (chunk: Buffer) => void
 ): Promise<FileDigest> => {
   let digest: FileDigest | undefined
   let targetOpened = false
@@ -104,7 +107,8 @@ const copyFileWithinBudget = async (
         (value) => {
           digest = value
         },
-        onProgress
+        onProgress,
+        onChunk
       ),
       target,
       { signal }

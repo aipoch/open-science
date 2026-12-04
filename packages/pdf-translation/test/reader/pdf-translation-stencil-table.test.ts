@@ -2,12 +2,12 @@ import { expect, it } from 'vitest'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import type { PDFPageProxy } from 'pdfjs-dist'
 import type { TextItem } from 'pdfjs-dist/types/src/display/api.js'
-import { preservePdfFigureSources } from '../../src/reader/figure-source.js'
+import { preservePdfFigureSources } from '../../src/reader/structure/figure-source.js'
 import {
   createPdfTranslationSource,
   type PdfTranslationFragment,
   type PdfTranslationSource
-} from '../../src/reader/source.js'
+} from '../../src/reader/extraction/source.js'
 
 it.each(['aligned', 'color', 'missing rule', 'row mismatch'] as const)(
   'uses only proven stencil table rules and native data for retention (%s)',

@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { completeCenteredNativeRasterTags } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 
 function fixture(): ReturnType<typeof JSON.parse> {
@@ -65,7 +65,7 @@ it.each(['shifted tag', 'unrelated text', 'unlisted panel'])(
 )
 
 const { nativeFigureRunningHead } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-bands.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-bands.mjs')).href
 )
 
 function framedHeadFixture(): ReturnType<typeof JSON.parse> {

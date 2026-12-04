@@ -130,6 +130,33 @@ const stopped = (
 })
 
 describe('AcpPromptOutcomeFinalizer', () => {
+  it.each([true, false])(
+    'preserves lost Notebook authority with commitTerminal=%s',
+    async (commitTerminal) => {
+      const harness = createHarness()
+      harness.handles.interruptionCause = 'notebook-authority-lost'
+      if (commitTerminal) {
+        harness.handles.commitTerminal = vi.fn(async (event) => {
+          harness.events.push(event)
+        })
+      }
+      harness.interactions.captureTerminal(harness.interaction, 'cancelled')
+
+      await new AcpPromptOutcomeFinalizer().finalize(
+        harness.handles,
+        stopped({ stopReason: 'cancelled' })
+      )
+
+      expect(harness.events).toContainEqual(
+        expect.objectContaining({
+          kind: 'stop',
+          text: 'cancelled',
+          interruptionCause: 'notebook-authority-lost'
+        })
+      )
+    }
+  )
+
   it('starts terminal retries only after releasing interaction and the admission callback', async () => {
     const h = createHarness()
     let released = false
@@ -164,9 +191,16 @@ describe('AcpPromptOutcomeFinalizer', () => {
     async (clean) => {
       const h = createHarness()
       const cleanup = Promise.withResolvers<void>()
+      h.handles.interruptionCause = 'notebook-authority-lost'
       h.handles.disposeArtifact = vi.fn(() => cleanup.promise)
       h.handles.commitTerminal = vi.fn(async (event) => {
         h.events.push(event)
+      })
+      await h.interactions.cancelPrompt({
+        sessionId: 's1',
+        notify: async () => {},
+        onAccepted: () => {},
+        onTimeout: () => {}
       })
       await h.interactions.cancelPrompt({
         sessionId: 's1',
@@ -176,6 +210,7 @@ describe('AcpPromptOutcomeFinalizer', () => {
         onTimeout: () => {}
       })
       h.interactions.captureTerminal(h.interaction, 'stop')
+      expect(h.interactions.isCancellationAccepted(h.interaction, 'runtime')).toBe(true)
       h.interactions.supersede(h.interaction)
       const replacement = h.interactions.claim({ sessionId: 's1', kind: 'prompt' })
       expect(h.interactions.isCancellationAccepted(replacement, 'user')).toBe(false)
@@ -194,6 +229,7 @@ describe('AcpPromptOutcomeFinalizer', () => {
         await expect(final).rejects.toBe(failure)
       }
       expect(h.events.map((event) => event.kind)).toEqual([clean ? 'stop' : 'error'])
+      expect(h.events[0].interruptionCause).toBe(clean ? 'notebook-authority-lost' : undefined)
       expect(h.handles.disposeArtifact).toHaveBeenCalledOnce()
     }
   )

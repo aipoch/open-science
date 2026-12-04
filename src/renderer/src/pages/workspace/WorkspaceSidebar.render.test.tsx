@@ -432,8 +432,14 @@ describe('WorkspaceSidebar accessible render', () => {
     const renderRow = vi.fn(originalRender)
     rowComponent.type = renderRow
     const sidebar = await mountProjectSidebar([])
+    // Leave room for an update that does not also reassign the visible row shortcuts.
+    const now = Date.now()
     const sessions = Array.from({ length: 30 }, (_, index) =>
-      createSession({ id: `session-${index}`, title: `Session ${index}` })
+      createSession({
+        id: `session-${index}`,
+        title: `Session ${index}`,
+        updatedAt: now - index * 10
+      })
     )
 
     try {
@@ -2940,6 +2946,146 @@ describe('WorkspaceSidebar accessible render', () => {
     expect(active?.open).toBe(false)
     expect(active?.querySelector('[data-session-id="session-a"]')).not.toBeNull()
     sidebar.cleanup()
+  })
+
+  it('searches titles within selected groups and restores the previous disclosures', async () => {
+    const sidebar = await mountProjectSidebar([])
+    try {
+      await sidebar.rerenderSessions([
+        createSession({ id: 'recent', status: 'idle', updatedAt: 1, title: 'Study notes' }),
+        createSession({ id: 'active', title: 'Study design' }),
+        createSession({
+          id: 'study-id-only',
+          title: 'Unrelated',
+          messages: [{ ...createMessage(), content: 'Study' }]
+        }),
+        createSession({ id: 'pinned', title: 'Study cohort', pinned: true }),
+        createSession({
+          id: 'import-a',
+          contentLoaded: false,
+          updatedAt: 2,
+          title: 'Study source'
+        }),
+        createSession({ id: 'child-a', parentSessionId: 'import-a', title: 'Unrelated child' }),
+        createSession({
+          id: 'import-b',
+          contentLoaded: false,
+          updatedAt: 1,
+          title: 'Unrelated source'
+        }),
+        createSession({ id: 'child-b', parentSessionId: 'import-b', title: 'Study continuation' })
+      ])
+      const list = sidebar.container
+      const groups = (): [string | undefined, boolean][] =>
+        [...list.querySelectorAll<HTMLDetailsElement>('details[data-section]')].map((group) => [
+          group.dataset.section,
+          group.open
+        ])
+      await act(async () =>
+        list.querySelector<HTMLElement>('[data-section="Active"] summary')!.click()
+      )
+      openRadixMenu(list.querySelector('[aria-label="Session view options"]'))
+      clickRadixMenuItem(
+        [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')].find(
+          (item) => item.textContent === 'Pinned'
+        )
+      )
+      await act(async () =>
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      )
+      await act(async () =>
+        list.querySelector<HTMLButtonElement>('button[aria-label="Search session titles"]')!.click()
+      )
+      const input = list.querySelector<HTMLInputElement>('input[type="search"]')!
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+          input,
+          ' sTuDy '
+        )
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      expect(groups()).toEqual([
+        ['Imported research', true],
+        ['Active', true],
+        ['Recents', true]
+      ])
+      expect(
+        [...list.querySelectorAll<HTMLElement>('[data-session-id]')].map(
+          (row) => row.dataset.sessionId
+        )
+      ).toEqual(['import-a', 'child-b', 'active', 'recent'])
+      await act(async () =>
+        list.querySelector<HTMLButtonElement>('[aria-label="Clear search"]')!.click()
+      )
+      expect(groups()).toEqual([
+        ['Imported research', true],
+        ['Active', false],
+        ['Recents', true]
+      ])
+      expect(list.querySelector('[data-session-id="study-id-only"]')).not.toBeNull()
+    } finally {
+      sidebar.cleanup()
+    }
+  })
+
+  it('reorders rows when an update changes their timestamps without moving them in the store', async () => {
+    const sidebar = await mountProjectSidebar([])
+    const a = createSession({ id: 'a', pinned: true, updatedAt: 2 })
+    const b = createSession({ id: 'b', pinned: true, updatedAt: 1 })
+    const ids = (): string[] =>
+      Array.from(
+        sidebar.container.querySelectorAll<HTMLElement>('[data-session-id]'),
+        (row) => row.dataset.sessionId!
+      )
+    try {
+      await sidebar.rerenderSessions([b, a])
+      expect(ids()).toEqual(['a', 'b'])
+      await sidebar.rerenderSessions([{ ...b, updatedAt: 3 }, a])
+      expect(ids()).toEqual(['b', 'a'])
+      await sidebar.rerenderSessions([{ ...b, updatedAt: 2 }, a])
+      expect(ids()).toEqual(['a', 'b'])
+    } finally {
+      sidebar.cleanup()
+    }
+  })
+
+  it('sorts titles numerically within groups and numbers the displayed rows after folding', async () => {
+    const sidebar = await mountProjectSidebar([])
+    try {
+      await sidebar.rerenderSessions([
+        createSession({ id: 'ten', pinned: true, title: '1.10 cohort' }),
+        createSession({ id: 'two', pinned: true, title: '1.2 cohort' }),
+        createSession({ id: 'child', parentSessionId: 'import-source', title: 'A continuation' }),
+        createSession({ id: 'import-source', contentLoaded: false, title: 'Z source' })
+      ])
+      const list = sidebar.container
+      openRadixMenu(list.querySelector('[aria-label="Session view options"]'))
+      clickRadixMenuItem(
+        [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(
+          (item) => item.textContent === 'Title A–Z'
+        )
+      )
+      expect(
+        [...list.querySelectorAll<HTMLElement>('[data-session-id]')].map(
+          (row) => row.dataset.sessionId
+        )
+      ).toEqual(['two', 'ten', 'import-source', 'child'])
+      const fold = [...list.querySelectorAll<HTMLButtonElement>('button')].find(
+        (button) => button.textContent === 'Collapse all'
+      )!
+      await act(async () => fold.click())
+      expect(list.querySelector('details[open]')).toBeNull()
+      expect(list.querySelector('button[aria-keyshortcuts*="+"]')).toBeNull()
+      await act(async () =>
+        list.querySelector<HTMLElement>('[data-section="Imported research"] summary')!.click()
+      )
+      expect(list.querySelector('button[aria-keyshortcuts*="+1"]')?.textContent).toContain(
+        'Z source'
+      )
+    } finally {
+      localStorage.removeItem('open-science:session-sidebar-sort')
+      sidebar.cleanup()
+    }
   })
 
   it('reopens the selected session group when selection moves into a collapsed group', async () => {

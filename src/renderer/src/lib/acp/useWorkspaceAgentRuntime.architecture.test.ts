@@ -485,6 +485,8 @@ const directReturnObject = (arrow: ReturnType<typeof variableArrow>): Node => {
 const hookKeys = [
   'actionError',
   'sendPreview',
+  'actionErrorCode',
+  'clearActionError',
   'isConnecting',
   'pendingPermissions',
   'permissionProfiles',
@@ -507,6 +509,7 @@ const hookKeys = [
   'retrySessionCleanup',
   'steerFollowUp',
   'resumeInterruptedSession',
+  'recoverCodexSession',
   'respondToPermission',
   'setPermissionProfile',
   'setMemoryEnabled',
@@ -531,7 +534,7 @@ const sendIntentKeys = [
   'attribution',
   'requireExistingSession',
   'turnIntent',
-  'notebookContinuation',
+  'notebookSubmission',
   'attachments',
   'annotations',
   'cwd',
@@ -589,7 +592,7 @@ const privateOwnerBoundaryViolations = (path: string, source?: string): string[]
 }
 describe('workspace runtime architecture', () => {
   const facadeFile = sourceFileFor(facadePath)
-  it('keeps the established runtime interface plus readiness and the owned child transcripts', () => {
+  it('keeps the public runtime interface, including readiness, recovery and child transcripts', () => {
     const runtimeType = typeLiteralAlias(facadeFile, 'WorkspaceAgentRuntime')
     const owner = variableArrow(facadeFile, 'useOwnedWorkspaceAgentRuntime')
     const consumer = variableArrow(facadeFile, 'useWorkspaceAgentRuntime')
@@ -716,7 +719,6 @@ describe('workspace runtime architecture', () => {
       }
       expect(unsupportedFacadeImports).toEqual([])
       expect(hookConsumers).toEqual([
-        'pages/workspace/NotebookResourcePanel.tsx',
         'pages/workspace/WorkspacePage.tsx',
         'pages/workspace/workspace-message-queue-controller.ts'
       ])

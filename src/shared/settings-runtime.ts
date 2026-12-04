@@ -1,11 +1,10 @@
 import { ApplicationCommandError } from './application-command-contract'
-import { LAB_PROVIDER_ID } from './lab'
+import { TEAM_PROVIDER_TYPE, TEAM_PROVIDER_ID } from './team'
 import { providerAllowsAnonymousAccess, isOfficialOpenAiResponsesBase } from './provider-url-policy'
 export { DEFAULT_AGENT_FRAMEWORK_ID } from './agent-framework-id'
-export { LAB_PROVIDER_ID }
+export { TEAM_PROVIDER_ID }
 import type { AgentFrameworkId, AgentModelRoute } from './agent-framework-id'
 import type { ModelProtocol, OfficialVendorId } from '@aipoch/providers'
-import type { ReasoningEffort } from './model-preference-contract'
 import type {
   ProviderType,
   CodexSubscriptionAuthMode,
@@ -23,15 +22,6 @@ import type {
 } from './settings-types'
 
 // Runtime values shared by the Main and renderer Settings contract.
-
-const REASONING_EFFORTS: readonly ReasoningEffort[] = [
-  'default',
-  'low',
-  'medium',
-  'high',
-  'xhigh',
-  'max'
-]
 
 const APP_ICON_VARIANTS: readonly AppIconVariant[] = ['light', 'dark']
 
@@ -70,17 +60,18 @@ export const xaiSubscriptionProviderIdentity = (): { id: string; name: string } 
 export const isXaiSubscriptionProvider = (type: ProviderType): type is 'xai-subscription' =>
   type === 'xai-subscription'
 
-// The optional Lab enterprise provider. One fixed record exists only while the user is signed in;
+// The optional Team enterprise provider. One fixed record exists only while the user is signed in;
 // its models and base URL are derived from GET /api/me/bootstrap and never edited by hand.
-export const labProviderIdentity = (): { id: string; name: string } => ({
-  id: LAB_PROVIDER_ID,
-  name: 'Lab'
+export const teamProviderIdentity = (): { id: string; name: string } => ({
+  id: TEAM_PROVIDER_ID,
+  name: 'team'
 })
 
-export const isLabProvider = (type: ProviderType): type is 'lab' => type === 'lab'
+export const isTeamProvider = (type: ProviderType): type is typeof TEAM_PROVIDER_TYPE =>
+  type === TEAM_PROVIDER_TYPE
 
 export const usesAppProviderTransport = (type: ProviderType): boolean =>
-  type === 'custom' || type === 'xai-subscription' || type === 'lab'
+  type === 'custom' || type === 'xai-subscription' || type === TEAM_PROVIDER_TYPE
 
 export const isCodexSubscriptionProvider = (
   type: ProviderType
@@ -164,17 +155,23 @@ export const providerEndpoints = (
   model?: string
 ): ModelProtocol[] => {
   if (provider.type && isCodexSubscriptionProvider(provider.type)) return ['responses']
-  const declared = provider.type === 'lab' && model ? provider.modelProtocols?.[model] : undefined
-  if (declared?.length) return [...declared]
-  if (provider.apiEndpoints && (provider.apiEndpoints.length > 0 || provider.type === 'official'))
+  const declared =
+    provider.type === TEAM_PROVIDER_TYPE && model ? provider.modelProtocols?.[model] : undefined
+  if (declared) return [...declared]
+  if (
+    provider.apiEndpoints &&
+    (provider.apiEndpoints.length > 0 ||
+      provider.type === 'official' ||
+      provider.type === TEAM_PROVIDER_TYPE)
+  )
     return [...provider.apiEndpoints]
-  return provider.type === 'lab' ? ['chat-completions', 'responses'] : ['messages']
+  return provider.type === TEAM_PROVIDER_TYPE ? ['chat-completions', 'responses'] : ['messages']
 }
 
-// App-managed providers keep separate transport families: an xAI OAuth bridge and a Lab bridge
+// App-managed providers keep separate transport families: an xAI OAuth bridge and a Team bridge
 // cannot be reused across a model switch, while every API-key provider keeps sharing one family.
-const providerTransportFamily = (type: ProviderType): 'xai' | 'lab' | 'app' =>
-  isXaiSubscriptionProvider(type) ? 'xai' : isLabProvider(type) ? 'lab' : 'app'
+const providerTransportFamily = (type: ProviderType): 'xai' | 'team' | 'app' =>
+  isXaiSubscriptionProvider(type) ? 'xai' : isTeamProvider(type) ? 'team' : 'app'
 
 export const shareProviderTransportFamily = (left: ProviderType, right: ProviderType): boolean =>
   providerTransportFamily(left) === providerTransportFamily(right)
@@ -257,11 +254,11 @@ export const isProviderUsableByFramework = (
   }
   if (
     framework.id === 'open-science-agent' &&
-    !['custom', 'official', 'xai-subscription', 'lab'].includes(provider.type)
+    !['custom', 'official', 'xai-subscription', TEAM_PROVIDER_TYPE].includes(provider.type)
   )
     return false
-  // Lab credentials cannot use the protocol conversion bridges.
-  if (isLabProvider(provider.type))
+  // Team credentials cannot use the protocol conversion bridges.
+  if (isTeamProvider(provider.type))
     return isProviderCompatibleWith(providerEndpoints(provider), framework.supportedApiTypes)
 
   const endpoints = providerEndpoints(provider)
@@ -342,11 +339,10 @@ export const providerValidationSucceeded = (
   !providerValidationFailed(provider, target)
 
 // How much reasoning effort the user asks the agent to spend. 'default' means "don't override": the
-// agent keeps its own default and nothing is sent. The concrete levels form a relative scale
-// (low < medium < high < xhigh < max): the active model's static profile maps the level onto its
-// concrete supported rungs (e.g. 'max' becomes the model's top level).
+// agent keeps its own default and nothing is sent. Profiles resolve relative intents onto
+// supported levels. Catalog-backed selections can also name an exact level.
 
-export const DEFAULT_REASONING_EFFORT: ReasoningEffort = 'default'
+export const DEFAULT_REASONING_EFFORT = 'default'
 
 export const DEFAULT_SUBAGENT_MODEL_CONFIGURATION: SubagentModelConfiguration = Object.freeze({
   mode: 'inherit'
@@ -371,9 +367,6 @@ export const DEFAULT_SHOW_NOTIFICATION_CONTENT = false
 export const DEFAULT_CONVERSATION_SKILL_IMPORT_ENABLED = true
 
 // Runtime guard for untrusted values (IPC payloads, settings.json): only the known levels pass.
-export const isReasoningEffort = (value: unknown): value is ReasoningEffort =>
-  typeof value === 'string' && (REASONING_EFFORTS as readonly string[]).includes(value)
-
 export const DEFAULT_APP_ICON_VARIANT: AppIconVariant = 'light'
 
 // Runtime guard for untrusted values (IPC payloads, settings.json): only the known variants pass.

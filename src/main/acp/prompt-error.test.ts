@@ -1,4 +1,6 @@
+import { recordModelHttpDenial } from '../settings/provider-failure-observation'
 import { classifyFailure } from '../../shared/failure/classify'
+import { readPersistedFailure } from '../../shared/session-persistence/turn-outcome'
 import { describe, expect, it } from 'vitest'
 import { RequestError } from '@agentclientprotocol/sdk'
 
@@ -553,9 +555,23 @@ describe('compatibility bridge upstream status preservation', () => {
                 `400 Bad Request: ${payload}`
               )
             : agentError(`Internal error: API Error: 400 ${payload}`, { errorKind: 'unknown' })
-        const facts = collectPromptFailureFacts(error)
+        const facts = collectPromptFailureFacts(error, {
+          model: 'example-model',
+          providerName: 'Example Provider'
+        })
         expect(facts.status).toBe(status)
-        expect(classifyFailure(facts).category).toBe(category)
+        const failure = classifyFailure(facts)
+        expect(failure.category).toBe(category)
+        if (status === 413) {
+          expect(failure).toMatchObject({
+            reason: 'input/context-overflow',
+            contextOverflowSource: 'provider',
+            diagnostics: { status, model: 'example-model', provider: 'Example Provider' }
+          })
+          expect(readPersistedFailure({ failure: JSON.parse(JSON.stringify(failure)) })).toEqual(
+            failure
+          )
+        }
       }
     )
   }
@@ -684,4 +700,38 @@ describe('compatibility bridge upstream status preservation', () => {
     const error = RequestError.resourceNotFound('file:///missing')
     expect(classifyFailure(collectPromptFailureFacts(error)).category).toBe('internal')
   })
+})
+
+it('identifies a bridge denial across structured and wrapped SDK errors', () => {
+  const requestId = 'local-bridge-denial'
+  recordModelHttpDenial(requestId)
+  const code = 'MODEL_HTTP_DESTINATION_NOT_ALLOWED'
+  const wrapped = (id: string): Error =>
+    agentError(
+      'Internal error: API Error: 403 ' +
+        JSON.stringify({
+          error: { code, request_id: id, type: 'permission_error', message: 'Denied' }
+        })
+    )
+  const harness = (id: string, status: number): Error =>
+    agentError('Provider HTTP error', {
+      errorKind: 'provider-error',
+      protocol: 'messages',
+      status,
+      requestId: id,
+      code
+    })
+  for (const error of [wrapped(requestId), harness(requestId, 403)])
+    expect(classifyFailure(collectPromptFailureFacts(error))).toMatchObject({
+      reason: 'configuration/model-http-destination-not-allowed',
+      diagnostics: { code, requestId }
+    })
+  for (const error of [
+    wrapped('provider-id'),
+    harness('provider-id', 403),
+    harness(requestId, 502)
+  ])
+    expect(classifyFailure(collectPromptFailureFacts(error)).reason).not.toBe(
+      'configuration/model-http-destination-not-allowed'
+    )
 })

@@ -2,15 +2,15 @@ import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const {
   detectNativeTableAmbiguity,
   hasDisjointNativeTableSlots,
   hasNativeMergedFractionRecords,
   hasClippedNativeHeading
-} = await import(pathToFileURL(resolve('resources/literature-pdf-native-table-ambiguity.mjs')).href)
+} = await import(
+  pathToFileURL(resolve('resources/table/conflicts/native-table-ambiguity.mjs')).href
+)
 type Data = ReturnType<typeof JSON.parse>
 
 function closedSplitRecord(): Data {
@@ -1118,7 +1118,7 @@ it.each([
 })
 
 const { hasUnclaimedUnderlinedHeading, hasEquationMatrixFields } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-table-ambiguity.mjs')).href
+  pathToFileURL(resolve('resources/table/conflicts/native-table-ambiguity.mjs')).href
 )
 it.each(['heading', 'equation'])(
   'limits degenerate-font refusal to the completely located evidence domain: %s',
@@ -1222,7 +1222,7 @@ it.each([
 })
 
 const { hasNativeFolioOnlyTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-table-ambiguity.mjs')).href
+  pathToFileURL(resolve('resources/table/conflicts/native-table-ambiguity.mjs')).href
 )
 function folioOnly(): Data {
   const f = evidence(2, 3)
@@ -1361,7 +1361,7 @@ it.each([
   expect(reviewedKinds(f)).not.toContain('terminal-native-field-drift')
 })
 const { hasNativeEquationBlock } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-table-ambiguity.mjs')).href
+  pathToFileURL(resolve('resources/table/conflicts/native-table-ambiguity.mjs')).href
 )
 function nativeDefinitions(): Data {
   const f = evidence(2, 3)
@@ -1611,10 +1611,10 @@ it.each([
 
 const { OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs')
 const { nativePageTextPacketInventory } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
 const { createNativeTableFontRoleWitness, nativeTableFontRoleWitnessCurrent } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-table-font-role.mjs')).href
+  pathToFileURL(resolve('resources/table/native-table-font-role.mjs')).href
 )
 function anonymousRepeatedGroups(mode = 'positive'): Data {
   const category = mode.startsWith('category'),
@@ -2132,7 +2132,7 @@ function nativePolynomialFixture(mode = 'continuous'): Data {
 }
 
 const { proveNativeUniqueWholeFonts } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-evidence.mjs')).href
+  pathToFileURL(resolve('resources/table/evidence.mjs')).href
 )
 it.each([
   'continuous',

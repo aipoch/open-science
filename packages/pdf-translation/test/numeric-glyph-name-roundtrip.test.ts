@@ -6,13 +6,13 @@ import { readPdfTranslationCases } from './fixtures/read-cases.js'
 import { TestCallerRegistry } from './support/callers.js'
 import { PdfTranslationWriter } from '../src/writer.js'
 import { createSourceFragmentRecovery } from '../resources/source-fragments.mjs'
-import { extractPdfTranslationSource } from '../src/reader/extraction.js'
+import { extractPdfTranslationSource } from '../src/reader/extraction/extraction.js'
 import {
   rememberPdfTranslationExtraction,
   getPdfTranslationLayoutSnapshot,
   restorePdfTranslationExtraction
-} from '../src/reader/snapshot.js'
-import { pdfTranslationLayoutFragments } from '../src/reader/fragments.js'
+} from '../src/reader/extraction/snapshot.js'
+import { pdfTranslationLayoutFragments } from '../src/reader/extraction/fragments.js'
 import { verifyPdfPreservation } from './support/pdf-translation-preservation.js'
 
 vi.mock('pdfjs-dist/legacy/build/pdf.mjs', async (importOriginal) => {

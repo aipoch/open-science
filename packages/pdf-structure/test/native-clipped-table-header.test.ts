@@ -3,13 +3,13 @@ import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 const { recoverNativeClippedHeaderCrop: recover } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-table-boundary-ink.mjs')).href
+  pathToFileURL(resolve('resources/table/crop/native-table-boundary-ink.mjs')).href
 )
 const { completeNativeTableVisualCrop: complete } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-text-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-text-record-grid.mjs')).href
 )
 const { collectTableRules } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
 function clippedHeader() {

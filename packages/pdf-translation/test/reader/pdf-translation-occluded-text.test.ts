@@ -6,16 +6,16 @@ import { dirname, join } from 'node:path'
 import * as fontkit from 'fontkit'
 import { PDFDocument, PDFDict, PDFName } from 'pdf-lib'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { readNativeOccludedText } from '../../src/reader/native-occluded-text.js'
-import { getPdfTranslationTextContent } from '../../src/reader/text-content.js'
-import { pdfTranslationLayoutSnapshotSchema } from '../../src/snapshot.js'
+import { readNativeOccludedText } from '../../src/reader/native/occluded-text.js'
+import { getPdfTranslationTextContent } from '../../src/reader/extraction/text-content.js'
+import { pdfTranslationLayoutSnapshotSchema } from '../../src/contracts/snapshot.js'
 import {
   rememberPdfTranslationExtraction,
   getPdfTranslationLayoutSnapshot,
   restorePdfTranslationExtraction
-} from '../../src/reader/snapshot.js'
+} from '../../src/reader/extraction/snapshot.js'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
 
 async function coveredPage(fault = ''): Promise<PDFDocumentProxy> {
   const pdf = await PDFDocument.create()

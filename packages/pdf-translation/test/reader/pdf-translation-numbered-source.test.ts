@@ -1,10 +1,7 @@
 import { expect, it } from 'vitest'
-import {
-  groupPdfTranslationPages,
-  type PdfLayoutPage,
-  type PdfLayoutTextItem
-} from '../../src/reader/layout.js'
-import { numberedSourcePackets } from '../../src/reader/numbered-source.js'
+import { groupPdfTranslationPages } from '../../src/reader/layout/layout.js'
+import { type PdfLayoutPage, type PdfLayoutTextItem } from '../../src/reader/layout/types.js'
+import { numberedSourcePackets } from '../../src/reader/layout/numbered-source.js'
 
 const text = (
   str: string,

@@ -24,6 +24,8 @@ import {
   FILM_SCRIPT_REVIEW_PROMPT,
   RESEARCH_VIDEO_ANIMATION_PROMPT,
   REPLAY_AUTHORING_PROMPT,
+  SCENE_VIDEO_AUTHORING_PROMPT,
+  SCENE_WORLD_PROMPT,
   VIDEO_EXPORT_REVISIONS
 } from '@aipoch/research-film'
 import {
@@ -257,11 +259,13 @@ export async function composeResearchFilm({
         phase:
           systemPrompt === REPLAY_AUTHORING_PROMPT
             ? 'replay'
-            : systemPrompt.startsWith(RESEARCH_VIDEO_SCREENPLAY_PROMPT)
-              ? 'screenplay'
-              : systemPrompt.startsWith(FILM_SCRIPT_REVIEW_PROMPT)
-                ? 'script-review'
-                : 'animation',
+            : source.provenance.mode === 'scene-video'
+              ? 'scene-video'
+              : systemPrompt.startsWith(RESEARCH_VIDEO_SCREENPLAY_PROMPT)
+                ? 'screenplay'
+                : systemPrompt.startsWith(FILM_SCRIPT_REVIEW_PROMPT)
+                  ? 'script-review'
+                  : 'animation',
         purpose: correction ? 'correction' : undefined,
         frameworkId: target.frameworkId,
         providerId: target.providerId
@@ -279,7 +283,9 @@ export async function composeResearchFilm({
               agentName:
                 source.provenance.mode === 'operation-replay'
                   ? 'Operation replay'
-                  : 'Research explanation',
+                  : source.provenance.mode === 'scene-video'
+                    ? '3D scene video'
+                    : 'Research explanation',
               description: 'Generate a research film from a frozen session',
               signal: inferenceSignal
             })
@@ -478,7 +484,9 @@ export async function composeResearchFilm({
         Math.max(
           count(RESEARCH_VIDEO_SCREENPLAY_PROMPT + '\n\n' + scriptStandard),
           count(animationInstructions),
-          count(REPLAY_AUTHORING_PROMPT)
+          count(REPLAY_AUTHORING_PROMPT),
+          count(SCENE_VIDEO_AUTHORING_PROMPT),
+          count(SCENE_WORLD_PROMPT)
         ) +
           512
       )
@@ -511,6 +519,22 @@ export async function composeResearchFilm({
         signal
       )
       return result.response === 1
+    },
+    webPlayer: {
+      prepare: async () => (await import('@aipoch/research-film/chromium')).prepareFilmBrowser(),
+      review: async (_source, htmlPath, _spec, signal) =>
+        (await import('@aipoch/research-film/chromium')).checkFilmInChromium(htmlPath, signal),
+      verifyScene: async (htmlPath, signal) => {
+        const issues = await (
+          await import('@aipoch/research-film/chromium')
+        ).checkFilmInChromium(htmlPath, signal, true)
+        if (issues.length) throw new Error(issues[0].message)
+      }
+    },
+    verifyScenePlayer: async (htmlPath, signal) => {
+      const check = desktopFileInteraction().checkResearchVideoHtml
+      if (!check) throw new Error('The desktop HTML film checker is unavailable.')
+      await check({ htmlPath, includeFrames: false, sceneVideo: true }, signal)
     },
     reviewPlayer: async (_source, htmlPath, _spec, signal) => {
       const check = desktopFileInteraction().checkResearchVideoHtml

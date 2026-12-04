@@ -3,6 +3,7 @@ import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/re
 import { afterEach, expect, it, vi } from 'vitest'
 import type { NotebookRunRecord } from '../../../../shared/notebook'
 import { NotebookRunEvidence } from './NotebookRunEvidence'
+import type { NotebookCellDisclosure } from './notebook-run-height'
 
 afterEach(cleanup)
 it('shows the frozen interpreter and saved helper digest without inventing legacy evidence', () => {
@@ -138,4 +139,80 @@ it('uses the capture checksum fallback and reports an unavailable sidecar', asyn
     )
   )
   expect(loadRun).toHaveBeenCalledWith('legacy-run')
+})
+
+it('remembers an opened evidence panel when its virtualized row remounts', () => {
+  const disclosure: NotebookCellDisclosure = new Map()
+  const run: NotebookRunRecord = {
+    runId: 'run',
+    cellId: 'cell',
+    source: 'agent',
+    kernelKind: 'python',
+    script: '',
+    status: 'completed',
+    startedAt: 0,
+    outputs: [],
+    text: { stdout: '', stderr: '', traceback: '', plain: [] },
+    workingFiles: []
+  }
+  const { rerender } = render(<NotebookRunEvidence key="first" run={run} disclosure={disclosure} />)
+  const panel = (): HTMLDetailsElement =>
+    screen.getByTestId('notebook-run-evidence') as HTMLDetailsElement
+  expect(panel().open).toBe(false)
+  panel().open = true
+  fireEvent(panel(), new Event('toggle'))
+
+  rerender(<NotebookRunEvidence key="remounted" run={run} disclosure={disclosure} />)
+
+  expect(panel().open).toBe(true)
+})
+
+it('loads the package manifest when a row remounts with its evidence panel open', async () => {
+  const disclosure: NotebookCellDisclosure = new Map([['evidence', true]])
+  const run: NotebookRunRecord = {
+    runId: 'reopened-run',
+    cellId: 'cell',
+    source: 'agent',
+    kernelKind: 'python',
+    script: '',
+    status: 'completed',
+    startedAt: 0,
+    outputs: [],
+    text: { stdout: '', stderr: '', traceback: '', plain: [] },
+    workingFiles: [],
+    environmentManifestChecksum: 'manifest-checksum'
+  }
+  const loadRun = vi.fn().mockResolvedValue({
+    ...run,
+    environmentManifest: {
+      schemaVersion: 1,
+      captureKind: 'completed-run',
+      capturedAt: '2026-01-01T00:00:00.000Z',
+      installedInventory: {
+        capturedAt: '2026-01-01T00:00:00.000Z',
+        source: 'full-scan',
+        validation: 'full-scan'
+      },
+      kernelKind: 'python',
+      environmentName: 'default',
+      runtimeSource: 'managed',
+      inventorySources: ['kernel-native'],
+      packages: [
+        {
+          name: 'numpy',
+          version: '1.0',
+          versionStatus: 'known',
+          ecosystem: 'python',
+          evidenceSources: ['python-kernel-modules']
+        }
+      ],
+      complete: true,
+      captureStatus: 'complete'
+    }
+  })
+
+  render(<NotebookRunEvidence run={run} disclosure={disclosure} loadRun={loadRun} />)
+
+  await waitFor(() => expect(screen.getByText('numpy · 1.0')).toBeTruthy())
+  expect(loadRun).toHaveBeenCalledTimes(1)
 })

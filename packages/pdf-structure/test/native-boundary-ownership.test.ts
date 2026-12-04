@@ -3,9 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const fixture = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve(`test/fixtures/source-grids/${name}.jsonl`))
 const parse = (name: string): ReturnType<typeof JSON.parse> => {
@@ -15,10 +13,10 @@ const parse = (name: string): ReturnType<typeof JSON.parse> => {
 
 const { OPS: ruledPacketOPS } = await import('pdfjs-dist/legacy/build/pdf.mjs')
 const { collectTableRules: packetRules } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 const { proveNativeCompleteRuledSourcePacket } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-leaf-record-repair.mjs')).href
+  pathToFileURL(resolve('resources/table/native-leaf-record-repair.mjs')).href
 )
 const {
   recoverNativeClosedParameterRows,
@@ -26,9 +24,9 @@ const {
   recoverNativeCaptionedTwoFieldRows,
   recoverNativeDoubleRuledParameterRows,
   recoverNativeRuledIntervalColumns
-} = await import(pathToFileURL(resolve('resources/literature-pdf-table-regions.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/table/regions.mjs')).href)
 const { recoverNativeHeterogeneousRuledParts } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-ruled-narrative-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/ruled-narrative-grid.mjs')).href
 )
 type AnonymousRuledPacket = ReturnType<typeof JSON.parse>
 
@@ -1064,7 +1062,7 @@ it.each(['white', 'alpha', 'unknown-program', 'not-in-font', 'pose', 'origin', '
 )
 
 const { recoverIdentifierRecords, recoverSectionLocalColumns, recoverAdditiveCohortRecords } =
-  await import(pathToFileURL(resolve('resources/literature-pdf-sectional-records.mjs')).href)
+  await import(pathToFileURL(resolve('resources/table/grids/sectional-records.mjs')).href)
 
 it('restores omitted native counts and section probabilities with additive totals', () => {
   const t = parse('additive-cohort-counts-with-omitted-records')
@@ -1253,10 +1251,10 @@ it('keeps a printed range with its preceding measured label', () => {
 })
 
 const { recoverNativeOrdinalWrappedRecordGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-bounded-text-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-bounded-text-record-grid.mjs')).href
 )
 const { recoverNativeUnownedFirstRecord } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-leaf-record-repair.mjs')).href
+  pathToFileURL(resolve('resources/table/native-leaf-record-repair.mjs')).href
 )
 const { anonymousCertifiedPicture } = await import('./fixtures/figure-recovery-program.mjs')
 const continuationPacket = (

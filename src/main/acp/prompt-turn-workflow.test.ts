@@ -8,6 +8,9 @@ import { pathToFileURL } from 'node:url'
 import { describe, expect, it, vi, type Mock } from 'vitest'
 
 import type { AcpPromptRequest } from '../../shared/acp'
+import { CODEX_HISTORY_REPLAY_DESTINATION_CHANGED } from '../../shared/application-command-contract'
+import { assertCodexHistoryReplayDestination } from '../session-persistence/runtime-attachment-recovery'
+import type { PersistedChatSession } from '../../shared/session-persistence'
 import { NotebookExecutionIntent, withNotebookExecutionIntent } from '../notebook/execution-intent'
 import type { ActivePlanProjection } from '../../shared/session-plan/contract'
 import { getAgentFramework, opencodeFramework } from '../agent-framework'
@@ -16,7 +19,11 @@ import type { AcpBackendGenerationView } from './backend-generation-owner'
 import type { ContextWindowTurnHandle } from './context-usage-tracker'
 import { AcpPromptOutcomeFinalizer } from './prompt-outcome-finalizer'
 import type { ReadyPreparedPromptHandle } from './prompt-preparation-owner'
-import { AcpPromptTurnWorkflow, type AcpPromptTurnWorkflowOptions } from './prompt-turn-workflow'
+import {
+  AcpPromptTurnWorkflow,
+  attachScheduleTurnContext,
+  type AcpPromptTurnWorkflowOptions
+} from './prompt-turn-workflow'
 import { AcpProviderPromptExecutor } from './provider-prompt-executor'
 import { AcpProviderPromptSerializationOwner } from './provider-prompt-serialization-owner'
 import { AcpSessionAggregate } from './session-aggregate'
@@ -148,7 +155,9 @@ const createHarness = (
     planPause?: Partial<AcpPromptTurnWorkflowOptions['plan']>
     admitPlan?: AcpPromptTurnWorkflowOptions['plan']['admit']
     authorize?: () => TurnSkillHandle | Promise<TurnSkillHandle>
+    notebookInterruptionCause?: AcpPromptTurnWorkflowOptions['environment']['notebookInterruptionCause']
     backend?: AcpBackendGenerationView
+    assertHistoryReplayDestination?: AcpPromptTurnWorkflowOptions['assertHistoryReplayDestination']
     beforePromptDispatch?: AcpPromptTurnWorkflowOptions['environment']['beforePromptDispatch']
     cancellationCheckpoint?: AcpPromptTurnWorkflowOptions['interactions']['cancellationCheckpoint']
     execute?: AcpPromptTurnWorkflowOptions['executor']['execute']
@@ -342,6 +351,7 @@ const createHarness = (
     serialization: input.serialization ?? new AcpProviderPromptSerializationOwner(),
     contextUsage,
     providerReconnectPending: input.providerReconnectPending ?? (() => false),
+    assertHistoryReplayDestination: input.assertHistoryReplayDestination,
     environment: {
       connection: input.connection,
       authorizedDirectories: input.authorizedDirectories,
@@ -360,6 +370,7 @@ const createHarness = (
       routeNotification,
       diagnosticContext: () => ({}),
       pushUserMessage,
+      notebookInterruptionCause: input.notebookInterruptionCause,
       ...(input.beforePromptDispatch ? { beforePromptDispatch: input.beforePromptDispatch } : {})
     },
     artifacts,
@@ -614,6 +625,49 @@ describe('Provider suspension for Session Plan review', () => {
         }
       })
     )
+  })
+})
+
+describe('attachScheduleTurnContext', () => {
+  const meta = { 'open-science/schedule-turn': 'schedule-turn-1' }
+
+  it('folds the turn metadata into the trailing block instead of appending an empty text block', () => {
+    const blocks = [
+      { type: 'text' as const, text: 'Hello' },
+      { type: 'text' as const, text: 'Provider content' }
+    ]
+    expect(attachScheduleTurnContext(blocks, '', meta)).toEqual([
+      { type: 'text', text: 'Hello' },
+      { type: 'text', text: 'Provider content', _meta: meta }
+    ])
+  })
+
+  it('appends a text block when the schedule text is non-empty', () => {
+    expect(
+      attachScheduleTurnContext([{ type: 'text' as const, text: 'Hello' }], 'wake note', undefined)
+    ).toEqual([
+      { type: 'text', text: 'Hello' },
+      { type: 'text', text: 'wake note' }
+    ])
+    expect(attachScheduleTurnContext('Hello', 'wake note', meta)).toEqual([
+      { type: 'text', text: 'Hello' },
+      { type: 'text', _meta: meta, text: 'wake note' }
+    ])
+  })
+
+  it.each([
+    { label: 'an empty string', content: '' },
+    { label: 'a whitespace-only string', content: ' \n' },
+    { label: 'an empty block array', content: [] }
+  ])('uses a schedule reminder or rejects $label', ({ content }) => {
+    expect(attachScheduleTurnContext(content, 'wake note', meta)).toEqual([
+      { type: 'text', text: 'wake note', _meta: meta }
+    ])
+    expect(() => attachScheduleTurnContext(content, '', meta)).toThrow(/empty prompt/i)
+  })
+
+  it('leaves the content unchanged when there is neither text nor metadata', () => {
+    expect(attachScheduleTurnContext('Hello', '', undefined)).toBe('Hello')
   })
 })
 
@@ -1144,6 +1198,27 @@ describe('AcpPromptTurnWorkflow', () => {
     expect(harness.executor.mock.calls[0][0].session).toBe(reloaded)
   })
 
+  it.each([null, 'a'.repeat(64)])(
+    'blocks history replay with an unknown or changed destination before provider dispatch (%s)',
+    async (destination) => {
+      const saved = { codexHistoryReplayDestination: destination } as PersistedChatSession
+      const harness = createHarness({
+        authorize: () => skillHandle('reload'),
+        backend: { ...backend, codexHistoryReplayDestination: 'b'.repeat(64) },
+        assertHistoryReplayDestination: async (_sessionId, _projectId, destination) =>
+          assertCodexHistoryReplayDestination(saved, destination)
+      })
+      harness.resumeAfterReload.mockResolvedValueOnce({ contextReset: true })
+      const turn = { ...request(), resumeFallback: { historyPreamble: 'previous conversation' } }
+
+      await expect(harness.workflow.run(turn, { kind: 'user' })).rejects.toMatchObject({
+        code: CODEX_HISTORY_REPLAY_DESTINATION_CHANGED
+      })
+      expect(harness.executor).not.toHaveBeenCalled()
+      expect(harness.interactions.activatePrompt).not.toHaveBeenCalled()
+    }
+  )
+
   it.each(['cancelled', 'superseded'] as const)(
     'does not reconnect a continuation %s during history preparation',
     async (action) => {
@@ -1274,6 +1349,45 @@ describe('AcpPromptTurnWorkflow', () => {
     await handles.disposeArtifact()
     expect(harness.artifacts.dispose).toHaveBeenCalledWith(expect.any(Object))
   })
+
+  it.each([
+    { outcome: 'cancelled', interrupted: true },
+    { outcome: 'end_turn', interrupted: false },
+    { outcome: 'failed', interrupted: false }
+  ] as const)(
+    'marks only a cancelled cold Notebook Resume with lost Notebook authority ($outcome)',
+    async ({ outcome: terminalOutcome, interrupted }) => {
+      const intent = new NotebookExecutionIntent({ projectId: 'project-1', sessionId: 's1' })
+      intent.block('originating-execution-context-unavailable')
+      const failure = new Error('provider failed')
+      const harness = createHarness({
+        cancellationCheckpoint: async () =>
+          terminalOutcome === 'cancelled' ? 'cancelled' : 'active',
+        execute: async (request) => {
+          if (terminalOutcome === 'failed') throw failure
+          request.onAccepted()
+          request.captureStop({ stopReason: 'end_turn' })
+          return { kind: 'stopped', response: { stopReason: 'end_turn' }, facts: {} }
+        },
+        notebookInterruptionCause: (request, outcome) =>
+          request === turn &&
+          intent.refusalReason === 'originating-execution-context-unavailable' &&
+          (outcome.kind === 'not-dispatched' ||
+            (outcome.kind === 'stopped' && outcome.response.stopReason === 'cancelled'))
+            ? 'notebook-authority-lost'
+            : undefined
+      })
+      const turn = withNotebookExecutionIntent(request(), intent)
+
+      const run = harness.workflow.run(turn, { kind: 'app-continuation' })
+      if (terminalOutcome === 'failed') await expect(run).rejects.toThrow(failure)
+      else await expect(run).resolves.toEqual({ stopReason: terminalOutcome })
+
+      expect(harness.finalizer.mock.calls[0][0].interruptionCause).toBe(
+        interrupted ? 'notebook-authority-lost' : undefined
+      )
+    }
+  )
 
   it.each(
     (['admission-error', 'preparation-cancelled'] as const).flatMap((phase) =>

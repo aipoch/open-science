@@ -4023,10 +4023,12 @@ it('exports duplicate Artifact Version bytes as one self-contained object', asyn
     })
   )
   const archive = join(source.storageRoot, 'deduplicated.science')
-  await new SessionPackageService({
+  const exporter = new SessionPackageService({
     storageRoot: source.storageRoot,
     getClient: async () => source.client
-  }).exportTo({ projectId: 'project-1', sessionId: 'session-1' }, archive)
+  })
+  const request = { projectId: 'project-1', sessionId: 'session-1' }
+  await exporter.exportTo(request, archive)
 
   const expanded = join(source.storageRoot, 'deduplicated')
   const manifest = await readPackageArchive(archive, expanded)
@@ -4044,6 +4046,17 @@ it('exports duplicate Artifact Version bytes as one self-contained object', asyn
   expect(new Set(entries.map((entry) => entry.checksum))).toEqual(
     new Set(rows.map((row) => row.checksum))
   )
+
+  // A second Version can claim the same digest while its source bytes have changed.
+  const duplicate = join(source.storageRoot, entries[1].storageKey!)
+  const changed = await readFile(duplicate)
+  changed[changed.length - 1] ^= 1
+  await writeFile(duplicate, changed)
+  try {
+    await expect(exporter.exportTo(request, archive)).rejects.toThrow('content metadata mismatch')
+  } finally {
+    await exporter.close()
+  }
 
   const importer = new SessionPackageService({
     storageRoot: target.storageRoot,
@@ -5811,6 +5824,13 @@ it.each([false, true])(
     try {
       await exporter.exportTo({ projectId: 'project-1', sessionId: 'session-1' }, archive)
       await expect(importer.inspect(archive)).resolves.toMatchObject({ title: 'Research' })
+      if (withArtifact) {
+        const root = importer.packageTemporaryRoot
+        const seed = (await readdir(root)).find((name) =>
+          name.startsWith('open-science-package-validation-seed-')
+        )!
+        await fsPromises.utimes(join(root, seed), new Date(0), new Date(0))
+      }
       const imported = await importer.importFrom(archive)
       expect(
         await readFile(

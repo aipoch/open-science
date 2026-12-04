@@ -2,7 +2,7 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { expect, it, vi } from 'vitest'
 import { PdfTranslationOwner } from '../src/index.js'
-import type { TranslationAgentTarget } from '../src/inference.js'
+import type { TranslationAgentTarget } from '../src/translation/inference.js'
 const input = {
   resourceRequestKey: 'reader/version',
   fingerprint: 'fp',

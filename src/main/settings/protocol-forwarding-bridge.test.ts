@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { bufferChatCompletionsToolNames } from '@aipoch/providers/protocol'
 
 import { adaptCodeBuddyChatCompletionsRequest } from './codebuddy-chat-request-adapter'
-import { LabApiError } from './lab-api'
+import { TeamApiError } from './team-api'
 import {
   ProtocolForwardingBridge,
   type ProtocolForwardingBridgeTarget
@@ -480,7 +480,7 @@ describe('ProtocolForwardingBridge', () => {
     })
   })
 
-  it('turns a declared terminal Lab upstream status into a local 400', async () => {
+  it('turns a declared terminal Team upstream status into a local 400', async () => {
     const target: ProtocolForwardingBridgeTarget = {
       id: 'builtin-lab',
       wire: 'chat-completions',
@@ -595,24 +595,24 @@ describe('ProtocolForwardingBridge', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2)
   })
 
-  it('maps a Lab unauthorized connection error to a terminal local response', async () => {
+  it('maps a Team unauthorized connection error to a terminal local response', async () => {
     const target: ProtocolForwardingBridgeTarget = {
       id: 'builtin-lab',
       wire: 'chat-completions',
       endpoint: 'https://lab.example.test/v1/chat/completions',
       model: 'lab:research-default',
       resolveConnection: async () => {
-        throw new LabApiError('unauthorized', 'refresh failed')
+        throw new TeamApiError('unauthorized', 'refresh failed')
       },
       mapConnectionError: (error) =>
-        error instanceof LabApiError && error.code === 'unauthorized'
+        error instanceof TeamApiError && error.code === 'unauthorized'
           ? {
               status: 401,
               code: 'unauthorized',
-              message: 'Your Lab sign-in expired. Sign in again.'
+              message: 'Your team sign-in expired. Sign in again.'
             }
           : undefined,
-      privateCredentialsErrorMessage: 'The Lab request failed.'
+      privateCredentialsErrorMessage: 'The team request failed.'
     }
     const bridge = new ProtocolForwardingBridge([target], target.id)
     bridges.push(bridge)
@@ -631,12 +631,12 @@ describe('ProtocolForwardingBridge', () => {
       error: {
         type: 'authentication_error',
         code: 'unauthorized',
-        message: 'Your Lab sign-in expired. Sign in again.'
+        message: 'Your team sign-in expired. Sign in again.'
       }
     })
   })
 
-  it('keeps a non-auth Lab connection failure as a stable 502 without rethrowing', async () => {
+  it('keeps a non-auth Team connection failure as a stable 502 without rethrowing', async () => {
     const target: ProtocolForwardingBridgeTarget = {
       id: 'builtin-lab',
       wire: 'chat-completions',
@@ -645,7 +645,7 @@ describe('ProtocolForwardingBridge', () => {
       resolveConnection: async () => {
         throw new Error('secret network diagnostic')
       },
-      privateCredentialsErrorMessage: 'The Lab request failed.'
+      privateCredentialsErrorMessage: 'The team request failed.'
     }
     const bridge = new ProtocolForwardingBridge([target], target.id)
     bridges.push(bridge)
@@ -661,7 +661,7 @@ describe('ProtocolForwardingBridge', () => {
 
     expect(response.status).toBe(502)
     await expect(response.json()).resolves.toEqual({
-      error: { type: 'api_error', message: 'The Lab request failed.' }
+      error: { type: 'api_error', message: 'The team request failed.' }
     })
   })
 
@@ -874,6 +874,51 @@ it('refuses a persisted remote HTTP target before forwarding a prompt or credent
     expect(upstream).not.toHaveBeenCalled()
     expect(response.ok).toBe(false)
     expect(await response.text()).toContain('HTTPS')
+  } finally {
+    await bridge.close()
+  }
+})
+
+it('rechecks shared HTTP authorization for every open-session request', async () => {
+  let allowed = true
+  const upstream = vi.fn<typeof fetch>(async () =>
+    Response.json({ error: { message: 'Provider rejected the model' } }, { status: 400 })
+  )
+  const bridge = new ProtocolForwardingBridge(
+    [
+      {
+        id: 'shared-http',
+        wire: 'chat-completions',
+        endpoint: 'http://remote-gateway.invalid/v1/chat/completions',
+        key: 'PRIVATE_KEY_CANARY',
+        model: 'test-model',
+        isInsecureHttpAllowed: async () => allowed
+      }
+    ],
+    'shared-http',
+    upstream
+  )
+  const connection = await bridge.start()
+  try {
+    const request = (): Promise<Response> =>
+      fetch(`${connection.baseUrl}/v1/chat/completions`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${connection.token}`,
+          'content-type': 'application/json'
+        },
+        body: JSON.stringify({ messages: [{ role: 'user', content: 'hello' }] })
+      })
+
+    // The first error is cacheable. A later denial must take precedence over its replay.
+    expect((await request()).status).toBe(400)
+    allowed = false
+    const blocked = await request()
+    expect(blocked.status).toBe(403)
+    expect(await blocked.json()).toMatchObject({
+      error: { code: 'MODEL_HTTP_DESTINATION_NOT_ALLOWED' }
+    })
+    expect(upstream).toHaveBeenCalledTimes(1)
   } finally {
     await bridge.close()
   }

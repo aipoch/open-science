@@ -1,4 +1,4 @@
-import type { PdfTranslationPdfRequest } from '../src/contracts.js'
+import type { PdfTranslationPdfRequest } from '../src/contracts/contracts.js'
 
 type RenderUnit = PdfTranslationPdfRequest['units'][number]
 export function createSourceFragmentRecovery(

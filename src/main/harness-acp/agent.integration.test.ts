@@ -33,6 +33,7 @@ import {
   HARNESS_USER_TEXT_RANGE
 } from './config'
 import { AgentMcpHttpHost } from '../acp/mcp-http-host'
+import { createArtifactSaveFixture } from '../artifacts/save-test-fixtures'
 import { ReviewerSessionOwner } from '../acp/reviewer-session-owner'
 import { harnessFramework } from '../agent-framework/harness'
 import { ReviewerMcpServer } from '../reviewer/mcp-server'
@@ -234,6 +235,79 @@ function finish(
     `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: tool ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 10, prompt_tokens_details: { cached_tokens: 40 } } })}\n\ndata: [DONE]\n\n`
   )
 }
+
+it.each([false, true])(
+  'gives the model actionable Artifact validation feedback before one corrected retry (missing metadata=%s)',
+  async (missingMetadata) => {
+    const save = await createArtifactSaveFixture()
+    cleanup.push(() => save.dispose())
+    const host = new AgentMcpHttpHost()
+    cleanup.push(() => host.close())
+    const { token } = await host.ensureStarted()
+    const localPath = join(save.storageRoot, 'demo_result.json')
+    await writeFile(localPath, '{"ok":true}')
+    const environment = await save.environment({
+      allowedImportRoots: [save.storageRoot],
+      workspaceCwd: save.storageRoot
+    })
+    host.registerArtifact('route', environment)
+
+    const tool = 'mcp__open_science_artifacts__write_artifact_file'
+    const invalid = missingMetadata
+      ? {
+          source: { filename: 'demo_result.json', kind: 'localPath', path: localPath },
+          literature: {}
+        }
+      : { filename: 'demo_result.json', source: { kind: 'inline', path: localPath } }
+    const valid = { filename: 'demo_result.json', source: { kind: 'localPath', path: localPath } }
+    const modelInputs: Array<{ type?: string; output?: string } | undefined> = []
+    const model = await modelServer((body, response) => {
+      const request = body as unknown as { input: Array<{ type?: string; output?: string }> }
+      const step = modelInputs.length
+      modelInputs.push(request.input.at(-1))
+      const event =
+        step < 2
+          ? {
+              type: 'response.output_item.done',
+              item: {
+                type: 'function_call',
+                call_id: `artifact-call-${step}`,
+                name: tool,
+                arguments: JSON.stringify(step === 0 ? invalid : valid)
+              }
+            }
+          : { type: 'response.output_text.delta', delta: 'Published the file.' }
+      const events = [event, { type: 'response.completed', response: {} }]
+      response.end(events.map((item) => `data: ${JSON.stringify(item)}\n\n`).join(''))
+    })
+    const agent = await fixture(model.endpoint.replace('/chat/completions', '/responses'))
+    const { sessionId } = await agent.connection.agent.request(acp.methods.agent.session.new, {
+      cwd: agent.directory,
+      mcpServers: [
+        {
+          name: 'open-science-artifacts',
+          type: 'http',
+          url: host.urlFor('artifact', 'route'),
+          headers: [{ name: 'Authorization', value: `Bearer ${token}` }]
+        }
+      ]
+    })
+    expect((await prompt(agent.connection, sessionId)).stopReason).toBe('end_turn')
+    expect(modelInputs[1]?.type).toBe('function_call_output')
+    const diagnostic = missingMetadata
+      ? '$.filename: expected a non-empty filename at the top level; $.literature.citations: expected citation inputs when using literature. Omit literature for a file without citations.'
+      : '$.source.kind: expected "localPath" when supplying a file path'
+    expect(modelInputs[1]?.output).toBe(
+      `Invalid tool arguments: ${diagnostic}\nThe tool did not run. Retry at most once with corrected arguments. Preserve the existing file and any producerRunId. If you cannot correct the arguments or validation still fails, use an authorized alternative only if it can attach the same file with its required provenance. Otherwise, stop and report that the file was not attached.`
+    )
+    expect(agent.approvals).toHaveLength(1)
+    expect(await save.client.artifactVersion.count()).toBe(1)
+    expect(await save.client.artifactVersion.findFirstOrThrow()).toMatchObject({
+      filename: 'demo_result.json'
+    })
+  }
+)
+
 async function fixture(
   endpoint: string,
   existing?: string,
@@ -297,6 +371,7 @@ async function fixture(
           : endpoint.endsWith('/responses')
             ? 'responses'
             : 'chat-completions',
+        ...(endpoint.endsWith('/messages') && { promptCachePlacement: 'last-eligible-block' }),
         sessionHeader: 'x-opencode-session',
         token,
         model: 'test',
@@ -343,7 +418,20 @@ it('reports an input budget stop and sends the same prompt with a larger window'
   expect(model.requests).toEqual([])
 
   const error = harnessTurnAdapter.getPromptError?.(response, sessionId)
-  expect(classifyFailure(collectPromptFailureFacts(error)).reason).toBe('input/context-overflow')
+  const failure = classifyFailure(
+    collectPromptFailureFacts(error, { model: 'test', providerName: 'Fixture Provider' })
+  )
+  expect(failure).toMatchObject({
+    reason: 'input/context-overflow',
+    contextOverflowSource: 'local',
+    diagnostics: {
+      protocol: 'chat-completions',
+      code: 'context_length_exceeded',
+      model: 'test',
+      provider: 'Fixture Provider'
+    }
+  })
+  expect(readPersistedFailure({ failure: JSON.parse(JSON.stringify(failure)) })).toEqual(failure)
   await flushLogs()
   const log = await readFile(join(logDir, 'main.log'), 'utf8')
   expect(log).not.toContain(marker)
@@ -2378,7 +2466,14 @@ it.each(['messages', 'responses'] as const)(
       protocol === 'messages'
         ? {
             role: 'user',
-            content: [{ type: 'tool_result', tool_use_id: 'native_call', content: [image] }]
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: 'native_call',
+                content: [image],
+                cache_control: { type: 'ephemeral' }
+              }
+            ]
           }
         : { type: 'function_call_output', call_id: 'native_call', output: [image] }
     )

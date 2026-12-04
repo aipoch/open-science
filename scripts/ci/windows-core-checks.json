@@ -17,9 +17,9 @@
   },
   "windows_runtime": {
     "tests": [
+      "scripts/electron-app-fixture.test.ts",
       "scripts/windows-dev-notebook-host.integration.test.ts",
       "scripts/ci/run-windows-browser-diagnostics.test.ts",
-      "scripts/electron-app-fixture.test.ts",
       "scripts/windows-updater-certification.test.ts",
       "build/packaging.test.ts",
       "scripts/windows-update-handoff-uninstall.test.ts",

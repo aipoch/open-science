@@ -12,7 +12,7 @@ import {
   decodePDFRawStream
 } from 'pdf-lib'
 import { expect, it } from 'vitest'
-import { extractPdfTranslationSource } from '../src/reader/extraction.js'
+import { extractPdfTranslationSource } from '../src/reader/extraction/extraction.js'
 import { PdfTranslationWriter } from '../src/writer.js'
 import { resolve } from './paths.js'
 

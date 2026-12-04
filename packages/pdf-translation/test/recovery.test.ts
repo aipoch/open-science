@@ -1,6 +1,9 @@
 import { readPdfTranslationCases } from './fixtures/read-cases.js'
 import { expect, it } from 'vitest'
-import { pdfTranslationCheckpointSchema, type PdfTranslationCheckpoint } from '../src/contracts.js'
+import {
+  pdfTranslationCheckpointSchema,
+  type PdfTranslationCheckpoint
+} from '../src/contracts/contracts.js'
 import { createHash } from 'node:crypto'
 import {
   reconcilePdfTranslationCheckpoint,
@@ -20,7 +23,7 @@ import {
   pdfTranslationDropsStandaloneProperName,
   pdfTranslationReordersInlineMath,
   pdfTranslationMissingMathIdentifiers
-} from '../src/recovery.js'
+} from '../src/translation/recovery.js'
 
 const saved: PdfTranslationCheckpoint = {
   version: 1,
@@ -435,6 +438,9 @@ it.each([
 })
 
 it('rejects a translated standalone proper name', () => {
+  expect(
+    pdfTranslationDropsStandaloneProperName('Statistical Analysis Institute', '统计分析研究所')
+  ).toBe(true)
   expect(pdfTranslationDropsStandaloneProperName('Hugging Face', '抱抱脸')).toBe(true)
   expect(pdfTranslationDropsStandaloneProperName('Hugging Face', 'Hugging Face')).toBe(false)
   expect(
@@ -458,6 +464,41 @@ it('rejects a translated standalone proper name', () => {
     true
   )
 })
+
+it.each(['References', 'RE FER EN CES', ' RE\u00a0FER\nEN CES '])(
+  'restores the translated references heading regardless of PDF letter spacing: %s',
+  (source) => {
+    const translation = '参考文献'
+    expect(pdfTranslationDropsStandaloneProperName(source, translation)).toBe(false)
+    expect(pdfTranslationCopiesEnglishProse(source, source, 'Chinese')).toBe(true)
+    const checkpoint = {
+      ...saved,
+      sources: [source],
+      translations: [translation],
+      translatedSourceIndices: [0]
+    }
+    expect(reconcilePdfTranslationCheckpoint(checkpoint, saved.fingerprint, [source])).toBe(
+      checkpoint
+    )
+  }
+)
+
+it.each(['References Institute', 'REF ERENCES Institute', 'Nimbus Net'])(
+  'does not exempt a standalone name from checkpoint validation: %s',
+  (source) => {
+    const translation = '参考文献研究所'
+    expect(pdfTranslationDropsStandaloneProperName(source, translation)).toBe(true)
+    const checkpoint = {
+      ...saved,
+      sources: [source],
+      translations: [translation],
+      translatedSourceIndices: [0]
+    }
+    expect(
+      reconcilePdfTranslationCheckpoint(checkpoint, saved.fingerprint, [source])?.translations
+    ).toEqual([])
+  }
+)
 
 it('accepts a rubric criterion translation and preserves a containing organization name', () => {
   const criterion = 'Algebraic Procedures'

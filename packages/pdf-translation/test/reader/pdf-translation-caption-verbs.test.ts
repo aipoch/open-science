@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { isPdfTranslationCaption } from '../../src/reader/layout'
+import { isPdfTranslationCaption } from '../../src/reader/layout/layout.js'
 
 it.each([
   ['Figure 2 flips the comparison between groups.', false],

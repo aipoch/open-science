@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { SETTINGS_FILE_VERSION } from '../../shared/settings-runtime'
 import type { AgentFrameworkId } from '../agent-framework'
+import { codexFramework } from '../agent-framework/codex'
 import { opencodeTransportProviderId } from '../agent-framework/opencode'
 import type { ProviderRuntimeTarget } from './provider-accounts'
 import type { ResolvedProvider } from './provider-env'
@@ -134,7 +135,7 @@ describe('BackendRoutePlanner route matrix', () => {
     expect(plan.modelRoute).toBe(testCase.route)
   })
 
-  it('does not start Lab forwarding for a Pi session using a personal model', () => {
+  it('does not start Team forwarding for a Pi session using a personal model', () => {
     const personal = makeStoredProvider({
       id: 'personal',
       type: 'custom',
@@ -142,43 +143,43 @@ describe('BackendRoutePlanner route matrix', () => {
       model: 'personal-model',
       apiEndpoints: ['chat-completions']
     })
-    const lab = makeStoredProvider({
+    const team = makeStoredProvider({
       id: 'builtin-lab',
       type: 'lab',
       baseUrl: 'https://lab.example.com/v1',
-      model: 'lab:research-default',
-      labServerUrl: 'https://lab.example.com',
+      model: 'team:research-default',
+      teamServerUrl: 'https://lab.example.com',
       apiEndpoints: ['chat-completions']
     })
     const personalTarget = makeTarget(personal, {
       apiEndpoints: ['chat-completions'],
       provider: { apiEndpoints: ['chat-completions'] }
     })
-    const labTarget = makeTarget(lab, {
+    const teamTarget = makeTarget(team, {
       providerId: 'builtin-lab',
       providerType: 'lab',
-      effectiveModel: 'lab:research-default',
+      effectiveModel: 'team:research-default',
       apiEndpoints: ['chat-completions'],
       provider: {
         type: 'lab',
         baseUrl: 'https://lab.example.com/v1',
         chatCompletionsBaseUrl: 'https://lab.example.com/v1',
-        labServerUrl: 'https://lab.example.com',
-        model: 'lab:research-default',
+        teamServerUrl: 'https://lab.example.com',
+        model: 'team:research-default',
         apiEndpoints: ['chat-completions']
       }
     })
     const planner = new BackendRoutePlanner({
       providers: {
         resolveRuntimeTarget: vi.fn((provider) =>
-          provider.id === 'builtin-lab' ? labTarget : personalTarget
+          provider.id === 'builtin-lab' ? teamTarget : personalTarget
         ),
         resolveRuntimeModelCatalog: vi.fn(() => [])
       }
     })
     const settings = {
       ...makeSettings(personal),
-      providers: [personal, lab],
+      providers: [personal, team],
       activeProviderId: personal.id,
       agentFrameworkId: 'pi' as const
     }
@@ -589,6 +590,40 @@ describe('BackendRoutePlanner provider candidates', () => {
     ])
   })
 
+  it('writes all exact local efforts and the chosen default to the Codex model catalog', () => {
+    const provider = makeStoredProvider({
+      localPresetId: 'magpie',
+      apiEndpoints: ['responses']
+    })
+    const exactValues = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+    const target = makeTarget(provider, {
+      reasoningEffortProfile: {
+        supported: true,
+        slots: ['low', 'medium', 'high', 'xhigh', 'max'],
+        exactValues
+      }
+    })
+    const plan = makePlanner().planBackend({
+      settings: makeSettings(provider),
+      target,
+      frameworkId: 'codex',
+      effortIntent: 'model:minimal',
+      conversationSkillImportEnabled: true
+    })
+    const config = codexFramework.prepareModelConfig(target.provider, {
+      storageRoot: '/data',
+      executablePath: '/runtime/codex-acp',
+      reasoningEffort: plan.sessionEffort,
+      reasoningEfforts: plan.supportedReasoningEfforts
+    })
+    const { model_catalog_json } = JSON.parse(config.env?.CODEX_CONFIG ?? '')
+    const file = config.configFiles?.find(({ path }) => path === model_catalog_json)
+    expect(JSON.parse(file?.content ?? '').models[0]).toMatchObject({
+      default_reasoning_level: 'minimal',
+      supported_reasoning_levels: exactValues.map((effort) => expect.objectContaining({ effort }))
+    })
+  })
+
   it('registers opaque third-party Claude model ids through identity overrides', () => {
     const provider = makeStoredProvider({ model: 'third-party/model-a' })
     const targetA = makeTarget(provider, {
@@ -989,7 +1024,7 @@ describe('BackendRoutePlanner model-change projection', () => {
       backendId: 'codex:provider-a',
       route: 'codex-bridge',
       model: 'model-a',
-      sessionModel: 'gpt-5.4',
+      sessionModel: 'gpt-5.5',
       sessionModelRequired: false,
       supportsImageInput: false,
       reasoningEffort: 'max',

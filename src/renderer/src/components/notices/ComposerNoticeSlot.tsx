@@ -1,3 +1,4 @@
+import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { providerErrorExcerpt } from '@aipoch/providers/errors'
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -14,9 +15,11 @@ import { Notice, NoticeDiagnostics, type NoticeProps } from '@/components/notice
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
+import { useSettingsStore } from '@/stores/settings-store'
 import {
   formatNoticeDiagnostics,
   noticePresentation,
+  noticeSummaryDiagnosticFields,
   type ComposerNotice,
   type NoticeActionHandlers,
   type NoticeActionId
@@ -80,6 +83,11 @@ const ComposerFailureNoticeSlot = ({
   primaryButton?: NoticeProps['primaryButton']
 }): React.JSX.Element | null => {
   const { t } = useTranslation()
+  const agentFrameworkId = useSettingsStore((state) =>
+    state.isLoaded ? state.agentFrameworkId : undefined
+  )
+  const presentationFor = (notice: ComposerNotice): ReturnType<typeof noticePresentation> =>
+    noticePresentation(notice.failure, notice.operation, agentFrameworkId)
   const [expanded, setExpanded] = useState(false)
   const [selected, setSelected] = useState<{ id: string; leaderId: string }>()
   const [pending, setPending] = useState<ReadonlyMap<string, NoticeActionId>>(new Map())
@@ -96,10 +104,7 @@ const ComposerFailureNoticeSlot = ({
       ? notices.find(({ id }) => id === selected?.id)
       : undefined) ?? notices[0]
   if (!current) return null
-  const presentation = noticePresentation(current.failure, current.operation)
-  const providerMessage = current.failure.diagnostics.protocol
-    ? undefined
-    : current.failure.responseMessage
+  const presentation = presentationFor(current)
   const excerpt =
     current.failure.reason === 'input/context-overflow'
       ? providerErrorExcerpt(current.failure.diagnostics.raw)
@@ -109,18 +114,25 @@ const ComposerFailureNoticeSlot = ({
     ? (current.summary.description ?? '')
     : excerpt
       ? `${t(presentation.descriptionKey)} ${excerpt}`
-      : current.source === 'session' && current.failure.diagnostics.protocol
+      : !presentation.informationalOnly &&
+          current.source === 'session' &&
+          current.failure.diagnostics.protocol
         ? t('This turn was interrupted. Resume to continue.')
-        : t(presentation.descriptionKey)
+        : presentation.primaryAction === 'restore-codex-transport' && isRemoteWebSurface()
+          ? t(
+              'Open this conversation on the computer running Open-Science to restore its original connection. Your chat history and draft will be kept.'
+            )
+          : t(presentation.descriptionKey)
   const diagnostics = formatNoticeDiagnostics(current, title, description)
-  const diagnosticFields = Object.entries(current.failure.diagnostics).filter(
-    ([key, value]) =>
-      value !== undefined &&
-      (providerMessage || current.failure.diagnostics.protocol
-        ? ['status', 'provider', 'model'].includes(key)
-        : key !== 'raw' && key !== 'adapterCode')
-  )
-  const canCopyError = !current.summary || Boolean(diagnostics.details)
+  const deliveryNotice =
+    current.failure.reason === 'internal/payload-write-unconfirmed' ||
+    current.failure.reason === 'internal/payload-prompt-not-sent'
+  const diagnosticFields = deliveryNotice ? [] : noticeSummaryDiagnosticFields(current.failure)
+  const showDiagnostics = current.failure.reason !== 'input/image-pixel-limit'
+  const canCopyError =
+    showDiagnostics &&
+    !presentation.informationalOnly &&
+    (!current.summary || Boolean(diagnostics.details))
   const details = [diagnostics.details, actionFailure?.id === current.id && actionFailure.message]
     .filter(Boolean)
     .join('\n')
@@ -131,7 +143,12 @@ const ComposerFailureNoticeSlot = ({
     'use-main-agent': t('Use None (Main Agent)'),
     retry: t('Retry'),
     refresh: t('Refresh'),
+    'review-storage': t('Review recovery options'),
+    'check-send': t('Check send status'),
+    'send-again': t('Send again'),
     resume: t('Resume'),
+    'restore-codex-transport': t('Restore and retry'),
+    'continue-with-current-setup': t('Continue with current setup'),
     'open-provider-settings': t('Model settings'),
     'open-environment': t('Open Settings'),
     compact: t('Compact context'),
@@ -165,7 +182,9 @@ const ComposerFailureNoticeSlot = ({
     (canCopyError && action === 'copy-error') ||
     Boolean(handlers[action] && (handlers[action]?.available?.(notice) ?? true))
   const primaryAction = (notice: ComposerNotice): NoticeActionId | undefined => {
-    const action = noticePresentation(notice.failure, notice.operation).primaryAction
+    const item = presentationFor(notice)
+    if (item.informationalOnly) return undefined
+    const action = item.primaryAction
     return notice.source === 'session' && available('resume', notice)
       ? 'resume'
       : action && available(action, notice)
@@ -225,6 +244,8 @@ const ComposerFailureNoticeSlot = ({
     ) : null
   // Known Main diagnostics are stored in English; localize them for display only.
   const sessionRecoveryMessage = (notice: ComposerNotice, fallback: string): string => {
+    if (notice.recoveryCause === 'notebook-authority-lost')
+      return t('Previous Notebook run ended after restart. Continue to start a new run.')
     const raw = notice.failure.diagnostics.raw?.trim()
     if (!raw || raw === 'This turn was interrupted. Resume to continue.') {
       if (notice.recoveryCause === 'connection-lost')
@@ -268,7 +289,7 @@ const ComposerFailureNoticeSlot = ({
             {notices
               .filter(({ id }) => id !== current.id)
               .map((notice) => {
-                const item = noticePresentation(notice.failure, notice.operation)
+                const item = presentationFor(notice)
                 const Icon =
                   notice.failure.category === 'session'
                     ? PauseCircle
@@ -349,7 +370,7 @@ const ComposerFailureNoticeSlot = ({
   }
 
   const showFooter =
-    canCopyError ||
+    (canCopyError && !deliveryNotice) ||
     primary ||
     presentation.secondaryActions.some((action) => available(action)) ||
     (presentation.feedback === 'link' && handlers.report)
@@ -366,7 +387,7 @@ const ComposerFailureNoticeSlot = ({
         </button>
       ) : null}
       <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
-        {actionButton('copy-error', current)}
+        {!deliveryNotice && actionButton('copy-error', current)}
         {presentation.secondaryActions
           .filter((action) => action !== primary)
           .map((action) => actionButton(action, current))}
@@ -416,13 +437,13 @@ const ComposerFailureNoticeSlot = ({
                 )
               ) : null}
             </div>
-            {details ? (
+            {showDiagnostics && details ? (
               <NoticeDiagnostics
                 key={current.id}
                 errorCode={details}
                 diagnosticsLabel={t('Details')}
                 summaryContent={
-                  diagnosticFields.length > 0 ? (
+                  !presentation.diagnosticsInDetailsOnly && diagnosticFields.length > 0 ? (
                     <span className="flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-hidden tabular-nums border-r border-border pr-3">
                       {diagnosticFields.map(([key, value], index) => (
                         <Fragment key={key}>
@@ -438,7 +459,9 @@ const ComposerFailureNoticeSlot = ({
                     </span>
                   ) : undefined
                 }
-              />
+              >
+                {deliveryNotice && actionButton('copy-error', current)}
+              </NoticeDiagnostics>
             ) : null}
             {actionFailure?.id === current.id ? (
               <p role="alert" className="text-sm text-destructive">

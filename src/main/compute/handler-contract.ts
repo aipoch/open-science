@@ -13,7 +13,7 @@ import type {
 } from '../../shared/compute'
 import type { HostedTarget, HostedTargetConfig } from '../../shared/compute'
 import type { RayTarget, RayTargetConfig } from '../../shared/compute'
-import type { ModalTarget, ModalTargetConfig } from '../../shared/compute'
+import type { ModalTarget, ModalTargetConfig, SaveComputeHostRequest } from '../../shared/compute'
 import type {
   CancelComputeJobRequest,
   ComputeExecutionMode,
@@ -89,6 +89,7 @@ export type ComputeHandlers = {
   list: () => Promise<ComputeHost[]>
   get: (providerId: string) => Promise<ComputeHost | null>
   create: (request: CreateComputeHostRequest) => Promise<ComputeHost>
+  save: (request: SaveComputeHostRequest) => Promise<ComputeHost>
   createPassword: (
     request: CreatePasswordComputeHostRequest
   ) => Promise<CreatePasswordComputeHostResult>

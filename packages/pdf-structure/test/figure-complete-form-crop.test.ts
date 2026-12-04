@@ -7,15 +7,13 @@ const { anonymousScriptedArray } = await import(
   pathToFileURL(resolve('test/fixtures/open-axis-scripted-array.mjs')).href
 )
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const { nativeCaptionedFormPixelCrop, nativeCaptionedFormPixelPngSafe, nativeCaptionedFormScope } =
-  await import(
-    pathToFileURL(resolve('resources/literature-pdf-figure-native-captioned-form.mjs')).href
-  )
+  await import(pathToFileURL(resolve('resources/figure/native/captioned-form.mjs')).href)
 
 // Reuse the native raster array, adding an independent rotated mark and one
 // explicitly captured PDF.js API spelling pair outside its picture.
@@ -208,7 +206,7 @@ it('completes the original bounded plot Form without adding graph text owners', 
   expect(JSON.stringify(a)).toBe(before)
 })
 const { nativeCompleteFormCrop, nativeCompleteFormCropPngSafe } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-complete-form.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/complete-form.mjs')).href
 )
 it('completes one native Form containing a titled raster row without changing its input', () => {
   const { args: a, figure } = anonymousScriptedArray({ rasterTitles: true }),
@@ -424,7 +422,7 @@ it('completes two rows of independent plot Forms with an independently proved sh
 })
 
 const { nativePageTextPacketInventory } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
 it.each([
   'missing-glyph',
@@ -705,7 +703,7 @@ it.each([
 })
 
 const { nativeIsolatedGroupPixelCropCurrent } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-captioned-form.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/captioned-form.mjs')).href
 )
 
 it.each(['clone', 'stale', 'old-form'])(

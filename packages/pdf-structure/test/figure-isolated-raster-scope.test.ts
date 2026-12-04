@@ -7,13 +7,13 @@ const { anonymousRasterRoot } = await import(
   pathToFileURL(resolve('test/fixtures/isolated-form-figure.mjs')).href
 )
 const { nativeIsolatedRasterFigureCrop, nativeIsolatedRasterFigurePngSafe } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-isolated-raster.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/isolated-raster.mjs')).href
 )
 const { nativePageTextPacketInventory } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
 const { nativeIsolatedRasterScopeData } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-isolated-raster-scope.mjs')).href
+  pathToFileURL(resolve('resources/paint/isolated-raster-scope.mjs')).href
 )
 const { OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs')
 const { createCanvas } = await import('@napi-rs/canvas')
