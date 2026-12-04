@@ -8282,6 +8282,7 @@
     "Return to the same active Notebook terminal to retry its current contents.": "同じ稼働中の Notebook ターミナルに戻り、現在の内容を再試行してください。",
     "Open the affected project to retry or manage its Notebook resources.": "対象のプロジェクトを開き、再試行または Notebook リソースの管理を行ってください。",
     "Open reproducibility checks": "再現性チェックを開く",
+    "Go to the affected project to access reproducibility checks.": "再現性チェックを開くには、対象のプロジェクトに移動してください。",
     "Could not refresh Notebook resources": "Notebook リソースを更新できませんでした",
     "Notebook resources changed. Refresh and review the current resources.": "Notebook リソースが変更されました。更新して現在のリソースを確認してください。",
     "Force close": "強制終了",

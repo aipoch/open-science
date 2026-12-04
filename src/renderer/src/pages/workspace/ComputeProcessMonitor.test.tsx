@@ -3,6 +3,8 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NotebookProcessMonitorSnapshot } from '../../../../shared/notebook-process-monitor'
+import type { NotebookProjectResources } from '../../../../shared/notebook-resources'
+import type { ComputeResourceTarget } from '@/stores/preview-workbench-contract'
 import { ComputeProcessMonitor } from './ComputeProcessMonitor'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -42,6 +44,7 @@ describe('Compute process monitoring', () => {
   const readResources = vi.fn()
   const releaseResources = vi.fn()
   const openSession = vi.fn()
+  const onResourceRequestHandled = vi.fn()
   beforeEach(() => {
     vi.useFakeTimers()
     read.mockReset().mockResolvedValue(snapshot())
@@ -49,6 +52,7 @@ describe('Compute process monitoring', () => {
     readResources.mockReset().mockResolvedValue({ groups: [], pendingDecisions: [], releases: [] })
     releaseResources.mockReset()
     openSession.mockReset()
+    onResourceRequestHandled.mockReset()
     Object.assign(window, {
       api: {
         notebook: {
@@ -68,13 +72,15 @@ describe('Compute process monitoring', () => {
     document.body.innerHTML = ''
     vi.useRealTimers()
   })
-  const mount = async (isActive = true): Promise<void> => {
+  const mount = async (isActive = true, resourceRequest?: ComputeResourceTarget): Promise<void> => {
     await act(async () =>
       root.render(
         <ComputeProcessMonitor
           isActive={isActive}
           projectId="p1"
           sessionTitles={new Map([['same-session', 'Analysis']])}
+          resourceRequest={resourceRequest}
+          onResourceRequestHandled={onResourceRequestHandled}
           openSession={openSession}
         />
       )
@@ -233,6 +239,102 @@ describe('Compute process monitoring', () => {
     expect(totals()).toContain('1 process')
     expect(container.querySelector('button[aria-controls]')).not.toBeNull()
   })
+
+  it('reveals the requested project and session even when currently filtered to another project', async () => {
+    await mount()
+    await click('Current project')
+    const request = { projectId: 'p2', sessionId: 'same-session' }
+    await mount(true, request)
+
+    expect(totals()).toContain('3 processes')
+    const rows = [...container.querySelectorAll<HTMLButtonElement>('button[aria-controls]')]
+    expect(rows.map((row) => row.getAttribute('aria-expanded'))).toEqual(['false', 'true'])
+    expect(onResourceRequestHandled).toHaveBeenCalledExactlyOnceWith(request)
+    expect(openSession).not.toHaveBeenCalled()
+    expect(terminate).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])(
+    'waits for a fresh sample before falling back when Compute was active: %s',
+    async (wasActive) => {
+      const sample = snapshot()
+      read.mockResolvedValue({ ...sample, instances: [], resourceProjectIds: [] })
+      await mount()
+      if (!wasActive) await mount(false)
+
+      const next = Promise.withResolvers<NotebookProcessMonitorSnapshot>()
+      read.mockReturnValue(next.promise)
+      const request = { projectId: 'p2', sessionId: 'same-session' }
+      await mount(true, request)
+      expect(onResourceRequestHandled).not.toHaveBeenCalled()
+
+      await act(async () => next.resolve({ ...sample, sampledAt: sample.sampledAt + 1 }))
+      const rows = [...container.querySelectorAll<HTMLButtonElement>('button[aria-controls]')]
+      expect(rows.map((row) => row.getAttribute('aria-expanded'))).toEqual(['false', 'true'])
+      expect(onResourceRequestHandled).toHaveBeenCalledExactlyOnceWith(request)
+    }
+  )
+
+  it('can reveal a delayed resource row when the process monitor read fails', async () => {
+    const resources = Promise.withResolvers<NotebookProjectResources>()
+    read.mockRejectedValue(new Error('Process monitor unavailable'))
+    readResources.mockReturnValue(resources.promise)
+    const request = { projectId: 'p1', sessionId: 'same-session' }
+    await mount(true, request)
+    expect(onResourceRequestHandled).not.toHaveBeenCalled()
+
+    await act(async () =>
+      resources.resolve({
+        groups: [
+          {
+            ...request,
+            revision: 'resources',
+            resources: [
+              {
+                id: 'installer',
+                group: 'installer',
+                phase: 'starting',
+                memory: { metric: 'rss', coverage: 'unknown' }
+              }
+            ]
+          }
+        ],
+        pendingDecisions: [],
+        releases: []
+      })
+    )
+    expect(container.querySelector('button[aria-controls][aria-expanded="true"]')).toBeTruthy()
+    expect(onResourceRequestHandled).toHaveBeenCalledExactlyOnceWith(request)
+  })
+
+  it('keeps the current project filter when the requested session is visible there', async () => {
+    await mount()
+    await click('Current project')
+    const request = { projectId: 'p1', sessionId: 'same-session' }
+    await mount(true, request)
+
+    expect(totals()).toContain('2 processes')
+    expect(container.querySelector('button[aria-controls][aria-expanded="true"]')).toBeTruthy()
+    expect(onResourceRequestHandled).toHaveBeenCalledExactlyOnceWith(request)
+  })
+
+  it.each(['p1', 'no-visible-resources'])(
+    'uses the existing all-projects list when the requested session in %s has no resources',
+    async (projectId) => {
+      await mount()
+      await click('Current project')
+      const request = { projectId, sessionId: 'missing' }
+      await mount(true, request)
+
+      const allProjects = [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === 'All projects'
+      )
+      expect(allProjects?.getAttribute('aria-pressed')).toBe('true')
+      expect(totals()).toContain('3 processes')
+      expect(container.querySelector('button[aria-controls][aria-expanded="true"]')).toBeNull()
+      expect(onResourceRequestHandled).toHaveBeenCalledExactlyOnceWith(request)
+    }
+  )
 
   it('preserves expanded sessions through polling and starts new sessions collapsed', async () => {
     const sample = snapshot()

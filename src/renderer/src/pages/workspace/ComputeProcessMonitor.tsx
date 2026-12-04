@@ -33,6 +33,7 @@ import {
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { ComputeCellPreview } from './ComputeCellPreview'
 import { useProjectStore } from '@/stores/project-store'
+import type { ComputeResourceTarget } from '@/stores/preview-workbench-contract'
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat'
 
 const resourceColumns =
@@ -40,6 +41,9 @@ const resourceColumns =
 
 const resourceStopIconClassName =
   'justify-self-end text-muted-foreground hover:bg-destructive/10 hover:text-status-failure-strong dark:hover:bg-destructive/10 dark:hover:text-status-failure-dark-emphasis'
+
+const sessionGroupKey = ({ projectId, sessionId }: ComputeResourceTarget): string =>
+  JSON.stringify([projectId, sessionId])
 
 const bytes = (value: number): string => `${(value / 1024 ** 3).toFixed(1)} GB`
 const megabytes = (value: number): string => `${(value / 1024 ** 2).toFixed(1)} MB`
@@ -107,11 +111,15 @@ export function ComputeProcessMonitor({
   isActive = true,
   projectId,
   sessionTitles,
+  resourceRequest,
+  onResourceRequestHandled,
   openSession
 }: {
   isActive?: boolean
   projectId?: string
   sessionTitles: ReadonlyMap<string, string>
+  resourceRequest?: ComputeResourceTarget
+  onResourceRequestHandled?: (request: ComputeResourceTarget) => void
   openSession: (projectId: string, sessionId: string) => void
 }): React.JSX.Element {
   const { t } = useTranslation()
@@ -133,7 +141,8 @@ export function ComputeProcessMonitor({
       active.current = false
     }
   }, [isActive])
-  const refreshInFlight = useRef(false)
+  const processRead = useRef<Promise<NotebookProcessMonitorSnapshot | null | undefined>>(undefined)
+  const [checkedResourceRequest, setCheckedResourceRequest] = useState<ComputeResourceTarget>()
   const [error, setError] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [target, setTarget] = useState<NotebookProcessObservation>()
@@ -142,6 +151,8 @@ export function ComputeProcessMonitor({
   const preparingSessionStop = useRef(false)
   const sessionStopTrigger = useRef<HTMLButtonElement>(null)
   const allProjectsButton = useRef<HTMLButtonElement>(null)
+  const resourcesHeading = useRef<HTMLHeadingElement>(null)
+  const requestedSessionToggle = useRef<HTMLButtonElement>(null)
   const [sessionStopError, setSessionStopError] = useState<{
     description: string
     diagnostics?: string
@@ -267,44 +278,93 @@ export function ComputeProcessMonitor({
   }
   const [stopping, setStopping] = useState<string>()
   const [actionError, setActionError] = useState(false)
-  const refresh = useCallback(async (showIndicator = false): Promise<void> => {
-    if (!active.current || document.hidden || refreshInFlight.current) return
-    refreshInFlight.current = true
-    if (showIndicator) setRefreshing(true)
-    try {
-      const value = await window.api.notebook.getProcessMonitor({ sourceIds: sourceIds.current })
-      if (!active.current || document.hidden) return
-      if (value.sampledAt > lastSample.current) {
-        const liveIds = new Set(value.instances.map((item) => item.id))
-        setExpanded((previous) => {
-          const next = new Set([...previous].filter((id) => liveIds.has(id)))
-          return next.size === previous.size ? previous : next
-        })
-        setHistory((previousHistory) => {
-          const next = new Map<
-            string,
-            { memory: (number | undefined)[]; cpu: (number | undefined)[] }
-          >()
-          for (const item of value.instances) {
-            const previous = previousHistory.get(item.id)
-            next.set(item.id, {
-              memory: [...(previous?.memory ?? []), item.memoryBytes].slice(-30),
-              cpu: [...(previous?.cpu ?? []), item.cpuCores].slice(-30)
+  const refresh = useCallback(
+    (showIndicator = false): Promise<NotebookProcessMonitorSnapshot | null | undefined> => {
+      if (!active.current || document.hidden) return Promise.resolve(undefined)
+      if (processRead.current) return processRead.current
+      if (showIndicator) setRefreshing(true)
+      const read = async (): Promise<NotebookProcessMonitorSnapshot | null | undefined> => {
+        try {
+          const value = await window.api.notebook.getProcessMonitor({
+            sourceIds: sourceIds.current
+          })
+          if (!active.current || document.hidden) return undefined
+          if (value.sampledAt > lastSample.current) {
+            const liveIds = new Set(value.instances.map((item) => item.id))
+            setExpanded((previous) => {
+              const next = new Set([...previous].filter((id) => liveIds.has(id)))
+              return next.size === previous.size ? previous : next
             })
+            setHistory((previousHistory) => {
+              const next = new Map<
+                string,
+                { memory: (number | undefined)[]; cpu: (number | undefined)[] }
+              >()
+              for (const item of value.instances) {
+                const previous = previousHistory.get(item.id)
+                next.set(item.id, {
+                  memory: [...(previous?.memory ?? []), item.memoryBytes].slice(-30),
+                  cpu: [...(previous?.cpu ?? []), item.cpuCores].slice(-30)
+                })
+              }
+              return next
+            })
+            lastSample.current = value.sampledAt
           }
-          return next
-        })
-        lastSample.current = value.sampledAt
+          if (value.sampledAt >= lastSample.current) setSnapshot(value)
+          setError(false)
+          return value
+        } catch {
+          if (!active.current || document.hidden) return undefined
+          setError(true)
+          return null
+        }
       }
-      if (value.sampledAt >= lastSample.current) setSnapshot(value)
-      setError(false)
-    } catch {
-      setError(true)
-    } finally {
-      refreshInFlight.current = false
-      if (showIndicator) setRefreshing(false)
+      const pending = read().finally(() => {
+        processRead.current = undefined
+        if (showIndicator) setRefreshing(false)
+      })
+      processRead.current = pending
+      return pending
+    },
+    []
+  )
+
+  useEffect(() => {
+    if (!isActive || !resourceRequest) return
+    let disposed = false
+    let checking = false
+    const requestProject = resourceRequest.projectId
+    const check = async (): Promise<void> => {
+      if (disposed || checking || document.hidden) return
+      checking = true
+      try {
+        // A poll that started before the click cannot establish that the target is absent.
+        await processRead.current
+        if (disposed || document.hidden) return
+        const sample = await refresh()
+        if (disposed || document.hidden || sample === undefined) return
+        if (
+          requestProject === projectId ||
+          sample?.resourceProjectIds?.includes(requestProject) ||
+          (sample === null && discoveredProjects.current.has(requestProject))
+        ) {
+          // Project resources can contain a row even when process metrics could not be read.
+          await readResources(requestProject, true).catch(() => undefined)
+        }
+        if (!disposed && !document.hidden) setCheckedResourceRequest(resourceRequest)
+      } finally {
+        checking = false
+      }
     }
-  }, [])
+    const onVisibility = (): void => void check()
+    document.addEventListener('visibilitychange', onVisibility)
+    void check()
+    return () => {
+      disposed = true
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [isActive, projectId, readResources, refresh, resourceRequest])
 
   useEffect(() => {
     sourceIds.current = [...expanded]
@@ -374,6 +434,10 @@ export function ComputeProcessMonitor({
     setConfirmation(undefined)
     setSessionStopError(undefined)
   }
+  const changeScope = (all: boolean): void => {
+    if (resourceRequest) onResourceRequestHandled?.(resourceRequest)
+    selectScope(all)
+  }
   const instances = (snapshot?.instances ?? []).filter(
     (item) => allProjects || item.projectId === projectId
   )
@@ -391,18 +455,49 @@ export function ComputeProcessMonitor({
       : t('{{percent}}% CPU · 100% = 1 core', {
           percent: value > 0 && value < 0.0001 ? '<0.01' : (value * 100).toFixed(2)
         })
-  const groupKey = (item: { projectId: string; sessionId: string }): string =>
-    JSON.stringify([item.projectId, item.sessionId])
-  const groups = Map.groupBy(instances, groupKey)
+  const groups = Map.groupBy(instances, sessionGroupKey)
   const resourceGroups = new Map(
     [...resourceSnapshots.entries()].flatMap(([id, { value }]) =>
-      resourceInScope(id) ? value.groups.map((group) => [groupKey(group), group] as const) : []
+      resourceInScope(id)
+        ? value.groups.map((group) => [sessionGroupKey(group), group] as const)
+        : []
     )
   )
   for (const [key, group] of resourceGroups) {
     if (!groups.has(key) && group.resources.some(({ group }) => group !== 'operation'))
       groups.set(key, [])
   }
+  const requestedKey = resourceRequest && sessionGroupKey(resourceRequest)
+  const hasRequestedSession = requestedKey !== undefined && groups.has(requestedKey)
+  const resourceListReady =
+    resourceRequest !== undefined && checkedResourceRequest === resourceRequest
+
+  if (isActive && resourceRequest) {
+    if (
+      !allProjects &&
+      (resourceRequest.projectId !== projectId || (!hasRequestedSession && resourceListReady))
+    ) {
+      selectScope(true)
+    } else if (
+      resourceListReady &&
+      hasRequestedSession &&
+      requestedKey &&
+      !expandedSessions.has(requestedKey)
+    ) {
+      setExpandedSessions(new Set(expandedSessions).add(requestedKey))
+    }
+  }
+
+  useEffect(() => {
+    if (!isActive || !resourceRequest || !resourceListReady) return
+    const destination = hasRequestedSession
+      ? requestedSessionToggle.current
+      : resourcesHeading.current
+    if (!destination) return
+    destination.scrollIntoView?.({ block: 'nearest' })
+    if (document.activeElement === document.body) destination.focus({ preventScroll: true })
+    onResourceRequestHandled?.(resourceRequest)
+  }, [hasRequestedSession, isActive, onResourceRequestHandled, resourceListReady, resourceRequest])
   const host = snapshot?.host
   const uptime = (seconds: number): string => formatComputeUptime(seconds, t)
   const status = (item: NotebookProcessObservation): string => {
@@ -576,7 +671,9 @@ export function ComputeProcessMonitor({
           <div>
             <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pt-4 pb-3">
               <div className="min-w-0">
-                <h3 className="text-sm font-semibold">{t('Notebook resources')}</h3>
+                <h3 ref={resourcesHeading} tabIndex={-1} className="text-sm font-semibold">
+                  {t('Notebook resources')}
+                </h3>
                 <p
                   className="mt-1 flex flex-wrap gap-x-2 text-xs tabular-nums text-muted-foreground"
                   data-testid="kernel-summary"
@@ -620,7 +717,7 @@ export function ComputeProcessMonitor({
                   variant="ghost"
                   size="sm"
                   className="text-muted-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-xs"
-                  onClick={() => selectScope(true)}
+                  onClick={() => changeScope(true)}
                   aria-pressed={allProjects}
                 >
                   {t('All projects')}
@@ -629,7 +726,7 @@ export function ComputeProcessMonitor({
                   variant="ghost"
                   size="sm"
                   className="text-muted-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-xs"
-                  onClick={() => selectScope(false)}
+                  onClick={() => changeScope(false)}
                   aria-pressed={!allProjects}
                   disabled={!projectId}
                 >
@@ -706,6 +803,7 @@ export function ComputeProcessMonitor({
                         <div className="min-w-0 py-2">
                           <div className="flex min-w-0 items-start gap-0.5">
                             <button
+                              ref={key === requestedKey ? requestedSessionToggle : undefined}
                               type="button"
                               className="flex min-w-0 items-start gap-2 rounded-md text-left outline-none hover:bg-muted/40 focus-visible:keyboard-focus"
                               title={sessionTitle}
