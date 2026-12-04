@@ -10750,6 +10750,7 @@
       "sources": [
         "src/main/resource-budget-policy.ts",
         "src/main/bounded-file-io.ts",
+        "src/main/clone-file-exclusive.ts",
         "src/main/file-io-pacing.ts",
         "src/main/raster-image-safety.ts",
         "src/main/resource-budget.ts"
@@ -10758,6 +10759,7 @@
       "sourceLayers": {
         "src/main/resource-budget-policy.ts": "policy",
         "src/main/bounded-file-io.ts": "host-infrastructure",
+        "src/main/clone-file-exclusive.ts": "host-infrastructure",
         "src/main/file-io-pacing.ts": "host-infrastructure",
         "src/main/raster-image-safety.ts": "policy",
         "src/main/resource-budget.ts": "host-infrastructure"
@@ -10773,6 +10775,7 @@
         "src/main/host-layer-dependencies.architecture.test.ts"
       ],
       "externalImports": [
+        "@aipoch/safe-file-publisher-native",
         "node:async_hooks",
         "node:crypto",
         "node:fs",
