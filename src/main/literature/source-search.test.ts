@@ -6,7 +6,10 @@ import { LiteratureSourceSearch } from './source-search'
 import { connectorPubmedSearchProvider } from '../connectors/pubmed-search-provider'
 import { createManualPubmedTransport } from '../composition/research-sources'
 import { ConnectorService } from '../connectors/service'
-import { literatureSourceSearchRequestSchema } from '../../shared/literature-source-search'
+import {
+  literatureSourceSearchRequestSchema,
+  literatureSourceSearchResultSchema
+} from '../../shared/literature-source-search'
 import { createApplicationCommandRouter } from '../application-command-router'
 import {
   createCallerContext,
@@ -385,8 +388,48 @@ it('keeps search order, omits missing/invalid/foreign metadata, and advances by 
   })
   expect(result.items.map((item) => item.title)).toEqual(['Paper 2', 'Paper 1'])
   expect(result.omittedPmids).toEqual(['3', '4'])
+  expect(result).not.toHaveProperty('unsupportedBookPmids')
   expect(result.nextOffset).toBe(5)
   expect(call.mock.calls[1][2]).toEqual({ pmids: ['2', '1', '3', '4'] })
+})
+
+it('preserves unsupported book diagnostics through Connector hydration and the public result contract', async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+    const url = new URL(String(input))
+    if (url.pathname.endsWith('esearch.fcgi')) {
+      return Response.json({ esearchresult: { count: '4', idlist: ['2', '1', '3', '4'] } })
+    }
+    expect(url.searchParams.get('id')).toBe('2,1,3,4')
+    return new Response(`<PubmedArticleSet>
+      <PubmedArticle><MedlineCitation><PMID>1</PMID><Article>
+        <ArticleTitle>Journal article</ArticleTitle>
+      </Article></MedlineCitation></PubmedArticle>
+      <PubmedBookArticle><BookDocument><PMID>2</PMID>
+        <Book><BookTitle>A book</BookTitle></Book>
+      </BookDocument></PubmedBookArticle>
+      <PubmedBookArticle><BookDocument><PMID>4</PMID>
+        <Book><BookTitle>A book</BookTitle></Book><ArticleTitle>A chapter</ArticleTitle>
+      </BookDocument></PubmedBookArticle>
+    </PubmedArticleSet>`)
+  })
+  const connectors = new ConnectorService({
+    registry: createConnectorRegistry(PUBMED_TOOLS),
+    engine: new ParserEngine({ fetchImpl, retries: 0 }),
+    getConnectors: () => ({ enabledIds: [], autoAllowIds: ['pubmed'] }),
+    resolveApiKey: () => undefined
+  })
+  const result = await new LiteratureSourceSearch(connectorPubmedSearchProvider(connectors)).run({
+    source: 'pubmed',
+    query: 'test'
+  })
+  expect(result.items.map((item) => item.title)).toEqual(['Journal article'])
+  expect(result.omittedPmids).toEqual(['2', '3', '4'])
+  expect(result.unsupportedBookPmids).toEqual(['2', '4'])
+  expect(result.nextOffset).toBeNull()
+  expect(literatureSourceSearchResultSchema.parse(result)).toEqual(result)
+  const legacyResult = { ...result }
+  delete legacyResult.unsupportedBookPmids
+  expect(literatureSourceSearchResultSchema.parse(legacyResult)).toEqual(legacyResult)
 })
 
 it.each([

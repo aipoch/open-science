@@ -1746,6 +1746,8 @@ export class OpenScienceClient {
     nextOffset: number | null
     items: Record<string, unknown>[]
     omittedPmids: string[]
+    /** Subset of omittedPmids identified as unsupported PubMed book or chapter records. */
+    unsupportedBookPmids?: string[]
     unmatchedTerms?: string[]
   }>
   /** Resolves a DOI, pmid:, pmcid: or arxiv: identifier through the service without saving it. */

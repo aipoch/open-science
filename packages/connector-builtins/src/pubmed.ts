@@ -425,7 +425,7 @@ export const PUBMED_TOOLS: ToolDescriptor[] = [
     },
     required: ['pmids'],
     returns:
-      '`{ "articles": [ { "identifiers": {"pmid","pmc"?,"doi"?}, "title", "abstract", "doi"?, "journal": {"title","iso_abbreviation"}, "authors": [{"last_name"?,"fore_name"?,"initials"?,"collective_name"?,"affiliations":[str]}], "publication_date": {"year"?,"month"?,"day"?,"medline_date"?}, "mesh_terms": [str], "article_types": [str], "language", "citation": {"volume"?,"issue"?,"pages"?} } ], "count": int, "important_legal_notice": str }` — one article per requested PMID present in PubMed (input order).',
+      '`{ "articles": [ { "identifiers": {"pmid","pmc"?,"doi"?}, "title", "abstract", "doi"?, "journal": {"title","iso_abbreviation"}, "authors": [{"last_name"?,"fore_name"?,"initials"?,"collective_name"?,"affiliations":[str]}], "publication_date": {"year"?,"month"?,"day"?,"medline_date"?}, "mesh_terms": [str], "article_types": [str], "language", "citation": {"volume"?,"issue"?,"pages"?} } ], "count": int, "unsupportedBookPmids"?: [str], "important_legal_notice": str }` — one supported article per requested PMID present in PubMed (input order). Optional `unsupportedBookPmids` identifies requested book or chapter records omitted from articles; absent records are not included in this diagnostic.',
     exampleArgs: { pmids: ['35486828', '33264437'] },
     run: async (ctx, a) => ({
       ...(await getPubmedArticleMetadata(

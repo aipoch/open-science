@@ -1096,6 +1096,80 @@ it('retries the requested page size and discards the retry after a draft edit', 
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
+it('retains an oversized selection and imports after the user reduces it', async () => {
+  const largeAbstract = 'a'.repeat(17 * 1024 * 1024)
+  api.literature.searchSource.mockResolvedValueOnce(
+    page(['1', '2'].map((id) => ({ ...item(id), abstract: largeAbstract })))
+  )
+  open()
+  await search()
+  select('1')
+  select('2')
+  const previewCalls = api.literature.importRecords.mock.calls.length
+  commit()
+  expect((await screen.findByRole('alert')).textContent).toContain('Select fewer references')
+  expect(api.literature.importRecords).toHaveBeenCalledTimes(previewCalls)
+  expect(screen.getByRole('button', { name: 'Import 2 references' })).toBeTruthy()
+  select('2')
+  commit()
+  await waitFor(() => expect(onImported).toHaveBeenCalledOnce())
+})
+
+it('preserves an overlong query and requires correction before submitting', async () => {
+  open()
+  const query = screen.getByRole<HTMLInputElement>('textbox', { name: 'Search query' })
+  const atLimit = 'a'.repeat(4096)
+  enter(atLimit + ' NOT retracted')
+  expect(query.maxLength).toBe(-1)
+  expect(query.value).toBe(atLimit + ' NOT retracted')
+  expect(query.getAttribute('aria-invalid')).toBe('true')
+  expect(document.getElementById(query.getAttribute('aria-describedby')!)?.textContent).toBe(
+    'Query too long (4110/4096).'
+  )
+  expect(screen.getByRole('button', { name: 'Search' })).toMatchObject({ disabled: true })
+  fireEvent.submit(query.form!)
+  expect(api.literature.searchSource).not.toHaveBeenCalled()
+  enter(atLimit)
+  expect(query.hasAttribute('aria-invalid')).toBe(false)
+  fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+  await screen.findByRole('checkbox', { name: 'Paper 1' })
+  expect(api.literature.searchSource).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ query: atLimit })
+  )
+})
+
+it.each([false, true])(
+  'keeps books separate from retrieval failures (missing record: %s)',
+  async (missing) => {
+    api.literature.searchSource.mockResolvedValueOnce(
+      page([item('1')], {
+        total: missing ? 3 : 2,
+        searchableTotal: missing ? 3 : 2,
+        omittedPmids: missing ? ['2', '3'] : ['2'],
+        unsupportedBookPmids: ['2']
+      })
+    )
+    open()
+    await search()
+    expect(
+      screen.getByText('Books and book chapters in these results cannot be imported yet.')
+    ).toBeTruthy()
+    expect(
+      Boolean(
+        screen.queryByText(
+          'Some records lack the information needed for import or are temporarily unavailable.'
+        )
+      )
+    ).toBe(missing)
+    select()
+    commit()
+    await waitFor(() => expect(onImported).toHaveBeenCalledOnce())
+    expect(api.literature.importRecords).toHaveBeenLastCalledWith(
+      expect.objectContaining({ mode: 'commit', items: [item('1')] })
+    )
+  }
+)
+
 it('allows cancellation during search, cancels the request, and ignores its late result', async () => {
   const pending = deferred<LiteratureSourceSearchResult>()
   api.literature.searchSource.mockReturnValueOnce(pending.promise)
@@ -1135,7 +1209,9 @@ it('shows a true empty result and the provider access limit without offering an 
   ).not.toBeNull()
   expect(screen.getByRole('button', { name: 'Next page' }).hasAttribute('disabled')).toBe(true)
   expect(
-    screen.getByText('Some PubMed records could not be retrieved. Try the search again.')
+    screen.getByText(
+      'Some records lack the information needed for import or are temporarily unavailable.'
+    )
   ).not.toBeNull()
   expect(screen.getByRole('heading', { name: '12000 matching references' })).toBeTruthy()
   expect(screen.getByText('Showing 9981–9999 of 9999')).toBeTruthy()

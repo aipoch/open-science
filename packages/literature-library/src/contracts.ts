@@ -688,7 +688,7 @@ function recordImportJsonValue(
 
 // Apply one UTF-8 source-size budget to both source kinds. Count records incrementally so an
 // oversized batch never needs a second, combined JSON string in memory.
-const withinRecordImportByteLimit = (source: string | LiteratureItemInput[]): boolean => {
+export const withinRecordImportByteLimit = (source: string | LiteratureItemInput[]): boolean => {
   const encoder = new TextEncoder()
   if (typeof source === 'string')
     return encoder.encode(source).byteLength <= LITERATURE_RECORD_IMPORT_MAX_BYTES

@@ -177,6 +177,26 @@ describe('PubMed data access without Connector dispatch', () => {
     expect(requested.searchParams.get('id')).toBe('2,absent,1')
     expect(requested.searchParams.get('email')).toBe('reader@example.org')
     expect(result).not.toHaveProperty('important_legal_notice')
+    expect(result).not.toHaveProperty('unsupportedBookPmids')
+  })
+
+  it('identifies requested book and chapter PMIDs without treating missing or referenced PMIDs as books', async () => {
+    const http = transport(
+      null,
+      `<PubmedArticleSet>${article('1', 'Journal article')}
+      <PubmedBookArticle><BookDocument><PMID>2</PMID>
+        <Sections><Section><ReferenceList><Reference><PMID>3</PMID></Reference></ReferenceList></Section></Sections>
+      </BookDocument></PubmedBookArticle>
+      <PubmedBookArticle><BookDocument><PMID>4</PMID></BookDocument></PubmedBookArticle>
+      <PubmedBookArticle><BookDocument><PMID>999</PMID></BookDocument></PubmedBookArticle>
+      </PubmedArticleSet>`
+    )
+    const result = await getPubmedArticleMetadata(http, { pmids: ['4', '1', '2', '3', '4'] })
+    expect(result.articles.map((record) => record.identifiers)).toEqual([
+      { pmid: '1', doi: '10.1000/1' }
+    ])
+    expect(result.count).toBe(1)
+    expect(result.unsupportedBookPmids).toEqual(['4', '2'])
   })
 
   it('preserves transport cancellation identity for both operations', async () => {
@@ -233,6 +253,22 @@ describe('PubMed source page aggregation', () => {
       unmatchedTerms: ['missing']
     })
     expect(result.articles.map((entry) => entry.title)).toEqual(['Paper 2', 'Paper 1'])
+    expect(result).not.toHaveProperty('unsupportedBookPmids')
+  })
+
+  it('reports only omitted page PMIDs as unsupported books in search order', async () => {
+    const provider = {
+      searchArticles: vi.fn().mockResolvedValue(page(['4', '1', '2', '3', '4'], 10)),
+      getArticleMetadata: vi.fn().mockResolvedValue({
+        articles: [record('1')],
+        unsupportedBookPmids: ['2', '999', '1', '4', '2']
+      })
+    }
+    const result = await searchPubmedSource(provider, { query: 'gene' })
+    expect(result.articles.map((entry) => entry.identifiers.pmid)).toEqual(['1'])
+    expect(result.omittedPmids).toEqual(['4', '2', '3'])
+    expect(result.unsupportedBookPmids).toEqual(['4', '2'])
+    expect(result.nextOffset).toBe(5)
   })
 
   it('caps the final page at the accessible boundary even with a larger upstream total', async () => {

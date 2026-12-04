@@ -102,6 +102,7 @@ export class LiteratureSourceSearch {
       offset: page.offset,
       nextOffset: page.nextOffset,
       ...(page.unmatchedTerms ? { unmatchedTerms: page.unmatchedTerms } : {}),
+      ...(page.unsupportedBookPmids ? { unsupportedBookPmids: page.unsupportedBookPmids } : {}),
       items,
       omittedPmids
     }

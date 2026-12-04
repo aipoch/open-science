@@ -13,12 +13,14 @@ import {
 import type { LiteratureItemInput } from '@aipoch/literature-library/item'
 import {
   LITERATURE_IMPORT_TRASHED_MATCH,
+  withinRecordImportByteLimit,
   type LiteratureRecordImportEntry,
   type LiteratureRecordImportReceipt
 } from '@aipoch/literature-library/contracts'
 import { LITERATURE_RECORD_IMPORT_MAX_RECORDS } from '@aipoch/literature-citations/contracts'
 import {
   LITERATURE_SEARCH_SOURCES,
+  LITERATURE_SOURCE_QUERY_MAX_LENGTH,
   type LiteratureSourceSearchResult
 } from '../../../../../shared/literature-source-search'
 import { parseApplicationCommandError } from '../../../../../shared/application-command-contract'
@@ -208,6 +210,8 @@ export function LiteratureSourceSearchDialog({
   const id = useId()
   const [source, setSource] = useState<Source>('pubmed')
   const [query, setQuery] = useState('')
+  const queryLength = query.trim().length
+  const queryTooLong = queryLength > LITERATURE_SOURCE_QUERY_MAX_LENGTH
   const [limit, setLimit] = useState<number>(pageSizes[0])
   const [page, setPage] = useState<SearchPage>()
   const [selected, setSelected] = useState(new Map<string, LiteratureItemInput>())
@@ -330,7 +334,7 @@ export function LiteratureSourceSearchDialog({
     location: SearchFailure['location'] = 'form'
   ): Promise<void> => {
     if (closed.current || importingRef.current || linking.current.size || requestId.current) return
-    if (!searchQuery) {
+    if (!searchQuery || searchQuery.length > LITERATURE_SOURCE_QUERY_MAX_LENGTH) {
       queryRef.current?.focus()
       return
     }
@@ -556,6 +560,14 @@ export function LiteratureSourceSearchDialog({
     try {
       if (!receipt) {
         const items = [...selected.values()]
+        if (!withinRecordImportByteLimit(items)) {
+          setError({
+            message: t(
+              'The selected references are too large to import together. Select fewer references and import them in batches.'
+            )
+          })
+          return
+        }
         if (!(await refreshSelectedStatuses(items))) return
         try {
           const result = await api.literature.importRecords({
@@ -926,7 +938,8 @@ export function LiteratureSourceSearchDialog({
                 ref={queryRef}
                 id={`${id}-query`}
                 autoFocus
-                maxLength={4096}
+                aria-invalid={queryTooLong || undefined}
+                aria-describedby={queryTooLong ? `${id}-query-length` : undefined}
                 value={query}
                 placeholder={t('e.g., sleep AND cognition')}
                 onChange={(event) => {
@@ -939,7 +952,7 @@ export function LiteratureSourceSearchDialog({
               type="submit"
               variant="outline"
               className="min-w-20"
-              disabled={searching || !query.trim()}
+              disabled={searching || !queryLength || queryTooLong}
               aria-busy={searching}
             >
               {searching ? (
@@ -952,6 +965,18 @@ export function LiteratureSourceSearchDialog({
               )}
               {searching ? t('Searching…') : t('Search')}
             </Button>
+            {queryTooLong && (
+              <p
+                id={`${id}-query-length`}
+                role="status"
+                className="col-span-full text-xs text-destructive"
+              >
+                {t('Query too long ({{length}}/{{limit}}).', {
+                  length: queryLength,
+                  limit: LITERATURE_SOURCE_QUERY_MAX_LENGTH
+                })}
+              </p>
+            )}
           </form>
         </fieldset>
       </div>
@@ -1083,11 +1108,18 @@ export function LiteratureSourceSearchDialog({
                 })}
               />
             ) : null}
-            {page.omittedPmids.length ? (
+            {page.unsupportedBookPmids?.length ? (
+              <p role="status" className="text-sm text-muted-foreground">
+                {t('Books and book chapters in these results cannot be imported yet.')}
+              </p>
+            ) : null}
+            {page.omittedPmids.some((pmid) => !page.unsupportedBookPmids?.includes(pmid)) ? (
               <LiteratureErrorNotice
                 level="warning"
                 role="status"
-                title={t('Some PubMed records could not be retrieved. Try the search again.')}
+                title={t(
+                  'Some records lack the information needed for import or are temporarily unavailable.'
+                )}
               />
             ) : null}
             {page.total > page.searchableTotal ? (

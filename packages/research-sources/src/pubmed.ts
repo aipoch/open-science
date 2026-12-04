@@ -335,8 +335,7 @@ const articleFromXml = (articleEl: Element): Json => {
 }
 
 // Split a PubmedArticleSet into per-PMID <PubmedArticle> elements keyed by PMID.
-const articlesByPmid = (xml: string): Record<string, Element> => {
-  const root = parseXml(xml)
+const articlesByPmid = (root: Element): Record<string, Element> => {
   const out: Record<string, Element> = {}
   for (const child of childEls(root, 'PubmedArticle')) {
     const pmid = (child.getElementsByTagName('PMID')[0]?.textContent ?? '').trim()
@@ -406,7 +405,7 @@ async function articleMetadata(
   transport: PubmedTransport,
   options: { pmids: readonly string[] },
   credentials: PubmedCredentials
-): Promise<{ articles: Json[]; count: number }> {
+): Promise<{ articles: Json[]; count: number; unsupportedBookPmids?: string[] }> {
   const pmids = options.pmids
   if (pmids.length === 0) return { articles: [], count: 0 }
   const url = pubmedEutilsUrl(
@@ -414,9 +413,23 @@ async function articleMetadata(
     'efetch.fcgi',
     `db=pubmed&retmode=xml&id=${encodeURIComponent(pmids.join(','))}`
   )
-  const byPmid = articlesByPmid(await transport.fetchText(url))
+  const root = parseXml(await transport.fetchText(url))
+  const byPmid = articlesByPmid(root)
+  // Book and chapter records use a different metadata shape and cannot be imported as articles.
+  const bookPmids = new Set(
+    childEls(root, 'PubmedBookArticle')
+      .map((book) => text(pathFirst(book, ['BookDocument', 'PMID'])))
+      .filter((pmid): pmid is string => pmid !== null && /^\d+$/u.test(pmid))
+  )
+  const unsupportedBookPmids = [...new Set(pmids)].filter(
+    (pmid) => bookPmids.has(pmid) && !byPmid[pmid]
+  )
   const articles = pmids.filter((p) => byPmid[p]).map((p) => articleFromXml(byPmid[p]))
-  return { articles, count: articles.length }
+  return {
+    articles,
+    count: articles.length,
+    ...(unsupportedBookPmids.length ? { unsupportedBookPmids } : {})
+  }
 }
 
 /** Each invocation receives only the credentials belonging to this source. */
@@ -436,7 +449,7 @@ export function getPubmedArticleMetadata(
   transport: PubmedTransport,
   options: { pmids: readonly string[] },
   credentials: PubmedCredentials = {}
-): Promise<{ articles: Json[]; count: number }> {
+): Promise<{ articles: Json[]; count: number; unsupportedBookPmids?: string[] }> {
   return withSourceErrors(
     'pubmed',
     () => articleMetadata(transport, options, credentials),
@@ -491,6 +504,7 @@ export interface PubmedSourceSearchResult {
   unmatchedTerms?: string[]
   articles: PubmedArticle[]
   omittedPmids: string[]
+  unsupportedBookPmids?: string[]
 }
 
 const sourceSearchOptionsSchema = z.object({
@@ -542,10 +556,16 @@ export async function searchPubmedSource(
   }
   const pmids = [...new Set(page.pmids)]
   const byPmid = new Map<string, PubmedArticle>()
+  let unsupportedBookPmids: string[] = []
   if (pmids.length > 0) {
     const rawMetadata = await provider.getArticleMetadata({ pmids }, signal)
     signal?.throwIfAborted()
-    const metadata = z.object({ articles: z.array(z.unknown()).max(50) }).safeParse(rawMetadata)
+    const metadata = z
+      .object({
+        articles: z.array(z.unknown()).max(50),
+        unsupportedBookPmids: z.array(z.string().regex(/^\d+$/u)).max(50).optional()
+      })
+      .safeParse(rawMetadata)
     if (!metadata.success) throw new ResearchSourceError('pubmed', 'invalid_response')
     const expected = new Set(pmids)
     for (const raw of metadata.data.articles) {
@@ -558,6 +578,8 @@ export async function searchPubmedSource(
         byPmid.set(article.data.identifiers.pmid, article.data)
       }
     }
+    const books = new Set(metadata.data.unsupportedBookPmids)
+    unsupportedBookPmids = pmids.filter((pmid) => books.has(pmid) && !byPmid.has(pmid))
   }
   const consumed = offset + page.pmids.length
   return {
@@ -568,6 +590,7 @@ export async function searchPubmedSource(
     nextOffset: consumed < searchableTotal && page.pmids.length > 0 ? consumed : null,
     ...(page.unmatched_terms?.length ? { unmatchedTerms: page.unmatched_terms } : {}),
     articles: pmids.flatMap((pmid) => (byPmid.has(pmid) ? [byPmid.get(pmid)!] : [])),
-    omittedPmids: pmids.filter((pmid) => !byPmid.has(pmid))
+    omittedPmids: pmids.filter((pmid) => !byPmid.has(pmid)),
+    ...(unsupportedBookPmids.length ? { unsupportedBookPmids } : {})
   }
 }
