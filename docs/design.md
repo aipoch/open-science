@@ -479,11 +479,13 @@ inside `SplitButton`. Labels arrive translated from the caller.
 
 For composition and caller responsibilities, see [PopoverPanel in the component guide](components.md#popoverpanel).
 
-The panel uses borderless surfaces and a shadow in both themes. The standard layout’s arrow follows collision flips
-on all four sides. Group bottom actions in the full-width, subtly tinted footer and use
+The panel uses borderless surfaces and a shadow in both themes. The arrow follows the final placement
+and matches the surface it touches, including the footer when a side panel shifts near a window edge.
+Group bottom actions in the full-width, subtly tinted footer and use
 `Button size="xs"` for commands. Keep row-specific controls beside the item they act on.
-Notebook network settings use this layout
-to confirm address removal and access revocation.
+When a scrollable list has an active editor, keep its save errors visible and let keyboard users move
+directly between that editor and its footer actions. Notebook network settings use this layout to
+confirm address removal and access revocation.
 
 ### Shared context menus
 

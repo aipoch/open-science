@@ -14,6 +14,39 @@ export const popoverPanelSurfaceClassName =
   '[--popover-panel-actions:color-mix(in_srgb,var(--muted)_32%,var(--popover-panel-surface))] dark:[--popover-panel-actions:color-mix(in_srgb,var(--popover-panel-surface)_95%,var(--popover-foreground))] ' +
   'shadow-[0_2px_5px_rgb(27_30_26/0.08),0_8px_24px_-5px_rgb(27_30_26/0.18)] dark:shadow-[0_3px_7px_rgb(0_0_0/0.42),0_12px_26px_-6px_rgb(0_0_0/0.55)]'
 
+function observeArrowContact(arrow: SVGSVGElement | null): void | (() => void) {
+  const positioner = arrow?.parentElement
+  const panel = positioner?.closest<HTMLElement>('[data-popover-panel]')
+  const footer = panel?.querySelector(':scope > [data-slot="popover-panel-footer"]')
+  if (!arrow || !positioner || !panel || !footer) return
+
+  const updateSeam = (): void => {
+    const side = panel.dataset.side
+    if (side !== 'left' && side !== 'right') return
+
+    const { top, height } = arrow.getBoundingClientRect()
+    if (height === 0) return
+    const bodyShare = (footer.getBoundingClientRect().top - top) / height
+    const seam = `${Math.min(1, Math.max(0, bodyShare)) * 100}%`
+    arrow.style.setProperty('--popover-panel-arrow-seam', seam)
+  }
+
+  // Radix writes the collision-adjusted offset to the arrow wrapper. The CSS
+  // gradient only needs the seam in the rotated arrow's coordinate space.
+  const placement = new MutationObserver(updateSeam)
+  placement.observe(positioner, { attributeFilter: ['style'] })
+  placement.observe(panel, { attributeFilter: ['data-side'] })
+  const resize = new ResizeObserver(updateSeam)
+  resize.observe(panel)
+  resize.observe(footer)
+  updateSeam()
+
+  return () => {
+    placement.disconnect()
+    resize.disconnect()
+  }
+}
+
 function PopoverPanelFooter({
   children,
   className
@@ -102,7 +135,8 @@ function PopoverPanel({
             ? 'p-2'
             : 'flex w-[328px] max-h-(--radix-popover-content-available-height) flex-col',
           '[--popover-panel-arrow:var(--popover-panel-surface)]',
-          hasFooter && 'data-[side=top]:[--popover-panel-arrow:var(--popover-panel-actions)]',
+          hasFooter &&
+            '[--popover-panel-arrow-direction:initial] data-[side=top]:[--popover-panel-arrow:var(--popover-panel-actions)] data-[side=left]:[--popover-panel-arrow-direction:to_left] data-[side=right]:[--popover-panel-arrow-direction:to_right]',
           className
         )}
       >
@@ -121,10 +155,15 @@ function PopoverPanel({
             )}
             {arrow && (
               <PopoverPrimitive.Arrow
+                ref={hasFooter ? observeArrowContact : undefined}
                 aria-hidden="true"
                 width={12}
                 height={panelArrowHeight}
-                className="fill-(--popover-panel-arrow)"
+                className={
+                  hasFooter
+                    ? 'fill-transparent bg-(--popover-panel-arrow) bg-[linear-gradient(var(--popover-panel-arrow-direction),var(--popover-panel-surface)_var(--popover-panel-arrow-seam,100%),var(--popover-panel-actions)_0)] [clip-path:polygon(0_0,100%_0,50%_100%)]'
+                    : 'fill-(--popover-panel-arrow)'
+                }
               />
             )}
           </>

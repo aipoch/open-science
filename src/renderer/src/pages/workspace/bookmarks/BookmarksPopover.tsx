@@ -1,7 +1,8 @@
 import { Bookmark as BookmarkIcon, Loader2, ArrowUpRight, Pencil, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
@@ -33,6 +34,50 @@ const sourceLabel = (bookmark: Bookmark, agentMessage: string, sessionItem: stri
   return source.kind === 'agent-message' ? agentMessage : sessionItem
 }
 
+const keepBookmarkEditTabOrder = (
+  event: React.KeyboardEvent<HTMLDivElement>,
+  note: HTMLTextAreaElement | null,
+  cancel: HTMLButtonElement | null
+): void => {
+  const { currentTarget, target } = event
+  if (
+    event.key !== 'Tab' ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.nativeEvent.isComposing ||
+    !(target instanceof HTMLElement) ||
+    !note ||
+    note.disabled ||
+    !cancel
+  ) {
+    return
+  }
+
+  const controls = Array.from(
+    currentTarget.querySelectorAll<HTMLElement>('button:enabled, textarea:enabled')
+  )
+  const noteIndex = controls.indexOf(note)
+  const cancelIndex = controls.indexOf(cancel)
+  if (!controls.includes(target) || noteIndex < 0 || cancelIndex <= noteIndex + 1) return
+
+  // The fixed footer comes last in the DOM, while its actions follow the active note in tab order.
+  const editOrder = [
+    ...controls.slice(0, noteIndex + 1),
+    ...controls.slice(cancelIndex),
+    ...controls.slice(noteIndex + 1, cancelIndex)
+  ]
+  const direction = event.shiftKey ? -1 : 1
+  const nextControl = (order: HTMLElement[]): HTMLElement =>
+    order[(order.indexOf(target) + direction + order.length) % order.length]
+  const next = nextControl(editOrder)
+  if (next === nextControl(controls)) return
+
+  event.preventDefault()
+  event.stopPropagation()
+  next.focus()
+}
+
 const BookmarksPopover = (): React.JSX.Element | null => {
   const { t } = useTranslation()
   const { available, bookmarks, total, loading, loadError, retryLoad, updateNote, remove } =
@@ -41,9 +86,14 @@ const BookmarksPopover = (): React.JSX.Element | null => {
   const [editingNote, setEditingNote] = useState('')
   const [pendingId, setPendingId] = useState<string>()
   const [operationError, setOperationError] = useState<string>()
+  const noteRef = useRef<HTMLTextAreaElement>(null)
+  const cancelRef = useRef<HTMLButtonElement>(null)
+  const isEditing =
+    editingId !== undefined && bookmarks.some((bookmark) => bookmark.id === editingId)
+  const isSaving = isEditing && pendingId === editingId
 
   const saveNote = async (): Promise<void> => {
-    if (!editingId) return
+    if (!editingId || isSaving) return
     setPendingId(editingId)
     setOperationError(undefined)
     try {
@@ -126,25 +176,43 @@ const BookmarksPopover = (): React.JSX.Element | null => {
         collisionPadding={12}
         className="z-modal w-[410px] max-w-[calc(100vw-24px)]"
         bodyClassName="max-h-[21rem] overscroll-contain p-1.5"
+        onKeyDownCapture={(event) =>
+          keepBookmarkEditTabOrder(event, noteRef.current, cancelRef.current)
+        }
         footer={
-          editingId !== undefined && bookmarks.some((bookmark) => bookmark.id === editingId) ? (
+          operationError || isEditing ? (
             <>
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                onClick={() => setEditingId(undefined)}
-              >
-                {t('Cancel')}
-              </Button>
-              <Button
-                type="button"
-                size="xs"
-                disabled={pendingId === editingId}
-                onClick={() => void saveNote()}
-              >
-                {t('Save')}
-              </Button>
+              {operationError ? (
+                <ErrorNotice
+                  inline
+                  level="error"
+                  role="alert"
+                  className="w-full text-xs"
+                  description={operationError}
+                />
+              ) : null}
+              {isEditing ? (
+                <>
+                  <Button
+                    ref={cancelRef}
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => setEditingId(undefined)}
+                  >
+                    {t('Cancel')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    aria-disabled={isSaving || undefined}
+                    className="aria-disabled:pointer-events-none aria-disabled:opacity-50"
+                    onClick={() => void saveNote()}
+                  >
+                    {t('Save')}
+                  </Button>
+                </>
+              ) : null}
             </>
           ) : undefined
         }
@@ -245,6 +313,7 @@ const BookmarksPopover = (): React.JSX.Element | null => {
                     {editingId === bookmark.id ? (
                       <div className="ml-5 mt-1 pb-1">
                         <Textarea
+                          ref={noteRef}
                           aria-label={t('Bookmark note')}
                           className="min-h-[60px] resize-none rounded-md px-2 py-1.5 text-xs md:text-xs"
                           autoFocus
@@ -259,11 +328,6 @@ const BookmarksPopover = (): React.JSX.Element | null => {
                 )
               })}
             </ol>
-          ) : null}
-          {operationError ? (
-            <p role="alert" className="mt-2 px-1 text-xs text-destructive">
-              {operationError}
-            </p>
           ) : null}
         </section>
       </PopoverPanel>
