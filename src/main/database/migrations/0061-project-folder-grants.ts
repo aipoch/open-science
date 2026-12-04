@@ -1,5 +1,5 @@
 // Legacy rows have no owner. Expire them before accepting project-scoped grants.
-export const projectFolderGrantsMigration = {
+const projectFolderGrantsMigration = {
   id: '0061_project_folder_grants',
   statements: [
     'DROP TABLE "GrantedLocalRoot"',
@@ -18,3 +18,5 @@ export const projectFolderGrantsMigration = {
   ],
   verifiers: [{ kind: 'column-exists', version: 1, table: 'GrantedLocalRoot', column: 'projectId' }]
 } as const
+
+export { projectFolderGrantsMigration }
