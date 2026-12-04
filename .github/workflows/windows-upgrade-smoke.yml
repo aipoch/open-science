@@ -87,22 +87,54 @@ jobs:
           }
           if ($certificationExit) { exit $certificationExit }
 
-      - name: Upgrade and roll back the same project in the same profile
+      - name: Start the signed updater certification
         if: ${{ !inputs.candidate_install_only }}
         shell: pwsh
         env:
           ABA_PROJECT_READBACK: '1'
           OPEN_SCIENCE_E2E_STORAGE_ROOT: ${{ runner.temp }}\open-science-updater-aba
         run: |
-          $observer = Start-Process pwsh -ArgumentList '-NoProfile','-File','scripts/windows-aba-install-observer.ps1' -WindowStyle Hidden -PassThru
+          Start-Process pwsh -ArgumentList '-NoProfile','-File','scripts/windows-aba-install-observer.ps1' -WindowStyle Hidden
+          $process = Start-Process pwsh -ArgumentList '-NoProfile','-File','scripts/windows-aba-certification-process.ps1' -WindowStyle Hidden -PassThru
+          $process.Id | Set-Content cert.pid
+          $null = $process.WaitForExit(150000)
+
+      - name: Save progress before waiting for completion
+        if: ${{ !inputs.candidate_install_only }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-aba-progress
+          path: |
+            cert.stdout
+            cert.stderr
+            aba.json
+            aba-install-observer.jsonl
+            project-readback.json
+          retention-days: 7
+
+      - name: Verify the updater result and three readbacks
+        if: ${{ !inputs.candidate_install_only }}
+        timeout-minutes: 14
+        shell: pwsh
+        run: |
+          $code = $null
           try {
-            node scripts/windows-updater-certification.mjs --current-dir current --previous-dir previous --rollback --output aba.json
-            $certificationExit = $LASTEXITCODE
+            if (Test-Path cert.exit) {
+              $code = [int](Get-Content cert.exit)
+            } else {
+              $process = Get-Process -Id ([int](Get-Content cert.pid)) -ErrorAction SilentlyContinue
+              if ($process) {
+                if (!$process.WaitForExit(690000)) { throw 'The updater certification process exceeded its diagnosis budget' }
+                $code = $process.ExitCode
+              }
+            }
           } finally {
             New-Item aba-finished.marker -ItemType File -Force | Out-Null
-            $null = $observer.WaitForExit(30000)
+            Get-Content cert.stdout -Tail 35
+            Get-Content cert.stderr -Tail 20
           }
-          if ($certificationExit) { exit $certificationExit }
+          if (Test-Path cert.exit) { $code = [int](Get-Content cert.exit) }
+          if ($code -ne 0) { throw "Updater process exit could not be verified as zero: $code" }
           $result = Get-Content aba.json -Raw | ConvertFrom-Json
           $reads = @(Get-Content project-readback.json -Raw | ConvertFrom-Json)
           if ($result.installedVersionVerified -cne '1.4.2' -or !$result.rollback.healthy -or $result.rollback.version -cne '1.4.1' -or $reads.Count -ne 3 -or $reads[2].phase -cne 'rollback') { throw 'Incomplete Windows ABA readback' }
@@ -115,6 +147,9 @@ jobs:
           path: |
             aba.json
             aba-install-observer.jsonl
+            cert.stdout
+            cert.stderr
+            aba.json.application.log
             candidate-package-layout.json
             signing-manifest.json
             project-readback.json
