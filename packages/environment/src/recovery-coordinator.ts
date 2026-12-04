@@ -13,7 +13,11 @@ import {
   type RuntimeOperationRecord
 } from './operation-journal'
 import { micromambaCacheLockKey } from './micromamba-cache'
-import { pruneStalePackArchives } from './pack-content'
+import {
+  pruneCurrentPackArchives,
+  pruneStalePackArchives,
+  type PackArchiveRemoval
+} from './pack-content'
 import {
   publishRecoveredMicromambaArchives,
   type WorkingCacheFinalizationTarget
@@ -65,6 +69,7 @@ export type NotebookRecoverySnapshot = {
 }
 
 export type NotebookRecoveryCoordinatorDeps = {
+  packArchiveRemoval?: PackArchiveRemoval
   verifyExecutable: (bin: string, options: VerifyExecutableOptions) => Promise<void>
   finalizeWorkingCache?: (
     runtimeRoot: string,
@@ -516,7 +521,29 @@ export class NotebookRecoveryCoordinator {
       nextStartupBlockedRuntimeIds.size === 0 &&
       !recoveryIncomplete
     ) {
-      await this.deps.finalizeWorkingCache?.(this.runtimeRoot, { mode: 'current-candidates' })
+      const finalized = await this.deps.finalizeWorkingCache?.(this.runtimeRoot, {
+        mode: 'current-candidates'
+      })
+      if (
+        finalized !== false &&
+        this.deps.packArchiveRemoval &&
+        retainedState !== 'corrupt' &&
+        retainedState.records.length === 0 &&
+        !this.blockedPrefixes.size &&
+        !this.blockedRuntimeIds.size
+      ) {
+        try {
+          const bytes = await pruneCurrentPackArchives(
+            this.runtimeRoot,
+            this.deps.packArchiveRemoval
+          )
+          if (bytes > 0) log.info('removed verified current runtime pack archives', { bytes })
+        } catch (error) {
+          log.warn('current runtime pack maintenance failed', {
+            error: error instanceof Error ? error.message : String(error)
+          })
+        }
+      }
     }
     if (initialRecovery) await this.cleanupLegacyDefaultPrefixes()
   }

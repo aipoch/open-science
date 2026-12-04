@@ -1,9 +1,15 @@
-import { randomUUID } from 'node:crypto'
-import type { Dirent } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import type { BigIntStats, Dirent } from 'node:fs'
 import { copyFile, lstat, mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 
-import { DEFAULT_BUNDLE_VERSION, DEFAULT_ENV_VERSION, pkgsCache } from './runtime-paths'
+import { createLogger } from '@aipoch/diagnostics/node'
+import {
+  DEFAULT_BUNDLE_VERSION,
+  DEFAULT_ENV_VERSION,
+  pkgsCache,
+  runtimeSubdir
+} from './runtime-paths'
 import { md5File } from './provisioner-runtime'
 import { micromambaCacheLockKey, type MicromambaCache } from './micromamba-cache'
 import { withExclusiveCacheLock } from './pkgs-cache-lock'
@@ -115,6 +121,7 @@ const PACK_ARCHIVE_PATTERN = /\.(conda|tar\.bz2)$/
 const childDirectories = async (dir: string): Promise<string[]> => {
   let entries: Dirent[]
   try {
+    if (!(await lstat(dir)).isDirectory()) return []
     entries = await readdir(dir, { withFileTypes: true })
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
@@ -151,6 +158,25 @@ export const pruneStalePackArchives = async (
   return removed
 }
 
+// Startup reclamation requires the host's identity-checked file publisher.
+export type PackArchiveRemoval = {
+  remove: (
+    root: string,
+    parent: string,
+    name: string,
+    dir: BigIntStats,
+    file: BigIntStats,
+    receipt: string
+  ) => void
+  recover: (root: string, parent: string, receipt: string, dir: BigIntStats, name: string) => void
+}
+
+const packRemovalReceipt = (name: string): string =>
+  '.content-recovery-' +
+  createHash('sha256')
+    .update('runtime-pack/' + name)
+    .digest('hex')
+
 // A pack's archives are only needed until runtime/pkgs holds verified copies: offline relocation
 // restore re-seeds from pkgs, and repair re-fetches its bundle. Delete a pack archive only when a
 // byte-identical pkgs copy is proven present, so pruning can never shrink the local repair source.
@@ -158,20 +184,93 @@ export const pruneStalePackArchives = async (
 export const pruneVerifiedPackArchives = async (
   packDir: string,
   lockPath: string,
-  pkgsPath: string
+  pkgsPath: string,
+  anchored?: { root: string; removal: PackArchiveRemoval }
 ): Promise<number> => {
-  const entries = lockPackages(await readFile(lockPath, 'utf8'))
+  // An already pruned pack contains just metadata. Only operate on regular archive names
+  // enumerated in this directory, even when reading a lock left by an older installation.
+  const parent = await lstat(packDir, { bigint: true })
+  const cache = await lstat(pkgsPath, { bigint: true }).catch(() => undefined)
+  if (
+    !parent.isDirectory() ||
+    !cache?.isDirectory() ||
+    (cache.dev === parent.dev && cache.ino === parent.ino)
+  )
+    return 0
+  const entries = await readdir(packDir, { withFileTypes: true })
+  const archives = new Set(
+    entries
+      .filter((entry) => entry.isFile() && PACK_ARCHIVE_PATTERN.test(entry.name))
+      .map((entry) => entry.name)
+  )
+  const receipts = new Set(
+    entries
+      .filter(
+        (entry) =>
+          anchored && entry.isDirectory() && /^\.content-recovery-[0-9a-f]{64}$/.test(entry.name)
+      )
+      .map((entry) => entry.name)
+  )
+  if ((!archives.size && !receipts.size) || !(await lstat(lockPath)).isFile()) return 0
   let removed = 0
-  for (const entry of entries) {
-    const archive = join(packDir, entry.file)
-    const archiveStat = await lstat(archive).catch(() => undefined)
-    if (!archiveStat?.isFile()) continue
-    const cached = join(pkgsPath, entry.file)
-    const cachedStat = await lstat(cached).catch(() => undefined)
-    if (!cachedStat?.isFile() || cachedStat.size !== archiveStat.size) continue
-    if ((await md5File(archive)).toLowerCase() !== (await md5File(cached)).toLowerCase()) continue
-    await rm(archive, { force: true })
-    removed += archiveStat.size
+  const relativeParent = anchored ? relative(anchored.root, packDir) : ''
+  for (const { file: name, md5 } of lockPackages(await readFile(lockPath, 'utf8'))) {
+    if (!PACK_ARCHIVE_PATTERN.test(name) || /[\\/:]/.test(name) || name.includes('\0')) continue
+    const receipt = anchored ? packRemovalReceipt(name) : ''
+    const recovering = receipts.has(receipt)
+    if (!archives.has(name) && !recovering) continue
+    const cached = join(pkgsPath, name)
+    const cachedStat = await lstat(cached, { bigint: true }).catch(() => undefined)
+    if (!cachedStat?.isFile()) continue
+    const archive = join(packDir, name)
+    const file = await lstat(archive, { bigint: true }).catch(() => undefined)
+    if (!recovering && (!file?.isFile() || cachedStat.size !== file.size)) continue
+    const checksum = md5.toLowerCase()
+    if ((await md5File(cached)) !== checksum) continue
+    if (anchored && recovering) {
+      anchored.removal.recover(anchored.root, relativeParent, receipt, parent, name)
+      continue
+    }
+    if (!file?.isFile() || (await md5File(archive)) !== checksum) continue
+    if (anchored)
+      anchored.removal.remove(anchored.root, relativeParent, name, parent, file, receipt)
+    else await rm(archive, { force: true })
+    if (file.nlink === 1n) removed += Number(file.size)
+  }
+  return removed
+}
+
+// Before new runtime operations are admitted, apply the post-install rule to packs that
+// predate it. Ignore other platforms, staging directories and unrecognized pack layouts.
+export const pruneCurrentPackArchives = async (
+  root: string,
+  removal: PackArchiveRemoval
+): Promise<number> => {
+  const packs = join(root, 'packs')
+  const pkgs = pkgsCache(root)
+  if (!(await lstat(pkgs).catch(() => undefined))?.isDirectory()) return 0
+  const subdir = runtimeSubdir()
+  let removed = 0
+  for (const version of await childDirectories(packs)) {
+    if (version !== String(DEFAULT_ENV_VERSION) && version !== String(DEFAULT_BUNDLE_VERSION))
+      continue
+    const platformDir = join(packs, version, subdir)
+    for (const id of await childDirectories(platformDir)) {
+      if (!/^(?:python|r)-\d+(?:\.\d+)+$/.test(id)) continue
+      const pack = join(platformDir, id)
+      try {
+        removed += await withExclusiveCacheLock(micromambaCacheLockKey(pkgs), () =>
+          pruneVerifiedPackArchives(pack, join(pack, id + '.lock'), pkgs, { root, removal })
+        )
+      } catch (error) {
+        createLogger('notebook:recovery').warn('current runtime pack archives were not pruned', {
+          version,
+          subdir,
+          id,
+          error: error instanceof Error ? error.message : String(error)
+        })
+      }
+    }
   }
   return removed
 }

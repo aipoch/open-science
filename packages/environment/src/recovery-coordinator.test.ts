@@ -1,7 +1,7 @@
 import { verifyExecutable } from './process-test-support'
 import * as filesystem from 'node:fs/promises'
 import * as runtimePaths from './runtime-paths'
-import { existsSync } from 'node:fs'
+import { existsSync, unlinkSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createHash } from 'node:crypto'
@@ -950,6 +950,52 @@ const createRecoveryCoordinator = (
   deps: Partial<import('./recovery-coordinator').NotebookRecoveryCoordinatorDeps> = {}
 ): NotebookRecoveryCoordinator =>
   new NotebookRecoveryCoordinator(root, policy, { verifyExecutable, ...deps })
+
+it('reclaims verified current pack archives only after clean startup recovery', async () => {
+  const root = await createRuntimeRoot()
+  const id = 'python-3.12'
+  const pack = runtimePaths.runtimePackDir(
+    root,
+    runtimePaths.DEFAULT_ENV_VERSION,
+    runtimePaths.runtimeSubdir(),
+    id
+  )
+  const pkgs = runtimePaths.pkgsCache(root)
+  const file = 'archive-1-0.conda'
+  const bytes = 'verified package'
+  const checksum = createHash('md5').update(bytes).digest('hex')
+  await mkdir(pack, { recursive: true })
+  await mkdir(pkgs, { recursive: true })
+  await writeFile(
+    join(pack, id + '.lock'),
+    `@EXPLICIT\nhttps://host/packages/${file}#${checksum}\n`
+  )
+  await writeFile(join(pack, file), bytes)
+  await writeFile(join(pkgs, file), bytes)
+  const removal = {
+    remove: vi.fn((root: string, parent: string, name: string) =>
+      unlinkSync(join(root, parent, name))
+    ),
+    recover: vi.fn()
+  }
+  const recover = (finalized = true): Promise<void> =>
+    createRecoveryCoordinator(root, undefined, {
+      packArchiveRemoval: removal,
+      finalizeWorkingCache: async () => finalized
+    }).recover()
+  const journal = operationJournalPath(root)
+  await mkdir(dirname(journal), { recursive: true })
+  await writeFile(journal, '{')
+  await recover()
+  expect(existsSync(join(pack, file))).toBe(true)
+  await rm(journal)
+  await recover(false)
+  expect(removal.remove).not.toHaveBeenCalled()
+  await recover()
+  expect(existsSync(join(pack, file))).toBe(false)
+  expect(await filesystem.readFile(join(pkgs, file), 'utf8')).toBe(bytes)
+  expect(existsSync(join(pack, id + '.lock'))).toBe(true)
+})
 
 describe('startup retry of Windows legacy default-prefix cleanup', () => {
   const prepareCommittedShortPython = async (runtimeRoot: string): Promise<string> => {

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -125,20 +125,28 @@ describe('pruneVerifiedPackArchives', () => {
     const pkgsDir = join(root, 'pkgs')
     mkdirSync(packDir, { recursive: true })
     mkdirSync(pkgsDir, { recursive: true })
-    const files = { 'a-1.0-0.conda': 'aaaa', 'b-1.0-0.conda': 'bbbb', 'c-1.0-0.conda': 'cccc' }
+    const files = {
+      'a-1.0-0.conda': 'aaaa',
+      'b-1.0-0.conda': 'bbbb',
+      'c-1.0-0.conda': 'cccc',
+      'd-1.0-0.conda': 'dddd'
+    }
     const lock = ['@EXPLICIT']
     for (const [name, bytes] of Object.entries(files)) {
       writeFileSync(join(packDir, name), bytes)
       lock.push(`https://host/win-64/${name}#${createHash('md5').update(bytes).digest('hex')}`)
     }
     writeFileSync(join(packDir, 'python-3.12.lock'), `${lock.join('\n')}\n`)
-    // a is identical, b is corrupt in pkgs, c never reached pkgs.
+    // Both copies of b agree with each other but not with the lock; c never reached pkgs.
     writeFileSync(join(pkgsDir, 'a-1.0-0.conda'), 'aaaa')
-    writeFileSync(join(pkgsDir, 'b-1.0-0.conda'), 'corrupted')
+    writeFileSync(join(pkgsDir, 'b-1.0-0.conda'), 'xxxx')
+    writeFileSync(join(packDir, 'b-1.0-0.conda'), 'xxxx')
+    linkSync(join(packDir, 'd-1.0-0.conda'), join(pkgsDir, 'd-1.0-0.conda'))
 
     await expect(
       pruneVerifiedPackArchives(packDir, join(packDir, 'python-3.12.lock'), pkgsDir)
     ).resolves.toBe(4)
+    expect(await readFile(join(pkgsDir, 'd-1.0-0.conda'), 'utf8')).toBe('dddd')
 
     expect(readdirSync(packDir).sort()).toEqual([
       'b-1.0-0.conda',

@@ -36,7 +36,11 @@ import type {
 
 import { DEFAULT_MAX_ENV_RELATIVE_PATH, type PackPathBudget } from './bundle-manifest'
 import { withExclusiveCacheLocks, withSharedCacheLocks } from './pkgs-cache-lock'
-import { pruneVerifiedPackArchives, validateAndSeedPackIntoCache } from './pack-content'
+import {
+  pruneVerifiedPackArchives,
+  validateAndSeedPackIntoCache,
+  type PackArchiveRemoval
+} from './pack-content'
 import {
   recoverWindowsMaxPathPackage,
   removeOverBudgetUrlPackages,
@@ -175,6 +179,7 @@ export const BASE_R_PACKAGES: string[] = ['r-base', 'r-jsonlite', 'r-biocmanager
 // Injected dependencies so the orchestration unit-tests without network or real subprocesses
 // (mirrors globalenv.rs::provision_with).
 export type ProvisionerDeps<Context = unknown> = {
+  packArchiveRemoval?: PackArchiveRemoval
   root: string
   mm: string
   channel: string | (() => Promise<string>)
@@ -472,7 +477,14 @@ export class DefaultRuntimeProvisioner<Context = unknown> implements RuntimeProv
     if (!packDir) return
     const pkgs = pkgsCache(this.deps.root)
     await withExclusiveCacheLocks([micromambaCacheLockKey(pkgs, { platform: this.platform })], () =>
-      pruneVerifiedPackArchives(packDir, bundle.lockPath, pkgs)
+      pruneVerifiedPackArchives(
+        packDir,
+        bundle.lockPath,
+        pkgs,
+        this.deps.packArchiveRemoval
+          ? { root: this.deps.root, removal: this.deps.packArchiveRemoval }
+          : undefined
+      )
     ).catch(() => undefined)
   }
 

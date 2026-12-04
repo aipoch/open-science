@@ -4,6 +4,7 @@ import type {
   NotebookMemoryPolicyState,
   NotebookMemoryPolicyStateRequest
 } from '../../shared/notebook-memory'
+import { recoverAnchoredRemoval, removeAnchoredFile } from '../uploads/atomic-no-replace-publisher'
 import { withDataRootWrite } from '../storage/migration-state'
 import {
   forceCloseRetainedInstaller,
@@ -1256,6 +1257,7 @@ class NotebookRuntimeService {
     this.repairPolicy = new NotebookRuntimeRepairPolicy(runtimeRoot)
     this.recoveryCoordinator = new NotebookRecoveryCoordinator(runtimeRoot, this.repairPolicy, {
       ...workingCache,
+      packArchiveRemoval: { remove: removeAnchoredFile, recover: recoverAnchoredRemoval },
       verifyExecutable,
       hasUnreapedKernelProcesses: (environment) => this.hasUnreapedKernelProcesses(environment),
       platform: options.platform

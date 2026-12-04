@@ -2205,6 +2205,7 @@ describe('DefaultRuntimeProvisioner.createNamedEnvironment', () => {
     const root = makeRoot()
     const existing = envPrefix(root, 'existing')
     mkdirSync(join(existing, 'conda-meta'), { recursive: true })
+    mkdirSync(dirname(pythonBin(existing)), { recursive: true })
     writeFileSync(pythonBin(existing), 'x')
     const unconfirmed = envPrefix(root, 'unconfirmed')
     const { deps } = makeNamedEnvDeps(root, {
