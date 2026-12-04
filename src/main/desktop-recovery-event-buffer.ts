@@ -1,8 +1,16 @@
 import { createSessionEventHydrator } from '../shared/session-event-hydrator'
+import { isWebRpcEventChannel } from '../shared/web-rpc-contract'
 import { projectSessionEventPayload } from './session-event-payload'
 import { stringifyRpcJson } from './rpc-json'
 
 type Event = { channel: string; payload: unknown }
+
+const MAX_EVENTS = 2048
+const MAX_BYTES = 16 * 1024 * 1024
+
+// Only catalogued channel names may enter the exported diagnostics.
+const diagnosticChannel = (channel: string): string =>
+  isWebRpcEventChannel(channel) ? channel : 'other'
 
 // Reconciliation retains small invalidations; complete Session objects are loaded only for replay.
 export function createDesktopRecoveryEventBuffer(): {
@@ -15,6 +23,7 @@ export function createDesktopRecoveryEventBuffer(): {
   clear(): void
 } {
   let events: { event: Event; bytes: number }[] = []
+  let resetAt = performance.now()
   let bytes = 0
   let failure: Error | undefined
   let hydrator: ReturnType<typeof createSessionEventHydrator> | undefined
@@ -28,8 +37,31 @@ export function createDesktopRecoveryEventBuffer(): {
         hydrator.receive(projected, size)
         return
       }
-      if (events.length >= 2048 || bytes + size > 16 * 1024 * 1024) {
-        failure = new Error('Desktop recovery event budget exceeded.')
+      const countExceeded = events.length >= MAX_EVENTS
+      const bytesExceeded = bytes + size > MAX_BYTES
+      if (countExceeded || bytesExceeded) {
+        const channels = new Map<string, { count: number; bytes: number }>()
+        for (const entry of events) {
+          const channel = diagnosticChannel(entry.event.channel)
+          const totals = channels.get(channel) ?? { count: 0, bytes: 0 }
+          totals.count++
+          totals.bytes += entry.bytes
+          channels.set(channel, totals)
+        }
+        const metric = bytesExceeded ? 'bytes' : 'count'
+        const topChannels = [...channels].sort((a, b) => b[1][metric] - a[1][metric]).slice(0, 5)
+        failure = Object.assign(new Error('Desktop recovery event budget exceeded.'), {
+          details: JSON.stringify({
+            countExceeded,
+            bytesExceeded,
+            queuedEvents: events.length,
+            queuedBytes: bytes,
+            incomingChannel: diagnosticChannel(event.channel),
+            incomingBytes: size,
+            elapsedSinceResetMs: Math.round(performance.now() - resetAt),
+            topQueuedChannels: Object.fromEntries(topChannels)
+          })
+        })
         throw failure
       }
       bytes += size
@@ -75,6 +107,7 @@ export function createDesktopRecoveryEventBuffer(): {
       }
     },
     clear() {
+      resetAt = performance.now()
       cancelDrain?.()
       hydrator = undefined
       cancelDrain = undefined
