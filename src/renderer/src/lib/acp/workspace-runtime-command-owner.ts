@@ -451,7 +451,7 @@ const dispatchPrompt = (
             currentImages,
             request.parts,
             request.notebookSubmission,
-            trace?.identity
+            ...(trace?.identity ? [trace.identity] : [])
           )
         : currentImages?.length || request.parts?.length
           ? runtime.sendPrompt(...args, referencedSessions, currentImages, request.parts)
