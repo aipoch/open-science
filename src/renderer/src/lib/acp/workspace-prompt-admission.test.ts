@@ -133,7 +133,8 @@ const mainBoundary = (
         saveSession,
         deleteSession,
         saveManifest: vi.fn(async () => undefined),
-        loadOne: async (id: string) => structuredClone(durable.get(id))
+        loadOne: async ({ sessionId }: { sessionId: string }) =>
+          structuredClone(durable.get(sessionId))
       }
     }
   })
@@ -323,6 +324,85 @@ describe('prompt admission across Main preparation and pending binding', () => {
     ).toEqual([finalized])
     expect(finalizeSession).toHaveBeenCalledOnce()
   })
+
+  it.each(['seed', 'prepare-prompt', 'append-user'] as const)(
+    'restores an unsent first prompt after a late %s acknowledgement and retries once',
+    async (phase) => {
+      vi.useFakeTimers()
+      const main = mainBoundary()
+      const agent = runtime()
+      const persisted = vi.fn()
+      const rejected = vi.fn<NonNullable<SendWorkspaceMessageIntent['onPreparationRejected']>>()
+      const entered = gate()
+      const release = gate()
+      let held = false
+      const save = main.saveSession.getMockImplementation()!
+      main.saveSession.mockImplementation(async (session, options) => {
+        const result = await save(session, options)
+        if (
+          !held &&
+          (phase === 'seed' ||
+            options?.conversationCommands?.some((command) => command.kind === phase))
+        ) {
+          held = true
+          entered.resolve()
+          await release.promise
+        }
+        return result
+      })
+      const input = { projectId: 'project', cwd: '/workspace', text: 'Keep this first question' }
+      const lifecycle = { awaitPendingPreparation: true }
+      try {
+        const sending = sendWorkspaceMessage(
+          agent,
+          {
+            ...input,
+            onPreparationRejected: rejected,
+            onMessagePersisted: persisted
+          },
+          lifecycle
+        )
+        await entered.promise
+        await vi.advanceTimersByTimeAsync(14_999)
+        expect(rejected).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(1)
+        expect(await sending).toBeUndefined()
+        expect(rejected).toHaveBeenCalledOnce()
+        const [, sessionId, , messageId] = rejected.mock.calls[0]
+        expect(useWorkspaceOperationErrors.getState().failures[sessionId!]?.reason).toBe(
+          'session/send-storage-timeout'
+        )
+        expect(persisted).not.toHaveBeenCalled()
+        const retry = { ...input, sessionId, messageId, retryStorageTimeout: true }
+        expect(await sendWorkspaceMessage(agent, retry, lifecycle)).toBeUndefined()
+        expect(agent.createSession).toHaveBeenCalledOnce()
+        release.resolve()
+        await vi.waitFor(() =>
+          expect(
+            useWorkspaceOperationErrors.getState().unconfirmedSendStorage[sessionId!]
+          ).toBeUndefined()
+        )
+        expect(agent.sendPrompt).not.toHaveBeenCalled()
+        if (phase !== 'append-user') {
+          expect(main.read()).toBeUndefined()
+          agent.createSession.mockResolvedValueOnce({
+            sessionId: 'retry-session',
+            cwd: input.cwd,
+            frameworkId: 'codex'
+          })
+        }
+        const retried = await sendWorkspaceMessage(agent, retry, lifecycle)
+        expect(retried?.sessionId).toBe(phase === 'append-user' ? 'bound-session' : 'retry-session')
+        expect(main.read(retried!.sessionId)?.messages.map(({ content }) => content)).toEqual([
+          input.text
+        ])
+        expect(agent.sendPrompt).toHaveBeenCalledOnce()
+      } finally {
+        release.resolve()
+        vi.useRealTimers()
+      }
+    }
+  )
 
   it('discards the persisted seed and runtime Session when preparation fails, so a retry adds no ghost', async () => {
     const main = mainBoundary(undefined, true, true)

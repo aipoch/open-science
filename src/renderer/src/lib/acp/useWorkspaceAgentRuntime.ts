@@ -57,7 +57,9 @@ import {
 import {
   resendEditedWorkspaceMessage,
   deleteWorkspaceSession,
+  readWorkspaceSendPreview,
   sendWorkspaceMessage,
+  subscribeWorkspaceSendPreview,
   type ResendEditedMessageInput,
   type SendWorkspaceMessageIntent,
   type SendWorkspaceMessageResult
@@ -150,7 +152,13 @@ const setWorkspacePermissionProfile = async (
   return true
 }
 
+const workspaceSendPreview = {
+  read: readWorkspaceSendPreview,
+  subscribe: subscribeWorkspaceSendPreview
+}
+
 type WorkspaceAgentRuntime = {
+  sendPreview?: typeof workspaceSendPreview
   actionErrorCode?: ReturnType<typeof useAcpRuntime>['actionErrorCode']
   clearActionError: () => void
   actionError: string | null
@@ -359,8 +367,9 @@ const useOwnedWorkspaceAgentRuntime = (
         })
       }
       rememberAdmittedTarget(resolvedInput.sessionId)
-      const pendingPdfContextSelection = resolvedInput.projectId
-        ? usePreviewWorkbenchStore.getState().pendingPdfContextByProject[resolvedInput.projectId]
+      const projectId = resolvedInput.projectId
+      const pendingPdfContextSelection = projectId
+        ? usePreviewWorkbenchStore.getState().pendingPdfContextByProject[projectId]
         : undefined
       return sendWorkspaceMessage(
         runtime,
@@ -381,13 +390,9 @@ const useOwnedWorkspaceAgentRuntime = (
             rememberAdmittedTarget(sessionId)
           },
           onPdfContextLinked: (_sessionId, pdfContext) => {
-            if (!resolvedInput.projectId) return
-            revealLinkedPdfContext(resolvedInput.projectId, pdfContext)
-            clearLinkedPendingPdfContext(
-              resolvedInput.projectId,
-              pendingPdfContextSelection,
-              pdfContext
-            )
+            if (!projectId) return
+            revealLinkedPdfContext(projectId, pdfContext)
+            clearLinkedPendingPdfContext(projectId, pendingPdfContextSelection, pdfContext)
           },
           onSessionSizeLimit
         }
@@ -659,6 +664,7 @@ const useOwnedWorkspaceAgentRuntime = (
   return {
     clearActionError: runtime.clearActionError,
     actionError: runtime.actionError,
+    sendPreview: workspaceSendPreview,
     actionErrorCode: runtime.actionErrorCode,
     isConnecting: runtime.isConnecting,
     pendingPermissions: visiblePendingPermissions,

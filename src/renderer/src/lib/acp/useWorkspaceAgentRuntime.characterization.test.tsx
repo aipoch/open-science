@@ -323,6 +323,7 @@ describe('workspace Agent Runtime hook contract', () => {
       permissionGrants: snapshot.permissionGrants,
       contextUsageBySession: snapshot.contextUsageBySession,
       delegatedWorkUnavailableBySession: {},
+      sendPreview: { read: expect.any(Function), subscribe: expect.any(Function) },
       promptInFlightSessionIds: ['session-1'],
       sendPreparationInFlightSessionIds: [],
       saveAsSkillInFlightSessionIds: [],
