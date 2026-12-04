@@ -9,6 +9,27 @@ const PopoverAnchor = PopoverPrimitive.Anchor
 const PopoverClose = PopoverPrimitive.Close
 const PopoverTrigger = PopoverPrimitive.Trigger
 const panelArrowHeight = 6
+export const popoverPanelSurfaceClassName =
+  'rounded-xl border-0 bg-(--popover-panel-surface) [--popover-panel-surface:var(--popover)] dark:[--popover-panel-surface:var(--bg-400)] ' +
+  '[--popover-panel-actions:color-mix(in_srgb,var(--muted)_32%,var(--popover-panel-surface))] dark:[--popover-panel-actions:color-mix(in_srgb,var(--popover-panel-surface)_95%,var(--popover-foreground))] ' +
+  'shadow-[0_2px_5px_rgb(27_30_26/0.08),0_8px_24px_-5px_rgb(27_30_26/0.18)] dark:shadow-[0_3px_7px_rgb(0_0_0/0.42),0_12px_26px_-6px_rgb(0_0_0/0.55)]'
+
+function PopoverPanelFooter({
+  children,
+  className
+}: Pick<React.ComponentProps<'div'>, 'children' | 'className'>): React.JSX.Element {
+  return (
+    <div
+      data-slot="popover-panel-footer"
+      className={cn(
+        'flex shrink-0 flex-wrap justify-end gap-1 rounded-b-xl bg-(--popover-panel-actions) px-2.5 py-1.5 dark:[&_[data-variant=destructive]]:text-rose-100',
+        className
+      )}
+    >
+      {children}
+    </div>
+  )
+}
 
 export type PopoverSurfaceProps = Omit<
   React.ComponentProps<typeof PopoverPrimitive.Content>,
@@ -75,10 +96,8 @@ function PopoverPanel({
           onInteractOutside?.(event)
         }}
         className={cn(
-          'z-50 max-w-[min(calc(100vw-1rem),var(--radix-popover-content-available-width,100vw))] rounded-xl border-0 text-xs text-popover-foreground outline-none',
-          'bg-(--popover-panel-surface) [--popover-panel-surface:var(--popover)] dark:[--popover-panel-surface:var(--bg-400)]',
-          '[--popover-panel-actions:color-mix(in_srgb,var(--muted)_32%,var(--popover-panel-surface))] dark:[--popover-panel-actions:color-mix(in_srgb,var(--popover-panel-surface)_95%,var(--popover-foreground))]',
-          'shadow-[0_2px_5px_rgb(27_30_26/0.08),0_8px_24px_-5px_rgb(27_30_26/0.18)] dark:shadow-[0_3px_7px_rgb(0_0_0/0.42),0_12px_26px_-6px_rgb(0_0_0/0.55)] dark:[--ring:var(--color-status-info-dark-foreground)]',
+          'z-50 max-w-[min(calc(100vw-1rem),var(--radix-popover-content-available-width,100vw))] text-xs text-popover-foreground outline-none dark:[--ring:var(--color-status-info-dark-foreground)]',
+          popoverPanelSurfaceClassName,
           layout === 'custom'
             ? 'p-2'
             : 'flex w-[328px] max-h-(--radix-popover-content-available-height) flex-col',
@@ -98,15 +117,7 @@ function PopoverPanel({
               {children}
             </div>
             {hasFooter && (
-              <div
-                data-slot="popover-panel-footer"
-                className={cn(
-                  'flex shrink-0 flex-wrap justify-end gap-1 rounded-b-xl bg-(--popover-panel-actions) px-2.5 py-1.5 dark:[&_[data-variant=destructive]]:text-rose-100',
-                  footerClassName
-                )}
-              >
-                {footer}
-              </div>
+              <PopoverPanelFooter className={footerClassName}>{footer}</PopoverPanelFooter>
             )}
             {arrow && (
               <PopoverPrimitive.Arrow
@@ -123,4 +134,4 @@ function PopoverPanel({
   )
 }
 
-export { Popover, PopoverPanel, PopoverAnchor, PopoverClose, PopoverTrigger }
+export { Popover, PopoverPanel, PopoverPanelFooter, PopoverAnchor, PopoverClose, PopoverTrigger }
