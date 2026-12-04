@@ -3,6 +3,11 @@ run-name: Signed Windows ABA for PR 4906
 
 on:
   workflow_dispatch:
+    inputs:
+      candidate_install_only:
+        description: Diagnose the original signed candidate on a fresh runner
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -66,7 +71,22 @@ jobs:
           }
           $manifest | ConvertTo-Json | Set-Content signing-manifest.json
 
+      - name: Probe signed B independently on a fresh runner
+        if: inputs.candidate_install_only
+        shell: pwsh
+        run: |
+          $observer = Start-Process pwsh -ArgumentList '-NoProfile','-File','scripts/windows-aba-install-observer.ps1' -WindowStyle Hidden -PassThru
+          try {
+            node scripts/windows-aba-candidate-install.mjs
+            $certificationExit = $LASTEXITCODE
+          } finally {
+            New-Item aba-finished.marker -ItemType File -Force | Out-Null
+            $null = $observer.WaitForExit(30000)
+          }
+          if ($certificationExit) { exit $certificationExit }
+
       - name: Upgrade and roll back the same project in the same profile
+        if: ${{ !inputs.candidate_install_only }}
         shell: pwsh
         env:
           ABA_PROJECT_READBACK: '1'
@@ -93,6 +113,7 @@ jobs:
           path: |
             aba.json
             aba-install-observer.jsonl
+            candidate-package-layout.json
             signing-manifest.json
             project-readback.json
           if-no-files-found: warn
