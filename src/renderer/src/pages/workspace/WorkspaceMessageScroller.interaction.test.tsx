@@ -4,6 +4,7 @@ import {
   createInitialGrantedFoldersState,
   useGrantedFoldersStore
 } from '@/stores/granted-folders-store'
+import { setActiveProjectId } from '@/stores/active-project-scope'
 import {
   createInitialReviewState,
   selectProjectSessionReviews,
@@ -444,6 +445,7 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
   let root: Root
 
   beforeEach(() => {
+    setActiveProjectId('project-a')
     resetHistoricalArtifactDescriptorCache()
     scrollableMock.end = false
     upsertAndActivateItem.mockClear()

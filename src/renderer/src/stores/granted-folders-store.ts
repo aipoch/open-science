@@ -4,8 +4,7 @@
 // distinguishes "never fetched" from "fetched, user granted nothing" so surfaces don't flash an
 // empty state on first paint.
 import { create } from 'zustand'
-import { useNavigationStore } from './navigation-store'
-
+import { getActiveProjectId, subscribeActiveProject } from './active-project-scope'
 import type { GrantedLocalRoot, GrantedLocalRootAccess } from '../../../shared/local-fs'
 
 type GrantedFoldersStoreData = {
@@ -32,17 +31,22 @@ export const useGrantedFoldersStore = create<GrantedFoldersStore>((set, get) => 
   let refreshSequence = 0
   let mutationQueue: Promise<void> = Promise.resolve()
 
+  let navigationSubscribed = false
+  const ensureProjectSubscription = (): void => {
+    if (navigationSubscribed) return
+    subscribeActiveProject(() => {
+      projectRevision += 1
+      set(createInitialGrantedFoldersState())
+    })
+    navigationSubscribed = true
+  }
+
   const projectId = (): string => {
-    const id = useNavigationStore.getState().activeProjectId
+    ensureProjectSubscription()
+    const id = getActiveProjectId()
     if (!id) throw new Error('Project ID is required.')
     return id
   }
-
-  useNavigationStore.subscribe((next, previous) => {
-    if (next.activeProjectId === previous.activeProjectId) return
-    projectRevision += 1
-    set(createInitialGrantedFoldersState())
-  })
 
   const apply = (roots: GrantedLocalRoot[]): GrantedLocalRoot[] => {
     set({ roots, loaded: true })

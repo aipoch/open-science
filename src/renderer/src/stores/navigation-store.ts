@@ -1,5 +1,6 @@
 import type { PdfAnnotation, PdfAnnotationSource } from '../../../shared/pdf-annotations'
 import { create } from 'zustand'
+import { setActiveProjectId } from './active-project-scope'
 import type { ConnectorsView, SettingsRoute } from '@/lib/settings-navigation'
 
 import { recordLastOpenedProject } from '@/lib/last-opened-project'
@@ -748,6 +749,9 @@ export const useNavigationStore = create<NavigationStore>((set, get) => ({
   setArtifactMentionAvailability: (availability) =>
     set({ artifactMentionAvailability: availability })
 }))
+
+useNavigationStore.subscribe((state) => setActiveProjectId(state.activeProjectId))
+setActiveProjectId(useNavigationStore.getState().activeProjectId)
 
 // Notification surfaces can appear before the startup Project query finishes. Wait for an
 // authoritative list before accepting or rejecting the target so a transient empty cache neither
