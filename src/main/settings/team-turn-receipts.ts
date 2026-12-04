@@ -1,5 +1,6 @@
 import type { IncomingHttpHeaders } from 'node:http'
 import {
+  isTeamUsageRecordRef,
   isTeamUsageRequestId,
   MAX_TEAM_TURN_RECORDS,
   type TeamTurnBilling
@@ -19,6 +20,11 @@ export const teamUsageRef = (
   }
   return undefined
 }
+
+export const teamBillingForAcceptedResponse = (reference: unknown): TeamTurnBilling =>
+  isTeamUsageRecordRef(reference)
+    ? { recordRefs: [reference] }
+    : { recordRefs: [], incomplete: true }
 
 // One instance per transport generation. A request retains its original capture even if a
 // later prompt for the same native session starts before the upstream response arrives.

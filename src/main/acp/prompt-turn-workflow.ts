@@ -727,6 +727,9 @@ class AcpPromptTurnWorkflow {
     }
     let scheduleTurn: { ref: string; close: () => void } | undefined
     let teamTurnBilling: TeamTurnBilling | undefined
+    const onTeamTurnBilling = (billing: TeamTurnBilling): void => {
+      teamTurnBilling = mergeTeamTurnBilling(teamTurnBilling, billing)
+    }
     const execute = async (): Promise<ProviderPromptOutcome> => {
       artifact = await artifacts.open(sessionId, turnToken, request.provenanceContext)
       if ((await this.checkpoint(interaction)) === 'cancelled') {
@@ -794,6 +797,7 @@ class AcpPromptTurnWorkflow {
         signal: interaction.signal,
         isCurrent: () => this.isCurrent(turn),
         cancellationCheckpoint: () => this.checkpoint(interaction),
+        onTeamTurnBilling,
         contextEstimateInput: env.contextEstimateInput(sessionId),
         selectedContextWindow: env.selectedContextWindow(sessionId),
         ...(env.onSkillImportAttachmentEligible
@@ -883,9 +887,7 @@ class AcpPromptTurnWorkflow {
             : providerContent,
           cwd,
           frameworkId,
-          onTeamTurnBilling: (billing) => {
-            teamTurnBilling = mergeTeamTurnBilling(teamTurnBilling, billing)
-          },
+          onTeamTurnBilling,
           signal: interaction.signal,
           cancellationCheckpoint: () => this.checkpoint(interaction),
           ...(turn.traceThisRun

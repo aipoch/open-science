@@ -202,18 +202,50 @@ describe('Team transport receipts', () => {
       const getId = (index: number): string => `req_${String(index).padStart(16, '0')}`
       const upstream: typeof fetch = async (_url, init) => {
         expect(new Headers(init?.headers).get('authorization')).toBe('Bearer team-access')
-        expect(JSON.parse(String(init?.body)).model).toBe('research-default')
-        return Response.json({ ok: true }, { headers: { 'x-request-id': getId(++requestCount) } })
+        const body = JSON.parse(String(init?.body))
+        expect(body.model).toBe('research-default')
+        const selected = JSON.stringify({ skill_names: ['synthesis'] })
+        const payload =
+          body.stream === false
+            ? wire === 'responses'
+              ? { output: [{ type: 'function_call', name: 'select_skills', arguments: selected }] }
+              : { choices: [{ message: { content: selected } }] }
+            : { ok: true }
+        return Response.json(payload, { headers: { 'x-request-id': getId(++requestCount) } })
       }
       const owner = new ProviderTransportOwner({
         getTeamAccessToken: async () => 'team-access',
         createProtocolForwardingBridge: (targets, id, options) =>
           new ProtocolForwardingBridge(targets, id, upstream, options),
+        createResponsesToChatCompletionsBridge: (target, options) =>
+          new ResponsesToChatCompletionsBridge(target, fetch, options),
         createNativeResponsesProxy: (entry) =>
           new NativeResponsesCompatibilityProxy(entry, upstream)
       })
       const generation = await owner.acquire({ activeTarget: target, plan })
       try {
+        const selectSkills =
+          generation.responsesConnection?.lease.selectSkills ??
+          generation.providerTransportLease?.selectSkills
+        if (frameworkId === 'codebuddy' || needsNativeResponsesCompatibility) {
+          const observeUsage = vi.fn()
+          const skill = {
+            name: 'synthesis',
+            path: '/skills/synthesis/SKILL.md',
+            description: 'Summarize a group of sources'
+          }
+          await expect(
+            selectSkills?.(
+              'Compare the results of these experiments',
+              [skill],
+              undefined,
+              observeUsage
+            )
+          ).resolves.toEqual([{ name: skill.name, path: skill.path }])
+          expect(observeUsage).toHaveBeenCalledExactlyOnceWith({
+            teamBilling: { recordRefs: [`${teamUsageDeploymentKey(deployment)}:${getId(1)}`] }
+          })
+        }
         const base =
           generation.responsesConnection?.baseUrl ??
           generation.provider?.baseUrl ??
@@ -1123,7 +1155,7 @@ describe('ProviderTransportOwner generations', () => {
         baseUrl: 'http://127.0.0.1:44000/v1',
         model: 'team:research-default'
       }),
-      { skillSelectorFailureMode: 'throw' }
+      { skillSelectorFailureMode: 'throw', skillSelectorTeamReceiptFromLoopback: true }
     )
     await generation.release()
   })
