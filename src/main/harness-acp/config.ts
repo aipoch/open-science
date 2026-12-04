@@ -87,6 +87,7 @@ export const harnessConfigSchema = z
     model: z.string().trim().min(1),
     // Stable across connection generations; opaque reasoning may not cross providers/models.
     modelIdentity: z.string().min(1),
+    teamUsage: z.literal(true).optional(),
     inputCapabilities: z
       .object({
         images: z.boolean().optional(),

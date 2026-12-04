@@ -33,6 +33,8 @@ import {
 } from '@aipoch/providers/transport'
 
 import { countMessagesInputTokens } from '@aipoch/providers/protocol'
+import { TEAM_USAGE_RECORD_HEADER, TEAM_USAGE_SESSION_HEADER } from '../../shared/team'
+import { teamUsageRef, type TeamReceiptCapture } from './team-turn-receipts'
 
 const WIRE_PATH = {
   messages: '/v1/messages',
@@ -55,6 +57,8 @@ export type ProtocolForwardingBridgeTarget = Readonly<{
   key?: string
   requestPolicy?: ProviderRequestPolicy
   model: string
+  teamUsageDeploymentKey?: string
+  captureTeamReceipt?: TeamReceiptCapture
   /** Host-only OAuth resolution. These requests never replay errors or expose upstream diagnostics. */
   resolveConnection?: (
     signal: AbortSignal,
@@ -262,7 +266,11 @@ export class ProtocolForwardingBridge {
           }>
         | undefined
     ): Headers => {
-      if (!resolved) return requestHeaders(request, target.key)
+      if (!resolved) {
+        const headers = requestHeaders(request, target.key)
+        headers.delete(TEAM_USAGE_SESSION_HEADER)
+        return headers
+      }
       const headers = new Headers({
         'content-type': 'application/json',
         accept: 'text/event-stream',
@@ -316,6 +324,7 @@ export class ProtocolForwardingBridge {
         signal: request.signal
       })
     }
+    const recordTeamReceipt = target.captureTeamReceipt?.(request.headers)
     let upstream = await send(endpoint, headersToForward, access)
     // A host-owned credential can expire mid-generation. Refresh exactly once; a second 401 is a
     // real authentication failure and must not loop.
@@ -336,6 +345,7 @@ export class ProtocolForwardingBridge {
       )
     }
     if (connection && !upstream.ok) {
+      recordTeamReceipt?.()
       const upstreamBody = await readBoundedProviderErrorBody(upstream, { signal: request.signal })
       let code = 'provider_error'
       let message = target.privateCredentialsErrorMessage ?? 'Codex provider request failed.'
@@ -373,9 +383,15 @@ export class ProtocolForwardingBridge {
       json(response, clientStatus, { error: { code, message } })
       return
     }
-    const headers = connection
+    const headers: Record<string, string> = connection
       ? { 'content-type': upstream.headers.get('content-type') ?? 'text/event-stream' }
       : copyProviderResponseHeaders(upstream.headers)
+    delete headers[TEAM_USAGE_RECORD_HEADER]
+    const reference = teamUsageRef(target.teamUsageDeploymentKey, upstream)
+    if (reference) {
+      headers[TEAM_USAGE_RECORD_HEADER] = reference
+      recordTeamReceipt?.(reference)
+    }
     if (isDeterministicProviderErrorStatus(upstream.status)) {
       const upstreamBody = await readBoundedProviderErrorBody(upstream, {
         signal: request.signal

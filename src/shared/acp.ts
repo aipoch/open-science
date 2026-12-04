@@ -1,4 +1,5 @@
 import type { ClassifiedFailure } from './failure/contract'
+import { isTeamUsageRecordRef } from './team'
 import type { WebInvocationMetadata } from './web-tools'
 import type { ToolCallContent, ToolCallLocation, ToolKind, Usage } from '@agentclientprotocol/sdk'
 import type { AcpMessageImage, AcpReplayMessageImage } from './acp-image-contract'
@@ -327,6 +328,9 @@ export const sanitizeAcpModelCallUsage = (value: unknown): AcpModelCallUsage | u
     index,
     ...usage,
     ...(sourceInvocationId ? { sourceInvocationId } : {}),
+    ...(isTeamUsageRecordRef(call.teamUsageRecordRef)
+      ? { teamUsageRecordRef: call.teamUsageRecordRef }
+      : {}),
     ...(contextUsedTokens === undefined ? {} : { contextUsedTokens }),
     ...(contextWindowSize !== undefined && contextWindowSize > 0 ? { contextWindowSize } : {})
   }
@@ -405,6 +409,7 @@ type AcpRuntimeEventBase = {
   turnUsage?: AcpTurnTokenUsage
   // Exact per-inference usage for the completed visible turn. Absent means unavailable, never zero.
   modelCallUsage?: AcpModelCallUsage[]
+  teamTurnBilling?: import('./team').TeamTurnBilling
   // Frozen last-model-step context facts for a visible prompt stop/error. Renderer discards an
   // intermediate recoverable overflow when compaction takes ownership of retrying the same Run.
   terminalContextWindow?: AcpTerminalContextWindow

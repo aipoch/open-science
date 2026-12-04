@@ -1376,6 +1376,8 @@
     "This Session has no Project yet, so its Artifacts cannot be listed.": "此会话尚未关联项目，无法列出其产物。",
     "This Session may predate call tracking, or its framework reported only aggregate turn usage.": "此会话可能早于调用追踪功能，或其框架仅报告了轮次聚合用量。",
     "Call history": "调用历史",
+    "Team points used": "消耗的团队积分",
+    "Team points used this turn": "本轮消耗的团队积分",
     "One bar per model call; hover or focus to preview, then select to keep details visible.": "每个模型调用对应一条柱形；悬停或聚焦可预览，选中后保持显示详情。",
     "{{count}} calls_other": "{{count}} 次调用",
     "Call usage chart across {{count}} model calls_other": "跨 {{count}} 次模型调用的调用用量图表",

@@ -1,5 +1,6 @@
 import { classifyFailure } from '../../../shared/failure/classify'
 import type { ClassifiedFailure } from '../../../shared/failure/contract'
+import type { TeamTurnBilling } from '../../../shared/team'
 import { MAX_ACP_RUNTIME_EVENTS, sanitizeAcpContextWindowSample } from '../../../shared/acp'
 import type {
   AcpContextWindowSample,
@@ -98,7 +99,8 @@ const completeStreamingMessages = (
   promptMessageId: string | undefined,
   turnUsage: AcpTurnTokenUsage | undefined,
   modelCallUsage: readonly AcpModelCallUsage[] | undefined,
-  now: number
+  now: number,
+  teamTurnBilling?: TeamTurnBilling
 ): ChatMessage[] => {
   const promptResponses = promptMessageId
     ? messages.filter(
@@ -123,11 +125,13 @@ const completeStreamingMessages = (
         ? {
             turnUsage: undefined,
             turnUsageUnavailable: undefined,
-            modelCallUsage: undefined
+            modelCallUsage: undefined,
+            teamTurnBilling: undefined
           }
         : {}),
       ...(completesStream ? { status: 'complete' as const } : {}),
       ...(recordsCompletion ? { completedAt: now } : {}),
+      ...(ownsTurnUsageFooter && teamTurnBilling ? { teamTurnBilling } : {}),
       ...(ownsTurnUsageFooter
         ? turnUsage
           ? {
@@ -367,7 +371,8 @@ export const projectFinishedRun = (
   turnUsage?: AcpTurnTokenUsage,
   promptMessageId?: string,
   contextWindowSample?: RunTerminalContextWindowSample,
-  modelCallUsage?: readonly AcpModelCallUsage[]
+  modelCallUsage?: readonly AcpModelCallUsage[],
+  teamTurnBilling?: TeamTurnBilling
 ): ChatSession => {
   const keepArtifactError = isArtifactFinalizationError(session.error)
   const now = Math.max(Date.now(), session.updatedAt + 1)
@@ -380,7 +385,8 @@ export const projectFinishedRun = (
         terminalPromptMessageId,
         turnUsage,
         modelCallUsage,
-        now
+        now,
+        teamTurnBilling
       ),
       terminalPromptMessageId,
       contextWindowSample,
@@ -428,13 +434,24 @@ export const projectFailedRun = (
   error: string,
   failure?: ClassifiedFailure,
   promptMessageId = session.activeRun?.promptMessageId,
-  contextWindowSample?: RunTerminalContextWindowSample
+  contextWindowSample?: RunTerminalContextWindowSample,
+  teamTurnBilling?: TeamTurnBilling
 ): ChatSession => {
   const now = Math.max(Date.now(), session.updatedAt + 1)
+  const failedMessages = failStreamingMessages(session.messages, now)
   const messages = compactTerminalMessageEventIds(
     appendContextWindowSample(
       session,
-      failStreamingMessages(session.messages, now),
+      teamTurnBilling
+        ? completeStreamingMessages(
+            failedMessages,
+            promptMessageId,
+            undefined,
+            undefined,
+            now,
+            teamTurnBilling
+          )
+        : failedMessages,
       promptMessageId,
       contextWindowSample,
       now
@@ -506,15 +523,23 @@ export const projectInterruptedRun = (
   promptMessageId = session.activeRun?.promptMessageId,
   contextWindowSample?: RunTerminalContextWindowSample,
   turnUsage?: AcpTurnTokenUsage,
-  modelCallUsage?: readonly AcpModelCallUsage[]
+  modelCallUsage?: readonly AcpModelCallUsage[],
+  teamTurnBilling?: TeamTurnBilling
 ): ChatSession => {
   const now = Math.max(Date.now(), session.updatedAt + 1)
   const failedMessages = failStreamingMessages(session.messages, now)
   const messages = compactTerminalMessageEventIds(
     appendContextWindowSample(
       session,
-      (turnUsage
-        ? completeStreamingMessages(failedMessages, promptMessageId, turnUsage, modelCallUsage, now)
+      (turnUsage || teamTurnBilling
+        ? completeStreamingMessages(
+            failedMessages,
+            promptMessageId,
+            turnUsage,
+            modelCallUsage,
+            now,
+            teamTurnBilling
+          )
         : failedMessages
       ).map((message) =>
         message.id === promptMessageId && message.role === 'user'

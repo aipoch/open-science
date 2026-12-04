@@ -156,6 +156,7 @@ const GENERATED_SOURCE_OMISSIONS = [
   'settings.resolveSkillDocument',
   'settings.respondConnectorCredentialRequest',
   'settings.selectCustomServerTemplate',
+  'settings.teamCallPoints',
   'sideChat.cancel',
   'sideChat.close',
   'sideChat.list',

@@ -294,7 +294,9 @@ const terminalize = (
     delete message.turnUsage
     delete message.turnUsageUnavailable
     delete message.modelCallUsage
+    delete message.teamTurnBilling
     if (message === usageOwner) {
+      if (event.teamTurnBilling) message.teamTurnBilling = structuredClone(event.teamTurnBilling)
       if (event.turnUsage) {
         message.turnUsage = structuredClone(event.turnUsage)
         message.modelCallUsage = event.modelCallUsage?.map((usage) => structuredClone(usage))

@@ -11,6 +11,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 
 import { toAcpTurnTokenUsage } from '../../shared/acp'
 import type { AgentFrameworkId } from '../../shared/settings'
+import type { TeamTurnBilling } from '../../shared/team'
 import { requireTracingFramework } from './task-run-tracing'
 import { HARNESS_TRACE_ENABLED } from '../harness-acp/config'
 import type { AcpBackendGenerationOwner } from './backend-generation-owner'
@@ -45,6 +46,7 @@ type ProviderPromptExecutionInput = Readonly<{
   onDispatchAttempt?: () => void
   onDispatched?: () => void
   onAccepted: () => void | Promise<void>
+  onTeamTurnBilling?: (billing: TeamTurnBilling) => void
   routeNotification: (notification: SessionNotification) => void
   reportBestEffortFailure?: (stage: ProviderPromptObservationStage, error: unknown) => void
   preDispatchModelCalls?: readonly AcpProviderModelCallUsage[]
@@ -52,7 +54,10 @@ type ProviderPromptExecutionInput = Readonly<{
 
 type AcpProviderPromptExecutorOptions = Readonly<{
   backendGeneration: Pick<AcpBackendGenerationOwner, 'openCodeUsageApi'> &
-    Readonly<{ current: Pick<AcpBackendGenerationOwner['current'], 'adapter'> }>
+    Readonly<{
+      current: Pick<AcpBackendGenerationOwner['current'], 'adapter'> &
+        Partial<Pick<AcpBackendGenerationOwner['current'], 'prompt'>>
+    }>
   opencodeUsageFetch?: typeof fetch
   recoverOutputTruncation?: boolean
 }>
@@ -265,6 +270,13 @@ class AcpProviderPromptExecutor {
 
   async execute(input: ProviderPromptExecutionInput): Promise<ProviderPromptOutcome> {
     const providerSessionId = input.session.sessionId
+    const beginTeamTurn = this.options.backendGeneration.current.prompt?.beginTeamTurn
+    let endTeamTurn: (() => TeamTurnBilling | undefined) | undefined
+    const settleTeamTurn = (): void => {
+      const billing = endTeamTurn?.()
+      endTeamTurn = undefined
+      if (billing) input.onTeamTurnBilling?.(billing)
+    }
     const token = Symbol(providerSessionId)
     const adapter = this.adapterFor(input.frameworkId)
     let probe = NOOP_PROBE
@@ -322,6 +334,7 @@ class AcpProviderPromptExecutor {
       const finishSubmit = startMainSendPhase('acp-session-prompt')
       try {
         input.onDispatchAttempt?.()
+        endTeamTurn = beginTeamTurn?.(providerSessionId)
         promptRequest = input.session.prompt(content)
         finishSubmit('completed')
         finishOutput = startMainSendPhase('first-output')
@@ -393,6 +406,7 @@ class AcpProviderPromptExecutor {
           return Object.freeze({ kind: 'superseded', response: message.response })
         }
 
+        settleTeamTurn()
         probeState = 'finalized'
         releaseObservation()
         let facts = EMPTY_FACTS
@@ -431,6 +445,7 @@ class AcpProviderPromptExecutor {
     } finally {
       finishOutput?.('cancelled')
       finishTurn?.('cancelled')
+      settleTeamTurn()
       await cancelProbe()
       releaseObservation()
     }

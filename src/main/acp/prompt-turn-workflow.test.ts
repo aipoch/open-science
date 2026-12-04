@@ -432,6 +432,31 @@ const request = (sessionId = 's1'): AcpPromptRequest => ({
   provenanceContext: { promptMessageId: 'message-1' }
 })
 
+it('publishes both the automatic Skill selection and main prompt Team receipts', async () => {
+  const deployment = 'a'.repeat(64)
+  const selectorRef = `${deployment}:req_abcdefghijklmnop`
+  const mainRef = `${deployment}:req_qrstuvwxyzABCDEF`
+  const harness = createHarness({
+    prepare: ({ onTeamTurnBilling }) => {
+      onTeamTurnBilling?.({ recordRefs: [selectorRef] })
+      return Promise.resolve(harness.prepared)
+    },
+    execute: async ({ onTeamTurnBilling, captureStop }) => {
+      onTeamTurnBilling?.({ recordRefs: [mainRef] })
+      const response = { stopReason: 'end_turn' } as const
+      captureStop(response)
+      return { kind: 'stopped', response, facts: {} }
+    }
+  })
+
+  await harness.workflow.run(request(), { kind: 'user' })
+
+  expect(harness.finalizer).toHaveBeenCalledWith(
+    expect.objectContaining({ teamTurnBilling: { recordRefs: [selectorRef, mainRef] } }),
+    expect.objectContaining({ kind: 'stopped' })
+  )
+})
+
 describe('Task Run tracing authority', () => {
   it('uses only the Task-owned turn marker and consults Project settings on the next turn', async () => {
     const query = vi.fn(async () => ({ ready: true }))

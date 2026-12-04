@@ -1298,6 +1298,8 @@
     "This Session has no Project yet, so its Artifacts cannot be listed.": "У этой сессии пока нет проекта, поэтому её артефакты нельзя показать.",
     "This Session may predate call tracking, or its framework reported only aggregate turn usage.": "Эта сессия могла быть создана до появления отслеживания вызовов, либо её фреймворк сообщил только суммарное использование хода.",
     "Call history": "История вызовов",
+    "Team points used": "Потрачено баллов команды",
+    "Team points used this turn": "Потрачено баллов команды за этот ход",
     "One bar per model call; hover or focus to preview, then select to keep details visible.": "Один столбик на вызов модели; наведите указатель или сфокусируйтесь для предпросмотра, затем выберите, чтобы закрепить детали.",
     "{{count}} calls_one": "{{count}} вызов",
     "{{count}} calls_few": "{{count}} вызова",
