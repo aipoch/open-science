@@ -232,6 +232,10 @@ function signedIdentity(identity, { version, arch, sha256 }) {
     identity.arch === arch &&
     identity.bundleId === bundleIdentifier &&
     identity.teamId === teamIdentifier &&
+    typeof identity.developerId === 'string' &&
+    identity.developerId.startsWith('Developer ID Application: ') &&
+    identity.developerId.endsWith(`(${teamIdentifier})`) &&
+    /^\d+(?:\.\d+){0,3}$/.test(identity.build) &&
     identity.notarized === true &&
     shaPattern.test(identity.cdHash) &&
     (sha256 ? identity.sha256 === sha256 : hashPattern.test(identity.sha256))
@@ -255,6 +259,7 @@ export function acceptanceErrors(selection, reports, run) {
       continue
     }
     const report = matches[0]
+    const target = targetArchive(row.arch)
     const version = row.expected === 'installed' ? targetVersion : sourceVersion
     const acceptedHash =
       row.expected === 'installed' ? report.target?.cdHash : report.source?.cdHash
@@ -268,7 +273,7 @@ export function acceptanceErrors(selection, reports, run) {
       report.result !== row.expected ||
       report.fallback !== false ||
       !signedIdentity(report.source, { version: sourceVersion, arch: row.arch }) ||
-      !signedIdentity(report.target, { ...targetArchive(row.arch), arch: row.arch }) ||
+      !signedIdentity(report.target, { ...target, arch: row.arch }) ||
       typeof report.installation !== 'string' ||
       !report.installation.startsWith('/') ||
       report.final?.installation !== report.installation ||
@@ -282,9 +287,12 @@ export function acceptanceErrors(selection, reports, run) {
         (report.observedPath !== 'zip_download' ||
           report.failurePhase !== 'zip_checksum' ||
           report.status?.state !== 'error' ||
+          report.status.current !== sourceVersion ||
+          report.status.latest !== targetVersion ||
           !/^sha512 checksum mismatch\b/.test(report.status.error ?? '') ||
-          !report.feedRequests?.some(
-            ({ path, status }) => path.endsWith('.zip') && status === 200
+          !Array.isArray(report.feedRequests) ||
+          !report.feedRequests.some(
+            ({ path, status }) => path === '/' + target.name && status === 200
           ))) ||
       (row.expected === 'installed' &&
         report.observedPath !== (row.path === 'zip' ? 'shipit' : 'prepared_delta'))

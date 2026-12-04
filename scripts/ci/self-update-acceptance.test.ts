@@ -39,6 +39,7 @@ const passingReport = (() => {
   const identity = {
     bundleId: bundleIdentifier,
     teamId: teamIdentifier,
+    developerId: `Developer ID Application: Acceptance fixture (${teamIdentifier})`,
     arch: 'arm64',
     notarized: true,
     cdHash: 'b'.repeat(40)
@@ -56,10 +57,20 @@ const passingReport = (() => {
     observedPath: 'zip_download',
     failurePhase: 'zip_checksum',
     feedRequests: [{ path: '/' + targetArchive('arm64').name, status: 200 }],
-    status: { state: 'error', error: 'sha512 checksum mismatch, expected foo, got bar' },
+    status: {
+      state: 'error',
+      current: sourceVersion,
+      latest: targetArchive('arm64').version,
+      error: 'sha512 checksum mismatch, expected foo, got bar'
+    },
     installation: '/runner/installation/Open-Science.app',
-    source: { ...identity, version: sourceVersion, sha256: 'c'.repeat(64) },
-    target: { ...identity, ...targetArchive('arm64'), cdHash: 'd'.repeat(40) },
+    source: { ...identity, version: sourceVersion, build: sourceVersion, sha256: 'c'.repeat(64) },
+    target: {
+      ...identity,
+      ...targetArchive('arm64'),
+      build: targetArchive('arm64').version,
+      cdHash: 'd'.repeat(40)
+    },
     final: {
       installation: '/runner/installation/Open-Science.app',
       version: sourceVersion,
@@ -214,7 +225,8 @@ describe('Self-update acceptance results', () => {
       { runAttempt: '1' },
       { sha: 'f'.repeat(40) },
       { observedPath: 'manual_installer' },
-      { feedRequests: [{ path: '/latest-mac.yml', status: 200 }] },
+      { feedRequests: [{ path: '/unrelated.zip', status: 200 }] },
+      { target: { ...passingReport.target, developerId: 'Apple Development' } },
       { final: { ...passingReport.final, backendReady: false } },
       { final: { ...passingReport.final, installation: '/other/Open-Science.app' } },
       { target: { ...passingReport.target, sha256: 'e'.repeat(64) } }
