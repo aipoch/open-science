@@ -991,14 +991,6 @@ const useSideChatTransfers = (): SideChatTransfers => {
   }
 }
 
-const useOpenSideChatParentSessionIds = (): ReadonlySet<string> => {
-  const runtime = useContext(SideChatContext)
-  return useMemo(
-    () => new Set([...(runtime?.views.values() ?? [])].map((view) => view.parentSessionId)),
-    [runtime?.views]
-  )
-}
-
 const useIsSideChatOpenForSession = (sessionId: string): boolean =>
   [...(useContext(SideChatContext)?.views.values() ?? [])].some(
     (view) => view.parentSessionId === sessionId
@@ -1008,7 +1000,6 @@ export {
   SideChatProvider,
   hasMainConversation,
   useIsSideChatOpenForSession,
-  useOpenSideChatParentSessionIds,
   useSideChatController,
   useSideChatTransfers
 }

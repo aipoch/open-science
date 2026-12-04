@@ -512,7 +512,6 @@ const useWorkspaceConversationController = (
     promptInFlightSessionIds: options.promptInFlightSessionIds,
     sendPreparationInFlightSessionIds: options.sendPreparationInFlightSessionIds,
     saveAsSkillInFlightSessionIds: options.saveAsSkillInFlightSessionIds,
-    isSideChatOpen: () => false,
     composer: {
       setError: options.composer.actions.setError,
       restoreQueuedDraft: (snapshot) =>

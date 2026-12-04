@@ -166,7 +166,6 @@ const mocks = vi.hoisted(() => {
     closeActiveModal: {
       handler: undefined as (() => 'handled' | 'close-preview' | 'close-base') | undefined
     },
-    sideChatParentSessionIds: new Set<string>(),
     presentationProps: {
       settings: undefined as
         { sessionLoadError?: string; onRetryCatalogRecovery?: () => void } | undefined,
@@ -494,8 +493,7 @@ vi.mock('@/pages/workspace/WorkspacePage', () => ({
   )
 }))
 vi.mock('@/pages/workspace/use-side-chat-controller', () => ({
-  SideChatProvider: ({ children }: { children: ReactNode }): ReactNode => children,
-  useOpenSideChatParentSessionIds: (): ReadonlySet<string> => mocks.sideChatParentSessionIds
+  SideChatProvider: ({ children }: { children: ReactNode }): ReactNode => children
 }))
 
 import { useStorageInfoStore } from '@/stores/storage-info-store'
@@ -661,7 +659,6 @@ describe('App startup routing', () => {
     mocks.literaturePage.renderCount = 0
     mocks.homePage.props = undefined
     mocks.closeActiveModal.handler = undefined
-    mocks.sideChatParentSessionIds.clear()
     for (const key of Object.keys(mocks.presentationProps) as Array<
       keyof typeof mocks.presentationProps
     >) {
@@ -1138,10 +1135,9 @@ describe('App startup routing', () => {
     expect(mocks.presentationProps.workspace?.isPreviewPresentationActive).toBe(false)
   })
 
-  it('presents main approvals even when a Side chat is open', async () => {
+  it('keeps the workspace and global search inactive during a main approval', async () => {
     mocks.settings.isLoaded = true
     mocks.navigation.view = 'workspace'
-    mocks.sideChatParentSessionIds.add('side-chat-session')
     mocks.compute.pendingApprovals = [{ id: 'compute', sessionId: 'side-chat-session' }]
     await render()
 
