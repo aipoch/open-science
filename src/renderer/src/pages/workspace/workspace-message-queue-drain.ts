@@ -126,6 +126,7 @@ const dispatchQueuedSession = (
           })
         : await current.runtime.sendMessage({
             sessionId,
+            ...(item.snapshot ? { composerSnapshot: item.snapshot } : {}),
             ...(item.kind === 'user' && item.notebookSubmission
               ? { notebookSubmission: item.notebookSubmission }
               : {}),

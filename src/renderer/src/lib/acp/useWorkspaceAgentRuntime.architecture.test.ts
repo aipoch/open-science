@@ -484,6 +484,7 @@ const directReturnObject = (arrow: ReturnType<typeof variableArrow>): Node => {
 }
 const hookKeys = [
   'actionError',
+  'sendPreview',
   'actionErrorCode',
   'clearActionError',
   'isConnecting',
@@ -521,6 +522,10 @@ const sendIntentKeys = [
   'expectedFrameworkId',
   'sessionId',
   'messageId',
+  'retryStorageTimeout',
+  'composerSnapshot',
+  'onPreparationStarted',
+  'onMessagePersisted',
   'onMessageAppended',
   'onPromptAccepted',
   'branchSourceSessionId',
