@@ -163,10 +163,9 @@ export async function adaptNativeScene(html: string): Promise<string | undefined
   }
   const style =
     '<style>#start,#hud,#intro,#dock,#topbar,#help,#pad,#cross,#diag,#headline,#shading,#target-label{display:none!important}</style>'
-  return adapted.replace(
-    /<head(?:\s[^>]*)?>/iu,
-    (head) => head + style + '<script>' + bridge + '</script>'
-  )
+  // Preserve the document mode and install the bridge before any scene code, even with an implicit head.
+  const preamble = /^(?:\s+|<!--[\s\S]*?-->|<!doctype\s[^>]*>|<(?:html|head)(?:\s[^>]*)?>)*/iu
+  return adapted.replace(preamble, (opening) => opening + style + '<script>' + bridge + '</script>')
 }
 
 export const SCENE_SERIES = '3D Studio'

@@ -342,6 +342,22 @@ parent.postMessage({ kind: 'tour-ready' }, '*');
   expect(strFromU8(adapted['scene.html']!)).toBe(await adaptNativeScene(scene))
 })
 
+it.each(['', '<!doctype html>\n<!-- scene -->\n<html lang="en">'])(
+  'installs the native tour before a scene script with an implicit head (%j)',
+  async (preamble) => {
+    const script = `<script>const stations = []; PANELS.compare = {}; renderer.render(scene, camera);
+    window.__lab.ready = true;
+    const example = "<head>";
+    </script>`
+    const adapted = await adaptNativeScene(preamble + script)
+    expect(adapted?.startsWith(preamble + '<style>')).toBe(true)
+    expect(adapted).toContain('const example = "<head>";')
+    const definition = adapted!.indexOf('window.attachNativeFilmTour =')
+    expect(definition).toBeGreaterThan(-1)
+    expect(definition).toBeLessThan(adapted!.indexOf('window.attachNativeFilmTour({scene'))
+  }
+)
+
 it('binds the native viewer after its assets load and keeps embedded source text intact', async () => {
   const embedded = JSON.stringify('window.__lab.ready = true;')
   const html = `<head></head><script type="application/json">${embedded}</script>
