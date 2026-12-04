@@ -7,6 +7,20 @@ import { filmVisualCheckSchema } from './visual-review.js'
 import sharp from 'sharp'
 import { verifySceneOpeningBrand } from './opening-brand-review.js'
 
+it('loads the desktop opening review before its native decoder is available', async () => {
+  vi.resetModules()
+  vi.doMock('sharp', () => {
+    throw new Error('No sharp in the Electron application archive')
+  })
+  try {
+    const review = await import('./opening-brand-review.js')
+    expect(typeof review.verifySceneOpeningBrand).toBe('function')
+  } finally {
+    vi.doUnmock('sharp')
+    vi.resetModules()
+  }
+})
+
 it('checks canvas content independently of its panel and requires a visible end card', async () => {
   const visible = { checkVisibility: () => true, getBoundingClientRect: () => ({ width: 200 }) }
   const signature = vi.fn(() => ({ ink: 0 }))
