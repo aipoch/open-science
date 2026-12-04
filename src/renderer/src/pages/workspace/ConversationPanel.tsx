@@ -1242,10 +1242,6 @@ const ConversationPanel = ({
           (attachmentNotice && actionError === composerError)
             ? undefined
             : actionError,
-        summary:
-          operationFailure?.reason === 'session/send-storage-timeout' && actionError
-            ? { title: t('Conversation storage needs attention'), description: actionError }
-            : undefined,
         failure: operationFailure ?? (actionError === composerError ? composerFailure : undefined),
         detail:
           operationDiagnostic?.message === actionError ? operationDiagnostic.detail : undefined,
@@ -1643,14 +1639,17 @@ const ConversationPanel = ({
     'send-again': {
       available: (notice) =>
         notice.operation === 'action' &&
-        operationFailure?.reason === 'internal/payload-prompt-not-sent',
-      disabled: () =>
-        !canEditDraft ||
-        !effectiveCanSend ||
-        authenticationRequired ||
-        ordinaryComposerBlocked ||
-        persistenceBlocked ||
-        submitMode === 'queue',
+        (notice.failure.reason === 'internal/payload-prompt-not-sent' ||
+          notice.failure.reason === 'session/send-storage-timeout'),
+      disabled: (notice) =>
+        notice.failure.reason === 'session/send-storage-timeout'
+          ? unconfirmedSendStorage || !effectiveCanSend || rootTurnBusy
+          : !canEditDraft ||
+            !effectiveCanSend ||
+            authenticationRequired ||
+            ordinaryComposerBlocked ||
+            persistenceBlocked ||
+            submitMode === 'queue',
       run: () => handleSubmit()
     },
     resume: {
@@ -1662,12 +1661,10 @@ const ConversationPanel = ({
       available: (notice) =>
         notice.operation === 'reconfigure' ||
         notice.recovery === 'retry-artifact-publication' ||
-        notice.failure.reason === 'session/send-storage-timeout' ||
         Boolean(notice.promptMessageId) ||
         (notice.operation === 'action' && operationDiagnostic?.operation === 'resume'),
       run: async (notice) => {
         if (notice.operation === 'reconfigure') return onReconfigureRetry()
-        if (notice.failure.reason === 'session/send-storage-timeout') return handleSubmit()
         if (notice.recovery === 'retry-artifact-publication' && notice.promptMessageId)
           return transcriptHandlers.retryArtifact(notice.promptMessageId)
         if (notice.promptMessageId) {
@@ -1692,11 +1689,9 @@ const ConversationPanel = ({
           ? specialistSwitchInFlight
           : notice.recovery === 'retry-artifact-publication'
             ? artifactRetryDisabled
-            : notice.failure.reason === 'session/send-storage-timeout'
-              ? unconfirmedSendStorage || !effectiveCanSend || rootTurnBusy
-              : notice.promptMessageId
-                ? isImported || !conversation.availability.revise || rootTurnBusy
-                : !canResumeSession || isResuming || isStopping || rootTurnBusy
+            : notice.promptMessageId
+              ? isImported || !conversation.availability.revise || rootTurnBusy
+              : !canResumeSession || isResuming || isStopping || rootTurnBusy
     },
     'open-provider-settings': {
       run: (notice) => {

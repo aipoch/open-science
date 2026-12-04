@@ -18,8 +18,8 @@ export class WorkspaceSendStorageTimeout extends Error {
   constructor(readonly wait: SendStorageWait) {
     super(
       wait.operation === 'flush-before-send'
-        ? i18next.t('Waiting for earlier conversation changes timed out. Try sending again.')
-        : i18next.t('Saving the message before sending timed out. Try sending again.')
+        ? i18next.t('Waiting for earlier conversation changes timed out.')
+        : i18next.t('Saving the message before sending timed out.')
     )
     this.name = 'WorkspaceSendStorageTimeout'
   }

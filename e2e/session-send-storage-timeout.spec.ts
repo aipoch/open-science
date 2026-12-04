@@ -258,18 +258,16 @@ for (const phase of ['earlier-save', 'prepare-prompt', 'append-user'] as const) 
       }
 
       await openProjectSession(page, projectA, a)
+      await expect(page.getByRole('heading', { name: 'Message not sent' })).toBeVisible()
       await expect(
         page.getByText(
-          phase === 'earlier-save'
-            ? 'Waiting for earlier conversation changes timed out. Try sending again.'
-            : 'Saving the message before sending timed out. Try sending again.',
-          { exact: false }
+          'Your draft is in the message box below. Wait until Send again is available.'
         )
       ).toBeVisible()
       await expect(thinking(page)).toHaveCount(0)
       await expect(editor(page)).toContainText(promptA)
       await expect(page.getByText(attachment, { exact: true })).toBeVisible()
-      const retry = page.getByRole('button', { name: 'Retry', exact: true })
+      const retry = page.getByRole('button', { name: 'Send again', exact: true })
       await expect(retry).toBeDisabled()
       await page.getByRole('button', { name: 'Send message', exact: true }).click()
       await expect(editor(page)).toContainText(promptA)
@@ -282,6 +280,7 @@ for (const phase of ['earlier-save', 'prepare-prompt', 'append-user'] as const) 
           released: true,
           cleanups: phase === 'earlier-save' ? 0 : 1
         })
+      await expect(page.getByText('Review your draft below, then select Send again.')).toBeVisible()
       await expect(retry).toBeEnabled()
       await retry.click()
       await expect(reply(page, promptA)).toBeVisible()
@@ -371,16 +370,23 @@ test('restores the first conversation draft while its seed acknowledgement is de
   const text = 'Summarize the deterministic fixture.'
   try {
     await submitPromptViaUi(page, text)
-    const retry = page.getByRole('button', { name: 'Retry', exact: true })
+    await page.evaluate(() => window.api.locale.setPreference({ preference: 'zh-Hans' }))
+    const resend = page.getByRole('button', { name: '重新发送', exact: true })
+    await expect(page.getByRole('heading', { name: '消息未发送', exact: true })).toBeVisible({
+      timeout: 30_000
+    })
     await expect(
-      page.getByText('Saving the message before sending timed out. Try sending again.')
-    ).toBeVisible({ timeout: 30_000 })
-    await expect(editor(page)).toContainText(text)
-    await expect(retry).toBeDisabled()
-    await page.screenshot({ path: testInfo.outputPath('first-send-timeout.png') })
+      page.getByText('草稿还在下方输入框里。请稍等，直到可以点击“重新发送”。')
+    ).toBeVisible()
+    await expect(page.getByRole('textbox').filter({ hasText: text })).toBeVisible()
+    await expect(resend).toBeDisabled()
+    await page.screenshot({ path: testInfo.outputPath('first-send-waiting.png') })
     await release()
-    await expect(retry).toBeEnabled()
-    await retry.click()
+    await expect(page.getByText('确认下方草稿的内容后，点击“重新发送”。')).toBeVisible()
+    await expect(resend).toBeEnabled()
+    await page.screenshot({ path: testInfo.outputPath('first-send-ready.png') })
+    await resend.click()
+    await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
     await expect(
       transcript(page).getByText('Deterministic reply: Summarize the deterministic fixture.', {
         exact: true
