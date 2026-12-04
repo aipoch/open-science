@@ -30,7 +30,7 @@
     "resources/notebook/file_evidence_worker.js"
   ],
   "packages/safe-file-publisher-native/index.cjs": [
-    "src/main/clone-file-exclusive.ts",
+    "src/main/bounded-file-io.ts",
     "src/main/storage/notebook-cache-maintenance.ts",
     "src/main/uploads/atomic-no-replace-publisher.ts",
     "src/main/storage/remote-data-root.ts",

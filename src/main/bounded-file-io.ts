@@ -1,12 +1,25 @@
 import { createHash } from 'node:crypto'
 import { constants, createReadStream, createWriteStream, type BigIntStats } from 'node:fs'
-import { chmod, open, rm, stat, type FileHandle } from 'node:fs/promises'
+import { chmod, copyFile, open, rm, stat, type FileHandle } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import { Readable, Transform } from 'node:stream'
-import { cloneFileExclusive } from './clone-file-exclusive'
 import { paceFileIo, pacedFileTransform } from './file-io-pacing'
 
 import { ResourceBudgetExceededError, assertWithinResourceBudget } from './resource-budget'
+
+// Node 24 does not implement FICLONE_FORCE on Darwin. The native operation has the same
+// exclusive-create contract; each caller already owns its fallback when cloning is unavailable.
+export async function cloneFileExclusive(
+  source: string,
+  destination: string,
+  flags: number
+): Promise<void> {
+  if (process.platform === 'darwin') {
+    const { default: native } = await import('@aipoch/safe-file-publisher-native')
+    return native.cloneRegularFile(source, destination)
+  }
+  return copyFile(source, destination, flags)
+}
 
 type FileDigest = {
   sizeBytes: number

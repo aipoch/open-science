@@ -2,7 +2,6 @@
   "ownerPaths": [
     "src/main/bounded-file-io.test.ts",
     "src/main/bounded-file-io.ts",
-    "src/main/clone-file-exclusive.ts",
     "src/main/file-io-pacing.ts",
     "src/main/raster-image-safety.test.ts",
     "src/main/raster-image-safety.ts",
@@ -12,7 +11,6 @@
   ],
   "interfacePaths": [
     "src/main/bounded-file-io.ts",
-    "src/main/clone-file-exclusive.ts",
     "src/main/file-io-pacing.ts",
     "src/main/raster-image-safety.ts",
     "src/main/resource-budget.ts",

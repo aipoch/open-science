@@ -19,7 +19,7 @@ import {
   isSafeManagedFileBasename,
   type ManagedFileSource
 } from '../../shared/managed-file-versions'
-import { cloneFileExclusive } from '../clone-file-exclusive'
+import { cloneFileExclusive } from '../bounded-file-io'
 import {
   bindStorageRoot,
   StorageRootChangedError,
