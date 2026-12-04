@@ -73,9 +73,14 @@ export async function serveDelta(
     const body = request.method === 'GET' ? bodies.get(path) : undefined
     // The negative handoff case can observe the updater's fallback request without serving a ZIP.
     const status = body !== undefined ? 200 : path === zipPath ? 503 : 404
-    requests.push({ path, status })
+    const observed = { path, status, bytes: 0 }
+    const length = body === undefined ? 0 : Buffer.byteLength(body)
+    requests.push(observed)
     response.statusCode = status
-    response.setHeader('content-length', body === undefined ? 0 : Buffer.byteLength(body))
+    response.setHeader('content-length', length)
+    response.once('finish', () => {
+      observed.bytes = length
+    })
     response.end(body)
   })
   await new Promise((listening, reject) => {
@@ -134,8 +139,14 @@ async function generate(arch, sourceDir, provenanceDir, output) {
     format: 'der'
   })
 
-  const { requireNative, inspectMacBundle, extractArchive, downloadTarget, verifyTarget } =
-    await import('./self-update-acceptance-macos.mjs')
+  const {
+    requireNative,
+    inspectMacBundle,
+    extractArchive,
+    downloadTarget,
+    verifyTarget,
+    snapshotBundle
+  } = await import('./self-update-acceptance-macos.mjs')
   requireNative(arch)
   const provenance = JSON.parse(await readFile(join(provenanceDir, 'source.json'), 'utf8'))
   if (
@@ -179,7 +190,11 @@ async function generate(arch, sourceDir, provenanceDir, output) {
     const rebuiltApp = join(temp, 'rebuilt.app')
     execFileSync(binaryDelta, ['apply', sourceApp, rebuiltApp, patchPath], { timeout: 120_000 })
     const rebuilt = inspectMacBundle(rebuiltApp, target.version, arch)
-    if (rebuilt.build !== target.build || rebuilt.developerId !== target.developerId)
+    if (
+      rebuilt.build !== target.build ||
+      rebuilt.developerId !== target.developerId ||
+      (await snapshotBundle(rebuiltApp)) !== (await snapshotBundle(targetApp))
+    )
       throw new Error('Rebuilt application differs from the official target identity')
     const patch = await readFile(patchPath)
     const zip = await readFile(targetZip.archive)

@@ -56,7 +56,7 @@ it('binds the signed patch to exact source, ZIP, rebuilt identity, and workflow 
 
 it('serves a native updater-compatible authenticated offer without serving ZIP bytes', async () => {
   const receipt = fixture()
-  const requests: { path: string; status: number }[] = []
+  const requests: { path: string; status: number; bytes: number }[] = []
   const installation = await mkdtemp(join(tmpdir(), 'self-update-delta-fixture-'))
   const server = await serveDelta(receipt, patch, requests, 0)
   try {
@@ -82,9 +82,9 @@ it('serves a native updater-compatible authenticated offer without serving ZIP b
     expect(fallback.status).toBe(503)
     expect((await fallback.arrayBuffer()).byteLength).toBe(0)
     expect(requests).toEqual([
-      { path: '/latest-mac.yml', status: 200 },
-      { path, status: 200 },
-      { path: zipPath, status: 503 }
+      { path: '/latest-mac.yml', status: 200, bytes: expect.any(Number) },
+      { path, status: 200, bytes: patch.length },
+      { path: zipPath, status: 503, bytes: 0 }
     ])
   } finally {
     await new Promise<void>((closed, rejected) =>
