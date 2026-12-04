@@ -311,6 +311,47 @@ const rejectPreparedPrompt = async (
     if (failure !== undefined) console.warn('Unsent prompt rollback failed', failure)
   })
 }
+// A bound prompt can already be on disk when the renderer times out. Reconcile the
+// same preparation and message before a retry, for both first and subsequent sends.
+const flushPreparedPrompt = async (
+  persistence: Promise<unknown>,
+  preparation: WorkspacePromptPreparation,
+  attempt: WorkspaceSendAttempt,
+  input: Pick<SendWorkspaceMessageIntent, 'onPreparationRejected' | 'agentConfiguration'>
+): Promise<boolean> => {
+  const { sessionId, promptMessageId, authority } = preparation
+  try {
+    await waitForWorkspaceSendStorage(
+      {
+        operation: 'flush-before-dispatch',
+        sessionId,
+        projectId: authority.projectId,
+        promptMessageId
+      },
+      persistence,
+      attempt.trace
+    )
+    return true
+  } catch (error) {
+    if (!(error instanceof WorkspaceSendStorageTimeout)) throw error
+    retainExpiredStorageWait(attempt, error, persistence, async () => {
+      const outcome = await reconcileExpiredWorkspacePrompt(preparation)
+      if (attempt.preparation === preparation) attempt.preparation = undefined
+      return outcome
+    })
+    if (!attempt.cancelled) {
+      await rejectPreparedPrompt(
+        sessionId,
+        error,
+        undefined,
+        input.onPreparationRejected,
+        input.agentConfiguration
+      )
+      withdrawWorkspacePrompt(preparation)
+    }
+    return false
+  }
+}
 const replayHistory = (
   messages: ChatMessage[],
   input: SendWorkspaceMessageCommand,
@@ -759,7 +800,7 @@ const withdrawUnboundPendingPrompt = (pending: SendWorkspaceMessageResult): void
 }
 const rejectUnboundPendingPrompt = async (
   pending: SendWorkspaceMessageResult,
-  message: string,
+  message: string | WorkspaceSendStorageTimeout,
   rejected: SendWorkspaceMessageIntent['onPreparationRejected'],
   providerTarget: Pick<SessionAgentConfiguration, 'providerId' | 'model'> | undefined,
   rawError?: unknown
@@ -937,19 +978,57 @@ const startPendingPrompt = (
           : session
       )
     }))
+    const waitForUnboundWrite = async <Result>(
+      operation: 'save-session' | 'prepare-prompt',
+      write: Promise<Result>
+    ): Promise<Result> => {
+      try {
+        return await waitForWorkspaceSendStorage(
+          {
+            operation,
+            sessionId: pending.sessionId,
+            projectId: seed.projectId,
+            promptMessageId: pending.messageId
+          },
+          write,
+          attempt.trace
+        )
+      } catch (error) {
+        if (!(error instanceof WorkspaceSendStorageTimeout)) throw error
+        if (!attempt.cancelled && ownsPrompt(pending.sessionId, pending.messageId)) {
+          retainExpiredStorageWait(attempt, error, write)
+          await rejectUnboundPendingPrompt(
+            pending,
+            error,
+            request.onPreparationRejected,
+            request.agentConfiguration
+          )
+          attempt.stop()
+        }
+        // The pending draft is released. Keep ownership of the late result so the normal
+        // seed deletion or exact preparation rollback completes before a retry can bind.
+        return write
+      }
+    }
     let seedAcknowledged = false
     try {
       attempt?.trace.bind(created.sessionId, seed.projectId)
       attempt?.trace.record({ phase: 'bind-session', result: 'completed' })
-      const durableSeed = await attempt.trace.wait('save-session', () =>
+      const durableSeed = await waitForUnboundWrite(
+        'save-session',
         saveSessionInOrder(seed, undefined, undefined, { sendAttempt: attempt?.trace.identity })
       )
       seedAcknowledged = true
-      if (attempt?.cancelled || !ownsPrompt(pending.sessionId, pending.messageId)) {
+      if (
+        attempt.failed ||
+        attempt.cancelled ||
+        !ownsPrompt(pending.sessionId, pending.messageId)
+      ) {
         discardCreated()
         return undefined
       }
-      promptPreparation = await attempt.trace.wait('prepare-prompt', () =>
+      promptPreparation = await waitForUnboundWrite(
+        'prepare-prompt',
         prepareWorkspacePrompt(durableSeed, pending.messageId, 'new', (check) => {
           if (attempt) attempt.sendCheck = check
         })
@@ -965,7 +1044,7 @@ const startPendingPrompt = (
         request.onPromptAccepted?.()
         return { sessionId: created.sessionId, messageId: pending.messageId }
       }
-      if (!ownsPrompt(pending.sessionId, pending.messageId)) {
+      if (attempt.failed || !ownsPrompt(pending.sessionId, pending.messageId)) {
         await rollbackCancelledPreparation()
         return undefined
       }
@@ -1069,6 +1148,21 @@ const startPendingPrompt = (
       // The initial seed has no submitted prompt. Main serializes terminal deletion with its
       // write and fences late saves. Keep the exact identity if Runtime is still reconnecting.
       if (preparationUnconfirmed && !seedAcknowledged) discardCreated(true)
+      // A late disconnect can still leave Main's preparation unconfirmed. Hand the
+      // pending draft to the same read-only admission check as an immediate disconnect.
+      if (
+        preparationUnconfirmed &&
+        seedAcknowledged &&
+        attempt.storageTimeout &&
+        !attempt.cancelled
+      ) {
+        reportWorkspaceOperationError(pending.sessionId, errorMessage(error), {
+          providerTarget: request.agentConfiguration,
+          rawError: error,
+          sendCheck: attempt.sendCheck
+        })
+        return undefined
+      }
       if (attempt?.cancelled || !ownsPrompt(pending.sessionId, pending.messageId)) {
         if (!preparationUnconfirmed) discardCreated()
         return undefined
@@ -1107,9 +1201,15 @@ const startPendingPrompt = (
         .getState()
         .sessions.find((candidate) => candidate.id === created.sessionId)
       if (!ready) return undefined
-      await attempt.trace.wait('flush-before-dispatch', () =>
-        saveSessionInOrder(toPersistedSession(ready))
+      if (
+        !(await flushPreparedPrompt(
+          saveSessionInOrder(toPersistedSession(ready)),
+          promptPreparation,
+          attempt,
+          request
+        ))
       )
+        return undefined
     } catch (error) {
       if (attempt?.cancelled) return undefined
       if (isSessionSizeLimitError(error)) onSessionSizeLimit?.(created.sessionId)
@@ -1863,36 +1963,9 @@ const performSendWorkspaceMessage = async (
     }
     if (persistence) {
       try {
-        await waitForWorkspaceSendStorage(
-          {
-            operation: 'flush-before-dispatch',
-            sessionId,
-            projectId,
-            promptMessageId: submissionMessageId
-          },
-          persistence,
-          attempt.trace
-        )
-      } catch (error) {
-        if (error instanceof WorkspaceSendStorageTimeout) {
-          const prepared = promptPreparation
-          retainExpiredStorageWait(attempt, error, persistence, async () => {
-            const outcome = await reconcileExpiredWorkspacePrompt(prepared)
-            if (attempt.preparation === prepared) attempt.preparation = undefined
-            return outcome
-          })
-          if (!attempt.cancelled) {
-            await rejectPreparedPrompt(
-              sessionId,
-              error,
-              undefined,
-              input.onPreparationRejected,
-              input.agentConfiguration
-            )
-            withdrawWorkspacePrompt(prepared)
-          }
+        if (!(await flushPreparedPrompt(persistence, promptPreparation, attempt, input)))
           return undefined
-        }
+      } catch (error) {
         if (attempt?.cancelled) return undefined
         if (isSessionPersistenceDeferredError(error)) return undefined
         if (isSessionSizeLimitError(error)) lifecycle.onSessionSizeLimit?.(sessionId)

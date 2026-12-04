@@ -85,6 +85,7 @@ export const SESSION_WRITE_RECOVERY_EVENTS = [
 ] as const
 
 export const SESSION_SEND_STORAGE_OPERATIONS = [
+  'save-session',
   'flush-before-send',
   'prepare-prompt',
   'flush-before-dispatch'

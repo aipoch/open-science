@@ -338,3 +338,67 @@ for (const phase of ['earlier-save', 'prepare-prompt', 'append-user'] as const) 
     }
   })
 }
+
+test('restores the first conversation draft while its seed acknowledgement is delayed', async ({
+  app
+}, testInfo) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await app.setMainWindowSize(1280, 900)
+  const projectId = await createProject(page, 'First conversation')
+  const electron = (app as unknown as { application: ElectronApplication }).application
+  await electron.evaluate(({ ipcMain }, id) => {
+    const handlers = Reflect.get(ipcMain, '_invokeHandlers') as Map<
+      string,
+      (...args: unknown[]) => Promise<unknown>
+    >
+    const channel = 'sessions:save-session'
+    const save = handlers.get(channel)!
+    const gate = Promise.withResolvers<void>()
+    Reflect.set(globalThis, 'releaseFirstSessionSave', gate.resolve)
+    handlers.set(channel, async (...args) => {
+      if ((args[1] as { projectId: string }).projectId !== id) return save(...args)
+      handlers.set(channel, save)
+      const result = await save(...args)
+      await gate.promise
+      return result
+    })
+  }, projectId)
+  const release = (): Promise<void> =>
+    electron.evaluate(() => {
+      Reflect.get(globalThis, 'releaseFirstSessionSave')()
+    })
+  const text = 'Summarize the deterministic fixture.'
+  try {
+    await submitPromptViaUi(page, text)
+    const retry = page.getByRole('button', { name: 'Retry', exact: true })
+    await expect(
+      page.getByText('Saving the message before sending timed out. Try sending again.')
+    ).toBeVisible({ timeout: 30_000 })
+    await expect(editor(page)).toContainText(text)
+    await expect(retry).toBeDisabled()
+    await page.screenshot({ path: testInfo.outputPath('first-send-timeout.png') })
+    await release()
+    await expect(retry).toBeEnabled()
+    await retry.click()
+    await expect(
+      transcript(page).getByText('Deterministic reply: Summarize the deterministic fixture.', {
+        exact: true
+      })
+    ).toBeVisible()
+    const messages = await page.evaluate(
+      async (id) =>
+        (await window.api.sessions.loadAll()).sessions
+          .filter((session) => session.projectId === id)
+          .flatMap((session) =>
+            session.messages
+              .filter((message) => message.role === 'user')
+              .map((message) => message.content)
+          ),
+      projectId
+    )
+    expect(messages).toEqual([text])
+  } finally {
+    await release()
+  }
+})
