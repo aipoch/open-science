@@ -2072,7 +2072,7 @@ class ElectronAppHarness implements ElectronApp {
   async waitForProcessExit(): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
     const child = this.applicationProcess
     if (!child) throw new Error('Electron application was not launched.')
-    if (child.exitCode !== null || child.signalCode !== null)
+    if (child.exitCode != null || child.signalCode != null)
       return { code: child.exitCode, signal: child.signalCode }
     return new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })))
   }
@@ -2467,7 +2467,7 @@ class ElectronAppHarness implements ElectronApp {
               close: async () => {
                 if (
                   process.platform === 'darwin' &&
-                  (child.exitCode !== null || child.signalCode !== null)
+                  (child.exitCode != null || child.signalCode != null)
                 )
                   return
                 if (process.platform === 'win32') {
