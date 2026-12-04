@@ -4,6 +4,8 @@
     "src/main/storage/wsl-npm-migration.integration.test.ts",
     "src/main/storage/command-owner.atomicity.test.ts",
     "src/main/storage/command-owner.ts",
+    "src/main/storage/notebook-cache-maintenance.test.ts",
+    "src/main/storage/notebook-cache-maintenance.ts",
     "src/main/storage/content-repository.test.ts",
     "src/main/storage/content-repository.ts",
     "src/main/storage/data-migration.test.ts",
@@ -67,6 +69,7 @@
     "owner": [
       "src/main/storage/wsl-npm-migration.integration.test.ts",
       "src/main/storage/command-owner.atomicity.test.ts",
+      "src/main/storage/notebook-cache-maintenance.test.ts",
       "src/main/storage/content-repository.test.ts",
       "src/main/storage/data-migration.test.ts",
       "src/main/storage/data-root-cleanup.test.ts",
