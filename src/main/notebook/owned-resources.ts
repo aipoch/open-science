@@ -19,6 +19,7 @@ export type NotebookResourceCleanupResult = ProcessTreeKillResult & {
 
 export type NotebookOwnedResource = {
   identity: object
+  activeWorkIdentity?: object
   // A captured child can finish before its owning reproduction attempt is done cleaning up.
   parentIdentity?: object
   group: 'kernel' | 'shell' | 'operation' | 'reproduction' | 'installer' | 'batch'

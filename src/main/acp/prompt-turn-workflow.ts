@@ -1,3 +1,4 @@
+import { currentSendAttempt, writeSendAttempt } from '../send-attempt-diagnostics'
 import { assertTaskRunTracingReady, requiresTaskRunTracing } from './task-run-tracing'
 import { SCHEDULE_TURN_META, scheduleTurnPromptText } from '../../shared/session-schedules'
 import { taskPromptOwnerOf } from '../../shared/task-continuation'
@@ -278,6 +279,11 @@ type AcpPromptTurnWorkflowOptions = Readonly<{
   prepareContinuationReplay: (
     request: AcpPromptRequest
   ) => Promise<AcpPromptRequest['resumeFallback']>
+  assertHistoryReplayDestination?: (
+    sessionId: string,
+    projectId: string,
+    destination: string | undefined
+  ) => Promise<void>
   disconnectForReload: () => Promise<unknown>
   resumeAfterReload: (
     input: {
@@ -498,8 +504,23 @@ class AcpPromptTurnWorkflow {
         }
         reservation = this.reserve(request)
       }
+      // A Skill reload can change the connection and add replay after initial prompt admission.
+      if (
+        this.options.assertHistoryReplayDestination &&
+        (request.contextReset ||
+          request.historyPreamble ||
+          request.historyAttachments?.length ||
+          request.historyImages?.length)
+      ) {
+        await this.options.assertHistoryReplayDestination(
+          request.sessionId,
+          this.options.resolveProjectId(request.sessionId),
+          this.options.environment.backend().codexHistoryReplayDestination
+        )
+        reservation.signal.throwIfAborted()
+      }
     } catch (error) {
-      skill.close('reload-restored')
+      skill.close(rejectedSkillOutcome)
       this.options.interactions.release(reservation)
       throw error
     }
@@ -652,7 +673,10 @@ class AcpPromptTurnWorkflow {
         this.options.onPromptStarted(request.sessionId, interaction.turnToken, mode.promptAttemptId)
       )
       this.options.emitState()
+      writeSendAttempt({ phase: 'prompt-admission', result: 'completed' })
       log.info('prompt start', {
+        ...currentSendAttempt(),
+        ...(mode.promptAttemptId ? { promptAttemptId: mode.promptAttemptId } : {}),
         sessionId: request.sessionId,
         textLength: request.text?.length ?? 0
       })

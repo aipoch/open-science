@@ -10,6 +10,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { LinkSafetyModal } from '@/components/streamdown/LinkSafetyModal'
 import { APP } from '../../../../shared/app-config'
 import { MINIMUM_CLAUDE_CLI_VERSION } from '../../../../shared/claude-runtime'
+import { TEAM_PROVIDER_ID } from '../../../../shared/team'
 import type { ProviderView } from '../../../../shared/settings'
 import { i18next } from '@/i18n'
 import { createInitialComputeState, useComputeStore } from '@/stores/compute-store'
@@ -91,8 +92,10 @@ beforeAll(async () => {
     import('./ComputeHostDetail'),
     import('./ComputeTargetEditor'),
     import('./ComputePanel'),
+    import('./CredentialsPanel'),
     import('./GeneralPanel'),
     import('./AppearancePanel'),
+    import('./TeamPanel'),
     import('./NotificationsPanel'),
     import('./MemoryPanel'),
     import('./NetworkPanel'),
@@ -1359,6 +1362,40 @@ describe('SettingsPage layout', () => {
     expect(onClose).toHaveBeenCalled()
   })
 
+  it('opens the team connection settings from the credentials panel', async () => {
+    window.api.settings.getGitHubTokenStatus = vi.fn().mockResolvedValue({ configured: false })
+    window.api.settings.listDeviceCredentials = vi.fn().mockResolvedValue({ credentials: [] })
+    const snapshot = await window.api.settings.getSettings()
+    vi.mocked(window.api.settings.getSettings).mockResolvedValue({
+      ...snapshot,
+      providers: [
+        {
+          id: TEAM_PROVIDER_ID,
+          type: 'lab',
+          name: 'team',
+          models: ['team:research'],
+          supportsImageInput: false,
+          hasKey: false,
+          needsKey: false
+        }
+      ]
+    })
+    await act(async () => root.render(<SettingsPage open onClose={vi.fn()} />))
+    await act(async () => navButton('Credentials')?.click())
+
+    const findManageButton = (): HTMLButtonElement | undefined =>
+      Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find(
+        (button) => button.textContent?.trim() === 'Manage'
+      )
+    await waitFor(() => expect(findManageButton()).toBeDefined())
+    await act(async () => findManageButton()?.click())
+
+    await waitFor(() =>
+      expect(document.body.querySelector('[data-settings-anchor="team.connection"]')).not.toBeNull()
+    )
+    expect(navButton('Team')?.getAttribute('aria-current')).toBe('page')
+  })
+
   it('mounts General by default with grouped nav items and a close control', async () => {
     useSettingsStore.setState({
       providers: [
@@ -1428,7 +1465,7 @@ describe('SettingsPage layout', () => {
       'Connectors',
       'Network',
       'Remote',
-      'Lab',
+      'Team',
       'Credentials',
       'Compute',
       'Tags',
@@ -1452,6 +1489,7 @@ describe('SettingsPage layout', () => {
     const agentNavButton = navButton('Agent')
     expect(modelNavButton?.querySelector('.lucide-brain')).not.toBeNull()
     expect(agentNavButton?.querySelector('.lucide-bot')).not.toBeNull()
+    expect(navButton('Team')?.querySelector('.lucide-handshake')).not.toBeNull()
     expect(modelNavButton?.className).toContain('h-8')
     expect(agentNavButton?.className).toContain('h-8')
     expect(agentNavButton?.className).toContain('text-sm')

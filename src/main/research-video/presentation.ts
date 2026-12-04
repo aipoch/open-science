@@ -121,7 +121,7 @@ export function createResearchVideoPresentationOwner(options: {
   checkReadiness?: (signal?: AbortSignal) => Promise<void>
   onActivityChanged?: (sessions: readonly ResearchVideoActiveSession[]) => void
   onOutcome?: (outcome: {
-    invocationId: string
+    originId: string
     projectId: string
     sessionId: string
     outcome: 'completed' | 'failed'
@@ -408,9 +408,9 @@ export function createResearchVideoPresentationOwner(options: {
     const diskController = new AbortController()
     const signal = AbortSignal.any([callerSignal, diskController.signal])
     const invocationId = randomUUID()
-    const reportOutcome = (outcome: 'completed' | 'failed'): void => {
+    const reportOutcome = (outcome: 'completed' | 'failed', originId: string): void => {
       options.onOutcome?.({
-        invocationId,
+        originId,
         projectId: request.projectId,
         sessionId: request.sessionId,
         outcome
@@ -610,7 +610,7 @@ export function createResearchVideoPresentationOwner(options: {
             errorCategory: 'installation-incomplete'
           })
           states.set(key, { error: 'Narration installation did not finish. Retry to continue.' })
-          reportOutcome('failed')
+          reportOutcome('failed', invocationId)
           return
         }
         const scope = { ...request, branchId: source.provenance.branchId }
@@ -922,7 +922,7 @@ export function createResearchVideoPresentationOwner(options: {
         playerPath: join(outputJob, 'output', 'player.html'),
         sourcePath: join(outputJob, 'output', 'sources.zip')
       }
-      reportOutcome('completed')
+      reportOutcome('completed', filmId)
       // Publication already committed. Do not start more I/O after a timeout.
       if (diskFailure) {
         states.delete(key)
@@ -984,7 +984,7 @@ export function createResearchVideoPresentationOwner(options: {
       if (!diskFailure) states.set(key, failureStatus)
       reportActivity(false)
       if ((admitted || installingKey === key) && !cancelled && !completedResult)
-        reportOutcome('failed')
+        reportOutcome('failed', invocationId)
       if (buildUnconfirmed) {
         park(error, failureStatus, 'build')
         // The thread can still touch the pending job. Keep the lifecycle reservation alive so

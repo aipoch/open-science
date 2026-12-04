@@ -809,7 +809,10 @@ async function generate(
   pdf: PDFDocument,
   units: PdfTranslationPdfRequest['units'],
   options: Partial<
-    Pick<PdfTranslationPdfRequest, 'originalRegions' | 'pages' | 'allowLinkOmission'>
+    Pick<
+      PdfTranslationPdfRequest,
+      'originalRegions' | 'pages' | 'allowLinkOmission' | 'navigationPolicy'
+    >
   > = {}
 ): Promise<PdfTranslationPdfResult> {
   const writer = new PdfTranslationWriter(() => resolve('resources/worker.mjs'))
@@ -852,42 +855,259 @@ function link(
   )
 }
 
-it.each([0, 1])('keeps an unmappable valid external link with border width %i', async (border) => {
+it('keeps native citation regions and their destinations in a single-column flow', async () => {
   const pdf = await PDFDocument.create(),
-    page = pdf.addPage([400, 500])
-  pdf.addPage([400, 500])
-  page.drawText('Open site for more information.', { x: 40, y: 400, size: 12 })
-  page.node.addAnnot(
-    pdf.context.register(
-      pdf.context.obj({
-        Type: 'Annot',
-        Subtype: 'Link',
-        Rect: [70, 398, 94, 413],
-        Border: [0, 0, border],
-        A: { S: 'URI', URI: PDFString.of('https://example.org/') }
-      })
-    )
-  )
-  const out = await generate(
-    pdf,
-    [
+    font = await pdf.embedFont(StandardFonts.Helvetica)
+  const labels = ['Read the first paper.', 'Read the second paper.']
+  const units: PdfTranslationPdfRequest['units'][number][] = []
+  for (const [i, text] of labels.entries()) {
+    const p = pdf.addPage([400, 500])
+    p.drawText(text, { font, x: 40, y: 440, size: 12 })
+    p.drawText('Independent prose.', { font, x: 40, y: 260, size: 12 })
+    units.push(
       {
-        source: 'Open site for more information.',
-        translation: '请查阅网站了解更多信息。',
+        source: text,
+        translation: '只保留无法重定位的引文。',
         kind: 'text',
-        fragments: [{ pageNumber: 1, rect: { x: 0.09, y: 0.16, width: 0.65, height: 0.06 } }]
+        fragments: [fragment(i + 1, 0.08)]
+      },
+      {
+        source: 'Independent prose.',
+        translation: i ? '第二段译文。' : '第一段译文。',
+        kind: 'text',
+        fragments: [fragment(i + 1, 0.45)]
       }
-    ],
-    { allowLinkOmission: true }
-  )
-  expect(out.layoutFailures).toContainEqual(
-    expect.objectContaining({ unitIndex: 0, code: 'annotations' })
-  )
+    )
+  }
+  const x = 40 + font.widthOfTextAtSize('Read the ', 12)
+  for (const [i, label] of ['first', 'second'].entries())
+    link(pdf, i + 1, [x, 438, x + font.widthOfTextAtSize(label, 12), 451], {
+      Dest: [pdf.getPage(1 - i).ref, PDFName.of('XYZ'), 40, 450, null]
+    })
+  const out = await generate(pdf, units, { allowLinkOmission: true })
+  expect(out.layoutFailures.map((f) => f.unitIndex).sort()).toEqual([0, 2])
+  expect(out.reflow!.originalPageNumbers).toEqual([])
   const task = getDocument({ data: out.data.slice() })
   try {
-    const ann = await (await (await task.promise).getPage(1)).getAnnotations()
-    expect(ann).toHaveLength(1)
-    expect(ann[0].url).toBe('https://example.org/')
+    const doc = await task.promise,
+      an = []
+    let text = ''
+    for (let n = 1; n <= doc.numPages; n++) {
+      const page = await doc.getPage(n)
+      text += (await page.getTextContent()).items.map((i) => ('str' in i ? i.str : '')).join('')
+      an.push(...(await page.getAnnotations()))
+    }
+    expect(text).toContain('第一段译文。')
+    expect(text).toContain('第二段译文。')
+    expect(an).toHaveLength(2)
+    for (const [i, a] of an.entries()) {
+      const crop = out.reflow!.units.find((u) => u.unitIndex === 2 * (1 - i))!.fragments[0]
+      expect(await doc.getPageIndex(a.dest[0])).toBe(crop.pageNumber - 1)
+      expect(a.dest[3]).toBeGreaterThanOrEqual((1 - crop.rect.y - crop.rect.height) * 841.89 - 0.01)
+      expect(a.dest[3]).toBeLessThanOrEqual((1 - crop.rect.y) * 841.89 + 0.01)
+      const own = out.reflow!.units.find((u) => u.unitIndex === 2 * i)!.fragments[0]
+      expect(a.rect[0]).toBeGreaterThan(own.rect.x * 595.28)
+      expect(a.rect[2]).toBeLessThan((own.rect.x + own.rect.width) * 595.28)
+    }
+  } finally {
+    await task.destroy()
+  }
+})
+
+it.each([false, true])(
+  'keeps isolated continuations native on a different page (overlap=%s)',
+  async (overlap) => {
+    const pdf = await PDFDocument.create(),
+      font = await pdf.embedFont(StandardFonts.Helvetica)
+    const units: PdfTranslationPdfRequest['units'][number][] = []
+    for (const [i, label] of ['See alpha now.', 'See gamma now.'].entries()) {
+      const page = pdf.addPage([400, 500]),
+        other = 'Independent paragraph.'
+      page.drawText(label, { font, x: 40, y: 440, size: 12 })
+      page.drawText(other, { font, x: 40, y: 280, size: 12 })
+      const fragments = [fragment(i + 1, 0.08)]
+      if (i === 0)
+        fragments.push({ ...fragment(2, 0.69), items: [{ index: 2, text: 'Continuation.' }] })
+      else page.drawText('Continuation.', { font, x: 40, y: 140, size: 12 })
+      units.push(
+        {
+          source: i === 0 ? label + ' Continuation.' : label,
+          translation: '改写了引用的文字。',
+          kind: 'text',
+          fragments
+        },
+        {
+          source: other,
+          translation: i ? '第二处独立译文。' : '第一处独立译文。',
+          kind: 'text',
+          fragments: [fragment(i + 1, 0.4)]
+        }
+      )
+      const x = 40 + font.widthOfTextAtSize('See ', 12)
+      link(pdf, i + 1, [x, 438, x + font.widthOfTextAtSize(i ? 'gamma' : 'alpha', 12), 451], {
+        A: { S: 'URI', URI: PDFString.of(`https://example.org/r${i}`) }
+      })
+    }
+    if (overlap) {
+      pdf.getPage(1).drawText('Other.', { font, x: 180, y: 140, size: 12 })
+      units.push({
+        source: 'Other.',
+        translation: 'Other.',
+        kind: 'text',
+        fragments: [{ pageNumber: 2, rect: { x: 0.44, y: 0.69, width: 0.13, height: 0.05 } }]
+      })
+    }
+    const output = await generate(pdf, units, { allowLinkOmission: true })
+    const task = getDocument({ data: output.data.slice() })
+    try {
+      const doc = await task.promise,
+        urls = []
+      let text = ''
+      for (let n = 1; n <= doc.numPages; n++) {
+        const page = await doc.getPage(n)
+        urls.push(...(await page.getAnnotations()).map((a) => a.url))
+        text += (await page.getTextContent()).items.map((i) => ('str' in i ? i.str : '')).join('')
+      }
+      expect(urls.sort()).toEqual(['https://example.org/r0', 'https://example.org/r1'])
+      if (!overlap) {
+        expect(output.reflow!.originalPageNumbers).toEqual([])
+        expect(text).toContain('第一处独立译文。')
+        expect(text).toContain('第二处独立译文。')
+        expect(output.layoutFailures).toContainEqual(
+          expect.objectContaining({ unitIndex: 0, pageNumbers: [1, 2] })
+        )
+      } else {
+        expect(output.reflow!.originalPageNumbers?.length).toBeGreaterThan(0)
+        expect(text).toContain('Other.')
+      }
+    } finally {
+      await task.destroy()
+    }
+  }
+)
+
+it.each([
+  [0, false],
+  [1, false],
+  [0, true],
+  [1, true]
+] as const)(
+  'handles an unmappable external link (border=%i, best effort=%s)',
+  async (border, bestEffort) => {
+    const pdf = await PDFDocument.create(),
+      page = pdf.addPage([400, 500])
+    if (!bestEffort) pdf.addPage([400, 500])
+    page.drawText('Open site for more information.', { x: 40, y: 400, size: 12 })
+    page.node.addAnnot(
+      pdf.context.register(
+        pdf.context.obj({
+          Type: 'Annot',
+          Subtype: 'Link',
+          Rect: [70, 398, 94, 413],
+          Border: [0, 0, border],
+          A: { S: 'URI', URI: PDFString.of('https://example.org/') }
+        })
+      )
+    )
+    const out = await generate(
+      pdf,
+      [
+        {
+          source: 'Open site for more information.',
+          translation: '请查阅网站了解更多信息。',
+          kind: 'text',
+          fragments: [{ pageNumber: 1, rect: { x: 0.09, y: 0.16, width: 0.65, height: 0.06 } }]
+        }
+      ],
+      {
+        allowLinkOmission: true,
+        ...(bestEffort ? { navigationPolicy: 'content-first-best-effort' } : {})
+      }
+    )
+    const omit = bestEffort && !border
+    if (omit) {
+      expect(out.layoutFailures).toEqual([])
+      expect(out.omittedLinks).toEqual([{ pageNumber: 1, index: 0, rect: [70, 398, 94, 413] }])
+    } else
+      expect(out.layoutFailures).toContainEqual(
+        expect.objectContaining({ unitIndex: 0, code: 'annotations' })
+      )
+    const task = getDocument({ data: out.data.slice() })
+    try {
+      const ann = await (await (await task.promise).getPage(1)).getAnnotations()
+      expect(ann.map((a) => a.url)).toEqual(omit ? [] : ['https://example.org/'])
+      if (omit)
+        expect(
+          (await (await (await task.promise).getPage(1)).getTextContent()).items
+            .map((i) => ('str' in i ? i.str : ''))
+            .join('')
+        ).toContain('请查阅网站了解更多信息。')
+    } finally {
+      await task.destroy()
+    }
+  }
+)
+
+it('drops only unresolved navigation on copied pages and prunes dangling named destinations and outline leaves', async () => {
+  const pdf = await PDFDocument.create()
+  const page = pdf.addPage([400, 500])
+  page.drawText('Independent prose.', { x: 40, y: 440, size: 12 })
+  pdf.addPage([400, 500]).drawText('Reference page.', { x: 40, y: 440, size: 12 })
+  const lost = [page.ref, 'XYZ', 200, 180, null],
+    good = [page.ref, 'XYZ', 40, 450, null]
+  const lostName = PDFString.of('unmappable-view')
+  pdf.catalog.set(PDFName.of('Names'), pdf.context.obj({ Dests: { Names: [lostName, lost] } }))
+  pdf.catalog.set(PDFName.of('OpenAction'), pdf.context.obj(lost))
+  link(pdf, 2, [40, 435, 70, 455], { Dest: lostName })
+  link(pdf, 2, [72, 435, 100, 455], { Dest: good })
+  const root = pdf.context.obj({ Type: 'Outlines', Count: 5 }),
+    rootRef = pdf.context.register(root)
+  const parent = pdf.context.obj({
+      Title: PDFString.of('Group'),
+      Parent: rootRef,
+      Dest: lost,
+      Count: 3
+    }),
+    pr = pdf.context.register(parent)
+  root.set(PDFName.of('First'), pr)
+  const label = pdf.context.register(
+    pdf.context.obj({ Title: PDFString.of('Standalone label'), Parent: rootRef, Prev: pr })
+  )
+  parent.set(PDFName.of('Next'), label)
+  root.set(PDFName.of('Last'), label)
+  const group = pdf.context.obj({ Title: PDFString.of('Becomes empty'), Parent: pr, Count: 1 }),
+    groupRef = pdf.context.register(group),
+    a = pdf.context.obj({ Title: PDFString.of('Old leaf'), Parent: groupRef, Dest: lost }),
+    b = pdf.context.obj({ Title: PDFString.of('Good leaf'), Parent: pr, Dest: good }),
+    ar = pdf.context.register(a),
+    br = pdf.context.register(b)
+  group.set(PDFName.of('First'), ar)
+  group.set(PDFName.of('Last'), ar)
+  parent.set(PDFName.of('First'), groupRef)
+  parent.set(PDFName.of('Last'), br)
+  group.set(PDFName.of('Next'), br)
+  b.set(PDFName.of('Prev'), groupRef)
+  pdf.catalog.set(PDFName.of('Outlines'), rootRef)
+  const out = await generate(
+    pdf,
+    [{ source: 'Independent prose.', translation: '独立正文。', fragments: [fragment(1, 0.08)] }],
+    { allowLinkOmission: true, navigationPolicy: 'content-first-best-effort' }
+  )
+  expect(out.layoutFailures).toEqual([])
+  expect(out.omittedLinks?.map((l) => [l.pageNumber, l.index])).toEqual([[2, 0]])
+  expect(out.omittedNavigationTargets).toBe(4)
+  const task = getDocument({ data: out.data.slice() })
+  try {
+    const doc = await task.promise
+    expect(await doc.getDestination('unmappable-view')).toBeNull()
+    expect(await doc.getOpenAction()).toBeNull()
+    const outline = await doc.getOutline()
+    expect(outline?.map((o) => o.title)).toEqual(['Group', 'Standalone label'])
+    expect(outline![0].dest).toBeNull()
+    expect(outline![0].items.map((o) => o.title)).toEqual(['Good leaf'])
+    const annotations = await (await doc.getPage(2)).getAnnotations()
+    expect(annotations).toHaveLength(1)
+    expect(await doc.getPageIndex(annotations[0].dest[0])).toBe(0)
   } finally {
     await task.destroy()
   }

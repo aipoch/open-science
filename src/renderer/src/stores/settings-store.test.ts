@@ -2689,6 +2689,15 @@ describe('settings store: setDefaultPermissionProfile', () => {
     expect(useSettingsStore.getState().defaultPermissionProfile).toBe('auto')
   })
 
+  it('maps the settings IPC connection field to the internal team state', async () => {
+    const team = { state: 'signedOut', serverUrl: 'https://team.example.com' } as const
+    api.getSettings.mockResolvedValue({ ...snapshot([]), lab: team })
+
+    await useSettingsStore.getState().load()
+
+    expect(useSettingsStore.getState().team).toEqual(team)
+  })
+
   it('reverts and exposes a visible failure when main rejects', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     useSettingsStore.setState({ defaultPermissionProfile: 'ask' })

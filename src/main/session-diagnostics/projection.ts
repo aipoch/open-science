@@ -1,3 +1,4 @@
+import { isSendDiagnosticId, readSendAttemptEvent } from '../../shared/send-attempt-diagnostics'
 import { providerErrorExcerpt } from '@aipoch/providers/errors'
 import { isProviderRequestId } from '@aipoch/agent-harness/errors'
 import { safeNetworkErrorCode } from '../settings/provider-failure-observation'
@@ -71,7 +72,7 @@ const states: Record<string, readonly string[]> = {
   ],
   cause: ['app-restart', 'cancelled', 'connection-lost'],
   originBindingState: ['root', 'validated', 'legacy-unavailable'],
-  toolDisposition: ['declined', 'permission-closed'],
+  toolDisposition: ['declined', 'permission-closed', 'cancelled'],
   agentFrameworkId: AGENT_FRAMEWORK_ID_VALUES,
   frameworkId: AGENT_FRAMEWORK_ID_VALUES,
   previousFrameworkId: AGENT_FRAMEWORK_ID_VALUES,
@@ -427,12 +428,24 @@ export function projectDiagnosticLog(
     if (errorCode) diagnostics.errorCode = errorCode
     return { ...result, diagnostics }
   }
+  if (
+    source.msg === 'conversation send phase' &&
+    (source.scope === 'renderer' || source.scope === 'send-attempt')
+  ) {
+    const event = readSendAttemptEvent(data)
+    if (event) result.diagnostics = event
+    return result
+  }
   if (source.scope === 'acp-connection' && source.msg === OPENCODE_CLASSIFICATION_FAILURE_EVENT) {
     const event = openCodeClassificationDiagnosticSchema.safeParse(data)
     if (event.success) result.diagnostics = event.data
     return result
   }
   const diagnostic = fields(data, options)
+  if (source.msg === 'prompt start' || String(source.msg).startsWith('acp:resume-session ')) {
+    for (const key of ['sendAttemptId', 'promptMessageId', 'promptAttemptId'])
+      if (isSendDiagnosticId(data[key])) diagnostic[key] = data[key]
+  }
   if (
     source.scope === 'acp-bridge' &&
     source.msg === 'bridge upstream error' &&

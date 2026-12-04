@@ -21,6 +21,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { registerMcpGroup } from './agent-mcp-readiness.mjs'
+import { protectInstallationStartup } from './installation-startup.cjs'
 
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -110,6 +111,536 @@ it('exposes filtered tools through each real stdio MCP group', async () => {
     expect.arrayContaining(['search_literature', 'get_literature_item'])
   )
   expect(names[2]).not.toContain('list_projects')
+  expect(names[0]).toContain('open_session')
+  expect(names[1]).not.toContain('open_session')
+  expect(names[2]).not.toContain('open_session')
+  expect(names[1]).toContain('upload_project_file')
+  expect(names[0]).not.toContain('upload_project_file')
+  expect(names[2]).not.toContain('upload_project_file')
+})
+
+it('calls file, browser URL and Notebook capabilities through their stdio groups and CLI', async () => {
+  const scope = { projectId: 'p-1', sessionId: 's-1' }
+  const revision = 'notebook-revision'
+  const operationId = 'b88fd0ce-696f-4b0a-ba1b-63cfa1aea1a6'
+  const resources = '/api/v1/projects/p-1/sessions/s-1/notebook-resources'
+  const history = '/api/v1/sessions/s-1/notebook-runs'
+  const cases = [
+    {
+      name: 'get_project_file_upload',
+      group: 'research',
+      args: { requestId: 'upload-request-1' },
+      url: '/api/v1/project-file-uploads/upload-request-1',
+      result: { requestId: 'upload-request-1', status: 'completed' }
+    },
+    {
+      name: 'list_project_files',
+      group: 'research',
+      args: { projectId: scope.projectId },
+      url: '/api/v1/projects/p-1/files?collection=all&limit=20',
+      result: { files: [{ source: 'upload', sourceFileId: 'f-1', sourceVersionId: 'v-1' }] }
+    },
+    {
+      name: 'read_project_file',
+      group: 'research',
+      args: {
+        projectId: scope.projectId,
+        source: 'upload',
+        sourceFileId: 'f-1',
+        sourceVersionId: 'v-1'
+      },
+      url: '/api/v1/projects/p-1/files/read',
+      body: { source: 'upload', sourceFileId: 'f-1', sourceVersionId: 'v-1', limit: 524288 },
+      result: { sourceVersionId: 'v-1', content: 'historical bytes' }
+    },
+    {
+      name: 'get_session_url',
+      group: 'core',
+      args: scope,
+      url: '/api/v1/sessions/s-1/url?projectId=p-1',
+      result: {
+        url: 'http://127.0.0.1:44100/project/p-1/session/s-1',
+        access: 'local',
+        requiresLogin: true
+      }
+    },
+    {
+      name: 'list_notebook_runs',
+      group: 'research',
+      args: { ...scope, branchId: 'b-1' },
+      url: history + '?projectId=p-1&branchId=b-1&limit=20',
+      result: { runs: [{ runId: 'r-1', status: 'completed' }] }
+    },
+    {
+      name: 'get_notebook_resources',
+      group: 'research',
+      args: scope,
+      url: resources,
+      result: { ...scope, revision, resources: [] }
+    },
+    {
+      name: 'release_notebook_resources',
+      group: 'research',
+      args: { ...scope, revision },
+      url: resources,
+      body: { revision },
+      result: { ...scope, operationId, release: { operationId, status: 'released', resources: [] } }
+    },
+    {
+      name: 'get_notebook_resources',
+      group: 'research',
+      args: { ...scope, operationId },
+      url: resources + '?operationId=' + operationId,
+      result: { ...scope, operationId, release: { operationId, status: 'released', resources: [] } }
+    }
+  ] as const
+  const agent = await resourceAgents(
+    async (request, response) => {
+      const entry = cases.find(
+        ({ url, ...item }) =>
+          request.url === url && request.method === ('body' in item ? 'POST' : 'GET')
+      )
+      if (!entry) return response.writeHead(404).end()
+      if ('body' in entry) {
+        let body = ''
+        for await (const chunk of request) body += chunk
+        expect(JSON.parse(body)).toEqual(entry.body)
+      }
+      response.end(JSON.stringify({ data: entry.result }))
+    },
+    ['notebook-history', 'notebook-resource-release']
+  )
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  const research = await connectMcp(agent.profile, undefined, cli, 'research')
+  const literature = await connectMcp(agent.profile, undefined, cli, 'literature')
+  const [coreTools, researchTools, literatureTools] = await Promise.all(
+    [core, research, literature].map((client) => client.listTools().then(({ tools }) => tools))
+  )
+  for (const name of ['save_compute_host', 'test_compute_host'])
+    expect(coreTools.find((tool) => tool.name === name)?.annotations?.idempotentHint).toBe(false)
+  for (const { name, group, args, result } of cases) {
+    expect((group === 'core' ? researchTools : coreTools).some((tool) => tool.name === name)).toBe(
+      false
+    )
+    expect(literatureTools.some((tool) => tool.name === name)).toBe(false)
+    const client = group === 'core' ? core : research
+    const mcp = await client.callTool({ name, arguments: args })
+    expect(mcp.isError, name).not.toBe(true)
+    expect(mcp.structuredContent, name).toEqual({ result })
+    expect(await agent.cli(name, args), name).toEqual({ result })
+  }
+})
+
+it('checks npm replacement against live installation leases in other Profiles without stopping them', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'osci-npm-upgrade-'))
+  cleanup.push(() => rm(root, { recursive: true, force: true }))
+  const profile = join(root, 'selected')
+  const otherProfile = join(root, 'other')
+  const installationState = join(root, 'installations')
+  const backend = resolve('out/backend/index.cjs')
+  const lease = protectInstallationStartup(backend, otherProfile, installationState)
+  cleanup.push(async () => lease.release())
+  const env = { OPEN_SCIENCE_INSTALLATION_STATE_ROOT: installationState }
+  const core = await connectMcp(profile, env, cli, 'core')
+  const check = (): ReturnType<Client['callTool']> =>
+    core.callTool({ name: 'check_service_upgrade', arguments: {} })
+
+  expect((await check()).structuredContent).toMatchObject({
+    result: {
+      status: 'blocked',
+      profiles: [
+        { profile: expect.stringMatching(/[/\\]other$/), selected: false, activity: 'unknown' }
+      ]
+    }
+  })
+
+  const { stdout } = await runCli(
+    ['tools', 'call', 'check_service_upgrade', '--profile', profile, '--json'],
+    '{}',
+    env
+  )
+  expect(JSON.parse(stdout)).toMatchObject({ result: { status: 'blocked' } })
+
+  lease.release()
+  expect((await check()).structuredContent).toMatchObject({
+    result: { profiles: [] }
+  })
+})
+
+it('keeps a stopped Profile down and exposes the handoff from a task sandbox', async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'osci-task-sandbox-'))
+  cleanup.push(() => rm(profile, { recursive: true, force: true }))
+  const env = { CODEBUDDY_SANDBOX_BROKER_TOOL_CALL_ID: 'sandboxed-terminal-fixture' }
+  const core = await connectMcp(profile, env, cli, 'core')
+  const result = await core.callTool({ name: 'start_service', arguments: {} })
+  expect(result.isError).toBe(true)
+  expect(result.structuredContent).toMatchObject({
+    error: {
+      code: 'host_service_start_requires_handoff',
+      requiresUser: true,
+      retryable: false,
+      next: [{ action: 'reload_mcp_groups', owner: 'host' }]
+    }
+  })
+  expect(await cliError(['start', '--profile', profile, '--json'], undefined, env)).toMatchObject({
+    error: { code: 'host_service_start_requires_handoff' }
+  })
+  const restartArgs = { mode: 'normal', source: 'user_relay', instance: { pid: 123, port: 321 } }
+  expect(
+    (await core.callTool({ name: 'restart_service', arguments: restartArgs })).structuredContent
+  ).toMatchObject({ error: { code: 'host_service_start_requires_handoff' } })
+  expect(
+    await cliError(
+      ['tools', 'call', 'restart_service', '--profile', profile, '--json'],
+      JSON.stringify(restartArgs),
+      env
+    )
+  ).toMatchObject({ error: { code: 'host_service_start_requires_handoff' } })
+
+  expect(
+    (await core.callTool({ name: 'get_service_status', arguments: {} })).structuredContent
+  ).toMatchObject({ result: { status: 'stopped', instance: null } })
+})
+
+it('hands off sandboxed stops before contacting the running Profile', async () => {
+  const requests = vi.fn((_request: IncomingMessage, response: ServerResponse) => {
+    response.writeHead(503).end()
+  })
+  const agent = await resourceAgents(requests)
+  const env = { CODEBUDDY_SANDBOX_BROKER_TOOL_CALL_ID: 'sandboxed-terminal-fixture' }
+  const { pid, port } = JSON.parse(await readFile(join(agent.profile, 'web-service.json'), 'utf8'))
+  const core = await connectMcp(agent.profile, env, cli, 'core')
+  const args = { mode: 'normal', source: 'user_relay', instance: { pid, port }, requireIdle: true }
+  const handoff = { error: { code: 'host_service_start_requires_handoff' } }
+  const result = await core.callTool({ name: 'stop_service', arguments: args })
+  expect(result.isError).toBe(true)
+  expect(result.structuredContent).toMatchObject(handoff)
+  expect(
+    await cliError(
+      ['tools', 'call', 'stop_service', '--profile', agent.profile, '--json'],
+      JSON.stringify(args),
+      env
+    )
+  ).toMatchObject(handoff)
+  expect(
+    await cliError(['stop', '--profile', agent.profile, '--json'], undefined, env)
+  ).toMatchObject(handoff)
+  expect(requests).not.toHaveBeenCalled()
+})
+
+it('reports authenticated restart admission for a running npm installation occupant', async () => {
+  const installations = await mkdtemp(join(tmpdir(), 'osci-upgrade-admission-'))
+  cleanup.push(() => rm(installations, { recursive: true, force: true }))
+  const env = { OPEN_SCIENCE_INSTALLATION_STATE_ROOT: installations }
+  const ownerGeneration = '042a3798-beda-4e60-9d8a-179223668d45'
+  const agent = await resourceAgents(
+    (request, response) => {
+      expect(request.method).toBe('GET')
+      expect(request.url).toBe('/owner')
+      response.end(
+        JSON.stringify({
+          pid: process.pid,
+          generation: ownerGeneration,
+          desktopGeneration: serviceGeneration,
+          lifetime: {
+            version: 1,
+            generation: serviceGeneration,
+            apps: 0,
+            explicit: true,
+            stopping: false
+          },
+          restartAdmission: 'idle',
+          startupOptions: {
+            configRoot: agent.profile,
+            dataRoot: agent.profile,
+            profilePath: agent.profile,
+            host: '127.0.0.1',
+            port: 0,
+            credentialStore: 'os'
+          }
+        })
+      )
+    },
+    [],
+    env
+  )
+  const lease = protectInstallationStartup(
+    resolve('out/backend/index.cjs'),
+    agent.profile,
+    installations
+  )
+  const serviceGeneration = lease.identity.generation
+  cleanup.push(async () => lease.release())
+  const { port } = JSON.parse(await readFile(join(agent.profile, 'web-service.json'), 'utf8'))
+  await writeFile(
+    join(agent.profile, 'runtime-owner.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      pid: process.pid,
+      port,
+      generation: ownerGeneration,
+      desktop: { generation: serviceGeneration, version: '1.4.0' }
+    })
+  )
+  const core = await connectMcp(agent.profile, env, cli, 'core')
+  expect((await core.callTool({ name: 'get_service_status' })).structuredContent).toMatchObject({
+    result: { restartAdmission: 'idle' }
+  })
+  expect((await core.callTool({ name: 'check_service_upgrade' })).structuredContent).toMatchObject({
+    result: {
+      status: 'blocked',
+      profiles: [
+        {
+          selected: true,
+          activity: 'idle',
+          instance: { pid: process.pid, generation: serviceGeneration }
+        }
+      ],
+      blockingReasons: expect.arrayContaining(['installation_in_use'])
+    }
+  })
+})
+
+it('reports only the grouped MCP processes whose actual tool lists the host has fetched', async () => {
+  const profile = await mkdtemp(join(tmpdir(), 'osci-upgrade-tool-list-'))
+  cleanup.push(() => rm(profile, { recursive: true, force: true }))
+  const core = await connectMcp(profile, undefined, cli, 'core')
+  const research = await connectMcp(profile, undefined, cli, 'research')
+  const literature = await connectMcp(profile, undefined, cli, 'literature')
+  await core.listTools()
+  await research.listTools()
+  const read = (): ReturnType<Client['callTool']> =>
+    core.callTool({ name: 'list_capabilities', arguments: {} })
+  const partial = (await read()).structuredContent
+  expect(partial).toMatchObject({
+    result: { mcp: { groups: { core: { toolsListed: true }, research: { toolsListed: true } } } }
+  })
+  expect(partial).not.toMatchObject({
+    result: { mcp: { groups: { literature: { toolsListed: true } } } }
+  })
+  await literature.listTools()
+  expect((await read()).structuredContent).toMatchObject({
+    result: { mcp: { groups: { literature: { toolsListed: true } } } }
+  })
+})
+
+it('preserves confirmed upload and missing SSH handoff errors through CLI and stdio MCP', async () => {
+  const handoffId = '11111111-1111-4111-8111-111111111111'
+  const agent = await resourceAgents(
+    (request, response) => {
+      const failedUpload = request.url === '/api/v1/projects/p1/files/upload'
+      expect(request.method).toBe(failedUpload ? 'POST' : 'GET')
+      if (!failedUpload)
+        expect(request.url).toBe(`/api/v1/compute/hosts/password-handoff/${handoffId}`)
+      response.writeHead(failedUpload ? 422 : 404).end(
+        JSON.stringify({
+          error: {
+            code: failedUpload ? 'project_file_upload_failed' : 'compute_password_handoff_not_found'
+          }
+        })
+      )
+    },
+    ['compute-hosts']
+  )
+  const upload = {
+    projectId: 'p1',
+    sessionId: 's1',
+    sourcePath: '/selected/input.csv',
+    requestId: 'failed-upload'
+  }
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  await core.callTool({ name: 'get_agent_guide' })
+  const research = await connectMcp(agent.profile, undefined, cli, 'research')
+  const failed = await research.callTool({ name: 'upload_project_file', arguments: upload })
+  expect(failed.isError).toBe(true)
+  expect(failed.structuredContent?.error).toMatchObject({
+    code: 'project_file_upload_failed',
+    retryable: false,
+    next: [{ action: 'get_project_file_upload', arguments: { requestId: upload.requestId } }]
+  })
+  expect(failed.structuredContent?.error).not.toHaveProperty('completionStatus')
+  expect(await agent.cliError('upload_project_file', upload)).toMatchObject(
+    failed.structuredContent!
+  )
+
+  const name = 'get_compute_host_password_handoff'
+  const missing = await core.callTool({ name, arguments: { handoffId } })
+  expect(missing.isError).toBe(true)
+  expect(missing.structuredContent?.error).toMatchObject({
+    code: 'compute_password_handoff_not_found',
+    retryable: false,
+    next: [{ action: 'get_service_status' }]
+  })
+  expect(await agent.cliError(name, { handoffId })).toMatchObject(missing.structuredContent!)
+})
+
+it('transports a Session file upload through CLI and real Research MCP', async () => {
+  const observed: unknown[] = []
+  const receipt = {
+    status: 'completed',
+    requestId: 'upload-stdio',
+    operationId: 'upload-stdio',
+    projectId: 'p1',
+    sessionId: 's1',
+    source: 'upload',
+    sourceFileId: 'file-1',
+    sourceVersionId: 'version-1',
+    name: 'input.csv',
+    sizeBytes: 4,
+    checksum: 'a'.repeat(64)
+  }
+  const agent = await resourceAgents(async (request, response) => {
+    if (request.url === '/api/v1/projects/p1/files/upload' && request.method === 'POST') {
+      let body = ''
+      for await (const chunk of request) body += chunk
+      observed.push(JSON.parse(body))
+      response.end(JSON.stringify({ data: receipt }))
+    } else {
+      response.writeHead(404).end(JSON.stringify({ error: { code: 'not_found' } }))
+    }
+  })
+  const args = {
+    projectId: 'p1',
+    sessionId: 's1',
+    sourcePath: '/selected/input.csv',
+    requestId: 'upload-stdio'
+  }
+  expect(await agent.cli('upload_project_file', args)).toEqual({ result: receipt })
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  await core.callTool({ name: 'get_agent_guide' })
+  const research = await connectMcp(agent.profile, undefined, cli, 'research')
+  expect(
+    (await research.callTool({ name: 'upload_project_file', arguments: args })).structuredContent
+  ).toEqual({ result: receipt })
+  expect(observed).toEqual([
+    { sessionId: 's1', sourcePath: '/selected/input.csv', requestId: 'upload-stdio' },
+    { sessionId: 's1', sourcePath: '/selected/input.csv', requestId: 'upload-stdio' }
+  ])
+})
+
+it.skipIf(process.platform === 'win32')(
+  'opens an authenticated Session through real Core stdio without returning its token',
+  async () => {
+    const agent = await resourceAgents((request, response) => {
+      if (request.url === '/api/v1/sessions/s1/url?projectId=p1') {
+        response.end(
+          JSON.stringify({
+            data: { projectId: 'p1', sessionId: 's1', requiresLogin: true, access: 'local' }
+          })
+        )
+      } else if (request.url === '/api/v1/projects') {
+        response.end(JSON.stringify({ data: [{ id: 'p1', name: 'Project' }] }))
+      } else {
+        response.writeHead(404).end(JSON.stringify({ error: { code: 'not_found' } }))
+      }
+    })
+    const bin = join(agent.profile, 'browser-bin')
+    const captured = join(agent.profile, 'browser-target.txt')
+    await mkdir(bin)
+    await writeFile(
+      join(bin, process.platform === 'darwin' ? 'open' : 'xdg-open'),
+      '#!/bin/sh\nprintf "%s" "$1" > "$TEST_BROWSER_TARGET"\n',
+      { mode: 0o700 }
+    )
+    const core = await connectMcp(
+      agent.profile,
+      {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        TEST_BROWSER_TARGET: captured
+      } as Record<string, string>,
+      cli,
+      'core'
+    )
+    const result = await core.callTool({
+      name: 'open_session',
+      arguments: { projectId: 'p1', sessionId: 's1' }
+    })
+    expect(result.isError).not.toBe(true)
+    const url = new URL(await readFile(captured, 'utf8'))
+    expect(url.hostname).toBe('127.0.0.1')
+    expect(url.searchParams.get('project')).toBe('p1')
+    expect(url.searchParams.get('session')).toBe('s1')
+    expect(url.searchParams.get('token')).toBeTruthy()
+    expect(JSON.stringify(result)).not.toContain(url.searchParams.get('token'))
+    expect(result.structuredContent).toMatchObject({ result: { status: 'launch_requested' } })
+    const { stdout, stderr } = await runCli(
+      [
+        'session',
+        'open',
+        '--project',
+        'p1',
+        '--session',
+        's1',
+        '--profile',
+        agent.profile,
+        '--json'
+      ],
+      undefined,
+      { PATH: `${bin}:${process.env.PATH}`, TEST_BROWSER_TARGET: captured }
+    )
+    expect(JSON.parse(stdout)).toEqual(result.structuredContent?.result)
+    expect(stdout + stderr).not.toContain(url.searchParams.get('token'))
+    expect(await readFile(captured, 'utf8')).toBe(url.href)
+  }
+)
+
+it('offers a destination-free Literature preview and links only the confirmed import', async () => {
+  const commands: Array<{ url?: string; args: unknown }> = []
+  const entry = { item: { title: 'Fixture' } }
+  const content = '@article{fixture,title={Fixture}}'
+  const agent = await resourceAgents(async (request, response) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of request) chunks.push(chunk)
+    const body = JSON.parse(Buffer.concat(chunks).toString())
+    commands.push({ url: request.url, args: body.args })
+    const result =
+      request.url === '/rpc/literature%3Aimport-records'
+        ? {
+            entries: [entry],
+            ...(body.args[0].mode === 'commit' ? { imported: { itemIds: ['i1'] } } : {})
+          }
+        : { projectId: 'p1', itemIds: ['i1'], included: true }
+    response.end(JSON.stringify({ ok: true, result }))
+  })
+  const literature = await connectMcp(agent.profile, undefined, cli, 'literature')
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  const research = await connectMcp(agent.profile, undefined, cli, 'research')
+  const preview = (await literature.listTools()).tools.find(
+    ({ name }) => name === 'preview_literature_import'
+  )
+  expect(preview?.annotations?.readOnlyHint).toBe(true)
+  expect(preview?.inputSchema.properties).not.toHaveProperty('projectId')
+  for (const other of [core, research])
+    expect((await other.listTools()).tools.map(({ name }) => name)).not.toContain(
+      'preview_literature_import'
+    )
+  const malformed = await literature.callTool({
+    name: 'preview_literature_import',
+    arguments: { content, projectId: 'p1' }
+  })
+  expect(malformed.isError).toBe(true)
+  expect(commands).toHaveLength(0)
+  const result = await literature.callTool({
+    name: 'preview_literature_import',
+    arguments: { content }
+  })
+  expect(result.structuredContent).toEqual({ result: { entries: [entry] } })
+  expect(commands).toEqual([
+    { url: '/rpc/literature%3Aimport-records', args: [{ mode: 'preview', content }] }
+  ])
+  const committed = await literature.callTool({
+    name: 'import_literature',
+    arguments: { mode: 'commit', content, projectId: 'p1' }
+  })
+  expect(committed.structuredContent).toMatchObject({ result: { imported: { itemIds: ['i1'] } } })
+  expect(commands.slice(1)).toMatchObject([
+    {
+      url: '/rpc/literature%3Aimport-records',
+      args: [{ mode: 'commit', content, duplicatePolicy: 'reuse' }]
+    },
+    { url: '/rpc/literature%3Atransact' }
+  ])
 })
 
 it('waits for grouped registration before the first setup call', async () => {
@@ -465,7 +996,8 @@ async function cliError(
 async function resourceAgents(
   handle: (request: IncomingMessage, response: ServerResponse) => void | Promise<void>,
   taskCapabilities: string[] = [],
-  env?: Record<string, string>
+  env?: Record<string, string>,
+  version?: string
 ): Promise<{
   profile: string
   cli: (name: string, args?: Record<string, unknown>) => Promise<{ result: unknown }>
@@ -482,7 +1014,7 @@ async function resourceAgents(
     }
     response.setHeader('content-type', 'application/json')
     if (request.url === '/api/bootstrap') {
-      response.end(JSON.stringify({ taskCapabilities }))
+      response.end(JSON.stringify({ taskCapabilities, configRoot: profile, appVersion: version }))
       return
     }
     void Promise.resolve(handle(request, response)).catch(() => response.writeHead(500).end())
@@ -524,6 +1056,981 @@ async function resourceAgents(
       cliError(cliArgs(name), JSON.stringify(args), env)
   }
 }
+
+it('distinguishes the selected CLI, authenticated old backend, and grouped MCP processes', async () => {
+  const { version } = JSON.parse((await runCli(['version', '--json'])).stdout)
+  const mutations: string[] = []
+  const agent = await resourceAgents(
+    (request, response) => {
+      if (request.method !== 'GET') mutations.push(request.url ?? '')
+      response.writeHead(404).end()
+    },
+    ['task-artifacts'],
+    undefined,
+    '0.1.0'
+  )
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  const research = await connectMcp(agent.profile, undefined, cli, 'research')
+  await research.listTools()
+  const status = await core.callTool({ name: 'get_service_status' })
+  expect(status.structuredContent).toMatchObject({
+    result: {
+      status: 'running',
+      upgrade: {
+        profile: agent.profile,
+        installation: { version, cliPath: cli },
+        backend: { status: 'running', version: '0.1.0', capabilities: ['task-artifacts'] },
+        mcp: {
+          core: { version },
+          research: { version },
+          literature: { status: 'missing' }
+        },
+        compatibility: 'backend_older',
+        registry: { status: 'unchecked' },
+        next: [expect.objectContaining({ action: 'restart_service' })]
+      }
+    }
+  })
+  expect(
+    JSON.parse((await runCli(['status', '--profile', agent.profile, '--json'])).stdout)
+  ).toMatchObject({
+    upgrade: {
+      installation: { version, cliPath: cli },
+      backend: { version: '0.1.0' },
+      compatibility: 'backend_older'
+    }
+  })
+  expect(
+    await cliError(['start', '--profile', agent.profile, '--no-open', '--json'])
+  ).toMatchObject({ error: { code: 'service_version_mismatch' } })
+  expect((await core.callTool({ name: 'start_service' })).structuredContent).toMatchObject({
+    error: { code: 'service_version_mismatch' }
+  })
+  expect(mutations).toEqual([])
+})
+
+it('reports OpenScience App holds and persistent running through real Core stdio', async () => {
+  const generation = 'd1ed69cd-9883-452a-9ddd-e67c4a530a1e'
+  const ownerGeneration = '042a3798-beda-4e60-9d8a-179223668d45'
+  const lifetime = { version: 1, generation, apps: 1, explicit: false, stopping: false }
+  const agent = await resourceAgents((request, response) => {
+    expect(request.url).toBe('/owner')
+    expect(request.method).toBe('GET')
+    expect(request.headers['x-open-science-runtime-generation']).toBe(ownerGeneration)
+    response.end(
+      JSON.stringify({
+        pid: process.pid,
+        generation: ownerGeneration,
+        desktopGeneration: generation,
+        lifetime,
+        startupOptions: {
+          configRoot: agent.profile,
+          dataRoot: agent.profile,
+          profilePath: agent.profile,
+          host: '127.0.0.1',
+          port: 0,
+          credentialStore: 'os'
+        }
+      })
+    )
+  })
+  const { port } = JSON.parse(await readFile(join(agent.profile, 'web-service.json'), 'utf8'))
+  await writeFile(
+    join(agent.profile, 'runtime-owner.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      pid: process.pid,
+      port,
+      generation: ownerGeneration,
+      desktop: { generation, version: '1.3.5' }
+    })
+  )
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  const status = await core.callTool({ name: 'get_service_status', arguments: {} })
+  expect(status.structuredContent).toMatchObject({ result: { status: 'running', lifetime } })
+  expect(await agent.cli('get_service_status')).toEqual(status.structuredContent)
+})
+
+it('reports an older service cannot be force-stopped or safely restarted through CLI and Core stdio', async () => {
+  const generation = 'd1ed69cd-9883-452a-9ddd-e67c4a530a1e'
+  const ownerGeneration = '042a3798-beda-4e60-9d8a-179223668d45'
+  const mutations: string[] = []
+  const agent = await resourceAgents((request, response) => {
+    if (request.method !== 'GET') mutations.push(request.url ?? '')
+    if (request.url !== '/owner' || request.method !== 'GET') {
+      response.writeHead(404).end()
+      return
+    }
+    response.end(
+      JSON.stringify({
+        pid: process.pid,
+        generation: ownerGeneration,
+        desktopGeneration: generation,
+        startupOptions: {
+          configRoot: agent.profile,
+          dataRoot: agent.profile,
+          profilePath: agent.profile,
+          host: '127.0.0.1',
+          port: 0,
+          credentialStore: 'os'
+        }
+      })
+    )
+  })
+  const { port } = JSON.parse(await readFile(join(agent.profile, 'web-service.json'), 'utf8'))
+  await writeFile(
+    join(agent.profile, 'runtime-owner.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      pid: process.pid,
+      port,
+      generation: ownerGeneration,
+      desktop: { generation, version: '1.0.4' }
+    })
+  )
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  const before = await core.callTool({ name: 'get_service_status' })
+  const instance = { pid: process.pid, port }
+  expect(before.structuredContent).toMatchObject({
+    result: { status: 'running', lifetime: 'unknown', instance }
+  })
+  const withoutGeneration = { mode: 'force', source: 'user_relay', instance }
+  const missing = await core.callTool({ name: 'stop_service', arguments: withoutGeneration })
+  expect(missing.structuredContent).toMatchObject({ error: { code: 'invalid_request' } })
+  const args = { ...withoutGeneration, instance: { ...instance, generation } }
+  const mcp = await core.callTool({ name: 'stop_service', arguments: args })
+  expect(mcp.isError).toBe(true)
+  expect(mcp.structuredContent).toMatchObject({
+    error: {
+      code: 'legacy_force_stop_unsupported',
+      message: expect.stringMatching(/older service.*force-stop.*App or update/),
+      retryable: false,
+      requiresUser: true,
+      next: [{ action: 'update_service' }]
+    }
+  })
+  expect(await agent.cliError('stop_service', args)).toEqual({
+    ...mcp.structuredContent,
+    exitCode: 1
+  })
+  expect(await cliError(['stop', '--force', '--profile', agent.profile, '--json'])).toMatchObject({
+    error: { code: 'legacy_force_stop_unsupported' },
+    exitCode: 1
+  })
+  const forceRestart = await core.callTool({
+    name: 'restart_service',
+    arguments: withoutGeneration
+  })
+  expect(forceRestart.isError).toBe(true)
+  expect(forceRestart.structuredContent).toMatchObject({ error: { code: 'invalid_request' } })
+  const restartArgs = { ...args, mode: 'normal' }
+  const restart = await core.callTool({ name: 'restart_service', arguments: restartArgs })
+  expect(restart.isError).toBe(true)
+  expect(restart.structuredContent).toMatchObject({
+    error: {
+      code: 'restart_admission_unavailable',
+      message: expect.stringMatching(/cannot confirm a safe restart.*separately authorize/),
+      retryable: false,
+      requiresUser: true,
+      next: [{ action: 'get_service_status' }]
+    }
+  })
+  expect(await agent.cliError('restart_service', restartArgs)).toEqual({
+    ...restart.structuredContent,
+    exitCode: 1
+  })
+  expect(await cliError(['restart', '--profile', agent.profile, '--json'])).toMatchObject({
+    error: {
+      code: 'restart_admission_unavailable',
+      message: expect.stringMatching(/cannot confirm a safe restart.*normal stop/)
+    },
+    exitCode: 1
+  })
+  expect((await core.callTool({ name: 'get_service_status' })).structuredContent).toEqual(
+    before.structuredContent
+  )
+  expect(mutations).toEqual([])
+})
+
+it('reports an accepted stop as unconfirmed when the owner changes before exit', async () => {
+  const generation = 'd1ed69cd-9883-452a-9ddd-e67c4a530a1e'
+  const originalOwner = '042a3798-beda-4e60-9d8a-179223668d45'
+  const replacementOwner = '9dc868ab-095e-42d6-8800-40d3da67da81'
+  const mutations: string[] = []
+  let ownerGeneration = originalOwner
+  const agent = await resourceAgents(async (request, response) => {
+    if (request.method !== 'GET') mutations.push(request.url ?? '')
+    const accepted = request.method === 'POST' && request.url === '/service/force-stop'
+    if (!accepted && !(request.method === 'GET' && request.url === '/owner')) {
+      response.writeHead(404).end()
+      return
+    }
+    const report = {
+      pid: process.pid,
+      generation: ownerGeneration,
+      desktopGeneration: generation,
+      startupOptions: {
+        configRoot: agent.profile,
+        dataRoot: agent.profile,
+        profilePath: agent.profile,
+        host: '127.0.0.1',
+        port: 0,
+        credentialStore: 'os'
+      },
+      lifetime: { version: 1, generation, apps: 0, explicit: !accepted, stopping: accepted }
+    }
+    if (accepted) {
+      expect(request.headers['x-open-science-service-generation']).toBe(generation)
+      ownerGeneration = replacementOwner
+      await writeOwner()
+    }
+    response.end(JSON.stringify(report))
+  })
+  const { port }: { port: number } = JSON.parse(
+    await readFile(join(agent.profile, 'web-service.json'), 'utf8')
+  )
+  const writeOwner = (): Promise<void> =>
+    writeFile(
+      join(agent.profile, 'runtime-owner.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        pid: process.pid,
+        port,
+        generation: ownerGeneration,
+        desktop: { generation, version: '1.3.5' }
+      })
+    )
+  await writeOwner()
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  const instance = { pid: process.pid, port }
+  expect((await core.callTool({ name: 'get_service_status' })).structuredContent).toMatchObject({
+    result: { status: 'running', instance }
+  })
+  const stale = await core.callTool({
+    name: 'stop_service',
+    arguments: {
+      mode: 'force',
+      source: 'user_relay',
+      instance: { ...instance, generation: replacementOwner }
+    }
+  })
+  expect(stale.structuredContent).toMatchObject({ error: { code: 'state_conflict' } })
+  expect(mutations).toEqual([])
+  const stop = await core.callTool({
+    name: 'stop_service',
+    arguments: { mode: 'force', source: 'user_relay', instance: { ...instance, generation } }
+  })
+  expect(stop.isError).toBe(true)
+  expect(stop.structuredContent).toMatchObject({
+    error: {
+      code: 'service_stop_unconfirmed',
+      completionStatus: 'unconfirmed',
+      retryable: false,
+      next: [{ action: 'get_service_status' }]
+    }
+  })
+  expect((await core.callTool({ name: 'get_service_status' })).structuredContent).toMatchObject({
+    result: { status: 'running', instance }
+  })
+  expect(mutations).toEqual(['/service/force-stop'])
+})
+
+it('binds exact uploaded versions on a research submission through CLI and MCP', async () => {
+  const seen: unknown[] = []
+  const args = {
+    requestId: 'exact-inputs',
+    projectId: 'p1',
+    sessionId: 's1',
+    prompt: 'Analyze my CSV.',
+    uploadVersionIds: ['version-a', 'version-b']
+  }
+  const fixture = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
+    if (request.url === '/api/v1/projects' && request.method === 'GET') {
+      response.end(JSON.stringify({ data: [{ id: 'p1', name: 'Test Project' }] }))
+      return
+    }
+    expect(request.url).toBe('/api/v1/run-submissions/exact-inputs')
+    expect(request.method).toBe('PUT')
+    const chunks: Buffer[] = []
+    for await (const chunk of request) chunks.push(chunk)
+    seen.push(JSON.parse(Buffer.concat(chunks).toString()))
+    response.end(JSON.stringify({ data: { requestId: args.requestId, status: 'pending' } }))
+  }
+  const agent = await resourceAgents(fixture, ['durable-submissions', 'run-upload-inputs'])
+  const mcp = await agent.mcp('start_run', args)
+  expect(mcp.isError).not.toBe(true)
+  expect(await agent.cli('start_run', args)).toEqual(mcp.structuredContent)
+  await runCli([
+    'run',
+    '--profile',
+    agent.profile,
+    '--project',
+    'p1',
+    '--session',
+    's1',
+    '--request-id',
+    args.requestId,
+    '--prompt',
+    args.prompt,
+    '--json',
+    '--upload-version',
+    'version-a',
+    '--upload-version',
+    'version-b'
+  ])
+  expect(seen).toEqual(
+    Array(3).fill({
+      project: 'p1',
+      sessionId: 's1',
+      prompt: args.prompt,
+      uploadVersionIds: args.uploadVersionIds
+    })
+  )
+  const old = await resourceAgents(fixture, ['durable-submissions'])
+  expect((await old.cliError('start_run', args)).error).toMatchObject({
+    code: 'unsupported_capability'
+  })
+  expect(seen).toHaveLength(3)
+})
+
+it('reuses a healthy service through CLI start_service without a caller signal', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'osci-cli-start-signal-'))
+  cleanup.push(() => rm(root, { recursive: true, force: true }))
+  const blockedInstallation = join(root, 'blocked-installation-state')
+  await writeFile(blockedInstallation, '')
+  const agent = await resourceAgents(
+    (_request, response) => {
+      response.writeHead(404).end()
+    },
+    [],
+    { OPEN_SCIENCE_INSTALLATION_STATE_ROOT: blockedInstallation }
+  )
+  const result = await agent.cli('start_service')
+  expect(result).toMatchObject({ result: { status: 'running', profile: agent.profile } })
+})
+
+it('exposes model connection candidates and handoff recovery through CLI and MCP', async () => {
+  const providerOptions = {
+    framework: 'open-science-agent',
+    selectedFramework: 'open-science-agent',
+    active: { providerId: 'provider-1', model: 'model-1' },
+    providers: [
+      {
+        id: 'provider-1',
+        name: 'Fixture provider',
+        type: 'official',
+        authentication: 'api',
+        models: [
+          {
+            id: 'model-1',
+            compatible: true,
+            apiEndpoints: ['responses'],
+            credentialRequired: true
+          }
+        ],
+        lastValidated: { model: 'model-1', protocol: 'responses' }
+      }
+    ],
+    official: [],
+    customProtocols: ['responses'],
+    credentialRefs: []
+  }
+  const agent = await resourceAgents(
+    async (request, response) => {
+      if (request.url !== '/api/v1/bootstrap') {
+        response.writeHead(404).end()
+        return
+      }
+      let text = ''
+      for await (const chunk of request) text += chunk
+      const input = JSON.parse(text)
+      if (input.action !== 'provider-options') {
+        response.writeHead(400).end(JSON.stringify({ error: { code: 'invalid_request' } }))
+        return
+      }
+      response.end(JSON.stringify({ data: { ok: true, providerOptions } }))
+    },
+    ['provider-setup']
+  )
+  const target = {
+    framework: 'open-science-agent',
+    method: 'existing_or_manual_configuration',
+    providerId: 'provider-1',
+    model: 'model-1'
+  }
+  const listed = await agent.cli('list_model_connection_options', {
+    framework: target.framework
+  })
+  expect(listed.result.methods).toHaveLength(5)
+  const started = await agent.cli('begin_model_connection_handoff', target)
+  const handoffId = (started.result as { handoffId: string }).handoffId
+  expect(started.result).toMatchObject({ status: 'requested', profile: agent.profile })
+  expect(await agent.cli('get_model_connection_handoff', { handoffId })).toMatchObject({
+    result: { status: 'completed', handoffId, providerId: 'provider-1', model: 'model-1' }
+  })
+
+  const mcp = await agent.mcp('list_model_connection_options', {
+    framework: target.framework
+  })
+  expect(mcp.isError).not.toBe(true)
+  expect(mcp.structuredContent?.result.methods).toHaveLength(5)
+  const pending = await agent.mcp('begin_model_connection_handoff', {
+    framework: target.framework,
+    method: 'new_api_key'
+  })
+  const pendingId = (pending.structuredContent?.result as { handoffId: string }).handoffId
+  const cancelled = await agent.mcp('cancel_model_connection_handoff', {
+    handoffId: pendingId
+  })
+  expect(cancelled.structuredContent).toMatchObject({ result: { status: 'cancelled' } })
+  expect(JSON.stringify(cancelled)).not.toContain('provider-secret')
+})
+
+it('connects a first Codex subscription handoff across real CLI and stdio MCP', async () => {
+  let saved = false
+  let active = false
+  const agent = await resourceAgents(
+    async (request, response) => {
+      if (request.url !== '/api/v1/bootstrap') {
+        response.writeHead(404).end()
+        return
+      }
+      let text = ''
+      for await (const chunk of request) text += chunk
+      const input = JSON.parse(text)
+      expect(input).not.toHaveProperty('token')
+      expect(input).not.toHaveProperty('authPath')
+      let result
+      if (input.action === 'provider-import-subscription') {
+        expect(input).toEqual({
+          action: 'provider-import-subscription',
+          framework: 'codex',
+          model: 'gpt-6.1-terra'
+        })
+        saved = true
+        result = {
+          ok: true,
+          providerSetup: {
+            providerId: 'builtin-codex-subscription',
+            framework: 'codex',
+            model: input.model,
+            saved: true,
+            validation: 'passed',
+            active: false
+          }
+        }
+      } else if (input.action === 'provider-activate') {
+        expect(input.expectedActiveProviderId).toBeNull()
+        expect(input.expectedActiveModel).toBeNull()
+        active = true
+        result = {
+          ok: true,
+          providerSetup: {
+            providerId: 'builtin-codex-subscription',
+            framework: 'codex',
+            model: input.model,
+            saved: true,
+            validation: 'passed',
+            active: true
+          }
+        }
+      } else {
+        expect(input.action).toBe('provider-options')
+        result = {
+          ok: true,
+          providerOptions: {
+            framework: 'codex',
+            selectedFramework: active ? 'codex' : null,
+            active: {
+              providerId: active ? 'builtin-codex-subscription' : null,
+              model: active ? 'gpt-6.1-terra' : null
+            },
+            providers: saved
+              ? [
+                  {
+                    id: 'builtin-codex-subscription',
+                    name: 'Codex subscription',
+                    type: 'codex-shared',
+                    authentication: 'user-sign-in',
+                    models: [
+                      {
+                        id: 'gpt-6.1-terra',
+                        compatible: true,
+                        apiEndpoints: ['responses'],
+                        credentialRequired: false
+                      }
+                    ],
+                    lastValidated: { model: 'gpt-6.1-terra', protocol: 'responses' }
+                  }
+                ]
+              : [],
+            official: [],
+            customProtocols: [],
+            credentialRefs: []
+          }
+        }
+      }
+      response.end(JSON.stringify({ data: result }))
+    },
+    ['provider-setup']
+  )
+  const started = await agent.cli('begin_model_connection_handoff', {
+    framework: 'codex',
+    method: 'reuse_agent_subscription',
+    model: 'gpt-6.1-terra'
+  })
+  const handoffId = started.result.handoffId
+  expect(started.result).toMatchObject({
+    status: 'requested',
+    providerId: 'builtin-codex-subscription'
+  })
+  const imported = await agent.mcp('import_agent_subscription', { handoffId })
+  expect(imported.isError).not.toBe(true)
+  expect(imported.structuredContent).toMatchObject({
+    result: {
+      status: 'user_action_required',
+      observed: { validated: true, active: false }
+    }
+  })
+  await agent.cli('activate_provider', {
+    framework: 'codex',
+    providerId: 'builtin-codex-subscription',
+    model: 'gpt-6.1-terra',
+    expectedActiveProviderId: null,
+    expectedActiveModel: null
+  })
+  const completed = await agent.mcp('get_model_connection_handoff', { handoffId })
+  expect(completed.structuredContent).toMatchObject({
+    result: {
+      status: 'completed',
+      handoffId,
+      providerId: 'builtin-codex-subscription',
+      model: 'gpt-6.1-terra'
+    }
+  })
+})
+
+it('routes both Notebook Run lookup forms through the CLI', async () => {
+  const durable = { requestId: 'notebook-request', status: 'running' }
+  const historical = { runId: 'notebook-run', status: 'completed', script: '1 + 1' }
+  const agent = await resourceAgents((request, response) => {
+    const url = new URL(request.url!, 'http://localhost')
+    if (url.pathname === '/api/v1/notebook-runs/notebook-request') {
+      response.end(JSON.stringify({ data: durable }))
+      return
+    }
+    if (url.pathname === '/api/v1/sessions/session-1/notebook-runs/notebook-run') {
+      response.end(JSON.stringify({ data: historical }))
+      return
+    }
+    response.writeHead(404).end(JSON.stringify({ error: { code: 'not_found' } }))
+  })
+  const scope = { projectId: 'project-1', sessionId: 'session-1', branchId: 'branch-1' }
+
+  for (const [args, expected] of [
+    [{ ...scope, requestId: 'notebook-request' }, durable],
+    [{ ...scope, runId: 'notebook-run' }, historical]
+  ] as const) {
+    expect(await agent.cli('get_notebook_run', args)).toEqual({ result: expected })
+  }
+
+  for (const args of [scope, { ...scope, requestId: 'notebook-request', runId: 'notebook-run' }]) {
+    expect((await agent.cliError('get_notebook_run', args)).error).toMatchObject({
+      code: 'invalid_request'
+    })
+  }
+})
+
+it('returns direct Notebook review and interrupted admission through stdio and CLI', async () => {
+  const scope = { projectId: 'project-1', sessionId: 'session-1', branchId: 'branch-1' }
+  const lookup = { ...scope, requestId: 'notebook-request' }
+  const input = { ...lookup, language: 'python', code: 'print(42)' }
+  const pending = {
+    requestId: lookup.requestId,
+    status: 'waiting_for_user',
+    interactionId: 'direct-notebook-permission:review-1'
+  }
+  const unconfirmed = { requestId: lookup.requestId, status: 'unconfirmed' }
+  let state: typeof pending | typeof unconfirmed = pending
+  const agent = await resourceAgents(
+    (request, response) => {
+      const url = new URL(request.url!, 'http://localhost')
+      if (
+        (request.method === 'PUT' &&
+          url.pathname === '/api/v1/notebook-executions/notebook-request') ||
+        (request.method === 'GET' && url.pathname === '/api/v1/notebook-runs/notebook-request')
+      ) {
+        response.end(JSON.stringify({ data: state }))
+        return
+      }
+      response.writeHead(404).end(JSON.stringify({ error: { code: 'not_found' } }))
+    },
+    ['notebook-execution']
+  )
+  const submitted = await agent.mcp('execute_notebook', input)
+  expect(submitted.isError).not.toBe(true)
+  expect(submitted.structuredContent).toMatchObject({
+    result: {
+      ...pending,
+      requiresUser: true,
+      next: {
+        action: 'get_interaction',
+        arguments: {
+          projectId: scope.projectId,
+          sessionId: scope.sessionId,
+          interactionId: pending.interactionId
+        }
+      }
+    }
+  })
+  expect(await agent.cli('get_notebook_run', lookup)).toEqual(submitted.structuredContent)
+
+  state = { ...pending, interactionId: 'direct-notebook-permission:code-review-2' }
+  const codeReview = await agent.mcp('get_notebook_run', lookup)
+  expect(codeReview.isError).not.toBe(true)
+  expect(codeReview.structuredContent).toMatchObject({
+    result: {
+      ...state,
+      requiresUser: true,
+      next: { action: 'get_interaction', arguments: { interactionId: state.interactionId } }
+    }
+  })
+  expect(await agent.cli('get_notebook_run', lookup)).toEqual(codeReview.structuredContent)
+
+  state = unconfirmed
+  const recovered = await agent.mcp('get_notebook_run', lookup)
+  expect(recovered.isError).not.toBe(true)
+  expect(recovered.structuredContent).toEqual({ result: unconfirmed })
+  expect(await agent.cli('execute_notebook', input)).toEqual(recovered.structuredContent)
+})
+
+it('reads persisted Notebook output pages through Research stdio and CLI', async () => {
+  const scope = {
+    projectId: 'project-1',
+    sessionId: 'session-1',
+    branchId: 'branch-1',
+    runId: 'run-1'
+  }
+  const selection = { field: 'output', outputIndex: 0, mimeType: 'image/png' }
+  const paths: string[] = []
+  const agent = await resourceAgents(
+    (request, response) => {
+      expect(request.method).toBe('GET')
+      paths.push(request.url!)
+      response.end(
+        JSON.stringify({
+          data: {
+            ...scope,
+            selection,
+            encoding: 'base64',
+            offset: 8192,
+            totalCharacters: 8196,
+            content: 'QQ=='
+          }
+        })
+      )
+    },
+    ['notebook-run-output']
+  )
+  const args = { ...scope, ...selection, offset: 8192 }
+  const research = await connectMcp(agent.profile, undefined, cli, 'research')
+  expect((await research.listTools()).tools.map(({ name }) => name)).toContain(
+    'read_notebook_run_output'
+  )
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  expect((await core.listTools()).tools.map(({ name }) => name)).not.toContain(
+    'read_notebook_run_output'
+  )
+  const result = await research.callTool({ name: 'read_notebook_run_output', arguments: args })
+  expect(result.isError).not.toBe(true)
+  expect(result.structuredContent).toMatchObject({
+    result: { ...scope, selection, content: 'QQ==' }
+  })
+  expect(await agent.cli('read_notebook_run_output', args)).toEqual(result.structuredContent)
+  expect(paths).toHaveLength(2)
+  for (const path of paths) {
+    const url = new URL(path, 'http://localhost')
+    expect(url.pathname).toBe('/api/v1/sessions/session-1/notebook-runs/run-1/output')
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      projectId: scope.projectId,
+      branchId: scope.branchId,
+      field: selection.field,
+      outputIndex: '0',
+      mimeType: selection.mimeType,
+      offset: '8192'
+    })
+  }
+})
+
+it('gives external agents user-owned SSH host-key recovery for a handoff and a probe', async () => {
+  const handoffId = '2b0a9d61-67e1-4bfd-b5e1-5111d01f7115'
+  const providerId = 'ssh:cluster'
+  const handoff = {
+    action: 'create',
+    status: 'failed',
+    errorCode: 'host_key_unknown',
+    handoffId,
+    sshAlias: 'cluster',
+    username: 'ubuntu',
+    port: 2222
+  }
+  const agent = await resourceAgents(
+    (request, response) => {
+      if (request.url?.endsWith('/password-handoff/' + handoffId))
+        response.end(JSON.stringify({ data: handoff }))
+      else if (request.url?.endsWith('/ssh%3Acluster/test'))
+        response.end(
+          JSON.stringify({
+            data: {
+              providerId,
+              probe: { ok: false, authenticationCode: 'host_key_changed' }
+            }
+          })
+        )
+      else response.writeHead(404).end()
+    },
+    ['compute-hosts']
+  )
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  const state = await core.callTool({
+    name: 'get_compute_host_password_handoff',
+    arguments: { handoffId }
+  })
+  const result = state.structuredContent?.result as Record<string, unknown>
+  expect(result).toMatchObject({
+    ...handoff,
+    next: [
+      {
+        action: 'verify_ssh_host_key',
+        owner: 'user',
+        requiresUser: true,
+        retryable: false,
+        message: expect.stringContaining('trusted'),
+        terminal: {
+          executable: 'ssh',
+          argv: [
+            '-o',
+            'StrictHostKeyChecking=ask',
+            '-o',
+            'PreferredAuthentications=none',
+            '-o',
+            'ControlMaster=no',
+            '-o',
+            'ControlPath=none',
+            '-p',
+            '2222',
+            '-l',
+            'ubuntu',
+            'cluster'
+          ]
+        },
+        afterVerification: { action: 'set_compute_host_password', newHandoff: true }
+      }
+    ]
+  })
+  const probe = await core.callTool({ name: 'test_compute_host', arguments: { providerId } })
+  expect(probe.structuredContent?.result).toMatchObject({
+    next: [
+      {
+        code: 'host_key_changed',
+        owner: 'user',
+        message: expect.stringContaining('rotation'),
+        discovery: { action: 'list_compute_hosts', providerId },
+        afterVerification: { action: 'test_compute_host', arguments: { providerId } }
+      }
+    ]
+  })
+  expect((await agent.cli('get_compute_host_password_handoff', { handoffId })).result).toEqual(
+    result
+  )
+})
+
+it('checks Compute Host handoff fields by action before forwarding to the service', async () => {
+  const calls: unknown[] = []
+  const agent = await resourceAgents(
+    async (request, response) => {
+      expect(request.method).toBe('POST')
+      expect(request.url).toBe('/api/v1/compute/hosts/password-handoff')
+      const chunks: Buffer[] = []
+      for await (const chunk of request) chunks.push(chunk)
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      calls.push(body)
+      response.end(JSON.stringify({ data: { handoffId: body.handoffId, status: 'pending' } }))
+    },
+    ['compute-hosts']
+  )
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  const name = 'set_compute_host_password'
+  const tool = (await core.listTools()).tools.find((t) => t.name === name)!
+  const schema = tool.inputSchema as {
+    oneOf?: Array<{ properties: Record<string, { const?: string }> }>
+    anyOf?: Array<{ properties: Record<string, { const?: string }> }>
+  }
+  const variants = schema.oneOf ?? schema.anyOf
+  expect(
+    variants?.find((x) => x.properties.action.const === 'create')?.properties
+  ).not.toHaveProperty('authenticationMode')
+  const common = { handoffId: '2b0a9d61-67e1-4bfd-b5e1-5111d01f7115', operationId: 'acceptance' }
+  const create = {
+    ...common,
+    action: 'create',
+    address: 'compute.example.org',
+    username: 'ubuntu',
+    port: 22
+  }
+  const reset = { ...common, action: 'reset', providerId: 'ssh:cluster', expectedRevision: 1 }
+  const change = {
+    ...reset,
+    action: 'change',
+    authenticationMode: 'ssh_config',
+    identityFile: '/test/id_ed25519'
+  }
+  for (const [input, field] of [
+    [{ ...create, authenticationMode: 'password' }, 'authenticationMode'],
+    [{ ...reset, username: 'ubuntu' }, 'username'],
+    [{ ...change, authenticationMode: undefined }, 'authenticationMode']
+  ] as const) {
+    const rejected = await core.callTool({ name, arguments: input })
+    expect(rejected.isError).toBe(true)
+    expect(rejected.structuredContent).toMatchObject({
+      error: { code: 'invalid_request', message: expect.stringContaining(field) }
+    })
+  }
+  expect(calls).toHaveLength(0)
+  const { address, ...backendCreate } = create
+  const requested = await core.callTool({ name, arguments: create })
+  expect(requested.structuredContent).toMatchObject({
+    result: {
+      status: 'pending',
+      handoffCommand: {
+        executable: 'open-science',
+        argv: [
+          'compute',
+          'host',
+          'set-password',
+          '--handoff-id',
+          common.handoffId,
+          '--profile',
+          agent.profile
+        ]
+      }
+    }
+  })
+  const rotated = await agent.cli(name, reset)
+  expect(rotated).toMatchObject({ result: { status: 'pending' } })
+  expect((await core.callTool({ name, arguments: change })).isError).not.toBe(true)
+  expect(calls).toEqual([{ ...backendCreate, sshAlias: address }, reset, change])
+})
+
+it('returns a final SSH password handoff without inviting another password entry', async () => {
+  const handoffId = '2b0a9d61-67e1-4bfd-b5e1-5111d01f7115'
+  const completed = { handoffId, status: 'completed', resultRevision: 1 }
+  const input = {
+    action: 'create',
+    handoffId,
+    operationId: 'fixture',
+    address: 'compute.example.org',
+    username: 'ubuntu',
+    port: 22
+  }
+  const name = 'set_compute_host_password'
+  const agent = await resourceAgents(
+    (_request, response) => {
+      response.end(JSON.stringify({ data: completed }))
+    },
+    ['compute-hosts']
+  )
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  const replay = await core.callTool({ name, arguments: input })
+  expect(replay.structuredContent).toEqual({ result: completed })
+  expect(await agent.cli(name, input)).toEqual(replay.structuredContent)
+})
+
+it('routes Compute Host setup capabilities through CLI and MCP', async () => {
+  const calls: Array<{ method: string; path: string; body?: unknown }> = []
+  const host = {
+    providerId: 'ssh:cluster',
+    displayName: 'Cluster',
+    sshAlias: 'cluster',
+    address: 'compute.example.org',
+    username: 'ubuntu',
+    port: 2222
+  }
+  const agent = await resourceAgents(
+    async (request, response) => {
+      const url = new URL(request.url!, 'http://localhost')
+      let body: unknown
+      if (request.method === 'PUT') {
+        let text = ''
+        for await (const chunk of request) text += chunk
+        body = JSON.parse(text)
+      }
+      calls.push({
+        method: request.method!,
+        path: url.pathname,
+        ...(body !== undefined ? { body } : {})
+      })
+      if (request.method === 'GET' && url.pathname === '/api/v1/compute/hosts') {
+        response.end(JSON.stringify({ data: { hosts: [host] } }))
+        return
+      }
+      if (request.method === 'PUT' && url.pathname === '/api/v1/compute/hosts') {
+        response.end(JSON.stringify({ data: { ...host, ...body } }))
+        return
+      }
+      if (
+        request.method === 'POST' &&
+        url.pathname === '/api/v1/compute/hosts/ssh%3Acluster/test'
+      ) {
+        response.end(JSON.stringify({ data: { providerId: host.providerId, probe: { ok: true } } }))
+        return
+      }
+      if (request.method === 'DELETE' && url.pathname === '/api/v1/compute/hosts/ssh%3Acluster') {
+        response.end(
+          JSON.stringify({
+            data: { providerId: host.providerId, removed: true, blockedByJobs: false }
+          })
+        )
+        return
+      }
+      response.writeHead(404).end(JSON.stringify({ error: { code: 'not_found' } }))
+    },
+    ['compute-hosts']
+  )
+  const save = { sshAlias: 'cluster', displayName: 'Cluster', identityFile: '/tmp/id_ed25519' }
+  for (const [name, args] of [
+    ['list_compute_hosts', {}],
+    ['save_compute_host', save],
+    ['test_compute_host', { providerId: host.providerId }],
+    ['remove_compute_host', { providerId: host.providerId }]
+  ] as const) {
+    const cliResult = await agent.cli(name, args)
+    const mcp = await agent.mcp(name, args)
+    expect(mcp.isError).not.toBe(true)
+    expect(mcp.structuredContent).toEqual(cliResult)
+  }
+  expect(await agent.mcp('list_compute_hosts', {})).toMatchObject({
+    structuredContent: {
+      result: {
+        hosts: [
+          expect.objectContaining({
+            address: 'compute.example.org',
+            username: 'ubuntu',
+            port: 2222
+          })
+        ]
+      }
+    }
+  })
+  expect(calls).toEqual(
+    expect.arrayContaining([
+      { method: 'GET', path: '/api/v1/compute/hosts' },
+      { method: 'PUT', path: '/api/v1/compute/hosts', body: save },
+      { method: 'POST', path: '/api/v1/compute/hosts/ssh%3Acluster/test' },
+      { method: 'DELETE', path: '/api/v1/compute/hosts/ssh%3Acluster' }
+    ])
+  )
+})
 
 it('reports grouped package drift through the CLI discovery surface', async () => {
   const agent = await resourceAgents(() => undefined)
@@ -1498,6 +3005,85 @@ it('creates and discovers explicit Project IDs through both Agent entry points',
   expect((await agent.mcp('list_projects')).structuredContent).toEqual(listed)
 })
 
+it('filters archived Projects and Sessions and archives them through the real stdio MCP path', async () => {
+  const projects = [
+    { id: 'p1', name: 'Active', archiveRevision: 0 },
+    { id: 'p2', name: 'Archived', archivedAt: 1, archiveRevision: 1 }
+  ]
+  const sessions = [
+    { id: 's1', projectId: 'p1', title: 'Active session', revision: 0 },
+    { id: 's2', projectId: 'p1', title: 'Archived session', archivedAt: 2, revision: 1 }
+  ]
+  const agent = await resourceAgents(async (request, response) => {
+    const url = new URL(request.url!, 'http://localhost')
+    if (url.pathname === '/api/v1/projects' && request.method === 'GET') {
+      response.end(
+        JSON.stringify({
+          data: url.searchParams.get('includeArchived') === 'true' ? projects : projects.slice(0, 1)
+        })
+      )
+      return
+    }
+    if (url.pathname === '/api/v1/sessions' && request.method === 'GET') {
+      response.end(
+        JSON.stringify({
+          data: url.searchParams.get('includeArchived') === 'true' ? sessions : sessions.slice(0, 1)
+        })
+      )
+      return
+    }
+    if (url.pathname === '/api/v1/projects/p1/archive' && request.method === 'PATCH') {
+      projects[0] = { ...projects[0], archivedAt: 3, archiveRevision: 1 }
+      response.end(JSON.stringify({ data: projects[0] }))
+      return
+    }
+    if (url.pathname === '/api/v1/sessions/s1/archive' && request.method === 'PATCH') {
+      sessions[0] = { ...sessions[0], archivedAt: 4, revision: 1 }
+      response.end(JSON.stringify({ data: sessions[0] }))
+      return
+    }
+    response.writeHead(404).end()
+  })
+
+  expect(await agent.cli('list_projects')).toEqual({ result: [projects[0]] })
+  expect(await agent.cli('list_projects', { includeArchived: true })).toEqual({ result: projects })
+  expect(await agent.mcp('list_sessions', { projectId: 'p1' })).toMatchObject({
+    structuredContent: { result: [sessions[0]] }
+  })
+  expect(
+    await agent.mcp('list_sessions', { projectId: 'p1', includeArchived: true })
+  ).toMatchObject({
+    structuredContent: { result: sessions }
+  })
+  expect(
+    await agent.mcp('update_project_archive', {
+      projectId: 'p1',
+      archived: true,
+      expectedArchiveRevision: 0
+    })
+  ).toMatchObject({ structuredContent: { result: { archiveRevision: 1, archivedAt: 3 } } })
+  expect(
+    await agent.cli('update_session_archive', {
+      projectId: 'p1',
+      sessionId: 's1',
+      archived: true,
+      expectedRevision: 0
+    })
+  ).toEqual({ result: sessions[0] })
+  const invalid = await agent.mcp('update_project_archive', {
+    projectId: 'p1',
+    archived: true,
+    expectedArchiveRevision: 0,
+    unexpected: true
+  })
+  expect(invalid.structuredContent).toMatchObject({ error: { code: 'invalid_request' } })
+  const described = await agent.cli('describe_capability', { name: 'update_session_archive' })
+  expect(described.result).toMatchObject({
+    group: 'research',
+    inputSchema: { additionalProperties: false }
+  })
+})
+
 it('checks Session ownership and allows read-only inspection without changing imported history', async () => {
   const packageOrigin = {
     importId: 'import-1',
@@ -1879,6 +3465,9 @@ it('discovers the same local guide and capability schemas without a running serv
   const setupBrowser = tools.find((tool) => tool.name === 'open_setup')
   expect(setupBrowser?.description).toMatch(/explicitly asks to open Web/)
   expect(setupBrowser?.description).toMatch(/provider.*requires a browser sign-in/i)
+  const sessionBrowser = tools.find((tool) => tool.name === 'open_session')
+  expect(sessionBrowser?.description).toMatch(/explicit user action/i)
+  expect(sessionBrowser?.description).toMatch(/never returned to the Agent/i)
 
   const { resources } = await client.listResources()
   const guide = resources.find((resource) => resource.uri === 'openscience://agent/guide')
@@ -2006,6 +3595,7 @@ server.listen(port, '127.0.0.1', () => {
   })
   const entry = join(install, 'cli.mjs')
   const client = await connectMcp(profile, env, entry)
+  const starting = client.callTool({ name: 'start_service', arguments: {} })
   await expect.poll(() => readFile(join(profile, 'fixture.pid'), 'utf8')).toMatch(/^\d+$/)
 
   const doctor = client.callTool({ name: 'doctor' })
@@ -2024,6 +3614,9 @@ server.listen(port, '127.0.0.1', () => {
   observation.abort()
   await cancelled
   await writeFile(join(profile, 'publish-fixture'), '')
+  expect(await starting).toMatchObject({
+    structuredContent: { result: { status: 'running', profile } }
+  })
   for (const result of await Promise.all([doctor, setup])) {
     expect(result.structuredContent).toMatchObject({
       result: { profile, readiness: { service: 'ready' } }
@@ -2040,7 +3633,8 @@ server.listen(port, '127.0.0.1', () => {
     (await doctor).structuredContent
   )
   expect(JSON.parse(await readFile(statePath, 'utf8'))).toEqual(original)
-  expect((await readdir(profile)).filter((file) => file.startsWith('cli-daemon-'))).toHaveLength(1)
+  // Each MCP process owns its launch log; the second connection reuses the same backend state.
+  expect((await readdir(profile)).filter((file) => file.startsWith('cli-daemon-'))).toHaveLength(2)
 }, 15_000)
 
 it('uses the authenticated service for doctor and maps invalid or unsupported calls without exposing secrets', async () => {
@@ -2492,7 +4086,20 @@ it.each(['messages', 'chat-completions', 'responses'])(
         for await (const chunk of req) text += chunk
         const input = JSON.parse(text)
         expect(input.key).toBeUndefined()
-        if (input.action === 'provider-save') {
+        if (input.action === 'provider-options') {
+          res.end(
+            JSON.stringify({
+              data: {
+                ok: true,
+                providerOptions: {
+                  framework,
+                  active: { providerId: null, model: null },
+                  providers: []
+                }
+              }
+            })
+          )
+        } else if (input.action === 'provider-save') {
           res.end(JSON.stringify({ data: { ok: false, code: 'provider_credential_missing' } }))
         } else if (input.action === 'provider-credential-target') {
           res.end(
@@ -2521,16 +4128,30 @@ it.each(['messages', 'chat-completions', 'responses'])(
         command: string
         target: { providerId: string }
         argv: string[]
+        handoffId: string
       }>
       expect(next.command).toContain(protocol)
       expect(next.command).not.toContain('open_setup')
       expect(next.target.providerId).toMatch(/^[a-f0-9-]{36}$/)
+      const draft = next.argv[next.argv.indexOf('--draft') + 1]
+      expect(JSON.parse(Buffer.from(draft, 'base64url').toString('utf8'))).toMatchObject({
+        handoffId: next.handoffId
+      })
     }
     const mcp = await agent.mcp('save_api_provider', args)
     expect(mcp.isError).toBe(true)
     check(mcp.structuredContent!.error as Record<string, unknown>)
     check((await agent.cliError('save_api_provider', args)).error)
-    const [handoff] = mcp.structuredContent!.error.next as Array<{ argv: string[] }>
+    const [handoff] = mcp.structuredContent!.error.next as Array<{
+      argv: string[]
+      handoffId: string
+    }>
+    expect(
+      (await agent.mcp('get_model_connection_handoff', { handoffId: handoff.handoffId }))
+        .structuredContent
+    ).toMatchObject({
+      result: { handoffId: handoff.handoffId, status: 'user_action_required' }
+    })
     const result = await cliError([...handoff.argv.slice(1), '--json'], 'not-a-terminal-key')
     expect(result.error.message).toContain('interactive terminal')
     expect(JSON.stringify(result)).not.toContain('not-a-terminal-key')
@@ -2725,6 +4346,115 @@ it('discovers, saves and explicitly activates an API provider through CLI and MC
   ).toEqual({ ...saved, active: true, validation: 'passed' })
 })
 
+it('binds first-time API reuse to its own validated save and offers hidden input when unavailable', async () => {
+  const framework = 'open-science-agent'
+  const model = 'fixture-model'
+  const key = 'isolated-provider-source-key'
+  const endpoint = 'https://gateway.example/v1/chat/completions'
+  const protocol = 'chat-completions'
+  const env = { OSCI_TEST_REUSED_KEY: key }
+  let providerId: string | undefined
+  const save = vi.fn()
+  const agent = await resourceAgents(
+    async (req, res) => {
+      if (req.url !== '/api/v1/bootstrap') return res.writeHead(404).end()
+      let body = ''
+      for await (const chunk of req) body += chunk
+      const input = JSON.parse(body)
+      const reply = (data: unknown): void => {
+        res.end(JSON.stringify({ data }))
+      }
+      if (input.action === 'provider-options')
+        return reply({
+          ok: true,
+          providerOptions: {
+            framework,
+            active: { providerId: null, model: null },
+            credentialRefs: [],
+            providers: providerId
+              ? [
+                  {
+                    id: providerId,
+                    type: 'custom',
+                    authentication: 'api',
+                    models: [{ id: model, compatible: true }],
+                    lastValidated: { model, protocol }
+                  }
+                ]
+              : []
+          }
+        })
+      if (input.action === 'provider-credential-target')
+        return reply({ ok: true, providerCredentialTarget: { endpoint, protocol } })
+      if (input.action === 'provider-save') {
+        save(input)
+        expect(input.key === key).toBe(true)
+        expect(input.expectedEndpoint).toBe(endpoint)
+        expect(input.expectedProtocol).toBe(protocol)
+        providerId = input.providerId
+        return reply({
+          ok: true,
+          providerSetup: { providerId, framework, model, validation: 'passed', active: false }
+        })
+      }
+      res.writeHead(404).end()
+    },
+    ['provider-setup', 'provider-terminal-setup'],
+    env
+  )
+  const core = await connectMcp(agent.profile, env, cli, 'core')
+  const begin = { framework, method: 'reuse_agent_api_configuration', model }
+  const draft = {
+    providerType: 'custom',
+    framework,
+    model,
+    protocol,
+    baseUrl: 'https://gateway.example/v1'
+  }
+  const start = await core.callTool({
+    name: 'begin_model_connection_handoff',
+    arguments: { ...begin, apiKeyEnv: 'OSCI_TEST_REUSED_KEY' }
+  })
+  expect(start.structuredContent).toMatchObject({
+    result: { status: 'requested', next: [{ action: 'save_api_provider' }] }
+  })
+  const { handoffId } = start.structuredContent?.result as { handoffId: string }
+  expect(await agent.cli('get_model_connection_handoff', { handoffId })).toMatchObject({
+    result: { status: 'user_action_required', next: [{ action: 'save_api_provider' }] }
+  })
+  expect(
+    await agent.cliError('save_api_provider', { ...draft, handoffId, model: 'other' })
+  ).toMatchObject({ error: { code: 'invalid_request' } })
+  expect(save).not.toHaveBeenCalled()
+  const saved = await core.callTool({
+    name: 'save_api_provider',
+    arguments: { ...draft, handoffId }
+  })
+  expect(saved.structuredContent).toMatchObject({
+    result: { handoffId, providerId: handoffId, active: false, validation: 'passed' }
+  })
+  expect(JSON.stringify(saved)).not.toContain(key)
+  expect(await agent.cli('get_model_connection_handoff', { handoffId })).toMatchObject({
+    result: { status: 'user_action_required', next: [{ action: 'activate_provider' }] }
+  })
+  expect(save).toHaveBeenCalledOnce()
+  const missing = await agent.cli('begin_model_connection_handoff', {
+    ...begin,
+    apiKeyEnv: 'OSCI_TEST_MISSING_SOURCE_KEY'
+  })
+  const pendingId = (missing.result as { handoffId: string }).handoffId
+  expect(
+    await agent.cliError('save_api_provider', { ...draft, handoffId: pendingId })
+  ).toMatchObject({
+    error: {
+      code: 'provider_credential_missing',
+      handoffId: pendingId,
+      next: [{ action: 'enter_provider_credential' }]
+    }
+  })
+  expect(save).toHaveBeenCalledOnce()
+})
+
 it('leaves the configured Codex provider login to the user in the same profile', async () => {
   const profile = await mkdtemp(join(tmpdir(), 'osci-mcp-setup-'))
   cleanup.push(() => rm(profile, { recursive: true, force: true }))
@@ -2914,7 +4644,8 @@ it('serves a real stdio run/poll/artifact workflow through authenticated HTTP an
     stderr += data.toString()
   })
   await client.connect(transport)
-  // Initialization starts the service before any tool call; discovery stays usable meanwhile.
+  // MCP registration stays usable while the explicitly requested startup is pending.
+  const starting = client.callTool({ name: 'start_service', arguments: {} })
   await startupRequested.promise
   expect((await client.listTools()).tools).toEqual(
     expect.arrayContaining(
@@ -2924,6 +4655,7 @@ it('serves a real stdio run/poll/artifact workflow through authenticated HTTP an
   const ownerPath = join(profile, 'runtime-owner.json')
   await writeFile(ownerPath, '{}')
   allowStartup.resolve()
+  expect((await starting).isError).toBe(true)
   const blocked = await client.callTool({
     name: 'start_run',
     arguments: { requestId: receipt.requestId, projectId: 'p1', prompt: 'Research' }
@@ -3240,7 +4972,10 @@ it('runs Core package export, import, query and Fork operations through grouped 
           result: { imported: { projectId: 'p2', sessionId: 's3' } }
         }
       } else if (input.action !== 'snapshot') {
-        response.writeHead(400).end(JSON.stringify({ error: { code: 'invalid_request' } }))
+        // Older package RPC implementations only support the current snapshot.
+        response
+          .writeHead(400)
+          .end(JSON.stringify({ error: { code: 'invalid-command-arguments' } }))
         return
       }
       response.end(JSON.stringify({ ok: true, result: latest }))
@@ -3338,6 +5073,14 @@ it.each(['EOF', 'SIGTERM', 'SIGINT'] as const)(
     await once(child.stdout, 'data')
     expect(JSON.parse(output).result.serverInfo.name).toBe('open-science')
     child.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+    child.stdin.write(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'start_service', arguments: {} }
+      }) + '\n'
+    )
     await probing.promise
     // The owner probe normally waits five seconds. Closing the adapter must interrupt it.
     const exited = once(child, 'exit', { signal: AbortSignal.timeout(3000) })

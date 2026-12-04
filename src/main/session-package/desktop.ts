@@ -38,18 +38,23 @@ import { PackageImportRecoveryRequiredError, type SessionPackageService } from '
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import { copyFileWithinBudget, digestFileWithinBudget } from '../bounded-file-io'
 import { PackageExportBlockedError, SessionPackageOperation } from './operation'
+import { readExportReceipt, saveExportReceipt } from './export-receipt'
 import { PackageCleanupPendingError, withPackageCleanup } from './cleanup'
 import { assertPackageCapacity, PackageCapacityError } from './capacity'
 import { withPackageTransfer } from './transfer'
-import type { OrgCaseDetail, OrgCaseErrorCode, OrgCaseUploadMetadata } from '../../shared/org-cases'
-import type { UploadOrgCaseInput } from '../settings/lab-api'
-import { OrgCaseFailure } from './org-cases'
+import type {
+  TeamCaseDetail,
+  TeamCaseErrorCode,
+  TeamCaseUploadMetadata
+} from '../../shared/team-cases'
+import type { UploadTeamCaseInput } from '../settings/team-api'
+import { TeamCaseFailure } from './team-cases'
 import type {
   PackageOperationSnapshot,
   PackageOperationRequest
 } from '../../shared/session-package'
 
-type OrgCaseUploader = (input: UploadOrgCaseInput, signal: AbortSignal) => Promise<OrgCaseDetail>
+type TeamCaseUploader = (input: UploadTeamCaseInput, signal: AbortSignal) => Promise<TeamCaseDetail>
 
 const formatExportArchiveFilename = (title: string): string => {
   const today = new Date()
@@ -61,76 +66,74 @@ const formatExportArchiveFilename = (title: string): string => {
   return `${sanitizeExportFilename(title || 'Session', 220)}-${date}.science`
 }
 
-const translateOrgCaseUploadError = (
-  errorCode: OrgCaseErrorCode,
+const translateTeamCaseUploadError = (
+  errorCode: TeamCaseErrorCode,
   translate: NativeTranslator
 ): string => {
   switch (errorCode) {
     case 'unconfigured':
     case 'signed-out':
-      return translate('Sign in to Lab in Settings before uploading organization cases.')
+      return translate('Sign in to team in Settings before uploading team cases.')
     case 'expired':
-      return translate('Your Lab session expired. Sign in again in Lab Settings and try again.')
+      return translate('Your team session expired. Sign in again in team Settings and try again.')
     case 'storage-not-configured':
       return translate(
-        'Object storage for organization case sharing is not configured on this Lab server.'
+        'Object storage for team case sharing is not configured on this team server.'
       )
     case 'storage-unavailable':
-      return translate(
-        'The organization case storage service could not be reached. Try again shortly.'
-      )
+      return translate('The team case storage service could not be reached. Try again shortly.')
     case 'license-inactive':
-      return translate('Your Lab organization does not have an active license for uploading cases.')
+      return translate('Your team does not have an active license for uploading cases.')
     case 'seat-required':
-      return translate('An assigned Lab seat is required before you can upload organization cases.')
+      return translate('An assigned team seat is required before you can upload team cases.')
     case 'org-inactive':
       return translate(
-        'Your Lab organization is currently inactive. Contact your administrator before uploading.'
+        'Your team is currently inactive. Contact your administrator before uploading.'
       )
     case 'account-disabled':
       return translate(
-        'Your Lab account is disabled. Contact your Lab administrator before uploading.'
+        'Your team account is disabled. Contact your team administrator before uploading.'
       )
     case 'no-organization':
-      return translate('Join an organization in Lab before uploading shared cases.')
+      return translate('Join a team before uploading shared cases.')
     case 'forbidden':
-      return translate('Your Lab role does not have permission to upload organization cases.')
+      return translate('Your role does not have permission to upload team cases.')
     case 'rate-limited':
-      return translate('The Lab upload queue is busy. Wait a moment and try again.')
+      return translate('The team upload queue is busy. Wait a moment and try again.')
     case 'upload-in-progress':
       return translate(
-        'This upload is still being processed by Lab. Wait a moment and check the organization case list before retrying.'
+        'This upload is still being processed by team. Wait a moment and check the team case list before retrying.'
       )
     case 'package-too-large':
       return translate(
-        'The Session package exceeds the maximum upload size allowed by your Lab server.'
+        'The Session package exceeds the maximum upload size allowed by your team server.'
       )
     case 'unsupported-package':
       return translate(
-        'This Lab server rejected the package format as unsupported. Update your Lab server or check the package contents.'
+        'This team server rejected the package format as unsupported. Update your team server or check the package contents.'
       )
     case 'package-invalid':
       return translate(
-        'Lab rejected the package or case details. Check the case name and package contents, then try again.'
+        'team rejected the package or case details. Check the case name and package contents, then try again.'
       )
     case 'upload-timeout':
     case 'timeout':
       return translate(
-        'Uploading the Session package to Lab timed out. Check your connection and try again.'
+        'Uploading the Session package to team timed out. Check your connection and try again.'
       )
     case 'network':
       return translate(
-        'Could not connect to Lab. Check your network connection and Lab server address in Settings, then try again.'
+        'Could not connect to team. Check your network connection and team server address in Settings, then try again.'
       )
     case 'invalid-response':
-      return translate('Lab returned an unexpected response while uploading the organization case.')
+      return translate('team returned an unexpected response while uploading the team case.')
     case 'cancelled':
       return translate(
-        'The upload was cancelled because your Lab session changed. Sign in and try again.'
+        'The upload was cancelled because your team session changed. Sign in and try again.'
       )
     default:
       return translate(
-        'Could not upload the Session package to Lab. Check your connection and try again.'
+        'Could not upload the Session package to team. Check your connection and try again.'
       )
   }
 }
@@ -170,7 +173,7 @@ export class SessionPackageDesktop {
     resolve: (confirmed: boolean) => void
     confirming: boolean
   }
-  private orgCaseUploader?: OrgCaseUploader
+  private teamCaseUploader?: TeamCaseUploader
   private downloadDirectory?: string
   private lastImportFile?: NativeImportFile
   private pendingUseCase?: {
@@ -188,6 +191,7 @@ export class SessionPackageDesktop {
   constructor(
     private readonly options: {
       service: SessionPackageService
+      exportReceiptProfile?: string
       translate: NativeTranslator
       withDataRootWrite: <T>(work: () => Promise<T>) => Promise<T>
       afterImport: (
@@ -205,7 +209,7 @@ export class SessionPackageDesktop {
       ) => void
       cancelBrowserTransfer?: (id: string) => Promise<void>
       assertCanStart?: () => void
-      uploadOrgCase?: OrgCaseUploader
+      uploadTeamCase?: TeamCaseUploader
     }
   ) {
     this.operations = new SessionPackageOperation((snapshot) => {
@@ -215,15 +219,15 @@ export class SessionPackageDesktop {
     })
   }
 
-  registerOrgCaseUploader(uploader: OrgCaseUploader): () => void {
-    this.orgCaseUploader = uploader
+  registerTeamCaseUploader(uploader: TeamCaseUploader): () => void {
+    this.teamCaseUploader = uploader
     return () => {
-      if (this.orgCaseUploader === uploader) this.orgCaseUploader = undefined
+      if (this.teamCaseUploader === uploader) this.teamCaseUploader = undefined
     }
   }
 
-  private resolveOrgCaseUploader(): OrgCaseUploader | undefined {
-    return this.orgCaseUploader ?? this.options.uploadOrgCase
+  private resolveTeamCaseUploader(): TeamCaseUploader | undefined {
+    return this.teamCaseUploader ?? this.options.uploadTeamCase
   }
 
   reportOpenOverflow(): void {
@@ -350,6 +354,18 @@ export class SessionPackageDesktop {
     request: PackageOperationRequest,
     desktopCallerId?: string
   ): PackageOperationSnapshot | null | Promise<PackageOperationSnapshot | null> {
+    if (request.action === 'lookup-agent-operation') {
+      const current = this.operations.snapshot
+      if (
+        current?.agent &&
+        (!request.operationId || current.id === request.operationId) &&
+        (!request.correlationId || current.agent.correlationId === request.correlationId)
+      )
+        return current
+      return this.options.exportReceiptProfile
+        ? readExportReceipt(this.options.exportReceiptProfile, request)
+        : null
+    }
     if (request.action === 'agent-fork') {
       const { session, correlationId } = request
       const current = this.operations.snapshot
@@ -1037,8 +1053,8 @@ export class SessionPackageDesktop {
       throw new Error(translate('The package changed after review. No file was published.'), {
         cause: error
       })
-    if (error instanceof OrgCaseFailure) {
-      throw new Error(translateOrgCaseUploadError(error.errorCode, translate), { cause: error })
+    if (error instanceof TeamCaseFailure) {
+      throw new Error(translateTeamCaseUploadError(error.errorCode, translate), { cause: error })
     }
     if (detail.includes('Sensitive content detected'))
       throw new Error(
@@ -1298,11 +1314,11 @@ export class SessionPackageDesktop {
             return await this.staged(async (directory) => {
               const archive = join(directory, 'session.science')
               let filePath: string | undefined = destinationPath
-              let orgCaseTarget: OrgCaseUploadMetadata | undefined
+              let teamCaseTarget: TeamCaseUploadMetadata | undefined
               let sessionTitle: string | undefined
               let sensitiveFinding: PackageSensitiveContentError | undefined
               const localSave = (): boolean =>
-                Boolean(filePath && !destinationPath && !agent && !stage && !orgCaseTarget)
+                Boolean(filePath && !destinationPath && !agent && !stage && !teamCaseTarget)
               let archivedDigest: PackageFileDigest | undefined
               const evidence: SensitiveContentEvidence[] = []
               const { webOmissions, fileCount } = await this.options.withDataRootWrite(() =>
@@ -1332,7 +1348,7 @@ export class SessionPackageDesktop {
                             const selectedUpload = this.operations.uploadTarget
                             if (selectedUpload) {
                               signal.throwIfAborted()
-                              orgCaseTarget = selectedUpload
+                              teamCaseTarget = selectedUpload
                               sessionTitle = title
                               this.operations.report({ phase: 'preparing' })
                               return excluded
@@ -1389,7 +1405,7 @@ export class SessionPackageDesktop {
                 await this.waitForSensitiveReview(
                   evidence,
                   {
-                    destination: orgCaseTarget?.name ?? (stage ? undefined : filePath),
+                    destination: teamCaseTarget?.name ?? (stage ? undefined : filePath),
                     fileDigest: reviewedDigest,
                     ...(agent
                       ? {
@@ -1421,9 +1437,9 @@ export class SessionPackageDesktop {
                   throw new SensitiveExportCandidateChangedError()
               }
               const omissionResult = webOmissions?.length ? { webOmissions } : {}
-              if (orgCaseTarget) {
-                const uploader = this.resolveOrgCaseUploader()
-                if (!uploader) throw new OrgCaseFailure('unconfigured')
+              if (teamCaseTarget) {
+                const uploader = this.resolveTeamCaseUploader()
+                if (!uploader) throw new TeamCaseFailure('unconfigured')
                 let archivePath = archive
                 if (reviewedDigest) {
                   // The uploader streams the path after this check; isolate the verified bytes
@@ -1437,7 +1453,7 @@ export class SessionPackageDesktop {
                 const archiveStats = await stat(archivePath)
                 signal.throwIfAborted()
                 const filename = formatExportArchiveFilename(
-                  orgCaseTarget.name || sessionTitle || 'Session'
+                  teamCaseTarget.name || sessionTitle || 'Session'
                 )
                 this.operations.report({
                   phase: 'uploading',
@@ -1449,8 +1465,8 @@ export class SessionPackageDesktop {
                   {
                     archivePath,
                     filename,
-                    name: orgCaseTarget.name,
-                    description: orgCaseTarget.description,
+                    name: teamCaseTarget.name,
+                    description: teamCaseTarget.description,
                     clientUploadId: `upload-${this.operations.snapshot!.id}`,
                     onProgress: (completedBytes, totalBytes) => {
                       if (!uploadSignal.aborted)
@@ -1479,6 +1495,25 @@ export class SessionPackageDesktop {
                   validateDestination: async () => signal.throwIfAborted()
                 }
               )
+              if (agent && fileDigest && this.options.exportReceiptProfile) {
+                const { id: operationId, sensitiveExportDecision } = this.operations.snapshot!
+                try {
+                  await saveExportReceipt(this.options.exportReceiptProfile, {
+                    operationId,
+                    correlationId: agent.correlationId,
+                    session: request,
+                    destinationPath: filePath,
+                    fileDigest,
+                    sensitiveExportDecision
+                  })
+                } catch (error) {
+                  this.operations.setAgentFailure('export-receipt-unconfirmed')
+                  createLogger('session-package').warn('Export receipt could not be saved', {
+                    operationId,
+                    ...diagnosticErrorFields(error)
+                  })
+                }
+              }
               this.operations.completeResult({
                 filePath,
                 ...(agent && fileDigest ? { fileDigest } : {}),

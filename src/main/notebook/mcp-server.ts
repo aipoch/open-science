@@ -79,9 +79,12 @@ type NotebookRpcConnection = LocalRpcTransport & {
   // must not revoke a newer token issued under the same stable app Session id.
   release?: () => void
   // Main-only preparation fence. The returned owner callback activates only this concrete token.
-  deferExecution?: () => () => void
+  deferExecution?: () => (intent?: NotebookExecutionIntent) => void
   // Main-only activation of the connection already installed by session/new or resume.
-  prepareInitialExecution?: (intent: NotebookExecutionIntent) => { commit(): void; release(): void }
+  prepareInitialExecution?: (
+    intent: NotebookExecutionIntent,
+    preserveSessionIntent?: boolean
+  ) => { commit(intent?: NotebookExecutionIntent): void; release(): void }
 }
 
 type NotebookMcpEnvironment = NotebookRpcConnection &
@@ -1782,7 +1785,7 @@ const NOTEBOOK_RPC_TOOLS: NotebookRpcToolDefinition[] = [
       'Execute a persistent Python/R cell.',
       NOTEBOOK_TOOL_REJECTION_GUIDANCE,
       'Uses the session binding, else the installed, enabled app-managed default. Multiple runtimes require explicit binding only without a usable default.',
-      "artifactVersionInputs: this Run's provenance inputs (Version IDs); producerRunId=runId.",
+      "artifactVersionInputs: this Run's provenance inputs (Upload/Artifact Version IDs); producerRunId=runId.",
       'Foreground for results needed now; background:true for longer independent work.',
       'Save the returned runId; follow dependency-point query guidance.',
       'Accepted background Runs survive Turn end/MCP disconnect; explicitly cancel with background_run.'

@@ -101,7 +101,11 @@ import { configureSecureStorageCipher } from './secure-storage'
 import { configureCredentialStore, getCredentialStore } from './settings/credential-store-mode'
 import { resolveBootstrapConfigRoot } from './storage/config-root'
 import { resolveElectronProfile } from './storage/electron-profile'
-import { cancelMigrationForQuit, isMigrationInProgress } from './storage/migration-state'
+import {
+  cancelMigrationForQuit,
+  isMigrationInProgress,
+  isMigrationPending
+} from './storage/migration-state'
 import { parseWebModeOptions } from './web-service/options'
 
 // Packaged migration certification reads this launch's SQLite verification, and the CLI
@@ -538,7 +542,10 @@ async function main(): Promise<void> {
     startupReporter.phase('storage')
     const { prepareApplicationLocations } = await import('./storage/initialize-location')
     abortStartupIfStopping()
-    const { settingsStore, repository } = await prepareApplicationLocations(configRoot)
+    const { settingsStore, repository } = await prepareApplicationLocations(
+      configRoot,
+      process.env.OPEN_SCIENCE_RESTART_DATA_ROOT
+    )
     const launchingDesktop = process.argv.includes('--desktop')
     const existingSettings = await settingsStore.readExisting()
     abortStartupIfStopping()
@@ -825,7 +832,37 @@ async function main(): Promise<void> {
       {
         lifetime,
         entryPath: realpathSync(mainEntryPath),
-        launch: process.argv.includes('--desktop') ? 'desktop' : 'cli'
+        launch: process.argv.includes('--desktop') ? 'desktop' : 'cli',
+        inspectRestart: () => {
+          if (desktop?.isConnected() || desktop?.hasLifecycleController()) return 'desktop_owned'
+          if (!runtime || !web || !desktop) return 'unknown'
+          const packageOperation = runtime.packageOperationSnapshot()
+          if (isMigrationInProgress() || isMigrationPending()) return 'installation_busy'
+          if (
+            runtime.hasActivePackageTransfer() ||
+            runtime.getActiveSettingsInstallId() ||
+            ['running', 'awaiting-selection', 'cancelling'].includes(
+              packageOperation?.state ?? ''
+            ) ||
+            packageOperation?.cleanupPending
+          )
+            return 'installation_busy'
+          if (
+            runtime.hasActiveReviewerWork() ||
+            runtime.detectActiveSessions().length ||
+            web.hasRestartBlockingWork?.()
+          )
+            return 'active'
+          return 'idle'
+        },
+        holdRestartAdmission: () => {
+          const releaseCommands = runtime?.applicationCommands.holdUpdateAdmission()
+          const releaseWeb = web?.holdRestartAdmission?.()
+          return () => {
+            releaseWeb?.()
+            releaseCommands?.()
+          }
+        }
       }
     )
     abortStartupIfStopping()

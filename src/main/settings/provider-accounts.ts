@@ -1,3 +1,13 @@
+import type {
+  CodexSubscriptionTransport,
+  RestoreCodexSubscriptionTransportRequest
+} from '../../shared/settings-types'
+import {
+  CODEX_SUBSCRIPTION_MODEL_PROVIDERS,
+  codexSubscriptionTransportForProvider
+} from '../../shared/codex-runtime'
+import { inspectCodexAutoFallbackRollouts } from './codex-auto-fallback-migration'
+import { codexSubscriptionStorageDir } from './codex-paths'
 import { decodeLocalProviderModels } from '../../shared/local-provider-preset'
 import { decodeProviderModels } from '../../shared/configured-provider-model'
 import {
@@ -71,7 +81,7 @@ import {
   CLAUDE_ISOLATED_PROVIDER_ID,
   CLAUDE_SHARED_PROVIDER_ID,
   ENDPOINT_PATHS,
-  LAB_PROVIDER_ID,
+  TEAM_PROVIDER_ID,
   XAI_SUBSCRIPTION_PROVIDER_ID,
   claudeIsolatedProviderIdentity,
   claudeSharedProviderIdentity,
@@ -80,7 +90,7 @@ import {
   isCodexSubscriptionProvider,
   isProviderUsableByFramework,
   subscriptionFrameworks,
-  isLabProvider,
+  isTeamProvider,
   isXaiSubscriptionProvider,
   DEFAULT_ENDPOINT_ORDER,
   preferredEndpoint,
@@ -97,7 +107,14 @@ import {
 import { netFetchStandard } from '../network-fetch'
 import { type ClaudeIsolatedAuthControllerPort } from './claude-isolated-auth'
 import { type ClaudeSharedAuthControllerPort } from './claude-shared-auth'
-import { ensureCodexAuthHome, type CodexAuthControllerPort } from './codex-auth'
+import {
+  ensureCodexAuthHome,
+  readCodexSubscriptionRoute,
+  resolveEffectiveCodexSubscriptionTransport,
+  stageCodexSubscription,
+  verifyCodexSubscriptionAuthentication,
+  type CodexAuthControllerPort
+} from './codex-auth'
 import { encryptKey, maskKey, tryDecryptKey } from './crypto'
 import { requireConfiguredProviderConnection } from './manual-provider-target'
 import type { DeviceCredentialStore } from './device-credentials'
@@ -153,14 +170,15 @@ type ProviderAccountsModuleOptions = {
   ) => Promise<ValidateProviderResult>
   runAcpValidation?: (
     provider: ResolvedProvider,
-    settings: StoredSettings
+    settings: StoredSettings,
+    codexAuthenticationHome?: string
   ) => Promise<ValidateProviderResult>
   codexAuth?: CodexAuthControllerPort
   claudeIsolatedAuth?: ClaudeIsolatedAuthControllerPort
   claudeSharedAuth?: ClaudeSharedAuthControllerPort
   xaiOAuth?: XaiOAuthControllerPort
-  // The optional Lab account owner; supplies the "signed in" probe without owning provider records.
-  lab?: { isUsable: () => Promise<boolean> }
+  // The optional Team account owner; supplies the "signed in" probe without owning provider records.
+  team?: { isUsable: () => Promise<boolean> }
 }
 type PreparedProvider = {
   provider: StoredProvider
@@ -171,7 +189,11 @@ type TaskProviderSetupRequest = Extract<
   BootstrapRequest,
   {
     action:
-      'provider-options' | 'provider-save' | 'provider-activate' | 'provider-credential-target'
+      | 'provider-options'
+      | 'provider-save'
+      | 'provider-activate'
+      | 'provider-credential-target'
+      | 'provider-import-subscription'
   }
 >
 type TaskProviderDraft = Extract<
@@ -181,7 +203,7 @@ type TaskProviderDraft = Extract<
 
 const log = createLogger('settings:provider-connection')
 
-const LAB_PROVIDER_MANAGED_MESSAGE = 'The Lab provider is managed in Settings → Lab.'
+const TEAM_PROVIDER_MANAGED_MESSAGE = 'Manage the team provider in Settings → team.'
 
 // Owns durable provider records and every provider-specific validation/authentication lifecycle;
 // executable installation, runtime spawn, live ACP reconnect, and transports remain outside.
@@ -373,6 +395,8 @@ class ProviderAccountsModule {
       throw new BootstrapError('configuration_conflict')
 
     const { framework, model } = request
+    if (request.action === 'provider-import-subscription')
+      return this.saveValidatedTaskSubscriptionProvider(request)
     if (request.action === 'provider-credential-target') {
       return {
         ok: true,
@@ -394,6 +418,167 @@ class ProviderAccountsModule {
         active: request.action === 'provider-activate'
       }
     }
+  }
+
+  private async saveValidatedTaskSubscriptionProvider(
+    request: Extract<TaskProviderSetupRequest, { action: 'provider-import-subscription' }>,
+    useSavedCodexAccount = false
+  ): Promise<BootstrapResult> {
+    if ((request.framework === 'codebuddy') !== Boolean(request.site))
+      throw new BootstrapError('invalid_request')
+    return this.auth.serializeAccountMutation(async () => {
+      const settings = await this.repository.getSettings()
+      if (settings.agentFrameworkId !== request.framework)
+        throw new BootstrapError('configuration_conflict')
+      const identity =
+        request.framework === 'codex'
+          ? codexSubscriptionProviderIdentity()
+          : request.framework === 'claude-code'
+            ? claudeSharedProviderIdentity()
+            : codeBuddyAccounts[request.site!]
+      const existing = settings.providers.find(({ id }) => id === identity.id)
+      const expectedType =
+        request.framework === 'codex'
+          ? 'codex-isolated'
+          : request.framework === 'claude-code'
+            ? 'claude-shared'
+            : 'codebuddy-subscription'
+      if (useSavedCodexAccount && !existing) throw new BootstrapError('configuration_conflict')
+      if (
+        existing &&
+        (existing.type !== expectedType ||
+          existing.disconnectedAt !== undefined ||
+          (request.framework === 'codex' &&
+            existing.codexAuthMode !== 'imported' &&
+            !(useSavedCodexAccount && existing.codexAuthMode === 'isolated')) ||
+          (request.framework === 'codebuddy' && existing.codeBuddyAuthMode !== 'shared'))
+      )
+        throw new BootstrapError('configuration_conflict')
+      if (
+        request.framework === 'claude-code' &&
+        settings.providers.some(({ type }) => type === 'claude-isolated')
+      )
+        throw new BootstrapError('configuration_conflict')
+      if (request.framework === 'claude-code' && !settings.claude?.resolvedPath)
+        throw new BootstrapError('runtime_unavailable')
+      assertProviderCapacity(settings.providers.length, existing !== undefined)
+      let provider: StoredProvider = existing ?? {
+        ...identity,
+        type: expectedType,
+        ...(request.framework === 'codex'
+          ? { codexAuthMode: 'imported' as const, apiEndpoints: ['responses'] as ModelProtocol[] }
+          : request.framework === 'codebuddy'
+            ? {
+                codeBuddyAuthMode: 'shared' as const,
+                apiEndpoints: ['chat-completions'] as ModelProtocol[]
+              }
+            : { model: request.model, apiEndpoints: ['messages'] as ModelProtocol[] })
+      }
+      let stagedCodex: Awaited<ReturnType<typeof stageCodexSubscription>> | undefined
+      try {
+        if (request.framework === 'codex') {
+          if (!settings.codex?.resolvedPath || !this.options.runAcpValidation)
+            throw new BootstrapError('runtime_unavailable')
+          // Validate the requested model before copying an account into this Profile.
+          this.taskModelTarget(provider, request.model, request.framework)
+          try {
+            if (!existing) {
+              stagedCodex = await stageCodexSubscription(this.options.userCodexDir)
+            } else {
+              if (!useSavedCodexAccount)
+                await this.auth.prepareCodexProviderUpsert(
+                  { type: 'codex-shared' },
+                  existing,
+                  () => {},
+                  true
+                )
+              await verifyCodexSubscriptionAuthentication(
+                codexSubscriptionStorageDir(this.options.storageRoot)
+              )
+            }
+          } catch {
+            throw new BootstrapError('credential_invalid')
+          }
+        } else if (request.framework === 'codebuddy') {
+          if (!settings.codebuddyPath || !this.options.runAcpValidation)
+            throw new BootstrapError('runtime_unavailable')
+          const outcome = await this.withCodeBuddyOperation(request.site!, 'login', (signal) =>
+            this.runCodeBuddy(request.site!, 'login', signal, 'shared')
+          )
+          if (!outcome.authenticated) throw new BootstrapError('credential_invalid')
+          if (!outcome.models?.includes(request.model))
+            throw new BootstrapError('provider_validation_failed', 'model-not-found')
+          provider = {
+            ...provider,
+            fetchedModels: outcome.models,
+            model: existing?.model ?? request.model,
+            modelReasoningEfforts: outcome.modelReasoningEfforts
+          }
+        }
+        const tested = this.taskModelTarget(provider, request.model, request.framework)
+        let validation: ValidateProviderResult
+        if (request.framework === 'codebuddy' || stagedCodex) {
+          validation = await this.options.runAcpValidation!(tested, settings, stagedCodex?.home)
+        } else {
+          const auth = await this.auth.validateProviderAuth(tested, settings, existing, true)
+          if (!auth?.ok)
+            throw new BootstrapError(
+              auth?.category === 'auth' ? 'credential_invalid' : 'provider_validation_failed',
+              auth?.category
+            )
+          validation =
+            request.framework === 'codex'
+              ? await this.options.runAcpValidation!(tested, settings)
+              : auth
+        }
+        if (!validation.ok || validation.frameworkIncompatible)
+          throw new BootstrapError(
+            'provider_validation_failed',
+            validation.frameworkIncompatible ? 'incompatible' : validation.category
+          )
+        if (validation.applied === false) throw new BootstrapError('configuration_conflict')
+        if (validation.testedTarget?.model && validation.testedTarget.model !== request.model)
+          throw new BootstrapError('provider_validation_failed', 'model-not-found')
+        const target: ProviderValidationTarget = {
+          ...validation.testedTarget,
+          model: request.model,
+          endpoint:
+            request.framework === 'codex'
+              ? 'responses'
+              : request.framework === 'codebuddy'
+                ? 'chat-completions'
+                : 'messages'
+        }
+        const saveProvider = (): Promise<StoredSettings> =>
+          this.repository.upsertProvider(
+            { ...provider, ...buildProviderValidationPatch(provider, validation, target) },
+            existing?.id,
+            {
+              expectedFramework: request.framework,
+              createOnly: !existing,
+              ...(existing ? { expectedConfigRevision: existing.configRevision ?? 0 } : {})
+            }
+          )
+        if (stagedCodex)
+          await this.auth.publishImportedCodexSubscription(stagedCodex.home, saveProvider)
+        else await saveProvider()
+        const current = await this.repository.getSettings()
+        return {
+          ok: true,
+          providerSetup: {
+            providerId: provider.id,
+            model: request.model,
+            framework: request.framework,
+            saved: true,
+            validation: 'passed',
+            active:
+              current.activeProviderId === provider.id && current.activeModel === request.model
+          }
+        }
+      } finally {
+        await stagedCodex?.dispose()
+      }
+    })
   }
 
   private async taskProviderOptions(
@@ -441,7 +626,7 @@ class ProviderAccountsModule {
         authentication:
           provider.type === 'official' || provider.type === 'custom'
             ? 'api'
-            : isLabProvider(provider.type)
+            : isTeamProvider(provider.type)
               ? 'app-managed'
               : 'user-sign-in'
       })),
@@ -594,6 +779,47 @@ class ProviderAccountsModule {
     }
     checkSelection(settings)
     const provider = settings.providers.find(({ id }) => id === providerId)
+    if (
+      provider &&
+      ((framework === 'codex' && isCodexSubscriptionProvider(provider.type)) ||
+        (framework === 'claude-code' && provider.type === 'claude-shared') ||
+        (framework === 'codebuddy' && provider.type === 'codebuddy-subscription'))
+    ) {
+      await this.saveValidatedTaskSubscriptionProvider(
+        {
+          action: 'provider-import-subscription',
+          framework,
+          model,
+          ...(framework === 'codebuddy' ? { site: codeBuddySiteForId(providerId) } : {})
+        },
+        framework === 'codex'
+      )
+      const verified = await this.repository.getSettings()
+      checkSelection(verified)
+      const candidate = verified.providers.find(({ id }) => id === providerId)
+      if (
+        !candidate ||
+        candidate.lastValidatedTarget?.model !== model ||
+        candidate.lastValidatedTarget.endpoint !==
+          (framework === 'codex'
+            ? 'responses'
+            : framework === 'codebuddy'
+              ? 'chat-completions'
+              : 'messages')
+      )
+        throw new BootstrapError('configuration_conflict')
+      await this.repository.setActiveProvider(providerId, model, (current) => {
+        checkSelection(current)
+        if (
+          !isDeepStrictEqual(
+            current.providers.find(({ id }) => id === providerId),
+            candidate
+          )
+        )
+          throw new BootstrapError('configuration_conflict')
+      })
+      return providerId
+    }
     if (!provider || (provider.type !== 'official' && provider.type !== 'custom'))
       throw new BootstrapError('invalid_request')
     const tested = this.taskModelTarget(provider, model, framework)
@@ -649,9 +875,92 @@ class ProviderAccountsModule {
       this.upsertProviderNow({ ...request, allowInsecureHttp: false })
     )
   }
+  initializeCodexAutoFallbackMigration(): Promise<void> {
+    return this.auth.serializeAccountMutation(async () => {
+      const { providers } = await this.repository.getSettings()
+      const provider = providers.find(({ type }) => isCodexSubscriptionProvider(type))
+      if (
+        !provider ||
+        (provider.codexTransport ?? 'auto') !== 'auto' ||
+        provider.codexAutoUseHttps !== true
+      )
+        return
+
+      const route = await readCodexSubscriptionRoute(this.options.storageRoot)
+      if (route.hasExternalRoute) return
+      const result = await inspectCodexAutoFallbackRollouts(
+        codexSubscriptionStorageDir(this.options.storageRoot)
+      )
+      if (result === 'safe')
+        await this.commitCodexSubscriptionTransport(provider, 'auto', 'legacy-auto-cleanup')
+      log.info('Checked legacy Codex automatic fallback', { result })
+    })
+  }
+
+  setCodexSubscriptionTransport(
+    request: RestoreCodexSubscriptionTransportRequest
+  ): Promise<boolean> {
+    return this.auth.serializeAccountMutation(async () => {
+      const { providers } = await this.repository.getSettings()
+      const provider = providers.find(({ type }) => isCodexSubscriptionProvider(type))
+      const route = await readCodexSubscriptionRoute(this.options.storageRoot)
+      if (
+        !provider ||
+        route.hasExternalRoute ||
+        !codexSubscriptionTransportForProvider(request.currentProvider) ||
+        (route.effectiveProviderId !== request.currentProvider &&
+          route.effectiveProviderId !== CODEX_SUBSCRIPTION_MODEL_PROVIDERS[request.transport])
+      )
+        throw new Error(
+          'The Codex subscription connection changed. Try to resume the conversation again.'
+        )
+
+      return this.commitCodexSubscriptionTransport(
+        provider,
+        request.transport,
+        'one-click-recovery'
+      )
+    })
+  }
+
+  private async commitCodexSubscriptionTransport(
+    provider: StoredProvider,
+    transport: CodexSubscriptionTransport,
+    reason: 'legacy-auto-cleanup' | 'one-click-recovery'
+  ): Promise<boolean> {
+    await ensureCodexAuthHome('isolated', this.options.storageRoot, transport, reason, true)
+    try {
+      return await this.repository.setCodexSubscriptionTransport(
+        provider.id,
+        transport,
+        provider.configRevision ?? 0
+      )
+    } catch (error) {
+      // Settings remains authoritative when its commit fails. Restore the prior projection so the
+      // next native launch sees the same transport even before the resolver reconciles the profile.
+      try {
+        const { providers } = await this.repository.getSettings()
+        const current = providers.find(({ id }) => id === provider.id)
+        if (current) {
+          await ensureCodexAuthHome(
+            'isolated',
+            this.options.storageRoot,
+            resolveEffectiveCodexSubscriptionTransport(current),
+            'profile-sync',
+            true,
+            current.codexAutoUseHttps === true
+          )
+        }
+      } catch {
+        log.warn('Codex subscription connection projection will be reconciled on next launch')
+      }
+      throw error
+    }
+  }
+
   private async prepareProvider(request: UpsertProviderRequest): Promise<PreparedProvider> {
-    if (isLabProvider(request.type) || request.id === LAB_PROVIDER_ID) {
-      throw new Error(LAB_PROVIDER_MANAGED_MESSAGE)
+    if (isTeamProvider(request.type) || request.id === TEAM_PROVIDER_ID) {
+      throw new Error(TEAM_PROVIDER_MANAGED_MESSAGE)
     }
     assertProviderDraftLimits(request)
     const settings = await this.repository.getSettings()
@@ -730,6 +1039,7 @@ class ProviderAccountsModule {
       provider.codexAuthMode = request.type === 'codex-shared' ? 'imported' : 'isolated'
       provider.codexTransport = request.codexTransport ?? existing?.codexTransport ?? 'auto'
       if (
+        request.codexTransport === undefined &&
         provider.codexTransport === 'auto' &&
         (existing?.codexTransport ?? 'auto') === 'auto' &&
         existing?.codexAutoUseHttps !== undefined
@@ -1107,8 +1417,10 @@ class ProviderAccountsModule {
     scenarioModelHandling?: ProviderDeletionScenarioModelHandling
   ): Promise<void> {
     const settings = await this.repository.getSettings()
-    if (settings.providers.some((provider) => provider.id === id && isLabProvider(provider.type))) {
-      throw new Error(LAB_PROVIDER_MANAGED_MESSAGE)
+    if (
+      settings.providers.some((provider) => provider.id === id && isTeamProvider(provider.type))
+    ) {
+      throw new Error(TEAM_PROVIDER_MANAGED_MESSAGE)
     }
     if (settings.providers.some((provider) => provider.id === id && isXaiRecord(provider))) {
       await this.xai.logout()
@@ -1362,7 +1674,7 @@ class ProviderAccountsModule {
       return result
     }
     if (request.draft) {
-      if (isLabProvider(request.draft.type)) throw new Error(LAB_PROVIDER_MANAGED_MESSAGE)
+      if (isTeamProvider(request.draft.type)) throw new Error(TEAM_PROVIDER_MANAGED_MESSAGE)
       assertProviderDraftLimits(request.draft)
       if (request.draft.type === 'custom') {
         const baseUrlError = getCustomProviderBaseUrlError(request.draft.baseUrl?.trim() ?? '', {
@@ -1374,11 +1686,11 @@ class ProviderAccountsModule {
     assertProviderModelLimit(request.model)
     const settings = await this.repository.getSettings()
     const stored = settings.providers.find((provider) => provider.id === request.providerId)
-    if (request.providerId === LAB_PROVIDER_ID || (stored && isLabProvider(stored.type))) {
+    if (request.providerId === TEAM_PROVIDER_ID || (stored && isTeamProvider(stored.type))) {
       return {
         ok: false,
         category: 'unknown',
-        message: LAB_PROVIDER_MANAGED_MESSAGE,
+        message: TEAM_PROVIDER_MANAGED_MESSAGE,
         applied: false
       }
     }
@@ -1741,7 +2053,7 @@ class ProviderAccountsModule {
       )
     }
     if (isXaiSubscriptionProvider(provider.type)) return this.xai.isUsable()
-    if (isLabProvider(provider.type)) return (await this.options.lab?.isUsable()) ?? false
+    if (isTeamProvider(provider.type)) return (await this.options.team?.isUsable()) ?? false
     if (!isCodexSubscriptionProvider(provider.type)) return this.auth.isProviderKeyUsable(provider)
     return this.auth.isProviderKeyUsable(
       provider,

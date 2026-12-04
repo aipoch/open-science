@@ -1,8 +1,9 @@
 import { configureTestElectronHost } from '../../../test/runtime-host'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { CodexAuthStatus } from './codex-auth'
 
 // Unit service tests do not start installed coding agents; the native probe has its own coverage.
 vi.mock('../acp/agent-process', async (importOriginal) => ({
@@ -11,13 +12,13 @@ vi.mock('../acp/agent-process', async (importOriginal) => ({
   resolveClaudeAgentAcpEntry: () => '/fixture/claude-acp'
 }))
 
+const subscriptionProbe = vi.hoisted(() => vi.fn())
+const codeBuddyAuthProbe = vi.hoisted(() => vi.fn())
+vi.mock('./codebuddy-auth', () => ({ runCodeBuddyAuth: codeBuddyAuthProbe }))
+
 vi.mock('./provider-acp-validation', () => ({
   ProviderAcpValidator: class {
-    validate = vi.fn(async () => ({
-      ok: false,
-      category: 'unknown',
-      message: 'test runtime unavailable'
-    }))
+    validate = subscriptionProbe
     dispose = vi.fn(async () => undefined)
   }
 }))
@@ -35,6 +36,7 @@ vi.mock('electron', () => ({
 import { configureCredentialStore } from './credential-store-mode'
 const { SettingsService } = await import('./service')
 const { SettingsRepository } = await import('./repository')
+const { AgentRuntimeManager } = await import('./agent-runtime-manager')
 
 describe('SettingsService provider facade', () => {
   it('keeps API provider discovery read-only and separates a verified save from activation', async () => {
@@ -473,12 +475,386 @@ describe('SettingsService provider facade', () => {
   let service: InstanceType<typeof SettingsService>
 
   beforeEach(async () => {
+    subscriptionProbe
+      .mockReset()
+      .mockResolvedValue({ ok: false, category: 'unknown', message: 'test runtime unavailable' })
     dir = await mkdtemp(join(tmpdir(), 'osci-service-providers-facade-'))
     repository = new SettingsRepository(dir)
     service = new SettingsService({ repository, configRoot: dir })
     return async () => {
+      await service.dispose()
+      vi.restoreAllMocks()
       await rm(dir, { recursive: true, force: true })
     }
+  })
+
+  const prepareCodexSubscription = async (): Promise<{ userCodexDir: string; auth: string }> => {
+    const userCodexDir = join(dir, 'external-codex')
+    await mkdir(userCodexDir)
+    const auth = JSON.stringify({
+      auth_mode: 'chatgpt',
+      tokens: {
+        id_token: 'e30.eyJzdWIiOiJmaXh0dXJlIn0.signature',
+        access_token: 'synthetic-access',
+        refresh_token: 'synthetic-refresh'
+      },
+      last_refresh: '2026-11-29T00:00:00Z'
+    })
+    await writeFile(join(userCodexDir, 'auth.json'), auth)
+    await repository.setAgentFramework('codex')
+    await repository.setCodexInfo({
+      resolvedPath: '/fixture/codex-acp',
+      nativePath: '/fixture/codex'
+    })
+    const ready = async (): Promise<CodexAuthStatus> => ({
+      mode: 'isolated' as const,
+      supported: true,
+      authenticated: true
+    })
+    service = new SettingsService({
+      repository,
+      configRoot: dir,
+      userCodexDir,
+      codexAuth: {
+        getStatus: ready,
+        loginIsolated: ready,
+        logoutIsolated: ready,
+        cancelLogin: async () => {}
+      }
+    })
+    subscriptionProbe.mockResolvedValue({
+      ok: true,
+      category: 'ok',
+      testedTarget: { model: 'gpt-5.4', frameworkId: 'codex', route: 'codex-responses' }
+    })
+    return { userCodexDir, auth }
+  }
+
+  it('imports and verifies a first Codex subscription without activating it', async () => {
+    const { userCodexDir, auth } = await prepareCodexSubscription()
+    const result = await service.bootstrap(
+      { action: 'provider-import-subscription', framework: 'codex', model: 'gpt-5.4' },
+      () => {}
+    )
+    expect(result).toEqual({
+      ok: true,
+      providerSetup: {
+        providerId: 'builtin-codex-subscription',
+        framework: 'codex',
+        model: 'gpt-5.4',
+        saved: true,
+        validation: 'passed',
+        active: false
+      }
+    })
+    expect(subscriptionProbe).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'gpt-5.4', type: 'codex-isolated' }),
+      expect.objectContaining({ agentFrameworkId: 'codex' }),
+      expect.any(String)
+    )
+    expect(await repository.getSettings()).toMatchObject({
+      providers: [
+        expect.objectContaining({
+          id: 'builtin-codex-subscription',
+          codexAuthMode: 'imported',
+          lastValidatedTarget: expect.objectContaining({ model: 'gpt-5.4', endpoint: 'responses' })
+        })
+      ]
+    })
+    expect((await repository.getSettings()).activeProviderId).toBeUndefined()
+    expect(JSON.stringify(result)).not.toContain('synthetic-')
+    expect(await readFile(join(userCodexDir, 'auth.json'), 'utf8')).toBe(auth)
+    await service.dispose()
+  })
+
+  it.each(['missing', 'api', 'gateway'] as const)(
+    'rejects %s Codex authentication without publishing a subscription',
+    async (kind) => {
+      const { userCodexDir } = await prepareCodexSubscription()
+      if (kind === 'missing') await rm(join(userCodexDir, 'auth.json'))
+      if (kind === 'api')
+        await writeFile(
+          join(userCodexDir, 'auth.json'),
+          JSON.stringify({ OPENAI_API_KEY: 'synthetic-api-secret' })
+        )
+      if (kind === 'gateway')
+        await writeFile(
+          join(userCodexDir, 'config.toml'),
+          'model_provider = "gateway"\n[model_providers.gateway]\nname = "Gateway"\nbase_url = "https://gateway.example/v1"\nwire_api = "responses"\nrequires_openai_auth = true\n'
+        )
+      const result = await service.bootstrap(
+        { action: 'provider-import-subscription', framework: 'codex', model: 'gpt-5.4' },
+        () => {}
+      )
+      expect(result).toEqual({ ok: false, code: 'credential_invalid' })
+      expect(subscriptionProbe).not.toHaveBeenCalled()
+      expect((await repository.getSettings()).providers).toEqual([])
+      await expect(readFile(join(dir, 'codex-subscription/auth.json'))).rejects.toMatchObject({
+        code: 'ENOENT'
+      })
+      expect(JSON.stringify(result)).not.toContain('synthetic')
+    }
+  )
+
+  it('keeps subscription validation and activation separate and rejects stale selection', async () => {
+    await prepareCodexSubscription()
+    const request = { action: 'provider-import-subscription', framework: 'codex', model: 'gpt-5.4' }
+    await repository.upsertProvider({
+      id: 'existing',
+      name: 'Existing',
+      type: 'custom',
+      baseUrl: 'http://127.0.0.1:9999/v1',
+      model: 'old-model',
+      apiEndpoints: ['responses']
+    })
+    await repository.setActiveProvider('existing', 'old-model')
+    expect(await service.bootstrap(request, () => {})).toMatchObject({
+      ok: true,
+      providerSetup: { active: false }
+    })
+    expect(await repository.getSettings()).toMatchObject({
+      activeProviderId: 'existing',
+      activeModel: 'old-model'
+    })
+    const activate = {
+      action: 'provider-activate',
+      framework: 'codex',
+      providerId: 'builtin-codex-subscription',
+      model: 'gpt-5.4',
+      expectedActiveProviderId: 'existing',
+      expectedActiveModel: 'old-model'
+    }
+    expect(await service.bootstrap({ ...activate, expectedActiveModel: null }, () => {})).toEqual({
+      ok: false,
+      code: 'configuration_conflict'
+    })
+    expect(await service.bootstrap(activate, () => {})).toMatchObject({
+      ok: true,
+      providerSetup: { active: true }
+    })
+    expect(await repository.getSettings()).toMatchObject({
+      activeProviderId: 'builtin-codex-subscription',
+      activeModel: 'gpt-5.4'
+    })
+    expect((await repository.getSettings()).providers).toHaveLength(2)
+  })
+
+  it('preserves an existing isolated Codex account and rejects unavailable runtime before import', async () => {
+    await prepareCodexSubscription()
+    await repository.setCodexInfo({})
+    const request = { action: 'provider-import-subscription', framework: 'codex', model: 'gpt-5.4' }
+    expect(await service.bootstrap(request, () => {})).toEqual({
+      ok: false,
+      code: 'runtime_unavailable'
+    })
+    await repository.setCodexInfo({ resolvedPath: '/fixture/adapter' })
+    await repository.upsertProvider({
+      id: 'builtin-codex-subscription',
+      name: 'Codex subscription',
+      type: 'codex-isolated',
+      codexAuthMode: 'isolated'
+    })
+    const before = await repository.getSettings()
+    expect(await service.bootstrap(request, () => {})).toEqual({
+      ok: false,
+      code: 'configuration_conflict'
+    })
+    expect(await repository.getSettings()).toEqual(before)
+    expect(subscriptionProbe).not.toHaveBeenCalled()
+  })
+
+  it('activates the exact model with the independently signed-in Codex account', async () => {
+    const { userCodexDir, auth } = await prepareCodexSubscription()
+    const storage = join(dir, 'codex-subscription')
+    await mkdir(storage, { recursive: true })
+    await writeFile(join(storage, 'auth.json'), auth)
+    await writeFile(join(userCodexDir, 'auth.json'), '{"OPENAI_API_KEY":"synthetic-other"}')
+    const providerId = 'builtin-codex-subscription'
+    await repository.upsertProvider({
+      id: providerId,
+      name: 'Codex subscription',
+      type: 'codex-isolated',
+      codexAuthMode: 'isolated'
+    })
+    await repository.setActiveProvider(providerId)
+
+    expect(
+      await service.bootstrap(
+        {
+          action: 'provider-activate',
+          framework: 'codex',
+          providerId,
+          model: 'gpt-5.4',
+          expectedActiveProviderId: providerId,
+          expectedActiveModel: null
+        },
+        () => {}
+      )
+    ).toMatchObject({
+      ok: true,
+      providerSetup: { providerId, model: 'gpt-5.4', active: true }
+    })
+    expect(await repository.getSettings()).toMatchObject({
+      activeProviderId: providerId,
+      activeModel: 'gpt-5.4',
+      providers: [expect.objectContaining({ id: providerId, codexAuthMode: 'isolated' })]
+    })
+    expect(await readFile(join(storage, 'auth.json'), 'utf8')).toBe(auth)
+  })
+
+  it('does not publish after a failed model probe and redacts native errors', async () => {
+    await prepareCodexSubscription()
+    subscriptionProbe.mockResolvedValue({
+      ok: false,
+      category: 'model-not-found',
+      message: 'synthetic-access was rejected'
+    })
+    const result = await service.bootstrap(
+      { action: 'provider-import-subscription', framework: 'codex', model: 'gpt-5.4' },
+      () => {}
+    )
+    expect(result).toEqual({
+      ok: false,
+      code: 'provider_validation_failed',
+      category: 'model-not-found'
+    })
+    expect((await repository.getSettings()).providers).toEqual([])
+    expect(JSON.stringify(result)).not.toContain('synthetic-access')
+    const stagedHome = subscriptionProbe.mock.calls.at(-1)?.[2]
+    expect(stagedHome).toEqual(expect.any(String))
+    await expect(readFile(join(stagedHome, 'auth.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(readFile(join(dir, 'codex-subscription', 'auth.json'))).rejects.toMatchObject({
+      code: 'ENOENT'
+    })
+  })
+
+  it('does not switch the active selection if it changes while subscription verification is running', async () => {
+    await prepareCodexSubscription()
+    const request = { action: 'provider-import-subscription', framework: 'codex', model: 'gpt-5.4' }
+    await service.bootstrap(request, () => {})
+    await repository.upsertProvider({
+      id: 'other',
+      name: 'Other',
+      type: 'custom',
+      model: 'other-model',
+      baseUrl: 'http://localhost:9999/v1'
+    })
+    subscriptionProbe.mockImplementationOnce(async () => {
+      await repository.setActiveProvider('other', 'other-model')
+      return { ok: true, category: 'ok' }
+    })
+    const result = await service.bootstrap(
+      {
+        action: 'provider-activate',
+        framework: 'codex',
+        providerId: 'builtin-codex-subscription',
+        model: 'gpt-5.4',
+        expectedActiveProviderId: null,
+        expectedActiveModel: null
+      },
+      () => {}
+    )
+    expect(result).toEqual({ ok: false, code: 'configuration_conflict' })
+    expect(await repository.getSettings()).toMatchObject({
+      activeProviderId: 'other',
+      activeModel: 'other-model'
+    })
+  })
+
+  it.each(['internal', 'external'] as const)(
+    'imports CodeBuddy %s only after same-site login and exact-model inference',
+    async (site) => {
+      await repository.setAgentFramework('codebuddy')
+      await repository.setCodeBuddyInfo('/fixture/codebuddy')
+      const runtime = vi
+        .spyOn(AgentRuntimeManager.prototype, 'resolveCodeBuddyExecutable')
+        .mockResolvedValue('/fixture/codebuddy')
+      codeBuddyAuthProbe.mockResolvedValue({
+        authenticated: true,
+        model: 'deepseek-v4.1-flash',
+        models: ['deepseek-v4.1-flash']
+      })
+      subscriptionProbe.mockResolvedValue({ ok: true, category: 'ok' })
+      const request = {
+        action: 'provider-import-subscription',
+        framework: 'codebuddy',
+        model: 'deepseek-v4.1-flash',
+        site
+      }
+      expect(await service.bootstrap({ ...request, site: undefined }, () => {})).toEqual({
+        ok: false,
+        code: 'invalid_request'
+      })
+      const result = await service.bootstrap(request, () => {})
+      const providerId =
+        site === 'internal' ? 'builtin-codebuddy-china' : 'builtin-codebuddy-international'
+      expect(result).toMatchObject({
+        ok: true,
+        providerSetup: { providerId, model: request.model, active: false }
+      })
+      expect(codeBuddyAuthProbe).toHaveBeenCalledWith(
+        '/fixture/codebuddy',
+        dir,
+        site,
+        'login',
+        expect.any(AbortSignal),
+        'shared'
+      )
+      expect(subscriptionProbe).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'codebuddy-subscription',
+          model: request.model,
+          codeBuddySite: site
+        }),
+        expect.anything()
+      )
+      expect((await repository.getSettings()).activeProviderId).toBeUndefined()
+      codeBuddyAuthProbe.mockResolvedValue({ authenticated: false })
+      const before = await repository.getSettings()
+      expect(await service.bootstrap(request, () => {})).toEqual({
+        ok: false,
+        code: 'credential_invalid'
+      })
+      expect(await repository.getSettings()).toEqual(before)
+      runtime.mockRestore()
+    }
+  )
+
+  it('imports only a verified Claude subscription and preserves API/unknown sign-in failures', async () => {
+    await repository.setAgentFramework('claude-code')
+    await repository.setClaudeInfo({ resolvedPath: '/fixture/claude' })
+    const getStatus = vi
+      .fn()
+      .mockResolvedValue({ supported: true, authenticated: true, subscription: false })
+    const probe = vi
+      .spyOn(AgentRuntimeManager.prototype, 'runClaudeSubscriptionProbe')
+      .mockResolvedValue({ ok: true, category: 'ok' })
+    service = new SettingsService({
+      repository,
+      configRoot: dir,
+      claudeSharedAuth: { getStatus, loginShared: getStatus, cancelLogin: () => {} }
+    })
+    const request = {
+      action: 'provider-import-subscription',
+      framework: 'claude-code',
+      model: 'claude-sonnet-4-6'
+    }
+    expect(await service.bootstrap(request, () => {})).toEqual({
+      ok: false,
+      code: 'credential_invalid',
+      category: 'auth'
+    })
+    expect(probe).not.toHaveBeenCalled()
+    getStatus.mockResolvedValue({ supported: true, authenticated: true, subscription: true })
+    expect(await service.bootstrap(request, () => {})).toMatchObject({
+      ok: true,
+      providerSetup: { providerId: 'builtin-claude-shared', active: false, validation: 'passed' }
+    })
+    expect(probe).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'claude-shared', model: request.model }),
+      expect.anything()
+    )
+    expect((await repository.getSettings()).activeProviderId).toBeUndefined()
   })
 
   it('does not suggest installing Codex in a fresh built-in profile', async () => {

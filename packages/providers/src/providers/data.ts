@@ -5,7 +5,15 @@ import {
   bailianCatalog,
   openCodeCatalog
 } from './catalog-configurations'
-import type { OfficialVendor } from './types'
+import type { OfficialModel, OfficialVendor } from './types'
+
+// https://platform.stepfun.ai/docs/en/guides/models/step-5
+const step5: OfficialModel = {
+  id: 'step-5',
+  contextWindow: 1_000_000,
+  maxOutputTokens: 65_536,
+  reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
+}
 
 // The shipped vendor set. Each entry owns its endpoint and catalog; model lists are intentionally
 // conservative so a vendor's unrelated model types do not appear in the composer.
@@ -683,8 +691,13 @@ const definitions: readonly OfficialVendor[] = [
       }
     ],
     models: [
-      // M3.1 always thinks and supports five effort levels (default: max).
+      // M4 and M3.1 always think and support five effort levels (default: max).
       // https://platform.minimax.cn/docs/guides/text-generation
+      {
+        id: 'MiniMax-M4',
+        contextWindow: 1_000_000,
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
+      },
       {
         id: 'MiniMax-M3.1-Flash',
         contextWindow: 1_000_000,
@@ -705,9 +718,14 @@ const definitions: readonly OfficialVendor[] = [
       { id: 'MiniMax-M2.7', contextWindow: 204_800 },
       { id: 'MiniMax-M2.5', contextWindow: 204_800 }
     ],
-    // M3 and M3.1 are natively multimodal; older M2 models remain text-only.
+    // M4, M3 and M3.1 are natively multimodal; older M2 models remain text-only.
     multimodal: {
-      multimodalModels: ['MiniMax-M3', 'MiniMax-M3.1-Flash', 'MiniMax-M3.1-Flash-Preview']
+      multimodalModels: [
+        'MiniMax-M4',
+        'MiniMax-M3',
+        'MiniMax-M3.1-Flash',
+        'MiniMax-M3.1-Flash-Preview'
+      ]
     }
   },
   {
@@ -741,12 +759,12 @@ const definitions: readonly OfficialVendor[] = [
       }
     ],
     models: [
+      step5,
       { id: 'step-5-preview', contextWindow: 1_000_000 },
       { id: 'step-3.7-flash', contextWindow: 262_144 },
       { id: 'step-3.5-flash', contextWindow: 262_144 }
     ],
-    // Step 5 Preview and step-3.7-flash are multimodal; step-3.5-flash is text-only.
-    multimodal: { multimodalModels: ['step-5-preview', 'step-3.7-flash'] }
+    multimodal: { multimodalModels: [step5.id, 'step-5-preview', 'step-3.7-flash'] }
   },
   {
     id: 'stepplan',
@@ -775,8 +793,9 @@ const definitions: readonly OfficialVendor[] = [
       }
     ],
     // step-router-v1 auto-switches between deepseek-v4-pro and step-3.7-flash; step-3.5-flash-2603 is
-    // the high-frequency-agent build. Step 5 Preview leads as the recommended flagship default.
+    // the high-frequency-agent build.
     models: [
+      step5,
       { id: 'step-5-preview', contextWindow: 1_000_000, maxOutputTokens: 65_536 },
       { id: 'step-3.7-flash', contextWindow: 262_144, maxOutputTokens: 256_000 },
       { id: 'step-3.5-flash', contextWindow: 262_144, maxOutputTokens: 256_000 },
@@ -788,8 +807,7 @@ const definitions: readonly OfficialVendor[] = [
       },
       { id: 'step-router-v1', contextWindow: 262_144, maxOutputTokens: 256_000 }
     ],
-    // Step 5 Preview and step-3.7-flash are multimodal; the agent/code builds are text-only.
-    multimodal: { multimodalModels: ['step-5-preview', 'step-3.7-flash'] }
+    multimodal: { multimodalModels: [step5.id, 'step-5-preview', 'step-3.7-flash'] }
   },
   {
     id: 'xiaomimimo',

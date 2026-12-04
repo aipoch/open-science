@@ -29,6 +29,7 @@ export type ClassifiedFailure = Readonly<{
   responseMessage?: string
   category: FailureCategory
   reason?: FailureReason
+  contextOverflowSource?: 'local' | 'provider'
   diagnostics: FailureDiagnostics
 }>
 

@@ -14,9 +14,9 @@ export const isRemoteWebSurface = (): boolean =>
 export const sessionPackageImportAvailable = (): boolean =>
   Boolean(window.api?.sessions?.importPackage) && !isRemoteWebSurface()
 
-// Organization cases use LOCAL IPC routes: available in Electron desktop and Local Web, hidden in Remote Web.
-export const orgCaseSharingAvailable = (): boolean =>
+// Team cases use LOCAL IPC routes: available in Electron desktop and Local Web, hidden in Remote Web.
+export const teamCaseSharingAvailable = (): boolean =>
   Boolean(window.api?.sessions?.orgCasesList) && !isRemoteWebSurface()
 
-// Lab server and account settings are only configurable in the desktop app (LabPanel blocks Web).
-export const labSettingsAvailable = (): boolean => !isWebEventSurface()
+// Team server and account settings are only configurable in the desktop app (TeamPanel blocks Web).
+export const teamSettingsAvailable = (): boolean => !isWebEventSurface()

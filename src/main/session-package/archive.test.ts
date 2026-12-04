@@ -302,7 +302,17 @@ it('deduplicates identical content objects in a self-contained package', async (
   const archive = join(directory, 'deduplicated.science')
 
   const progress = vi.fn()
-  await writePackageArchive(directory, archive, undefined, progress)
+  const digest = vi.fn()
+  await writePackageArchive(directory, archive, undefined, progress, undefined, digest)
+  const archiveBytes = await readFile(archive)
+  expect(archiveBytes[3]! & 0x10).toBe(0x10)
+  expect(archiveBytes.subarray(10, archiveBytes.indexOf(0, 10)).toString('latin1')).toBe(
+    'AIPOCH Open-Science session package.'
+  )
+  expect(digest).toHaveBeenCalledExactlyOnceWith({
+    sizeBytes: archiveBytes.length,
+    checksum: sha256(archiveBytes)
+  })
   const totalBytes =
     (await stat(join(directory, 'manifest.json'))).size +
     Buffer.byteLength(session + records + readme) +

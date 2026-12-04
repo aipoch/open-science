@@ -1,3 +1,5 @@
+import { isCodexSubscriptionProviderId } from '../../../../shared/settings-runtime'
+import { acquireWorkspacePromptPreparation } from './workspace-prompt-preparation-lock'
 import {
   attemptWorkspacePromptRollback,
   describeWorkspacePromptRollbackFailure,
@@ -7,7 +9,8 @@ import {
 } from './workspace-prompt-preparation'
 import {
   reportWorkspaceOperationError,
-  clearWorkspaceOperationError
+  clearWorkspaceOperationError,
+  useWorkspaceOperationErrors
 } from './workspace-operation-error'
 import type { AcpRuntimeEvent, AcpSessionAgentTarget } from '../../../../shared/acp'
 import { reportHandledRendererFailure } from '../handled-failure-diagnostics'
@@ -802,6 +805,78 @@ const recoverContextOverflowWorkspaceSession = async (
   }
 }
 
+const recoverCodexWorkspaceSession = async (
+  runtime: WorkspaceMessageRuntime,
+  sessionId: string,
+  action: 'restore-transport' | 'continue-with-current-setup',
+  agentTarget: AcpSessionAgentTarget | undefined,
+  resume: () => Promise<void>,
+  onPreparationStateChange?: (sessionId: string, inFlight: boolean) => void
+): Promise<void> => {
+  const source = workspaceSession(sessionId)
+  const recovery = useWorkspaceOperationErrors.getState().codexResumeRecoveries[sessionId]
+  if (!source || !recovery || agentTarget?.frameworkId !== 'codex') return
+  const release = acquireWorkspacePromptPreparation(sessionId, onPreparationStateChange)
+  if (!release) return
+  const stillCurrent = (): boolean => {
+    const current = workspaceSession(sessionId)
+    return (
+      current?.createdAt === source.createdAt &&
+      current.projectId === source.projectId &&
+      current.providerSessionId === source.providerSessionId &&
+      useWorkspaceOperationErrors.getState().codexResumeRecoveries[sessionId] === recovery
+    )
+  }
+  try {
+    if (action === 'restore-transport') {
+      if (!recovery.recoverableTransport || !isCodexSubscriptionProviderId(agentTarget.providerId))
+        return
+      await window.api.settings.restoreCodexSubscriptionTransport({
+        transport: recovery.recoverableTransport,
+        currentProvider: recovery.currentProvider
+      })
+      if (!stillCurrent()) return
+    } else {
+      if (recovery.recoverableTransport) return
+      if (source.contentLoaded === false)
+        await ensureSessionContentLoaded({ projectId: source.projectId, sessionId })
+      if (!stillCurrent()) return
+      const cwd = source.cwd || runtime.state.cwd
+      if (!cwd) throw new Error(RESUME_WORKSPACE_MISSING_MESSAGE)
+      const reset = await runtime.resetSessionContext(
+        sessionId,
+        cwd,
+        source.projectId,
+        source.permissionProfile ?? DEFAULT_PERMISSION_PROFILE,
+        source.memoryEnabled !== false,
+        agentTarget,
+        source.specialistId,
+        { persistAttachment: true }
+      )
+      if (!stillCurrent()) return
+      const store = useSessionStore.getState()
+      store.markResumed(sessionId, {
+        agentFrameworkId: reset.frameworkId,
+        agentBackendId: reset.backendId,
+        providerSessionId: reset.providerSessionId,
+        providerContinuityToken: reset.providerContinuityToken,
+        wslSetup: reset.wslSetup,
+        pendingHistoryReplay: { kind: 'all' }
+      })
+      if (!store.openContextResetRuntimeSegment(sessionId))
+        throw new Error('The conversation could not open its new context.')
+      clearWorkspaceOperationError(sessionId)
+      await flushSessionPersistence(`session:${sessionId}`)
+      return
+    }
+  } finally {
+    release()
+  }
+
+  // The ordinary resume path waits for a pending generation reconnect before reattaching.
+  await resume()
+}
+
 const cancelWorkspaceRun = async (
   runtime: WorkspaceCancellationRuntime,
   sessionId: string,
@@ -1058,3 +1133,5 @@ export {
   recoverContextOverflowWorkspaceSession,
   resumeInterruptedWorkspaceSession
 }
+
+export { recoverCodexWorkspaceSession }

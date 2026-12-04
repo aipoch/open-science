@@ -1,15 +1,22 @@
 import { providerErrorExcerpt } from '@aipoch/providers/errors'
+import type { AgentFrameworkId } from '../../../../shared/settings'
 import { redactSensitiveText } from '@aipoch/diagnostics'
-import type {
-  ClassifiedFailure,
-  FailureCategory,
-  FailureReason
+import {
+  readProviderErrorCode,
+  type ClassifiedFailure,
+  type FailureCategory,
+  type FailureReason
 } from '../../../../shared/failure/contract'
 
 export type NoticeActionId =
   | 'retry'
   | 'refresh'
+  | 'review-storage'
+  | 'check-send'
+  | 'send-again'
   | 'resume'
+  | 'restore-codex-transport'
+  | 'continue-with-current-setup'
   | 'open-provider-settings'
   | 'open-agent-settings'
   | 'export-diagnostics'
@@ -26,6 +33,7 @@ export type NoticePresentation = Readonly<{
   titleKey: string
   descriptionKey: string
   informationalOnly?: boolean
+  diagnosticsInDetailsOnly?: boolean
   primaryAction?: NoticeActionId
   secondaryActions: readonly NoticeActionId[]
   feedback: 'link' | 'primary' | 'none'
@@ -85,6 +93,13 @@ export const noticeCatalog = {
 
 // Unknown reasons retain category copy.
 export const reasonCatalog: Partial<Record<FailureReason, NoticePresentation>> = {
+  'session/send-storage-timeout': {
+    ...noticeCatalog.session,
+    level: 'warning',
+    titleKey: 'Message not sent',
+    descriptionKey: 'Review your draft below, then select Send again.',
+    primaryAction: 'send-again'
+  },
   'configuration/model-http-destination-not-allowed': {
     level: 'warning',
     titleKey: 'Model request blocked',
@@ -113,7 +128,7 @@ export const reasonCatalog: Partial<Record<FailureReason, NoticePresentation>> =
   'configuration/lab-no-compatible-model': {
     ...noticeCatalog.configuration,
     titleKey: 'No compatible model',
-    descriptionKey: 'Lab has no models compatible with the current agent.'
+    descriptionKey: 'team has no models compatible with the current agent.'
   },
   'service/unavailable': noticeCatalog.service,
   'configuration/endpoint-invalid': {
@@ -158,6 +173,24 @@ export const reasonCatalog: Partial<Record<FailureReason, NoticePresentation>> =
     descriptionKey: 'Check the model provider plan, quota or account balance, then retry.',
     primaryAction: 'open-provider-settings',
     secondaryActions: ['retry']
+  },
+  'configuration/codex-session-transport-mismatch': {
+    ...noticeCatalog.configuration,
+    titleKey: 'This conversation uses a different connection mode',
+    descriptionKey:
+      'Restore the original connection to continue. Your chat history and draft will be kept.',
+    diagnosticsInDetailsOnly: true,
+    primaryAction: 'restore-codex-transport',
+    secondaryActions: ['new-session']
+  },
+  'configuration/codex-session-provider-mismatch': {
+    ...noticeCatalog.configuration,
+    titleKey: 'This conversation uses a different setup',
+    descriptionKey:
+      'Continuing will send your chat history to the model service in your current setup. You can also start a new conversation.',
+    diagnosticsInDetailsOnly: true,
+    primaryAction: 'continue-with-current-setup',
+    secondaryActions: ['new-session', 'open-provider-settings']
   },
   'configuration/request-invalid': {
     ...noticeCatalog.configuration,
@@ -261,6 +294,31 @@ export const reasonCatalog: Partial<Record<FailureReason, NoticePresentation>> =
     secondaryActions: ['new-session'],
     feedback: 'none'
   },
+  'internal/payload-caller-released': {
+    ...noticeCatalog.session,
+    descriptionKey: 'The local service disconnected. Reconnect and try again.',
+    primaryAction: undefined
+  },
+  'internal/payload-expired': {
+    ...noticeCatalog.session,
+    descriptionKey: 'The conversation transfer expired. Reload the conversation and try again.',
+    primaryAction: undefined
+  },
+  'internal/payload-prompt-not-sent': {
+    ...noticeCatalog.session,
+    level: 'warning',
+    titleKey: 'Message not sent',
+    descriptionKey: 'You can send your draft again.',
+    primaryAction: 'send-again'
+  },
+  'internal/payload-write-unconfirmed': {
+    ...noticeCatalog.session,
+    level: 'warning',
+    titleKey: 'Message delivery unconfirmed',
+    descriptionKey: 'Sending again could send the same message twice.',
+    primaryAction: 'check-send',
+    secondaryActions: ['review-storage']
+  },
   'configuration/claude-cli': {
     ...noticeCatalog.configuration,
     primaryAction: 'open-agent-settings'
@@ -297,7 +355,8 @@ const isUnattributedRequest = ({ category, reason, diagnostics }: ClassifiedFail
 
 export const noticePresentation = (
   failure: ClassifiedFailure,
-  operation?: string
+  operation?: string,
+  agentFrameworkId?: AgentFrameworkId
 ): NoticePresentation => {
   // Attachment recovery belongs to the transfer row or the editable draft.
   if (operation === 'attachment' || operation === 'stop')
@@ -316,6 +375,20 @@ export const noticePresentation = (
     }
   const presentation =
     (failure.reason && reasonCatalog[failure.reason]) || noticeCatalog[failure.category]
+  if (
+    agentFrameworkId &&
+    agentFrameworkId !== 'codex' &&
+    (failure.reason === 'configuration/codex-session-provider-mismatch' ||
+      failure.reason === 'configuration/codex-session-transport-mismatch')
+  ) {
+    return {
+      ...presentation,
+      descriptionKey:
+        'Switch to Codex in Agent settings to continue this conversation. Your chat history and draft will be kept.',
+      primaryAction: 'open-agent-settings',
+      secondaryActions: ['new-session']
+    }
+  }
   if (!failure.responseMessage) return presentation
   return {
     ...presentation,
@@ -359,6 +432,79 @@ export const noticePriority = (notice: ComposerNotice): number =>
         : notice.failure.category === 'input'
           ? 4
           : 3
+
+const legacyProviderReasons = new Set<FailureReason>([
+  'configuration/billing',
+  'configuration/endpoint-invalid',
+  'configuration/request-invalid',
+  'service/connection-failed',
+  'service/provider-error',
+  'service/rate-limited',
+  'service/response-interrupted',
+  'service/response-invalid',
+  'service/unavailable'
+])
+
+const hasModelAttribution = ({
+  category,
+  contextOverflowSource,
+  diagnostics,
+  reason,
+  responseMessage
+}: ClassifiedFailure): boolean => {
+  if (
+    category === 'internal' ||
+    category === 'session' ||
+    category === 'environment' ||
+    reason === 'configuration/model-http-destination-not-allowed' ||
+    reason === 'configuration/selected-provider-unavailable'
+  )
+    return false
+
+  if (reason === 'input/context-overflow') {
+    if (contextOverflowSource) return contextOverflowSource === 'provider'
+    // Saved host budget stops carried the protocol and code without adapter or response evidence.
+    if (
+      diagnostics.protocol &&
+      diagnostics.code === 'context_length_exceeded' &&
+      diagnostics.status === undefined &&
+      !diagnostics.adapterCode &&
+      !diagnostics.phase &&
+      !diagnostics.requestId &&
+      !diagnostics.providerExcerpt
+    )
+      return false
+    if (diagnostics.status === 413 && diagnostics.provider) return true
+    if (
+      diagnostics.code === 'ContextOverflowError' ||
+      diagnostics.code === 'context_length_exceeded'
+    )
+      return true
+  }
+
+  if (diagnostics.protocol || responseMessage || (reason && legacyProviderReasons.has(reason)))
+    return true
+
+  // Older records also use these reasons for local agent configuration failures.
+  return (
+    (reason === 'configuration/auth-failed' || reason === 'configuration/model-unavailable') &&
+    (diagnostics.status !== undefined || readProviderErrorCode(diagnostics.code) !== undefined)
+  )
+}
+
+export const noticeSummaryDiagnosticFields = (
+  failure: ClassifiedFailure
+): [string, string | number][] => {
+  const showModel = hasModelAttribution(failure)
+  const { diagnostics, responseMessage } = failure
+  return Object.entries(diagnostics).filter(([key, value]) => {
+    if (value === undefined) return false
+    if (key === 'provider' || key === 'model') return showModel
+    return diagnostics.protocol || responseMessage
+      ? key === 'status'
+      : key !== 'raw' && key !== 'adapterCode'
+  })
+}
 
 export const formatNoticeDiagnostics = (
   notice: ComposerNotice,

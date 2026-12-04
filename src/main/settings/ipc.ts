@@ -1,8 +1,9 @@
+import type { TeamSkillsRequest } from '../../shared/team-skills'
 import { readSourceLinkImage, readSourceLinkMetadata } from './source-link-metadata'
 import type { AddSkillSourceRequest, RemoveSkillSourceRequest } from '../../shared/skill-sources'
-import type { LabCheckRequest, SetLabServerRequest } from '../../shared/lab'
+import type { TeamCheckRequest, SetTeamServerRequest } from '../../shared/team'
 import type { SettingsFileCommands } from './file-commands'
-import { callerContextForEvent } from '../caller-context'
+import { callerContextForEvent, requireDesktopCaller } from '../caller-context'
 import { callerLeaseForEvent } from '../caller-lifecycle'
 import type { PrivateDestinationRequest } from '../../shared/notebook-network-settings'
 import { ipcMainHandle } from '../ipc-handler-registry'
@@ -101,6 +102,7 @@ import {
   readShowNotificationContent,
   readProjectFilesFilter,
   readReasoningEffort,
+  readRestoreCodexSubscriptionTransport,
   readReviewerModel,
   readSessionDetailsModel,
   readSubagentModel,
@@ -137,6 +139,17 @@ const registerSettingsIpcHandlers = ({
   listAppIconPreviews,
   fileCommands
 }: SettingsIpcOptions): void => {
+  ipcMainHandle(
+    'settings:organization-skill',
+    (event, request: TeamSkillsRequest, connection: string) => {
+      requireDesktopCaller(callerContextForEvent(event))
+      return workflows.skills.executeTeamSkill(
+        request,
+        connection,
+        callerLeaseForEvent(event).signal
+      )
+    }
+  )
   ipcMainHandle('settings:get-preflight', () => service.getPreflight())
   ipcMainHandle('settings:encryption-available', () => service.isEncryptionAvailable())
   ipcMainHandle('settings:npm-available', () => service.isNpmAvailable())
@@ -364,6 +377,13 @@ const registerSettingsIpcHandlers = ({
   ipcMainHandle('settings:login-isolated-codex', () =>
     snapshotCommits.projectAfter(workflows.runtime.loginIsolatedCodex())
   )
+  ipcMainHandle('settings:restore-codex-subscription-transport', (_event, request) =>
+    snapshotCommits.currentSnapshotAfter(
+      workflows.runtime.restoreCodexSubscriptionTransport(
+        readRestoreCodexSubscriptionTransport(request)
+      )
+    )
+  )
   ipcMainHandle('settings:logout-isolated-codex', () =>
     snapshotCommits.projectAfter(workflows.runtime.logoutIsolatedCodex())
   )
@@ -375,23 +395,23 @@ const registerSettingsIpcHandlers = ({
   ipcMainHandle('settings:logout-xai-oauth', () =>
     snapshotCommits.currentSnapshotAfter(workflows.runtime.logoutXaiOAuth())
   )
-  ipcMainHandle('settings:lab-set-server', (_event, request: SetLabServerRequest) =>
-    snapshotCommits.projectAfter(service.setLabServer(request))
+  ipcMainHandle('settings:lab-set-server', (_event, request: SetTeamServerRequest) =>
+    snapshotCommits.projectAfter(service.setTeamServer(request))
   )
-  ipcMainHandle('settings:lab-check', (_event, request?: LabCheckRequest) =>
-    snapshotCommits.projectAfter(service.checkLab(request))
+  ipcMainHandle('settings:lab-check', (_event, request?: TeamCheckRequest) =>
+    snapshotCommits.projectAfter(service.checkTeam(request))
   )
   ipcMainHandle('settings:lab-begin-login', () =>
-    snapshotCommits.projectAfter(service.beginLabLogin())
+    snapshotCommits.projectAfter(service.beginTeamLogin())
   )
   ipcMainHandle('settings:lab-wait-login', () =>
-    snapshotCommits.projectAfter(service.waitLabLogin())
+    snapshotCommits.projectAfter(service.waitTeamLogin())
   )
   ipcMainHandle('settings:lab-cancel-login', () =>
-    snapshotCommits.projectAfter(service.cancelLabLogin())
+    snapshotCommits.projectAfter(service.cancelTeamLogin())
   )
-  ipcMainHandle('settings:lab-refresh', () => snapshotCommits.projectAfter(service.refreshLab()))
-  ipcMainHandle('settings:lab-logout', () => snapshotCommits.projectAfter(service.logoutLab()))
+  ipcMainHandle('settings:lab-refresh', () => snapshotCommits.projectAfter(service.refreshTeam()))
+  ipcMainHandle('settings:lab-logout', () => snapshotCommits.projectAfter(service.logoutTeam()))
   ipcMainHandle(
     'settings:refresh-provider-models',
     (_event, request: RefreshProviderModelsRequest) =>

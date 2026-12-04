@@ -130,9 +130,13 @@ describe('ACP session capability owner', () => {
     expect(owner.mcpServersFor('session')).toEqual(refresh.mcpServers)
     expect(owner.notebookExecutionIntentFor('session')).toBe(intent)
   })
-  it.each(['discarded', 'url failure', 'activation failure'] as const)(
-    'keeps the committed Notebook HTTP route after refresh is %s',
-    async (outcome) => {
+  it.each([
+    { outcome: 'discarded', memoryTools: false },
+    { outcome: 'url failure', memoryTools: true },
+    { outcome: 'activation failure', memoryTools: true }
+  ])(
+    'keeps the committed Notebook HTTP route after refresh is $outcome',
+    async ({ outcome, memoryTools }) => {
       const host = new AgentMcpHttpHost()
       const releases = [vi.fn(), vi.fn()]
       const activate = vi.fn()
@@ -140,6 +144,7 @@ describe('ACP session capability owner', () => {
       const owner = createOwner({
         artifacts: undefined,
         notebook: {
+          memoryTools,
           projectId: 'project',
           mcpEntryPath: '/app/main.js',
           getRpcConnection: async () => ({
@@ -167,7 +172,8 @@ describe('ACP session capability owner', () => {
           },
           body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
         })
-        await response.text()
+        const tools = await response.text()
+        if (response.ok) expect(tools.includes('list_memory_categories')).toBe(memoryTools)
         return response.status
       }
       try {
@@ -667,6 +673,84 @@ describe('ACP session capability owner', () => {
     ])
     expect(built.descriptor.transport).toBe('http')
   })
+  it.each([codexFramework, claudeCodeFramework, codeBuddyFramework, opencodeFramework] as const)(
+    'serves the delegated Skill loader over HTTP for $id instead of a stdio helper',
+    async (framework) => {
+      const registerSkillRuntime = vi.fn(() => ({
+        routingId: 'skills-delegate',
+        server: {
+          type: 'http' as const,
+          name: 'skills',
+          url: 'http://127.0.0.1:5/skills/skills-delegate',
+          headers: []
+        },
+        release: vi.fn()
+      }))
+      const host = {
+        ensureStarted: vi.fn(async () => ({ endpoint: 'http://127.0.0.1:5', token: 'host' })),
+        registerSkillRuntime,
+        registerReceiptScope: vi.fn(),
+        unregister: vi.fn()
+      } as unknown as AgentMcpHttpHost
+      const owner = createOwner({
+        artifacts: undefined,
+        notebook: undefined,
+        skillImport: undefined,
+        mcpHttpHost: host
+      })
+      const provision = await owner.provision({
+        framework,
+        nativeMcpEnabled: true,
+        bridgeMcpAliasesEnabled: false,
+        policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
+        sessionCwd: '/workspace',
+        projectId: 'project-1'
+      })
+      const built = provision.includeFrameworkMcpServers([
+        createSkillRuntimeAcpServerConfig({
+          command: process.execPath,
+          entryPath: resolve('entry.js'),
+          root: resolve('skills')
+        })
+      ])
+      expect(registerSkillRuntime).toHaveBeenCalledOnce()
+      expect(built.mcpServers).toEqual([
+        {
+          type: 'http',
+          name: 'skills',
+          url: 'http://127.0.0.1:5/skills/skills-delegate',
+          headers: []
+        }
+      ])
+    }
+  )
+
+  it('rejects a stdio Skill loader when the framework cannot spawn stdio MCP and no host exists', async () => {
+    const owner = createOwner({
+      artifacts: undefined,
+      notebook: undefined,
+      skillImport: undefined,
+      mcpHttpHost: undefined
+    })
+    const provision = await owner.provision({
+      framework: { ...opencodeFramework, acceptsStdioMcp: false },
+      nativeMcpEnabled: true,
+      bridgeMcpAliasesEnabled: false,
+      policy: CURRENT_PRIMARY_SESSION_CAPABILITY_POLICY,
+      sessionCwd: '/workspace',
+      projectId: 'project-1'
+    })
+    expect(() =>
+      provision.includeFrameworkMcpServers([
+        createSkillRuntimeAcpServerConfig({
+          command: process.execPath,
+          entryPath: resolve('entry.js'),
+          root: resolve('skills')
+        })
+      ])
+    ).toThrow('Skill HTTP host is unavailable')
+  })
+
   it.each([
     [claudeCodeFramework, 'open-science-library'],
     [codexFramework, 'open-science-library'],

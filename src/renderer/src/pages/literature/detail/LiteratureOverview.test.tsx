@@ -204,7 +204,17 @@ describe('Paper overview in reference details', () => {
       )
     }
     const question = screen.getByRole('button', { name: 'Research question' })
+    expect(question.hasAttribute('aria-controls')).toBe(false)
     fireEvent.click(question)
+    expect(question.getAttribute('aria-controls')).toBe(
+      screen.getByRole('region', { name: 'Research question' }).id
+    )
+    expect(question.nextElementSibling).toBe(
+      screen.getByRole('region', { name: 'Research question' })
+    )
+    expect(screen.getAllByText('Research question', { exact: true })).toEqual([
+      question.firstElementChild
+    ])
     expect(question.getAttribute('aria-expanded')).toBe('true')
     expect(screen.getByRole('region', { name: 'Research question' }).textContent).toContain(
       'Does it work?'
@@ -215,6 +225,7 @@ describe('Paper overview in reference details', () => {
     )
     act(() => useThemeStore.getState().setPreference('light'))
     fireEvent.click(question)
+    expect(question.hasAttribute('aria-controls')).toBe(false)
     expect(screen.queryByRole('region', { name: 'Research question' })).toBeNull()
     expect(readOverview).toHaveBeenCalledTimes(1)
     expect(studySnapshot).not.toHaveBeenCalled()
@@ -228,15 +239,23 @@ describe('Paper overview in reference details', () => {
     for (const label of ['Survival benefit', 'Adults with condition', 'Randomized allocation']) {
       const button = screen.getByRole('button', { name: label })
       expect(button.tagName).toBe('BUTTON')
+      expect(button.hasAttribute('aria-controls')).toBe(false)
       expect(button.getAttribute('aria-expanded')).toBe('false')
     }
     expect(screen.queryByText('Regenerate the overview to add article-specific topics.')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Survival benefit' }))
+    const survival = screen.getByRole('button', { name: 'Survival benefit' })
+    fireEvent.click(survival)
     const detail = screen.getByRole('region', { name: 'Survival benefit' })
+    expect(screen.getAllByText('Survival benefit', { exact: true })).toEqual([
+      survival.firstElementChild
+    ])
+    expect(survival.nextElementSibling).toBe(detail)
+    expect(survival.getAttribute('aria-controls')).toBe(detail.id)
     expect(detail.textContent).toContain('The trial asks whether treatment improves survival.')
     expect(detail.querySelector('blockquote')?.textContent).toBe('Treatment may improve survival.')
     expect(detail.querySelector('figcaption')?.textContent).toBe('Abstract')
     fireEvent.click(screen.getByRole('button', { name: 'Adults with condition' }))
+    expect(survival.hasAttribute('aria-controls')).toBe(false)
     expect(screen.getByRole('region', { name: 'Adults with condition' }).textContent).toContain(
       'Page 2'
     )

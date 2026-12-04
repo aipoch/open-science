@@ -16,6 +16,7 @@ import {
   ensureCodexAuthHome,
   importCodexAuthentication,
   inspectAppOwnedCodexAuthentication,
+  publishCodexSubscription,
   projectSafeCodexProviderRoute,
   resolveEffectiveCodexSubscriptionTransport,
   type CodexAuthSession
@@ -366,6 +367,32 @@ describe('createCodexAuthEnvironment', () => {
 })
 
 describe('importCodexAuthentication', () => {
+  it('restores the previous login if the validated subscription cannot be saved', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'codex-auth-publish-rollback-'))
+    const source = join(root, 'staged')
+    const destination = join(root, 'destination')
+    const priorAuth = storedChatGptAuth.replace('"refresh"', '"previous-refresh"')
+    const priorConfig = 'model = "account-default"\n'
+    try {
+      await mkdir(source)
+      await mkdir(destination)
+      await writeFile(join(source, 'auth.json'), storedChatGptAuth)
+      await writeFile(join(destination, 'auth.json'), priorAuth)
+      await writeFile(join(destination, 'config.toml'), priorConfig)
+
+      await expect(
+        publishCodexSubscription(source, destination, async () => {
+          expect(await readFile(join(destination, 'auth.json'), 'utf8')).toContain('"refresh"')
+          throw new Error('Provider could not be saved')
+        })
+      ).rejects.toThrow('Provider could not be saved')
+      expect(await readFile(join(destination, 'auth.json'), 'utf8')).toBe(priorAuth)
+      expect(await readFile(join(destination, 'config.toml'), 'utf8')).toBe(priorConfig)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('keeps an explicitly imported safe route ahead of the transport preference', async () => {
     const root = await mkdtemp(join(tmpdir(), 'codex-auth-import-priority-'))
     const source = join(root, 'source')

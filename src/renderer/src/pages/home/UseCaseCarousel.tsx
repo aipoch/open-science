@@ -11,23 +11,23 @@ import { Button } from '@/components/ui/button'
 import { ErrorNotice } from '@/components/error-notice'
 import { importSessionPackage } from '@/lib/session-package-import'
 import {
-  labSettingsAvailable,
-  orgCaseSharingAvailable,
+  teamSettingsAvailable,
+  teamCaseSharingAvailable,
   sessionPackageImportAvailable
 } from '@/lib/session-package-capabilities'
 import { packageOperationActive, usePackageOperationStore } from '@/stores/package-operation-store'
 import { UseCaseIntroductionLoader } from './use-case-introduction-loader'
 import { UseCaseCover } from './UseCaseCover'
 import { useSettingsStore } from '@/stores/settings-store'
-import { OrgCaseDetailsDialog } from './OrgCaseDetailsDialog'
-import { UseCaseSourceToggle } from './OrgCaseCard'
-import { OrgCaseSectionContent } from './OrgCaseSectionContent'
+import { TeamCaseDetailsDialog } from './TeamCaseDetailsDialog'
+import { UseCaseSourceToggle } from './TeamCaseCard'
+import { TeamCaseSectionContent } from './TeamCaseSectionContent'
 import {
-  useOrgCaseLabSync,
-  useOrgCaseStore,
+  useTeamCaseConnectionSync,
+  useTeamCaseStore,
   type UseCaseSourceKind
-} from '@/stores/org-cases-store'
-import { OrgCaseDetailsPage } from '../marketplace/OrgCaseDetailsPage'
+} from '@/stores/team-cases-store'
+import { TeamCaseDetailsPage } from '../marketplace/TeamCaseDetailsPage'
 import { UseCaseDetailsDialog } from './UseCaseDetailsDialog'
 import { UseCaseGalleryList } from '../marketplace/UseCaseGalleryList'
 import { UseCaseDetailsPage } from '../marketplace/UseCaseDetailsPage'
@@ -48,18 +48,18 @@ export const UseCaseCarousel = ({
 }): React.JSX.Element | null => {
   const { t } = useTranslation()
   const headingId = useId()
-  const labAuthenticated = useSettingsStore((state) => state.lab?.state === 'authenticated')
-  const orgCasesEnabled = labAuthenticated && orgCaseSharingAvailable()
-  const canOpenLabSettings = labSettingsAvailable()
-  const rawSource = useOrgCaseStore((state) => state.source)
-  const source = orgCasesEnabled ? rawSource : 'official'
-  const orgCaseEpoch = useOrgCaseStore((state) => state.epoch)
-  const [selectedOrgCase, setSelectedOrgCase] = useState<{
+  const teamAuthenticated = useSettingsStore((state) => state.team?.state === 'authenticated')
+  const teamCasesEnabled = teamAuthenticated && teamCaseSharingAvailable()
+  const canOpenTeamSettings = teamSettingsAvailable()
+  const rawSource = useTeamCaseStore((state) => state.source)
+  const source = teamCasesEnabled ? rawSource : 'official'
+  const teamCaseEpoch = useTeamCaseStore((state) => state.epoch)
+  const [selectedTeamCase, setSelectedTeamCase] = useState<{
     id: string
     epoch: number
   } | null>(null)
-  const selectedOrgCaseId =
-    source === 'organization' && selectedOrgCase?.epoch === orgCaseEpoch ? selectedOrgCase.id : null
+  const selectedTeamCaseId =
+    source === 'team' && selectedTeamCase?.epoch === teamCaseEpoch ? selectedTeamCase.id : null
   const projectId = useNavigationStore((state) => state.activeProjectId)
   const initialListState = useNavigationStore((state) =>
     state.marketplaceListContext?.projectId === state.activeProjectId
@@ -77,7 +77,7 @@ export const UseCaseCarousel = ({
   useEffect(() => () => introductions.cancelPrefetch(), [introductions])
   const openMarketplace = (): void => {
     setBrowser(null)
-    setSelectedOrgCase(null)
+    setSelectedTeamCase(null)
     useNavigationStore.getState().openMarketplace('user')
   }
   const [browser, setBrowser] = useState<{ slug: string; opener: HTMLElement } | null>(null)
@@ -356,7 +356,9 @@ export const UseCaseCarousel = ({
                 ? t('Verifying download…')
                 : t('Downloading {{percent}}%', { percent })
             : t('Importing…')
-        : t('Import')
+        : pending || (operationActive && useCaseSlug)
+          ? t('Importing another case')
+          : t('Import')
     return (
       <>
         <Button
@@ -529,100 +531,100 @@ export const UseCaseCarousel = ({
       )
     })
 
-  const setSource = useOrgCaseStore((state) => state.setSource)
-  const orgItems = useOrgCaseStore((state) => state.items)
-  const orgDetailById = useOrgCaseStore((state) => state.detailById)
-  const orgDetailLoadingId = useOrgCaseStore((state) => state.detailLoadingId)
-  const orgDetailError = useOrgCaseStore((state) => state.detailError)
-  const orgDownload = useOrgCaseStore((state) => state.download)
-  const orgDownloadError = useOrgCaseStore((state) => state.downloadError)
-  const loadOrgCaseDetail = useOrgCaseStore((state) => state.loadCaseDetail)
-  const importOrgCase = useOrgCaseStore((state) => state.importCase)
-  const cancelOrgCaseImport = useOrgCaseStore((state) => state.cancelImport)
-  const dismissOrgDownloadError = useOrgCaseStore((state) => state.dismissDownloadError)
-  const orgOpenerRef = useRef<HTMLElement | null>(null)
+  const setSource = useTeamCaseStore((state) => state.setSource)
+  const teamItems = useTeamCaseStore((state) => state.items)
+  const teamDetailById = useTeamCaseStore((state) => state.detailById)
+  const teamDetailLoadingId = useTeamCaseStore((state) => state.detailLoadingId)
+  const teamDetailError = useTeamCaseStore((state) => state.detailError)
+  const teamDownload = useTeamCaseStore((state) => state.download)
+  const teamDownloadError = useTeamCaseStore((state) => state.downloadError)
+  const loadTeamCaseDetail = useTeamCaseStore((state) => state.loadCaseDetail)
+  const importTeamCase = useTeamCaseStore((state) => state.importCase)
+  const cancelTeamCaseImport = useTeamCaseStore((state) => state.cancelImport)
+  const dismissTeamDownloadError = useTeamCaseStore((state) => state.dismissDownloadError)
+  const teamOpenerRef = useRef<HTMLElement | null>(null)
   const openSettingsToPanel = useSettingsStore((state) => state.openSettingsToPanel)
-  useOrgCaseLabSync(active && orgCasesEnabled)
+  useTeamCaseConnectionSync(active && teamCasesEnabled)
 
   const importDisabled = !sessionPackageImportAvailable()
   const displayedHomeGalleryOffset = source === 'official' ? homeGalleryOffset : 0
   const selected = items?.find((item) => item.slug === browser?.slug)
-  const selectedOrgCaseDetail = selectedOrgCaseId
-    ? (orgDetailById[selectedOrgCaseId] ?? null)
+  const selectedTeamCaseDetail = selectedTeamCaseId
+    ? (teamDetailById[selectedTeamCaseId] ?? null)
     : null
-  const selectedOrgCaseItem = selectedOrgCaseId
-    ? (orgItems.find((item) => item.id === selectedOrgCaseId) ?? selectedOrgCaseDetail ?? null)
+  const selectedTeamCaseItem = selectedTeamCaseId
+    ? (teamItems.find((item) => item.id === selectedTeamCaseId) ?? selectedTeamCaseDetail ?? null)
     : null
   const inlineDetails = variant === 'marketplace' && compact
   const showOfficialDetailsPage =
     inlineDetails && source === 'official' && Boolean(browser && selected)
-  const showOrgDetailsPage =
-    orgCasesEnabled && inlineDetails && source === 'organization' && Boolean(selectedOrgCaseId)
-  const handleLoadOrgCaseDetail = useCallback(
+  const showTeamDetailsPage =
+    teamCasesEnabled && inlineDetails && source === 'team' && Boolean(selectedTeamCaseId)
+  const handleLoadTeamCaseDetail = useCallback(
     (caseId: string) => {
-      void loadOrgCaseDetail(caseId)
+      void loadTeamCaseDetail(caseId)
     },
-    [loadOrgCaseDetail]
+    [loadTeamCaseDetail]
   )
-  const restoreOrgOpenerFocus = useCallback((): void => {
-    const opener = orgOpenerRef.current
-    orgOpenerRef.current = null
+  const restoreTeamOpenerFocus = useCallback((): void => {
+    const opener = teamOpenerRef.current
+    teamOpenerRef.current = null
     if (opener?.isConnected) opener.focus({ preventScroll: true })
   }, [])
   const handleChangeSource = (next: UseCaseSourceKind): void => {
     setSource(next)
-    if (next === 'official') setSelectedOrgCase(null)
+    if (next === 'official') setSelectedTeamCase(null)
   }
-  const handleOpenOrgDetails = useCallback(
+  const handleOpenTeamDetails = useCallback(
     (caseId: string, opener?: HTMLElement | null): void => {
-      orgOpenerRef.current =
+      teamOpenerRef.current =
         opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
-      setSelectedOrgCase({
+      setSelectedTeamCase({
         id: caseId,
-        epoch: useOrgCaseStore.getState().epoch
+        epoch: useTeamCaseStore.getState().epoch
       })
-      void loadOrgCaseDetail(caseId)
+      void loadTeamCaseDetail(caseId)
     },
-    [loadOrgCaseDetail, setSelectedOrgCase]
+    [loadTeamCaseDetail, setSelectedTeamCase]
   )
-  const handleImportOrgCase = useCallback(
+  const handleImportTeamCase = useCallback(
     (caseId: string): void => {
-      void importOrgCase(caseId)
+      void importTeamCase(caseId)
     },
-    [importOrgCase]
+    [importTeamCase]
   )
-  const handleCancelOrgCaseImport = useCallback(
+  const handleCancelTeamCaseImport = useCallback(
     (caseId: string): void => {
-      void cancelOrgCaseImport(caseId)
+      void cancelTeamCaseImport(caseId)
     },
-    [cancelOrgCaseImport]
+    [cancelTeamCaseImport]
   )
-  const handleBackFromOrgDetails = useCallback((): void => {
-    setSelectedOrgCase(null)
+  const handleBackFromTeamDetails = useCallback((): void => {
+    setSelectedTeamCase(null)
     requestAnimationFrame(() => {
-      restoreOrgOpenerFocus()
+      restoreTeamOpenerFocus()
     })
-  }, [restoreOrgOpenerFocus, setSelectedOrgCase])
-  const handleCloseOrgDialog = useCallback((): void => {
-    setSelectedOrgCase(null)
+  }, [restoreTeamOpenerFocus, setSelectedTeamCase])
+  const handleCloseTeamDialog = useCallback((): void => {
+    setSelectedTeamCase(null)
     requestAnimationFrame(() => {
       if (!usePackageOperationStore.getState().open) {
-        restoreOrgOpenerFocus()
+        restoreTeamOpenerFocus()
       } else {
-        orgOpenerRef.current = null
+        teamOpenerRef.current = null
       }
     })
-  }, [restoreOrgOpenerFocus, setSelectedOrgCase])
-  const handleOpenDialogLabSettings = useCallback((): void => {
-    orgOpenerRef.current = null
-    setSelectedOrgCase(null)
-    openSettingsToPanel('lab')
-  }, [openSettingsToPanel, setSelectedOrgCase])
-  const handleOpenInlineLabSettings = useCallback((): void => {
-    openSettingsToPanel('lab')
+  }, [restoreTeamOpenerFocus, setSelectedTeamCase])
+  const handleOpenDialogTeamSettings = useCallback((): void => {
+    teamOpenerRef.current = null
+    setSelectedTeamCase(null)
+    openSettingsToPanel('team')
+  }, [openSettingsToPanel, setSelectedTeamCase])
+  const handleOpenInlineTeamSettings = useCallback((): void => {
+    openSettingsToPanel('team')
   }, [openSettingsToPanel])
 
-  if (!orgCasesEnabled && !items?.length && variant === 'home') {
+  if (!teamCasesEnabled && !items?.length && variant === 'home') {
     return null
   }
 
@@ -632,7 +634,7 @@ export const UseCaseCarousel = ({
         <div className="flex min-h-0 flex-1 flex-col">
           <div
             className={
-              showOfficialDetailsPage || showOrgDetailsPage
+              showOfficialDetailsPage || showTeamDetailsPage
                 ? 'hidden'
                 : 'flex min-h-0 flex-1 flex-col'
             }
@@ -646,14 +648,14 @@ export const UseCaseCarousel = ({
               onResetRefreshCompletion={() => setRefreshCompletion(null)}
               onRefresh={() => void refreshCatalog()}
               source={source}
-              onChangeSource={orgCasesEnabled ? handleChangeSource : undefined}
-              onOpenOrgCase={handleOpenOrgDetails}
+              onChangeSource={teamCasesEnabled ? handleChangeSource : undefined}
+              onOpenTeamCase={handleOpenTeamDetails}
               initialState={initialListState}
               onFiltersChange={updateListFilters}
               onOpenMarketplace={
                 compact
                   ? (snapshot) => {
-                      setSelectedOrgCase(null)
+                      setSelectedTeamCase(null)
                       useNavigationStore.getState().openMarketplace('user', snapshot)
                     }
                   : undefined
@@ -675,27 +677,29 @@ export const UseCaseCarousel = ({
               renderDownloadStatus={(item) => renderDownloadStatus(item, true)}
             />
           )}
-          {showOrgDetailsPage && selectedOrgCaseId && (
-            <OrgCaseDetailsPage
-              caseId={selectedOrgCaseId}
-              item={selectedOrgCaseItem}
-              detail={selectedOrgCaseDetail}
-              detailLoading={orgDetailLoadingId === selectedOrgCaseId}
+          {showTeamDetailsPage && selectedTeamCaseId && (
+            <TeamCaseDetailsPage
+              caseId={selectedTeamCaseId}
+              item={selectedTeamCaseItem}
+              detail={selectedTeamCaseDetail}
+              detailLoading={teamDetailLoadingId === selectedTeamCaseId}
               detailError={
-                orgDetailError?.caseId === selectedOrgCaseId ? orgDetailError.errorCode : null
+                teamDetailError?.caseId === selectedTeamCaseId ? teamDetailError.errorCode : null
               }
-              download={orgDownload}
+              download={teamDownload}
               downloadError={
-                orgDownloadError?.caseId === selectedOrgCaseId ? orgDownloadError.errorCode : null
+                teamDownloadError?.caseId === selectedTeamCaseId
+                  ? teamDownloadError.errorCode
+                  : null
               }
-              importBusy={Boolean(orgDownload && orgDownload.caseId !== selectedOrgCaseId)}
+              importBusy={Boolean(teamDownload && teamDownload.caseId !== selectedTeamCaseId)}
               importDisabled={importDisabled}
-              onBack={handleBackFromOrgDetails}
-              onLoadDetail={handleLoadOrgCaseDetail}
-              onImport={handleImportOrgCase}
-              onCancelImport={handleCancelOrgCaseImport}
-              onDismissDownloadError={dismissOrgDownloadError}
-              onOpenLabSettings={canOpenLabSettings ? handleOpenInlineLabSettings : undefined}
+              onBack={handleBackFromTeamDetails}
+              onLoadDetail={handleLoadTeamCaseDetail}
+              onImport={handleImportTeamCase}
+              onCancelImport={handleCancelTeamCaseImport}
+              onDismissDownloadError={dismissTeamDownloadError}
+              onOpenTeamSettings={canOpenTeamSettings ? handleOpenInlineTeamSettings : undefined}
             />
           )}
         </div>
@@ -727,7 +731,7 @@ export const UseCaseCarousel = ({
               </button>
             </h2>
             <div className="flex items-center gap-2">
-              {orgCasesEnabled ? (
+              {teamCasesEnabled ? (
                 <UseCaseSourceToggle compact source={source} onChange={handleChangeSource} />
               ) : null}
               <Button
@@ -741,11 +745,11 @@ export const UseCaseCarousel = ({
               </Button>
             </div>
           </div>
-          {source === 'organization' ? (
-            <OrgCaseSectionContent
+          {source === 'team' ? (
+            <TeamCaseSectionContent
               variant="home"
               importDisabled={importDisabled}
-              onOpenDetails={handleOpenOrgDetails}
+              onOpenDetails={handleOpenTeamDetails}
             />
           ) : (
             <>
@@ -773,46 +777,46 @@ export const UseCaseCarousel = ({
           renderDownloadStatus={(item) => renderDownloadStatus(item, true)}
         />
       )}
-      {orgCasesEnabled &&
+      {teamCasesEnabled &&
         !inlineDetails &&
-        source === 'organization' &&
-        selectedOrgCaseId &&
-        (selectedOrgCaseItem ||
-          orgDetailLoadingId === selectedOrgCaseId ||
-          orgDetailError?.caseId === selectedOrgCaseId) && (
-          <OrgCaseDetailsDialog
+        source === 'team' &&
+        selectedTeamCaseId &&
+        (selectedTeamCaseItem ||
+          teamDetailLoadingId === selectedTeamCaseId ||
+          teamDetailError?.caseId === selectedTeamCaseId) && (
+          <TeamCaseDetailsDialog
             open
             onOpenChange={(open) => {
-              if (!open) handleCloseOrgDialog()
+              if (!open) handleCloseTeamDialog()
             }}
-            caseId={selectedOrgCaseId}
-            item={selectedOrgCaseItem}
-            detail={selectedOrgCaseDetail}
-            detailLoading={orgDetailLoadingId === selectedOrgCaseId}
+            caseId={selectedTeamCaseId}
+            item={selectedTeamCaseItem}
+            detail={selectedTeamCaseDetail}
+            detailLoading={teamDetailLoadingId === selectedTeamCaseId}
             detailError={
-              orgDetailError?.caseId === selectedOrgCaseId ? orgDetailError.errorCode : null
+              teamDetailError?.caseId === selectedTeamCaseId ? teamDetailError.errorCode : null
             }
-            download={orgDownload}
+            download={teamDownload}
             downloadError={
-              orgDownloadError?.caseId === selectedOrgCaseId ? orgDownloadError.errorCode : null
+              teamDownloadError?.caseId === selectedTeamCaseId ? teamDownloadError.errorCode : null
             }
-            importBusy={Boolean(orgDownload && orgDownload.caseId !== selectedOrgCaseId)}
+            importBusy={Boolean(teamDownload && teamDownload.caseId !== selectedTeamCaseId)}
             importDisabled={importDisabled}
-            onRestoreFocus={restoreOrgOpenerFocus}
+            onRestoreFocus={restoreTeamOpenerFocus}
             onRetryDetail={() => {
-              void loadOrgCaseDetail(selectedOrgCaseId)
+              void loadTeamCaseDetail(selectedTeamCaseId)
             }}
             onImport={(id) => {
-              void importOrgCase(id, () => {
-                orgOpenerRef.current = null
-                setSelectedOrgCase(null)
+              void importTeamCase(id, () => {
+                teamOpenerRef.current = null
+                setSelectedTeamCase(null)
               })
             }}
             onCancelImport={(id) => {
-              void cancelOrgCaseImport(id)
+              void cancelTeamCaseImport(id)
             }}
-            onDismissDownloadError={dismissOrgDownloadError}
-            onOpenLabSettings={canOpenLabSettings ? handleOpenDialogLabSettings : undefined}
+            onDismissDownloadError={dismissTeamDownloadError}
+            onOpenTeamSettings={canOpenTeamSettings ? handleOpenDialogTeamSettings : undefined}
           />
         )}
     </>

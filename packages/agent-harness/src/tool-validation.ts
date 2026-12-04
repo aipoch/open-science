@@ -1,6 +1,9 @@
 /** Only deliberately public validation diagnostics may be returned to a model. */
 export class ToolValidationError extends Error {
-  constructor(issues: readonly { path: string; expected: string }[]) {
+  constructor(
+    issues: readonly { path: string; expected: string }[],
+    readonly recovery?: string
+  ) {
     super(
       'Invalid tool arguments: ' +
         issues
@@ -13,9 +16,11 @@ export class ToolValidationError extends Error {
 }
 
 const ARGUMENT_RECOVERY =
-  'Correct only the reported arguments and call the same tool again. Do not switch to another tool or route because of this error.'
+  'Retry at most once with corrected arguments. If you cannot correct the arguments or validation still fails, use an authorized alternative that satisfies the same requirements, or stop and report the blocker.'
 
 export function toolValidationMessage(error: unknown): string {
-  const message = error instanceof ToolValidationError ? error.message : 'Invalid tool arguments'
-  return `${message}\n${ARGUMENT_RECOVERY}`
+  if (error instanceof ToolValidationError) {
+    return `${error.message}\n${error.recovery ?? ARGUMENT_RECOVERY}`
+  }
+  return `Invalid tool arguments\n${ARGUMENT_RECOVERY}`
 }

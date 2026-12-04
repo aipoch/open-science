@@ -20,10 +20,10 @@ export const usePackageOperationStore = create<{
   excludedStorageKeys: string[] | null
   selectionPreset: 'full' | 'compact' | 'custom'
   threshold: string
-  orgCaseDraft: { name: string; description: string } | null
-  retryOrgCaseUpload: boolean
+  teamCaseDraft: { name: string; description: string } | null
+  retryTeamCaseUpload: boolean
   setThreshold: (threshold: string) => void
-  setOrgCaseDraft: (draft: { name: string; description: string } | null) => void
+  setTeamCaseDraft: (draft: { name: string; description: string } | null) => void
   receive: (operation: PackageOperationSnapshot | null) => void
   setOpen: (open: boolean) => void
 }>((set) => ({
@@ -33,10 +33,10 @@ export const usePackageOperationStore = create<{
   excludedStorageKeys: null,
   selectionPreset: 'compact',
   threshold: '256',
-  orgCaseDraft: null,
-  retryOrgCaseUpload: false,
+  teamCaseDraft: null,
+  retryTeamCaseUpload: false,
   setThreshold: (threshold) => set({ threshold }),
-  setOrgCaseDraft: (orgCaseDraft) => set({ orgCaseDraft }),
+  setTeamCaseDraft: (teamCaseDraft) => set({ teamCaseDraft }),
   dismiss: () =>
     set((state) =>
       packageOperationActive(state.operation)
@@ -109,17 +109,17 @@ export const usePackageOperationStore = create<{
               ? 'custom'
               : preset,
         threshold: same || retry ? state.threshold : '256',
-        orgCaseDraft:
+        teamCaseDraft:
           operation?.state === 'succeeded' || operation?.state === 'cancelled'
             ? null
             : same || retry
-              ? state.orgCaseDraft
+              ? state.teamCaseDraft
               : null,
-        retryOrgCaseUpload:
+        retryTeamCaseUpload:
           retry && state.operation?.exportDestination === 'org-case'
             ? true
             : same
-              ? state.retryOrgCaseUpload
+              ? state.retryTeamCaseUpload
               : false,
         open: operation?.useCaseDownload
           ? same && state.open

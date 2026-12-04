@@ -1,5 +1,8 @@
 import { expect } from '@playwright/test'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import type { AxeResults } from 'axe-core'
+import { randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { execFile } from 'node:child_process'
@@ -440,6 +443,139 @@ test('edits and navigates message revisions that persist after relaunch', async 
   await expect(conversation.getByLabel('Message revision', { exact: true })).toHaveText(['2/2'])
 })
 
+test('continues on the branch selected through Research MCP while Desktop is attached', async ({
+  app
+}, testInfo) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await createProject(page)
+  const original = 'Original branch acceptance prompt.'
+  const revised = 'Edited branch acceptance prompt.'
+  const followUp = 'Continue the newly selected branch.'
+  await submitPromptViaUi(page, original)
+  const conversation = page.getByRole('region', { name: 'Conversation' })
+  await expect(conversation.getByText(AGENT_REPLY, { exact: true })).toBeVisible()
+  await expect.poll(() => page.evaluate(() => window.api.storage.detectActive())).toEqual([])
+  await conversation.getByText(original, { exact: true }).hover()
+  await conversation.getByRole('button', { name: 'Edit message' }).click()
+  await conversation.getByRole('textbox', { name: 'Edit message' }).fill(revised)
+  await conversation.getByRole('button', { name: 'Send', exact: true }).click()
+  await expect(conversation.getByText(revised, { exact: true })).toBeVisible()
+  await expect(conversation.getByText(AGENT_REPLY, { exact: true })).toBeVisible()
+  await expect(conversation.getByRole('button', { name: 'Branch in new session' })).toBeEnabled()
+  await expect.poll(() => page.evaluate(() => window.api.storage.detectActive())).toEqual([])
+
+  const { scope, previousProviderSession } = await page.evaluate(async () => {
+    const session = (await window.api.sessions.loadAll()).sessions[0]
+    return {
+      scope: { projectId: session.projectId, sessionId: session.id },
+      previousProviderSession: session.providerSessionId
+    }
+  })
+  expect(previousProviderSession).toBeTruthy()
+  const profile = dirname(await app.isolatedDataRoot())
+  const cli = resolve('packages/open-science/cli.mjs')
+  const observed = await promisify(execFile)(process.execPath, [
+    cli,
+    'status',
+    '--profile',
+    profile,
+    '--json'
+  ])
+  expect(JSON.parse(observed.stdout)).toMatchObject({ running: true })
+  const core = new Client({ name: 'phase2-branch-core', version: '1' })
+  const research = new Client({ name: 'phase2-branch-research', version: '1' })
+  const call = async (
+    name: string,
+    args: Record<string, unknown>
+  ): Promise<Record<string, unknown>> => {
+    const reply = await research.callTool({ name, arguments: args })
+    expect(reply.isError, JSON.stringify(reply.structuredContent)).not.toBe(true)
+    return (reply.structuredContent as { result: Record<string, unknown> }).result
+  }
+  let target: string
+  try {
+    for (const [group, client] of [
+      ['core', core],
+      ['research', research]
+    ] as const) {
+      await client.connect(
+        new StdioClientTransport({
+          command: process.execPath,
+          args: [cli, 'mcp', '--group', group, '--profile', profile]
+        })
+      )
+      await client.listTools()
+    }
+    const prior = await call('list_session_branches', scope)
+    const branches = prior.items as Array<{ branchId: string; active: boolean }>
+    expect(branches).toHaveLength(2)
+    target = branches.find(({ active }) => !active)!.branchId
+    const previous = branches.find(({ active }) => active)!.branchId
+    const switched = await call('switch_session_branch', {
+      ...scope,
+      frameId: prior.activeFrameId,
+      branchId: target,
+      previousBranchId: previous,
+      expectedRevision: prior.revision
+    })
+    expect(switched).toMatchObject({ changed: true, branchId: target })
+    expect(await call('list_session_branches', scope)).toMatchObject({
+      activeBranchId: target,
+      revision: switched.revision
+    })
+
+    const requestId = randomUUID()
+    const started = await call('start_run', { ...scope, requestId, prompt: followUp })
+    const receipt = started.runId
+      ? started
+      : ((await call('wait_submission', { requestId, timeoutMs: 15000 })).receipt as Record<
+          string,
+          unknown
+        >)
+    // wait_run can return early for Notebook attention. This text-only turn must finish
+    // on the selected branch without continuing Notebook execution.
+    const getRun = (): Promise<Record<string, unknown>> => call('get_run', { runId: receipt.runId })
+    await expect.poll(getRun, { timeout: 20_000 }).toMatchObject({ status: 'completed' })
+    const targetHistory = await call('list_session_history', { ...scope, branchId: target })
+    const previousHistory = await call('list_session_history', { ...scope, branchId: previous })
+    const contents = (history: Record<string, unknown>): string[] =>
+      (history.items as Array<{ content: string }>).map(({ content }) => content)
+    expect(contents(targetHistory)).toEqual([
+      original,
+      AGENT_REPLY,
+      followUp,
+      'Branch replay: original=true edited=false'
+    ])
+    expect(contents(previousHistory)).toEqual([revised, AGENT_REPLY])
+    await testInfo.attach('branch-continuation', {
+      contentType: 'application/json',
+      body: JSON.stringify({
+        switched,
+        requestId,
+        run: await getRun(),
+        targetHistory,
+        previousHistory
+      })
+    })
+  } finally {
+    await Promise.allSettled([core.close(), research.close()])
+  }
+
+  const restarted = await app.restart()
+  const saved = await restarted.evaluate(async () => {
+    const session = (await window.api.sessions.loadAll()).sessions[0]
+    const graph = session.conversationGraph!
+    return {
+      activeBranchId: graph.frames.find(({ id }) => id === graph.activeFrameId)?.activeBranchId,
+      providerSessionId: session.providerSessionId
+    }
+  })
+  expect(saved.activeBranchId).toBe(target)
+  expect(saved.providerSessionId).toBeTruthy()
+  expect(saved.providerSessionId).not.toBe(previousProviderSession)
+})
+
 test('persists Memory toggles after idle provider release and restart', async ({
   app
 }, testInfo) => {
@@ -528,27 +664,7 @@ test('resolves Agent permission requests through both Allow and Deny decisions @
   await expect(permissionActions).toHaveCSS('position', 'sticky')
   await expect(permissionActions).toHaveCSS('bottom', '0px')
   const resizeHandle = page.getByRole('separator', { name: 'Resize permission panel' })
-  await expect
-    .poll(async () => Number(await resizeHandle.getAttribute('aria-valuenow')))
-    .toBeGreaterThan(0)
-  const handleBounds = await resizeHandle.boundingBox()
-  expect(handleBounds).not.toBeNull()
-  const restingHandleBackground = await resizeHandle.evaluate(
-    (element) => getComputedStyle(element).backgroundColor
-  )
-  await page.mouse.move(
-    (handleBounds?.x ?? 0) + (handleBounds?.width ?? 0) / 2,
-    (handleBounds?.y ?? 0) + (handleBounds?.height ?? 0) / 2
-  )
-  await page.mouse.down()
-  try {
-    expect(
-      await resizeHandle.evaluate((element) => getComputedStyle(element).backgroundColor)
-    ).toBe(restingHandleBackground)
-  } finally {
-    await page.mouse.up()
-  }
-  await page.mouse.move(8, 8)
+  await expect(resizeHandle).toHaveCount(0)
   await activatePermissionDecisionViaDom(page, 'allow')
   await expect(page.getByText('Fixture permission allowed.', { exact: true })).toBeVisible()
   await expect(composer).toBeVisible()
@@ -1402,14 +1518,14 @@ test.describe('New conversation transition', () => {
     await composer.fill('Study the relationship between dose and response.')
     await expect(start).toBeVisible()
     expect(Math.abs((await composer.boundingBox())!.y - initialTop)).toBeLessThan(2)
-    await page.getByRole('button', { name: 'Analyze data', exact: true }).click()
-    await expect(composer).toContainText('Study the relationship between dose and response.')
-    await expect(composer).toContainText('Analyze my data and explain the main findings.')
+    await start.getByRole('button', { name: 'Statistical analysis', exact: true }).click()
+    await expect(composer).not.toContainText('Study the relationship between dose and response.')
+    await expect(composer).toContainText('select appropriate statistical methods')
     await expect(composer).toBeFocused()
     await composer.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z')
     await expect(composer).toHaveText('Study the relationship between dose and response.')
     await composer.press(process.platform === 'darwin' ? 'Meta+Shift+z' : 'Control+Shift+z')
-    await expect(composer).toContainText('Analyze my data and explain the main findings.')
+    await expect(composer).toContainText('select appropriate statistical methods')
     await expect(dock).toHaveAttribute('data-placement', 'start')
     await capture('02-draft-and-starters.png')
     const rail = page.getByTestId('research-scenario-rail')
@@ -1425,8 +1541,15 @@ test.describe('New conversation transition', () => {
     await page.keyboard.press('Tab')
     const nextIdeas = page.getByRole('button', { name: 'Next research ideas' })
     await nextIdeas.focus()
-    await nextIdeas.press('Enter')
-    await expect(nextIdeas).toHaveAttribute('aria-disabled', 'true')
+    await expect
+      .poll(
+        async () => {
+          await nextIdeas.press('Enter')
+          return nextIdeas.getAttribute('aria-disabled')
+        },
+        { intervals: [500] }
+      )
+      .toBe('true')
     await expect(nextIdeas).toBeFocused()
     await expect(nextIdeas).toBeVisible()
     await page.getByRole('button', { name: 'Draft a report', exact: true }).focus()

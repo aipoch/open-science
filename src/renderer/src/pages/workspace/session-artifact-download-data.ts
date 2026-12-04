@@ -19,6 +19,8 @@ type ListAllSessionArtifactsOptions = {
   sessionId: string
 }
 
+class SessionArtifactIndexIncompleteError extends Error {}
+
 // Repairs the legacy index when needed, then reads one consistent export selection.
 const listAllSessionArtifacts = async ({
   getOverview,
@@ -27,19 +29,28 @@ const listAllSessionArtifacts = async ({
   projectId,
   sessionId
 }: ListAllSessionArtifactsOptions): Promise<ProjectFileItem[]> => {
-  let overview = await getOverview({ projectId })
+  const scope = { projectId, sessionId }
+  const overview = await getOverview(scope)
   if (!overview.isIndexComplete) {
-    await repairIndex({ projectId })
-    overview = await getOverview({ projectId })
-    if (!overview.isIndexComplete) {
-      throw new Error('Some Session Artifacts could not be indexed yet.')
+    let repairFailure: { error: unknown } | undefined
+    try {
+      await repairIndex({ projectId })
+    } catch (error) {
+      repairFailure = { error }
+    }
+
+    // The global repair can report another Session's failure after this Session has recovered.
+    const repairedOverview = await getOverview(scope)
+    if (!repairedOverview.isIndexComplete) {
+      if (repairFailure) throw repairFailure.error
+      throw new SessionArtifactIndexIncompleteError()
     }
   }
 
-  return readExportFiles({ projectId, sessionId })
+  return readExportFiles(scope)
 }
 
-export { listAllSessionArtifacts }
+export { listAllSessionArtifacts, SessionArtifactIndexIncompleteError }
 export type {
   GetProjectFilesOverview,
   ListAllSessionArtifactsOptions,

@@ -77,6 +77,11 @@ export const readPersistedFailure = (value: Record<string, unknown>): Classified
       failure.reason.length > category.length + 1
         ? { reason: failure.reason as FailureReason }
         : {}),
+      ...(category === 'input' &&
+      failure.reason === 'input/context-overflow' &&
+      (failure.contextOverflowSource === 'local' || failure.contextOverflowSource === 'provider')
+        ? { contextOverflowSource: failure.contextOverflowSource }
+        : {}),
       diagnostics
     }
   }

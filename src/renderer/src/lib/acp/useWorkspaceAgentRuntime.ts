@@ -57,7 +57,9 @@ import {
 import {
   resendEditedWorkspaceMessage,
   deleteWorkspaceSession,
+  readWorkspaceSendPreview,
   sendWorkspaceMessage,
+  subscribeWorkspaceSendPreview,
   type ResendEditedMessageInput,
   type SendWorkspaceMessageIntent,
   type SendWorkspaceMessageResult
@@ -81,7 +83,10 @@ import {
   useWorkspaceRuntimeSelectionOwner,
   type WorkspaceSessionRuntimeSelection
 } from './workspace-runtime-selection-owner'
-import { createWorkspaceRuntimeSessionLifecycleOwner } from './workspace-runtime-session-lifecycle-owner'
+import {
+  recoverCodexWorkspaceSession,
+  createWorkspaceRuntimeSessionLifecycleOwner
+} from './workspace-runtime-session-lifecycle-owner'
 import {
   retryWorkspaceSessionCleanup,
   useWorkspaceSessionCleanups,
@@ -147,7 +152,13 @@ const setWorkspacePermissionProfile = async (
   return true
 }
 
+const workspaceSendPreview = {
+  read: readWorkspaceSendPreview,
+  subscribe: subscribeWorkspaceSendPreview
+}
+
 type WorkspaceAgentRuntime = {
+  sendPreview?: typeof workspaceSendPreview
   actionErrorCode?: ReturnType<typeof useAcpRuntime>['actionErrorCode']
   clearActionError: () => void
   actionError: string | null
@@ -188,6 +199,10 @@ type WorkspaceAgentRuntime = {
   resumeInterruptedSession: (
     sessionId: string
   ) => Promise<{ continued: boolean; resumeRecovery: ChatSession['resumeRecovery'] }>
+  recoverCodexSession: (
+    sessionId: string,
+    action: 'restore-transport' | 'continue-with-current-setup'
+  ) => Promise<void>
   respondToPermission: (requestId: string, optionId?: string) => Promise<void>
   setPermissionProfile: (sessionId: string, profile: PermissionProfileId) => Promise<boolean>
   setMemoryEnabled: (sessionId: string, enabled: boolean) => Promise<void>
@@ -352,8 +367,9 @@ const useOwnedWorkspaceAgentRuntime = (
         })
       }
       rememberAdmittedTarget(resolvedInput.sessionId)
-      const pendingPdfContextSelection = resolvedInput.projectId
-        ? usePreviewWorkbenchStore.getState().pendingPdfContextByProject[resolvedInput.projectId]
+      const projectId = resolvedInput.projectId
+      const pendingPdfContextSelection = projectId
+        ? usePreviewWorkbenchStore.getState().pendingPdfContextByProject[projectId]
         : undefined
       return sendWorkspaceMessage(
         runtime,
@@ -374,13 +390,9 @@ const useOwnedWorkspaceAgentRuntime = (
             rememberAdmittedTarget(sessionId)
           },
           onPdfContextLinked: (_sessionId, pdfContext) => {
-            if (!resolvedInput.projectId) return
-            revealLinkedPdfContext(resolvedInput.projectId, pdfContext)
-            clearLinkedPendingPdfContext(
-              resolvedInput.projectId,
-              pendingPdfContextSelection,
-              pdfContext
-            )
+            if (!projectId) return
+            revealLinkedPdfContext(projectId, pdfContext)
+            clearLinkedPendingPdfContext(projectId, pendingPdfContextSelection, pdfContext)
           },
           onSessionSizeLimit
         }
@@ -497,6 +509,20 @@ const useOwnedWorkspaceAgentRuntime = (
       runtime,
       visionRelayAvailable
     ]
+  )
+  const recoverCodexSession = useCallback<WorkspaceAgentRuntime['recoverCodexSession']>(
+    (sessionId, action) =>
+      recoverCodexWorkspaceSession(
+        runtime,
+        sessionId,
+        action,
+        getSessionAgentTarget(sessionId),
+        async () => {
+          await resumeInterruptedSession(sessionId)
+        },
+        handleSendPreparationStateChange
+      ),
+    [getSessionAgentTarget, handleSendPreparationStateChange, resumeInterruptedSession, runtime]
   )
   const cancelRun = useCallback(
     (sessionId: string): Promise<void> => lifecycleOwner.cancel(runtime, sessionId),
@@ -638,6 +664,7 @@ const useOwnedWorkspaceAgentRuntime = (
   return {
     clearActionError: runtime.clearActionError,
     actionError: runtime.actionError,
+    sendPreview: workspaceSendPreview,
     actionErrorCode: runtime.actionErrorCode,
     isConnecting: runtime.isConnecting,
     pendingPermissions: visiblePendingPermissions,
@@ -662,6 +689,7 @@ const useOwnedWorkspaceAgentRuntime = (
     retrySessionCleanup: retryWorkspaceSessionCleanup,
     steerFollowUp,
     resumeInterruptedSession,
+    recoverCodexSession,
     respondToPermission,
     setPermissionProfile,
     revokePermissionGrant,

@@ -4,13 +4,31 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ScheduleEditRequest, ScheduleView } from '../../../../../shared/session-schedules'
 import { ScheduleDialog } from './ScheduleDialog'
+let mockSessions: Array<{
+  id: string
+  projectId: string
+  title: string
+  number?: number
+  updatedAt: number
+  packageOrigin?: unknown
+  isPending?: boolean
+  archivedAt?: number
+}> = []
+let mockSelectedSessionId: string | undefined
+
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } })
 }))
 vi.mock('@/stores/session-store', () => ({
-  useSessionStore: (select: (state: { sessions: unknown[] }) => unknown) => select({ sessions: [] })
+  useSessionStore: (
+    select: (state: { sessions: typeof mockSessions; selectedSessionId?: string }) => unknown
+  ) => select({ sessions: mockSessions, selectedSessionId: mockSelectedSessionId })
 }))
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  mockSessions = []
+  mockSelectedSessionId = undefined
+})
 it('keeps the draft CAS baseline through live updates until explicit review', async () => {
   const original = Object.getOwnPropertyDescriptor(window, 'api')
   const task: ScheduleView = {
@@ -282,6 +300,263 @@ it('saves a name-only edit while the final dated run waits for admission', async
         }
       })
     )
+  } finally {
+    if (original) Object.defineProperty(window, 'api', original)
+    else Reflect.deleteProperty(window, 'api')
+  }
+})
+
+it('mounts the time picker inside the dialog scroll boundary and keeps wheel scrolling enabled', async () => {
+  const task: ScheduleView = {
+    id: 'scroll-picker',
+    revision: 1,
+    target: { projectId: 'p', sessionId: null, agentFrameId: null, messageBranchId: null },
+    originPromptId: null,
+    pausedAt: null,
+    finishedAt: null,
+    pauseReason: null,
+    nextDueAt: Date.now() + 86400000,
+    draft: {
+      name: 'Scroll test',
+      rule: { kind: 'daily', time: '09:00', timeZone: 'UTC' },
+      action: { kind: 'send_session_message', message: 'Check' }
+    }
+  }
+  render(<ScheduleDialog projectId="p" task={task} onClose={() => {}} onSaved={() => {}} />)
+  const editor = screen.getByRole('dialog', { name: 'Edit task' })
+  fireEvent.click(screen.getByRole('button', { name: 'Choose time' }))
+  const picker = await screen.findByRole('dialog', { name: 'Choose time' })
+  expect(editor.contains(picker)).toBe(true)
+
+  const hours = screen.getByRole('radiogroup', { name: 'Hours' })
+  hours.style.overflowY = 'auto'
+  Object.defineProperties(hours, {
+    scrollHeight: { configurable: true, value: 800 },
+    clientHeight: { configurable: true, value: 176 },
+    scrollTop: { configurable: true, writable: true, value: 100 }
+  })
+
+  const hourOption = hours.querySelector('[role="radio"]')!
+  const insideWheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 120 })
+  hourOption.dispatchEvent(insideWheel)
+  expect(insideWheel.defaultPrevented).toBe(false)
+
+  const outsideWheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 120 })
+  document.body.dispatchEvent(outsideWheel)
+  expect(outsideWheel.defaultPrevented).toBe(true)
+})
+
+it('preserves user scroll position in time picker columns across hour selection and rerenders', async () => {
+  const task: ScheduleView = {
+    id: 'preserve-scroll',
+    revision: 1,
+    target: { projectId: 'p', sessionId: null, agentFrameId: null, messageBranchId: null },
+    originPromptId: null,
+    pausedAt: null,
+    finishedAt: null,
+    pauseReason: null,
+    nextDueAt: Date.now() + 86400000,
+    draft: {
+      name: 'Scroll preserve',
+      rule: { kind: 'daily', time: '09:00', timeZone: 'UTC' },
+      action: { kind: 'send_session_message', message: 'Check' }
+    }
+  }
+  const props = { projectId: 'p', onClose: () => {}, onSaved: () => {} }
+  const view = render(<ScheduleDialog {...props} task={task} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Choose time' }))
+  await screen.findByRole('dialog', { name: 'Choose time' })
+
+  const hours = screen.getByRole('radiogroup', { name: 'Hours' })
+  const minutes = screen.getByRole('radiogroup', { name: 'Minutes' })
+  minutes.scrollTop = 180
+
+  const hour14 = Array.from(hours.querySelectorAll<HTMLElement>('[role="radio"]')).find(
+    (item) => item.textContent === '14'
+  )!
+  fireEvent.click(hour14)
+  expect(minutes.scrollTop).toBe(180)
+  expect(screen.getByLabelText('Time', { selector: 'input' })).toHaveProperty('value', '14:00')
+
+  const minute35 = Array.from(minutes.querySelectorAll<HTMLElement>('[role="radio"]')).find(
+    (item) => item.textContent === '35'
+  )!
+  fireEvent.focus(minute35)
+  fireEvent.click(minute35)
+  expect(screen.getByLabelText('Time', { selector: 'input' })).toHaveProperty('value', '14:35')
+
+  const editor = screen.getByRole('dialog', { name: 'Edit task' })
+  expect(editor.className).not.toContain('-translate-x-1/2')
+  expect(editor.className).not.toContain('-translate-y-1/2')
+
+  view.rerender(<ScheduleDialog {...props} task={{ ...task, nextDueAt: task.nextDueAt! + 1000 }} />)
+  expect(minutes.scrollTop).toBe(180)
+})
+
+it('creates a task with an example, weekly day toggle, target conversation picker, and discard prompt', async () => {
+  const original = Object.getOwnPropertyDescriptor(window, 'api')
+  mockSessions = [
+    {
+      id: 'sess-1',
+      projectId: 'p',
+      title: 'Weekly Review Session',
+      number: 12,
+      updatedAt: Date.now()
+    }
+  ]
+  mockSelectedSessionId = 'sess-1'
+  const loadOne = vi.fn().mockResolvedValue({
+    conversationGraph: {
+      activeFrameId: 'frame-1',
+      frames: [{ id: 'frame-1', activeBranchId: 'branch-1' }]
+    }
+  })
+  const create = vi.fn().mockResolvedValue({
+    id: 'created-1',
+    revision: 1,
+    target: {
+      projectId: 'p',
+      sessionId: 'sess-1',
+      agentFrameId: 'frame-1',
+      messageBranchId: 'branch-1'
+    },
+    originPromptId: null,
+    pausedAt: null,
+    finishedAt: null,
+    pauseReason: null,
+    nextDueAt: Date.now() + 86400000,
+    draft: {
+      name: 'Review this week’s literature',
+      rule: { kind: 'weekly', weekdays: [1, 5], time: '16:00', timeZone: 'UTC' },
+      action: { kind: 'send_session_message', message: 'Check' }
+    }
+  })
+  Object.defineProperty(window, 'api', {
+    configurable: true,
+    value: { sessions: { loadOne }, schedules: { create } }
+  })
+  try {
+    const onClose = vi.fn()
+    const onSaved = vi.fn()
+    render(
+      <ScheduleDialog
+        projectId="p"
+        initialSessionId="sess-1"
+        task={null}
+        onClose={onClose}
+        onSaved={onSaved}
+      />
+    )
+    const editor = screen.getByRole('dialog', { name: 'Schedule a task' })
+    fireEvent.click(screen.getByText('Start from an example'))
+    fireEvent.click(screen.getByRole('button', { name: /Review this week’s literature/ }))
+
+    const monday = screen.getAllByRole('checkbox')[1]
+    fireEvent.click(monday)
+
+    const targetTrigger = screen.getByRole('combobox', { name: 'Target conversation' })
+    fireEvent.click(targetTrigger)
+    const listbox = await screen.findByRole('listbox', { name: 'Conversations' })
+    expect(editor.contains(listbox)).toBe(true)
+
+    listbox.style.overflowY = 'auto'
+    Object.defineProperties(listbox, {
+      scrollHeight: { configurable: true, value: 600 },
+      clientHeight: { configurable: true, value: 160 },
+      scrollTop: { configurable: true, writable: true, value: 40 }
+    })
+    const convWheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 60 })
+    listbox.dispatchEvent(convWheel)
+    expect(convWheel.defaultPrevented).toBe(false)
+
+    fireEvent.click(screen.getByRole('option', { name: /Weekly Review Session/ }))
+    await waitFor(() =>
+      expect(loadOne).toHaveBeenCalledWith({ projectId: 'p', sessionId: 'sess-1' })
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await screen.findByRole('alertdialog')
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(onClose).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+    await waitFor(() => expect(create).toHaveBeenCalledOnce())
+    expect(onSaved).toHaveBeenCalledOnce()
+
+    render(
+      <ScheduleDialog
+        projectId="p"
+        initialDraft={{
+          name: 'Draft to discard',
+          rule: { kind: 'daily', time: '09:00', timeZone: 'UTC' },
+          action: { kind: 'send_session_message', message: 'Check' }
+        }}
+        task={null}
+        onClose={onClose}
+        onSaved={() => {}}
+      />
+    )
+    const discardButtons = screen.getAllByRole('button', { name: 'Cancel' })
+    fireEvent.change(screen.getAllByRole('textbox', { name: 'Name' }).at(-1)!, {
+      target: { value: 'Edited' }
+    })
+    fireEvent.click(discardButtons.at(-1)!)
+    await screen.findByRole('alertdialog')
+    fireEvent.click(screen.getByRole('button', { name: 'Discard changes' }))
+    expect(onClose).toHaveBeenCalledOnce()
+  } finally {
+    if (original) Object.defineProperty(window, 'api', original)
+    else Reflect.deleteProperty(window, 'api')
+  }
+})
+
+it('pauses an active task and renders finished tasks as read-only', async () => {
+  const original = Object.getOwnPropertyDescriptor(window, 'api')
+  const task: ScheduleView = {
+    id: 'pause-job',
+    revision: 1,
+    target: { projectId: 'p', sessionId: null, agentFrameId: null, messageBranchId: null },
+    originPromptId: null,
+    pausedAt: null,
+    finishedAt: null,
+    pauseReason: null,
+    nextDueAt: Date.now() + 86400000,
+    draft: {
+      name: 'Daily check',
+      rule: { kind: 'daily', time: '09:00', timeZone: 'UTC' },
+      action: { kind: 'send_session_message', message: 'Check status' }
+    }
+  }
+  const pausedTask: ScheduleView = { ...task, revision: 2, pausedAt: Date.now() }
+  const edit = vi.fn().mockResolvedValue(pausedTask)
+  Object.defineProperty(window, 'api', {
+    configurable: true,
+    value: { schedules: { edit } }
+  })
+  try {
+    const onSaved = vi.fn()
+    render(<ScheduleDialog projectId="p" task={task} onClose={() => {}} onSaved={onSaved} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Pause' }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(pausedTask))
+    expect(edit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scheduleId: 'pause-job',
+        expectedRevision: 1,
+        change: { kind: 'pause' }
+      })
+    )
+
+    cleanup()
+    render(
+      <ScheduleDialog
+        projectId="p"
+        task={{ ...task, finishedAt: Date.now(), finishReason: 'completed' }}
+        onClose={() => {}}
+        onSaved={onSaved}
+      />
+    )
+    expect(screen.getByText('Completed')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
   } finally {
     if (original) Object.defineProperty(window, 'api', original)
     else Reflect.deleteProperty(window, 'api')

@@ -521,6 +521,33 @@ describe('AcpProviderSessionResumer', () => {
       expect(harness.providerSession.dispose).not.toHaveBeenCalled()
     }
   )
+  it('waits for the closed Codex thread before refreshing Notebook credentials', async () => {
+    const harness = createHarness({ attached: true, initialBackend: codexResponsesBackend })
+    const sessionId = harness.providerSession.sessionId
+    harness.request
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(
+        acp.RequestError.internalError({
+          details: `thread ${sessionId} is closing; retry thread/resume after the thread is closed`
+        })
+      )
+      .mockResolvedValueOnce({ sessionId })
+
+    await harness.refreshNotebookConnection({
+      sessionId: 'stable-app-session',
+      cwd: '/workspace',
+      mcpServers: [],
+      assertCurrent: () => undefined
+    })
+
+    expect(harness.request.mock.calls.map(([method]) => method)).toEqual([
+      acp.methods.agent.session.close,
+      acp.methods.agent.session.resume,
+      acp.methods.agent.session.resume
+    ])
+    expect(harness.providerSession.dispose).not.toHaveBeenCalled()
+  })
+
   it('detaches a closed writer when Notebook resume fails so retry can recover it', async () => {
     const harness = createHarness({
       attached: true,
@@ -2363,3 +2390,47 @@ describe('AcpProviderSessionResumer', () => {
     })
   })
 })
+
+it.each([
+  { savedProvider: 'openai', hasExternalRoute: false, recoverableTransport: 'auto' },
+  { savedProvider: 'openai', hasExternalRoute: true, recoverableTransport: undefined },
+  { savedProvider: 'imported-route', hasExternalRoute: false, recoverableTransport: undefined }
+])(
+  'returns an explicit recovery for the applicable Codex subscription only: %j',
+  async ({ savedProvider, hasExternalRoute, recoverableTransport }) => {
+    const thread = '019fb8c8-6c66-7f22-9653-17b5b287dbbb'
+    const currentProvider = 'open-science-chatgpt-https'
+    const harness = createHarness({
+      initialBackend: {
+        ...codexResponsesBackend,
+        providerId: 'builtin-codex-subscription',
+        codexConnection: { hasExternalRoute, configuredTransport: 'https' }
+      },
+      providerSessionId: thread,
+      resumeError: {
+        code: -32603,
+        message: 'Internal error',
+        data: {
+          details: `This chat uses ${savedProvider}, but your current provider is ${currentProvider}. Switch to ${savedProvider} to continue.`
+        }
+      }
+    })
+
+    await expect(
+      harness.resume({
+        sessionId: thread,
+        providerSessionId: thread,
+        previousFrameworkId: 'codex',
+        previousBackendId: codexResponsesBackend.backendId
+      })
+    ).rejects.toMatchObject({
+      code: 'CODEX_SESSION_PROVIDER_MISMATCH',
+      parameters: {
+        savedProvider,
+        currentProvider,
+        ...(recoverableTransport ? { recoverableTransport } : {})
+      }
+    })
+    expect(harness.adopt).not.toHaveBeenCalled()
+  }
+)

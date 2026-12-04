@@ -1,6 +1,8 @@
 {
   "ownerPaths": [
     "src/main/research-video/checkpoint.ts",
+    "src/main/research-video/shareable-html.test.ts",
+    "src/main/research-video/shareable-html.ts",
     "src/main/research-video/export-control.test.ts",
     "src/main/research-video/export-control.ts",
     "src/main/research-video/export-electron.test.ts",
@@ -56,6 +58,7 @@
   ],
   "testFiles": {
     "owner": [
+      "src/main/research-video/shareable-html.test.ts",
       "src/main/research-video/export-control.test.ts",
       "src/main/research-video/export-electron.test.ts",
       "src/main/research-video/input-context.test.ts",

@@ -9,6 +9,7 @@ import {
 } from '../../stores/desktop-runtime-recovery-store'
 import type {
   AcpContinueInterruptedTurnRequest,
+  AcpCreateSessionRequest,
   AcpCreateSessionResponse,
   AcpSessionAgentTarget,
   ElicitationResponse,
@@ -16,6 +17,7 @@ import type {
   AcpPromptRequest,
   AcpSteerFollowUpRequest,
   AcpSteerFollowUpResult,
+  AcpResetSessionContextRequest,
   AcpResumeSessionRequest,
   AcpRevokePermissionGrantRequest,
   AcpRuntimeEvent,
@@ -102,7 +104,8 @@ const useAcpRuntime = (): {
     agentTarget?: AcpSessionAgentTarget,
     memoryEnabled?: boolean,
     literatureContext?: true,
-    setupSessionToken?: string
+    setupSessionToken?: string,
+    sendAttempt?: AcpCreateSessionRequest['sendAttempt']
   ) => Promise<AcpCreateSessionResponse>
   resumeSession: (
     sessionId: AcpResumeSessionRequest['sessionId'],
@@ -116,7 +119,8 @@ const useAcpRuntime = (): {
     providerContinuityToken?: AcpResumeSessionRequest['providerContinuityToken'],
     specialistBindingPending?: AcpResumeSessionRequest['specialistBindingPending'],
     agentTarget?: AcpSessionAgentTarget,
-    memoryEnabled?: boolean
+    memoryEnabled?: boolean,
+    sendAttempt?: AcpResumeSessionRequest['sendAttempt']
   ) => Promise<AcpCreateSessionResponse>
   continueInterruptedTurn: (request: AcpContinueInterruptedTurnRequest) => Promise<AcpRuntimeState>
   resetSessionContext: (
@@ -124,7 +128,10 @@ const useAcpRuntime = (): {
     cwd: AcpResumeSessionRequest['cwd'],
     projectId?: string,
     permissionProfile?: PermissionProfileId,
-    memoryEnabled?: boolean
+    memoryEnabled?: boolean,
+    agentTarget?: AcpSessionAgentTarget,
+    specialistId?: string,
+    options?: Pick<AcpResetSessionContextRequest, 'persistAttachment'>
   ) => Promise<AcpCreateSessionResponse>
   compactSession: (
     sessionId: string,
@@ -150,7 +157,8 @@ const useAcpRuntime = (): {
     referencedSessions?: AcpPromptRequest['referencedSessions'],
     currentImages?: AcpPromptRequest['currentImages'],
     parts?: AcpPromptRequest['parts'],
-    notebookSubmission?: AcpPromptRequest['notebookSubmission']
+    notebookSubmission?: AcpPromptRequest['notebookSubmission'],
+    sendAttempt?: AcpPromptRequest['sendAttempt']
   ) => Promise<AcpRuntimeState>
   respondToPermission: (
     requestId: string,
@@ -450,7 +458,8 @@ const useAcpRuntime = (): {
       agentTarget?: AcpSessionAgentTarget,
       memoryEnabled = true,
       literatureContext?: true,
-      setupSessionToken?: string
+      setupSessionToken?: string,
+      sendAttempt?: AcpCreateSessionRequest['sendAttempt']
     ) =>
       runValueAction(setIsConnecting, () =>
         window.api.acp.createSession({
@@ -461,6 +470,7 @@ const useAcpRuntime = (): {
           specialistId,
           ...(literatureContext ? { literatureContext } : {}),
           ...(setupSessionToken ? { setupSessionToken } : {}),
+          ...(sendAttempt ? { sendAttempt } : {}),
           ...(agentTarget ? { agentTarget } : {})
         })
       ),
@@ -481,7 +491,8 @@ const useAcpRuntime = (): {
       providerContinuityToken?: AcpResumeSessionRequest['providerContinuityToken'],
       specialistBindingPending?: AcpResumeSessionRequest['specialistBindingPending'],
       agentTarget?: AcpSessionAgentTarget,
-      memoryEnabled = true
+      memoryEnabled = true,
+      sendAttempt?: AcpResumeSessionRequest['sendAttempt']
     ) =>
       runValueAction(
         setIsConnecting,
@@ -498,6 +509,7 @@ const useAcpRuntime = (): {
             providerSessionId,
             providerContinuityToken,
             specialistBindingPending,
+            ...(sendAttempt ? { sendAttempt } : {}),
             ...(agentTarget ? { agentTarget } : {})
           }),
         // The caller owns this Session's error surface; a global error leaks into new chats.
@@ -520,16 +532,25 @@ const useAcpRuntime = (): {
       cwd: AcpResumeSessionRequest['cwd'],
       projectId?: string,
       permissionProfile?: PermissionProfileId,
-      memoryEnabled = true
+      memoryEnabled = true,
+      agentTarget?: AcpSessionAgentTarget,
+      specialistId?: string,
+      options?: Pick<AcpResetSessionContextRequest, 'persistAttachment'>
     ) =>
-      runValueAction(setIsConnecting, () =>
-        window.api.acp.resetSessionContext({
-          sessionId,
-          cwd,
-          projectId,
-          permissionProfile,
-          memoryEnabled
-        })
+      runValueAction(
+        setIsConnecting,
+        () =>
+          window.api.acp.resetSessionContext({
+            sessionId,
+            cwd,
+            projectId,
+            permissionProfile,
+            memoryEnabled,
+            ...(agentTarget ? { agentTarget } : {}),
+            ...(specialistId ? { specialistId } : {}),
+            ...(options?.persistAttachment ? { persistAttachment: true } : {})
+          }),
+        !agentTarget
       ),
     [runValueAction]
   )
@@ -580,13 +601,15 @@ const useAcpRuntime = (): {
       referencedSessions?: AcpPromptRequest['referencedSessions'],
       currentImages?: AcpPromptRequest['currentImages'],
       parts?: AcpPromptRequest['parts'],
-      notebookSubmission?: AcpPromptRequest['notebookSubmission']
+      notebookSubmission?: AcpPromptRequest['notebookSubmission'],
+      sendAttempt?: AcpPromptRequest['sendAttempt']
     ) =>
       runPromptAction(() =>
         window.api.acp.sendPrompt({
           sessionId,
           text,
           memoryEnabled,
+          ...(sendAttempt ? { sendAttempt } : {}),
           attachments,
           // Omit the field entirely when no skills were picked so the request stays minimal.
           ...(forcedSkillIds && forcedSkillIds.length > 0 ? { forcedSkillIds } : {}),

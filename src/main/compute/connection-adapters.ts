@@ -139,10 +139,12 @@ const withoutInheritedAuthenticationOptions = (args: readonly string[]): string[
   return result
 }
 
-const askpassResourcePath = (name: string): string =>
-  runtimeMetadata().packaged
-    ? join(runtimeMetadata().resourcesPath, 'app.asar.unpacked', 'resources', name)
-    : join(runtimeMetadata().applicationPath, 'resources', name)
+const askpassResourcePath = (name: string): string => {
+  const { applicationPath, packaged, resourcesPath } = runtimeMetadata()
+  return packaged && process.versions.electron
+    ? join(resourcesPath, 'app.asar.unpacked', 'resources', name)
+    : join(applicationPath, 'resources', name)
+}
 
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 

@@ -1393,6 +1393,7 @@ export class RuntimeSessionOwner {
         changes = reduced.changes
         if (consumeReplay) {
           delete next.pendingHistoryReplay
+          delete next.codexHistoryReplayDestination
           delete next.branchContextResetRequired
           // Only decisions from before this Attempt were delivered by its prompt. A new question
           // answered during this Attempt belongs to a later continuation and keeps its receipt.

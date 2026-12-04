@@ -561,7 +561,115 @@ function manuscriptStripTurn(native, page, rect, number, geometry, entries, obje
   }
 }
 
-export async function generateReflow(input, retainedLinkPages = new Set(), localLinkRetry = false) {
+// Keep an unresolved navigation endpoint in a visible source crop. The mapper
+// will re-test its actual output geometry; never assign a nearby text destination.
+function navigationCrops(input, missing, crops, geometry) {
+  if (!missing?.length || missing.length > 512) return
+  const byPage = new Map(),
+    owners = new Set()
+  let entries = 0,
+    remainingChecks = 1_000_000
+  const add = (page, region) => {
+    if (!byPage.has(page)) byPage.set(page, [])
+    byPage.get(page).push(region)
+  }
+  for (const [i, unit] of input.units.entries())
+    for (const f of unit.fragments) {
+      if (++entries > 12000) return
+      add(f.pageNumber, { rect: f.rect, owner: i })
+    }
+  for (const c of crops) add(c.sourcePage, { rect: c.source })
+  const patches = []
+  for (const hit of missing) {
+    const n = hit.pageNumber,
+      g = geometry[n - 1],
+      r = hit.rect
+    // Include the original context below an XYZ view, including the blank
+    // margin itself. Never emit an empty patch as a surrogate destination.
+    let box = {
+      x: r.x - 1 / g.width,
+      y: r.y - 1 / g.height,
+      width: r.width + 2 / g.width,
+      height: r.height + 2 / g.height
+    }
+    if (!r.width && !r.height) {
+      box.width += 12 / g.width
+      box.height += 36 / g.height
+    }
+    const overlaps = (a, b) =>
+      a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+    const selected = new Set()
+    let count = 0,
+      ok = true
+    const local = [...(byPage.get(n) ?? []), ...patches.filter((p) => p.pageNumber === n)]
+    for (;;) {
+      remainingChecks -= local.length
+      if (remainingChecks < 0) return
+      const hits = local.filter((f) => !selected.has(f) && overlaps(f.rect, box))
+      if (!hits.length) break
+      if (++count > 32) {
+        ok = false
+        break
+      }
+      for (const f of hits) {
+        selected.add(f)
+        box = union(box, f.rect)
+      }
+      if (
+        box.x < 0 ||
+        box.y < 0 ||
+        box.x + box.width > 1 ||
+        box.y + box.height > 1 ||
+        box.height > 0.49 ||
+        box.width > 0.88
+      ) {
+        ok = false
+        break
+      }
+    }
+    if (!ok || !selected.size || ![box.x, box.y, box.width, box.height].every(Number.isFinite))
+      continue
+    // Keep the whole semantic unit native, including any isolated sibling
+    // fragments outside this box. Don't divide a translation by source length.
+    const ids = [...new Set([...selected].flatMap((f) => (f.owner === undefined ? [] : [f.owner])))]
+    if (
+      ids.some((i) =>
+        input.units[i].fragments.some((f) => {
+          if (f.pageNumber === n && contains(f.rect, box)) return false
+          const peers = byPage.get(f.pageNumber)
+          remainingChecks -= peers.length
+          // The rest of this owner also stays native. A cropped fragment may
+          // not include ink attributed to a different unit or graphic.
+          const g = geometry[f.pageNumber - 1],
+            scale = Math.min(2, 2400 / Math.max(g.width, g.height)),
+            pw = Math.ceil(g.width * scale),
+            ph = Math.ceil(g.height * scale),
+            px = cropPixels(f.rect, pw, ph),
+            visible = { x: px.x / pw, y: px.y / ph, width: px.width / pw, height: px.height / ph }
+          return (
+            remainingChecks < 0 ||
+            !f.items?.length ||
+            peers.some((peer) => peer.owner !== i && overlaps(peer.rect, visible))
+          )
+        })
+      )
+    )
+      continue
+    for (const i of ids) owners.add(i)
+    for (let j = patches.length - 1; j >= 0; j--) if (selected.has(patches[j])) patches.splice(j, 1)
+    patches.push({ pageNumber: n, rect: box })
+  }
+  if (!patches.length || !input.units.some((u, i) => u.source !== u.translation && !owners.has(i)))
+    return
+  return { patches, owners }
+}
+
+export async function generateReflow(
+  input,
+  retainedLinkPages = new Set(),
+  localLinkRetry = 0,
+  cropPass = 0
+) {
   const originalInput = input
   const document = await PDFDocument.create({ updateMetadata: false }),
     bytes = await readFile(new URL('./NotoSansSC-Regular.otf', import.meta.url)),
@@ -1556,6 +1664,7 @@ export async function generateReflow(input, retainedLinkPages = new Set(), local
       input,
       {
         originals: originalPlacements,
+        exactCrops: cropPass > 0,
         lines: linePlacements,
         crops: cropPlacements,
         footnoteHits,
@@ -1585,12 +1694,80 @@ export async function generateReflow(input, retainedLinkPages = new Set(), local
       else writeOwnedMarkup(originalDocument, document, m, matches[0])
     }
     if (retryPages?.size) {
-      if ([...retryPages].every((number) => retainedLinkPages.has(number)))
+      if (
+        cropPass < 2 &&
+        !retainedLinkPages.size &&
+        input.allowLinkOmission &&
+        changedPages.size > 1 &&
+        (cropPass > 0 || [...changedPages].every((n) => retryPages.has(n))) &&
+        !allMarks.length &&
+        !retainedPages.size &&
+        !layoutFailures.length
+      ) {
+        const plan = navigationCrops(
+          input,
+          links.missingRegions,
+          cropPlacements,
+          sourceLinks.geometry
+        )
+        if (plan) {
+          const candidate = await generateReflow(
+            {
+              ...originalInput,
+              originalRegions: [...(originalInput.originalRegions ?? []), ...plan.patches],
+              units: originalInput.units.map((u, i) =>
+                plan.owners.has(i) ? { ...u, translation: u.source, kind: 'visual' } : u
+              )
+            },
+            new Set(),
+            0,
+            cropPass + 1
+          ).catch((error) => {
+            // A speculative crop can itself have an unresolved endpoint. Retry
+            // the unmodified input below; never hide engine or resource errors.
+            if (error?.message === 'Reflow link fallback failed') return undefined
+            throw error
+          })
+          if (
+            candidate?.reflow.units.some(
+              ({ unitIndex, fragments }) =>
+                !plan.owners.has(unitIndex) &&
+                originalInput.units[unitIndex].source !==
+                  originalInput.units[unitIndex].translation &&
+                fragments.some((f) => f.text) &&
+                key(fragments.map((f) => f.text).join('')) ===
+                  key(originalInput.units[unitIndex].translation)
+            )
+          ) {
+            const missed = new Set(candidate.layoutFailures.map((f) => f.unitIndex))
+            for (const i of plan.owners) {
+              const u = originalInput.units[i]
+              if (u.translation !== u.source && !missed.has(i))
+                candidate.layoutFailures.push({
+                  unitIndex: i,
+                  code: 'annotations',
+                  phase: 'planning',
+                  pageNumbers: [...new Set(u.fragments.map((f) => f.pageNumber))],
+                  fragmentCount: u.fragments.length
+                })
+            }
+            return candidate
+          }
+        }
+      }
+      if ([...retryPages].every((number) => retainedLinkPages.has(number))) {
+        if (cropPass > 0 && localLinkRetry) {
+          const previousSize = retainedLinkPages.size
+          retainLinkedPages(retainedLinkPages, sourceLinks.links, input.units)
+          if (retainedLinkPages.size > previousSize)
+            return generateReflow(originalInput, retainedLinkPages, 0, cropPass)
+        }
         throw Error('Reflow link fallback failed')
-      const localRetry = retainedLinkPages.size === 0
+      }
+      const localRetry = !retainedLinkPages.size ? 1 : cropPass > 0 && localLinkRetry === 1 ? 2 : 0
       for (const number of retryPages) retainedLinkPages.add(number)
       if (!localRetry) retainLinkedPages(retainedLinkPages, sourceLinks.links, input.units)
-      return generateReflow(originalInput, retainedLinkPages, localRetry)
+      return generateReflow(originalInput, retainedLinkPages, localRetry, cropPass)
     }
     writeReflowLinks(document, links, originalPlacements)
     linkReflowLegends(document, input.units, placements)
@@ -1601,6 +1778,10 @@ export async function generateReflow(input, retainedLinkPages = new Set(), local
     return {
       data,
       layoutFailures,
+      ...(links.omitted?.length ? { omittedLinks: links.omitted } : {}),
+      ...(links.omittedNavigationTargets
+        ? { omittedNavigationTargets: links.omittedNavigationTargets }
+        : {}),
       reflow: {
         sourcePageNumbers,
         sourcePages,

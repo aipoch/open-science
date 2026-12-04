@@ -10,7 +10,7 @@ const {
   readdirSync,
   rmSync
 } = require('node:fs')
-const { dirname, join, resolve } = require('node:path')
+const { dirname, isAbsolute, join, resolve } = require('node:path')
 const { homedir } = require('node:os')
 
 function installationRootForEntry(entryPath) {
@@ -92,6 +92,65 @@ function reapStaleRegistrations(directory, DatabaseSync = require('node:sqlite')
   }
   return reaped
 }
+
+function installationDirectory(root, stateRoot) {
+  const key = createHash('sha256')
+    .update(process.platform === 'win32' ? root.toLowerCase() : root)
+    .digest('hex')
+  return join(
+    stateRoot ??
+      process.env.OPEN_SCIENCE_INSTALLATION_STATE_ROOT ??
+      (process.env.OPEN_SCIENCE_E2E_STORAGE_ROOT
+        ? join(process.env.OPEN_SCIENCE_E2E_STORAGE_ROOT, 'installations')
+        : join(homedir(), '.open-science', 'installations')),
+    key
+  )
+}
+
+function inspectInstallationActivity(entryPath) {
+  const directory = installationDirectory(installationRootForEntry(entryPath))
+  let coordinator
+  try {
+    readdirSync(directory)
+    const { DatabaseSync } = require('node:sqlite')
+    coordinator = new DatabaseSync(join(directory, 'coordinator.sqlite'), { readOnly: true })
+    coordinator.exec('PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE')
+    const names = readdirSync(directory)
+    if (names.includes('update-in-progress.json')) return { status: 'installation_update_pending' }
+    const occupants = []
+    const ids = new Set(names.map((name) => REGISTRATION_NAME.exec(name)?.[1]).filter(Boolean))
+    for (const id of ids) {
+      const lock = new DatabaseSync(join(directory, `${id}.sqlite`), { readOnly: true })
+      try {
+        lock.exec('PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE')
+      } catch (error) {
+        if (error.errcode !== 5 && error.errcode !== 6) throw error
+        const { configRoot, pid, generation, role } = JSON.parse(
+          readFileSync(join(directory, `${id}.json`), 'utf8')
+        )
+        if (
+          typeof configRoot !== 'string' ||
+          !isAbsolute(configRoot) ||
+          !Number.isSafeInteger(pid) ||
+          pid <= 0 ||
+          typeof generation !== 'string'
+        )
+          return { status: 'unknown' }
+        occupants.push({ configRoot, pid, generation, role })
+      } finally {
+        lock.close()
+      }
+    }
+    return { status: 'observed', occupants }
+  } catch (error) {
+    return error?.code === 'ENOENT' && !existsSync(directory)
+      ? { status: 'observed', occupants: [] }
+      : { status: 'unknown' }
+  } finally {
+    coordinator?.close()
+  }
+}
+
 function protectInstallationStartup(entryPath, configRoot, stateRoot, helperOwner) {
   // Loading node:sqlite emits an experimental warning on Node 22; ordinary CLI commands
   // must not load it and contaminate their machine-readable output.
@@ -105,17 +164,7 @@ function protectInstallationStartup(entryPath, configRoot, stateRoot, helperOwne
     )
   }
   const root = installationRootForEntry(entryPath)
-  const key = createHash('sha256')
-    .update(process.platform === 'win32' ? root.toLowerCase() : root)
-    .digest('hex')
-  const directory = join(
-    stateRoot ??
-      process.env.OPEN_SCIENCE_INSTALLATION_STATE_ROOT ??
-      (process.env.OPEN_SCIENCE_E2E_STORAGE_ROOT
-        ? join(process.env.OPEN_SCIENCE_E2E_STORAGE_ROOT, 'installations')
-        : join(homedir(), '.open-science', 'installations')),
-    key
-  )
+  const directory = installationDirectory(root, stateRoot)
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   const coordinator = new DatabaseSync(join(directory, 'coordinator.sqlite'))
   let lease
@@ -206,6 +255,7 @@ function protectInstallationStartup(entryPath, configRoot, stateRoot, helperOwne
 }
 
 module.exports = {
+  inspectInstallationActivity,
   installationHelperFlags,
   installationRootForEntry,
   protectInstallationStartup,

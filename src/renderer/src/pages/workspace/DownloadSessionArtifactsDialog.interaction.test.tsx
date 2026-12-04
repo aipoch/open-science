@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ProjectFileItem } from '../../../../shared/project-files'
 import type { ChatSession } from '@/stores/session-store'
+import { i18next } from '../../i18n'
 import { DownloadSessionArtifactsDialog } from './DownloadSessionArtifactsDialog'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -86,6 +87,62 @@ afterEach(() => {
 })
 
 describe('DownloadSessionArtifactsDialog', () => {
+  it('loads the scoped Artifact selection and reports an incomplete Session on the same dialog', async () => {
+    const repairIndex = vi.fn().mockResolvedValue(undefined)
+    let sessionIndexComplete = true
+    const getOverview = async ({
+      sessionId
+    }: {
+      sessionId?: string
+    }): Promise<{ isIndexComplete: boolean }> => ({
+      isIndexComplete: sessionId === session.id && sessionIndexComplete
+    })
+    Object.assign(window.api.projectFiles, { getOverview, repairIndex })
+    const render = (value: ChatSession | undefined): Promise<void> =>
+      act(async () =>
+        root.render(<DownloadSessionArtifactsDialog session={value} onClose={vi.fn()} />)
+      )
+
+    await render(session)
+    expect(document.body.textContent).toContain('2 of 2 selected')
+    expect(repairIndex).not.toHaveBeenCalled()
+
+    await render(undefined)
+    sessionIndexComplete = false
+    await render(session)
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
+      'Some files could not be indexed yet.'
+    )
+    expect(repairIndex).toHaveBeenCalledExactlyOnceWith({ projectId: session.projectId })
+    expect(readExportFiles).toHaveBeenCalledExactlyOnceWith({
+      projectId: session.projectId,
+      sessionId: session.id
+    })
+  })
+
+  it('translates the incomplete index warning when the language changes without reloading', async () => {
+    vi.mocked(window.api.projectFiles.getOverview).mockResolvedValue({
+      totalCount: 0,
+      uploadCount: 0,
+      artifactCount: 0,
+      artifactGroupCount: 0,
+      isIndexComplete: false
+    })
+    await act(async () => {
+      root.render(<DownloadSessionArtifactsDialog session={session} onClose={vi.fn()} />)
+    })
+
+    try {
+      await act(async () => i18next.changeLanguage('zh-Hans'))
+      expect(document.body.querySelector('[role="alert"]')?.textContent).toBe(
+        '部分文件尚未完成索引。'
+      )
+      expect(window.api.projectFiles.repairIndex).toHaveBeenCalledTimes(1)
+    } finally {
+      await act(async () => i18next.changeLanguage('en'))
+    }
+  })
+
   it('blocks stale version submission while a reopened session refreshes', async () => {
     const render = async (value: ChatSession | undefined): Promise<void> => {
       await act(async () => {

@@ -1,6 +1,10 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { z } from 'zod'
-import { projectSubmissionReceipt } from './agent-setup-action.mjs'
+import {
+  authenticatedSessionUrl,
+  openBrowser,
+  projectSubmissionReceipt
+} from './agent-setup-action.mjs'
 import { OpenScienceApiError } from './index.mjs'
 import { REASONING_EFFORT_VALUES } from './reasoning-effort.mjs'
 
@@ -109,6 +113,17 @@ const write = {
   idempotentHint: false,
   openWorldHint: true
 }
+const browserAction = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: false
+}
+const sessionBranchWrite = {
+  ...write,
+  destructiveHint: false,
+  openWorldHint: false
+}
 // Local Literature writes: no external effects; membership/status updates converge on repeat.
 const libraryWrite = { ...write, openWorldHint: false }
 const libraryUpdate = { ...libraryWrite, idempotentHint: true }
@@ -127,7 +142,7 @@ const addCapability = (
   refine,
   { serviceCapability, boundedWait = false } = {}
 ) => {
-  const schema = z.strictObject(shape)
+  const schema = shape instanceof z.ZodType ? shape : z.strictObject(shape)
   existingMcpCapabilities.push({
     name,
     group,
@@ -147,6 +162,37 @@ const addCapability = (
   })
 }
 const registerResource = (...definition) => addCapability({ cli: true, mcp: true }, ...definition)
+const historyScope = { projectId: projectId.max(512), sessionId: sessionId.max(512) }
+const historyCursor = z.string().min(1).max(2048)
+const notebookRunScope = {
+  ...historyScope,
+  branchId: id('Currently active Message Branch ID.').max(512)
+}
+const notebookOutputScope = {
+  ...notebookRunScope,
+  branchId: id('Message Branch ID returned by list_session_branches.').max(512),
+  runId: id('Notebook Run ID returned by list_notebook_runs.').max(512),
+  offset: z.number().int().nonnegative().optional().describe('Use nextOffset from the last page.')
+}
+const notebookRunLookup = z.union([
+  z.strictObject({ ...notebookRunScope, requestId }),
+  z.strictObject({
+    ...notebookRunScope,
+    runId: id('Notebook Run ID returned by list_notebook_runs.').max(512)
+  })
+])
+const projectFileSource = z.enum(['artifact', 'upload'])
+const projectFileCollection = z.union([
+  z.strictObject({ kind: z.literal('all') }),
+  z.strictObject({ kind: z.literal('uploads') }),
+  z.strictObject({ kind: z.literal('sessionArtifacts'), sessionId: id('Session ID.') })
+])
+const projectFileSearch = z
+  .strictObject({
+    filenameContains: z.string().max(256),
+    excludedSessionIds: z.array(id('Session ID.')).max(1000).optional()
+  })
+  .optional()
 
 registerResource(
   'list_runtimes',
@@ -162,9 +208,67 @@ registerResource(
   'list_projects',
   'research',
   'List projects and their IDs before choosing a research destination.',
-  {},
+  {
+    includeArchived: z
+      .boolean()
+      .optional()
+      .describe('Include archived Projects when locating one to restore.')
+  },
   read,
-  (client, _args, options) => client.listProjects(options)
+  (client, { includeArchived }, options) =>
+    client.listProjects({ ...options, ...(includeArchived === true ? { includeArchived } : {}) })
+)
+registerResource(
+  'upload_project_file',
+  'research',
+  'Upload a user-authorized local file into a writable Project Session. Supply the exact absolute path and retain requestId. After a timeout or disconnect, use get_project_file_upload with the original requestId. Completed retries return the same version; unconfirmed operations must be inspected before creating a new request. The server streams bytes without executing the file or starting Notebook work.',
+  {
+    projectId,
+    sessionId,
+    sourcePath: id('Absolute local path explicitly selected by the user.').max(4096),
+    requestId,
+    fileName: z.string().trim().min(1).max(255).optional()
+  },
+  { ...write, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  (client, { projectId, ...request }, options) =>
+    client.uploadProjectFile(projectId, request, options)
+)
+registerResource(
+  'get_project_file_upload',
+  'research',
+  'Query the durable outcome of an upload using its original requestId. Pending means still running; unconfirmed means publication could not be established after a failure or restart. Inspect Project files before making a new request. This query never reads the source path or uploads again.',
+  { requestId },
+  read,
+  (client, { requestId }, options) => client.getProjectFileUpload(requestId, options)
+)
+registerResource(
+  'list_project_files',
+  'research',
+  'List uploaded files and published Artifacts in one Project. Use the returned sourceFileId and sourceVersionId for an exact read; this does not accept filesystem paths.',
+  {
+    projectId,
+    collection: projectFileCollection.default({ kind: 'all' }),
+    search: projectFileSearch,
+    cursor: historyCursor.optional(),
+    limit: z.number().int().min(1).max(100).default(20)
+  },
+  read,
+  (client, args, options) => client.listProjectFiles(args, options)
+)
+registerResource(
+  'read_project_file',
+  'research',
+  'Read a bounded range of one exact Project file version identified by Project, source, sourceFileId and sourceVersionId. Never supply a local path or rely on the latest version.',
+  {
+    projectId,
+    source: projectFileSource,
+    sourceFileId: id('Logical file ID returned by list_project_files.'),
+    sourceVersionId: id('Exact file Version ID returned by list_project_files or a prior read.'),
+    offset: z.number().int().nonnegative().optional(),
+    limit: z.number().int().min(1).max(524288).default(524288)
+  },
+  read,
+  (client, args, options) => client.readProjectFile(args, options)
 )
 registerResource(
   'create_project',
@@ -243,10 +347,49 @@ registerResource(
   'research',
   'List sessions, optionally within one project. Use the returned ID to inspect or continue a session.',
   {
-    projectId: projectId.optional()
+    projectId: projectId.optional(),
+    includeArchived: z
+      .boolean()
+      .optional()
+      .describe('Include archived Sessions when locating one to restore.')
   },
   read,
-  (client, args, options) => client.listSessions(args.projectId, options)
+  (client, { projectId, includeArchived }, options) =>
+    client.listSessions(projectId, {
+      ...options,
+      ...(includeArchived === true ? { includeArchived } : {})
+    })
+)
+registerResource(
+  'update_project_archive',
+  'research',
+  'Archive or restore an idle Project using its current archive revision. Read the Project with includeArchived first when restoring.',
+  {
+    projectId,
+    archived: z.boolean(),
+    expectedArchiveRevision: z
+      .number()
+      .int()
+      .nonnegative()
+      .describe('Current archiveRevision returned by list_projects.')
+  },
+  { ...write, idempotentHint: true, openWorldHint: false },
+  (client, { projectId, archived, expectedArchiveRevision }, options) =>
+    client.updateProjectArchive(projectId, { archived, expectedArchiveRevision }, options)
+)
+registerResource(
+  'update_session_archive',
+  'research',
+  'Archive or restore an idle writable Session using its current revision. Imported read-only Sessions cannot be changed.',
+  {
+    projectId,
+    sessionId,
+    archived: z.boolean(),
+    expectedRevision: expectedRevision.describe('Current Session revision returned by get_session.')
+  },
+  { ...write, idempotentHint: true, openWorldHint: false },
+  (client, { projectId, sessionId, archived, expectedRevision }, options) =>
+    client.updateSessionArchive(sessionId, { projectId, archived, expectedRevision }, options)
 )
 registerResource(
   'get_session',
@@ -256,6 +399,215 @@ registerResource(
   read,
   (client, { sessionId, projectId }, options) =>
     client.getSession(sessionId, { ...options, projectId })
+)
+registerResource(
+  'get_session_url',
+  'discovery',
+  'Return a local browser URL for one Project Session after validating that the Session belongs to the Project. This URL has no authentication token and requires an existing local browser login cookie. If the user asks to open the page or reports Unauthorized, use open_session for authenticated local browser handoff.',
+  { projectId, sessionId },
+  read,
+  (client, args, options) => client.getSessionUrl(args, options)
+)
+registerResource(
+  'open_session',
+  'setup',
+  'Open a specific local Project Session in the host browser after validating its Project and Session relationship. This is an explicit user action. The authentication token is used only by the local browser launch and is never returned to the Agent.',
+  { projectId, sessionId },
+  browserAction,
+  async (client, { projectId, sessionId }, options) => {
+    const url = await authenticatedSessionUrl(client, { projectId, sessionId }, options)
+    if (!(await openBrowser(url.href))) {
+      throw new OpenScienceApiError('The local browser could not be opened.', {
+        code: 'browser_unavailable'
+      })
+    }
+    return {
+      status: 'launch_requested',
+      access: 'local',
+      projectId,
+      sessionId
+    }
+  }
+)
+const withNotebookReview = (result, { projectId, sessionId }) =>
+  result?.status === 'waiting_for_user'
+    ? {
+        ...result,
+        requiresUser: true,
+        next: {
+          action: 'get_interaction',
+          arguments: { projectId, sessionId, interactionId: result.interactionId },
+          message:
+            'Show the Notebook review to the user, relay the one-time decision, then query this same requestId.'
+        }
+      }
+    : result
+
+registerResource(
+  'execute_notebook',
+  'research',
+  'Execute bounded Python or R code in the current writable Notebook kernel. First-time runtime approval can return waiting_for_user before a Run exists. Code review can become pending after admission. Relay the exact user decision and query get_notebook_run with the original requestId. A replay of an unconfirmed request returns its saved state without executing. Imported read-only Sessions must be Forked first.',
+  {
+    requestId,
+    projectId,
+    sessionId,
+    branchId: id('Currently active Message Branch ID.').max(512),
+    language: z.enum(['python', 'r']),
+    code: z
+      .string()
+      .min(1)
+      .max(4 * 1024 * 1024),
+    environment: id('Optional named Notebook environment.').max(512).optional(),
+    timeoutMs: z
+      .number()
+      .int()
+      .positive()
+      .max(30 * 60 * 1_000 + 15_000)
+      .optional(),
+    helperModules: z.array(id('Registered helper module ID.').max(512)).max(64).optional()
+  },
+  { ...write, idempotentHint: true },
+  async (client, { requestId, ...input }, options) =>
+    withNotebookReview(await client.executeNotebook(requestId, input, options), input),
+  undefined,
+  { serviceCapability: 'notebook-execution' }
+)
+registerResource(
+  'get_notebook_run',
+  'research',
+  'Read either the durable result of an execute_notebook request by its original requestId or one bounded historical Notebook Run by runId. Use read_notebook_run_output for omitted saved output. Both forms use the same Project and Session; a requestId lookup requires the active Message Branch. After a service restart, unconfirmed means a saved admission has no matching Run or terminal decision. Keep querying the original ID if needed and do not submit a replacement.',
+  notebookRunLookup,
+  read,
+  async (client, args, options) =>
+    'requestId' in args
+      ? withNotebookReview(
+          await client.getNotebookRun(
+            args.requestId,
+            { projectId: args.projectId, sessionId: args.sessionId, branchId: args.branchId },
+            options
+          ),
+          args
+        )
+      : client.getNotebookRunDetail(args, options),
+  undefined,
+  { serviceCapability: 'notebook-execution' }
+)
+registerResource(
+  'list_session_branches',
+  'research',
+  'List the Frames and branches of a Session, including the active selection and current revision. Does not change the selection.',
+  {
+    ...historyScope,
+    cursor: historyCursor.optional(),
+    limit: z.number().int().min(1).max(100).default(20)
+  },
+  read,
+  (client, args, options) => client.listSessionBranches(args, options),
+  undefined,
+  { serviceCapability: 'session-history' }
+)
+registerResource(
+  'list_session_history',
+  'research',
+  'Read a bounded page of messages on a branch returned by list_session_branches. Start at the most recent page; use its beforeCursor to read older messages. An expired cursor requires rereading the first page.',
+  {
+    ...historyScope,
+    branchId: id('Branch ID returned by list_session_branches.').max(512),
+    beforeCursor: historyCursor.optional(),
+    limit: z.number().int().min(1).max(200).default(80)
+  },
+  read,
+  (client, args, options) => client.listSessionHistory(args, options),
+  undefined,
+  { serviceCapability: 'session-history' }
+)
+registerResource(
+  'list_notebook_runs',
+  'research',
+  'List a bounded page of Notebook Run metadata for one Session branch. Reading history never starts a kernel and does not return code or output payloads.',
+  {
+    ...historyScope,
+    branchId: id('Message branch ID returned by list_session_branches.').max(512),
+    cursor: historyCursor.optional(),
+    limit: z.number().int().min(1).max(100).default(20)
+  },
+  read,
+  (client, args, options) => client.listNotebookRuns(args, options),
+  undefined,
+  { serviceCapability: 'notebook-history' }
+)
+registerResource(
+  'get_notebook_resources',
+  'research',
+  'Read the local Notebook resources for one Session, including the current release revision and any active release operation. This never starts a kernel or releases resources. Supply operationId to recover a prior release result after a disconnected response.',
+  {
+    ...historyScope,
+    operationId: z.string().uuid().optional()
+  },
+  read,
+  (client, args, options) => client.getNotebookResources(args, options),
+  undefined,
+  { serviceCapability: 'notebook-resource-release' }
+)
+registerResource(
+  'read_notebook_run_output',
+  'research',
+  'Read one page of persisted Notebook code, stream, traceback, or structured output for the selected branch and run. Use the same selection and nextOffset to continue. For a display output use its index and MIME type from get_notebook_run. Images are base64. This never starts a kernel.',
+  z.union([
+    z.strictObject({
+      ...notebookOutputScope,
+      field: z.enum(['script', 'stdout', 'stderr', 'traceback'])
+    }),
+    z.strictObject({
+      ...notebookOutputScope,
+      field: z.literal('output'),
+      outputIndex: z.number().int().nonnegative(),
+      mimeType: z.string().trim().min(1).max(128).optional()
+    })
+  ]),
+  read,
+  (client, args, options) => client.readNotebookRunOutput(args, options),
+  undefined,
+  { serviceCapability: 'notebook-run-output' }
+)
+registerResource(
+  'release_notebook_resources',
+  'research',
+  'Release local Notebook resources for exactly one Session. Read get_notebook_resources first, ask the user before interrupting active work, and pass its current revision. Use the observed activityRevision and active resource IDs in confirmation; other Sessions and remote Compute jobs are not affected.',
+  {
+    ...historyScope,
+    revision: z.string().trim().min(1).max(128),
+    confirmation: z
+      .strictObject({
+        accepted: z.literal(true),
+        resourceIds: z.array(id('Active Notebook resource ID.')).max(1000),
+        activityRevision: z
+          .string()
+          .regex(/^[a-f0-9]{64}$/u)
+          .optional()
+      })
+      .optional()
+  },
+  { ...write, idempotentHint: true },
+  (client, args, options) => client.releaseNotebookResources(args, options),
+  undefined,
+  { serviceCapability: 'notebook-resource-release' }
+)
+registerResource(
+  'switch_session_branch',
+  'research',
+  'Persistently switch the active conversation branch in a writable Session. Read the current branches first and supply its Frame, current branch, and revision; running, read-only, stale, or unsupported Frame requests are rejected.',
+  {
+    ...historyScope,
+    frameId: id('Active root Agent Frame ID returned by list_session_branches.').max(512),
+    branchId: id('Target branch ID returned by list_session_branches.').max(512),
+    previousBranchId: id('Current branch ID returned by list_session_branches.').max(512),
+    expectedRevision
+  },
+  sessionBranchWrite,
+  (client, args, options) => client.switchSessionBranch(args, options),
+  undefined,
+  { serviceCapability: 'session-history' }
 )
 registerResource(
   'get_session_configuration',
@@ -285,11 +637,20 @@ registerResource(
 registerResource(
   'start_run',
   'research',
-  'Submit research and return its durable receipt. If the work needs a known Notebook language, check get_setup_status for that language before submitting. Keep requestId before sending. Omit sessionId to create a Session. To continue an existing Session, pass requestId, projectId, sessionId, and prompt; omit provider, model, reasoning effort, memory, and enabled Compute Hosts so the existing configuration is used. Change those separately with update_session_configuration. A pending receipt has no runId yet: use wait_submission with requestId, then use the returned runId to observe the Run. Query get_submission after disconnect. Uses the configured permissions and can incur model charges.',
+  'Submit research and return its durable receipt. If the work needs a known Notebook language, check get_setup_status for that language before submitting. When using an uploaded file, pass its exact sourceVersionId from the upload receipt or project file list in uploadVersionIds. The service stages those files for the Notebook. Keep requestId before sending. Omit sessionId to create a Session. To continue an existing Session, pass requestId, projectId, sessionId, and prompt; omit provider, model, reasoning effort, memory, and enabled Compute Hosts so the existing configuration is used. Change those separately with update_session_configuration. A pending receipt has no runId yet: use wait_submission with requestId, then use the returned runId to observe the Run. Query get_submission after disconnect. Uses the configured permissions and can incur model charges.',
   {
     requestId,
     projectId,
     prompt: id('Research instructions.'),
+    uploadVersionIds: z
+      .array(z.string().regex(/^[A-Za-z0-9_-]{1,256}$/u))
+      .min(1)
+      .max(16)
+      .refine((ids) => new Set(ids).size === ids.length, 'Upload version IDs must be unique.')
+      .describe(
+        'Exact sourceVersionId values of same-Project uploaded files to attach to this Run.'
+      )
+      .optional(),
     sessionId: sessionId.optional(),
     cwd: id(
       'An existing working directory on the Open-Science host. Omit to use the Project or existing Session default.'
@@ -675,45 +1036,53 @@ registerResource(
   { ...read, openWorldHint: true },
   (client, args, options) => client.getReferenceMetadata(args.identifier, options)
 )
+const literatureImportSource = {
+  content: z.string().min(1).describe('BibTeX, RIS or NBIB reference text.').optional(),
+  items: z
+    .array(z.record(z.string(), z.unknown()))
+    .min(1)
+    .max(1000)
+    .describe('Item objects in the get_literature_item "item" shape.')
+    .optional(),
+  selectedItemIndexes: z.array(z.number().int().nonnegative()).min(1).max(1000).optional()
+}
+const requireLiteratureImportSource = (request, context) => {
+  if ((request.content === undefined) === (request.items === undefined))
+    context.addIssue({ code: 'custom', message: 'Provide exactly one of content or items.' })
+}
+registerResource(
+  'preview_literature_import',
+  'literature',
+  'Use this read-only tool first to preview the entries, duplicates and warnings in BibTeX, RIS, NBIB or Literature item objects. Pass reference text or items only, even when working in a Project. After the user confirms, use import_literature with mode "commit", the same source and the requested projectId.',
+  literatureImportSource,
+  read,
+  (client, request, options) => client.importLiterature({ mode: 'preview', ...request }, options),
+  requireLiteratureImportSource
+)
 registerResource(
   'import_literature',
   'literature',
-  'Import BibTeX, RIS or NBIB text, or item objects, into the Literature library. Call with mode "preview" first to inspect entries, duplicates and warnings without saving; then call "commit" with the same source. duplicatePolicy defaults to reuse. Optionally add committed records to a collection and link them to a project.',
-  {
-    mode: z.enum(['preview', 'commit']),
-    content: z.string().min(1).optional(),
-    items: z
-      .array(z.record(z.string(), z.unknown()))
-      .min(1)
-      .max(1000)
-      .describe('Item objects in the get_literature_item "item" shape.')
-      .optional(),
-    selectedItemIndexes: z.array(z.number().int().nonnegative()).min(1).max(1000).optional(),
-    duplicatePolicy: z
-      .enum(['reuse', 'separate', 'fill-missing'])
-      .describe('Commit only; defaults to reuse.')
-      .optional(),
-    collectionId: collectionId.optional(),
-    projectId: projectId.optional()
-  },
+  'Commit a Literature import after the user confirms the preview from preview_literature_import. Use mode "commit", the same source and projectId only if the user wants the committed items linked to that Project. duplicatePolicy defaults to reuse. Legacy mode "preview" accepts only the source and optional selectedItemIndexes. For a preview-only request use preview_literature_import.',
+  z.discriminatedUnion('mode', [
+    z.strictObject({
+      mode: z.literal('preview'),
+      ...literatureImportSource
+    }),
+    z.strictObject({
+      mode: z.literal('commit'),
+      ...literatureImportSource,
+      duplicatePolicy: z.enum(['reuse', 'separate', 'fill-missing']).optional(),
+      collectionId: collectionId.optional(),
+      projectId: projectId.describe('Project to link after a confirmed commit.').optional()
+    })
+  ]),
   libraryAdd,
   (client, request, options) =>
     client.importLiterature(
       request.mode === 'commit' ? { duplicatePolicy: 'reuse', ...request } : request,
       options
     ),
-  (request, context) => {
-    if ((request.content === undefined) === (request.items === undefined))
-      context.addIssue({ code: 'custom', message: 'Provide exactly one of content or items.' })
-    if (
-      request.mode === 'preview' &&
-      (request.duplicatePolicy || request.collectionId || request.projectId)
-    )
-      context.addIssue({
-        code: 'custom',
-        message: 'Preview does not accept import destinations.'
-      })
-  }
+  requireLiteratureImportSource
 )
 registerResource(
   'create_literature_item',

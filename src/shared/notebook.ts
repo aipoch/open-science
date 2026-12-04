@@ -109,6 +109,13 @@ export type NotebookBackgroundRunResult = Readonly<{
   followUpDelivery?: 'pending' | 'suppressed' | 'committed'
 }>
 
+export type DirectNotebookExecutionStatus = Readonly<{
+  requestId: string
+  status: 'starting' | 'waiting_for_user' | 'failed' | 'unconfirmed'
+  interactionId?: string
+  code?: 'notebook_review_declined' | 'notebook_execution_admission_failed'
+}>
+
 export type NotebookBackgroundRunErrorDetail = Readonly<{
   code: string
   stage: 'pre-admission' | 'query' | 'cancel'
@@ -820,6 +827,10 @@ export type NotebookSessionRequest = OptionalProjectIdScope & {
   // Main-owned root execution captured at RPC admission; public adapters strip it.
   rootExecutionId?: string
   sessionId: string
+  // External Task callers bind execution and later lookup to the active message branch. The
+  // backend verifies this value against the Session graph; it is never treated as trusted frame
+  // provenance.
+  branchId?: string
   workspaceCwd: string
   provenanceContext?: NotebookRunProvenanceContext
   // Injected only by the authenticated local RPC bridge. Public/renderer adapters strip it.
