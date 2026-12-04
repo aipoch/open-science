@@ -128,8 +128,12 @@ which can be different from the machine running the browser.
 
 Built-in web search sends the search query and its filters to Exa, a third-party search service,
 without an account. Reading a public page contacts that page's host, which receives the requested
-URL. With a Lab account, Lab model requests go to the Lab server the user signs in to, and sharing
-an organization case uploads the selected session package to that server.
+URL. With a Team account, Team model requests go to the Team server the user signs in to, and
+sharing a team case uploads the selected session package to that server. Browsing and
+installing team skills contacts the same server: installing downloads the published skill package
+from that server's storage, and sharing a local skill uploads the packaged skill to your team.
+Models served by a Team server report each call and turn to that server, which records the points
+they used.
 
 Adding Kilo Gateway without an API key sends an anonymous catalog refresh to Kilo so the eligible
 free models can be listed; no account identity is included. Image and model requests made through a

@@ -53,17 +53,17 @@
 
 > Ce document est une traduction de `README.md` en anglais. En cas de divergence, la [version anglaise](../../README.md) fait foi.
 
-### 💡 AIPOCH Open-Science v1.4.1 — Nouveautés
+### 💡 AIPOCH Open-Science v1.4.2 — Nouveautés
 
-_2 décembre 2026_
+_4 décembre 2026_
 
-- **Des films de recherche en 3D** : Transformez une branche de conversation terminée en vidéo de scène 3D narrée, avec une nouvelle compétence de création qui prépare les ressources de l'exposition.
-- **Des films de recherche dans le navigateur** : Générez et exportez des films de session depuis l'application Web locale, puis lisez-les dans un navigateur appairé via une visionneuse isolée.
-- **Un atelier pour chaque session** : Un nouvel onglet Artefacts recense ce qu'une session a produit, regroupé par tour, en vue grille ou liste, avec un téléchargement groupé.
-- **Des tâches rapides prévisualisables** : Les tâches rapides de recherche disposent désormais d'invites modèles — survolez pour les prévisualiser, remplissez les champs et ajustez la formulation avant l'envoi.
-- **Surveillez et arrêtez vos Notebooks** : Les ressources Notebook locales sont regroupées par projet et par session, avec des commandes d'ouverture et d'arrêt, et une session fermée reprend en un clic.
+- **Corriger l'Agent pendant son exécution** : « Envoyer maintenant » transmet un suivi à l'Agent intégré alors qu'un tour est encore en cours, si bien qu'une correction arrive avant la poursuite du tour.
+- **Réessayer un tour échoué sans nouvelle branche** : réessayer le dernier tour en échec poursuit la conversation et le message d'origine, en conservant les sorties précédentes, le diagnostic de l'échec et le brouillon non envoyé.
+- **Une place de marché de compétences du team** : parcourez, prévisualisez, installez et mettez à jour les compétences publiées par votre team, et partagez une compétence locale en retour.
+- **Les points de l'équipe dans l'historique des appels** : lorsqu'un modèle est servi par un serveur Team, les points consommés par chaque appel — et par le tour entier — s'affichent au pied du message et dans la boîte de dialogue de la fenêtre de contexte.
+- **Lab devient Team** : la fonctionnalité d'équipe est renommée dans la navigation, les sélecteurs de modèles et les paramètres ; les serveurs, cas et compétences existants continuent de fonctionner.
 
-[Notes complètes v1.4.1](https://github.com/aipoch/open-science/releases/tag/v1.4.1)
+[Notes complètes v1.4.2](https://github.com/aipoch/open-science/releases/tag/v1.4.2)
 
 <a id="share-your-research"></a>
 
