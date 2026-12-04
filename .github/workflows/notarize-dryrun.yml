@@ -30,7 +30,7 @@ on:
         description: 'Existing tickets: staple; already stapled packages: smoke; new build: notarize'
         type: choice
         default: notarize
-        options: [notarize, staple, smoke, self-update-quick, self-update-signed]
+        options: [notarize, staple, smoke]
 
 # Default to read-only repository access. Only the Build call grants its required OIDC
 # permission; this macOS-only run never invokes Azure signing or writes to a Release.
@@ -39,27 +39,7 @@ permissions:
   actions: read
 
 jobs:
-  # Existing dispatch entry point also works before Self-update acceptance lands on main.
-  self-update:
-    if: inputs.operation == 'self-update-quick' || inputs.operation == 'self-update-signed'
-    uses: ./.github/workflows/self-update-acceptance.yml
-    permissions:
-      contents: read
-      actions: read
-      pull-requests: read
-      id-token: write
-    with:
-      signed: ${{ inputs.operation == 'self-update-signed' }}
-    secrets:
-      ACCEPTANCE_MAC_CSC_LINK: ${{ secrets.ACCEPTANCE_MAC_CSC_LINK }}
-      ACCEPTANCE_MAC_CSC_KEY_PASSWORD: ${{ secrets.ACCEPTANCE_MAC_CSC_KEY_PASSWORD }}
-      ACCEPTANCE_APPLE_API_KEY_P8_BASE64: ${{ secrets.ACCEPTANCE_APPLE_API_KEY_P8_BASE64 }}
-      ACCEPTANCE_APPLE_API_KEY_ID: ${{ secrets.ACCEPTANCE_APPLE_API_KEY_ID }}
-      ACCEPTANCE_APPLE_API_ISSUER: ${{ secrets.ACCEPTANCE_APPLE_API_ISSUER }}
-      ACCEPTANCE_MAC_SPARKLE_PRIVATE_KEY: ${{ secrets.ACCEPTANCE_MAC_SPARKLE_PRIVATE_KEY }}
-
   validate:
-    if: inputs.operation != 'self-update-quick' && inputs.operation != 'self-update-signed'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

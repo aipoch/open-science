@@ -7,7 +7,12 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { artifactHash } from '../release-artifact-validation.mjs'
-import { acceptanceManifest, feedOrigin, sourceVersion } from './self-update-acceptance.mjs'
+import {
+  acceptanceManifest,
+  feedOrigin,
+  readAcceptanceConfig,
+  targetArchive
+} from './self-update-acceptance.mjs'
 import {
   createDeltaReceipt,
   deltaArtifact,
@@ -107,7 +112,7 @@ export async function prepareDeltaAcceptance({
     { arch, run: acceptanceRun(), source: sourceIdentity, target: targetIdentity },
     key
   )
-  const { name } = deltaArtifact(arch, sourceVersion, target.version)
+  const { name } = deltaArtifact(arch, sourceIdentity.version, target.version)
   const patch = await readFile(join(deltaDir, name))
   verifyDeltaBytes(evidence, patch, await readFile(target.archive))
   const server = await serveDelta(evidence, patch, requests)
@@ -119,6 +124,9 @@ export async function prepareDeltaAcceptance({
 }
 
 async function generate(arch, sourceDir, provenanceDir, output) {
+  const config = readAcceptanceConfig()
+  const { sourceVersion } = config
+  const targetSpec = targetArchive(arch, config)
   const run = acceptanceRun()
   const privateKey = process.env.ACCEPTANCE_MAC_SPARKLE_PRIVATE_KEY
   delete process.env.ACCEPTANCE_MAC_SPARKLE_PRIVATE_KEY
@@ -170,9 +178,9 @@ async function generate(arch, sourceDir, provenanceDir, output) {
       (await readBundleKey(sourceApp)) !== expectedKey
     )
       throw new Error('Signed source package lacks the isolated feed or acceptance Sparkle key')
-    const targetZip = await downloadTarget(arch, temp)
+    const targetZip = await downloadTarget(targetSpec, temp)
     const targetDir = join(temp, 'target')
-    const target = await verifyTarget(arch, targetZip.archive, targetDir)
+    const target = await verifyTarget(targetSpec, targetZip.archive, targetDir)
     const targetApp = join(targetDir, 'Open-Science.app')
     if ((await readBundleKey(targetApp)) === expectedKey)
       throw new Error('Acceptance Sparkle key is present in the official target')

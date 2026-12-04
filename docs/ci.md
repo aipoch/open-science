@@ -259,11 +259,8 @@ and abandoned preparation directories at startup. A failed reconstruction falls 
 
 ### Reviewed macOS self-update acceptance
 
-**Self-update acceptance** is a manual, artifact-only workflow. GitHub requires the workflow on
-the default branch before it appears as a dispatch entry. For the introducing PR, dispatch the
-already registered **Notarize macOS (dry-run)** on the candidate branch with operation
-`self-update-quick` or `self-update-signed`. These choices delegate to the same workflow.
-The quick mode works on the fork with read-only permissions. For signed evidence of a fork PR,
+Run **Self-update acceptance** from the Actions tab once the workflow is on the default branch.
+Quick mode runs on a fork with read-only permissions. For signed evidence of a fork PR,
 a maintainer dispatches an upstream branch pointing to the exact independently reviewed PR SHA.
 
 Configure the `macos-self-update-acceptance` environment with CI maintainers as required reviewers.
@@ -280,12 +277,17 @@ on that commit and GitHub's aggregate PR approval. A changed head invalidates th
 
 Select a branch using **Use workflow from**. **Run workflow** runs the native admission checks on one Mac. It exercises a live mapped resource and the directory exchange, scan failures, cancellation, invalid candidates and competing writers. Opening or updating a PR does not dispatch this workflow.
 
-For the reviewed final candidate, check **Also verify real signed upgrades**. The build reuses Release's signing
-and notarization jobs and packages A as version `1.3.99` with a signed loopback feed configuration.
-The source provenance artifact shows the modifications to the checkout. The macOS jobs without
-signing secrets use the pinned, official `1.4.1` ZIP as B. The signed matrix covers a live resource mapping, an interrupted scan, overlapping submissions
-and an invalid candidate. Successful upgrades must reopen the workspace from the original
-installation. Rejected candidates must leave A usable.
+For the reviewed final candidate, select **Also verify real signed upgrades** and supply:
+
+- `source_version` — the stable version to assign to the build of the reviewed PR.
+- `target_version` — a newer stable version with official ZIPs for both Mac architectures.
+- `target_sha256_arm64` and `target_sha256_x64` — the SHA-256 digests of those exact release ZIPs.
+
+The build signs and notarizes the source app with a loopback update feed. Its provenance artifact
+records the changes to the checkout. The macOS jobs verify the target ZIP for each architecture
+against its supplied digest. The signed matrix exercises a live resource mapping, an interrupted
+scan, overlapping submissions and an invalid candidate. Successful upgrades must reopen the
+workspace from the original installation. Rejected candidates must leave the source app usable.
 
 The signed option runs the quick checks first. It then verifies both native architectures and
 both installation paths. Every required case needs evidence for the selected SHA and run attempt;

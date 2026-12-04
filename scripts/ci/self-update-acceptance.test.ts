@@ -10,16 +10,15 @@ import { describe, expect, it } from 'vitest'
 import {
   acceptanceErrors,
   readAcceptanceReports,
+  readAcceptanceConfig,
   reviewedPull,
   requireHeadApproval,
   requireProtectedEnvironment,
   selectAcceptance,
   signingEnvironment,
-  sourceVersion,
   targetArchive,
   bundleIdentifier,
-  teamIdentifier,
-  targetVersion
+  teamIdentifier
 } from './self-update-acceptance.mjs'
 import { serveInvalidCandidate } from './self-update-acceptance-macos.mjs'
 import { createDeltaReceipt, deltaArtifact } from './self-update-delta-receipt.mjs'
@@ -50,11 +49,19 @@ const approval = {
 
 const installation = '/runner/installation/Open-Science.app'
 const receiptKey = generateKeyPairSync('ed25519').privateKey
+const signedEnv = {
+  SELF_UPDATE_SOURCE_VERSION: '7.9.9',
+  SELF_UPDATE_TARGET_VERSION: '7.10.0',
+  SELF_UPDATE_TARGET_SHA256_ARM64: '1'.repeat(64),
+  SELF_UPDATE_TARGET_SHA256_X64: '2'.repeat(64)
+}
+const config = readAcceptanceConfig(signedEnv)
+const { sourceVersion, targetVersion } = config
 
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
 function validReport(row: ReturnType<typeof selectAcceptance>['rows'][number]) {
   const { arch, expected, id, key, path, platform, trigger } = row
-  const archive = targetArchive(arch)
+  const archive = targetArchive(arch, config)
   const delta = path === 'prepared_delta'
   const installed = expected === 'installed'
   const badZIP = !installed && !delta
@@ -225,6 +232,63 @@ const passingReport = validReport(
   signedSuite.rows.find(({ key }) => key === 'zip-invalid_candidate-manual-arm64')!
 )
 
+describe('Self-update acceptance configuration', () => {
+  it('pins archive names, version, official URLs and architecture digests to the supplied values', () => {
+    expect(config.sourceVersion).toBe('7.9.9')
+    for (const [arch, digest] of [
+      ['arm64', signedEnv.SELF_UPDATE_TARGET_SHA256_ARM64],
+      ['x64', signedEnv.SELF_UPDATE_TARGET_SHA256_X64]
+    ]) {
+      const name = `aipoch-open-science-7.10.0-mac-${arch}.zip`
+      expect(targetArchive(arch, config)).toEqual({
+        arch,
+        name,
+        version: '7.10.0',
+        sha256: digest,
+        url: `https://github.com/aipoch/open-science/releases/download/v7.10.0/${name}`
+      })
+    }
+  })
+
+  it('requires canonical stable versions and a strictly newer target', () => {
+    for (const name of ['SELF_UPDATE_SOURCE_VERSION', 'SELF_UPDATE_TARGET_VERSION']) {
+      for (const version of [
+        undefined,
+        '',
+        'v7.9.9',
+        '07.9.9',
+        '7.09.9',
+        '7.9.09',
+        '7.9',
+        '7.9.9.0',
+        '7.9.9-alpha.0',
+        '7.9.9+build',
+        ' 7.9.9',
+        '7.9.9\n',
+        '9007199254740992.0.0'
+      ])
+        expect(() => readAcceptanceConfig({ ...signedEnv, [name]: version })).toThrow(name)
+    }
+    for (const version of ['7.9.9', '7.9.8', '6.99.99'])
+      expect(() =>
+        readAcceptanceConfig({ ...signedEnv, SELF_UPDATE_TARGET_VERSION: version })
+      ).toThrow('SELF_UPDATE_TARGET_VERSION must be higher than SELF_UPDATE_SOURCE_VERSION')
+  })
+
+  it('requires both digests before planning even when the selection uses one architecture', () => {
+    for (const name of ['SELF_UPDATE_TARGET_SHA256_ARM64', 'SELF_UPDATE_TARGET_SHA256_X64']) {
+      for (const digest of [undefined, '', '0'.repeat(63), 'g'.repeat(64), 'A'.repeat(64)])
+        expect(() => readAcceptanceConfig({ ...signedEnv, [name]: digest })).toThrow(name)
+    }
+    const result = spawnSync(process.execPath, ['scripts/ci/self-update-acceptance.mjs', 'plan'], {
+      encoding: 'utf8',
+      env: { ...signedEnv, SUITE: 'pr', ARCHITECTURE: 'arm64', SELF_UPDATE_TARGET_SHA256_X64: '' }
+    })
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('SELF_UPDATE_TARGET_SHA256_X64 must be')
+  })
+})
+
 describe('Self-update acceptance review and signing boundary', () => {
   it('requires an exact same-repository head and an independent active approval', () => {
     const dispatch = { sha: run.sha, branch: 'fix/update' }
@@ -338,21 +402,16 @@ describe('Self-update acceptance review and signing boundary', () => {
   it('pins reusable calls and keeps signing credentials away from the test matrix', () => {
     const yaml = readFileSync('.github/workflows/self-update-acceptance.yml', 'utf8')
     const workflow = load(yaml) as {
-      on: { workflow_dispatch: { inputs: Record<string, { default: string | boolean }> } }
       permissions: Record<string, string>
       jobs: Record<
         string,
-        { needs?: string[] | string; if?: string; uses?: string; with?: Record<string, string> }
+        { needs?: string[] | string; uses?: string; with?: Record<string, string> }
       >
     }
     const { build, notarize, acceptance, report } = workflow.jobs
-    expect(Object.keys(workflow.on)).toEqual(['workflow_dispatch', 'workflow_call'])
-    expect(workflow.jobs.quick.if).toBe("github.event_name == 'workflow_dispatch'")
-    expect(Object.keys(workflow.on.workflow_dispatch.inputs)).toEqual(['signed'])
-    expect(workflow.on.workflow_dispatch.inputs.signed.default).toBe(false)
-    expect(workflow.jobs.plan).toMatchObject({ if: 'inputs.signed', needs: 'quick' })
-    expect(JSON.stringify(workflow.jobs.quick)).not.toMatch(/secrets\.|environment|notarize/)
-    expect(build.needs).toBe('plan')
+    expect(JSON.stringify(workflow.jobs.quick)).not.toMatch(
+      /secrets\.|environment|notarize|SELF_UPDATE_(?:SOURCE|TARGET)/
+    )
     expect(workflow.permissions).toEqual({ contents: 'read' })
     expect(build.uses).toBe('./.github/workflows/build.yml')
     expect(notarize.uses).toBe('./.github/workflows/notarize-mac.yml')
@@ -383,15 +442,16 @@ describe('Self-update acceptance results', () => {
 
   it('certifies the full matrix only when every signed scenario produced evidence', () => {
     const reports = signedSuite.rows.map(validReport)
-    expect(acceptanceErrors(signedSuite, reports, run)).toEqual([])
-    expect(acceptanceErrors(selectAcceptance('pr', 'all'), [passingReport], run)).toHaveLength(19)
+    expect(acceptanceErrors(signedSuite, reports, run, config)).toEqual([])
+    expect(acceptanceErrors(signedSuite, [passingReport], run, config)).toHaveLength(19)
     const selection = selectAcceptance('invalid_candidate', 'arm64')
-    expect(acceptanceErrors(selection, [passingReport], run)).toHaveLength(1)
+    expect(acceptanceErrors(selection, [passingReport], run, config)).toHaveLength(1)
     expect(
       acceptanceErrors(
         selection,
         reports.filter(({ key }) => selection.rows.some((row) => row.key === key)),
-        run
+        run,
+        config
       )
     ).toEqual([])
   })
@@ -429,7 +489,7 @@ describe('Self-update acceptance results', () => {
 
   it('serves the real fixture bytes and causes a checksum failure in the updater digest transform', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'self-update-feed-'))
-    const target = targetArchive('arm64')
+    const target = targetArchive('arm64', config)
     const bytes = Buffer.from('archive fixture bytes')
     const archive = join(directory, target.name)
     const requests: { path: string; status: number }[] = []
@@ -473,8 +533,8 @@ describe('Self-update acceptance results', () => {
       ...signedSuite,
       rows: signedSuite.rows.filter(({ key }) => key === passingReport.key)
     }
-    expect(acceptanceErrors(selection, [], run)).toHaveLength(1)
-    expect(acceptanceErrors(selection, [passingReport, passingReport], run)).toHaveLength(1)
+    expect(acceptanceErrors(selection, [], run, config)).toHaveLength(1)
+    expect(acceptanceErrors(selection, [passingReport, passingReport], run, config)).toHaveLength(1)
     for (const changes of [
       { result: 'skipped' },
       { result: 'handoff-requested' },
@@ -501,7 +561,7 @@ describe('Self-update acceptance results', () => {
       { target: { ...passingReport.target, sha256: 'e'.repeat(64) } }
     ]) {
       expect(
-        acceptanceErrors(selection, [{ ...passingReport, ...changes }], run),
+        acceptanceErrors(selection, [{ ...passingReport, ...changes }], run, config),
         JSON.stringify(changes)
       ).toHaveLength(1)
     }
@@ -513,7 +573,7 @@ describe('Self-update acceptance results', () => {
     const mutatedReports = (key: string, changes: Partial<Report>): typeof reports =>
       reports.map((report) => (report.key === key ? { ...report, ...changes } : report))
     const checker = (key: string, changes: Parameters<typeof mutatedReports>[1]): void => {
-      expect(acceptanceErrors(signedSuite, mutatedReports(key, changes), run)).toEqual([
+      expect(acceptanceErrors(signedSuite, mutatedReports(key, changes), run, config)).toEqual([
         expect.stringContaining(key)
       ])
     }

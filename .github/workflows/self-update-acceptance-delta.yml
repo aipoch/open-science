@@ -11,6 +11,22 @@ on:
         description: Reviewed acceptance plan matrix.
         required: true
         type: string
+      source_version:
+        description: Stable version assigned to the signed source.
+        required: true
+        type: string
+      target_version:
+        description: Stable release version for the official target ZIPs.
+        required: true
+        type: string
+      target_sha256_arm64:
+        description: SHA-256 of the official Apple Silicon macOS ZIP.
+        required: true
+        type: string
+      target_sha256_x64:
+        description: SHA-256 of the official Intel macOS ZIP.
+        required: true
+        type: string
     secrets:
       ACCEPTANCE_MAC_SPARKLE_PRIVATE_KEY:
         required: false
@@ -84,6 +100,10 @@ jobs:
         env:
           ACCEPTANCE_SHA: ${{ inputs.acceptance_sha }}
           ARCH: ${{ matrix.arch }}
+          SELF_UPDATE_SOURCE_VERSION: ${{ inputs.source_version }}
+          SELF_UPDATE_TARGET_VERSION: ${{ inputs.target_version }}
+          SELF_UPDATE_TARGET_SHA256_ARM64: ${{ inputs.target_sha256_arm64 }}
+          SELF_UPDATE_TARGET_SHA256_X64: ${{ inputs.target_sha256_x64 }}
           ACCEPTANCE_MAC_SPARKLE_PUBLIC_KEY: ${{ vars.ACCEPTANCE_MAC_SPARKLE_PUBLIC_KEY }}
           ACCEPTANCE_MAC_SPARKLE_PRIVATE_KEY: ${{ secrets.ACCEPTANCE_MAC_SPARKLE_PRIVATE_KEY }}
           RELEASE_SPARKLE_PUBLIC_KEY: ${{ vars.MAC_SPARKLE_PUBLIC_KEY }}

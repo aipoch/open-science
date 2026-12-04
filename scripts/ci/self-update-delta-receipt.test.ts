@@ -13,14 +13,14 @@ import {
 } from './self-update-delta-receipt.mjs'
 
 const source = {
-  version: '1.3.99',
-  build: '1.3.99',
+  version: '7.2.3',
+  build: '7.2.3',
   sha256: 'a'.repeat(64),
   cdHash: 'b'.repeat(40)
 }
 const target = {
-  version: '1.4.1',
-  build: '1.4.1',
+  version: '7.3.0',
+  build: '7.3.0',
   sha256: 'c'.repeat(64),
   cdHash: 'd'.repeat(40)
 }

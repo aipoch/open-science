@@ -16,16 +16,10 @@ export const signingEnvironment = 'macos-self-update-acceptance'
 export const repository = 'aipoch/open-science'
 export const bundleIdentifier = 'com.aipoch.open-science'
 export const teamIdentifier = '87G9WFU9H3'
-export const sourceVersion = '1.3.99'
-export const targetVersion = '1.4.1'
 export const feedOrigin = 'http://127.0.0.1:49187'
 export const releaseOrigin = 'https://statics.aipoch.com/open-science/app/stable'
 export const acceptanceManifest = `${feedOrigin}/version.json`
 const releaseManifest = `${releaseOrigin}/version.json`
-const targetHashes = {
-  arm64: 'e0fa66462606d0d3ef3341aefdadd7452e2882fed49feb6638076fd58240aa45',
-  x64: 'ca1407c82fa7933d390ad89c00be015210313cf658f7422f652fc39ee1b4f724'
-}
 const runners = { arm64: 'macos-26', x64: 'macos-26-intel' }
 const paths = ['zip', 'prepared_delta']
 const scenarios = [
@@ -48,6 +42,7 @@ const implemented = new Set([
 ])
 const shaPattern = /^[0-9a-f]{40}$/
 const hashPattern = /^[0-9a-f]{64}$/
+const stableVersionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 const numberPattern = /^[1-9]\d*$/
 const fnv1a64Pattern = /^[0-9a-f]{16}$/
 const sha512Pattern = /^[A-Za-z0-9+/]{86}==$/
@@ -89,10 +84,45 @@ export function selectAcceptance(suite, architecture) {
   }
 }
 
-export function targetArchive(arch) {
+function readStableVersion(env, name) {
+  const version = env[name]
+  if (typeof version !== 'string' || !stableVersionPattern.test(version))
+    throw new Error(`${name} must be a canonical stable version (MAJOR.MINOR.PATCH)`)
+  const parts = version.split('.').map(Number)
+  // npm version and the updater's SemVer parser require safe integer components.
+  if (!parts.every(Number.isSafeInteger))
+    throw new Error(`${name} version components must be safe integers`)
+  return { version, parts }
+}
+
+function readTargetHash(env, name) {
+  const hash = env[name]
+  if (typeof hash !== 'string' || !hashPattern.test(hash))
+    throw new Error(`${name} must be a 64-character lowercase hexadecimal SHA-256 digest`)
+  return hash
+}
+
+export function readAcceptanceConfig(env = process.env) {
+  const source = readStableVersion(env, 'SELF_UPDATE_SOURCE_VERSION')
+  const target = readStableVersion(env, 'SELF_UPDATE_TARGET_VERSION')
+  const difference = target.parts.findIndex((part, index) => part !== source.parts[index])
+  if (difference < 0 || target.parts[difference] < source.parts[difference])
+    throw new Error('SELF_UPDATE_TARGET_VERSION must be higher than SELF_UPDATE_SOURCE_VERSION')
+  return {
+    sourceVersion: source.version,
+    targetVersion: target.version,
+    targetHashes: {
+      arm64: readTargetHash(env, 'SELF_UPDATE_TARGET_SHA256_ARM64'),
+      x64: readTargetHash(env, 'SELF_UPDATE_TARGET_SHA256_X64')
+    }
+  }
+}
+
+export function targetArchive(arch, { targetVersion, targetHashes }) {
   if (!Object.hasOwn(targetHashes, arch)) throw new Error('Unknown target architecture')
   const name = `aipoch-open-science-${targetVersion}-mac-${arch}.zip`
   return {
+    arch,
     name,
     version: targetVersion,
     sha256: targetHashes[arch],
@@ -206,6 +236,7 @@ function authorizeHead() {
 }
 
 function plan() {
+  const { sourceVersion, targetVersion } = readAcceptanceConfig()
   const selection = selectAcceptance(process.env.SUITE, process.env.ARCHITECTURE)
   const rows = selection.rows.filter(({ implemented }) => implemented)
   if (!rows.length) throw new Error('No acceptance cases implemented for this selection')
@@ -215,11 +246,14 @@ function plan() {
   appendFileSync(process.env.GITHUB_OUTPUT, `sha=${sha}\nmatrix=${JSON.stringify(matrix)}\n`)
   appendFileSync(
     process.env.GITHUB_STEP_SUMMARY,
-    `PR #${pr} at \`${sha}\`\n\n${rows.length} of ${selection.rows.length} selected rows implemented.\n`
+    `PR #${pr} at \`${sha}\`\n\n` +
+      `Upgrade from \`${sourceVersion}\` to \`${targetVersion}\`.\n\n` +
+      `${rows.length} of ${selection.rows.length} selected rows implemented.\n`
   )
 }
 
 function prepareSource(sha, output) {
+  const { version: sourceVersion } = readStableVersion(process.env, 'SELF_UPDATE_SOURCE_VERSION')
   if (
     !shaPattern.test(sha) ||
     sha !== process.env.GITHUB_SHA ||
@@ -303,12 +337,12 @@ function validFeedRequests(requests) {
   )
 }
 
-function verifiesBundleChange(report, row, target) {
+function verifiesBundleChange(report, row, target, sourceVersion) {
   const { installation, source, final, bundleSnapshot } = report
   const updated = row.expected === 'installed'
   return (
     signedIdentity(source, { version: sourceVersion, arch: row.arch }) &&
-    signedIdentity(report.target, { ...target, arch: row.arch }) &&
+    signedIdentity(report.target, target) &&
     source.cdHash !== report.target.cdHash &&
     source.sha256 !== report.target.sha256 &&
     Number.isSafeInteger(report.target.size) &&
@@ -323,7 +357,7 @@ function verifiesBundleChange(report, row, target) {
     final?.installation === installation &&
     final.resources === posix.join(installation, 'Contents/Resources') &&
     final.executable === source.executable &&
-    final.version === (updated ? targetVersion : sourceVersion) &&
+    final.version === (updated ? target.version : sourceVersion) &&
     final.cdHash === (updated ? report.target.cdHash : source.cdHash) &&
     final.signatureVerified === true &&
     final.backendReady === true &&
@@ -429,7 +463,7 @@ function verifiesInstaller(report, format) {
   )
 }
 
-function verifiesDelta(report, row, run) {
+function verifiesDelta(report, row, run, target, sourceVersion) {
   try {
     verifyDeltaEvidence(report.delta, {
       arch: row.arch,
@@ -440,8 +474,8 @@ function verifiesDelta(report, row, run) {
   } catch {
     return false
   }
-  const { path: patchPath, zipPath } = deltaArtifact(row.arch, sourceVersion, targetVersion)
-  const zipPaths = ['/' + targetArchive(row.arch).name, zipPath]
+  const { path: patchPath, zipPath } = deltaArtifact(row.arch, sourceVersion, target.version)
+  const zipPaths = ['/' + target.name, zipPath]
   const patch = report.feedRequests.findIndex(
     ({ path, status, bytes }) => path === patchPath && status === 200 && bytes === report.delta.size
   )
@@ -466,7 +500,7 @@ function verifiesDelta(report, row, run) {
       report.prepared.exchanged !== true &&
       report.installFailure?.state === 'error' &&
       report.installFailure.current === sourceVersion &&
-      report.installFailure.latest === targetVersion &&
+      report.installFailure.latest === target.version &&
       typeof report.installFailure.error === 'string' &&
       /\b503\b/.test(report.installFailure.error) &&
       report.fallbackAttempted === true &&
@@ -490,8 +524,9 @@ function verifiesDelta(report, row, run) {
   )
 }
 
-export function acceptanceErrors(selection, reports, run) {
+export function acceptanceErrors(selection, reports, run, config) {
   const { rows } = selection
+  const { sourceVersion, targetVersion } = config
   const issues = []
   if (
     typeof run.sha !== 'string' ||
@@ -517,7 +552,7 @@ export function acceptanceErrors(selection, reports, run) {
       continue
     }
     const report = matches[0]
-    const target = targetArchive(row.arch)
+    const target = targetArchive(row.arch, config)
     if (
       !Object.entries(run).every(([key, value]) => report[key] === value) ||
       report.scenario !== row.id ||
@@ -527,7 +562,7 @@ export function acceptanceErrors(selection, reports, run) {
       report.trigger !== row.trigger ||
       report.result !== row.expected ||
       report.fallback !== false ||
-      !verifiesBundleChange(report, row, target) ||
+      !verifiesBundleChange(report, row, target, sourceVersion) ||
       !validFeedRequests(report.feedRequests) ||
       !report.feedRequests.some(
         ({ path, status }) => path === '/latest-mac.yml' && status === 200
@@ -543,7 +578,9 @@ export function acceptanceErrors(selection, reports, run) {
         !(row.path === 'zip' && row.expected === 'candidate_rejected') &&
         report.observedTrigger !== 'manual_apply') ||
       !verifiesScenario(report, row) ||
-      !(row.path === 'zip' ? verifiesZIP(report, row, target) : verifiesDelta(report, row, run))
+      !(row.path === 'zip'
+        ? verifiesZIP(report, row, target)
+        : verifiesDelta(report, row, run, target, sourceVersion))
     ) {
       issues.push(`${row.key}: report does not prove ${row.expected}`)
       continue
@@ -589,6 +626,7 @@ export function readAcceptanceReports(directory, runAttempt) {
 }
 
 function summarize(directory, testResult) {
+  const config = readAcceptanceConfig()
   const selection = selectAcceptance(process.env.SUITE, process.env.ARCHITECTURE)
   const run = {
     sha: process.env.GITHUB_SHA,
@@ -596,7 +634,7 @@ function summarize(directory, testResult) {
     runAttempt: process.env.GITHUB_RUN_ATTEMPT
   }
   const { reports, issues } = readAcceptanceReports(directory, run.runAttempt)
-  issues.push(...acceptanceErrors(selection, reports, run))
+  issues.push(...acceptanceErrors(selection, reports, run, config))
   if (testResult !== 'success') issues.push(`Acceptance jobs: ${testResult}`)
   let pullRequest
   try {

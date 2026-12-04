@@ -260,21 +260,70 @@ describe('release and scheduled workflow topology', () => {
       const document = workflow(name)
       expect(document.permissions?.['id-token']).toBeUndefined()
       for (const job of Object.values(document.jobs)) {
-        if (job.uses === './.github/workflows/self-update-acceptance.yml') {
-          expect(name).toBe('notarize-dryrun.yml')
-          expect(job.permissions).toEqual({
-            contents: 'read',
-            actions: 'read',
-            'pull-requests': 'read',
-            'id-token': 'write'
-          })
-        } else if (callees.has(job.uses ?? '')) {
+        if (callees.has(job.uses ?? '')) {
           expect(job.permissions).toEqual({ contents: 'read', 'id-token': 'write' })
         } else {
           expect(job.permissions?.['id-token']).toBeUndefined()
         }
       }
     }
+  })
+
+  it('passes the signed self-update dispatch inputs to the plan and all consumers', () => {
+    const acceptance = workflow('self-update-acceptance.yml')
+    const delta = workflow('self-update-acceptance-delta.yml')
+    const build = workflow('build.yml')
+    const releaseInputs = [
+      'source_version',
+      'target_version',
+      'target_sha256_arm64',
+      'target_sha256_x64'
+    ]
+    const environment = {
+      SELF_UPDATE_SOURCE_VERSION: '${{ inputs.source_version }}',
+      SELF_UPDATE_TARGET_VERSION: '${{ inputs.target_version }}',
+      SELF_UPDATE_TARGET_SHA256_ARM64: '${{ inputs.target_sha256_arm64 }}',
+      SELF_UPDATE_TARGET_SHA256_X64: '${{ inputs.target_sha256_x64 }}'
+    }
+
+    expect(Object.keys(acceptance.on ?? {})).toEqual(['workflow_dispatch'])
+    expect(acceptance.on?.workflow_dispatch).toMatchObject({
+      inputs: {
+        signed: { type: 'boolean', default: false },
+        ...Object.fromEntries(
+          releaseInputs.map((name) => [name, { type: 'string', required: false }])
+        )
+      }
+    })
+    expect(acceptance.jobs.quick.if).toBeUndefined()
+    expect(acceptance.jobs.plan).toMatchObject({ if: 'inputs.signed', needs: 'quick' })
+    expect(
+      step(acceptance.jobs.plan, 'Require reviewed same-repository PR head').env
+    ).toMatchObject(environment)
+    expect(acceptance.jobs.build).toMatchObject({
+      needs: 'plan',
+      with: { acceptance_source_version: '${{ inputs.source_version }}' }
+    })
+    expect(
+      step(build.jobs.build, 'Prepare reviewed self-update acceptance version and feed').env
+    ).toMatchObject({ SELF_UPDATE_SOURCE_VERSION: '${{ inputs.acceptance_source_version }}' })
+    expect(acceptance.jobs['prepared-delta'].with).toMatchObject(
+      Object.fromEntries(releaseInputs.map((name) => [name, `\${{ inputs.${name} }}`]))
+    )
+    expect(delta.on?.workflow_call).toMatchObject({
+      inputs: Object.fromEntries(
+        releaseInputs.map((name) => [name, { type: 'string', required: true }])
+      )
+    })
+    expect(
+      step(delta.jobs.generate, 'Rebuild and verify the official target before signing').env
+    ).toMatchObject(environment)
+    expect(step(acceptance.jobs.acceptance, 'Exercise packaged updater').env).toMatchObject(
+      environment
+    )
+    expect(step(acceptance.jobs.report, 'Require every selected result').env).toMatchObject(
+      environment
+    )
   })
 
   it('blocks Windows builds including package dry-runs on real receipt publication and submission recovery', () => {
@@ -1484,13 +1533,7 @@ describe('build verification throughput', () => {
       operation: '${{ inputs.operation }}'
     })
     expect(dryRun.jobs.notarize.if).toContain("needs.build.result == 'skipped'")
-    expect(Object.keys(dryRun.jobs)).toEqual(['self-update', 'validate', 'build', 'notarize'])
-    expect(dryRun.jobs['self-update'].if).toBe(
-      "inputs.operation == 'self-update-quick' || inputs.operation == 'self-update-signed'"
-    )
-    expect(dryRun.jobs.validate.if).toBe(
-      "inputs.operation != 'self-update-quick' && inputs.operation != 'self-update-signed'"
-    )
+    expect(Object.keys(dryRun.jobs)).toEqual(['validate', 'build', 'notarize'])
     const job = workflow('notarize-mac.yml').jobs.notarize
     expect(step(job, 'Download signed mac artifact (from this run)').with).toMatchObject({
       'run-id': '${{ inputs.source_run || github.run_id }}',

@@ -50,6 +50,10 @@ on:
         description: Reviewed self-update acceptance SHA. Locks the build to signed macOS artifacts.
         type: string
         default: ''
+      acceptance_source_version:
+        description: Stable source version for the signed macOS acceptance build.
+        type: string
+        default: ''
       acceptance_prepared_delta:
         description: Embed the acceptance-only Sparkle public key in the signed source.
         type: boolean
@@ -411,6 +415,7 @@ jobs:
         if: inputs.acceptance_sha != ''
         env:
           ACCEPTANCE_SHA: ${{ inputs.acceptance_sha }}
+          SELF_UPDATE_SOURCE_VERSION: ${{ inputs.acceptance_source_version }}
         run: node scripts/ci/self-update-acceptance.mjs prepare-source "$ACCEPTANCE_SHA" acceptance-source
 
       # Installers do not carry a managed-runtime bundle. Stable/nightly builds therefore fail closed

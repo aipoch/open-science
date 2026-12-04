@@ -21,9 +21,9 @@ import { deltaArtifact } from './self-update-delta-receipt.mjs'
 import {
   bundleIdentifier,
   feedOrigin,
+  readAcceptanceConfig,
   releaseOrigin,
   selectAcceptance,
-  sourceVersion,
   targetArchive,
   teamIdentifier
 } from './self-update-acceptance.mjs'
@@ -104,8 +104,7 @@ export async function extractArchive(archive, directory) {
   return realpath(join(directory, entries[0].name))
 }
 
-export async function downloadTarget(arch, directory) {
-  const target = targetArchive(arch)
+export async function downloadTarget(target, directory) {
   const archive = join(directory, target.name)
   run(
     '/usr/bin/curl',
@@ -131,14 +130,13 @@ export async function downloadTarget(arch, directory) {
   return { ...target, archive, size: (await stat(archive)).size }
 }
 
-export async function verifyTarget(arch, archive, directory) {
-  const target = targetArchive(arch)
+export async function verifyTarget(target, archive, directory) {
   const sha256 = artifactHash(archive, 'sha256')
   if (sha256 !== target.sha256)
     throw new Error('Official target ZIP does not match the pinned digest')
   const bundle = await extractArchive(archive, directory)
   return {
-    ...inspectMacBundle(bundle, target.version, arch),
+    ...inspectMacBundle(bundle, target.version, target.arch),
     bundle,
     sha256,
     sha512: artifactHash(archive, 'sha512', 'base64'),
@@ -222,6 +220,9 @@ async function runCase(rowKey, artifactDir, provenanceDir, installRoot, evidence
   const row = selectAcceptance('pr', 'all').rows.find(({ key }) => key === rowKey)
   if (!row?.implemented) throw new Error('No matching macOS acceptance implementation')
   const { arch } = row
+  const config = readAcceptanceConfig()
+  const { sourceVersion } = config
+  const targetSpec = targetArchive(arch, config)
   requireNative(arch)
   await mkdir(evidenceDir, { recursive: true })
   const resultPath = join(evidenceDir, 'result.json')
@@ -261,8 +262,8 @@ async function runCase(rowKey, artifactDir, provenanceDir, installRoot, evidence
     )
       throw new Error('Signed source package does not use the isolated update feed')
 
-    const target = await downloadTarget(arch, installRoot)
-    result.target = await verifyTarget(arch, target.archive, join(installRoot, 'target'))
+    const target = await downloadTarget(targetSpec, installRoot)
+    result.target = await verifyTarget(targetSpec, target.archive, join(installRoot, 'target'))
     result.bundleSnapshot.target = await snapshotBundle(result.target.bundle)
 
     let scenarioEnvironment = {}
@@ -417,7 +418,8 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   if (action === 'run') await runCase(...args)
   else if (action === 'verify-target') {
     const [arch, archive, directory] = args
+    const target = targetArchive(arch, readAcceptanceConfig())
     requireNative(arch)
-    console.log(JSON.stringify(await verifyTarget(arch, archive, directory), null, 2))
+    console.log(JSON.stringify(await verifyTarget(target, archive, directory), null, 2))
   } else throw new Error('Unknown macOS acceptance command')
 }
