@@ -50,6 +50,10 @@ on:
         description: Reviewed self-update acceptance SHA. Locks the build to signed macOS artifacts.
         type: string
         default: ''
+      acceptance_prepared_delta:
+        description: Embed the acceptance-only Sparkle public key in the signed source.
+        type: boolean
+        default: false
     secrets:
       ACCEPTANCE_MAC_CSC_LINK:
         required: false
@@ -314,7 +318,7 @@ jobs:
           echo "matrix={\"include\":$include}" >> "$GITHUB_OUTPUT"
 
       - name: Validate acceptance build inputs
-        if: inputs.acceptance_sha != ''
+        if: inputs.acceptance_sha != '' || inputs.acceptance_prepared_delta
         shell: bash
         env:
           ACCEPTANCE_SHA: ${{ inputs.acceptance_sha }}
@@ -639,6 +643,9 @@ jobs:
           # Stable macOS jobs consume the explicitly prepared keychain without exposing CSC_LINK to
           # electron-builder. Azure's PowerShell module uses the preceding Azure CLI OIDC login.
           STABLE_SPARKLE_KEY: ${{ vars.MAC_SPARKLE_PUBLIC_KEY }}
+          ACCEPTANCE_SHA: ${{ inputs.acceptance_sha }}
+          ACCEPTANCE_PREPARED_DELTA: ${{ inputs.acceptance_prepared_delta }}
+          ACCEPTANCE_SPARKLE_KEY: ${{ vars.ACCEPTANCE_MAC_SPARKLE_PUBLIC_KEY }}
           CSC_KEYCHAIN: ${{ steps.mac_signing.outputs.keychain }}
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
           AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
@@ -681,7 +688,19 @@ jobs:
             )
           fi
           if [ "${{ steps.mac_signing.outputs.enabled }}" = "true" ]; then
-            export MAC_SPARKLE_PUBLIC_KEY="$STABLE_SPARKLE_KEY"
+            MAC_SPARKLE_PUBLIC_KEY="$STABLE_SPARKLE_KEY"
+            if [ -n "$ACCEPTANCE_SHA" ]; then
+              MAC_SPARKLE_PUBLIC_KEY=""
+              if [ "$ACCEPTANCE_PREPARED_DELTA" = "true" ]; then
+                if ! [[ "$ACCEPTANCE_SPARKLE_KEY" =~ ^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$ &&
+                  "$ACCEPTANCE_SPARKLE_KEY" != "$STABLE_SPARKLE_KEY" ]]; then
+                  echo "::error::Prepared delta acceptance requires its own Sparkle public key."
+                  exit 1
+                fi
+                MAC_SPARKLE_PUBLIC_KEY="$ACCEPTANCE_SPARKLE_KEY"
+              fi
+            fi
+            export MAC_SPARKLE_PUBLIC_KEY
             if [ -n "$MAC_SPARKLE_PUBLIC_KEY" ]; then
               export MAC_SPARKLE_SDK="$RUNNER_TEMP/sparkle-sdk"
               bash build/mac-sparkle/sdk.sh "$MAC_SPARKLE_SDK"
