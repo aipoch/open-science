@@ -934,7 +934,14 @@ test('commits supplemental files and Markdown only after confirming the package 
   )
   const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
   await expect(dialog).toBeVisible()
-  const attachments = dialog.getByRole('button', { name: /^Attachments \(optional\)/ })
+  const attachments = dialog.getByRole('button', { name: 'Attachments', exact: true })
+  const attachmentsHelp = dialog.getByRole('button', { name: 'Help for Attachments' })
+  const attachmentsPurpose =
+    'These supplemental files and resources were shared with the research package to help you review the methods and results.'
+  const attachmentsWithNote = `${attachmentsPurpose} Open attachment.md for notes on what is included and how to use it.`
+  await attachmentsHelp.hover({ timeout: 5000 })
+  await expect(page.getByRole('tooltip')).toHaveText(attachmentsPurpose)
+  await attachmentsHelp.click()
   const editor = dialog.getByRole('textbox', { name: 'attachment.md', exact: true })
   const upload = dialog.getByRole('button', { name: 'Upload files', exact: true })
   const source = dialog.getByRole('radio', { name: 'Source', exact: true })
@@ -1042,9 +1049,14 @@ test('commits supplemental files and Markdown only after confirming the package 
   await noteChooser.setFiles(notePath)
   await expect(editor).toHaveValue('Supplemental methods')
   await dialog.getByRole('button', { name: 'Help for attachment.md' }).hover()
-  await expect(page.getByRole('tooltip')).toHaveText(
-    'Use attachment.md to explain what is included and how to use it. Readers can open it above the imported conversation.'
+  await expect(page.getByRole('tooltip')).toContainText(
+    'It opens automatically in the preview sidebar when readers open the imported conversation.'
   )
+  await expect(page.getByRole('tooltip')).toContainText(
+    'For images and other linked resources, prefer full HTTPS URLs that readers can access. Local and relative paths may not work after import.'
+  )
+  await attachmentsHelp.hover()
+  await expect(page.getByRole('tooltip')).toHaveText(attachmentsWithNote)
   await preview.click()
   await expect(preview).toBeChecked()
   await expect(dialog.getByRole('region', { name: 'Preview' })).toContainText(
@@ -1250,10 +1262,25 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(moveCategory).toBeHidden()
   await category.click()
   await expect(moveCategory).toBeVisible()
+  const exportBounds = (await dialog.boundingBox())!
+  const categoryOptions = page.getByRole('listbox')
+  const selectedCategory = categoryOptions.getByRole('option', {
+    name: 'Measurements',
+    exact: true,
+    selected: true
+  })
+  const discardDraft = page.getByRole('alertdialog', { name: 'Discard changes?' })
+  for (const x of [exportBounds.x + exportBounds.width * 0.7, exportBounds.x / 2]) {
+    await moveCategory.click()
+    await expect(selectedCategory).toBeFocused()
+    await selectedCategory.hover()
+    await page.mouse.click(x, exportBounds.y + exportBounds.height * 0.8)
+    await expect(categoryOptions).toBeHidden()
+    await expect(discardDraft).toBeHidden()
+    await expect(editor).toHaveValue('Supplemental methods')
+  }
   await moveCategory.click()
-  await expect(
-    page.getByRole('option', { name: 'Measurements', exact: true, selected: true })
-  ).toBeVisible()
+  await expect(selectedCategory).toBeVisible()
   await page.getByRole('option', { name: 'Uncategorized', exact: true }).click()
   await expect(moveCategory).toHaveCount(0)
   await expect(fileName).toBeVisible()
@@ -1277,7 +1304,6 @@ test('commits supplemental files and Markdown only after confirming the package 
     .locator('[data-package-footer]')
     .getByRole('button', { name: 'Cancel', exact: true })
   await cancelExport.click()
-  const discardDraft = page.getByRole('alertdialog', { name: 'Discard changes?' })
   await expect(discardDraft).toBeVisible()
   const keepEditing = discardDraft.getByRole('button', { name: 'Keep editing' })
   await expect(keepEditing).toBeFocused()
@@ -1326,15 +1352,15 @@ test('commits supplemental files and Markdown only after confirming the package 
   }, projectId)
   const importing = page.getByRole('dialog', { name: 'Import Session package', exact: true })
   await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
+  await expect(
+    page.locator('#right-panel').getByText('Supplemental methods', { exact: true })
+  ).toBeVisible()
 
   const toggle = banner.getByRole('button', { name: 'Science package attachments', exact: true })
   const noteFile = banner.getByRole('button', { name: 'attachment.md', exact: true })
   await expect(toggle).toHaveAttribute('aria-expanded', 'true')
   const list = banner.locator(`[id="${await toggle.getAttribute('aria-controls')}"]`)
-  const attachmentDescription = list.getByText(
-    'These supplemental files and resources were shared with the research package to help you review the methods and results. Open attachment.md for notes on what is included and how to use it.',
-    { exact: true }
-  )
+  const attachmentDescription = list.getByText(attachmentsWithNote, { exact: true })
   await expect(attachmentDescription).toBeVisible()
   await expect(banner.locator(':scope > div')).toHaveCSS('border-top-width', '0px', {
     timeout: 5000
@@ -1408,7 +1434,7 @@ test('waits for native folder enumeration and keeps nested files in the highligh
     { projectId, sessionId }
   )
   const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
-  await dialog.getByRole('button', { name: /^Attachments \(optional\)/ }).click()
+  await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
   await dialog.locator('input[type=file][multiple]').setInputFiles({
     name: 'notes.txt',
     mimeType: 'text/plain',
@@ -1651,7 +1677,7 @@ test('validates local resources and exports selected session resources flat', as
   )
 
   const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
-  const attachments = dialog.getByRole('button', { name: 'Attachments (optional)', exact: true })
+  const attachments = dialog.getByRole('button', { name: 'Attachments', exact: true })
   const customize = dialog.getByRole('button', { name: 'Customize contents', exact: true })
   const sectionWidth = await attachments.evaluate((button) => button.clientWidth)
   expect(await customize.evaluate((button) => button.clientWidth)).toBe(sectionWidth)
@@ -1711,7 +1737,7 @@ test('validates local resources and exports selected session resources flat', as
     const button = dialog.getByRole('button', { name, exact: true })
     expect(await button.evaluate((element) => element.getBoundingClientRect().height)).toBe(28)
   }
-  const tabs = dialog.getByRole('tablist', { name: 'Attachments (optional)' })
+  const tabs = dialog.getByRole('tablist', { name: 'Attachments' })
   const filesTab = tabs.getByRole('tab', { name: 'Files', exact: true })
   const skillsTab = tabs.getByRole('tab', { name: 'Skills', exact: true })
   const tabListBounds = (await tabs.boundingBox())!
@@ -1954,7 +1980,7 @@ test('validates local resources and exports selected session resources flat', as
       },
       { projectId, sessionId }
     )
-    await dialog.getByRole('button', { name: 'Attachments (optional)', exact: true }).click()
+    await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
   }
   await app.configureSessionPackageDialogs({ cancelSave: true })
   await beginExport()
@@ -2086,7 +2112,7 @@ test('allows exporting 50 ordinary attachments while rejecting a new description
     { projectId, sessionId }
   )
   const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
-  await dialog.getByRole('button', { name: 'Attachments (optional)', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
   const editor = dialog.getByRole('textbox', { name: 'attachment.md', exact: true })
   await editor.fill('Description exceeds capacity')
   await expect(dialog.getByText('Remove a file before adding attachment.md.')).toBeVisible()
@@ -2122,7 +2148,7 @@ test('pages through a large pending Markdown attachment and preserves the bytes 
     { projectId, sessionId }
   )
   const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
-  await dialog.getByRole('button', { name: /^Attachments \(optional\)/ }).click()
+  await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
   const pageBytes = 64 * 1024
   const original = 'a'.repeat(pageBytes - 1) + '界' + 'b'.repeat(600000)
   const noteChooserPromise = page.waitForEvent('filechooser')

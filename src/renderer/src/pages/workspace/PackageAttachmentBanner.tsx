@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, Folder, Link2, Paperclip, Plug, ScrollText, Users } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { packageAttachmentDescription } from '@/lib/package-attachment-description'
 import {
   packageResourceKey,
   type PackageAttachmentIndex
@@ -240,10 +241,7 @@ export function PackageAttachmentBanner({
           }
         >
           <p className="px-2.5 pb-2 text-xs leading-5 text-muted-foreground">
-            {t(
-              'These supplemental files and resources were shared with the research package to help you review the methods and results.'
-            )}
-            {note && ` ${t('Open attachment.md for notes on what is included and how to use it.')}`}
+            {packageAttachmentDescription(t, Boolean(note))}
           </p>
           <ul className="space-y-2">
             {note && renderFile(note)}

@@ -11,6 +11,8 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger
 } from './dropdown-menu'
+import { Select, SelectContent, SelectItem, SelectTrigger } from './select'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './tooltip'
 
 if (!Element.prototype.hasPointerCapture) {
   Element.prototype.hasPointerCapture = (): boolean => false
@@ -73,6 +75,43 @@ it.each([false, true])(
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   }
 )
+
+it('dismisses only a select when its trigger also opens a tooltip', async () => {
+  render(
+    <Dialog.Root defaultOpen>
+      <Dialog.Portal>
+        <Dialog.Overlay data-testid="overlay" />
+        <Dialog.Content>
+          <Dialog.Title>Export package</Dialog.Title>
+          <Dialog.Description>Review attachments</Dialog.Description>
+          <Select defaultValue="data">
+            <TooltipProvider>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <SelectTrigger aria-label="Move to category" />
+                </TooltipTrigger>
+                <TooltipContent>Move to category</TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+            <SelectContent>
+              <SelectItem value="data">Data</SelectItem>
+            </SelectContent>
+          </Select>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  )
+  fireEvent.click(screen.getByRole('combobox', { name: 'Move to category' }))
+  await screen.findByRole('listbox')
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  })
+  await outsideGesture()
+  await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+  expect(screen.queryByRole('dialog')).not.toBeNull()
+  await outsideGesture()
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+})
 
 it('preserves option selection and dismisses one layer at a time with Escape and focus return', async () => {
   renderDialog()

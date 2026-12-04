@@ -12,7 +12,8 @@
     "src/renderer/src/components/SessionPackageImportMenu.tsx",
     "src/renderer/src/components/session-package-import-menu-model.test.ts",
     "src/renderer/src/components/session-package-import-menu-model.ts",
-    "src/renderer/src/components/PackageWebOmissions.tsx"
+    "src/renderer/src/components/PackageWebOmissions.tsx",
+    "src/renderer/src/lib/package-attachment-description.ts"
   ],
   "interfacePaths": [
     "src/renderer/src/components/PackageFileSelection.tsx",
@@ -21,9 +22,10 @@
     "src/renderer/src/components/ProjectPackageDropZone.tsx",
     "src/renderer/src/components/SessionPackageImportError.tsx",
     "src/renderer/src/components/SessionPackageImportMenu.tsx",
-    "src/renderer/src/components/session-package-import-menu-model.ts"
+    "src/renderer/src/components/session-package-import-menu-model.ts",
+    "src/renderer/src/lib/package-attachment-description.ts"
   ],
-  "consumerModules": [],
+  "consumerModules": ["workspace_conversation"],
   "testFiles": {
     "owner": [
       "src/renderer/src/components/PackageImportSelection.test.tsx",

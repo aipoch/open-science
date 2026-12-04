@@ -294,7 +294,7 @@ it('keeps the attachment editor independent of file customization and preserves 
   usePackageOperationStore.getState().receive(operation)
   await act(async () => root.render(<SessionPackageOperation />))
 
-  const attachments = getByRole(document.body, 'button', { name: /Attachments \(optional\)/ })
+  const attachments = getByRole(document.body, 'button', { name: 'Attachments' })
   const editor = (): HTMLTextAreaElement =>
     getByRole(document.body, 'textbox', { name: 'attachment.md' }) as HTMLTextAreaElement
   expect(attachments.getAttribute('aria-expanded')).toBe('false')
