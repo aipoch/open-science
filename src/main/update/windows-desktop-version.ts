@@ -15,6 +15,8 @@ const preparedName = 'open-science-prepared'
 const log = createLogger('windows-prepared-update')
 type Prepared = { version: string; sha512: string; executable: string; fileName: string }
 
+export const WINDOWS_AUTOMATIC_INSTALL_ARGUMENTS = '--updated /currentuser'
+
 // Keep published payloads outside the SDK's replaceable pending/ tree. A short cache key
 // leaves room for nested Windows paths; the receipt still verifies the full SHA-512.
 export function preparedWindowsUpdateId(executable: string, sha512: string): string {
@@ -284,7 +286,8 @@ export async function readWindowsInstallerRetry(
 }
 
 // The installer keeps ownership of shortcut/registry publication, recovery and the next delta
-// basis. Start the original executable after NSIS exits, forwarding this cold launch's exact argv.
+// basis. Start the original executable after the visible NSIS flow exits, forwarding this cold
+// launch's exact argv.
 // Claim the receipt once, so even a failed installer cannot put the user in a relaunch loop.
 const install = String.raw`
 $target = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:OPEN_SCIENCE_UPDATE_SOURCE))
@@ -297,7 +300,7 @@ $stage = [IO.Path]::GetDirectoryName($env:OPEN_SCIENCE_UPDATE_ACK)
 [IO.File]::WriteAllText($env:OPEN_SCIENCE_UPDATE_ACK, '')
 if (!$parent.WaitForExit(30000)) { throw 'Desktop did not exit' }
 try {
-  $setup = Start-Process -FilePath $file -ArgumentList '/S --updated /currentuser' -Wait -PassThru
+  $setup = Start-Process -FilePath $file -ArgumentList '${WINDOWS_AUTOMATIC_INSTALL_ARGUMENTS}' -Wait -PassThru
 } finally {
   Remove-Item Env:\OPEN_SCIENCE_PREPARED_ID -ErrorAction SilentlyContinue
   $next = [Diagnostics.ProcessStartInfo]::new($env:OPEN_SCIENCE_UPDATE_SOURCE, $env:OPEN_SCIENCE_UPDATE_ARGUMENTS)
@@ -369,7 +372,7 @@ $null = $parent.Handle
 if (!$parent.WaitForExit(30000)) { throw 'Desktop did not exit' }
 $installed = $false
 try {
-  $arguments = if ($env:OPEN_SCIENCE_UPDATE_OPERATION) { "--updated --force-run --open-science-update-operation=$env:OPEN_SCIENCE_UPDATE_OPERATION" } else { '/S --updated' }
+  $arguments = if ($env:OPEN_SCIENCE_UPDATE_OPERATION) { "--updated --force-run --open-science-update-operation=$env:OPEN_SCIENCE_UPDATE_OPERATION" } else { '${WINDOWS_AUTOMATIC_INSTALL_ARGUMENTS}' }
   $setup = Start-Process -FilePath $file -ArgumentList $arguments -PassThru
   $lock.Dispose()
   $setup.WaitForExit()
