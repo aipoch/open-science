@@ -55,6 +55,7 @@ class FakeWebSocket {
 }
 
 type WebApi = {
+  acp: Pick<Window['api']['acp'], 'steerFollowUp'>
   artifacts: Pick<Window['api']['artifacts'], 'openInBrowser'>
   getRuntimeVersions: Window['api']['getRuntimeVersions']
   storage: Window['api']['storage']
@@ -101,6 +102,21 @@ const chunkOperations = [
 
 // Exercise the installed public API: only HTTP completion and event liveness are controlled.
 const longRunningOperations = [
+  {
+    channel: 'acp:steer-follow-up',
+    result: { injected: true, transport: 'acp-steering', messageId: 'steering-message' },
+    invoke: (api: WebApi) =>
+      api.acp.steerFollowUp({
+        sessionId: 'session-1',
+        text: 'Change the analysis',
+        agentTarget: {
+          frameworkId: 'open-science-agent',
+          providerId: 'test',
+          model: 'test',
+          reasoningEffort: 'medium'
+        }
+      })
+  },
   {
     channel: 'settings:test-image-model',
     result: { ok: true },
@@ -549,6 +565,20 @@ describe('Web bootstrap event connection', () => {
       channel: 'projects:create',
       invoke: (api: WebApi) => api.projects.create({ name: 'Never finishes' })
     },
+    {
+      channel: 'acp:steer-follow-up',
+      invoke: (api: WebApi) =>
+        api.acp.steerFollowUp({
+          sessionId: 'session-1',
+          text: 'Change the analysis',
+          agentTarget: {
+            frameworkId: 'claude-code',
+            providerId: 'test',
+            model: 'test',
+            reasoningEffort: 'medium'
+          }
+        })
+    },
     ...chunkOperations
   ])('times out $channel after 30 seconds while connected', async ({ channel, invoke }) => {
     let rpcSignal: AbortSignal | undefined
@@ -730,6 +760,27 @@ describe('Web bootstrap event connection', () => {
       await vi.waitFor(() => expect(outcome).toBeInstanceOf(DOMException))
     }
   )
+
+  it('rejects built-in steering with an unconfirmed outcome when the Web response body is lost', async () => {
+    const channel = 'acp:steer-follow-up'
+    const bodyLost = new Response('', { status: 200 })
+    vi.spyOn(bodyLost, 'text').mockRejectedValue(new Error('response body lost'))
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === '/api/bootstrap')
+        return new Response(JSON.stringify({ ...bootstrapPayload, rpcChannels: [channel] }))
+      if (String(input) === `/rpc/${encodeURIComponent(channel)}`) return bodyLost
+      throw new Error(`Unexpected fetch: ${String(input)}`)
+    })
+    vi.stubGlobal('fetch', fetch)
+    const api = await loadBootstrap()
+    const socket = FakeWebSocket.instances[0]
+    socket.emit('open')
+    socket.emit('message', { data: readyFrame(0) })
+    await expect(
+      api.acp.steerFollowUp({ sessionId: 'session-1', text: 'Change the analysis' })
+    ).rejects.toMatchObject({ message: expect.stringContaining('could not be confirmed') })
+    expect(fetch.mock.calls.filter(([url]) => String(url).startsWith('/rpc/'))).toHaveLength(1)
+  })
 
   it('does not abort an ordinary mutation when its event connection disconnects', async () => {
     let rpcSignal: AbortSignal | undefined

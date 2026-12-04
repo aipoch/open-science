@@ -131,7 +131,8 @@ const editQueuedItem = (
   const queue = activeSessionQueue(owner, optionsRef.current.activeSession?.id)
   if (!queue) return
   const item = queue.items.find((candidate) => candidate.id === itemId)
-  if (!item?.snapshot || queueItemIsBusy(item)) return
+  if (!item?.snapshot || queueItemIsBusy(item) || item.error?.kind === 'delivery-unconfirmed')
+    return
   const {
     kind,
     sessionId,

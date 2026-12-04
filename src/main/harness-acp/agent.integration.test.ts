@@ -33,6 +33,8 @@ import {
   HARNESS_EPHEMERAL_SESSION,
   HARNESS_INSTRUCTIONS,
   HARNESS_OWNER,
+  HARNESS_STEERING_RECEIPT,
+  HARNESS_STEERING_TURN,
   HARNESS_TOOL_LESS,
   HARNESS_TRACE_ENABLED,
   HARNESS_TRACE_READINESS_METHOD,
@@ -53,6 +55,12 @@ import { ProtocolForwardingBridge } from '../settings/protocol-forwarding-bridge
 import { harnessTurnAdapter } from '../acp/harness-turn-adapter'
 import { AcpProviderPromptExecutor } from '../acp/provider-prompt-executor'
 import { toAcpRuntimeEvent } from '../acp/runtime-events'
+import {
+  ACP_STEERING_METHOD,
+  buildAcpSteeringParams,
+  retainInitializeCapabilities
+} from '../acp/native-follow-up'
+import { AcpNativeFollowUpWorkflow } from '../acp/native-follow-up-workflow'
 
 const cleanup: (() => Promise<unknown>)[] = []
 afterEach(async () => {
@@ -328,10 +336,11 @@ async function fixture(
   directory: string
   owner: ReturnType<typeof createHarnessAcpAgent>
   connection: acp.ClientConnection
-  initialization: { agentCapabilities?: { promptCapabilities?: { audio?: boolean } } }
+  initialization: acp.InitializeResponse
   updates: acp.SessionNotification[]
   approvals: acp.RequestPermissionRequest[]
   checkpointLockEvents: (typeof harnessCheckpointLockSchema)['_output'][]
+  observeSessionUpdates(observer: (notification: acp.SessionNotification) => void): void
 }> {
   const directory = existing ?? (await mkdtemp(join(tmpdir(), 'harness-acp-')))
   if (!existing) cleanup.push(() => rm(directory, { recursive: true, force: true }))
@@ -339,6 +348,7 @@ async function fixture(
   const updates: acp.SessionNotification[] = [],
     approvals: acp.RequestPermissionRequest[] = []
   const checkpointLockEvents: (typeof harnessCheckpointLockSchema)['_output'][] = []
+  let observeUpdate: ((notification: acp.SessionNotification) => void) | undefined
   const connection = acp
     .client({ name: 'host-test' })
     .onNotification(HARNESS_CHECKPOINT_LOCK_METHOD, harnessCheckpointLockSchema, (context) => {
@@ -346,6 +356,7 @@ async function fixture(
     })
     .onNotification(acp.methods.client.session.update, (context) => {
       updates.push(context.params)
+      observeUpdate?.(context.params)
     })
     .onRequest(acp.methods.client.session.requestPermission, async (context) => {
       expect(
@@ -395,7 +406,18 @@ async function fixture(
       }
     }
   })
-  return { directory, owner, connection, initialization, updates, approvals, checkpointLockEvents }
+  return {
+    directory,
+    owner,
+    connection,
+    initialization,
+    updates,
+    approvals,
+    checkpointLockEvents,
+    observeSessionUpdates(observer) {
+      observeUpdate = observer
+    }
+  }
 }
 
 it('does not advertise audio before the authenticated protocol is known', async () => {
@@ -416,6 +438,240 @@ const prompt = (
       { type: 'text', text, ...(traceEnabled ? { _meta: { [HARNESS_TRACE_ENABLED]: true } } : {}) }
     ]
   })
+
+const startSteerablePrompt = (
+  connection: acp.ClientConnection,
+  sessionId: string,
+  turnToken: string
+): Promise<acp.PromptResponse> =>
+  connection.agent.request(acp.methods.agent.session.prompt, {
+    sessionId,
+    prompt: [
+      { type: 'text', text: 'Start analysis', _meta: { [HARNESS_STEERING_TURN]: turnToken } }
+    ]
+  })
+
+const steerBuiltIn = (
+  connection: acp.ClientConnection,
+  sessionId: string,
+  turnToken: string
+): Promise<unknown> => {
+  const params = buildAcpSteeringParams(sessionId, [{ type: 'text', text: 'Change the analysis' }])
+  return connection.agent.request(ACP_STEERING_METHOD, {
+    ...params,
+    _meta: { ...params._meta, [HARNESS_STEERING_TURN]: turnToken }
+  })
+}
+
+it.each(['received', 'lost', 'only RPC lost', 'no model evidence'] as const)(
+  'routes native follow-up into the same streaming run with the outcome %s',
+  async (reply) => {
+    const managed = await mcpServer()
+    let first: ServerResponse | undefined
+    let second: ServerResponse | undefined
+    let modelTool = ''
+    const model = await modelServer((body, response) => {
+      if (!first) {
+        first = response
+        modelTool = body.tools!.find(({ function: tool }) => tool.name.endsWith('__append'))!
+          .function.name
+        response.write(
+          'data: {"choices":[{"index":0,"delta":{"content":"Baseline answer"},"finish_reason":null}]}\n\n'
+        )
+      } else {
+        second = response
+        response.write(': waiting\n\n')
+      }
+    })
+    const f = await fixture(model.endpoint)
+    const { sessionId } = await f.connection.agent.request(acp.methods.agent.session.new, {
+      cwd: f.directory,
+      mcpServers: [managed.config]
+    })
+    const store = createJournalAgentStore({ directory: join(f.directory, 'checkpoints') })
+    const turnToken = 'active-workspace-turn'
+    const transcript: string[] = []
+    const live = { turnToken, signal: new AbortController().signal }
+    const publishUserMessage = vi.fn(({ text }: { text: string }) => transcript.push(text))
+    let droppedReply: unknown
+    const connection =
+      reply !== 'lost' && reply !== 'only RPC lost'
+        ? f.connection
+        : ({
+            agent: {
+              async request(method: string, params: Record<string, unknown>) {
+                droppedReply = await f.connection.agent.request(method, params)
+                throw new Error('ACP connection closed before Main received the reply')
+              }
+            }
+          } as never)
+    const workflow = new AcpNativeFollowUpWorkflow({
+      connection: () => connection,
+      capabilities: () => retainInitializeCapabilities(f.initialization),
+      frameworkId: () => 'open-science-agent',
+      openCodeUsageApi: () => undefined,
+      activeProviderSessionId: () => sessionId,
+      hasLivePrompt: () => true,
+      hasPendingPermission: () => false,
+      livePrompt: () => live,
+      sessionCwd: () => f.directory,
+      publishUserMessage,
+      followUpTimeoutMs: 1
+    })
+    f.observeSessionUpdates((notification) => {
+      const { update } = notification
+      if (reply === 'lost' && update._meta?.[HARNESS_STEERING_RECEIPT]) return
+      if (workflow.acceptBuiltInReceipt('workspace-session', notification)) return
+      if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text')
+        transcript.push(update.content.text)
+    })
+    const running = startSteerablePrompt(f.connection, sessionId, turnToken)
+    await vi.waitFor(() => expect(transcript).toEqual(['Baseline answer']))
+    const text = 'Use the corrected analysis'
+    const submitted = workflow.steerFollowUp({
+      sessionId: 'workspace-session',
+      text,
+      parts: [{ type: 'text', text }]
+    })
+    await vi.waitFor(async () =>
+      expect((await store.load(sessionId))?.inbox).toMatchObject([
+        { runId: expect.any(String), content: [{ type: 'text', text }] }
+      ])
+    )
+    const runId = (await store.load(sessionId))!.run!.id
+    expect(publishUserMessage).not.toHaveBeenCalled()
+    finish(first!, '', modelTool)
+    await vi.waitFor(() => expect(second).toBeDefined())
+    expect(model.requests).toHaveLength(2)
+    expect(model.requests[1].messages.at(-1)).toMatchObject({ role: 'user', content: text })
+    expect((await store.load(sessionId))?.inbox).toHaveLength(1)
+    expect(publishUserMessage).not.toHaveBeenCalled()
+    expect(managed.calls).toEqual([])
+    expect(f.approvals).toEqual([])
+    if (reply === 'no model evidence') {
+      const failed = expect(running).rejects.toThrow()
+      second!.destroy()
+      expect(await submitted).toEqual({
+        injected: false,
+        reason: 'delivery-unconfirmed',
+        source: 'model'
+      })
+      await failed
+      const after = (await store.load(sessionId))!
+      expect(after.inbox).toEqual([])
+      expect(JSON.stringify(after.messages)).not.toContain(text)
+      expect(publishUserMessage).not.toHaveBeenCalled()
+      return
+    }
+    second!.write(
+      'data: {"choices":[{"index":0,"delta":{"content":"Corrected answer"},"finish_reason":null}]}\n\n'
+    )
+    if (reply === 'received' || reply === 'only RPC lost')
+      expect(await submitted).toMatchObject({ injected: true, transport: 'acp-steering' })
+    else {
+      expect(await submitted).toEqual({
+        injected: false,
+        reason: 'delivery-unconfirmed',
+        source: 'transport'
+      })
+    }
+    if (reply !== 'received') expect(droppedReply).toEqual({ outcome: 'injected' })
+    finish(second!, ' analysis complete')
+    expect((await running).stopReason).toBe('end_turn')
+    const after = (await store.load(sessionId))!
+    expect(after.requests.map((request) => request.runId)).toEqual([runId, runId])
+    expect(
+      after.messages.filter(
+        ({ role, content }) =>
+          role === 'user' && content[0]?.type === 'text' && content[0].text === text
+      )
+    ).toHaveLength(1)
+    expect(after.messages).toContainEqual(expect.objectContaining({ role: 'tool', isError: true }))
+    expect(after.inbox).toEqual([])
+    if (reply !== 'lost') {
+      expect(publishUserMessage).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ sessionId: 'workspace-session', text })
+      )
+      expect(transcript.slice(0, 3)).toEqual(['Baseline answer', text, 'Corrected answer'])
+    } else expect(publishUserMessage).not.toHaveBeenCalled()
+    expect(
+      f.updates.filter(
+        ({ update }) =>
+          update.sessionUpdate === 'user_message_chunk' &&
+          update._meta?.[HARNESS_STEERING_RECEIPT] === true
+      )
+    ).toHaveLength(1)
+    expect(await steerBuiltIn(f.connection, sessionId, turnToken)).toMatchObject({
+      outcome: 'promptRequired'
+    })
+  }
+)
+
+it('refuses built-in steering while a permission decision is pending', async () => {
+  const managed = await mcpServer()
+  const approve = Promise.withResolvers<boolean>()
+  const model = await modelServer((body, response) => {
+    if (body.messages.at(-1)?.role === 'tool') finish(response, 'Complete')
+    else
+      finish(
+        response,
+        '',
+        body.tools!.find(({ function: tool }) => tool.name.endsWith('__append'))!.function.name
+      )
+  })
+  const f = await fixture(model.endpoint, undefined, () => approve.promise)
+  const { sessionId } = await f.connection.agent.request(acp.methods.agent.session.new, {
+    cwd: f.directory,
+    mcpServers: [managed.config]
+  })
+  const running = startSteerablePrompt(f.connection, sessionId, 'permission-turn')
+  try {
+    await vi.waitFor(() => expect(f.approvals).toHaveLength(1))
+    expect(await steerBuiltIn(f.connection, sessionId, 'permission-turn')).toEqual({
+      outcome: 'promptRequired',
+      reason: 'pendingPermission'
+    })
+  } finally {
+    approve.resolve(true)
+  }
+  expect((await running).stopReason).toBe('end_turn')
+  expect(managed.calls).toEqual(['append'])
+  expect(JSON.stringify(model.requests)).not.toContain('Change the analysis')
+})
+
+it('refuses a late steer for a cancelled turn while a later turn is running', async () => {
+  let first: ServerResponse | undefined
+  let second: ServerResponse | undefined
+  const model = await modelServer((_body, response) => {
+    if (!first) first = response
+    else second = response
+    response.write(': waiting\n\n')
+  })
+  const f = await fixture(model.endpoint)
+  const { sessionId } = await f.connection.agent.request(acp.methods.agent.session.new, {
+    cwd: f.directory,
+    mcpServers: []
+  })
+  const running = startSteerablePrompt(f.connection, sessionId, 'original')
+  await vi.waitFor(() => expect(first).toBeDefined())
+  const submitted = steerBuiltIn(f.connection, sessionId, 'original')
+  const store = createJournalAgentStore({ directory: join(f.directory, 'checkpoints') })
+  await vi.waitFor(async () => expect((await store.load(sessionId))?.inbox).toHaveLength(1))
+  await f.connection.agent.notify(acp.methods.agent.session.cancel, { sessionId })
+  expect((await running).stopReason).toBe('cancelled')
+  expect(await submitted).toMatchObject({ outcome: 'promptRequired' })
+  expect((await store.load(sessionId))?.inbox).toEqual([])
+  const later = startSteerablePrompt(f.connection, sessionId, 'later')
+  await vi.waitFor(() => expect(second).toBeDefined())
+  expect(await steerBuiltIn(f.connection, sessionId, 'original')).toMatchObject({
+    outcome: 'promptRequired'
+  })
+  finish(second!, 'Complete')
+  expect((await later).stopReason).toBe('end_turn')
+  expect(model.requests).toHaveLength(2)
+  expect(JSON.stringify(model.requests)).not.toContain('Change the analysis')
+})
+
 it('reports an input budget stop and sends the same prompt with a larger window', async () => {
   const model = await modelServer()
   const f = await fixture(model.endpoint, undefined, true, 24_000)

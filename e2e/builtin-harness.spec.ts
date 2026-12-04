@@ -4,6 +4,7 @@ import { readFile, readdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { expect, type Locator } from '@playwright/test'
+import { createJournalAgentStore } from '@aipoch/agent-harness'
 import { test } from './fixtures/electron-app'
 import { createProject, openProjectSession, openRecentSession } from './certification/helpers'
 import { submitPromptViaUi } from './fixtures/conversation'
@@ -17,6 +18,100 @@ import {
 
 const initialPrompt =
   'Use the Notebook REPL tool repl_execute to execute exactly eval("console.log(\'HARNESS_TOOL_OK\')"). Do not use any other tool. After successful execution, reply exactly HARNESS_TURN_OK.'
+
+test('Composer Send now steers the same built-in run and records the instruction once', async ({
+  app
+}) => {
+  const initial = 'Start calculating the baseline.'
+  const correction = 'Exclude the calibration samples.'
+  const released = Promise.withResolvers<string>()
+  const host = await capabilityHost(app, (body) => {
+    if (lastUser(body).includes(correction)) return 'The corrected analysis is complete.'
+    if (lastUser(body).includes(initial)) return released.promise
+    return 'Ready for analysis.'
+  })
+  try {
+    const { page } = host
+    const projectId = await createProject(page, 'Built-in Composer steering')
+    const conversation = page.getByRole('region', { name: 'Conversation' })
+    await submitPromptViaUi(page, 'Initialize this conversation.')
+    await expect(conversation.getByText('Ready for analysis.', { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Cancel run', exact: true })).toBeHidden()
+    const providerSessionId = await page.evaluate(async (id) => {
+      const { sessions } = await window.api.sessions.loadAll()
+      return sessions.find((session) => session.projectId === id)?.providerSessionId
+    }, projectId)
+    expect(providerSessionId).toBeTruthy()
+    const storage = join(dirname((await app.captureBrandState()).profile), 'storage')
+    const store = createJournalAgentStore({
+      directory: join(storage, 'open-science-agent', 'sessions', 'checkpoints')
+    })
+    const checkpoint = (): ReturnType<typeof store.load> => store.load(providerSessionId!)
+
+    await submitPromptViaUi(page, initial)
+    await expect
+      .poll(() => host.requests.some((body) => lastUser(body).includes(initial)))
+      .toBe(true)
+    const runId = (await checkpoint())!.run!.id
+    const textbox = page.getByRole('textbox', { name: 'Ask anything' })
+    await textbox.fill(correction)
+    await page.getByTestId('composer-queue-submit').click()
+    const queueTrigger = page.getByTestId('composer-queue-trigger')
+    await queueTrigger.click()
+    await page.getByRole('button', { name: 'Send now', exact: true }).click()
+    await expect
+      .poll(async () => (await checkpoint())?.inbox)
+      .toMatchObject([
+        { runId, content: [{ type: 'text', text: expect.stringContaining(correction) }] }
+      ])
+    await expect(conversation.getByText(correction, { exact: true })).toHaveCount(0)
+    released.resolve('Baseline considered.')
+
+    await expect(
+      conversation.getByText('The corrected analysis is complete.', { exact: true })
+    ).toBeVisible()
+    await expect(conversation.getByText(correction, { exact: true })).toHaveCount(1)
+    await expect(queueTrigger).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Cancel run', exact: true })).toBeHidden()
+    const index = host.requests.findIndex((body) => lastUser(body).includes(initial))
+    expect(host.requests[index + 1].messages.at(-1)).toMatchObject({
+      role: 'user',
+      content: expect.stringContaining(correction)
+    })
+    expect(lastUser(host.requests[index + 1]).split(correction)).toHaveLength(2)
+    const final = (await checkpoint())!
+    expect(final.run).toMatchObject({ id: runId, status: 'complete' })
+    expect(final.requests.filter((request) => request.runId === runId)).toHaveLength(2)
+    await expect
+      .poll(() =>
+        page.evaluate(
+          async ({ id, orderedMessages }) => {
+            const { sessions } = await window.api.sessions.loadAll()
+            return sessions
+              .find((session) => session.projectId === id)
+              ?.messages.filter(({ content }) => orderedMessages.includes(content))
+              .map(({ role, content }) => ({ role, content }))
+          },
+          {
+            id: projectId,
+            orderedMessages: [
+              'Baseline considered.',
+              correction,
+              'The corrected analysis is complete.'
+            ]
+          }
+        )
+      )
+      .toEqual([
+        { role: 'agent', content: 'Baseline considered.' },
+        { role: 'user', content: correction },
+        { role: 'agent', content: 'The corrected analysis is complete.' }
+      ])
+  } finally {
+    released.resolve('Baseline considered.')
+    await host.close()
+  }
+})
 
 test('built-in harness executes approved host MCP and restores its session after restart @default-agent-release', async ({
   app

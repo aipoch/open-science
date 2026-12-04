@@ -43,7 +43,7 @@ import {
   MAIN_PERMISSION_WAIT_LIFECYCLE_CLIENT_ID
 } from '../../shared/lifecycle-events'
 import type { ShellRuntimeBinding } from '../../shared/notebook'
-import type { PersistedChatSession } from '../../shared/session-persistence'
+import { latestTurnAnchor, type PersistedChatSession } from '../../shared/session-persistence'
 import { filterSpecialistConnectorSkills } from '../../shared/specialist'
 import { imageAttachmentMimeType } from '../../shared/uploads'
 import type { ResolvedAgentBackend } from '../agent-framework'
@@ -402,7 +402,8 @@ const createAcpRuntime = ({
     if (!graph || !frame || frame.kind !== 'root')
       throw new Error('Web execution requires the active primary Session branch')
     const path = resolveMessageBranchPath(graph, frame.activeBranchId)
-    const prompt = path.findLast((message) => message.role === 'user')
+    const prompt =
+      path.find(({ id }) => id === session.activeRun?.promptMessageId) ?? latestTurnAnchor(path)
     if (!prompt?.runtimeSegmentId) throw new Error('Web execution has no durable prompt scope')
     return {
       ...binding,

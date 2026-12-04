@@ -111,6 +111,7 @@ const createFakeRuntime = (options: {
   requestProviderReconnect: ReturnType<typeof vi.fn>
   sendPrompt: ReturnType<typeof vi.fn>
   sendAppContinuation: ReturnType<typeof vi.fn>
+  captureBuiltInSteeringTurn: ReturnType<typeof vi.fn>
   steerFollowUp: ReturnType<typeof vi.fn>
   steerSideChatAdvisory: ReturnType<typeof vi.fn>
   applyReasoningEffortChange: ReturnType<typeof vi.fn>
@@ -271,6 +272,7 @@ const createFakeRuntime = (options: {
     }
   }
   const sendPrompt = vi.fn(runPrompt)
+  const captureBuiltInSteeringTurn = vi.fn<() => (() => boolean) | undefined>()
   const steerFollowUp = vi.fn(async () => ({
     injected: true as const,
     transport: 'acp-steering' as const,
@@ -341,6 +343,7 @@ const createFakeRuntime = (options: {
     sendPrompt,
     sendApplicationPrompt,
     sendAppContinuation,
+    captureBuiltInSteeringTurn,
     steerFollowUp,
     steerSideChatAdvisory,
     withPromptAdmission: vi.fn(async (work: () => Promise<unknown>) => work()),
@@ -396,6 +399,7 @@ const createFakeRuntime = (options: {
     requestProviderReconnect,
     sendPrompt,
     sendAppContinuation,
+    captureBuiltInSteeringTurn,
     steerFollowUp,
     steerSideChatAdvisory,
     applyReasoningEffortChange,
@@ -5627,6 +5631,38 @@ describe('AcpRuntimeCoordinator', () => {
     await expect(
       coordinator.steerFollowUp({ sessionId: session.sessionId, text: 'focus on tests' })
     ).rejects.toThrow(/Close Side chat/)
+    expect(createdRuntime.steerFollowUp).not.toHaveBeenCalled()
+  })
+
+  it('refuses built-in steering when the captured turn ends during guarded admission', async () => {
+    let createdRuntime!: ReturnType<typeof createFakeRuntime>
+    const coordinator = new AcpRuntimeCoordinator((callbacks) => {
+      createdRuntime = createFakeRuntime({
+        frameworkId: 'open-science-agent',
+        sessionIds: ['session-1'],
+        callbacks
+      })
+      return createdRuntime.runtime
+    })
+    const session = await coordinator.createSession({ cwd: '/workspace' })
+    const admission = createDeferred<void>()
+    const entered = createDeferred<void>()
+    let currentTurn = 'original'
+    createdRuntime.captureBuiltInSteeringTurn.mockImplementation(() => {
+      const captured = currentTurn
+      return () => currentTurn === captured
+    })
+    coordinator.setPromptDispatchAdmissionGuard(async (_sessionId, dispatch) => {
+      entered.resolve()
+      await admission.promise
+      return dispatch()
+    })
+
+    const followUp = coordinator.steerFollowUp({ sessionId: session.sessionId, text: 'focus' })
+    await entered.promise
+    currentTurn = 'later'
+    admission.resolve()
+    await expect(followUp).resolves.toEqual({ injected: false, reason: 'no-live-turn' })
     expect(createdRuntime.steerFollowUp).not.toHaveBeenCalled()
   })
 

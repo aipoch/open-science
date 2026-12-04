@@ -232,7 +232,8 @@ class WorkspaceMessageQueueOwner {
     itemId: string,
     update: Partial<
       Pick<MessageQueueItem, 'phase' | 'error' | 'deferredUntilIdle' | 'messageAppended'>
-    >
+    >,
+    announcement?: string
   ): void => {
     const items = this.itemsFor(sessionId)
     const index = items.findIndex((item) => item.id === itemId)
@@ -240,7 +241,7 @@ class WorkspaceMessageQueueOwner {
     const next = [...items]
     next[index] = { ...next[index], ...update }
     this.queues.set(sessionId, next)
-    this.emit()
+    this.emit(announcement)
   }
 
   discardSession = (

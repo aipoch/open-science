@@ -20,6 +20,7 @@ import {
 } from '../../shared/runtime-session-projection'
 import {
   INTERRUPTED_TURN_ERROR,
+  latestTurnAnchor,
   materializeSessionConversationGraph,
   setTurnOutcome,
   type MessageAttribution,
@@ -477,7 +478,7 @@ const delegationSettlementRunFor = (
     previous?.promptMessageId !== scope.promptMessageId
   )
     throw new DelegationSettlementAdmissionError()
-  const prompt = resolveActiveConversationMessages(graph).findLast(({ role }) => role === 'user')
+  const prompt = latestTurnAnchor(resolveActiveConversationMessages(graph))
   if (prompt?.id !== scope.promptMessageId) throw new DelegationSettlementAdmissionError()
   if (hasPendingSandboxNetworkApproval(session))
     throw new DelegationSettlementAdmissionError('network_approval_pending')
