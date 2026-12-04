@@ -8,6 +8,7 @@ import { RequestError } from '@agentclientprotocol/sdk'
 import { describe, expect, it, vi } from 'vitest'
 
 import type {
+  AcpCreateSessionResponse,
   AcpPermissionRequest,
   AcpPermissionResponse,
   AcpPromptRequest,
@@ -31,7 +32,12 @@ import { createProjectHandlers } from '../projects/ipc'
 import { ArchiveCoordinator } from '../archive/coordinator'
 import { ArchiveAvailabilityError } from '../archive/availability-error'
 import type { Project } from '../../shared/projects'
-import type { PersistedChatSession } from '../../shared/session-persistence'
+import { getActiveConversationContext } from '../../shared/conversation-graph'
+import { createAcpHandlerWorkflows } from './handler-workflows'
+import {
+  materializeSessionConversationGraph,
+  type PersistedChatSession
+} from '../../shared/session-persistence'
 import { ApplicationEventHub } from '../application-events'
 import { connectDesktopRuntime } from '../desktop-runtime-client'
 import { createDesktopRuntimeLifecycle } from '../desktop-runtime-lifecycle'
@@ -81,6 +87,7 @@ const createFakeRuntime = (options: {
   beforeProviderPromptAccepted?: () => Promise<void>
   skipProviderPromptAccepted?: boolean
   beforeReviewerSession?: () => Promise<void>
+  resumeResult?: Partial<AcpCreateSessionResponse>
   beforeResume?: () => Promise<void>
   afterResumeAttached?: () => Promise<void>
   eligibleAttachmentUri?: string
@@ -151,7 +158,13 @@ const createFakeRuntime = (options: {
       }
       options.callbacks.onStateChanged?.(snapshot)
       await options.afterResumeAttached?.()
-      return { sessionId, cwd: '/workspace', frameworkId: options.frameworkId, contextReset: true }
+      return {
+        sessionId,
+        cwd: '/workspace',
+        frameworkId: options.frameworkId,
+        contextReset: true,
+        ...options.resumeResult
+      }
     }
   )
   const resetSessionContext = vi.fn(async ({ sessionId }: { sessionId: string }) => ({
@@ -593,6 +606,92 @@ describe('full-access subscriptions across runtime ownership', () => {
 })
 
 describe('AcpRuntimeCoordinator', () => {
+  it('releases an unaccepted context reset so retry can prepare history before sending', async () => {
+    const session = materializeSessionConversationGraph({
+      id: 'session-1',
+      projectId: 'project-1',
+      cwd: '/workspace',
+      title: 'Research',
+      status: 'running',
+      createdAt: 1,
+      updatedAt: 1,
+      messages: [
+        {
+          id: 'question',
+          role: 'user',
+          content: 'Follow up',
+          status: 'complete',
+          eventIds: [],
+          createdAt: 1,
+          updatedAt: 1
+        }
+      ],
+      agentFrameworkId: 'claude-code',
+      agentBackendId: 'claude-code:local',
+      providerSessionId: 'provider-1',
+      agentConfiguration: { providerId: 'local', reasoningEffort: 'medium' },
+      promptPreparation: {
+        id: 'prepare-1',
+        preparedAt: 1,
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        promptMessageId: 'question',
+        mode: 'new',
+        previousState: { status: 'idle' },
+        expectedState: { status: 'running' }
+      }
+    } satisfies PersistedChatSession)
+    let provider!: ReturnType<typeof createFakeRuntime>
+    const coordinator = new AcpRuntimeCoordinator((callbacks) => {
+      provider = createFakeRuntime({
+        frameworkId: 'claude-code',
+        sessionIds: [session.id],
+        callbacks,
+        // A provider can retain its Session ID while reporting lost model context.
+        resumeResult: {
+          backendId: session.agentBackendId,
+          providerSessionId: session.providerSessionId,
+          contextReset: true
+        }
+      })
+      return provider.runtime
+    })
+    const workflows = createAcpHandlerWorkflows(
+      coordinator,
+      { create: vi.fn() },
+      undefined,
+      undefined,
+      {
+        sessionProjectId: async () => session.projectId,
+        loadSession: async () => session,
+        resolveSessionAgentTarget: async () => ({
+          frameworkId: 'claude-code',
+          ...session.agentConfiguration!
+        })
+      }
+    )
+    await expect(
+      workflows.sendPrompt({
+        sessionId: session.id,
+        text: 'Follow up',
+        provenanceContext: getActiveConversationContext(session.conversationGraph!, 'question')
+      })
+    ).rejects.toMatchObject({ code: 'session-revision-conflict' })
+    expect(provider.resumeSession).toHaveBeenCalledOnce()
+    expect(provider.sendPrompt).not.toHaveBeenCalled()
+    expect(coordinator.getSnapshot().sessionIds).not.toContain(session.id)
+    expect(coordinator.hasLiveSession(session.projectId, session.id)).toBe(false)
+    await expect(
+      coordinator.resumeSession({
+        sessionId: session.id,
+        projectId: session.projectId,
+        cwd: session.cwd,
+        providerSessionId: session.providerSessionId
+      })
+    ).resolves.toMatchObject({ contextReset: true })
+    expect(coordinator.hasLiveSession(session.projectId, session.id)).toBe(true)
+  })
+
   it.each(['disconnect', 'shutdown'] as const)(
     'starts a fresh resume after %s without awaiting the old provider',
     async (action) => {
