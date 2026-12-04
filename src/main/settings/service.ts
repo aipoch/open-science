@@ -1,3 +1,4 @@
+import type { RestoreCodexSubscriptionTransportRequest } from '../../shared/settings-types'
 import { TeamSkillService } from '../team-skills/service'
 import type { CodeBuddyAccountRequest } from '../../shared/codebuddy-subscription'
 import { ProviderAcpValidator } from './provider-acp-validation'
@@ -1914,8 +1915,18 @@ class SettingsService {
     }
   }
 
-  async rememberCodexAutoHttpsFallback(): Promise<boolean> {
-    return this.repository.rememberCodexAutoHttpsFallback()
+  async initializeCodexAutoFallbackMigration(): Promise<void> {
+    try {
+      await this.providers.initializeCodexAutoFallbackMigration()
+    } catch {
+      this.log.warn('Legacy Codex automatic fallback could not be reconciled')
+    }
+  }
+
+  setCodexSubscriptionTransport(
+    request: RestoreCodexSubscriptionTransportRequest
+  ): Promise<boolean> {
+    return this.providers.setCodexSubscriptionTransport(request)
   }
 
   async deleteProvider(

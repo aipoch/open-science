@@ -385,6 +385,7 @@ export async function composeSettingsBootstrap({
       disposeTimeoutMs: QUIT_SHUTDOWN_BUDGET_MS
     }
   })
+  await settingsService.initializeCodexAutoFallbackMigration()
   settingsServiceRef.current = settingsService
   const settingsSnapshotCommits = new SettingsSnapshotCommitOwner(
     settingsService,

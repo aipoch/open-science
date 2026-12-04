@@ -2535,7 +2535,7 @@ class AcpRuntime {
       return
     }
     try {
-      this.options.callbacks?.onCodexWebSocketFallback?.()
+      this.options.callbacks?.onCodexWebSocketFallback?.(this.backend.codexConnection)
     } catch (error) {
       safeLogError('Codex WebSocket fallback observation failed', errorLogFields(error))
     }

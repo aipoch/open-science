@@ -325,6 +325,15 @@ export interface AgentFramework<FrameworkId extends string = AgentFrameworkId> {
 // The resolved agent backend for one connect: which framework to drive plus its already-resolved spawn
 // inputs (executable + env + args). Produced by the settings layer at connect time so a framework or
 // provider switch takes effect on reconnect.
+export type CodexConnectionFacts = Readonly<{
+  configuredTransport?: CodexSubscriptionTransport
+  codexAutoUseHttps?: boolean
+  effectiveProviderId?: string
+  hasExternalRoute?: boolean
+  codexCliVersion?: string
+  codexAcpVersion?: string
+}>
+
 export type ResolvedAgentBackend = {
   codeBuddySharedSite?: CodeBuddySite
   framework: AgentFramework
@@ -336,6 +345,8 @@ export type ResolvedAgentBackend = {
   // its learned HTTPS fallback once; disposable child/restricted homes project this exact choice
   // instead of re-reading or guessing it from a sanitized config snapshot.
   codexSubscriptionTransport?: CodexSubscriptionTransport
+  codexConnection?: CodexConnectionFacts
+  codexHistoryReplayDestination?: string
   // Stable identity of the framework/provider storage boundary. Two providers can use the same
   // framework while keeping incompatible session stores (for example Codex shared vs isolated login).
   backendId?: string

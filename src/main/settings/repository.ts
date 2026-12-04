@@ -1,3 +1,4 @@
+import type { CodexSubscriptionTransport } from '../../shared/settings-types'
 import { TEAM_PROVIDER_TYPE } from '../../shared/team'
 import {
   providerCatalogState,
@@ -534,17 +535,7 @@ class SettingsRepository {
             provider.lastValidationFailure = existing.lastValidationFailure
           }
         }
-        // Full-provider saves can be based on a snapshot read before the runtime learned its Auto
-        // fallback. Keep that main-owned state across Auto-to-Auto replacement; explicit transport
-        // changes still clear it because either side of this guard is no longer Auto.
-        providers[index] =
-          isCodexSubscriptionProvider(existing.type) &&
-          isCodexSubscriptionProvider(provider.type) &&
-          (existing.codexTransport ?? 'auto') === 'auto' &&
-          (provider.codexTransport ?? 'auto') === 'auto' &&
-          existing.codexAutoUseHttps === true
-            ? { ...provider, codexAutoUseHttps: true }
-            : provider
+        providers[index] = provider
       } else providers.push(provider)
       const networkDestination = configEdit?.networkDestination
       const rules = settings.notebookNetwork?.trustedPrivateDestinations ?? []
@@ -829,22 +820,37 @@ class SettingsRepository {
     return applied
   }
 
-  async rememberCodexAutoHttpsFallback(): Promise<boolean> {
-    let applied = false
+  async setCodexSubscriptionTransport(
+    providerId: string,
+    transport: CodexSubscriptionTransport,
+    expectedRevision: number
+  ): Promise<boolean> {
+    let changed = false
     await this.mutate((settings) => {
-      const index = settings.providers.findIndex(
-        (provider) =>
-          isCodexSubscriptionProvider(provider.type) &&
-          (provider.codexTransport ?? 'auto') === 'auto' &&
-          provider.codexAutoUseHttps !== true
+      const index = settings.providers.findIndex(({ id }) => id === providerId)
+      const provider = settings.providers[index]
+      if (
+        !provider ||
+        !isCodexSubscriptionProvider(provider.type) ||
+        (provider.configRevision ?? 0) !== expectedRevision
       )
-      if (index < 0) return settings
+        throw new Error('The Codex subscription configuration changed.')
+      if (
+        (provider.codexTransport ?? 'auto') === transport &&
+        provider.codexAutoUseHttps === undefined
+      )
+        return settings
+      if (expectedRevision >= Number.MAX_SAFE_INTEGER)
+        throw new Error('Provider revision limit reached.')
+
+      const next = { ...provider, codexTransport: transport, configRevision: expectedRevision + 1 }
+      delete next.codexAutoUseHttps
       const providers = [...settings.providers]
-      providers[index] = { ...providers[index], codexAutoUseHttps: true }
-      applied = true
+      providers[index] = next
+      changed = true
       return { ...settings, providers }
     })
-    return applied
+    return changed
   }
 
   // Updates the single claude-isolated provider record (id is fixed at builtin-claude-isolated).

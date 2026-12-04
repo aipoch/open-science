@@ -10,6 +10,7 @@ import type {
   AcpDeleteSessionRequest,
   AcpPermissionResponse,
   AcpPromptRequest,
+  AcpResetSessionContextRequest,
   AcpResumeSessionRequest,
   AcpRevokePermissionGrantRequest,
   AcpRuntimeEvent,
@@ -86,7 +87,7 @@ export const contracts = {
     EVENT
   ]),
   'acp.resetSessionContext': callable<
-    (request: AcpResumeSessionRequest) => Promise<AcpCreateSessionResponse>
+    (request: AcpResetSessionContextRequest) => Promise<AcpCreateSessionResponse>
   >()('acp', ['acp:reset-session-context']),
   'acp.discardUnavailablePlan': callable<
     (request: PlanResponseIdentity) => Promise<{ revision: number }>

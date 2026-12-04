@@ -2158,7 +2158,7 @@ describe('ACP Runtime Session Plan composition', () => {
     )
   })
 
-  it('atomically records detached feedback before allowing a revised Plan generation', async () => {
+  it('commits detached feedback without binding a replaced Notebook intent before Plan revision', async () => {
     const interactions = new SessionPlanInteractionOwner()
     const sessionInteractions = new AcpSessionInteractionOwner()
     let context: SessionRuntimeContext = { version: 1, revision: 0 }
@@ -2236,6 +2236,7 @@ describe('ACP Runtime Session Plan composition', () => {
             }
           }
         }
+        intents.create({ ...scope, promptMessageId: 'new-turn' })
         return message
       }
     )
@@ -2323,7 +2324,8 @@ describe('ACP Runtime Session Plan composition', () => {
       message: { id: 'feedback-message-1' },
       deliveryCommandId: 'feedback-command-1'
     })
-    expect(intents.resolve(scope, 'feedback-message-1')).toBe(originalIntent)
+    expect(intents.current(scope)).not.toBe(originalIntent)
+    expect(intents.resolve(scope, 'feedback-message-1')).toBeUndefined()
     expect(
       intents.resolve({ ...scope, messageBranchId: 'other' }, 'feedback-message-1')
     ).toBeUndefined()

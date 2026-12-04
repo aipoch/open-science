@@ -200,6 +200,7 @@ const options = (
       resumeInterruptedSession: vi.fn(() =>
         Promise.resolve({ continued: true, resumeRecovery: undefined })
       ),
+      recoverCodexSession: vi.fn(async () => undefined),
       ensureSessionReady: vi.fn(() => Promise.resolve())
     },
     sideChatOpen: false,

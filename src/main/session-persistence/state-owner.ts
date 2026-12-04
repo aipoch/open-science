@@ -1783,6 +1783,7 @@ class SessionPersistenceStateOwner {
         : {}),
       ...(authority ? { computeConcurrencyLimit: authority.computeConcurrencyLimit } : {}),
       ...mainOwnedState,
+      codexHistoryReplayDestination: authority?.codexHistoryReplayDestination,
       promptPreparation: conversationAuthority
         ? conversationAuthority.promptPreparation
         : authority?.promptPreparation,
