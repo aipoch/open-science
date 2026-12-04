@@ -255,6 +255,33 @@ the prepared app remains available. Across filesystems the updater copies and ve
 bundle on the installation volume before the exchange. Subsequent clients reclaim superseded bundles
 and abandoned preparation directories at startup. A failed reconstruction falls back to the signed ZIP.
 
+### Reviewed macOS self-update acceptance
+
+**Self-update acceptance** is a manual, artifact-only workflow. GitHub requires the workflow on
+the default branch before it can dispatch runs on PR branches. Land the workflow infrastructure
+separately when a pending product PR needs this acceptance before it can merge.
+
+Configure the `macos-self-update-acceptance` environment with CI maintainers as required reviewers.
+Enable prevention of self-review and disable administrator bypass. Store
+`ACCEPTANCE_MAC_CSC_LINK`, `ACCEPTANCE_MAC_CSC_KEY_PASSWORD`,
+`ACCEPTANCE_APPLE_API_KEY_P8_BASE64`, `ACCEPTANCE_APPLE_API_KEY_ID` and
+`ACCEPTANCE_APPLE_API_ISSUER` in that environment. Keep these names scoped to the environment.
+The deployment reviewer checks the fixed run SHA, including its workflow and build changes, against
+the approved same-repository PR before releasing either signing job. The plan requires an approval
+on that commit and GitHub's aggregate PR approval. A changed head invalidates the run's summary.
+
+Select the approved PR branch using **Use workflow from**. The build reuses Release's signing
+and notarization jobs and packages A as version `1.3.99` with a signed loopback feed configuration.
+The source provenance artifact shows the modifications to the checkout. The macOS jobs without
+signing secrets use the pinned, official `1.4.1` ZIP as B. The initial `invalid_candidate` diagnostic
+exercises the normal ZIP download path with a wrong SHA-512 in the loopback feed. It requires the
+original signed bundle to start again and reopen its workspace.
+
+Keep `suite=pr` and `architecture=all` for pre-merge evidence. Every matrix row must prove its
+outcome on a native runner, including rows still awaiting implementation. The workflow summary
+links the exact attempt and the artifacts retain per-case identities and traces. Use a fresh run or
+rerun all jobs to collect a complete attempt. A scenario filter or a single architecture is diagnostic.
+
 Process Lifecycle runs its fixed source process collection daily on
 macOS, Linux and Windows at **19:23 UTC** (02:23 the next day in Asia/Saigon), even when the
 default-branch SHA is unchanged. Its manual `core`, `detector` and `update-occupancy` modes are focused no-publish

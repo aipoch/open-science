@@ -1,0 +1,166 @@
+name: Self-update acceptance
+run-name: Self-update acceptance (${{ inputs.suite }}, ${{ inputs.architecture }}) at ${{ github.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: PR suite or one stable scenario ID
+        type: choice
+        default: pr
+        options:
+          - pr
+          - invalid_candidate
+          - external_readonly_mapping
+          - occupancy_scan_unknown
+          - concurrent_install
+      architecture:
+        description: Native architecture
+        type: choice
+        default: all
+        options: [all, arm64, x64]
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+      - name: Require reviewed same-repository PR head
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUITE: ${{ inputs.suite }}
+          ARCHITECTURE: ${{ inputs.architecture }}
+        run: node scripts/ci/self-update-acceptance.mjs plan
+
+  build:
+    needs: plan
+    uses: ./.github/workflows/build.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      mac_only: true
+      skip_verify: true
+      platform_name: ${{ inputs.architecture != 'all' && format('macos-{0}', inputs.architecture) || '' }}
+      acceptance_sha: ${{ needs.plan.outputs.sha }}
+    secrets:
+      ACCEPTANCE_MAC_CSC_LINK: ${{ secrets.ACCEPTANCE_MAC_CSC_LINK }}
+      ACCEPTANCE_MAC_CSC_KEY_PASSWORD: ${{ secrets.ACCEPTANCE_MAC_CSC_KEY_PASSWORD }}
+
+  notarize:
+    needs: [plan, build]
+    uses: ./.github/workflows/notarize-mac.yml
+    permissions:
+      contents: read
+      actions: read
+    with:
+      certified_build: false
+      architecture: ${{ inputs.architecture }}
+      acceptance_sha: ${{ needs.plan.outputs.sha }}
+    secrets:
+      ACCEPTANCE_APPLE_API_KEY_P8_BASE64: ${{ secrets.ACCEPTANCE_APPLE_API_KEY_P8_BASE64 }}
+      ACCEPTANCE_APPLE_API_KEY_ID: ${{ secrets.ACCEPTANCE_APPLE_API_KEY_ID }}
+      ACCEPTANCE_APPLE_API_ISSUER: ${{ secrets.ACCEPTANCE_APPLE_API_ISSUER }}
+
+  acceptance:
+    name: ${{ matrix.key }}
+    needs: [plan, notarize]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: node scripts/ci/npm-ci.mjs
+      - name: Download notarized source package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: macos-${{ matrix.arch }}
+          path: source-package
+      - name: Download source build provenance
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: self-update-source-macos-${{ matrix.arch }}
+          path: source-provenance
+      - name: Exercise packaged updater
+        env:
+          ROW: ${{ matrix.key }}
+        run: |
+          node scripts/ci/self-update-acceptance-macos.mjs run "$ROW" source-package source-provenance \
+            "$RUNNER_TEMP/self-update-installation" "$GITHUB_WORKSPACE/test-results/self-update"
+      - name: Archive scenario evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: self-update-case-${{ github.run_attempt }}-${{ matrix.key }}
+          path: test-results/self-update/
+          retention-days: 7
+          if-no-files-found: warn
+
+  report:
+    needs: [plan, build, notarize, acceptance]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+      - name: Download this attempt's evidence
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: self-update-case-${{ github.run_attempt }}-*
+          path: results
+      - name: Require every selected result
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUITE: ${{ inputs.suite }}
+          ARCHITECTURE: ${{ inputs.architecture }}
+          ACCEPTANCE_RESULT: ${{ needs.acceptance.result }}
+        run: |
+          mkdir -p results
+          node scripts/ci/self-update-acceptance.mjs summarize results "$ACCEPTANCE_RESULT"
+      - name: Archive acceptance summary
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: self-update-summary-${{ github.run_attempt }}
+          path: results/summary.json
+          retention-days: 7
+          if-no-files-found: warn

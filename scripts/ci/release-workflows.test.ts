@@ -247,13 +247,15 @@ describe('release and scheduled workflow topology', () => {
       'performance-package-dryrun.yml:build',
       'release.yml:build',
       'runtime-resource-soak.yml:packaged_performance',
+      'self-update-acceptance.yml:build',
       'signpath-test.yml:build'
     ])
     for (const name of [
       'nightly.yml',
       'notarize-dryrun.yml',
       'performance-package-dryrun.yml',
-      'runtime-resource-soak.yml'
+      'runtime-resource-soak.yml',
+      'self-update-acceptance.yml'
     ]) {
       const document = workflow(name)
       expect(document.permissions?.['id-token']).toBeUndefined()
