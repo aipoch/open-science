@@ -1,8 +1,13 @@
 import type { CustomReasoningEffortTransport, ModelReasoningEffort } from './types'
 
-const isMiniMaxM31Model = (vendorId: string | undefined, model: string | undefined): boolean =>
+const isAlwaysThinkingMiniMaxModel = (
+  vendorId: string | undefined,
+  model: string | undefined
+): boolean =>
   vendorId === 'minimax' &&
-  (model === 'MiniMax-M3.1-Flash' || model === 'MiniMax-M3.1-Flash-Preview')
+  (model === 'MiniMax-M4' ||
+    model === 'MiniMax-M3.1-Flash' ||
+    model === 'MiniMax-M3.1-Flash-Preview')
 
 export type ChatReasoningTransport = {
   reasoningEffort?: ModelReasoningEffort
@@ -38,8 +43,8 @@ export const resolveChatReasoningTransport = (
   }
 
   if (transport === 'minimax') {
-    if (isMiniMaxM31Model(vendorId, model)) {
-      // M3.1 always thinks. Auxiliary callers requesting no thinking use its lowest tier;
+    if (isAlwaysThinkingMiniMaxModel(vendorId, model)) {
+      // These models always think. Auxiliary callers requesting no thinking use the lowest tier;
       // sending `none` or disabled thinking would fail with HTTP 400.
       // https://platform.minimax.io/docs/api-reference/text-openai-api
       return {
@@ -74,7 +79,7 @@ export const resolveMessagesReasoningTransport = (
   effort: ModelReasoningEffort,
   customTransport?: CustomReasoningEffortTransport
 ): MessagesReasoningTransport => {
-  if (isMiniMaxM31Model(vendorId, model)) {
+  if (isAlwaysThinkingMiniMaxModel(vendorId, model)) {
     return {
       thinking: { type: 'adaptive' },
       outputConfig: { effort: effort === 'none' ? 'low' : effort }
@@ -98,5 +103,7 @@ export const resolveResponsesReasoningTransport = (
   model: string | undefined,
   effort: ModelReasoningEffort
 ): { reasoning: { effort: ModelReasoningEffort } } => ({
-  reasoning: { effort: effort === 'none' && isMiniMaxM31Model(vendorId, model) ? 'low' : effort }
+  reasoning: {
+    effort: effort === 'none' && isAlwaysThinkingMiniMaxModel(vendorId, model) ? 'low' : effort
+  }
 })
