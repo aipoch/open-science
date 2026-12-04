@@ -2785,7 +2785,10 @@ export class SessionPackageService {
         for (const name of ['manifest.json', 'records.json'])
           await copyFile(join(sourceRoot, name), join(metadata, name))
       }
-      if (!forkSource) await rename(sourceRoot, join(evidenceDirectory, 'source'))
+      // Log-evidence exports are native: readers use origin-metadata and never forward source, so
+      // retaining its objects would duplicate materialized bytes. Staging cleanup removes them.
+      if (!forkSource && !records.logEvidence)
+        await rename(sourceRoot, join(evidenceDirectory, 'source'))
       await writeDurableJsonFile(
         join(evidenceDirectory, 'receipt.json'),
         JSON.stringify(
@@ -2990,8 +2993,69 @@ export class SessionPackageService {
       await this.sweepPackageTemporaryRoots().catch(() => undefined)
       await this.sweepLegacyDataRootStaging()
       await this.recoverNow()
-      if (options.collectDeletedPackages) await this.deletion.recover(this.signal)
+      if (options.collectDeletedPackages) {
+        await this.reclaimRetainedLogSources()
+        await this.deletion.recover(this.signal)
+      }
     })
+  }
+
+  // Earlier log-evidence imports retained the whole archive under .session-package/source. Its
+  // readers use origin-metadata and export never forwards it, so the copy is reclaimable once the
+  // persisted receipt proves the log origin and its metadata verifies. Removal is idempotent.
+  private async reclaimRetainedLogSources(): Promise<void> {
+    const counts = { inspected: 0, reclaimed: 0, failed: 0 }
+    try {
+      const client = await this.options.getClient()
+      const origins = await client.fileOriginSession.findMany({
+        select: { projectId: true, sessionId: true }
+      })
+      for (const row of origins) {
+        this.signal.throwIfAborted()
+        const scope = sessionPackageRequestSchema.safeParse(row)
+        if (!scope.success) continue
+        const { projectId, sessionId } = scope.data
+        const key = `artifacts/${projectId}/${sessionId}/.session-package/source`
+        const source = join(this.options.storageRoot, key)
+        if (!(await lstat(source).catch(() => undefined))) continue
+        // readOrigin prefers a fork receipt; only a package receipt may authorize this removal.
+        const fork = join(
+          this.options.storageRoot,
+          'artifacts',
+          projectId,
+          sessionId,
+          '.session-fork'
+        )
+        if (await lstat(fork).catch(() => undefined)) continue
+        counts.inspected += 1
+        try {
+          const origin = await this.readOrigin(scope.data)
+          if (!origin.nativeLogOrigin) continue
+          await assertPackageSourcePath(this.options.storageRoot, key)
+          await rm(source, { recursive: true, force: true })
+          await defaultFileDurability.syncDirectory(dirname(source))
+          counts.reclaimed += 1
+        } catch (error) {
+          if (this.signal.aborted) throw error
+          counts.failed += 1
+          createLogger('session-package').warn(
+            'Retained log-evidence package source kept; reclamation retries at next startup',
+            diagnosticErrorFields(error)
+          )
+        }
+      }
+    } catch (error) {
+      if (this.signal.aborted) throw error
+      createLogger('session-package').warn(
+        'Retained log-evidence package source reclamation skipped',
+        diagnosticErrorFields(error)
+      )
+    }
+    if (counts.reclaimed || counts.failed)
+      createLogger('session-package').info(
+        'Retained log-evidence package sources reclaimed',
+        counts
+      )
   }
 
   private async recoverNow(onlyOperation?: string): Promise<void> {
