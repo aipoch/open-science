@@ -8120,9 +8120,8 @@ describe('LiteratureLibraryPage', () => {
     expect(tableScroll?.closest('section')?.className).toContain('overflow-hidden')
     expect(tableScroll?.closest('main')?.className).toContain('overflow-hidden')
     fireEvent.click(screen.getByRole('button', { name: 'Customize' }))
-    const customizeTitle = await screen.findByText('Customize columns')
-    expect(customizeTitle.parentElement?.parentElement?.className).toContain('bg-bg-000')
-    expect(customizeTitle.parentElement?.parentElement?.className).toContain('text-foreground')
+    const customizePanel = await screen.findByRole('dialog', { name: 'Customize columns' })
+    expect(customizePanel.hasAttribute('data-popover-panel')).toBe(true)
     expect(
       screen.getByText('Drag or use the up and down arrow keys to reorder. Select columns to show.')
         .className
