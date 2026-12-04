@@ -1,4 +1,4 @@
-import { usePackageAttachments } from '../use-package-attachments'
+import { usePackageAttachments } from '@/lib/package-attachments/use-package-attachments'
 import { addPackageAttachmentToChat } from '../project-file-mention-transfer'
 import type { PackageAttachmentReference } from '../../../../../shared/package-attachment'
 import {

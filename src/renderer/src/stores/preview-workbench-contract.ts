@@ -1,6 +1,7 @@
 import type { ManagedPreviewSource } from '../../../shared/preview-resources'
 import type { NotebookSessionReference } from '../../../shared/notebook'
 import type { ProjectFileOriginSession } from '../../../shared/project-files'
+import type { PackageResource } from '../../../shared/package-attachment'
 import type { FindingLocator } from '../../../shared/reviewer'
 import type { SessionPdfSourceKind } from '../../../shared/session-persistence'
 
@@ -45,6 +46,7 @@ export type PreviewFileItem = PreviewItemBase & {
   path: string
   format: PreviewFileFormat
   name: string
+  isPackageNote?: boolean
   mimeType?: string
   size?: number
   mtimeMs?: number
@@ -63,6 +65,7 @@ export type PreviewToolItem = PreviewItemBase & {
   libraryScopeRequest?: { section?: 'inbox'; collectionId?: string; collectionName?: string }
   // Runtime-only reveal request; a fresh object also reopens the same Skill after Back.
   skillDetailRequest?: { skillId: string }
+  packageResource?: PackageResource
   toolKind?:
     | 'notebook'
     | 'files'
@@ -75,6 +78,7 @@ export type PreviewToolItem = PreviewItemBase & {
     | 'subagents'
     | 'side-chat'
     | 'replay'
+    | 'package-resource'
     // A stable per-Session Artifacts tab: browses and previews one Session's generated files.
     | 'session-artifacts'
   // A replay tab retains its source when the left-hand discussion selects another Session.

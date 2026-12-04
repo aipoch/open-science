@@ -3,6 +3,8 @@
     "src/renderer/src/components/PackageAttachmentResourceTab.tsx",
     "src/renderer/src/components/PackageAttachmentRow.tsx",
     "src/renderer/src/components/PackageAttachmentSelection.tsx",
+    "src/renderer/src/components/PackageNoteEditor.tsx",
+    "src/renderer/src/components/PackageNoteMarkdown.tsx",
     "src/renderer/src/components/PackageFileSelection.tsx",
     "src/renderer/src/components/PackageImportQueue.tsx",
     "src/renderer/src/components/PackageImportSelection.test.tsx",
@@ -18,6 +20,7 @@
   ],
   "interfacePaths": [
     "src/renderer/src/components/PackageFileSelection.tsx",
+    "src/renderer/src/components/PackageNoteMarkdown.tsx",
     "src/renderer/src/components/PackageImportQueue.tsx",
     "src/renderer/src/components/PackageImportSelection.tsx",
     "src/renderer/src/components/ProjectPackageDropZone.tsx",

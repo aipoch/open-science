@@ -8,7 +8,7 @@ import type {
   PackageAttachmentGroup,
   PackageAttachmentReference
 } from '../../../../shared/package-attachment'
-import { openPackageAttachment } from './package-attachment-actions'
+import { openPackageAttachment } from '@/lib/package-attachments/package-attachment-actions'
 import {
   addPackageAttachmentToChat,
   PACKAGE_ATTACHMENT_DRAG

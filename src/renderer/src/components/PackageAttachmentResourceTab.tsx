@@ -11,6 +11,7 @@ import {
 import { cn } from '@/lib/utils'
 import {
   isLocalPackageResourceId,
+  packageNoteResourceDestination,
   packageResourceKey,
   type PackageResource,
   type PackageResourceCandidate,
@@ -82,7 +83,12 @@ export function PackageAttachmentResourceTab({
               ? t('Local upload')
               : t('From this session')
             return (
-              <li key={key} className={attachmentItemRowClassName}>
+              <li
+                key={key}
+                tabIndex={-1}
+                data-package-note-row={packageNoteResourceDestination(resource)}
+                className={attachmentItemRowClassName}
+              >
                 <label
                   className={cn(
                     attachmentItemContentClassName,

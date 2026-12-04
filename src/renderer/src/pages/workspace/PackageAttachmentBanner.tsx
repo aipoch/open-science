@@ -8,8 +8,11 @@ import {
   type PackageAttachmentIndex
 } from '../../../../shared/package-attachment'
 import { FileTypeIcon } from './file-type-icon'
-import { openPackageAttachment } from './package-attachment-actions'
-import { usePackageAttachments } from './use-package-attachments'
+import {
+  openPackageAttachment,
+  openPackageResourceReference
+} from '@/lib/package-attachments/package-attachment-actions'
+import { usePackageAttachments } from '@/lib/package-attachments/use-package-attachments'
 
 const attachmentGrid =
   'grid grid-cols-1 gap-x-2 @lg/attachments:grid-cols-2 @3xl/attachments:grid-cols-3'
@@ -174,6 +177,8 @@ export function PackageAttachmentBanner({
   ]
   const title = t('Science package attachments')
 
+  const attachmentRowClassName =
+    'flex min-h-9 w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2.5 text-start text-xs text-text-000 hover:bg-primary/10 focus-visible:keyboard-focus focus-visible:-outline-offset-2 [@media(pointer:coarse)]:min-h-11'
   const renderFile = (file: PackageAttachmentIndex['files'][number]): React.JSX.Element => {
     const name = file.resource?.name ?? file.originalName
     return (
@@ -181,7 +186,7 @@ export function PackageAttachmentBanner({
         <button
           type="button"
           title={name}
-          className="flex min-h-9 w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2.5 text-start text-xs text-text-000 hover:bg-primary/10 focus-visible:keyboard-focus focus-visible:-outline-offset-2 [@media(pointer:coarse)]:min-h-11"
+          className={attachmentRowClassName}
           onClick={() => openPackageAttachment(group, file)}
         >
           <FileTypeIcon
@@ -299,14 +304,19 @@ export function PackageAttachmentBanner({
                 >
                   {packaged.map((file) => renderFile(file))}
                   {linked.map((resource) => (
-                    <li
-                      key={packageResourceKey(resource)}
-                      className="flex min-h-9 min-w-0 items-center gap-2 px-2.5 text-xs"
-                    >
-                      <Link2 className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                      <span className="min-w-0 truncate" title={resource.name}>
-                        {resource.name}
-                      </span>
+                    <li key={packageResourceKey(resource)}>
+                      <button
+                        type="button"
+                        title={resource.name}
+                        className={attachmentRowClassName}
+                        onClick={() => openPackageResourceReference(group, resource)}
+                      >
+                        <Link2
+                          className="size-4 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                        <span className="min-w-0 truncate">{resource.name}</span>
+                      </button>
                     </li>
                   ))}
                 </AttachmentGroup>

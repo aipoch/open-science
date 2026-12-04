@@ -1,4 +1,4 @@
-import { usePackageAttachments } from './use-package-attachments'
+import { usePackageAttachments } from '@/lib/package-attachments/use-package-attachments'
 import {
   useCallback,
   useEffect,

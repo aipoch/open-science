@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { packageAttachmentIndexSchema, safePackageAttachmentName } from './package-attachment'
+import {
+  formatPackageNoteLink,
+  packageAttachmentDraftNames,
+  packageAttachmentIndexSchema,
+  packageNoteFileDestination,
+  packageNoteResourceDestination,
+  resolvePackageNoteLink,
+  safePackageAttachmentName
+} from './package-attachment'
 
 const file = {
   id: 'att_1',
@@ -12,7 +20,7 @@ const file = {
   addedAt: '2026-12-02T08:09:00Z'
 }
 const index = {
-  schemaVersion: 1,
+  schemaVersion: 1 as const,
   projectId: 'p',
   sessionId: 's',
   revision: 1,
@@ -21,6 +29,79 @@ const index = {
 }
 
 describe('portable package attachments', () => {
+  it('escapes a literal label and encodes canonical filenames as a single path segment', () => {
+    const destination = packageNoteFileDestination('测量 [A] (1)#%.csv')
+    expect(destination).toBe('./%E6%B5%8B%E9%87%8F%20%5BA%5D%20%281%29%23%25.csv')
+    expect(formatPackageNoteLink('测量 [A] *1*', destination)).toBe(
+      `[测量 \\[A\\] \\*1\\*](${destination})`
+    )
+    expect(resolvePackageNoteLink(index, './%E6%B5%8B%E9%87%8F.csv')).toEqual({ file })
+    expect(resolvePackageNoteLink(index, '测量.csv')).toEqual({ file })
+  })
+
+  it('resolves resource identities only in the supplied index, preferring packaged bytes', () => {
+    const resource = { kind: 'skill', id: 'catalog/methods#1', name: 'Methods' } as const
+    const destination = packageNoteResourceDestination(resource)
+    expect(destination).toBe('./.resources/skill/catalog%2Fmethods%231')
+    const snapshot = { ...file, resource }
+    expect(resolvePackageNoteLink(index, destination)).toBeUndefined()
+    expect(resolvePackageNoteLink({ ...index, files: [snapshot] }, destination)).toEqual({
+      file: snapshot
+    })
+    expect(
+      resolvePackageNoteLink({ ...index, resourceReferences: [resource] }, destination)
+    ).toEqual({
+      resource
+    })
+  })
+
+  it.each([
+    '../测量.csv',
+    '%2e%2e%2f测量.csv',
+    '/测量.csv',
+    '测量.csv?x',
+    '测量.csv#x',
+    '%GG',
+    'https://example.test/测量.csv'
+  ])('does not resolve a non-sibling destination %s', (destination) =>
+    expect(resolvePackageNoteLink(index, destination)).toBeUndefined()
+  )
+
+  it('uses an existing canonical filename and reserves occupied names for pending files', () => {
+    const occupied = { ...file, originalName: 'Data.csv', name: 'DATA.csv' }
+    const current = { ...index, files: [occupied] }
+    const pending = {
+      originalName: 'data.csv',
+      pendingId: '59c304d4-ef49-443a-a687-647a07fb1401',
+      categoryId: null,
+      size: 3
+    }
+    const replacement = { ...pending, id: occupied.id }
+    expect(packageAttachmentDraftNames(current, [replacement]).get(replacement)).toBe('DATA.csv')
+    const name = packageAttachmentDraftNames(current, [pending]).get(pending)!
+    expect(name).toBe('att_59c304d4-ef49-443a-a687-647a07fb1401-data.csv')
+    expect(resolvePackageNoteLink(current, packageNoteFileDestination(name))).toBeUndefined()
+  })
+
+  it('retains the disambiguating prefix for a maximal extension', () => {
+    const pending = {
+      originalName: 'data.' + 'x'.repeat(250),
+      pendingId: '59c304d4-ef49-443a-a687-647a07fb1401',
+      categoryId: null,
+      size: 3
+    }
+    const first = { ...file, name: pending.originalName }
+    const current = { ...index, files: [first] }
+    const firstCandidate = packageAttachmentDraftNames(current, [pending]).get(pending)!
+    const second = { ...file, id: 'att_2', name: firstCandidate }
+    const next = packageAttachmentDraftNames({ ...current, files: [first, second] }, [pending]).get(
+      pending
+    )!
+    expect(next.startsWith('att_' + pending.pendingId + '-1-')).toBe(true)
+    expect(Buffer.byteLength(next)).toBeLessThanOrEqual(255)
+    expect(safePackageAttachmentName(next)).toBe(next)
+  })
+
   it('keeps Unicode names, repairs unsafe names and preserves extensions inside the byte limit', () => {
     expect(safePackageAttachmentName('.测量?:.csv')).toBe('_测量__.csv')
     expect(safePackageAttachmentName('CON.csv. ')).toBe('_CON.csv')

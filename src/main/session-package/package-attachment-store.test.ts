@@ -3,7 +3,12 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
 import { afterEach, expect, it, vi, type Mock } from 'vitest'
-import type { PackageAttachmentApi } from '../../shared/package-attachment'
+import {
+  packageAttachmentDraftNames,
+  packageNoteFileDestination,
+  resolvePackageNoteLink,
+  type PackageAttachmentApi
+} from '../../shared/package-attachment'
 import type { PersistedChatSession, SessionSummary } from '../../shared/session-persistence'
 import { createPackageAttachmentCommands } from './package-attachment-commands'
 import { PackageAttachmentStore } from './package-attachment-store'
@@ -139,6 +144,109 @@ it('keeps opaque Markdown bytes and clears only the independent pending link', a
   await expect(
     store.commit(identity, operation, { baseRevision: 1, categories: [], files: [] })
   ).rejects.toThrow(/changed/)
+})
+
+it('exports a pending file under the same disambiguated name that the note used', async () => {
+  const { root, store } = await fixture()
+  await store.commit(identity, 'op', { baseRevision: 0, categories: [], files: [] }, false, [
+    {
+      kind: 'skill',
+      id: 'methods',
+      name: 'Methods',
+      archive: { fileName: 'Methods.md', bytes: Buffer.from('Skill content') }
+    }
+  ])
+  const before = (await store.read(identity))!
+  const operation = randomUUID()
+  const pendingId = randomUUID()
+  const path = join(root, 'pending')
+  const bytes = Buffer.from('Ordinary attachment content')
+  const row = { originalName: 'methods.md', size: bytes.length, pendingId, categoryId: null }
+  await writeFile(path, bytes)
+  beginPackageAttachmentTransfers(operation)
+  try {
+    await recordPackageAttachmentTransfer('pkg-' + operation + '-' + randomUUID(), {
+      ...row,
+      id: pendingId,
+      sessionId: '.pending',
+      path,
+      name: row.originalName
+    })
+    const destination = packageNoteFileDestination(
+      packageAttachmentDraftNames(before, [row]).get(row)!
+    )
+    await store.commit(identity, operation, {
+      baseRevision: before.revision,
+      categories: [],
+      files: [...before.files, row],
+      markdown: '[Methods attachment](' + destination + ')'
+    })
+    const snapshot = join(root, 'snapshot')
+    await snapshotPackageAttachments(root, identity, snapshot)
+    const exported = (await readArchivePackageAttachments(snapshot))!
+    const target = resolvePackageNoteLink(exported, destination)
+    expect(target).toEqual({ file: expect.objectContaining({ originalName: row.originalName }) })
+    if (target && 'file' in target) {
+      expect(target.file.resource).toBeUndefined()
+      expect(await readFile(join(snapshot, 'attachment', target.file.name))).toEqual(bytes)
+    }
+  } finally {
+    await discardPackageAttachmentTransfers(operation)
+  }
+})
+
+it('allocates distinct names when pending ordinary files compete for one canonical candidate', async () => {
+  const { root, store } = await fixture()
+  await store.commit(identity, 'op', { baseRevision: 0, categories: [], files: [] }, false, [
+    {
+      kind: 'skill',
+      id: 'methods',
+      name: 'Methods',
+      archive: { fileName: 'Methods.md', bytes: Buffer.from('Skill content') }
+    }
+  ])
+  const before = (await store.read(identity))!
+  const operation = randomUUID()
+  const firstId = randomUUID()
+  const sharedName = `att_${firstId}-methods.md`
+  const secondId = randomUUID()
+  const rows = [
+    { pendingId: firstId, originalName: 'methods.md', size: 3, categoryId: null },
+    { pendingId: secondId, originalName: sharedName.toUpperCase(), size: 3, categoryId: null }
+  ]
+  const contents = ['one', 'two']
+  beginPackageAttachmentTransfers(operation)
+  try {
+    for (const [i, row] of rows.entries()) {
+      const path = join(root, row.pendingId)
+      await writeFile(path, contents[i])
+      await recordPackageAttachmentTransfer(`pkg-${operation}-${randomUUID()}`, {
+        ...row,
+        id: row.pendingId,
+        sessionId: '.pending',
+        path,
+        name: row.originalName
+      })
+    }
+    await store.commit(identity, operation, {
+      baseRevision: before.revision,
+      categories: [],
+      files: [...before.files, ...rows]
+    })
+  } finally {
+    await discardPackageAttachmentTransfers(operation)
+  }
+  const after = (await store.read(identity))!
+  for (const [name, text] of [
+    [sharedName, contents[0]],
+    [`att_${secondId}-${sharedName.toUpperCase()}`, contents[1]]
+  ]) {
+    const link = resolvePackageNoteLink(after, packageNoteFileDestination(name))
+    if (!link || !('file' in link)) throw new Error('Expected an ordinary attachment link')
+    expect(link.file.resource).toBeUndefined()
+    const { path } = await store.locate(identity, link.file.id)
+    expect(await readFile(path, 'utf8')).toBe(text)
+  }
 })
 
 it('filters unchecked resources only from the export snapshot, retaining their local bytes', async () => {

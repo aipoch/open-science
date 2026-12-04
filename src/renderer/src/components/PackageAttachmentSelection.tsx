@@ -24,7 +24,6 @@ import {
 import { Input } from './ui/input'
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from './ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger } from './ui/select'
-import { Textarea } from './ui/textarea'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip'
 import { FieldHelp } from './FieldHelp'
 import { ErrorNotice } from './error-notice'
@@ -34,8 +33,9 @@ import {
   attachmentItemRowClassName,
   PackageAttachmentRowText
 } from './PackageAttachmentRow'
+import { PackageNoteEditor } from './PackageNoteEditor'
+import { PackageNoteMarkdown } from './PackageNoteMarkdown'
 import { InlineNotice } from './ui/inline-notice'
-import { AgentMarkdown } from './streamdown/AgentMarkdown'
 import { packageAttachmentDescription } from '@/lib/package-attachment-description'
 import { stageUploadFile } from '@/lib/upload-transfer'
 import { cn } from '@/lib/utils'
@@ -46,8 +46,12 @@ import {
   PACKAGE_NOTE_INLINE_BYTES,
   type PackageNotePage,
   type PackageResourceProblem,
+  packageAttachmentDraftNames,
   packageAttachmentKey,
+  packageNoteFileDestination,
+  packageNoteResourceDestination,
   packageResourceKey,
+  parsePackageNoteDestination,
   type PackageResourceKind,
   safePackageAttachmentName,
   type PackageAttachmentDraft
@@ -177,20 +181,28 @@ function AttachmentCategory({
   disabled,
   onRename,
   deleteButton,
+  revealRequest,
   children
 }: {
   name: string
   disabled: boolean
   onRename: (name: string) => void
   deleteButton: React.ReactNode
+  revealRequest?: object
   children: React.ReactNode
 }): React.JSX.Element {
   const { t } = useTranslation()
   const filesId = useId()
   const [expanded, setExpanded] = useState(true)
+  const [lastReveal, setLastReveal] = useState(revealRequest)
   const [editing, setEditing] = useState(false)
   const editButton = useRef<HTMLButtonElement>(null)
   const input = useRef<HTMLInputElement>(null)
+
+  if (revealRequest !== lastReveal) {
+    setLastReveal(revealRequest)
+    if (revealRequest) setExpanded(true)
+  }
 
   useLayoutEffect(() => {
     if (!editing) return
@@ -442,6 +454,7 @@ export function PackageAttachmentSelection({
   const [category, setCategory] = useState('')
   const [preview, setPreview] = useState(false)
   const [tab, setTab] = useState('files')
+  const [reveal, setReveal] = useState<{ destination: string; categoryId?: string | null }>()
   const tabListRef = useRef<HTMLDivElement>(null)
   const newCategoryButton = useRef<HTMLButtonElement>(null)
   const newCategoryInput = useRef<HTMLInputElement>(null)
@@ -465,6 +478,17 @@ export function PackageAttachmentSelection({
   const saveFailed = useRef(false)
   const pendingWrites = useRef(0)
   useEffect(() => () => controller.current?.abort(), [])
+  useLayoutEffect(() => {
+    if (!reveal) return
+    const frame = requestAnimationFrame(() => {
+      const rows = panesRef.current?.querySelectorAll<HTMLElement>('[data-package-note-row]')
+      const target =
+        rows && Array.from(rows).find((row) => row.dataset.packageNoteRow === reveal.destination)
+      target?.focus({ preventScroll: true })
+      target?.scrollIntoView?.({ block: 'nearest' })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [reveal])
   const update = (next: PackageAttachmentDraft): void => {
     draftRef.current = next
     setDraft(next)
@@ -697,14 +721,11 @@ export function PackageAttachmentSelection({
       const items = typeof input === 'function' ? await input(signal) : input
       signal.throwIfAborted()
       const current = draftRef.current
-      const existing = new Map(
-        current.files.filter((f) => !f.deleted && isRegularFile(f)).map((f) => [key(f), f])
-      )
+      const existing = new Set(current.files.filter((f) => !f.deleted && isRegularFile(f)).map(key))
       if (current.markdown === '') existing.delete('attachment.md')
-      if (current.markdown && !existing.has('attachment.md'))
-        existing.set('attachment.md', { originalName: 'attachment.md', size: 0, categoryId: null })
+      if (current.markdown) existing.add('attachment.md')
       const chosen = new Map<string, Intake>()
-      const seen = new Set(existing.keys())
+      const seen = new Set(existing)
       const duplicates = new Set<string>()
       for (const item of items) {
         const name = item.replaceNote
@@ -760,16 +781,21 @@ export function PackageAttachmentSelection({
           }
           categoryId = c.id
         }
-        const old =
-          existing.get(name) ?? next.files.find((f) => f.id && isRegularFile(f) && key(f) === name)
-        next.files = next.files.filter((f) => !isRegularFile(f) || key(f) !== name)
-        next.files.push({
+        const old = next.files.find(
+          (f) => (f.id || !f.deleted) && isRegularFile(f) && key(f) === name
+        )
+        if (old) next.files = next.files.filter((f) => f !== old)
+        const row: Row = {
           id: old?.id,
           pendingId: pending.id,
           categoryId: name === 'attachment.md' ? null : categoryId,
           originalName: pending.originalName,
           size: pending.size
-        })
+        }
+        next.files.push(row)
+        if (!row.id && name !== 'attachment.md') {
+          row.canonicalName = packageAttachmentDraftNames(selection.index, next.files).get(row)
+        }
         if (name === 'attachment.md') {
           delete next.markdownPages
           setPositions([0])
@@ -980,6 +1006,33 @@ export function PackageAttachmentSelection({
     { kind: 'files', label: t('Files'), count: files.length + Number(!!draft.markdown) },
     ...resourceTabs.map(({ kind, label, resources }) => ({ kind, label, count: resources.length }))
   ]
+  const draftNames = packageAttachmentDraftNames(selection.index, draft.files)
+  const fileDestinations = new Map(
+    files
+      .filter((file) => key(file) !== 'attachment.md')
+      .map((file) => [file, packageNoteFileDestination(draftNames.get(file)!)] as const)
+  )
+  const noteCandidates = [
+    ...Array.from(fileDestinations, ([file, destination]) => ({
+      name: file.originalName,
+      detail: draftNames.get(file)!,
+      destination,
+      group: t('Files'),
+      tab: 'files' as const,
+      categoryId: file.categoryId
+    })),
+    ...resourceTabs.flatMap(({ kind, label, resources }) =>
+      resources
+        .filter((resource) => !excludedResources.has(packageResourceKey(resource)))
+        .map((resource) => ({
+          name: resource.name,
+          detail: resource.id,
+          destination: packageNoteResourceDestination(resource),
+          group: label,
+          tab: kind
+        }))
+    )
+  ]
   const replaceNoteLabel = t('Choose a local .md file to replace the contents of attachment.md')
   const resizePanes = (height: number): void => {
     setPaneHeight(clampPaneHeight(Math.round(height)))
@@ -1045,9 +1098,10 @@ export function PackageAttachmentSelection({
                           'Use attachment.md to explain what is included and how to use it. It opens automatically in the preview sidebar when readers open the imported conversation.'
                         )}
                       </p>
+                      <p>{t('Type @ to link to an included file or resource.')}</p>
                       <p>
                         {t(
-                          'For images and other linked resources, prefer full HTTPS URLs that readers can access. Local and relative paths may not work after import.'
+                          'For images or resources outside the package, use a full HTTPS URL that readers can access.'
                         )}
                       </p>
                     </div>
@@ -1126,30 +1180,57 @@ export function PackageAttachmentSelection({
                 aria-label={t('Preview')}
                 role="region"
               >
-                <AgentMarkdown content={markdown} />
+                {large ? (
+                  // A byte page can begin inside a code fence or end inside a link.
+                  <pre className="m-0 font-mono text-sm leading-relaxed wrap-anywhere whitespace-pre-wrap">
+                    {markdown}
+                  </pre>
+                ) : (
+                  <PackageNoteMarkdown
+                    content={markdown}
+                    onOpenLink={(destination) => {
+                      const target = parsePackageNoteDestination(destination)
+                      if (!target) return false
+                      const canonical =
+                        'name' in target
+                          ? packageNoteFileDestination(target.name)
+                          : packageNoteResourceDestination(target)
+                      const candidate = noteCandidates.find((row) => row.destination === canonical)
+                      if (!candidate) return false
+                      setTab(candidate.tab)
+                      setReveal({
+                        destination: canonical,
+                        categoryId: candidate.tab === 'files' ? candidate.categoryId : undefined
+                      })
+                      return true
+                    }}
+                  />
+                )}
               </div>
             ) : (
-              <Textarea
+              <PackageNoteEditor
+                key={JSON.stringify([operationId, pendingId, offset])}
                 aria-labelledby={markdownId}
                 aria-describedby={noteCapacityError ? markdownErrorId : undefined}
                 aria-invalid={noteCapacityError || undefined}
-                className="min-h-0 flex-1 resize-none border-0 bg-muted/30 font-mono leading-relaxed dark:bg-muted/30"
                 value={markdown}
                 readOnly={editingDisabled || (large && !page)}
-                onChange={(e) => {
+                candidates={noteCandidates}
+                onEdit={(value) => {
+                  const current = draftRef.current
                   if (large && page) {
-                    const pages = (draft.markdownPages ?? []).filter((p) => p.offset !== offset)
-                    if (e.target.value !== page.text) pages.push({ ...page, text: e.target.value })
-                    update({ ...draft, markdownPages: pages })
+                    const pages = (current.markdownPages ?? []).filter((p) => p.offset !== offset)
+                    if (value !== page.text) pages.push({ ...page, text: value })
+                    update({ ...current, markdownPages: pages })
                   } else {
-                    const value = e.target.value
                     if (value && atNoteCapacity) {
                       setNoteCapacityRejected(true)
-                      return
+                      return false
                     }
                     setNoteCapacityRejected(false)
-                    update({ ...draft, markdown: value })
+                    update({ ...current, markdown: value })
                   }
+                  return true
                 }}
               />
             )}
@@ -1363,6 +1444,8 @@ export function PackageAttachmentSelection({
                       <div
                         className={attachmentItemRowClassName}
                         key={f.id ?? f.pendingId}
+                        tabIndex={f.deleted ? undefined : -1}
+                        data-package-note-row={fileDestinations.get(f)}
                         draggable={!selection.readOnly && !f.deleted}
                         onDragStart={(event) => startFileDrag(event, f)}
                       >
@@ -1467,6 +1550,7 @@ export function PackageAttachmentSelection({
                         <AttachmentCategory
                           name={c.name}
                           disabled={editingDisabled}
+                          revealRequest={reveal?.categoryId === c.id ? reveal : undefined}
                           onRename={(name) => {
                             if (
                               !name ||

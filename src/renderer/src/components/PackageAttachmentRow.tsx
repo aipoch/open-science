@@ -1,7 +1,7 @@
 import { Fragment } from 'react'
 
 export const attachmentItemRowClassName =
-  'group/attachment-row flex min-w-0 items-center rounded-md pe-2 text-xs hover:bg-muted has-[:focus-visible]:bg-muted has-[>div[data-slot=attachment-row-actions]_button[aria-expanded=true]]:bg-muted dark:hover:bg-muted/50 dark:has-[:focus-visible]:bg-muted/50 dark:has-[>div[data-slot=attachment-row-actions]_button[aria-expanded=true]]:bg-muted/50'
+  'group/attachment-row flex min-w-0 items-center rounded-md pe-2 text-xs hover:not-focus:bg-muted focus:bg-primary/15 focus:outline-none has-[:focus-visible]:bg-muted has-[>div[data-slot=attachment-row-actions]_button[aria-expanded=true]]:bg-muted dark:hover:not-focus:bg-muted/50 dark:has-[:focus-visible]:bg-muted/50 dark:has-[>div[data-slot=attachment-row-actions]_button[aria-expanded=true]]:bg-muted/50 forced-colors:focus:bg-[Highlight] forced-colors:focus:text-[HighlightText]'
 
 export const attachmentItemContentClassName =
   'flex min-w-0 flex-1 items-center gap-2 px-2 py-1 [@media(pointer:coarse)]:min-h-11'

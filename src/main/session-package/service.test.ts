@@ -11,7 +11,19 @@ import { PdfAnnotationRepository } from '../pdf-annotations/repository'
 import { replayAnnotationId } from '../../shared/replay-reference'
 import { writePackageRoCrateMetadata } from './ro-crate'
 import { initDataRoot } from '../storage-root'
+import {
+  packageAttachmentDraftSchema,
+  packageNoteFileDestination,
+  resolvePackageNoteLink,
+  type PackageAttachmentDraft
+} from '../../shared/package-attachment'
 import { createUploadVersionReference } from '../../shared/uploads'
+import {
+  beginPackageAttachmentTransfers,
+  discardPackageAttachmentTransfers,
+  recordPackageAttachmentTransfer
+} from '../uploads/package-attachment-pending'
+import { randomUUID } from 'node:crypto'
 import { join, sep } from 'node:path'
 import { dirname } from 'node:path'
 import { mkdir, readFile, readdir, realpath, stat, symlink, writeFile } from 'node:fs/promises'
@@ -6576,4 +6588,112 @@ it('exports, imports, forwards and forks package attachment bytes and categories
   const index = (await importer.packageAttachments.read(fork))!
   await importer.packageAttachments.remove(fork, index.files[0].id)
   expect((await importer.packageAttachments.read(imported))?.files).toHaveLength(1)
+})
+
+it('imports the replacement and both ordinary files at the destinations written in the package note', async () => {
+  const source = await createProvenanceTestFixture()
+  const target = await createProvenanceTestFixture()
+  fixtures.push(source, target)
+  initDataRoot(target.storageRoot)
+  const identity = { projectId: 'project-1', sessionId: 'session-1' }
+  await source.client.project.create({ data: { id: identity.projectId, name: 'Research' } })
+  await new SessionRepository(source.storageRoot).saveSession({
+    id: identity.sessionId,
+    projectId: identity.projectId,
+    title: 'Supplement',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 2
+  })
+  const exporter = new SessionPackageService({
+    storageRoot: source.storageRoot,
+    getClient: async () => source.client
+  })
+  const importer = new SessionPackageService({
+    storageRoot: target.storageRoot,
+    getClient: async () => target.client
+  })
+  const operation = randomUUID()
+  const firstId = randomUUID()
+  const canonicalName = `att_${firstId}-methods.md`
+  const secondId = randomUUID()
+  const secondName = `att_${secondId}-${canonicalName}`
+  const stage = async (
+    pendingId: string,
+    originalName: string,
+    text: string
+  ): Promise<PackageAttachmentDraft['files'][number]> => {
+    const path = join(source.storageRoot, pendingId)
+    const bytes = Buffer.from(text)
+    await writeFile(path, bytes)
+    const row = { pendingId, originalName, size: bytes.length, categoryId: null }
+    await recordPackageAttachmentTransfer(`pkg-${operation}-${randomUUID()}`, {
+      ...row,
+      id: pendingId,
+      name: originalName,
+      sessionId: '.pending',
+      path
+    })
+    return row
+  }
+  const resource = { kind: 'skill' as const, id: 'methods', name: 'Methods' }
+  await exporter.packageAttachments.commit(
+    identity,
+    operation,
+    { baseRevision: 0, categories: [], files: [] },
+    false,
+    [{ ...resource, archive: { fileName: 'Methods.md', bytes: Buffer.from('Skill content') } }]
+  )
+  const before = (await exporter.packageAttachments.read(identity))!
+  const firstDestination = packageNoteFileDestination(canonicalName)
+  const secondDestination = packageNoteFileDestination(secondName)
+  const markdown = `[Methods file](${firstDestination})\n\n[Other file](${secondDestination})`
+  beginPackageAttachmentTransfers(operation)
+  try {
+    await stage(firstId, 'methods.md', 'Original methods')
+    const second = await stage(secondId, canonicalName, 'Other file')
+    const replacement = await stage(randomUUID(), 'METHODS.md', 'Replacement methods')
+    await discardPackageAttachmentTransfers(operation, [firstId])
+    const draft = packageAttachmentDraftSchema.parse({
+      baseRevision: before.revision,
+      categories: [],
+      files: [
+        ...before.files.map(({ id, originalName, size, categoryId }) => ({
+          id,
+          originalName,
+          size,
+          categoryId
+        })),
+        { ...replacement, canonicalName },
+        { ...second, canonicalName: secondName }
+      ],
+      markdown
+    })
+    await exporter.packageAttachments.commit(identity, operation, draft)
+  } finally {
+    await discardPackageAttachmentTransfers(operation)
+  }
+  const archive = join(source.storageRoot, 'research.science')
+  await exporter.exportTo(identity, archive)
+  const imported = await importer.importFrom(archive)
+  const importedIndex = (await importer.packageAttachments.read(imported))!
+  const importedDir = join(
+    target.storageRoot,
+    'uploads/attachment',
+    imported.projectId,
+    imported.sessionId
+  )
+  expect(await readFile(join(importedDir, 'attachment.md'), 'utf8')).toBe(markdown)
+  for (const [destination, originalName, text] of [
+    [firstDestination, 'METHODS.md', 'Replacement methods'],
+    [secondDestination, canonicalName, 'Other file']
+  ]) {
+    const link = resolvePackageNoteLink(importedIndex, destination)
+    expect(link).toEqual({ file: expect.objectContaining({ originalName }) })
+    if (!link || !('file' in link)) throw new Error('Expected an imported attachment link')
+    expect(link.file.resource).toBeUndefined()
+    expect(await readFile(join(importedDir, link.file.name), 'utf8')).toBe(text)
+  }
 })

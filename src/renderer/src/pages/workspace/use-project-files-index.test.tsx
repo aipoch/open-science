@@ -9,7 +9,7 @@ import type {
   ProjectFilesSearch
 } from '../../../../shared/project-files'
 import { useProjectFilesIndex, type ProjectFilesIndexState } from './use-project-files-index'
-import { usePackageAttachments } from './use-package-attachments'
+import { usePackageAttachments } from '@/lib/package-attachments/use-package-attachments'
 
 it('shares one attachment read across concurrent project surfaces and refreshes them together', async () => {
   const container = document.createElement('div')

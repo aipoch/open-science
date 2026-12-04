@@ -2,14 +2,22 @@
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getByRole, queryByRole } from '@testing-library/dom'
 
-import type { PreviewFileItem } from '@/stores/preview-workbench-store'
+import { usePreviewWorkbenchStore, type PreviewFileItem } from '@/stores/preview-workbench-store'
 import type { PreviewFileRendererProps } from './preview-types'
 import { createCachedImageFetchResponse } from './cached-preview-image.test-support'
 import { createManagedPreviewTestTransport } from './managed-preview-test-support'
 import { PreviewFileContent } from './PreviewFileContent'
 import { useCachedPreviewImage } from './useCachedPreviewImage'
+import { PREVIEW_TEXT_MAX_BYTES } from './usePreviewFileContent'
 import { IMAGE_PREVIEW_BUSY_MESSAGE } from '../../../../../shared/preview-resources'
+import {
+  formatPackageNoteLink,
+  packageNoteFileDestination,
+  packageNoteResourceDestination,
+  type PackageAttachmentApi
+} from '../../../../../shared/package-attachment'
 import { PdfAnnotationsProvider } from '../pdf-annotations/PdfAnnotationsProvider'
 import type { PreviewDownloadVersionContext } from './preview-runtime-context'
 
@@ -319,6 +327,152 @@ describe('PreviewFileContent', () => {
       await vi.dynamicImportSettled()
     })
   }
+
+  it('opens relative links from the rendered package note using its pinned Session index', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const note = {
+      id: 'att_note',
+      name: 'attachment.md',
+      originalName: 'attachment.md',
+      sha256: 'a'.repeat(64),
+      mimeType: 'text/markdown',
+      categoryId: null,
+      addedAt: '2026-12-02T08:09:00Z',
+      size: 120
+    }
+    const data = { ...note, id: 'att_data', name: 'Data [A] (1)#%.csv', originalName: 'Data.csv' }
+    const otherFile = { ...data, id: 'att_other' }
+    const resource = { kind: 'connector' as const, id: 'catalog/tools#x', name: 'Tools' }
+    const content = [
+      formatPackageNoteLink(data.name, packageNoteFileDestination(data.name)),
+      formatPackageNoteLink(resource.name, packageNoteResourceDestination(resource)),
+      '[Missing](../Data.csv)',
+      '[External](https://example.test)'
+    ].join('\n\n')
+    const index = {
+      schemaVersion: 1 as const,
+      projectId: 'project-1',
+      sessionId: 'session-1',
+      revision: 1,
+      categories: [],
+      files: [note, data],
+      resourceReferences: [resource]
+    }
+    window.api.packageAttachments = {
+      list: vi.fn().mockResolvedValue([
+        { index: { ...index, sessionId: 'other', files: [note, otherFile] }, readOnly: true },
+        { index, readOnly: true }
+      ]),
+      read: vi.fn<PackageAttachmentApi['read']>(async ({ encoding = 'utf8' }) => ({
+        content: encoding === 'base64' ? Buffer.from(content).toString('base64') : content,
+        encoding,
+        size: Buffer.byteLength(content),
+        truncated: false
+      })),
+      delete: vi.fn(),
+      stageForChat: vi.fn(),
+      expandDroppedPaths: vi.fn()
+    }
+    const workbench = usePreviewWorkbenchStore.getState()
+    try {
+      await renderFile(
+        createFileItem({
+          format: 'markdown',
+          source: 'packageAttachment',
+          name: note.name,
+          path: note.id + ':' + note.sha256,
+          managedFileId: undefined
+        })
+      )
+      await act(async () => getByRole(container, 'link', { name: data.name }).click())
+      expect(usePreviewWorkbenchStore.getState().items).toContainEqual(
+        expect.objectContaining({
+          type: 'file',
+          sessionId: index.sessionId,
+          path: data.id + ':' + data.sha256
+        })
+      )
+      await act(async () => getByRole(container, 'link', { name: resource.name }).click())
+      expect(usePreviewWorkbenchStore.getState().items).toContainEqual(
+        expect.objectContaining({
+          toolKind: 'package-resource',
+          sessionId: index.sessionId,
+          packageResource: resource
+        })
+      )
+      await act(async () => getByRole(container, 'link', { name: 'Missing' }).click())
+      expect(getByRole(container, 'alert').textContent).toContain('Attachment unavailable')
+      expect(usePreviewWorkbenchStore.getState().items).toHaveLength(workbench.items.length + 2)
+      await act(async () => getByRole(container, 'button', { name: 'External' }).click())
+      expect(getByRole(document.body, 'dialog', { name: 'Open external link?' })).toBeTruthy()
+    } finally {
+      usePreviewWorkbenchStore.setState(workbench)
+    }
+  })
+
+  it.each([
+    [
+      'line slice',
+      '````markdown\n' + 'code\n'.repeat(1999),
+      '\n'.repeat(2001) + 'x'.repeat(PREVIEW_TEXT_MAX_BYTES)
+    ],
+    ['byte page', '````markdown\n' + 'x'.repeat(PREVIEW_TEXT_MAX_BYTES + 1) + '\n', ''],
+    [
+      'split code line ending in fence markers',
+      '````\n' + 'x'.repeat(PREVIEW_TEXT_MAX_BYTES - 5) + '````\n```\n',
+      ''
+    ]
+  ])('keeps code examples literal across a package note %s', async (_, prefix, suffix) => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const content = Buffer.from(
+      prefix + '[Example](./data.csv)\n````\n\n[Open data](./data.csv)' + suffix
+    )
+    const read = vi.fn<PackageAttachmentApi['read']>(
+      async ({ encoding = 'utf8', maxBytes = 8192, offset = 0 }) => {
+        const end = Math.min(content.length, offset + maxBytes)
+        return {
+          content: content.subarray(offset, end).toString(encoding),
+          size: content.length,
+          encoding,
+          offset,
+          truncated: end < content.length,
+          ...(end < content.length ? { nextOffset: end } : {})
+        }
+      }
+    )
+    window.api.packageAttachments = {
+      list: vi.fn().mockResolvedValue([]),
+      read,
+      delete: vi.fn(),
+      stageForChat: vi.fn(),
+      expandDroppedPaths: vi.fn()
+    }
+    await renderFile(
+      createFileItem({
+        format: 'markdown',
+        source: 'packageAttachment',
+        name: 'attachment.md',
+        isPackageNote: true,
+        path: 'att_note:' + 'a'.repeat(64),
+        size: content.length,
+        managedFileId: undefined
+      })
+    )
+    const turnPage = async (name: string): Promise<void> => {
+      await act(async () => getByRole(container, 'button', { name }).click())
+    }
+    for (let pass = 0; pass < 2; pass += 1) {
+      await turnPage('Next preview page')
+      expect(queryByRole(container, 'link', { name: 'Example' })).toBeNull()
+      expect(container.textContent).toContain('[Example](./data.csv)')
+      expect(getByRole(container, 'link', { name: 'Open data' })).toBeTruthy()
+      await turnPage('Previous preview page')
+      expect(queryByRole(container, 'link', { name: 'Open data' })).toBeNull()
+    }
+    expect(
+      read.mock.calls.every(([request]) => request.maxBytes! <= PREVIEW_TEXT_MAX_BYTES + 8192)
+    ).toBe(true)
+  })
 
   it.each([
     ['text', 'notes.txt', 'preview evidence'],

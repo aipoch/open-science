@@ -14,6 +14,7 @@ import {
   PACKAGE_ATTACHMENT_LIMIT,
   PACKAGE_NOTE_INLINE_BYTES,
   type PackageNotePage,
+  packageAttachmentDraftNames,
   packageAttachmentIndexSchema,
   packageAttachmentKey,
   packageResourceKey,
@@ -242,7 +243,6 @@ export class PackageAttachmentStore {
       await mkdir(incoming, { mode: 0o700 })
       const now = new Date().toISOString()
       try {
-        const deleted = new Set(draft.files.filter((file) => file.deleted).map((file) => file.id))
         const categoryIds = new Map(
           draft.categories.map((c) => [
             c.id,
@@ -255,18 +255,24 @@ export class PackageAttachmentStore {
           createdAt: old?.categories.find((o) => o.id === c.id)?.createdAt ?? now
         }))
         const files: PackageAttachmentIndex['files'] = []
-        const resourceNames = new Set(
-          old?.files.flatMap(({ resource, id, name }) =>
-            resource && !deleted.has(id) ? [packageAttachmentKey(name)] : []
-          )
+        const rows = await Promise.all(
+          draft.files.map(async (row) => {
+            const upload =
+              !row.deleted && row.pendingId
+                ? await pendingPackageAttachment(operationId, row.pendingId)
+                : undefined
+            return { ...row, originalName: upload?.originalName ?? row.originalName, upload }
+          })
         )
-        for (const row of draft.files) {
+        const draftNames = packageAttachmentDraftNames(old, rows)
+        for (const row of rows) {
           const existing = old?.files.find((f) => f.id === row.id)
           if (row.id && !existing) throw new Error('Unknown package attachment.')
           if (row.deleted) continue
-          if (existing?.resource && row.pendingId)
+          const { upload } = row
+          if (existing?.resource && upload)
             throw new Error('A package resource must be replaced from its resource tab.')
-          if (!row.pendingId) {
+          if (!upload) {
             if (existing)
               files.push({
                 ...existing,
@@ -276,18 +282,14 @@ export class PackageAttachmentStore {
               })
             continue
           }
-          const upload = await pendingPackageAttachment(operationId, row.pendingId)
-          let name = safePackageAttachmentName(upload.originalName)
-          if (packageAttachmentKey(name) === 'attachment.md') name = 'attachment.md'
+          const name = draftNames.get(row)!
           if (
             existing &&
             packageAttachmentKey(safePackageAttachmentName(existing.originalName)) !==
-              packageAttachmentKey(name)
+              packageAttachmentKey(safePackageAttachmentName(upload.originalName))
           )
             throw new Error('Invalid package attachment replacement.')
           const id = existing?.id ?? `att_${randomUUID()}`
-          if (!existing && resourceNames.has(packageAttachmentKey(name)))
-            name = safePackageAttachmentName(`${id}-${name}`)
           const staged = join(incoming, id)
           await linkOrCopyPackageAttachment(upload.path, staged)
           await defaultFileDurability.syncFile(staged)
@@ -295,7 +297,7 @@ export class PackageAttachmentStore {
           if (sha256 !== upload.checksum) throw new Error('Pending package attachment changed.')
           files.push({
             id,
-            name: existing?.name ?? name,
+            name,
             originalName: upload.originalName,
             categoryId: row.categoryId ? (categoryIds.get(row.categoryId) ?? row.categoryId) : null,
             size: upload.size,

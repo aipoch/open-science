@@ -3,10 +3,19 @@ import { useDesktopRuntimeRecoveryStore } from '../../../stores/desktop-runtime-
 import { act, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
-import { usePreviewFileContent } from './usePreviewFileContent'
+import { PREVIEW_TEXT_MAX_BYTES, usePreviewFileContent } from './usePreviewFileContent'
 import { PreviewInitialPosition } from './PreviewInitialPosition'
-import { packageAttachmentPreviewPath } from '../../../../../shared/package-attachment'
+import {
+  formatPackageNoteLink,
+  packageAttachmentPreviewPath,
+  packageNoteFileDestination
+} from '../../../../../shared/package-attachment'
+import { readBoundedManagedFilePreview } from '../../../../../main/managed-file-preview'
+import type { PackageAttachmentApi } from '../../../../../shared/package-attachment'
 
 const Probe = (): React.JSX.Element => {
   const state = usePreviewFileContent({
@@ -33,9 +42,62 @@ const SwitchingProbe = ({ fileId }: { fileId: string }): React.JSX.Element => {
   return <div>{state.status}</div>
 }
 
+const PackagePageProbe = ({
+  name = 'attachment.md',
+  source = 'packageAttachment',
+  maxBytes
+}: {
+  name?: string
+  source?: 'packageAttachment' | 'local'
+  maxBytes?: number
+}): React.JSX.Element => {
+  const state = usePreviewFileContent({
+    projectId: 'project-1',
+    sessionId: 'session-1',
+    source,
+    path: packageAttachmentPreviewPath('att_1', 'a'.repeat(64)),
+    name,
+    maxBytes
+  })
+  if (state.status !== 'ready') return <div>{state.status}</div>
+  const { pagination } = state
+  return (
+    <>
+      <pre data-start={pagination.byteStart} data-end={pagination.byteEnd}>
+        {state.preview.content}
+      </pre>
+      <button disabled={!pagination.hasPrevious} onClick={pagination.previousPage}>
+        Previous
+      </button>
+      <button disabled={!pagination.hasNext} onClick={pagination.nextPage}>
+        Next
+      </button>
+    </>
+  )
+}
+
 describe('usePreviewFileContent', () => {
   let container: HTMLDivElement
   let root: Root
+  let attachmentDirectory: string | undefined
+
+  const openAttachmentFixture = async (bytes: Buffer): Promise<void> => {
+    attachmentDirectory = await mkdtemp(join(tmpdir(), 'package-note-preview-'))
+    const path = join(attachmentDirectory, 'note.md')
+    await writeFile(path, bytes)
+    const read = vi.fn<PackageAttachmentApi['read']>(({ maxBytes, offset, encoding }) =>
+      readBoundedManagedFilePreview(path, { path, maxBytes, offset, encoding }, 'Invalid encoding.')
+    )
+    window.api = { ...window.api, packageAttachments: { read } } as unknown as Window['api']
+    root = createRoot(container)
+  }
+
+  const changeAttachmentPage = async (action: () => void): Promise<void> => {
+    await act(async () => action())
+    await act(async () => {
+      await vi.mocked(window.api.packageAttachments.read).mock.results.at(-1)?.value
+    })
+  }
 
   beforeEach(() => {
     useDesktopRuntimeRecoveryStore.setState({ phase: 'connected', epoch: 0, closing: false })
@@ -77,6 +139,10 @@ describe('usePreviewFileContent', () => {
     container.remove()
     useDesktopRuntimeRecoveryStore.setState({ phase: 'connected', epoch: 0, closing: false })
     vi.unstubAllGlobals()
+    if (attachmentDirectory) {
+      await rm(attachmentDirectory, { recursive: true, force: true })
+      attachmentDirectory = undefined
+    }
   })
 
   it('passes the opened package attachment digest on subsequent pages', async () => {
@@ -114,6 +180,94 @@ describe('usePreviewFileContent', () => {
       [expectedSha256, 0],
       [expectedSha256, 5]
     ])
+  })
+
+  it.each([
+    { newline: '\n', label: 'report', target: 'report.txt', edge: 4 },
+    { newline: '', label: '报告[结果]\\', target: '报告.txt', edge: Buffer.byteLength('[报告\\') },
+    {
+      newline: '',
+      label: 'Résumé',
+      target: '报告.txt',
+      edge: Buffer.byteLength('[Résumé](./%E'),
+      malformed: true
+    }
+  ])('pages a package note without splitting the $label link', async (fixture) => {
+    const invalidPrefix = fixture.malformed ? Buffer.from([0xff]) : Buffer.alloc(0)
+    const introduction = fixture.newline ? 'See ' : ''
+    const prefix = Buffer.concat([
+      invalidPrefix,
+      Buffer.from('引'),
+      Buffer.from(
+        'a'.repeat(
+          PREVIEW_TEXT_MAX_BYTES -
+            fixture.edge -
+            introduction.length -
+            fixture.newline.length -
+            invalidPrefix.length -
+            Buffer.byteLength('引')
+        )
+      ),
+      Buffer.from(fixture.newline)
+    ])
+    const link = formatPackageNoteLink(fixture.label, packageNoteFileDestination(fixture.target))
+    const tail = introduction + link
+    await openAttachmentFixture(Buffer.concat([prefix, Buffer.from(tail)]))
+    await changeAttachmentPage(() => root.render(<PackagePageProbe name="ATTACHMENT.MD " />))
+    const page = (): HTMLPreElement => container.querySelector('pre')!
+    const previous = (): HTMLButtonElement => container.querySelectorAll('button')[0]
+    const next = (): HTMLButtonElement => container.querySelectorAll('button')[1]
+
+    expect(page()?.dataset.end).toBe(String(prefix.length))
+    expect(page().textContent).toBe(prefix.toString('utf8'))
+    await changeAttachmentPage(() => next().click())
+    expect(page().dataset.start).toBe(String(prefix.length))
+    expect(page().textContent).toBe(tail)
+    expect(next().disabled).toBe(true)
+    await changeAttachmentPage(() => previous().click())
+    expect(page().textContent).toBe(prefix.toString('utf8'))
+    await changeAttachmentPage(() => next().click())
+    expect(page().textContent).toBe(tail)
+    expect(
+      vi
+        .mocked(window.api.packageAttachments.read)
+        .mock.calls.map(([request]) => [request.expectedSha256, request.offset])
+    ).toEqual([0, prefix.length, 0, prefix.length].map((offset) => ['a'.repeat(64), offset]))
+  })
+
+  it('advances when a link at the start of the page exceeds its budget', async () => {
+    const link = formatPackageNoteLink('long label', './report.txt')
+    await openAttachmentFixture(Buffer.from(link))
+    await changeAttachmentPage(() => root.render(<PackagePageProbe maxBytes={8} />))
+    const [, next] = container.querySelectorAll('button')
+    expect(container.querySelector('pre')?.dataset.end).toBe('8')
+    await changeAttachmentPage(() => next.click())
+    expect(container.querySelector('pre')?.dataset.start).toBe('8')
+    expect(container.querySelector('pre')?.textContent).toBe(link.slice(8, 16))
+  })
+
+  it.each([
+    ['packageAttachment', 'report.md', 'aaaa[label](./report.txt)'],
+    ['local', 'attachment.md', 'aaaa[label](./report.txt)'],
+    ['packageAttachment', 'attachment.md', 'aaa\\[label](./report.txt)']
+  ] as const)('keeps the regular cutoff for %s %s with %s', async (source, name, content) => {
+    const bytes = Buffer.from(content)
+    await openAttachmentFixture(bytes)
+    vi.mocked(window.api.previewResources.acquire).mockResolvedValue({
+      id: 'local',
+      url: 'https://preview.test/local',
+      size: bytes.length,
+      mimeType: 'text/plain',
+      version: 1
+    })
+    vi.mocked(fetch).mockResolvedValue(
+      new Response(Uint8Array.from(bytes.subarray(0, 11)), { status: 206 })
+    )
+    await changeAttachmentPage(() =>
+      root.render(<PackagePageProbe source={source} name={name} maxBytes={8} />)
+    )
+    expect(container.querySelector('pre')?.dataset.end).toBe('8')
+    expect(container.querySelector('pre')?.textContent).toBe(content.slice(0, 8))
   })
 
   it('releases the old resource while disconnected and reacquires only after recovery', async () => {

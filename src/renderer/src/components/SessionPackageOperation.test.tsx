@@ -4,8 +4,8 @@ import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../shared/web-event-connection'
 import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../shared/web-caller-location'
 // @vitest-environment jsdom
-import { fireEvent, getByRole, queryByRole, queryByText } from '@testing-library/dom'
-import { act } from 'react'
+import { fireEvent, getByRole, queryByRole, queryByText, waitFor } from '@testing-library/dom'
+import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
@@ -13,6 +13,8 @@ import {
   PackageExportProgressButton,
   PackageOperationIndicator
 } from './SessionPackageOperation'
+import { PackageNoteEditor } from './PackageNoteEditor'
+import { PackageNoteMarkdown } from './PackageNoteMarkdown'
 import { sessionExportLocked, usePackageOperationStore } from '@/stores/package-operation-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { useTeamCaseStore } from '@/stores/team-cases-store'
@@ -457,6 +459,280 @@ it('keeps the attachment editor independent of file customization and preserves 
     operationId: operation.id,
     draft: expect.objectContaining({ markdown: '**Methods**' })
   })
+})
+
+it('keeps punctuation in clickable note mentions and honors an escaped @', async () => {
+  const destination = './results.csv'
+  const onOpenLink = vi.fn(() => true)
+  function Note(): React.JSX.Element {
+    const [value, setValue] = useState('')
+    return (
+      <>
+        <PackageNoteEditor
+          value={value}
+          readOnly={false}
+          candidates={[{ name: 'results.csv', detail: 'results.csv', destination, group: 'Files' }]}
+          onEdit={(next) => {
+            setValue(next)
+            return true
+          }}
+        />
+        <section aria-label="Preview">
+          <PackageNoteMarkdown content={value} onOpenLink={onOpenLink} />
+        </section>
+      </>
+    )
+  }
+  await act(async () => root.render(<Note />))
+  const editor = getByRole(document.body, 'textbox') as HTMLTextAreaElement
+  const preview = getByRole(document.body, 'region', { name: 'Preview' })
+  editor.style.cssText = 'width: 480px; height: 240px; line-height: 20px'
+  vi.spyOn(editor, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 480, 240))
+  const createRange = document.createRange.bind(document)
+  const range = vi.spyOn(document, 'createRange').mockImplementation(() =>
+    Object.assign(createRange(), {
+      getBoundingClientRect: () => new DOMRect(26, 8, 8, 18)
+    })
+  )
+  const edit = (input: string, suffix = ''): void =>
+    act(() => {
+      fireEvent.change(editor, {
+        target: { value: input + suffix, selectionStart: input.length, selectionEnd: input.length }
+      })
+    })
+  const picker = (): HTMLElement | null =>
+    queryByRole(document.body, 'listbox', { name: 'Insert attachment link' })
+  editor.focus()
+  try {
+    const cases = [
+      { prefix: '查看!', markdown: String.raw`查看\!`, visible: '查看!' },
+      { prefix: String.raw`查看\!`, markdown: String.raw`查看\!`, visible: '查看!' },
+      { prefix: String.raw`查看\\!`, markdown: String.raw`查看\\\!`, visible: '查看\\!' },
+      { prefix: String.raw`查看\\`, markdown: String.raw`查看\\`, visible: '查看\\' }
+    ]
+    for (const { prefix, markdown, visible } of cases) {
+      edit(prefix + '@results', ' after.')
+      const option = getByRole(document.body, 'option', { name: /^results\.csv/ })
+      act(() => fireEvent.keyDown(editor, { key: 'Enter', isComposing: true }))
+      expect(editor.value).toBe(prefix + '@results after.')
+      act(() => option.click())
+
+      const link = getByRole(preview, 'link', { name: 'results.csv' })
+      expect(preview.textContent).toBe(visible + 'results.csv after.')
+      onOpenLink.mockClear()
+      act(() => link.click())
+      expect(onOpenLink).toHaveBeenCalledExactlyOnceWith(destination)
+      const inserted = markdown + '[results.csv](./results.csv)'
+      expect(editor.value).toBe(inserted + ' after.')
+      expect(editor.selectionStart).toBe(inserted.length)
+      expect(editor.selectionEnd).toBe(inserted.length)
+      expect(document.activeElement).toBe(editor)
+    }
+
+    const escaped = String.raw`查看\@results.csv`
+    edit(escaped)
+    expect(picker()).toBeNull()
+    expect(editor.value).toBe(escaped)
+    expect(preview.textContent).toBe('查看@results.csv')
+
+    edit('user@results.csv')
+    expect(picker()).toBeNull()
+    expect(editor.value).toBe('user@results.csv')
+  } finally {
+    range.mockRestore()
+  }
+})
+
+it('inserts selected attachments and resources at the note caret', async () => {
+  const operation: PackageOperationSnapshot = {
+    ...snapshot,
+    packageAttachmentDraft: {
+      baseRevision: 0,
+      categories: [{ id: 'cat_data', name: 'Measurements' }],
+      files: [
+        {
+          pendingId: '59c304d4-ef49-443a-a687-647a07fb1401',
+          originalName: 'Data [A].csv',
+          size: 10,
+          categoryId: 'cat_data'
+        }
+      ],
+      excludedResourceKeys: ['connector:hidden']
+    },
+    summary: {
+      metadataBytes: 0,
+      retainedFiles: [],
+      packageAttachments: {
+        index: null,
+        readOnly: false,
+        resources: [
+          { kind: 'skill', id: 'methods', name: 'Methods' },
+          { kind: 'connector', id: 'hidden', name: 'Hidden connector' }
+        ]
+      }
+    }
+  }
+  const packageOperation = vi.fn(async () => operation)
+  vi.stubGlobal('api', {
+    sessions: { packageOperation, onPackageOperation: () => () => undefined }
+  })
+  usePackageOperationStore.getState().receive(operation)
+  await act(async () => root.render(<SessionPackageOperation />))
+  act(() => getByRole(document.body, 'button', { name: 'Attachments' }).click())
+  const editor = getByRole(document.body, 'textbox', {
+    name: 'attachment.md'
+  }) as HTMLTextAreaElement
+  // jsdom does not lay out the textarea or its text. Electron covers actual popup geometry.
+  editor.style.cssText = 'width: 480px; height: 240px; line-height: 20px'
+  const bounds = new DOMRect(0, 0, 480, 240)
+  vi.spyOn(editor, 'getBoundingClientRect').mockReturnValue(bounds)
+  vi.spyOn(editor.closest('[data-workflow-body]')!, 'getBoundingClientRect').mockReturnValue(bounds)
+  const createRange = document.createRange.bind(document)
+  const range = vi.spyOn(document, 'createRange').mockImplementation(() =>
+    Object.assign(createRange(), {
+      getBoundingClientRect: () => new DOMRect(26, 8, 8, 18)
+    })
+  )
+  editor.focus()
+  try {
+    await act(async () =>
+      fireEvent.change(editor, {
+        target: { value: '查看@ after.', selectionStart: 3, selectionEnd: 3 }
+      })
+    )
+  } finally {
+    range.mockRestore()
+  }
+  expect(queryByRole(document.body, 'option', { name: /Hidden connector/ })).toBeNull()
+  expect(getByRole(document.body, 'option', { name: /Data \[A\]\.csv/ })).toBeTruthy()
+  await act(async () => fireEvent.keyDown(editor, { key: 'Enter', isComposing: true }))
+  expect(editor.value).toBe('查看@ after.')
+  await act(async () => fireEvent.keyDown(editor, { key: 'ArrowDown' }))
+  await act(async () => fireEvent.keyDown(editor, { key: 'Enter' }))
+  const text = '查看[Methods](./.resources/skill/methods)'
+  expect(editor.value).toBe(text + ' after.')
+  expect(editor.selectionStart).toBe(text.length)
+  expect(editor.selectionEnd).toBe(text.length)
+  expect(document.activeElement).toBe(editor)
+  expect(packageOperation).toHaveBeenCalledWith({
+    action: 'update-attachment-draft',
+    operationId: operation.id,
+    draft: expect.objectContaining({ markdown: text + ' after.' })
+  })
+
+  await act(async () =>
+    fireEvent.change(editor, {
+      target: {
+        value: text + '\n\n[Data](Data%20%5BA%5D.csv)\n\n[Excluded](./.resources/connector/hidden)'
+      }
+    })
+  )
+  const category = getByRole(document.body, 'button', { name: 'Measurements' })
+  act(() => category.click())
+  expect(category.getAttribute('aria-expanded')).toBe('false')
+  await act(async () => getByRole(document.body, 'radio', { name: 'Preview' }).click())
+  const preview = getByRole(document.body, 'region', { name: 'Preview' })
+  packageOperation.mockClear()
+  await act(async () => getByRole(preview, 'link', { name: 'Methods' }).click())
+  await waitFor(() => {
+    expect(getByRole(document.body, 'tab', { name: 'Skills' }).getAttribute('aria-selected')).toBe(
+      'true'
+    )
+    const skill = getByRole(document.body, 'checkbox', { name: 'Methods' })
+    expect(document.activeElement).toBe(skill.closest('li'))
+    expect(skill.getAttribute('aria-checked')).toBe('true')
+  })
+  await act(async () => getByRole(preview, 'link', { name: 'Data' }).click())
+  await waitFor(() => {
+    expect(getByRole(document.body, 'tab', { name: 'Files' }).getAttribute('aria-selected')).toBe(
+      'true'
+    )
+    expect(category.getAttribute('aria-expanded')).toBe('true')
+    expect(document.activeElement?.textContent).toContain('Data [A].csv')
+  })
+  await act(async () => getByRole(preview, 'link', { name: 'Excluded' }).click())
+  expect(getByRole(preview, 'alert').textContent).toContain('Attachment unavailable')
+  expect(packageOperation).not.toHaveBeenCalled()
+})
+
+it('follows an existing note link after skipping a duplicate upload of an uncommitted attachment', async () => {
+  const pendingId = '59c304d4-ef49-443a-a687-647a07fb1401'
+  const replacementId = '59c304d4-ef49-443a-a687-647a07fb1402'
+  const name = `att_${pendingId}-methods.md`
+  const markdown = `[Methods file](./${name})`
+  const resource = {
+    id: 'att_resource',
+    name: 'Methods.md',
+    originalName: 'Methods.md',
+    size: 5,
+    categoryId: null,
+    sha256: 'a'.repeat(64),
+    mimeType: 'text/markdown',
+    addedAt: '2026-12-02T08:09:00Z',
+    resource: { kind: 'skill' as const, id: 'methods', name: 'Methods' }
+  }
+  const operation: PackageOperationSnapshot = {
+    ...snapshot,
+    packageAttachmentDraft: {
+      baseRevision: 1,
+      categories: [],
+      files: [
+        {
+          id: resource.id,
+          originalName: resource.originalName,
+          size: resource.size,
+          categoryId: null
+        },
+        { pendingId, originalName: 'methods.md', size: 5, categoryId: null }
+      ],
+      markdown
+    },
+    summary: {
+      metadataBytes: 0,
+      retainedFiles: [],
+      packageAttachments: {
+        index: {
+          ...snapshot.session!,
+          schemaVersion: 1,
+          revision: 1,
+          categories: [],
+          files: [resource]
+        },
+        readOnly: false
+      }
+    }
+  }
+  const packageOperation = vi.fn(async () => operation)
+  vi.stubGlobal('api', {
+    sessions: { packageOperation, onPackageOperation: () => () => undefined },
+    uploads: {
+      stageLocalFile: vi.fn(async () => ({
+        id: replacementId,
+        originalName: 'METHODS.md',
+        size: 11
+      }))
+    }
+  })
+  usePackageOperationStore.getState().receive(operation)
+  await act(async () => root.render(<SessionPackageOperation />))
+  act(() => getByRole(document.body, 'button', { name: 'Attachments' }).click())
+  const filePicker = document.querySelector('input[type="file"][multiple]')!
+  await act(async () =>
+    fireEvent.change(filePicker, { target: { files: [new File(['replacement'], 'METHODS.md')] } })
+  )
+  expect(document.body.textContent).toContain('Skipped files already attached (METHODS.md).')
+  expect(window.api.uploads.stageLocalFile).not.toHaveBeenCalled()
+  await act(async () => getByRole(document.body, 'radio', { name: 'Preview' }).click())
+  const preview = getByRole(document.body, 'region', { name: 'Preview' })
+  await act(async () => getByRole(preview, 'link', { name: 'Methods file' }).click())
+  await waitFor(() => {
+    expect(document.activeElement?.getAttribute('data-package-note-row')).toBe(`./${name}`)
+    expect(document.activeElement?.textContent).toContain('methods.md')
+  })
+  expect(queryByRole(preview, 'alert')).toBeNull()
+  expect(packageOperation).not.toHaveBeenCalledWith(
+    expect.objectContaining({ action: 'update-attachment-draft' })
+  )
 })
 
 it('does not label an oversized exclusion as full export and blocks oversized required evidence', async () => {

@@ -175,6 +175,7 @@ export const packageAttachmentDraftSchema = z.strictObject({
           pendingId: z.uuid().optional(),
           categoryId: categoryId.nullable(),
           deleted: z.boolean().optional(),
+          canonicalName: file.shape.name.optional(),
           originalName: z.string().min(1),
           size: file.shape.size
         })
@@ -195,6 +196,145 @@ export const packageAttachmentDraftSchema = z.strictObject({
     .optional()
 })
 export type PackageAttachmentDraft = z.infer<typeof packageAttachmentDraftSchema>
+
+function availablePackageAttachmentName(
+  name: string,
+  pendingId: string | undefined,
+  taken: ReadonlySet<string>
+): string {
+  if (packageAttachmentKey(name) === 'attachment.md') return 'attachment.md'
+  if (!pendingId || !taken.has(packageAttachmentKey(name))) return name
+  let candidate = name
+  const dot = name.lastIndexOf('.')
+  const stem = dot < 0 ? name : name.slice(0, dot)
+  const extension = dot < 0 ? '' : name.slice(dot)
+  for (let suffix = 0; taken.has(packageAttachmentKey(candidate)); suffix++) {
+    const prefix = 'att_' + pendingId + '-' + (suffix ? suffix + '-' : '')
+    const byteBudget = 255 - prefix.length
+    const tail = prefixWithin(extension, byteBudget - 1)
+    candidate = safePackageAttachmentName(
+      prefix + prefixWithin(stem, byteBudget - utf8.encode(tail).length) + tail
+    )
+  }
+  return candidate
+}
+
+type DraftFile = PackageAttachmentDraft['files'][number]
+
+export function packageAttachmentDraftNames(
+  index: PackageAttachmentIndex | null | undefined,
+  rows: readonly DraftFile[]
+): Map<DraftFile, string> {
+  const storedNames = new Map(index?.files.map(({ id, name }) => [id, name]))
+  // Keep stored and previously assigned destinations reserved before allocating any new ones.
+  const taken = new Set(Array.from(storedNames.values(), packageAttachmentKey))
+  const names = new Map<DraftFile, string>()
+  for (const row of rows) {
+    if (row.deleted) continue
+    const stored = row.id ? storedNames.get(row.id) : undefined
+    if (stored) names.set(row, stored)
+    else if (row.canonicalName !== undefined) {
+      const name = row.canonicalName.normalize('NFC')
+      const key = packageAttachmentKey(name)
+      const originalKey = packageAttachmentKey(safePackageAttachmentName(row.originalName))
+      if (
+        !isPackageAttachmentName(name) ||
+        key === 'attachment.md' ||
+        originalKey === 'attachment.md' ||
+        originalKey === 'attachment.json' ||
+        taken.has(key)
+      )
+        throw new Error('Invalid package attachment filename.')
+      names.set(row, name)
+      taken.add(key)
+    }
+  }
+  for (const row of rows) {
+    if (row.deleted || names.has(row)) continue
+    const name = availablePackageAttachmentName(
+      safePackageAttachmentName(row.originalName),
+      row.pendingId,
+      taken
+    )
+    names.set(row, name)
+    taken.add(packageAttachmentKey(name))
+  }
+  return names
+}
+
+const packageNoteResourceDirectory = '.resources'
+const encodePackageNoteSegment = (value: string): string =>
+  encodeURIComponent(value.toWellFormed()).replace(/[!'()*]|^\.{1,2}$/g, (characters) =>
+    Array.from(
+      characters,
+      (character) => '%' + character.charCodeAt(0).toString(16).toUpperCase()
+    ).join('')
+  )
+
+export const packageNoteFileDestination = (name: string): string =>
+  './' + encodePackageNoteSegment(name.normalize('NFC'))
+
+export const packageNoteResourceDestination = (
+  resource: Pick<PackageResource, 'kind' | 'id'>
+): string =>
+  './' +
+  packageNoteResourceDirectory +
+  '/' +
+  resource.kind +
+  '/' +
+  encodePackageNoteSegment(resource.id)
+
+export function formatPackageNoteLink(label: string, destination: string): string {
+  const escaped = label.replace(/[\r\n]+/g, ' ').replace(/[\\[\]*_\x60~<>&|!$]/g, '\\$&')
+  return '[' + escaped + '](' + destination + ')'
+}
+
+type PackageNoteLinkTarget =
+  { file: PackageAttachmentIndex['files'][number] } | { resource: PackageResource }
+
+export function parsePackageNoteDestination(
+  destination: string
+): { name: string } | Pick<PackageResource, 'kind' | 'id'> | undefined {
+  if (/[?#\\]/u.test(destination)) return undefined
+  const path = destination.startsWith('./') ? destination.slice(2) : destination
+  const segments = path.split('/')
+  try {
+    if (segments.length === 1) {
+      const name = decodeURIComponent(path).normalize('NFC')
+      if (!isPackageAttachmentName(name) || name === 'attachment.md') return undefined
+      return { name }
+    }
+    if (segments.length === 3 && segments[0] === packageNoteResourceDirectory) {
+      const kind = packageResourceKindSchema.safeParse(segments[1])
+      if (!kind.success) return undefined
+      const [, , encodedId] = segments
+      const id = decodeURIComponent(encodedId)
+      return { kind: kind.data, id }
+    }
+  } catch (error) {
+    if (!(error instanceof URIError)) throw error
+  }
+  return undefined
+}
+
+export function resolvePackageNoteLink(
+  index: PackageAttachmentIndex,
+  destination: string
+): PackageNoteLinkTarget | undefined {
+  const target = parsePackageNoteDestination(destination)
+  if (!target) return undefined
+  if ('name' in target) {
+    const file = index.files.find((file) => file.name.normalize('NFC') === target.name)
+    return file ? { file } : undefined
+  }
+  const matches = (resource: PackageResource): boolean =>
+    resource.kind === target.kind && resource.id === target.id
+  const file = index.files.find((file) => file.resource && matches(file.resource))
+  if (file) return { file }
+  const resource = index.resourceReferences?.find(matches)
+  return resource ? { resource } : undefined
+}
+
 export const packageAttachmentSelectionSchema = z.strictObject({
   index: packageAttachmentIndexSchema.nullable(),
   readOnly: z.boolean(),
