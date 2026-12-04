@@ -118,13 +118,36 @@ const BookmarksPopover = (): React.JSX.Element | null => {
         </Tooltip>
       </TooltipProvider>
       <PopoverPanel
-        layout="custom"
+        arrow={false}
         aria-label={t('Bookmarks')}
         align="start"
         side="top"
         sideOffset={6}
         collisionPadding={12}
-        className="z-modal w-[410px] max-w-[calc(100vw-24px)] p-1.5"
+        className="z-modal w-[410px] max-w-[calc(100vw-24px)]"
+        bodyClassName="max-h-[21rem] overscroll-contain p-1.5"
+        footer={
+          editingId !== undefined && bookmarks.some((bookmark) => bookmark.id === editingId) ? (
+            <>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => setEditingId(undefined)}
+              >
+                {t('Cancel')}
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                disabled={pendingId === editingId}
+                onClick={() => void saveNote()}
+              >
+                {t('Save')}
+              </Button>
+            </>
+          ) : undefined
+        }
       >
         <section aria-label={t('Bookmarks')}>
           <div className={loading ? 'flex items-center justify-between px-2 py-1' : 'sr-only'}>
@@ -149,7 +172,7 @@ const BookmarksPopover = (): React.JSX.Element | null => {
               {t('No bookmarks yet.')}
             </p>
           ) : bookmarks.length > 0 ? (
-            <ol className="max-h-80 overflow-y-auto overscroll-contain">
+            <ol>
               {bookmarks.map((bookmark) => {
                 const canReveal =
                   bookmark.target.kind !== 'pdf' ||
@@ -220,7 +243,7 @@ const BookmarksPopover = (): React.JSX.Element | null => {
                       </div>
                     </div>
                     {editingId === bookmark.id ? (
-                      <div className="ml-5 mt-1 space-y-1.5 pb-1">
+                      <div className="ml-5 mt-1 pb-1">
                         <Textarea
                           aria-label={t('Bookmark note')}
                           className="min-h-[60px] resize-none rounded-md px-2 py-1.5 text-xs md:text-xs"
@@ -230,24 +253,6 @@ const BookmarksPopover = (): React.JSX.Element | null => {
                           disabled={pendingId === bookmark.id}
                           onChange={(event) => setEditingNote(event.target.value)}
                         />
-                        <div className="flex justify-end gap-1">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => setEditingId(undefined)}
-                          >
-                            {t('Cancel')}
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            disabled={pendingId === bookmark.id}
-                            onClick={() => void saveNote()}
-                          >
-                            {t('Save')}
-                          </Button>
-                        </div>
                       </div>
                     ) : null}
                   </li>

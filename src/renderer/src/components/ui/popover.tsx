@@ -19,20 +19,34 @@ export type PopoverSurfaceProps = Omit<
 type PopoverPanelProps = PopoverSurfaceProps &
   ({ 'aria-label': string } | { 'aria-labelledby': string }) &
   (
-    | { layout?: 'standard'; bodyClassName?: string; footer?: React.ReactNode }
-    | { layout: 'custom'; bodyClassName?: never; footer?: never }
+    | {
+        layout?: 'standard'
+        arrow?: boolean
+        bodyClassName?: string
+        footer?: React.ReactNode
+        footerClassName?: string
+      }
+    | {
+        layout: 'custom'
+        arrow?: never
+        bodyClassName?: never
+        footer?: never
+        footerClassName?: never
+      }
   )
 
 function PopoverPanel({
   layout = 'standard',
+  arrow = layout === 'standard',
   children,
   footer,
+  footerClassName,
   bodyClassName,
   className,
   style,
   side = 'bottom',
-  align = layout === 'custom' || side === 'left' || side === 'right' ? 'center' : 'end',
-  sideOffset = layout === 'custom' ? 4 : 8,
+  align = !arrow || side === 'left' || side === 'right' ? 'center' : 'end',
+  sideOffset = arrow ? 8 : 4,
   collisionPadding = 8,
   ref,
   onInteractOutside,
@@ -51,7 +65,7 @@ function PopoverPanel({
         side={side}
         align={align}
         // Keep the requested surface-to-anchor gap when Radix adds the arrow height.
-        sideOffset={layout === 'custom' ? sideOffset : sideOffset - panelArrowHeight}
+        sideOffset={arrow ? sideOffset - panelArrowHeight : sideOffset}
         collisionPadding={collisionPadding}
         arrowPadding={8}
         {...props}
@@ -86,17 +100,22 @@ function PopoverPanel({
             {hasFooter && (
               <div
                 data-slot="popover-panel-footer"
-                className="flex shrink-0 flex-wrap justify-end gap-1 rounded-b-xl bg-(--popover-panel-actions) px-2.5 py-1.5 dark:[&_[data-variant=destructive]]:text-rose-100"
+                className={cn(
+                  'flex shrink-0 flex-wrap justify-end gap-1 rounded-b-xl bg-(--popover-panel-actions) px-2.5 py-1.5 dark:[&_[data-variant=destructive]]:text-rose-100',
+                  footerClassName
+                )}
               >
                 {footer}
               </div>
             )}
-            <PopoverPrimitive.Arrow
-              aria-hidden="true"
-              width={12}
-              height={panelArrowHeight}
-              className="fill-(--popover-panel-arrow)"
-            />
+            {arrow && (
+              <PopoverPrimitive.Arrow
+                aria-hidden="true"
+                width={12}
+                height={panelArrowHeight}
+                className="fill-(--popover-panel-arrow)"
+              />
+            )}
           </>
         )}
       </PopoverPrimitive.Content>

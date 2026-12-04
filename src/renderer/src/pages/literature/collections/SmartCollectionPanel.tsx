@@ -394,6 +394,17 @@ export function SmartCollectionPanel({
               align="end"
               className="w-80"
               bodyClassName="p-2"
+              footer={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="h-auto min-h-6 max-w-full whitespace-normal text-start"
+                  onClick={() => useSettingsStore.getState().openSettingsToClassification()}
+                >
+                  {t('Configure classification model')}
+                </Button>
+              }
             >
               <ErrorNotice
                 inline
@@ -403,10 +414,6 @@ export function SmartCollectionPanel({
                     ? t('Classification failed. Your rule and saved results are preserved.')
                     : classificationFailureText(t, view?.run?.failure)
                 }
-                secondaryButton={{
-                  label: t('Configure classification model'),
-                  onClick: () => useSettingsStore.getState().openSettingsToClassification()
-                }}
               />
             </PopoverPanel>
           </Popover>

@@ -193,6 +193,9 @@ export function ImageEditDetails({
   const leave = (): void => {
     closeTimer.current = setTimeout(() => setOpen(false), 180)
   }
+  const showParameters =
+    !details?.notebookKernel && details && Object.keys(details.parameters).length > 0
+
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -212,10 +215,29 @@ export function ImageEditDetails({
         </button>
       </PopoverTrigger>
       <PopoverPanel
-        layout="custom"
+        arrow={false}
         aria-label={t('Image generation details')}
         align="end"
-        className={`z-[80] ${details?.notebookKernel ? 'w-auto' : 'w-80'} max-w-[calc(100vw-2rem)] space-y-3 p-3`}
+        className={`z-[80] ${details?.notebookKernel ? 'w-auto' : 'w-80'} max-w-[calc(100vw-2rem)]`}
+        bodyClassName="space-y-3 p-3"
+        footer={
+          showParameters ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              aria-expanded={parametersOpen}
+              aria-controls={parametersId}
+              className="w-full justify-between text-muted-foreground"
+              onClick={() => setParametersOpen(!parametersOpen)}
+            >
+              {t('Output settings')}
+              <ChevronDown
+                className={`transition-transform motion-reduce:transition-none ${parametersOpen ? 'rotate-180' : ''}`}
+              />
+            </Button>
+          ) : undefined
+        }
         onMouseEnter={enter}
         onMouseLeave={leave}
         onOpenAutoFocus={(event) => event.preventDefault()}
@@ -269,36 +291,20 @@ export function ImageEditDetails({
               {detailsError ? (
                 <ErrorNotice inline title={t('Image results could not be verified.')} />
               ) : null}
-              {details && Object.keys(details.parameters).length ? (
-                <>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    aria-expanded={parametersOpen}
-                    aria-controls={parametersId}
-                    className="mt-2 w-full justify-between px-0 text-xs text-text-200"
-                    onClick={() => setParametersOpen(!parametersOpen)}
+              {showParameters ? (
+                <WorkspaceCollapsiblePanel isOpen={parametersOpen}>
+                  <dl
+                    id={parametersId}
+                    className="flex flex-wrap gap-x-3 gap-y-1 pt-2 text-xs text-muted-foreground"
                   >
-                    {t('Output settings')}
-                    <ChevronDown
-                      className={`size-3.5 transition-transform motion-reduce:transition-none ${parametersOpen ? 'rotate-180' : ''}`}
-                    />
-                  </Button>
-                  <WorkspaceCollapsiblePanel isOpen={parametersOpen}>
-                    <dl
-                      id={parametersId}
-                      className="flex flex-wrap gap-x-3 gap-y-1 pt-2 text-xs text-text-200"
-                    >
-                      {Object.entries(details.parameters).map(([key, value]) => (
-                        <div className="flex min-w-0 gap-1" key={key}>
-                          <dt className="truncate">{labels[key] ?? key}:</dt>
-                          <dd className="max-w-36 truncate">{String(value)}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  </WorkspaceCollapsiblePanel>
-                </>
+                    {Object.entries(details.parameters).map(([key, value]) => (
+                      <div className="flex min-w-0 gap-1" key={key}>
+                        <dt className="truncate">{labels[key] ?? key}:</dt>
+                        <dd className="max-w-36 truncate">{String(value)}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </WorkspaceCollapsiblePanel>
               ) : null}
             </div>
           </>

@@ -51,6 +51,30 @@ it('keeps a numeric footer inside the footer region and uses the visible heading
   expect(panel.querySelector('[data-slot="popover-panel-footer"]')?.textContent).toBe('0')
 })
 
+it.each([true, false])('keeps the action bar independent of the arrow (%s)', (arrow) => {
+  render(
+    <Popover defaultOpen>
+      <PopoverTrigger>Edit</PopoverTrigger>
+      <PopoverPanel
+        aria-label="Edit note"
+        arrow={arrow}
+        footerClassName="justify-between"
+        footer={<button>Save</button>}
+      >
+        <textarea aria-label="Note" />
+      </PopoverPanel>
+    </Popover>
+  )
+  const panel = screen.getByRole('dialog', { name: 'Edit note' })
+  const body = panel.querySelector('[data-slot="popover-panel-body"]')
+  const footer = panel.querySelector('[data-slot="popover-panel-footer"]')
+  expect(footer?.previousElementSibling).toBe(body)
+  expect(footer?.contains(screen.getByRole('button', { name: 'Save' }))).toBe(true)
+  expect(footer?.classList.contains('justify-between')).toBe(true)
+  expect(panel.querySelector('svg') !== null).toBe(arrow)
+  expect(panel.dataset.align).toBe(arrow ? 'end' : 'center')
+})
+
 it('mounts content in an explicit portal container', () => {
   const host = document.createElement('div')
   document.body.append(host)

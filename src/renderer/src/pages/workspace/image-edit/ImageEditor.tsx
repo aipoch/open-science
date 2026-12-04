@@ -1569,55 +1569,62 @@ function ActiveImageEditor({
                   regions={canvasRegions}
                   popupBoundary={canvasViewport ?? undefined}
                   instructionEditor={
-                    selectedRegion && !locked ? (
-                      <>
-                        <Textarea
-                          ref={regionInput}
-                          aria-label={t('Region instruction')}
-                          placeholder={t('Change this region…')}
-                          value={selectedRegion.instruction}
-                          maxLength={4000}
-                          className="max-h-28 min-h-0 resize-none overflow-y-auto rounded-none border-0 bg-transparent py-1 text-sm leading-5 shadow-none focus-visible:ring-0 dark:bg-transparent"
-                          rows={1}
-                          onChange={(event) =>
-                            update({
-                              regionDraft: { ...selectedRegion, instruction: event.target.value }
-                            })
-                          }
-                          onKeyDown={(event) => {
-                            if (
-                              event.key === 'Enter' &&
-                              !event.shiftKey &&
-                              !event.nativeEvent.isComposing
-                            ) {
-                              event.preventDefault()
-                              confirmRegion()
-                            }
-                          }}
-                        />
-                        <div className="flex justify-end gap-1 px-2.5">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-xs"
-                            aria-label={t('Cancel')}
-                            onClick={closeRegion}
-                          >
-                            <X className="size-3.5" />
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-xs"
-                            aria-label={t('Done')}
-                            disabled={!selectedRegion.instruction.trim()}
-                            onClick={confirmRegion}
-                          >
-                            <Check className="size-3.5" />
-                          </Button>
-                        </div>
-                      </>
-                    ) : undefined
+                    selectedRegion && !locked
+                      ? {
+                          content: (
+                            <Textarea
+                              ref={regionInput}
+                              aria-label={t('Region instruction')}
+                              placeholder={t('Change this region…')}
+                              value={selectedRegion.instruction}
+                              maxLength={4000}
+                              className="max-h-28 min-h-0 resize-none overflow-y-auto rounded-none border-0 bg-transparent py-1 text-sm leading-5 shadow-none focus-visible:ring-0 dark:bg-transparent"
+                              rows={1}
+                              onChange={(event) =>
+                                update({
+                                  regionDraft: {
+                                    ...selectedRegion,
+                                    instruction: event.target.value
+                                  }
+                                })
+                              }
+                              onKeyDown={(event) => {
+                                if (
+                                  event.key === 'Enter' &&
+                                  !event.shiftKey &&
+                                  !event.nativeEvent.isComposing
+                                ) {
+                                  event.preventDefault()
+                                  confirmRegion()
+                                }
+                              }}
+                            />
+                          ),
+                          footer: (
+                            <>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-xs"
+                                aria-label={t('Cancel')}
+                                onClick={closeRegion}
+                              >
+                                <X className="size-3.5" />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-xs"
+                                aria-label={t('Done')}
+                                disabled={!selectedRegion.instruction.trim()}
+                                onClick={confirmRegion}
+                              >
+                                <Check className="size-3.5" />
+                              </Button>
+                            </>
+                          )
+                        }
+                      : undefined
                   }
                   onCloseInstruction={closeRegion}
                   tool={draft.tool}

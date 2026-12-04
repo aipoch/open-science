@@ -71,7 +71,7 @@ export function ImageEditCanvas({
   naturalSize: { width: number; height: number }
   regions: ImageEditRegion[]
   popupBoundary?: Element
-  instructionEditor?: ReactNode
+  instructionEditor?: { content: ReactNode; footer: ReactNode }
   tool: ImageEditorTool
   selected?: string
   locked: boolean
@@ -335,14 +335,16 @@ export function ImageEditCanvas({
               <Popover key={region.id} open onOpenChange={(open) => !open && onCloseInstruction()}>
                 <PopoverAnchor asChild>{marker}</PopoverAnchor>
                 <PopoverPanel
-                  layout="custom"
+                  arrow={false}
                   side="top"
                   sideOffset={8}
                   collisionBoundary={popupBoundary}
                   hideWhenDetached
                   updatePositionStrategy="always"
                   aria-label={t('Edit region {{number}}', { number: region.number })}
-                  className="z-[80] flex w-60 max-w-[var(--radix-popover-content-available-width)] flex-col gap-1 px-0 py-1.5"
+                  className="z-[80] w-60"
+                  bodyClassName="px-0 py-1.5"
+                  footer={instructionEditor.footer}
                   data-preview-escape-boundary
                   onPointerDown={(event) => event.stopPropagation()}
                   onInteractOutside={(event) => event.preventDefault()}
@@ -355,7 +357,7 @@ export function ImageEditCanvas({
                       surface.current?.focus({ preventScroll: true })
                   }}
                 >
-                  {instructionEditor}
+                  {instructionEditor.content}
                 </PopoverPanel>
               </Popover>
             )

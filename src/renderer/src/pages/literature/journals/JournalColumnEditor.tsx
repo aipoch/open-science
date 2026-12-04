@@ -81,8 +81,24 @@ function JournalChoiceColor({
         align="start"
         side="left"
         className="w-48"
-        bodyClassName="space-y-3 p-3 text-sm"
+        bodyClassName="p-3"
         aria-label={t('Color for {{value}}', { value: choice })}
+        footer={
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            disabled={disabled}
+            aria-pressed={selected === undefined}
+            onClick={() => {
+              onChange(undefined)
+              setOpen(false)
+            }}
+          >
+            {t('Automatic')}
+            {selected === undefined ? <Check aria-hidden="true" /> : null}
+          </Button>
+        }
       >
         <div className="grid grid-cols-4 gap-2">
           {TAG_COLOR_KEYS.map((color) => (
@@ -103,19 +119,6 @@ function JournalChoiceColor({
             </button>
           ))}
         </div>
-        <Button
-          variant="ghost"
-          className="w-full justify-start"
-          disabled={disabled}
-          aria-pressed={selected === undefined}
-          onClick={() => {
-            onChange(undefined)
-            setOpen(false)
-          }}
-        >
-          {t('Automatic')}
-          {selected === undefined ? <Check className="ml-auto size-4" aria-hidden="true" /> : null}
-        </Button>
       </PopoverPanel>
     </Popover>
   )

@@ -480,7 +480,9 @@ inside `SplitButton`. Labels arrive translated from the caller.
 For composition and caller responsibilities, see [PopoverPanel in the component guide](components.md#popoverpanel).
 
 The panel uses borderless surfaces and a shadow in both themes. The standard layout’s arrow follows collision flips
-on all four sides. Use `Button size="xs"` in the footer. Notebook network settings use this layout
+on all four sides. Group bottom actions in the full-width, subtly tinted footer and use
+`Button size="xs"` for commands. Keep row-specific controls beside the item they act on.
+Notebook network settings use this layout
 to confirm address removal and access revocation.
 
 ### Shared context menus

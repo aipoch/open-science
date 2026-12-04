@@ -3998,6 +3998,19 @@ const ConversationPanel = ({
                                 collisionPadding={16}
                                 className="w-80 max-w-[calc(100vw-2rem)]"
                                 aria-label={t('This Specialist is no longer available')}
+                                footer={
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    className="h-auto min-h-6 max-w-full whitespace-normal focus-visible:transition-none"
+                                    onClick={() => {
+                                      setSpecialistNoticeTarget(undefined)
+                                      setAgentControlsOpenRequest((request) => request + 1)
+                                    }}
+                                  >
+                                    {t('Choose Specialist')}
+                                  </Button>
+                                }
                                 onOpenAutoFocus={(event) => event.preventDefault()}
                                 onCloseAutoFocus={(event) => event.preventDefault()}
                                 onInteractOutside={(event) => {
@@ -4019,10 +4032,6 @@ const ConversationPanel = ({
                                 }}
                               >
                                 <SpecialistUnavailableNotice
-                                  onChoose={() => {
-                                    setSpecialistNoticeTarget(undefined)
-                                    setAgentControlsOpenRequest((request) => request + 1)
-                                  }}
                                   onDismiss={() => setSpecialistNoticeTarget(undefined)}
                                 />
                               </PopoverPanel>
