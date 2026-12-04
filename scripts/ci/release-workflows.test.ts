@@ -247,13 +247,15 @@ describe('release and scheduled workflow topology', () => {
       'performance-package-dryrun.yml:build',
       'release.yml:build',
       'runtime-resource-soak.yml:packaged_performance',
+      'self-update-acceptance.yml:build',
       'signpath-test.yml:build'
     ])
     for (const name of [
       'nightly.yml',
       'notarize-dryrun.yml',
       'performance-package-dryrun.yml',
-      'runtime-resource-soak.yml'
+      'runtime-resource-soak.yml',
+      'self-update-acceptance.yml'
     ]) {
       const document = workflow(name)
       expect(document.permissions?.['id-token']).toBeUndefined()
@@ -265,6 +267,63 @@ describe('release and scheduled workflow topology', () => {
         }
       }
     }
+  })
+
+  it('passes the signed self-update dispatch inputs to the plan and all consumers', () => {
+    const acceptance = workflow('self-update-acceptance.yml')
+    const delta = workflow('self-update-acceptance-delta.yml')
+    const build = workflow('build.yml')
+    const releaseInputs = [
+      'source_version',
+      'target_version',
+      'target_sha256_arm64',
+      'target_sha256_x64'
+    ]
+    const environment = {
+      SELF_UPDATE_SOURCE_VERSION: '${{ inputs.source_version }}',
+      SELF_UPDATE_TARGET_VERSION: '${{ inputs.target_version }}',
+      SELF_UPDATE_TARGET_SHA256_ARM64: '${{ inputs.target_sha256_arm64 }}',
+      SELF_UPDATE_TARGET_SHA256_X64: '${{ inputs.target_sha256_x64 }}'
+    }
+
+    expect(Object.keys(acceptance.on ?? {})).toEqual(['workflow_dispatch'])
+    expect(acceptance.on?.workflow_dispatch).toMatchObject({
+      inputs: {
+        signed: { type: 'boolean', default: false },
+        ...Object.fromEntries(
+          releaseInputs.map((name) => [name, { type: 'string', required: false }])
+        )
+      }
+    })
+    expect(acceptance.jobs.quick.if).toBeUndefined()
+    expect(acceptance.jobs.plan).toMatchObject({ if: 'inputs.signed', needs: 'quick' })
+    expect(
+      step(acceptance.jobs.plan, 'Require reviewed same-repository PR head').env
+    ).toMatchObject(environment)
+    expect(acceptance.jobs.build).toMatchObject({
+      needs: 'plan',
+      with: { acceptance_source_version: '${{ inputs.source_version }}' }
+    })
+    expect(
+      step(build.jobs.build, 'Prepare reviewed self-update acceptance version and feed').env
+    ).toMatchObject({ SELF_UPDATE_SOURCE_VERSION: '${{ inputs.acceptance_source_version }}' })
+    expect(acceptance.jobs['prepared-delta'].with).toMatchObject(
+      Object.fromEntries(releaseInputs.map((name) => [name, `\${{ inputs.${name} }}`]))
+    )
+    expect(delta.on?.workflow_call).toMatchObject({
+      inputs: Object.fromEntries(
+        releaseInputs.map((name) => [name, { type: 'string', required: true }])
+      )
+    })
+    expect(
+      step(delta.jobs.generate, 'Rebuild and verify the official target before signing').env
+    ).toMatchObject(environment)
+    expect(step(acceptance.jobs.acceptance, 'Exercise packaged updater').env).toMatchObject(
+      environment
+    )
+    expect(step(acceptance.jobs.report, 'Require every selected result').env).toMatchObject(
+      environment
+    )
   })
 
   it('blocks Windows builds including package dry-runs on real receipt publication and submission recovery', () => {

@@ -46,6 +46,23 @@ on:
         description: Sign the stable Windows package with Azure Artifact Signing.
         type: boolean
         default: false
+      acceptance_sha:
+        description: Reviewed self-update acceptance SHA. Locks the build to signed macOS artifacts.
+        type: string
+        default: ''
+      acceptance_source_version:
+        description: Stable source version for the signed macOS acceptance build.
+        type: string
+        default: ''
+      acceptance_prepared_delta:
+        description: Embed the acceptance-only Sparkle public key in the signed source.
+        type: boolean
+        default: false
+    secrets:
+      ACCEPTANCE_MAC_CSC_LINK:
+        required: false
+      ACCEPTANCE_MAC_CSC_KEY_PASSWORD:
+        required: false
 
 # Builds only read the repo and upload run artifacts; every publish step lives in the caller.
 permissions:
@@ -304,6 +321,18 @@ jobs:
           fi
           echo "matrix={\"include\":$include}" >> "$GITHUB_OUTPUT"
 
+      - name: Validate acceptance build inputs
+        if: inputs.acceptance_sha != '' || inputs.acceptance_prepared_delta
+        shell: bash
+        env:
+          ACCEPTANCE_SHA: ${{ inputs.acceptance_sha }}
+          ACCEPTANCE_MODE: ${{ inputs.mac_only && inputs.skip_verify && !inputs.nightly && !inputs.sign_windows }}
+        run: |
+          if ! [[ "$ACCEPTANCE_SHA" =~ ^[0-9a-f]{40}$ && "$ACCEPTANCE_SHA" == "$GITHUB_SHA" && "$ACCEPTANCE_MODE" == true ]]; then
+            echo "::error::Self-update signing requires the exact reviewed SHA and macOS-only acceptance mode."
+            exit 1
+          fi
+
   build:
     name: Build ${{ matrix.name }}
     needs: [setup]
@@ -311,7 +340,9 @@ jobs:
     # workflow's result, so release/nightly callers cannot reach publish if verification fails.
     if: ${{ !cancelled() && needs.setup.result == 'success' }}
     runs-on: ${{ matrix.os }}
-    environment: ${{ inputs.sign_windows && matrix.platform == 'win' && 'windows-signing' || '' }}
+    environment: >-
+      ${{ inputs.sign_windows && matrix.platform == 'win' && 'windows-signing' ||
+      (inputs.acceptance_sha != '' && matrix.platform == 'mac' && 'macos-self-update-acceptance' || '') }}
     permissions:
       contents: read
       id-token: write
@@ -331,6 +362,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ inputs.acceptance_sha || '' }}
           persist-credentials: false
 
       - name: Setup Node
@@ -378,6 +410,13 @@ jobs:
       - name: Verify Icon Composer build tools
         if: ${{ matrix.platform == 'mac' }}
         run: actool --version
+
+      - name: Prepare reviewed self-update acceptance version and feed
+        if: inputs.acceptance_sha != ''
+        env:
+          ACCEPTANCE_SHA: ${{ inputs.acceptance_sha }}
+          SELF_UPDATE_SOURCE_VERSION: ${{ inputs.acceptance_source_version }}
+        run: node scripts/ci/self-update-acceptance.mjs prepare-source "$ACCEPTANCE_SHA" acceptance-source
 
       # Installers do not carry a managed-runtime bundle. Stable/nightly builds therefore fail closed
       # unless the exact immutable manifest required by this app version and platform is already live
@@ -452,11 +491,16 @@ jobs:
         if: ${{ matrix.platform == 'mac' && !inputs.nightly }}
         shell: bash
         env:
-          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
-          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          ACCEPTANCE_SHA: ${{ inputs.acceptance_sha }}
+          MAC_CSC_LINK: ${{ secrets[inputs.acceptance_sha != '' && 'ACCEPTANCE_MAC_CSC_LINK' || 'MAC_CSC_LINK'] }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets[inputs.acceptance_sha != '' && 'ACCEPTANCE_MAC_CSC_KEY_PASSWORD' || 'MAC_CSC_KEY_PASSWORD'] }}
         run: |
           set -euo pipefail
           if [ -z "${MAC_CSC_LINK:-}" ]; then
+            if [ -n "$ACCEPTANCE_SHA" ]; then
+              echo "::error::Signed self-update acceptance requires the environment's Developer ID certificate."
+              exit 1
+            fi
             echo "enabled=false" >> "$GITHUB_OUTPUT"
             echo "::notice::MAC_CSC_LINK not set — the macOS package will use an ad-hoc signature."
             exit 0
@@ -604,6 +648,9 @@ jobs:
           # Stable macOS jobs consume the explicitly prepared keychain without exposing CSC_LINK to
           # electron-builder. Azure's PowerShell module uses the preceding Azure CLI OIDC login.
           STABLE_SPARKLE_KEY: ${{ vars.MAC_SPARKLE_PUBLIC_KEY }}
+          ACCEPTANCE_SHA: ${{ inputs.acceptance_sha }}
+          ACCEPTANCE_PREPARED_DELTA: ${{ inputs.acceptance_prepared_delta }}
+          ACCEPTANCE_SPARKLE_KEY: ${{ vars.ACCEPTANCE_MAC_SPARKLE_PUBLIC_KEY }}
           CSC_KEYCHAIN: ${{ steps.mac_signing.outputs.keychain }}
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
           AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
@@ -646,7 +693,19 @@ jobs:
             )
           fi
           if [ "${{ steps.mac_signing.outputs.enabled }}" = "true" ]; then
-            export MAC_SPARKLE_PUBLIC_KEY="$STABLE_SPARKLE_KEY"
+            MAC_SPARKLE_PUBLIC_KEY="$STABLE_SPARKLE_KEY"
+            if [ -n "$ACCEPTANCE_SHA" ]; then
+              MAC_SPARKLE_PUBLIC_KEY=""
+              if [ "$ACCEPTANCE_PREPARED_DELTA" = "true" ]; then
+                if ! [[ "$ACCEPTANCE_SPARKLE_KEY" =~ ^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$ &&
+                  "$ACCEPTANCE_SPARKLE_KEY" != "$STABLE_SPARKLE_KEY" ]]; then
+                  echo "::error::Prepared delta acceptance requires its own Sparkle public key."
+                  exit 1
+                fi
+                MAC_SPARKLE_PUBLIC_KEY="$ACCEPTANCE_SPARKLE_KEY"
+              fi
+            fi
+            export MAC_SPARKLE_PUBLIC_KEY
             if [ -n "$MAC_SPARKLE_PUBLIC_KEY" ]; then
               export MAC_SPARKLE_SDK="$RUNNER_TEMP/sparkle-sdk"
               bash build/mac-sparkle/sdk.sh "$MAC_SPARKLE_SDK"
@@ -724,10 +783,21 @@ jobs:
 
       # Upload the build once. Blocking package smoke and advisory desktop regression download this
       # immutable artifact, so re-running either validation never rebuilds or re-signs the package.
+      - name: Archive self-update source metadata changes
+        if: inputs.acceptance_sha != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: self-update-source-${{ matrix.name }}
+          path: acceptance-source/
+          overwrite: true
+          retention-days: 7
+          if-no-files-found: error
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.name }}
+          overwrite: ${{ inputs.acceptance_sha != '' }}
           retention-days: 7
           path: |
             dist/*.dmg

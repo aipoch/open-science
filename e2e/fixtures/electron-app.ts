@@ -472,6 +472,8 @@ type ElectronApp = {
   addCleanupAudit: (audit: () => Promise<void>) => void
   isolatedDataRoot: () => Promise<string>
   captureBrandState: () => Promise<BrandState>
+  captureProcessState: () => Promise<{ pid: number; executable: string; home: string }>
+  waitForProcessExit: () => Promise<{ code: number | null; signal: NodeJS.Signals | null }>
   restartWithBrandFixture: (
     mode: 'legacy' | 'legacy-config' | 'custom' | 'onboarding'
   ) => Promise<Page>
@@ -688,6 +690,10 @@ const launchEnvironment = (
   // CONFIG_ROOT isolates the tool cache. Preserve LOCALAPPDATA: Windows derives the native
   // AppContainer Temp drive from it, independently of the TEMP/TMP environment variables.
   if (sessionPerformanceTrace) environment.OPEN_SCIENCE_PERF_SESSION_TRACE = '1'
+  if (process.platform === 'darwin' && inheritedEnvironment.OPEN_SCIENCE_SELF_UPDATE_ACCEPTANCE) {
+    // Foundation's native updater cache must follow the fixture home alongside Node and Electron.
+    environment.CFFIXED_USER_HOME = environment.HOME
+  }
   if (fakeRemoteItRoot) {
     environment.OPEN_SCIENCE_FAKE_REMOTEIT_STATE = join(
       dirname(storageRoot),
@@ -2043,6 +2049,22 @@ class ElectronAppHarness implements ElectronApp {
     }))
   }
 
+  async captureProcessState(): Promise<{ pid: number; executable: string; home: string }> {
+    return this.runningApplication.evaluate(({ app }) => ({
+      pid: process.pid,
+      executable: process.execPath,
+      home: app.getPath('home')
+    }))
+  }
+
+  async waitForProcessExit(): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
+    const child = this.applicationProcess
+    if (!child) throw new Error('Electron application was not launched.')
+    if (child.exitCode != null || child.signalCode != null)
+      return { code: child.exitCode, signal: child.signalCode }
+    return new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })))
+  }
+
   async restartWithBrandFixture(
     mode: 'legacy' | 'legacy-config' | 'custom' | 'onboarding'
   ): Promise<Page> {
@@ -2422,6 +2444,11 @@ class ElectronAppHarness implements ElectronApp {
           closeElectronApplicationForCleanup(
             {
               close: async () => {
+                if (
+                  process.platform === 'darwin' &&
+                  (child.exitCode != null || child.signalCode != null)
+                )
+                  return
                 if (process.platform === 'win32') {
                   windowsTree = await captureWindowsElectronTree(application, child).catch(
                     (error: unknown) => {

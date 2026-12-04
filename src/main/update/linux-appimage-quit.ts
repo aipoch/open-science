@@ -16,7 +16,7 @@ import { isNewer } from '../../shared/update'
 import { currentApplicationShutdownTrigger } from '../application-shutdown-trigger'
 import { verifyArtifactChecksum } from './installation-artifact'
 import { inspectOwnedLinuxAppImageLauncher } from './installation-occupancy'
-import { inspectInstallationAvailability } from './installation-protection'
+import { replaceInstallationIfIdle } from './installation-protection'
 import type { UpdateStrategy } from './strategy'
 
 type ImageIdentity = Pick<BigIntStats, 'dev' | 'ino'>
@@ -59,11 +59,10 @@ export async function applyLinuxAppImageOnQuit(
   if (running.dev !== original.dev || running.ino !== original.ino) return undefined
   await verifyArtifactChecksum(archive, ready.artifactSha512, signal)
   let installed: ImageIdentity | undefined
-  await inspectInstallationAvailability(
+  await replaceInstallationIfIdle(
+    { installationRoot: image, allowedProcessIds },
     {
-      installationRoot: image,
-      allowedProcessIds,
-      replaceIfIdle() {
+      commit() {
         if (currentApplicationShutdownTrigger() !== 'quit' || strategy.getStatus() !== ready) return
         const target = lstatSync(image, { bigint: true })
         const source = lstatSync(archive, { bigint: true })
