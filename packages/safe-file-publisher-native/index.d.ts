@@ -1,3 +1,6 @@
+/** macOS only. Atomically clones a regular file into an unoccupied destination. */
+export function cloneRegularFile(source: string, destination: string): Promise<void>
+
 export function publishNoReplace(
   rootPath: string,
   relativeParentPath: string,

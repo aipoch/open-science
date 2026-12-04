@@ -28,6 +28,7 @@
 #endif
 #ifdef __APPLE__
 #include <stdio.h>
+#include <sys/clonefile.h>
 #ifndef RENAME_EXCL
 #define RENAME_EXCL 0x00000004
 #endif
@@ -1227,7 +1228,70 @@ napi_value ClearDirectoryContents(napi_env env, napi_callback_info info) {
 }
 #endif
 
+#ifdef __APPLE__
+struct FileClone {
+  std::string source, destination;
+  napi_async_work work = nullptr;
+  napi_deferred deferred;
+  int error = 0;
+};
+
+void RunFileClone(napi_env, void* data) {
+  auto* clone = static_cast<FileClone*>(data);
+  RemovalFd source(open(clone->source.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+  struct stat state {};
+  if (source.value < 0 || fstat(source.value, &state) != 0) {
+    clone->error = errno;
+  } else if (!S_ISREG(state.st_mode)) {
+    clone->error = EINVAL;
+  } else if (fclonefileat(source.value, AT_FDCWD, clone->destination.c_str(), CLONE_NOOWNERCOPY) != 0) {
+    clone->error = errno;
+  }
+}
+
+void FinishFileClone(napi_env env, napi_status status, void* data) {
+  std::unique_ptr<FileClone> clone(static_cast<FileClone*>(data));
+  napi_value result;
+  if (status == napi_ok && !clone->error) {
+    napi_get_undefined(env, &result);
+    napi_resolve_deferred(env, clone->deferred, result);
+  } else {
+    napi_value code, message;
+    napi_create_string_utf8(env, PosixErrorCode(clone->error), NAPI_AUTO_LENGTH, &code);
+    napi_create_string_utf8(env, "Could not clone the file.", NAPI_AUTO_LENGTH, &message);
+    napi_create_error(env, code, message, &result);
+    napi_reject_deferred(env, clone->deferred, result);
+  }
+  napi_delete_async_work(env, clone->work);
+}
+
+napi_value CloneRegularFile(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value argv[2], promise, name;
+  auto clone = std::make_unique<FileClone>();
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 2 ||
+      !ReadString(env, argv[0], &clone->source) || !ReadString(env, argv[1], &clone->destination) ||
+      clone->source.find('\0') != std::string::npos || clone->destination.find('\0') != std::string::npos)
+    return ThrowError(env, "Invalid clone path.", "EINVAL");
+  napi_create_promise(env, &clone->deferred, &promise);
+  napi_create_string_utf8(env, "clone-regular-file", NAPI_AUTO_LENGTH, &name);
+  if (napi_create_async_work(env, nullptr, name, RunFileClone, FinishFileClone,
+                             clone.get(), &clone->work) != napi_ok ||
+      napi_queue_async_work(env, clone->work) != napi_ok) {
+    if (clone->work) napi_delete_async_work(env, clone->work);
+    return ThrowError(env, "Could not schedule the file clone.", "EIO");
+  }
+  clone.release();
+  return promise;
+}
+#endif
+
 napi_value Init(napi_env env, napi_value exports) {
+#ifdef __APPLE__
+  napi_value clone;
+  napi_create_function(env, "cloneRegularFile", NAPI_AUTO_LENGTH, CloneRegularFile, nullptr, &clone);
+  napi_set_named_property(env, exports, "cloneRegularFile", clone);
+#endif
 #ifndef _WIN32
   napi_value clear;
   napi_create_function(env, "clearDirectoryContents", NAPI_AUTO_LENGTH, ClearDirectoryContents, nullptr, &clear);

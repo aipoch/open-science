@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto'
 import { constants, type BigIntStats, type Dirent } from 'node:fs'
 import {
-  copyFile,
   link,
   lstat,
   mkdir,
@@ -20,6 +19,7 @@ import {
   isSafeManagedFileBasename,
   type ManagedFileSource
 } from '../../shared/managed-file-versions'
+import { cloneFileExclusive } from '../clone-file-exclusive'
 import {
   bindStorageRoot,
   StorageRootChangedError,
@@ -191,7 +191,7 @@ type NodeVersionFileOperatorOptions = {
 }
 
 type VersionFileSystem = {
-  copyFile: typeof copyFile
+  copyFile: typeof cloneFileExclusive
   link: typeof link
   lstat: typeof lstat
   mkdir: (
@@ -370,7 +370,7 @@ class NodeVersionFileOperator implements VersionFileOperator, VersionFileRecover
     // Keep caller options untouched: settings and migration receipts retain their logical path.
     this.options = { ...options, storageRoot: this.storageLayoutBinding.path }
     this.fileSystem = {
-      copyFile: options.fileSystem?.copyFile ?? copyFile,
+      copyFile: options.fileSystem?.copyFile ?? cloneFileExclusive,
       link: options.fileSystem?.link ?? link,
       lstat: options.fileSystem?.lstat ?? lstat,
       mkdir: options.fileSystem?.mkdir ?? mkdir,
@@ -717,22 +717,13 @@ class NodeVersionFileOperator implements VersionFileOperator, VersionFileRecover
         } catch {
           return false
         }
-        // copyFile can fail on the source before EXCL inspects the destination, so the error code
-        // alone cannot prove the destination is ours. Never remove an entry that predates this copy.
-        const destinationPreexisted = await this.fileSystem.lstat(destinationPath).then(
-          () => true,
-          () => false
-        )
         try {
           await this.fileSystem.copyFile(
             localPath,
             destinationPath,
             constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE_FORCE
           )
-        } catch (error) {
-          if (!destinationPreexisted && !errorChainHasCode(error, 'EEXIST')) {
-            await this.fileSystem.remove(destinationPath, { force: true }).catch(() => undefined)
-          }
+        } catch {
           return false
         }
         let destination: FileHandle | undefined

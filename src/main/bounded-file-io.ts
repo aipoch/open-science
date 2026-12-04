@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
 import { constants, createReadStream, createWriteStream, type BigIntStats } from 'node:fs'
-import { chmod, copyFile, lstat, open, rm, stat, type FileHandle } from 'node:fs/promises'
+import { chmod, open, rm, stat, type FileHandle } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import { Readable, Transform } from 'node:stream'
+import { cloneFileExclusive } from './clone-file-exclusive'
 import { paceFileIo, pacedFileTransform } from './file-io-pacing'
 
 import { ResourceBudgetExceededError, assertWithinResourceBudget } from './resource-budget'
@@ -84,9 +85,6 @@ const countingHashTransform = (
   })
 }
 
-const isFileExistsError = (error: unknown): boolean =>
-  (error as NodeJS.ErrnoException | undefined)?.code === 'EEXIST'
-
 // Mode a fresh `createWriteStream(path, { flags: 'wx' })` target receives. `copyFile` copies the
 // source mode instead (and on macOS `copyfile(COPYFILE_ALL)` its metadata), so normalize it back.
 // Read the umask once: a no-argument `process.umask()` briefly resets it, which races other threads.
@@ -98,8 +96,8 @@ const createdFileMode = (): number => (cachedCreatedFileMode ??= 0o666 & ~proces
 const canCloneFiles = (): boolean => process.platform !== 'win32'
 
 /**
- * Clone-first copy: `copyFile(EXCL | FICLONE)` shares extents on APFS/btrfs/XFS (reflink) and
- * falls back to an in-kernel copy elsewhere. The digest is taken from the written target, so it
+ * Clone-first copy shares extents on APFS/btrfs/XFS where supported and
+ * falls back to an ordinary copy elsewhere. The digest is taken from the written target, so it
  * describes exactly the bytes the caller will publish, and the budget applies to both the source
  * observed before copying and the bytes actually written.
  */
@@ -113,18 +111,13 @@ const cloneFileWithinBudget = async (
 ): Promise<FileDigest> => {
   assertWithinResourceBudget('file', sourceSizeBytes, maxBytes)
   signal?.throwIfAborted()
-  // copyFile can fail on the source (e.g. ENOENT) before EXCL inspects the target, so the error
-  // code alone cannot prove the target is ours. Never remove an entry that predates this copy.
-  const targetPreexisted = await lstat(targetPath).then(
-    () => true,
-    () => false
-  )
   try {
-    await copyFile(sourcePath, targetPath, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE)
-  } catch (error) {
-    if (!targetPreexisted && !isFileExistsError(error)) {
-      await rm(targetPath, { force: true }).catch(() => undefined)
-    }
+    await cloneFileExclusive(
+      sourcePath,
+      targetPath,
+      constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE
+    )
+  } catch {
     signal?.throwIfAborted()
     // copyFile reports `path` = source for every failure, including target-side ones (EEXIST,
     // ENOTDIR, EACCES), and callers attribute errors by `error.path`. Replay through the stream
