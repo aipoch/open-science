@@ -4,13 +4,14 @@ import { basename, dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const renameFailure = new Error('simulated Windows sharing violation')
+const restoreLock = { held: true }
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
   return {
     ...actual,
     rename: vi.fn(async (source: string, target: string) => {
-      if (source.endsWith('.backup') && basename(target) === 'result.txt') {
+      if (restoreLock.held && source.endsWith('.backup') && basename(target) === 'result.txt') {
         throw renameFailure
       }
       return actual.rename(source, target)
@@ -23,6 +24,7 @@ import { ArtifactRepository } from './repository'
 let storageRoot: string | undefined
 
 afterEach(async () => {
+  restoreLock.held = true
   if (storageRoot) await rm(storageRoot, { recursive: true, force: true })
   storageRoot = undefined
 })
@@ -86,6 +88,33 @@ describe('ArtifactRepository pending-file rollback', () => {
         expect(failure.message.length).toBeLessThan(4_000)
       }
       await expect(readFile(join(directory, backup!), 'utf8')).resolves.toBe('original')
+      // The retained backup is attributed by its journal and hidden from enumeration.
+      expect((await readdir(directory)).filter((entry) => entry.endsWith('.journal'))).toHaveLength(
+        1
+      )
+      await expect(
+        repository.listPendingRunFiles({
+          projectId: request.projectId,
+          sessionId: request.sessionId,
+          runId: request.runId
+        })
+      ).resolves.toEqual([])
+
+      // Once the sharing violation clears, finalization consumes the backup instead of
+      // deleting it, so the original bytes and metadata are published under their own name.
+      restoreLock.held = false
+      const finalized = await repository.finalizeRunArtifacts({
+        projectId: request.projectId,
+        sessionId: request.sessionId,
+        runId: request.runId,
+        messageId: 'message-1'
+      })
+      expect(finalized.map((file) => file.name)).toEqual(['result.txt'])
+      await expect(readFile(finalized[0].path, 'utf8')).resolves.toBe('original')
+      expect((await readdir(dirname(finalized[0].path))).sort()).toEqual([
+        '.metadata',
+        'result.txt'
+      ])
     }
   )
 })
