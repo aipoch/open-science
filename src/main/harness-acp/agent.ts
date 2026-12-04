@@ -32,12 +32,17 @@ import {
 import { createResponsesModel, ResponsesError } from '@aipoch/agent-harness/responses'
 import { createMessagesModel, MessagesError } from '@aipoch/agent-harness/messages'
 import {
+  ACP_STEERING_METHOD,
+  STEERING_IDLE_BEHAVIOR,
   HARNESS_AUTH_METHOD,
   HARNESS_CHECKPOINT_LOCK_META,
   HARNESS_CHECKPOINT_LOCK_METHOD,
   HARNESS_CONTEXT_BUDGET,
   HARNESS_EPHEMERAL_SESSION,
   HARNESS_INSTRUCTIONS,
+  HARNESS_STEERING_TURN,
+  HARNESS_STEERING_RECEIPT,
+  HARNESS_STEERING_UNCONFIRMED,
   HARNESS_TOOL_LESS,
   HARNESS_TRACE_ENABLED,
   HARNESS_TRACE_READINESS_METHOD,
@@ -249,6 +254,8 @@ type Entry = {
   model: string
   contextBudget: Pick<HarnessConfig, 'protocol' | 'contextWindow'> & { inputBudget: number }
   cancelWebTools(): void
+  hasPendingPermission(): boolean
+  notifySteeringReceipt(messageId: string): void
   setScheduleTurn(ref: string | undefined): void
   session: AgentSession
   teamUsageRecordRefs?: Map<string, string>
@@ -260,9 +267,19 @@ type Entry = {
   flush(): Promise<void>
   reconcile(): Promise<void>
   active: boolean
+  steeringTurn?: string
   cancelled: boolean
 }
 const modes = { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Ask' }] }
+const steeringParams = z.strictObject({
+  sessionId: z.string().min(1),
+  prompt: z.array(z.object({ type: z.literal('text'), text: z.string() })).min(1),
+  _meta: z.strictObject({
+    steering: z.strictObject({ idleBehavior: z.literal(STEERING_IDLE_BEHAVIOR) }),
+    [HARNESS_STEERING_TURN]: z.string().min(1),
+    [HARNESS_STEERING_RECEIPT]: z.string().min(1).max(128).optional()
+  })
+})
 
 // Bounded read of a rejected response body; only its overflow classification leaves this process.
 // The cloned stream is cancelled at the byte limit, on timeout, or when the request is aborted.
@@ -728,6 +745,14 @@ export function createHarnessAcpAgent(
         teamUsageRecordRefs,
         tracing: sessionTracing,
         setScheduleTurn: mcp.setScheduleTurn,
+        hasPendingPermission: mcp.hasPendingPermission,
+        notifySteeringReceipt: (messageId) =>
+          notify({
+            sessionUpdate: 'user_message_chunk',
+            messageId,
+            content: { type: 'text', text: '' },
+            _meta: { [HARNESS_STEERING_RECEIPT]: true }
+          }),
         takeOverflow: () => {
           const observed = overflow
           overflow = false
@@ -772,6 +797,7 @@ export function createHarnessAcpAgent(
     .onRequest(acp.methods.agent.initialize, () => ({
       protocolVersion: acp.PROTOCOL_VERSION,
       agentInfo: { name: 'open-science-agent', version: '0.1.0' },
+      _meta: { steering: { supported: true } },
       authMethods: [{ id: HARNESS_AUTH_METHOD, name: 'Open-Science Agent' }],
       agentCapabilities: {
         loadSession: false,
@@ -837,6 +863,36 @@ export function createHarnessAcpAgent(
         throw new Error('Model changes require a new host connection')
       return { configOptions: modelState().configOptions }
     })
+    .onRequest(ACP_STEERING_METHOD, steeringParams, async (context) => {
+      const { sessionId, prompt, _meta } = context.params
+      const entry = entries.get(sessionId)
+      const isCurrent = (): boolean =>
+        Boolean(
+          entry?.active &&
+          !entry.cancelled &&
+          !entry.hasPendingPermission() &&
+          !disposed &&
+          !context.signal.aborted &&
+          entry.steeringTurn === _meta[HARNESS_STEERING_TURN]
+        )
+      if (entry && isCurrent() && prompt.some(({ text }) => text.trim())) {
+        const messageId = _meta[HARNESS_STEERING_RECEIPT]
+        const delivery = await entry.session.steerCurrentRun(prompt, {
+          isCurrent,
+          // Queue the receipt on the same ACP notification lane, before the model's visible delta.
+          ...(messageId ? { onDelivered: () => entry.notifySteeringReceipt(messageId) } : {})
+        })
+        if (delivery === 'delivered') {
+          if (messageId) await entry.flush()
+          return { outcome: 'injected' }
+        }
+        if (delivery === 'unconfirmed') return { outcome: HARNESS_STEERING_UNCONFIRMED }
+      }
+      return {
+        outcome: 'promptRequired',
+        reason: entry?.hasPendingPermission() ? 'pendingPermission' : 'noRunningTurn'
+      }
+    })
     .onRequest(acp.methods.agent.session.prompt, (context) =>
       track(
         (async (): Promise<acp.PromptResponse> => {
@@ -879,6 +935,8 @@ export function createHarnessAcpAgent(
           entry.teamUsageRecordRefs?.clear()
           entry.active = true
           entry.cancelled = false
+          const steeringTurn = context.params.prompt[0]?._meta?.[HARNESS_STEERING_TURN]
+          entry.steeringTurn = typeof steeringTurn === 'string' ? steeringTurn : undefined
           const finishTrace =
             context.params.prompt[0]?._meta?.[HARNESS_TRACE_ENABLED] === true
               ? entry.tracing?.startTurn(context.params.prompt)
@@ -908,6 +966,7 @@ export function createHarnessAcpAgent(
               .prompt(blocks)
               .catch(async (error: unknown) => {
                 if (entry.cancelled || !entry.takeOverflow()) throw error
+                entry.steeringTurn = undefined
                 const checkpoint = await entry.session.inspect()
                 if (checkpoint.pending.length) throw error
                 return entry.session.continue()
@@ -991,6 +1050,7 @@ export function createHarnessAcpAgent(
           } finally {
             entry.setScheduleTurn(undefined)
             entry.teamUsageRecordRefs?.clear()
+            entry.steeringTurn = undefined
             entry.active = false
             finishTrace?.(entry.cancelled ? 'cancelled' : traceOutcome, traceRequestCount)
           }

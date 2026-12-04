@@ -501,6 +501,8 @@ type AcpRuntimeEventPayloadMap = {
   message: AcpNonArtifactRuntimeFields & {
     role: 'assistant' | 'user'
     text: string
+    // Main has a receipt that this user message entered the original run's model input.
+    steering?: true
   }
   thought: AcpNonArtifactRuntimeFields & {
     text: string
@@ -871,6 +873,11 @@ export type AcpSteerFollowUpResult =
   | {
       injected: false
       reason: AcpSteerFollowUpRefuseReason
+    }
+  | {
+      injected: false
+      reason: 'delivery-unconfirmed'
+      source: 'model' | 'transport'
     }
 
 export type AcpCancelPromptRequest = {

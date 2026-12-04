@@ -237,7 +237,8 @@ const sendQueuedItemNow = async (
   if (!sessionId) return
   const items = owner.itemsFor(sessionId)
   const item = items.find((candidate) => candidate.id === itemId)
-  if (!item?.snapshot || queueItemIsBusy(item)) return
+  if (!item?.snapshot || queueItemIsBusy(item) || item.error?.kind === 'delivery-unconfirmed')
+    return
   const hasPayload = queuedItemHasPayload(item)
   owner.queues.set(sessionId, [
     { ...item, phase: 'sending', error: undefined, deferredUntilIdle: false },
@@ -322,6 +323,8 @@ const sendQueuedItemNow = async (
         deferredUntilIdle: false
       })
       owner.emit(MESSAGE_QUEUE_ANNOUNCEMENTS.steering)
+      const steeringFramework = item.agentFrameworkId ?? liveSession?.agentFrameworkId
+      let deliveryUnconfirmed: boolean
       try {
         const steered = await current.runtime.steerFollowUp({
           sessionId,
@@ -348,8 +351,25 @@ const sendQueuedItemNow = async (
           owner.emit(MESSAGE_QUEUE_ANNOUNCEMENTS.sent)
           return
         }
+        deliveryUnconfirmed = steered.reason === 'delivery-unconfirmed'
       } catch {
-        // Native follow-up is fail-closed. Keep the current run and send after it finishes.
+        // A renderer transport rejection may follow successful delivery in the built-in run.
+        deliveryUnconfirmed = steeringFramework === 'open-science-agent'
+      }
+      if (deliveryUnconfirmed) {
+        if (owner.dispatches.get(sessionId) === displacedDispatch)
+          owner.dispatches.delete(sessionId)
+        owner.replaceItem(
+          sessionId,
+          item.id,
+          {
+            phase: 'error',
+            error: { kind: 'delivery-unconfirmed' },
+            deferredUntilIdle: false
+          },
+          MESSAGE_QUEUE_ANNOUNCEMENTS.deliveryUnconfirmed
+        )
+        return
       }
     }
     if (liveTurn && hasPayload) {

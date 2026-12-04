@@ -76,6 +76,12 @@ const configuration = (input: AgentConfiguration): Required<AgentConfiguration> 
   }
 }
 
+type RunSteeringOutcome = 'delivered' | 'refused' | 'unconfirmed'
+type RunSteeringOptions = {
+  isCurrent?: () => boolean
+  onDelivered?: () => void
+}
+
 export type AgentSession = {
   snapshot(): Promise<AgentCheckpoint>
   /** Frozen operational state from the store. requestsFrom is an inclusive request index. */
@@ -83,6 +89,8 @@ export type AgentSession = {
   prompt(blocks: ContentBlock[]): Promise<RunStatus>
   /** Queue a follow-up message for the active turn; it is persisted before the next request. */
   steer(blocks: ContentBlock[]): Promise<void>
+  /** Steer only the current run. Delivery requires a valid event from the model request. */
+  steerCurrentRun(blocks: ContentBlock[], options?: RunSteeringOptions): Promise<RunSteeringOutcome>
   registerTool(tool: AgentTool): Promise<void>
   unregisterTool(name: string): Promise<void>
   openToolScope(tools: readonly AgentTool[]): Promise<{ close(): Promise<void> }>
@@ -237,6 +245,18 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
   let disposed = false
   let poisoned = false
   let active: { controller: AbortController; settled: Promise<void> } | undefined
+  let steeringRun:
+    | {
+        id: string
+        signal: AbortSignal
+        receipt?: {
+          id: string
+          settle(value: RunSteeringOutcome): void
+          onDelivered?: () => void
+        }
+      }
+    | undefined
+  let checkpointWrites = Promise.resolve()
 
   const reportObserverError = (error: unknown): void => {
     try {
@@ -268,22 +288,37 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
     const next = immutableCheckpoint(loaded, sessionId)
     return seal({ ...next, inbox: next.inbox ?? [] })
   }
-  const write = async (mutate: (next: AgentCheckpoint) => void): Promise<void> => {
-    const next = draftCheckpoint(state!)
-    mutate(next)
-    next.revision++
-    seal(next)
-    checkState(next, sessionId)
-    try {
-      if (!(await store.commit(sessionId, state!.revision, next)))
-        throw new Error('Stale agent checkpoint')
-    } catch (error) {
-      poisoned = true
-      throw error
-    }
-    state = next
-    emit({ type: 'checkpoint', checkpoint: next })
+  const write = (mutate: (next: AgentCheckpoint) => void | false): Promise<boolean> => {
+    const result = checkpointWrites.then(async () => {
+      if (poisoned) throw new Error('Reload the session after an uncertain checkpoint write')
+      const next = draftCheckpoint(state!)
+      if (mutate(next) === false) return false
+      next.revision++
+      seal(next)
+      checkState(next, sessionId)
+      try {
+        if (!(await store.commit(sessionId, state!.revision, next)))
+          throw new Error('Stale agent checkpoint')
+      } catch (error) {
+        poisoned = true
+        throw error
+      }
+      state = next
+      emit({ type: 'checkpoint', checkpoint: next })
+      return true
+    })
+    checkpointWrites = result.then(
+      () => undefined,
+      () => undefined
+    )
+    return result
   }
+  const runSteer = (
+    checkpoint: AgentCheckpoint
+  ): NonNullable<AgentCheckpoint['inbox']>[number] | undefined =>
+    checkpoint.inbox?.find(
+      (entry) => entry.runId !== undefined && entry.runId === checkpoint.run?.id
+    )
   const toolBudget = (): number => {
     const envelope = compaction!.measure(requestFor([]))
     if (!Number.isSafeInteger(envelope) || envelope < 0)
@@ -392,6 +427,18 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
         .join(',')}}`
     return JSON.stringify(value)
   }
+  const cancelPlanned = async (): Promise<void> => {
+    for (const entry of [...state!.pending])
+      if (entry.status === 'planned')
+        await finishTool(entry.invocationId, failureResult('Cancelled before execution'))
+  }
+  const skipSteeredTools = async (): Promise<boolean> => {
+    if (!steeringRun?.receipt) return false
+    await checkpointWrites
+    if (!runSteer(state!)) return false
+    await cancelPlanned()
+    return true
+  }
   const processTools = async (signal: AbortSignal): Promise<'waiting' | 'blocked' | undefined> => {
     if (options.loadDeferredTools && state!.pending.some((entry) => entry.status === 'planned')) {
       // A predecessor may have started an effect after this provider context opened.
@@ -412,6 +459,7 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
           deferred.call.name === pending.call.name && canonical(deferred.call.arguments) === args
       )
       if (!matches.length) continue
+      if (await skipSteeredTools()) return undefined
 
       const [previous] = matches
       // Only a unique, currently visible capability can supply historical receipt evidence.
@@ -431,6 +479,17 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
       )
     }
     const planned = state!.pending.filter((entry) => entry.status === 'planned')
+    if (planned.length && (await skipSteeredTools())) return undefined
+    const startTools = async (invocationIds: string[]): Promise<boolean> => {
+      const started = await write((next) => {
+        signal.throwIfAborted()
+        if (runSteer(next)) return false
+        for (const invocationId of invocationIds)
+          next.pending.find((entry) => entry.invocationId === invocationId)!.status = 'started'
+      })
+      if (!started) await cancelPlanned()
+      return started
+    }
     const parallel = planned.slice(0, maxParallelTools).map((pending) => ({
       pending,
       tool: config.tools.find((candidate) => candidate.name === pending.call.name)
@@ -449,6 +508,8 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
         executing: { value: boolean }
       }[] = []
       for (const { pending, tool } of parallel) {
+        if (await skipSteeredTools()) return undefined
+        signal.throwIfAborted()
         if (!tool || !pending.definition) break
         if (JSON.stringify(definition(tool)) !== JSON.stringify(pending.definition))
           throw new Error('Pending tool capability changed')
@@ -500,11 +561,8 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
         prepared.push({ pending, tool, args, context, executing })
       }
       if (prepared.length === parallel.length) {
-        await write((next) => {
-          for (const item of prepared)
-            next.pending.find((entry) => entry.invocationId === item.pending.invocationId)!.status =
-              'started'
-        })
+        if (!(await startTools(prepared.map(({ pending }) => pending.invocationId))))
+          return undefined
         const outcomes = await Promise.allSettled(
           prepared.map(async (item) => {
             signal.throwIfAborted()
@@ -550,6 +608,7 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
     for (const pending of [...state!.pending]) {
       if (pending.status === 'waiting') return 'waiting'
       if (pending.status !== 'planned') return 'blocked'
+      if (await skipSteeredTools()) return undefined
       signal.throwIfAborted()
       const tool = config.tools.find((candidate) => candidate.name === pending.call.name)
       if (!tool || !pending.definition) {
@@ -605,10 +664,7 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
         await finishTool(pending.invocationId, failureResult('Host guard denied execution'))
         continue
       }
-      await write((next) => {
-        next.pending.find((entry) => entry.invocationId === pending.invocationId)!.status =
-          'started'
-      })
+      if (!(await startTools([pending.invocationId]))) return undefined
       if (signal.aborted) {
         await finishTool(pending.invocationId, failureResult('Cancelled before execution'))
         signal.throwIfAborted()
@@ -642,11 +698,6 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
       }
     }
     return undefined
-  }
-  const cancelPlanned = async (): Promise<void> => {
-    for (const entry of [...state!.pending])
-      if (entry.status === 'planned')
-        await finishTool(entry.invocationId, failureResult('Cancelled before execution'))
   }
   const exclusive = async <T>(
     work: (signal: AbortSignal) => Promise<T>,
@@ -838,8 +889,12 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
     })
     return text
   }
-  const projectedRequest = async (signal: AbortSignal): Promise<ModelRequest> => {
+  const projectedRequest = async (
+    signal: AbortSignal,
+    steering?: AgentMessage
+  ): Promise<ModelRequest> => {
     let messages = projectedMessages(state!)
+    if (steering) messages.push(steering)
     if (options.transformContext) {
       const transformed = await options.transformContext(frozen(messages), signal)
       signal.throwIfAborted()
@@ -900,20 +955,25 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
       if (state!.pending.some((entry) => entry.status === 'unknown' || entry.status === 'started'))
         throw new Error('Reconcile uncertain tool effects before continuing')
       if (state!.pending.some((entry) => entry.status === 'waiting')) return 'waiting'
+      const runId = randomUUID()
       await write((next) => {
-        next.run = { id: randomUUID(), kind: 'turn', status: 'running' }
+        next.run = { id: runId, kind: 'turn', status: 'running' }
+        next.inbox = next.inbox?.filter((entry) => entry.runId === undefined) ?? []
         if (blocks)
           next.messages.push({ id: randomUUID(), role: 'user', content: structuredClone(blocks) })
       })
+      const run: NonNullable<typeof steeringRun> = { id: runId, signal }
+      steeringRun = run
       let status: RunStatus = 'budget'
       let failure: unknown
       let failed = false
+      let awaitingModelEvidence: AgentMessage | undefined
       try {
         for (let step = 0; step < options.maxSteps; step++) {
           signal.throwIfAborted()
-          if (state!.inbox?.length) {
-            const queued = state!.inbox
+          if (state!.inbox?.some((entry) => entry.runId === undefined)) {
             await write((next) => {
+              const queued = next.inbox!.filter((entry) => entry.runId === undefined)
               next.messages.push(
                 ...queued.map((entry) => ({
                   id: entry.id,
@@ -921,7 +981,7 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
                   content: structuredClone(entry.content)
                 }))
               )
-              next.inbox = []
+              next.inbox = next.inbox!.filter((entry) => entry.runId !== undefined)
             })
           }
           const pause = await processTools(signal)
@@ -929,8 +989,16 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
             status = pause
             break
           }
-          let request = await projectedRequest(signal)
+          const steer = runSteer(state!)
+          const steering: AgentMessage | undefined = steer && {
+            id: steer.id,
+            role: 'user',
+            content: steer.content
+          }
+          let request = await projectedRequest(signal, steering)
           if (compaction && exceedsBudget(request)) {
+            const summaryRequest =
+              steering && options.transformContext ? await projectedRequest(signal) : request
             await compactHistory(
               {
                 ...compaction,
@@ -949,22 +1017,27 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
                   summarizeAutomatically(
                     summarySignal,
                     options.transformContext
-                      ? transformedSource(request, messages)
+                      ? transformedSource(summaryRequest, messages)
                       : requestFor([...messages])
                   )
               },
               signal
             )
             signal.throwIfAborted()
-            request = await projectedRequest(signal)
+            request = await projectedRequest(signal, steering)
             if (exceedsBudget(request)) {
               status = 'budget'
               break
             }
           }
           await options.admit?.(request)
-          signal.throwIfAborted()
-          await write((next) => {
+          const included = steering && request.messages.some(({ id }) => id === steering.id)
+          const started = await write((next) => {
+            signal.throwIfAborted()
+            // An instruction admitted while projecting input belongs to this request.
+            if (runSteer(next)?.id !== steer?.id) return false
+            if (steering && !included)
+              next.inbox = next.inbox!.filter(({ id }) => id !== steering.id)
             next.requests.push({
               id: request.requestId,
               runId: next.run!.id,
@@ -972,20 +1045,40 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
               status: 'started'
             })
           })
+          if (!started) {
+            step--
+            continue
+          }
+          signal.throwIfAborted()
+          if (steering && !included && run.receipt?.id === steering.id)
+            run.receipt.settle('refused')
+          awaitingModelEvidence = included ? steering : undefined
           let final: Extract<ModelEvent, { type: 'finish' }> | undefined
           for await (const event of config.model.stream(request, signal)) {
             signal.throwIfAborted()
             json(event)
             if (final) throw new Error('Model emitted events after finish')
             if (event.type === 'finish') {
+              content(event.content)
+              if (event.usage !== undefined) usage(event.usage)
+              const calls = event.calls ?? []
+              if (
+                !['complete', 'tools', 'length'].includes(event.reason) ||
+                !Array.isArray(calls) ||
+                (event.reason === 'tools') !== Boolean(calls.length) ||
+                (calls.length && !config.model.capabilities.tools) ||
+                calls.some(
+                  (call) =>
+                    typeof call?.id !== 'string' ||
+                    !call.id.trim() ||
+                    typeof call.name !== 'string' ||
+                    !call.name.trim() ||
+                    !Object.hasOwn(call, 'arguments')
+                ) ||
+                new Set(calls.map(({ id }) => id)).size !== calls.length
+              )
+                throw new Error('Invalid model finish')
               final = frozen(event)
-              if (final.usage !== undefined) {
-                usage(final.usage)
-                await write((next) => {
-                  next.requests.find((entry) => entry.id === request.requestId)!.usage =
-                    final!.usage
-                })
-              }
             } else {
               if (!['text-delta', 'reasoning-delta', 'tool-delta'].includes(event.type))
                 throw new Error('Invalid model event')
@@ -1003,6 +1096,33 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
                   (event.id !== undefined && typeof event.id !== 'string'))
               )
                 throw new Error('Invalid tool delta')
+            }
+            if (awaitingModelEvidence) {
+              const confirmed = awaitingModelEvidence
+              // Keep the entry bound to its run through dispatch. A crash before model evidence
+              // leaves only an inbox entry, which recovery drops instead of replaying as history.
+              await write((next) => {
+                next.messages.push(confirmed)
+                next.inbox = next.inbox!.filter(({ id }) => id !== confirmed.id)
+              })
+              awaitingModelEvidence = undefined
+              const receipt = run.receipt
+              if (receipt?.id === confirmed.id) {
+                try {
+                  void Promise.resolve(receipt.onDelivered?.()).catch(reportObserverError)
+                } catch (error) {
+                  reportObserverError(error)
+                }
+                receipt.settle('delivered')
+              }
+            }
+            if (event.type === 'finish') {
+              if (final!.usage !== undefined)
+                await write((next) => {
+                  next.requests.find((entry) => entry.id === request.requestId)!.usage =
+                    final!.usage
+                })
+            } else {
               emit({
                 type: 'model',
                 sessionId,
@@ -1014,15 +1134,7 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
           }
           signal.throwIfAborted()
           if (!final) throw new Error('Model stream ended without finish')
-          content(final.content)
-          if (final.usage !== undefined) usage(final.usage)
           const calls = final.calls ?? []
-          if (
-            !['complete', 'tools', 'length'].includes(final.reason) ||
-            (final.reason === 'tools') !== Boolean(calls.length) ||
-            (calls.length && !config.model.capabilities.tools)
-          )
-            throw new Error('Invalid model finish')
           const message: AgentMessage = {
             id: randomUUID(),
             role: 'assistant',
@@ -1060,6 +1172,7 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
             break
           }
           if (final.reason !== 'tools') {
+            if (run.receipt) await checkpointWrites
             if (final.reason === 'complete' && state!.inbox?.length) continue
             status = final.reason === 'length' ? 'budget' : 'complete'
             break
@@ -1071,19 +1184,27 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
         failed = !signal.aborted
         status = signal.aborted ? 'cancelled' : 'failed'
       }
-      if (!poisoned) {
-        if (status === 'cancelled' || status === 'failed') await cancelPlanned()
-        if (
-          state!.pending.some((entry) => entry.status === 'unknown' || entry.status === 'started')
+      steeringRun = undefined
+      try {
+        if (!poisoned) {
+          if (status === 'cancelled' || status === 'failed') await cancelPlanned()
+          if (
+            state!.pending.some((entry) => entry.status === 'unknown' || entry.status === 'started')
+          )
+            status = 'blocked'
+          else if (state!.pending.some((entry) => entry.status === 'waiting')) status = 'waiting'
+          await write((next) => {
+            next.inbox = next.inbox!.filter((entry) => entry.runId !== run.id)
+            next.run!.status = status
+            for (const request of next.requests)
+              if (request.status === 'started')
+                request.status = signal.aborted ? 'interrupted' : 'failed'
+          })
+        }
+      } finally {
+        run.receipt?.settle(
+          awaitingModelEvidence?.id === run.receipt.id ? 'unconfirmed' : 'refused'
         )
-          status = 'blocked'
-        else if (state!.pending.some((entry) => entry.status === 'waiting')) status = 'waiting'
-        await write((next) => {
-          next.run!.status = status
-          for (const request of next.requests)
-            if (request.status === 'started')
-              request.status = signal.aborted ? 'interrupted' : 'failed'
-        })
       }
       if (poisoned || failed) throw failure
       return status
@@ -1143,6 +1264,32 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
         next.inbox ??= []
         next.inbox.push({ id: randomUUID(), content: structuredClone(blocks) })
       })
+    },
+    steerCurrentRun: async (blocks, { isCurrent, onDelivered } = {}) => {
+      const run = steeringRun
+      if (!run || run.receipt || run.signal.aborted || disposed || poisoned) return 'refused'
+      content(blocks)
+      checkMedia(blocks)
+      const id = randomUUID()
+      const message = { id, content: structuredClone(blocks), runId: run.id }
+      const receipt = new Promise<RunSteeringOutcome>((settle) => {
+        run.receipt = { id, settle, onDelivered }
+      })
+      try {
+        const accepted = await write((next) => {
+          if (
+            steeringRun !== run ||
+            run.signal.aborted ||
+            isCurrent?.() === false ||
+            next.pending.some((entry) => entry.status === 'waiting')
+          )
+            return false
+          next.inbox!.push(message)
+        }).catch(() => false)
+        return accepted ? await receipt : 'refused'
+      } finally {
+        run.receipt = undefined
+      }
     },
     registerTool: async (tool) => {
       await drainCapabilityChange(() => {
@@ -1251,6 +1398,7 @@ export async function openAgentSession(options: AgentSessionOptions): Promise<Ag
       exclusive(async () => {
         await write((next) => {
           next.run = { id: randomUUID(), kind: 'recovery', status: 'running' }
+          next.inbox = next.inbox!.filter((entry) => entry.runId === undefined)
           for (const entry of next.pending) if (entry.status === 'started') entry.status = 'unknown'
           for (const request of next.requests)
             if (request.status === 'started') request.status = 'interrupted'

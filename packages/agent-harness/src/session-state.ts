@@ -187,7 +187,12 @@ export function checkState(state: AgentCheckpoint, sessionId: string): void {
     state.inbox !== undefined &&
     (!Array.isArray(state.inbox) ||
       state.inbox.some((entry) => {
-        if (!entry.id || !Array.isArray(entry.content)) return true
+        if (
+          !entry.id ||
+          !Array.isArray(entry.content) ||
+          (entry.runId !== undefined && (typeof entry.runId !== 'string' || !entry.runId))
+        )
+          return true
         content(entry.content)
         return false
       }))

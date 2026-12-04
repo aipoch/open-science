@@ -127,7 +127,7 @@ export type AgentCheckpoint = {
   /** Unverified effects set aside by the host. Retained independently of model history compaction. */
   deferred?: PendingTool[]
   /** Follow-up messages submitted while a turn is active. */
-  inbox?: { id: string; content: ContentBlock[] }[]
+  inbox?: { id: string; content: ContentBlock[]; runId?: string }[]
   run?: { id: string; kind: 'turn' | 'compaction' | 'recovery'; status: RunStatus }
 }
 /** A store-backed operational read without messages, compactions or queued prompt content. */

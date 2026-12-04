@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto'
-import type { AgentContext, McpServer } from '@agentclientprotocol/sdk'
+import type {
+  AgentContext,
+  McpServer,
+  RequestPermissionRequest,
+  RequestPermissionResponse
+} from '@agentclientprotocol/sdk'
 import { methods } from '@agentclientprotocol/sdk'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
@@ -71,6 +76,7 @@ export async function connectHarnessMcp(input: {
   beforePermission(): Promise<void>
 }): Promise<{
   setScheduleTurn(ref: string | undefined): void
+  hasPendingPermission(): boolean
   tools: AgentTool[]
   toolNames: ReadonlyMap<string, string>
   close(): Promise<void>
@@ -78,6 +84,23 @@ export async function connectHarnessMcp(input: {
   recoverTool(tool: PendingTool, signal: AbortSignal): Promise<ToolResult | undefined>
 }> {
   let scheduleTurn: string | undefined
+  let pendingPermissions = 0
+  const requestPermission = async (
+    request: RequestPermissionRequest,
+    signal: AbortSignal
+  ): Promise<RequestPermissionResponse> => {
+    pendingPermissions++
+    try {
+      // The broker correlates this request with the preceding tool-call notification.
+      await input.beforePermission()
+      signal.throwIfAborted()
+      return await input.context.request(methods.client.session.requestPermission, request, {
+        cancellationSignal: signal
+      })
+    } finally {
+      pendingPermissions--
+    }
+  }
   const scheduleInvocations = new Map<string, string>()
   const clients: Client[] = []
   const tools: AgentTool[] = []
@@ -256,11 +279,7 @@ export async function connectHarnessMcp(input: {
             async authorize(args, context) {
               const captured = scheduleTurn
               if (schedule && !captured) return false
-              // The broker correlates this request with the preceding tool-call notification.
-              await input.beforePermission()
-              context.signal.throwIfAborted()
-              const result = await input.context.request(
-                methods.client.session.requestPermission,
+              const result = await requestPermission(
                 {
                   sessionId: input.sessionId,
                   toolCall: {
@@ -291,7 +310,7 @@ export async function connectHarnessMcp(input: {
                     { optionId: 'deny', name: 'Reject', kind: 'reject_once' }
                   ]
                 },
-                { cancellationSignal: context.signal }
+                context.signal
               )
               context.signal.throwIfAborted()
               const allowed =
@@ -344,6 +363,7 @@ export async function connectHarnessMcp(input: {
         scheduleTurn = ref
         scheduleInvocations.clear()
       },
+      hasPendingPermission: () => pendingPermissions > 0,
       tools,
       toolNames,
       close,

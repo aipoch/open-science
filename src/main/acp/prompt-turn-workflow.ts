@@ -915,6 +915,14 @@ class AcpPromptTurnWorkflow {
           onTeamTurnBilling,
           signal: interaction.signal,
           cancellationCheckpoint: () => this.checkpoint(interaction),
+          ...(frameworkId === 'open-science-agent' &&
+          turn.mode.kind === 'user' &&
+          turn.mode.runtimeReviewOwner !== 'task' &&
+          !request.continuation &&
+          !request.suppressUserMessage &&
+          !accumulatedFacts
+            ? { harnessSteeringTurnToken: turnToken }
+            : {}),
           ...(turn.traceThisRun
             ? { authorizeHarnessTracing: true as const }
             : frameworkId === 'open-science-agent' && resolveProjectTracing
