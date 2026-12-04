@@ -385,6 +385,8 @@ export const missingOptionalDependencies = (root, metafiles) => {
 // has been checked and listed here. Add an entry only after confirming the read is dead, resolves
 // through node_modules, or is served by a compiled file worker.
 const bundledSelfLocationAllowlist = new Map([
+  // The generated libFLAC loader embeds its WASM bytes in the JavaScript module.
+  ['node_modules/@audio/encode-flac/src/libflac.wasm.js', 'inlined WASM binary'],
   // registerFromNodejs() is never called; the live import.meta.url is only read if it is.
   ['node_modules/openchemlib/dist/openchemlib.js', 'dead registerFromNodejs branch'],
   // Worker is compiled beside index.cjs, so join(__dirname, name) still resolves.
