@@ -19,7 +19,6 @@ import { useSessionStore } from '@/stores/session-store'
 import { useSpecialistStore } from '@/stores/specialist-store'
 
 import type { MessageQueuePhase } from './composer-contract'
-import { useOpenSideChatParentSessionIds } from './use-side-chat-controller'
 import {
   enqueueApplicationMessage,
   enqueueQueuedMessage,
@@ -143,7 +142,6 @@ const WorkspaceMessageQueueRuntimeBridge = ({
   const specialistCatalogLoaded = useSpecialistStore((state) => state.isLoaded)
   const specialistItems = useSpecialistStore((state) => state.items)
   const loadSpecialists = useSpecialistStore((state) => state.load)
-  const openSideChatParentSessionIds = useOpenSideChatParentSessionIds()
   const projects = useProjectStore((state) => state.projects)
   const fallbackOptionsRef = useRef<WorkspaceMessageQueueControllerOptions>(undefined as never)
   const cancelledPersistenceBlockedSessions = useRef(new Set<string>())
@@ -201,7 +199,6 @@ const WorkspaceMessageQueueRuntimeBridge = ({
         (item) => item.kind === 'custom' && item.enabled && item.id === session.specialistId
       )
     },
-    isSideChatOpen: (sessionId) => openSideChatParentSessionIds.has(sessionId),
     isPersistenceBlocked: (sessionId) => persistenceBlockedSessionIds.includes(sessionId),
     hasPendingPermissionRequest: (sessionId) =>
       runtime.pendingPermissions.some((request) => request.sessionId === sessionId),

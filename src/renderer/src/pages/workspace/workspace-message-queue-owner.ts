@@ -43,7 +43,6 @@ type WorkspaceMessageQueueControllerOptions = {
   promptInFlightSessionIds: string[]
   sendPreparationInFlightSessionIds: string[]
   saveAsSkillInFlightSessionIds: string[]
-  isSideChatOpen: (sessionId: string) => boolean
   composer: {
     setError: (error: string | null) => void
     restoreQueuedDraft: (snapshot: ComposerSendSnapshot) => boolean
@@ -117,7 +116,6 @@ type WorkspaceMessageQueueRuntimeOptions = Pick<
   | 'isBarrierInFlight'
   | 'isSpecialistReady'
   | 'isPersistenceBlocked'
-  | 'isSideChatOpen'
   | 'hasPendingPermissionRequest'
   | 'isProjectActive'
   | 'abortFixLoop'

@@ -281,8 +281,7 @@ const sendQueuedItemNow = async (
         liveSession.conversationGraphSyncBlocked ||
         liveSession.compacting ||
         liveSession.specialistBindingPending === true ||
-        current.isBarrierInFlight(sessionId) ||
-        current.isSideChatOpen(sessionId)
+        current.isBarrierInFlight(sessionId)
       ) {
         owner.replaceItem(sessionId, itemId, {
           phase: 'queued',
