@@ -43,6 +43,7 @@ import {
   type UsageCategoryKey
 } from '../../../../shared/storage'
 import { PdfParsingCacheAction } from './PdfParsingCacheAction'
+import { NotebookCacheAction } from './NotebookCacheAction'
 import { SettingsSection } from './SettingsLayout'
 import { isAgentRepairCheck } from '@/lib/settings-navigation'
 import { StorageMigrationModal } from './StorageMigrationModal'
@@ -1012,7 +1013,10 @@ const StoragePanel = ({ onContinueToAgent }: StoragePanelProps): React.JSX.Eleme
           onClose={handleMigrationClose}
         />
       ) : null}
-      <PdfParsingCacheAction />
+      <div className="flex flex-col gap-3">
+        <PdfParsingCacheAction />
+        <NotebookCacheAction formatBytes={formatBytes} />
+      </div>
     </div>
   )
 }

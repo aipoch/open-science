@@ -78,6 +78,15 @@ export type RevealAppStorageResult = {
   error?: string
 }
 
+// Why main refused to clear the Notebook workload cache. Refusals are expected states, not failures:
+// `notebook-active` while any kernel, shell or package operation may use the cache; `data-root-busy`
+// while the data folder is moving or unavailable; `in-progress` while another clear owns the cache.
+export type NotebookCacheClearRefusal = 'notebook-active' | 'data-root-busy' | 'in-progress'
+
+export type NotebookCacheClearResult =
+  | Readonly<{ ok: true; removedBytes: number; retainedEntries: number }>
+  | Readonly<{ ok: false; reason: NotebookCacheClearRefusal }>
+
 export type ActiveSessionInfo = {
   // The owning project's id (the artifact/notebook storage key). main doesn't hold the human
   // project name or session title — the renderer maps this id + sessionId to display strings.
