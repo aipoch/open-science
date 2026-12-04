@@ -232,8 +232,16 @@ it('inherits Notebook evidence before a fork without leaking sibling or later pa
   }
   const source = operationReplaySource(session, request, {
     reviews: [],
-    jobs: [],
+    jobs: ['inherited', 'later', 'sibling', 'unknown', 'current', 'duplicate'].map((id) => ({
+      id,
+      producerRunId: id,
+      status: 'success',
+      text: id,
+      recordedAt: 8
+    })),
     runs: [
+      { ...run, id: 'duplicate', branchId: 'sibling', recordedAt: 6 },
+      { ...run, id: 'duplicate', branchId: 'child', recordedAt: 6 },
       { ...run, id: 'inherited', branchId: 'parent' },
       { ...run, id: 'later', branchId: 'parent', recordedAt: 7 },
       { ...run, id: 'sibling', branchId: 'sibling' },
@@ -242,8 +250,11 @@ it('inherits Notebook evidence before a fork without leaking sibling or later pa
     ]
   })
   expect(source.replay!.events.filter((event) => event.execution).map((event) => event.id)).toEqual(
-    ['notebook:inherited', 'notebook:current']
+    ['notebook:inherited', 'notebook:duplicate', 'notebook:current']
   )
+  expect(
+    source.replay!.events.filter((event) => event.kind === 'remote-job').map((event) => event.id)
+  ).toEqual(['job:inherited', 'job:current'])
   expect(source.replay!.omissions.join(' ')).toContain('provenance')
 })
 

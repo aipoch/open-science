@@ -1,4 +1,5 @@
-import { readImportedFilm } from './session-package/stored-origin'
+import { createSessionJobHistoryReader } from './compute/job-repository'
+import { readImportedComputeJobs, readImportedFilm } from './session-package/stored-origin'
 import { createFilmFileAccess } from './research-video/stored-presentation'
 import { composeImageTasks } from './composition/image-tasks'
 import { RestrictedInferenceRunner } from './acp/restricted-inference-runner'
@@ -9,7 +10,7 @@ import { ScheduleManagement } from './schedules/management'
 import { ScheduleRepository } from './schedules/repository'
 import { ScheduleDispatcher } from './schedules/dispatcher'
 import { createScheduleExecution } from './schedules/execution'
-import { getProjectDbClient as getScheduleDatabase } from './projects/prisma-client'
+import { getProjectDbClient } from './projects/prisma-client'
 import { resolveConfigRoot as scheduleConfigRoot, resolveDataRoot } from './storage-root'
 import { composeResearchFilm } from './composition/research-film'
 import { composeImageModel } from './composition/image-model'
@@ -421,6 +422,10 @@ export const createApplicationModules = async (
     ...sessionFoundation,
     ...sessionAuthority,
     filmFileAccess,
+    readSessionJobs: createSessionJobHistoryReader(
+      () => getProjectDbClient(sessionAuthority.configRoot),
+      (scope) => readImportedComputeJobs(resolveDataRoot(), scope)
+    ),
     loadImportedFilm: (request, options) =>
       readImportedFilm(resolveDataRoot(), sessionAuthority.configRoot, request, options),
     modules
@@ -433,7 +438,7 @@ export const createApplicationModules = async (
     researchFilm.videoExportModels
   )
   declareElectronAdapter('local-models', () => registerLocalModelIpcHandlers(localModels))
-  const scheduleRepository = new ScheduleRepository(() => getScheduleDatabase(scheduleConfigRoot()))
+  const scheduleRepository = new ScheduleRepository(() => getProjectDbClient(scheduleConfigRoot()))
   const projectLifecycle = composeProjectLifecycle({
     imageTasks,
     promptOptimization,
@@ -998,7 +1003,7 @@ export const createApplicationModules = async (
   })
   const scheduleDispatcher = await modules.add(undefined, () => {
     const owner = new ScheduleDispatcher(
-      () => getScheduleDatabase(scheduleConfigRoot()),
+      () => getProjectDbClient(scheduleConfigRoot()),
       createScheduleExecution({
         runSessions: new ScheduleRunSessions(
           sessionAuthority.sessionPersistenceCoordinator,

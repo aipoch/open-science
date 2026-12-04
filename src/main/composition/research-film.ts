@@ -44,6 +44,7 @@ import {
 } from '../research-video/presentation'
 import { waitForFilmStep } from '../research-video/wait'
 import { runtimeMetadata } from '../runtime-metadata'
+import type { ReadSessionJobHistory } from '../compute/job-repository'
 import { readFilmEvidence } from '../research-video/session-evidence'
 import { readSessionFileVersions } from '../project-files/session-file-versions'
 import { getProjectDbClient } from '../projects/prisma-client'
@@ -95,6 +96,7 @@ export async function composeResearchFilm({
   sessionRepository,
   sessionPersistenceCoordinator,
   loadImportedFilm,
+  readSessionJobs,
   filmFileAccess,
   researchFilmLifecycle,
   previewResources,
@@ -109,6 +111,7 @@ export async function composeResearchFilm({
   settingsService: SettingsService
   sessionRepository: ReturnType<typeof createDefaultSessionRepository>
   sessionPersistenceCoordinator: Pick<SessionPersistenceCommands, 'runSessionMutation'>
+  readSessionJobs: ReadSessionJobHistory
   loadImportedFilm?: Parameters<typeof createResearchVideoPresentationOwner>[0]['loadImportedFilm']
   filmFileAccess: FilmFileAccess
   researchFilmLifecycle: ResearchFilmLifecycle
@@ -480,7 +483,7 @@ export async function composeResearchFilm({
         replayNotebookRoot = root
       }
       const [evidence, runs] = await Promise.all([
-        readFilmEvidence(() => getProjectDbClient(configRoot), session),
+        readFilmEvidence(() => getProjectDbClient(configRoot), session, readSessionJobs),
         replayNotebook.readSessionRuns(session.projectId, session.id)
       ])
       return {

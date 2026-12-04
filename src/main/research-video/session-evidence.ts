@@ -2,11 +2,12 @@ import type { PrismaClient } from '@prisma/client'
 import type { ReplayRecords } from '@aipoch/research-film'
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import { ReviewRepository } from '../reviewer/repository'
-import { ComputeJobRepository } from '../compute/job-repository'
+import type { ReadSessionJobHistory } from '../compute/job-repository'
 
 export async function readFilmEvidence(
   getClient: () => Promise<PrismaClient>,
-  session: PersistedChatSession
+  session: PersistedChatSession,
+  readJobs: ReadSessionJobHistory
 ): Promise<ReplayRecords> {
   const scope = { projectId: session.projectId, sessionId: session.id }
   const [reviews, jobs] = await Promise.all([
@@ -14,7 +15,7 @@ export async function readFilmEvidence(
       scope.projectId,
       scope.sessionId
     ),
-    new ComputeJobRepository(getClient).findByOwner(scope)
+    readJobs(session)
   ])
   return {
     reviews: reviews.map((r) => ({
@@ -31,17 +32,18 @@ export async function readFilmEvidence(
       recordedAt: r.createdAt
     })),
     jobs: jobs.map((j) => ({
-      id: j.job_id,
+      id: j.id,
       status: j.status,
       text: JSON.stringify({
         command: j.command,
-        stdout: j.stdout_tail,
-        stderr: j.stderr_tail,
-        exitCode: j.exit_code,
-        error: j.error_code
+        stdout: j.stdout,
+        stderr: j.stderr,
+        exitCode: j.exitCode,
+        error: j.error,
+        unavailable: j.protectedContentUnavailable || undefined
       }),
-      producerRunId: j.producer_run_id,
-      recordedAt: j.created_at
+      producerRunId: j.producerRunId,
+      recordedAt: j.createdAt
     }))
   }
 }

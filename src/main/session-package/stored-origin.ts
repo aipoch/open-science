@@ -12,6 +12,7 @@ import type {
   ResearchVideoPresentationRequest,
   ResearchVideoPresentation
 } from '../../shared/research-video-presentation'
+import type { SessionJobHistoryEntry } from '../compute/job-repository'
 import { readResearchFilmCard } from '../research-video/stored-presentation'
 import { SessionRepository, loadSessionMutationAuthority } from '../session-persistence/repository'
 import { fileChecksum, readPackageJson, assertPackageSourcePath } from './archive'
@@ -78,6 +79,25 @@ export async function readImportedFilm(
     playerPath,
     sourcePath: join(storageRoot, film.sourceStorageKey)
   }
+}
+
+export async function readImportedComputeJobs(
+  storageRoot: string,
+  owner: SessionPackageRequest
+): Promise<SessionJobHistoryEntry[]> {
+  const { history, identities } = await readStoredOrigin(storageRoot, owner)
+  return (history?.computeJobs ?? []).map((job) => ({
+    id: identities[job.id] ?? job.id,
+    status: job.status,
+    command: job.command,
+    stdout: job.stdout,
+    stderr: job.stderr,
+    exitCode: job.exitCode,
+    error: job.error,
+    protectedContentUnavailable: job.protectedContentUnavailable,
+    createdAt: job.createdAt,
+    producerRunId: job.producerRunId && (identities[job.producerRunId] ?? job.producerRunId)
+  }))
 }
 
 export async function readStoredOrigin(

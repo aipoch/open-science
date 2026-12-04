@@ -93,7 +93,11 @@ function collectBranchEvidence(
   }
   if (!graph) branchCutoffs.set(undefined, Infinity)
   const runsByMessage = new Map<string, NonNullable<ReplayRecords['runs']>>()
+  // A known producer outside the branch or with an ambiguous ID cannot be attributed by tool output.
+  const producerMessages = new Map<string, string | undefined>()
   for (const run of records.runs ?? []) {
+    const unique = !producerMessages.has(run.id)
+    producerMessages.set(run.id, undefined)
     if (!run.messageId || (graph && !run.branchId)) {
       if (
         !omissions.includes('Notebook runs without reliable conversation provenance are omitted.')
@@ -104,6 +108,7 @@ function collectBranchEvidence(
     const before = branchCutoffs.get(run.branchId)
     if (!messageIds.has(run.messageId) || before === undefined || !(run.recordedAt < before))
       continue
+    if (unique) producerMessages.set(run.id, run.messageId)
     const runs = runsByMessage.get(run.messageId) ?? []
     runs.push(run)
     runsByMessage.set(run.messageId, runs)
@@ -144,6 +149,11 @@ function collectBranchEvidence(
   const linkedJobs = new Map<string, string>()
   const allActivities = graph?.activities ?? session.activities ?? []
   for (const job of records.jobs) {
+    if (job.producerRunId && producerMessages.has(job.producerRunId)) {
+      const messageId = producerMessages.get(job.producerRunId)
+      if (messageId) linkedJobs.set(job.id, messageId)
+      continue
+    }
     // A session owner alone does not establish branch ownership. Require an exact returned ID.
     const links = allActivities.filter((a) => {
       return (
@@ -159,7 +169,7 @@ function collectBranchEvidence(
       linkedJobs.set(job.id, links[0].promptMessageId)
   }
   if (records.jobs.some((j) => !linkedJobs.has(j.id)))
-    omissions.push('Remote jobs without a unique selected-branch activity link are omitted.')
+    omissions.push('Remote jobs without a unique selected-branch execution link are omitted.')
   if (records.reviews.some((r) => !messageIds.has(r.messageId)))
     omissions.push('Reviews outside this branch are omitted.')
   for (const message of messages) {
