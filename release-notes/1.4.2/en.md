@@ -13,8 +13,6 @@
 - **New independent scheduled tasks start with full access.** Independent scheduled tasks run without an interactive approval prompt, so a task created now starts with **Full access** instead of **Existing permissions only**. A saved permission profile, and a task bound to a conversation, keep the permissions they were given. (#4904)
 - **Team skills are extensions from your team.** A team skill is a package your team published, and it is downloaded from that team's storage when you install it. Review a team skill the way you would review any other downloaded extension. Sharing a skill uploads it to your team's server. (#4866)
 - **Team-hosted models report usage to the Team server.** A call made through a Team connection sends a per-call usage record to the Team server you signed in to, so the server can bill it and show the points it used. Signing out clears the locally cached totals. (#4908)
-- **The Team sign-in is entered again after the rename.** Local Team sign-in details are kept under a new name, so a connection set up under Lab has to be created once more: the server address and the sign-in. Nothing else on the machine changes, and the credentials are still stored encrypted. (#4883)
-- **Delegated runs that resolve to the same setup now share one process.** A delegated run that resolves to the same setup as an earlier one reuses that runtime instead of starting its own, which lowers the memory each additional run costs. The shared runtime is created under the same isolation and permission checks, and it is closed again after a few idle minutes. (#4887)
 
 ## 🚀 New Features
 
