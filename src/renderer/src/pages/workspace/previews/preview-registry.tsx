@@ -8,6 +8,7 @@ import { ImagePreviewRenderer } from './renderers/ImagePreview'
 import { MarkdownPreviewRenderer } from './renderers/MarkdownPreview'
 import { PlanJsonPreview } from './renderers/PlanJsonPreview'
 import { TextPreviewRenderer } from './renderers/TextPreview'
+import { VideoPreviewRenderer } from './renderers/VideoPreview'
 import { getFileExtension } from '../preview-support'
 
 const OfficePreviewRenderer = lazy(() =>
@@ -118,6 +119,8 @@ export const renderPreviewFile = ({
       return <TextPreviewRenderer {...props} />
     case 'tiff':
       return <TiffPreviewRenderer item={item} />
+    case 'video':
+      return <VideoPreviewRenderer item={item} />
     case 'pdf':
       return (
         <PdfPreviewRenderer

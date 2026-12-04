@@ -40,6 +40,7 @@ const FORMAT_LOADING_TITLE_KEYS = {
   text: 'Preparing text file',
   tiff: 'Preparing image',
   unknown: 'Preparing preview',
+  video: 'Preparing preview',
   word: 'Preparing document'
 } as const satisfies Record<PreviewFileFormat, string>
 
@@ -59,6 +60,7 @@ const FORMAT_BADGES: Record<PreviewFileFormat, string> = {
   text: 'TXT',
   tiff: 'TIFF',
   unknown: 'FILE',
+  video: 'VIDEO',
   word: 'DOCX'
 }
 

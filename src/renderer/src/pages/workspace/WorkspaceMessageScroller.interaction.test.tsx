@@ -4478,7 +4478,7 @@ describe('WorkspaceMessageScroller artifact click behavior', () => {
     expect(upsertAndActivateItem).toHaveBeenCalledWith(
       expect.objectContaining({
         id: 'tool:project:marketplace',
-        skillDetailRequest: { skillId: 'lit' }
+        resourceDetailRequest: { resource: 'skills', skillId: 'lit' }
       })
     )
     expect(session.messages[0].content).toBe('/Literature analyze')

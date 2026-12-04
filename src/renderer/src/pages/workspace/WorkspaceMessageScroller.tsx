@@ -2253,7 +2253,7 @@ const WorkspaceMessageScrollerImpl = ({
 
       usePreviewWorkbenchStore
         .getState()
-        .upsertAndActivateItem(createProjectMarketplacePreviewItem(skillId))
+        .upsertAndActivateItem(createProjectMarketplacePreviewItem({ resource: 'skills', skillId }))
     },
     [showMentionNotice]
   )
@@ -2431,6 +2431,7 @@ const WorkspaceMessageScrollerImpl = ({
           />
           {activeSession?.packageOrigin && (
             <PackageAttachmentBanner
+              key={JSON.stringify([activeSession.projectId, activeSession.id])}
               projectId={activeSession.projectId}
               sessionId={activeSession.id}
             />

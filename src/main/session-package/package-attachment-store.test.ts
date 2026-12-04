@@ -101,7 +101,15 @@ it('writes opted-in resource packages flat and retains built-in references witho
   expect(stored.files).toMatchObject([{ name: 'my-skill.zip', resource: skill }])
   expect(await readFile(join(dir, 'my-skill.zip'))).toEqual(bytes)
 
-  await store.remove(identity, stored.files[0].id)
+  await expect(store.remove(identity, stored.files[0].id, stored.revision - 1)).rejects.toThrow(
+    /attachments changed/
+  )
+  expect(await readFile(join(dir, 'my-skill.zip'))).toEqual(bytes)
+  await expect(store.remove(identity, stored.files[0].id, stored.revision)).resolves.toMatchObject({
+    revision: stored.revision + 1,
+    files: []
+  })
+  await expect(readFile(join(dir, 'my-skill.zip'))).rejects.toMatchObject({ code: 'ENOENT' })
   const destination = join(root, 'snapshot')
   expect(await snapshotPackageAttachments(root, identity, destination)).toBeTruthy()
   await expect(readArchivePackageAttachments(destination)).resolves.toMatchObject({

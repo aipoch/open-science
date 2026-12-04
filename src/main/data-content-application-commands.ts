@@ -1604,6 +1604,11 @@ const registerDataContentApplicationCommands = (
           invocation,
           dataContentApplicationCommands.sessionPackageOperation.name
         )
+        if (invocation.args[0].action === 'delete-attachment') {
+          return withPackageAttachments(invocation, async () =>
+            dependencies.electron.sessionPackageOperation(invocation)
+          )
+        }
         if (
           invocation.args[0].action === 'agent-import' &&
           !hasCallerAuthority(invocation.callerContext, 'import-local-package-path')

@@ -2,15 +2,22 @@ import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, Files, Folder, Link2, Paperclip, Plug, ScrollText, Users } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { ErrorNotice } from '@/components/error-notice'
 import { packageAttachmentDescription } from '@/lib/package-attachment-description'
+import { cn } from '@/lib/utils'
+import {
+  createProjectMarketplacePreviewItem,
+  usePreviewWorkbenchStore
+} from '@/stores/preview-workbench-store'
 import {
   packageResourceKey,
-  type PackageAttachmentIndex
+  type PackageAttachmentIndex,
+  type PackageResource
 } from '../../../../shared/package-attachment'
 import { FileTypeIcon } from './file-type-icon'
 import {
   openPackageAttachment,
-  openPackageResourceReference
+  resolvePackageResourceIntent
 } from '@/lib/package-attachments/package-attachment-actions'
 import { usePackageAttachments } from '@/lib/package-attachments/use-package-attachments'
 
@@ -18,8 +25,8 @@ const attachmentGrid =
   'grid grid-cols-1 gap-x-2 @lg/attachments:grid-cols-2 @3xl/attachments:grid-cols-3'
 const attachmentLists = {
   grid: attachmentGrid,
-  files: 'space-y-1 px-2 pb-1',
-  directory: `${attachmentGrid} ms-4 border-s border-border ps-2`
+  files: 'space-y-1',
+  directory: `${attachmentGrid} ms-4 border-s-2 border-foreground/55 ps-2`
 }
 const MIN_LIST_HEIGHT = 48
 const MAX_LIST_HEIGHT = 480
@@ -74,9 +81,35 @@ function AttachmentGroup({
         className={`grid transition-[grid-template-rows] duration-150 ease-out motion-reduce:transition-none ${expanded ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}
       >
         <div className="min-h-0 overflow-hidden">
-          <ul className={attachmentLists[layout]}>{children}</ul>
+          <ul className={cn(attachmentLists[layout], layout !== 'directory' && 'px-2 pb-1')}>
+            {children}
+          </ul>
         </div>
       </div>
+    </li>
+  )
+}
+
+function AttachmentRow({
+  name,
+  icon,
+  onOpen
+}: {
+  name: string
+  icon: React.ReactNode
+  onOpen: () => void
+}): React.JSX.Element {
+  return (
+    <li className="min-w-0">
+      <button
+        type="button"
+        title={name}
+        className="flex min-h-9 w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2.5 text-start text-xs text-text-000 hover:bg-primary/10 focus-visible:keyboard-focus focus-visible:-outline-offset-2 [@media(pointer:coarse)]:min-h-11"
+        onClick={onOpen}
+      >
+        {icon}
+        <span className="min-w-0 truncate">{name}</span>
+      </button>
     </li>
   )
 }
@@ -93,6 +126,8 @@ export function PackageAttachmentBanner({
   const countId = useId()
   const [expanded, setExpanded] = useState(true)
   const listRef = useRef<HTMLDivElement>(null)
+  const openRequest = useRef(0)
+  const [unavailableReference, setUnavailableReference] = useState<string>()
   const resizeDrag = useRef<{ pointerId: number; y: number; height: number }>(null)
   const sessionKey = JSON.stringify([projectId, sessionId])
   const [sizing, setSizing] = useState<ListSizing | undefined>(() => {
@@ -177,28 +212,39 @@ export function PackageAttachmentBanner({
   ]
   const title = t('Science package attachments')
 
-  const attachmentRowClassName =
-    'flex min-h-9 w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2.5 text-start text-xs text-text-000 hover:bg-primary/10 focus-visible:keyboard-focus focus-visible:-outline-offset-2 [@media(pointer:coarse)]:min-h-11'
-  const renderFile = (file: PackageAttachmentIndex['files'][number]): React.JSX.Element => {
-    const name = file.resource?.name ?? file.originalName
-    return (
-      <li key={file.id}>
-        <button
-          type="button"
-          title={name}
-          className={attachmentRowClassName}
-          onClick={() => openPackageAttachment(group, file)}
-        >
-          <FileTypeIcon
-            name={file.name}
-            mimeType={file.mimeType}
-            className="size-4 border-0 bg-transparent p-0"
-          />
-          <span className="min-w-0 truncate">{name}</span>
-        </button>
-      </li>
-    )
+  const openReference = async (resource: PackageResource): Promise<void> => {
+    const request = ++openRequest.current
+    const list = listRef.current
+    setUnavailableReference(undefined)
+    const intent = await resolvePackageResourceIntent(resource)
+    if (listRef.current !== list || openRequest.current !== request) return
+    if (!intent) {
+      setUnavailableReference(resource.name)
+      return
+    }
+    usePreviewWorkbenchStore
+      .getState()
+      .upsertAndActivateItem(createProjectMarketplacePreviewItem(intent))
   }
+
+  const renderFile = (file: PackageAttachmentIndex['files'][number]): React.JSX.Element => (
+    <AttachmentRow
+      key={file.id}
+      name={file.resource?.name ?? file.originalName}
+      icon={
+        <FileTypeIcon
+          name={file.name}
+          mimeType={file.mimeType}
+          className="size-4 border-0 bg-transparent p-0"
+        />
+      }
+      onOpen={() => {
+        openRequest.current += 1
+        setUnavailableReference(undefined)
+        openPackageAttachment(group, file)
+      }}
+    />
+  )
 
   return (
     <section
@@ -256,6 +302,17 @@ export function PackageAttachmentBanner({
           <p className="px-2.5 pb-2 text-xs leading-5 text-muted-foreground">
             {packageAttachmentDescription(t, Boolean(note))}
           </p>
+          {unavailableReference && (
+            <ErrorNotice
+              className="mb-2"
+              title={t('Unavailable')}
+              description={unavailableReference}
+              dismissButton={{
+                label: t('Dismiss error'),
+                onClick: () => setUnavailableReference(undefined)
+              }}
+            />
+          )}
           <ul className="space-y-2">
             {note && renderFile(note)}
             {files.some((file) => file !== note) && (
@@ -304,20 +361,17 @@ export function PackageAttachmentBanner({
                 >
                   {packaged.map((file) => renderFile(file))}
                   {linked.map((resource) => (
-                    <li key={packageResourceKey(resource)}>
-                      <button
-                        type="button"
-                        title={resource.name}
-                        className={attachmentRowClassName}
-                        onClick={() => openPackageResourceReference(group, resource)}
-                      >
+                    <AttachmentRow
+                      key={packageResourceKey(resource)}
+                      name={resource.name}
+                      icon={
                         <Link2
                           className="size-4 shrink-0 text-muted-foreground"
                           aria-hidden="true"
                         />
-                        <span className="min-w-0 truncate">{resource.name}</span>
-                      </button>
-                    </li>
+                      }
+                      onOpen={() => void openReference(resource)}
+                    />
                   ))}
                 </AttachmentGroup>
               )

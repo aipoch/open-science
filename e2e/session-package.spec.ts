@@ -1523,6 +1523,118 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(banner).toHaveCount(0)
 })
 
+test('permanently removes a saved attachment as soon as removal is confirmed', async ({ app }) => {
+  const first = await app.completeOnboarding()
+  const projectId = await first.evaluate(
+    async () => (await window.api.projects.create({ name: 'Attachment deletion' })).id
+  )
+  const sessionId = 'attachment-deletion'
+  const identity = { projectId, sessionId }
+  const page = await app.restartWithSessionFixture({
+    ...identity,
+    id: sessionId,
+    title: 'Attachment deletion',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1
+  })
+  const archive = await app.configureSessionPackageDialogs()
+  const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
+  const openAttachments = async (): Promise<void> => {
+    await page.evaluate((request) => {
+      void window.api.sessions.exportPackage(request)
+    }, identity)
+    await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
+  }
+  const save = dialog.getByRole('button', { name: 'Choose save location…' })
+  await openAttachments()
+  await dialog.locator('input[type=file][multiple]').setInputFiles([
+    { name: 'results.csv', mimeType: 'text/csv', buffer: Buffer.from('value\n42\n') },
+    { name: 'keep.txt', mimeType: 'text/plain', buffer: Buffer.from('keep') }
+  ])
+  await expect(dialog.getByTitle('results.csv', { exact: true })).toBeVisible()
+  await save.click()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+
+  const { original, copy } = await page.evaluate(async (request) => {
+    const [group] = await window.api.packageAttachments.list({ projectId: request.projectId })
+    const original = group.index.files.find((file) => file.originalName === 'results.csv')!
+    const staged = await window.api.packageAttachments.stageForChat({
+      ...request,
+      attachmentId: original.id,
+      targetSessionId: request.sessionId
+    })
+    const [copy] = await window.api.uploads.finalizeSession({ ...request, attachments: [staged] })
+    return { original, copy }
+  }, identity)
+  const diskPath = join(
+    await app.isolatedDataRoot(),
+    'uploads',
+    'attachment',
+    projectId,
+    sessionId,
+    original.name
+  )
+  await expect(readFile(diskPath, 'utf8')).resolves.toBe('value\n42\n')
+
+  await openAttachments()
+  await dialog.locator('input[type=file][multiple]').setInputFiles({
+    name: 'new.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('new')
+  })
+  await expect(dialog.getByTitle('new.txt', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Remove attachment results.csv' }).click()
+  await page.getByRole('button', { name: 'Remove', exact: true }).click()
+  await expect(dialog.getByTitle('results.csv', { exact: true })).toHaveCount(0)
+  await expect(dialog.getByTitle('keep.txt', { exact: true })).toBeVisible()
+  await expect(dialog.getByTitle('new.txt', { exact: true })).toBeVisible()
+  await expect(readFile(diskPath)).rejects.toMatchObject({ code: 'ENOENT' })
+
+  const state = await page.evaluate(
+    async ({ request, copy }) => {
+      const [group] = await window.api.packageAttachments.list({ projectId: request.projectId })
+      const uploaded = await window.api.uploads.readPreview({
+        ...request,
+        fileId: copy.id,
+        versionId: copy.versionId,
+        path: copy.path,
+        encoding: 'utf8',
+        maxBytes: 64
+      })
+      const uploads = await window.api.projectFiles.listFiles({
+        projectId: request.projectId,
+        collection: { kind: 'uploads' },
+        limit: 10
+      })
+      return {
+        files: group.index.files.map((file) => file.originalName),
+        uploads: uploads.items.map((file) => file.name),
+        copiedBytes: uploaded.content
+      }
+    },
+    { request: identity, copy }
+  )
+  expect(state).toEqual({
+    files: ['keep.txt'],
+    uploads: ['results.csv'],
+    copiedBytes: 'value\n42\n'
+  })
+
+  await save.click()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+  const unpacked = await app.createTestDirectory('after-attachment-removal')
+  await readPackageArchive(archive, unpacked)
+  expect((await readdir(join(unpacked, 'attachment'))).sort()).toEqual([
+    'attachment.json',
+    'keep.txt',
+    'new.txt'
+  ])
+})
+
 test('waits for native folder enumeration and keeps nested files in the highlighted category', async ({
   app
 }, testInfo) => {
@@ -1638,7 +1750,7 @@ test('waits for native folder enumeration and keeps nested files in the highligh
   await expect(file).toBeVisible()
   await expect(categoryHeading.locator('../..')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   await expect(file.locator('../..')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
-  await expect(file.locator('../..')).toHaveCSS('border-inline-start-width', '1px')
+  await expect(file.locator('../..')).toHaveCSS('border-inline-start-width', '2px')
   await expect(banner.locator(':scope > div')).not.toHaveCSS('box-shadow', 'none')
   const categoryPanel = banner.locator(
     `[id="${await categoryHeading.getAttribute('aria-controls')}"]`
@@ -2603,6 +2715,11 @@ test('validates local resources and exports selected session resources flat', as
     await expect(bannerRows.nth(i).getByRole('button', { name, exact: true })).toBeAttached({
       timeout: 5000
     })
+    if (i > 0) {
+      const rows = bannerRows.nth(i).locator(':scope > div > div > ul')
+      await expect(rows).toHaveCSS('padding-inline-start', '8px')
+      await expect(rows).toHaveCSS('padding-bottom', '4px')
+    }
   }
   const filesGroup = bannerRows.nth(1)
   const filesToggle = filesGroup.getByRole('button', { name: 'Files', exact: true })
@@ -2630,7 +2747,16 @@ test('validates local resources and exports selected session resources flat', as
   for (const name of ['package-methods', uploadedConnectorName, 'Package UI fixture']) {
     await expect(banner.getByRole('button', { name, exact: true })).toBeAttached()
   }
-  await expect(banner.getByText(/PubMed/i)).toBeAttached()
+  const detail = page.locator('#right-panel [data-slot="resource-inline-detail"]')
+  for (const name of ['Boltz', 'AlphaFold2', /PubMed/i]) {
+    await banner.getByRole('button', { name, exact: true }).click()
+    await expect(detail).toHaveAccessibleName(name)
+    await expect(
+      detail
+        .locator('[data-slot="resource-detail-header"]')
+        .getByRole('heading', { name, exact: true })
+    ).toBeVisible()
+  }
   const imported = await page.evaluate(
     async (projectId) =>
       (await window.api.packageAttachments.list({ projectId })).find((group) => group.readOnly)

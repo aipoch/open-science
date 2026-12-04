@@ -180,25 +180,29 @@ export class PackageAttachmentStore {
       return read(file, join(dir, file.name))
     })
   }
-  async remove(identity: SessionPackageRequest, id: string): Promise<void> {
+  async remove(
+    identity: SessionPackageRequest,
+    id: string,
+    expectedRevision?: number
+  ): Promise<PackageAttachmentIndex> {
     const dir = this.directory(identity)
-    await this.serial(dir, async () => {
+    return this.serial(dir, async () => {
       if (this.exports.has(dir))
         throw new Error('This session is being exported. Try again when it finishes.')
-      await this.recover(identity, dir)
-      const index = await readIndex(dir, 'attachment.json')
-      const file = index.files.find((f) => f.id === id)
-      if (!file) throw new Error('Unknown package attachment.')
-      await writeDurableJsonFile(
-        join(dir, 'attachment.json'),
-        JSON.stringify({
-          ...index,
-          revision: index.revision + 1,
-          files: index.files.filter((f) => f.id !== id)
-        })
-      )
+      const index = await this.readCurrentIndex(identity, dir)
+      if (expectedRevision !== undefined && expectedRevision !== index?.revision)
+        throw new Error('Package attachments changed. Review the updated selection.')
+      if (!index?.files.some((file) => file.id === id))
+        throw new Error('Unknown package attachment.')
+      const next = {
+        ...index,
+        revision: index.revision + 1,
+        files: index.files.filter((file) => file.id !== id)
+      }
+      await writeDurableJsonFile(join(dir, 'attachment.json'), JSON.stringify(next))
       this.recovered.delete(dir)
       await this.recover(identity, dir)
+      return next
     })
   }
   async selection(

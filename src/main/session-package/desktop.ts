@@ -214,7 +214,7 @@ export class SessionPackageDesktop {
       ) => Promise<void>
       reserveExport?: (identity: SessionPackageRequest, signal: AbortSignal) => Promise<() => void>
       reserveImport?: (projectId: string, signal: AbortSignal) => Promise<() => void>
-      onAttachmentsCommitted?: (projectId: string) => void
+      onAttachmentsCommitted?: (projectId: string, kind?: 'upsert' | 'delete') => void
       onOperationChanged?: (snapshot: PackageOperationSnapshot) => void
       onSensitiveContentFailure?: (
         request: SessionPackageRequest,
@@ -737,6 +737,19 @@ export class SessionPackageDesktop {
           }
         }
       })
+    }
+    if (request.action === 'delete-attachment') {
+      return this.operations.deleteAttachment(request, (session) =>
+        this.options.withDataRootWrite(async () => {
+          const index = await this.options.service.packageAttachments.remove(
+            session,
+            request.attachmentId,
+            request.baseRevision
+          )
+          this.options.onAttachmentsCommitted?.(session.projectId, 'delete')
+          return index
+        })
+      )
     }
     if (request.action === 'update-attachment-draft') {
       const previous = this.operations.snapshot?.packageAttachmentDraft
@@ -1517,13 +1530,14 @@ export class SessionPackageDesktop {
                             beginPackageAttachmentTransfers(attachmentOperationId)
                             let excluded: import('../../shared/session-package').PackageFileSelection
                             for (;;) {
-                              excluded = await this.operations.selectFiles(
-                                files,
-                                budgetSignal,
-                                summary,
-                                title
-                              )
-                              const attachmentSelection = summary?.packageAttachments
+                              const { packageAttachments: attachmentSelection, ...selection } =
+                                await this.operations.selectFiles(
+                                  files,
+                                  budgetSignal,
+                                  summary,
+                                  title
+                                )
+                              excluded = selection
                               const index = attachmentSelection?.index
                               const draft: PackageAttachmentDraft | undefined =
                                 this.operations.snapshot?.packageAttachmentDraft ??
@@ -1548,19 +1562,16 @@ export class SessionPackageDesktop {
                                     }
                                   : undefined)
                               if (!draft) {
-                                if (summary?.packageAttachments)
+                                if (attachmentSelection)
                                   await this.options.service.packageAttachments.lockExport(request)
                                 break
                               }
-                              if (
-                                !summary?.packageAttachments ||
-                                summary.packageAttachments.readOnly
-                              )
+                              if (!attachmentSelection || attachmentSelection.readOnly)
                                 throw new Error('Package attachment selection is read-only.')
                               try {
                                 const prepared = this.options.service.options.resources?.prepare(
                                   attachmentOperationId,
-                                  summary.packageAttachments.resources ?? [],
+                                  attachmentSelection.resources ?? [],
                                   index ?? null,
                                   draft,
                                   budgetSignal

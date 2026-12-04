@@ -52,6 +52,7 @@ import {
   packageNoteResourceDestination,
   packageResourceKey,
   parsePackageNoteDestination,
+  type PackageResource,
   type PackageResourceKind,
   safePackageAttachmentName,
   type PackageAttachmentDraft
@@ -477,6 +478,8 @@ export function PackageAttachmentSelection({
   const [showRetry, setShowRetry] = useState(false)
   const saveFailed = useRef(false)
   const pendingWrites = useRef(0)
+  const deleting = useRef(false)
+  const [deletionPending, setDeletionPending] = useState(false)
   useEffect(() => () => controller.current?.abort(), [])
   useLayoutEffect(() => {
     if (!reveal) return
@@ -489,7 +492,14 @@ export function PackageAttachmentSelection({
     })
     return () => cancelAnimationFrame(frame)
   }, [reveal])
+  useLayoutEffect(() => {
+    if ((selection.index?.revision ?? 0) <= draftRef.current.baseRevision) return
+    const next = saved ?? initial(selection)
+    draftRef.current = next
+    setDraft(next)
+  }, [saved, selection])
   const update = (next: PackageAttachmentDraft): void => {
+    if (deleting.current) return
     draftRef.current = next
     setDraft(next)
     onBusy(true)
@@ -526,11 +536,49 @@ export function PackageAttachmentSelection({
     setUploadNotice((current) =>
       current?.tab === owner ? { ...current, dismissed: true } : current
     )
+  const deleteSavedAttachment = async (
+    attachmentId: string,
+    owner: AttachmentTab
+  ): Promise<void> => {
+    if (deleting.current || controller.current || selection.readOnly) return
+    deleting.current = true
+    setDeletionPending(true)
+    pendingWrites.current++
+    onBusy(true)
+    dismissUploadNotice(owner)
+    try {
+      await tail.current
+      if (saveFailed.current) return
+      const result = await window.api.sessions.packageOperation({
+        action: 'delete-attachment',
+        operationId,
+        attachmentId,
+        baseRevision: draftRef.current.baseRevision
+      })
+      const attachments = result?.summary?.packageAttachments
+      if (result?.id === operationId && attachments) {
+        const next = result.packageAttachmentDraft ?? initial(attachments)
+        draftRef.current = next
+        setDraft(next)
+      }
+    } catch (error) {
+      setUploadNotice({
+        tab: owner,
+        message: t('Could not remove the attachment. Try again.'),
+        details: error instanceof Error ? error.message : String(error)
+      })
+    } finally {
+      deleting.current = false
+      setDeletionPending(false)
+      pendingWrites.current--
+      onBusy(saveFailed.current || pendingWrites.current > 0)
+    }
+  }
   const runIntake = async (
     owner: AttachmentTab | 'note',
     work: (signal: AbortSignal, report: (message: string, error?: unknown) => void) => Promise<void>
   ): Promise<void> => {
-    if (controller.current || selection.readOnly) return
+    if (controller.current || deleting.current || selection.readOnly) return
     const abort = new AbortController()
     controller.current = abort
     onBusy(true)
@@ -861,14 +909,19 @@ export function PackageAttachmentSelection({
   const removableResourceKeys = new Set(
     [...storedResources.values(), ...(draft.resourceUploads ?? [])].map(packageResourceKey)
   )
-  const removeResource = (key: string): void => {
+  const removeResource = (resource: PackageResource): void => {
+    const key = packageResourceKey(resource)
     const current = draftRef.current
+    const saved = current.files.find(({ id }) => {
+      const resource = id ? storedResources.get(id) : undefined
+      return resource && packageResourceKey(resource) === key
+    })
+    if (saved?.id) {
+      void deleteSavedAttachment(saved.id, resource.kind)
+      return
+    }
     update({
       ...current,
-      files: current.files.map((file) => {
-        const saved = file.id ? storedResources.get(file.id) : undefined
-        return saved && packageResourceKey(saved) === key ? { ...file, deleted: true } : file
-      }),
       excludedResourceKeys: current.excludedResourceKeys?.filter((item) => item !== key),
       resourceUploads: current.resourceUploads?.filter((item) => packageResourceKey(item) !== key)
     })
@@ -937,7 +990,7 @@ export function PackageAttachmentSelection({
     const { currentTarget, target, dataTransfer } = event
     if (!(target instanceof Element) || !currentTarget.contains(target)) return
     event.preventDefault()
-    if (selection.readOnly || controller.current) return
+    if (selection.readOnly || controller.current || deleting.current) return
     if (!dataTransfer.types.includes('Files') && !dataTransfer.types.includes(ATTACHMENT_DRAG_TYPE))
       return
 
@@ -950,7 +1003,7 @@ export function PackageAttachmentSelection({
     event.preventDefault()
     event.stopPropagation()
     clearDropTarget()
-    if (selection.readOnly || controller.current) return
+    if (selection.readOnly || controller.current || deleting.current) return
     const id = event.dataTransfer.getData(ATTACHMENT_DRAG_TYPE)
     if (id) {
       const row = draft.files.find((f) => (f.pendingId ?? f.id) === id)
@@ -975,7 +1028,7 @@ export function PackageAttachmentSelection({
       }
     }, target)
   }
-  const editingDisabled = selection.readOnly || progress !== null
+  const editingDisabled = selection.readOnly || progress !== null || deletionPending
   const activeUploadNotice = uploadNotice?.tab === tab ? uploadNotice : undefined
   const showUploadNotice = Boolean(activeUploadNotice && !activeUploadNotice.dismissed)
   const categoryName = category.trim()
@@ -1436,6 +1489,7 @@ export function PackageAttachmentSelection({
                   const rows = draft.files
                     .filter(
                       (f) =>
+                        !f.deleted &&
                         f.categoryId === c.id &&
                         key(f) !== 'attachment.md' &&
                         (!f.id || !storedResources.has(f.id))
@@ -1444,9 +1498,9 @@ export function PackageAttachmentSelection({
                       <div
                         className={attachmentItemRowClassName}
                         key={f.id ?? f.pendingId}
-                        tabIndex={f.deleted ? undefined : -1}
+                        tabIndex={-1}
                         data-package-note-row={fileDestinations.get(f)}
-                        draggable={!selection.readOnly && !f.deleted}
+                        draggable={!editingDisabled}
                         onDragStart={(event) => startFileDrag(event, f)}
                       >
                         <div className={attachmentItemContentClassName}>
@@ -1459,79 +1513,82 @@ export function PackageAttachmentSelection({
                             metadata={[
                               formatPackageBytes(f.size),
                               getFileExtension(f.originalName).toUpperCase() || t('File'),
-                              f.deleted ? t('Delete on export') : t('Ready')
+                              t('Ready')
                             ]}
                           />
                         </div>
-                        {!f.deleted && (
-                          <div
-                            data-slot="attachment-row-actions"
-                            className={attachmentRowActionsClassName}
-                          >
-                            {draft.categories.length > 0 && (
-                              <Select
-                                disabled={editingDisabled}
-                                value={f.categoryId ?? UNCATEGORIZED_VALUE}
-                                onValueChange={(value) =>
-                                  move(f, value === UNCATEGORIZED_VALUE ? null : value)
-                                }
-                              >
-                                <TooltipProvider>
-                                  <Tooltip>
-                                    <TooltipTrigger
-                                      asChild
-                                      onFocus={(event) => {
-                                        if (!event.currentTarget.matches(':focus-visible')) {
-                                          event.preventDefault()
-                                        }
-                                      }}
-                                    >
-                                      <SelectTrigger
-                                        aria-label={t('Move to category')}
-                                        indicator={
-                                          <FolderInput
-                                            className="size-3.5 shrink-0"
-                                            aria-hidden="true"
-                                          />
-                                        }
-                                        className="size-7 shrink-0 justify-center rounded-md border-0 bg-transparent p-0 text-muted-foreground hover:bg-foreground/8 hover:text-foreground aria-expanded:bg-foreground/8 aria-expanded:text-foreground dark:hover:bg-foreground/12"
-                                      />
-                                    </TooltipTrigger>
-                                    <TooltipContent>{t('Move to category')}</TooltipContent>
-                                  </Tooltip>
-                                </TooltipProvider>
-                                <SelectContent align="end">
-                                  <SelectItem value={UNCATEGORIZED_VALUE}>
-                                    {t('Uncategorized')}
-                                  </SelectItem>
-                                  {draft.categories.map((category) => (
-                                    <SelectItem key={category.id} value={category.id}>
-                                      {category.name}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            )}
-                            <AttachmentDeleteButton
-                              label={t('Remove attachment {{name}}', { name: f.originalName })}
-                              prompt={t('Remove “{{name}}”?', { name: f.originalName })}
-                              confirmLabel={t('Remove')}
+                        <div
+                          data-slot="attachment-row-actions"
+                          className={attachmentRowActionsClassName}
+                        >
+                          {draft.categories.length > 0 && (
+                            <Select
                               disabled={editingDisabled}
-                              onConfirm={() =>
-                                update({
-                                  ...draft,
-                                  files: draft.files.flatMap((o) =>
-                                    o !== f
-                                      ? [o]
-                                      : o.id
-                                        ? [{ ...o, deleted: true, pendingId: undefined }]
-                                        : []
-                                  )
-                                })
+                              value={f.categoryId ?? UNCATEGORIZED_VALUE}
+                              onValueChange={(value) =>
+                                move(f, value === UNCATEGORIZED_VALUE ? null : value)
                               }
-                            />
-                          </div>
-                        )}
+                            >
+                              <TooltipProvider>
+                                <Tooltip>
+                                  <TooltipTrigger
+                                    asChild
+                                    onFocus={(event) => {
+                                      if (!event.currentTarget.matches(':focus-visible')) {
+                                        event.preventDefault()
+                                      }
+                                    }}
+                                  >
+                                    <SelectTrigger
+                                      aria-label={t('Move to category')}
+                                      indicator={
+                                        <FolderInput
+                                          className="size-3.5 shrink-0"
+                                          aria-hidden="true"
+                                        />
+                                      }
+                                      className="size-7 shrink-0 justify-center rounded-md border-0 bg-transparent p-0 text-muted-foreground hover:bg-foreground/8 hover:text-foreground aria-expanded:bg-foreground/8 aria-expanded:text-foreground dark:hover:bg-foreground/12"
+                                    />
+                                  </TooltipTrigger>
+                                  <TooltipContent>{t('Move to category')}</TooltipContent>
+                                </Tooltip>
+                              </TooltipProvider>
+                              <SelectContent align="end">
+                                <SelectItem value={UNCATEGORIZED_VALUE}>
+                                  {t('Uncategorized')}
+                                </SelectItem>
+                                {draft.categories.map((category) => (
+                                  <SelectItem key={category.id} value={category.id}>
+                                    {category.name}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          )}
+                          <AttachmentDeleteButton
+                            label={t('Remove attachment {{name}}', { name: f.originalName })}
+                            prompt={
+                              f.id
+                                ? t('Permanently delete “{{filename}}”?', {
+                                    filename: f.originalName
+                                  })
+                                : t('Remove “{{name}}”?', { name: f.originalName })
+                            }
+                            confirmLabel={t('Remove')}
+                            disabled={editingDisabled}
+                            onConfirm={() => {
+                              if (f.id) {
+                                void deleteSavedAttachment(f.id, 'files')
+                                return
+                              }
+                              const current = draftRef.current
+                              update({
+                                ...current,
+                                files: current.files.filter((row) => row.pendingId !== f.pendingId)
+                              })
+                            }}
+                          />
+                        </div>
                       </div>
                     ))
 
@@ -1636,7 +1693,7 @@ export function PackageAttachmentSelection({
                           prompt={t('Remove “{{name}}”?', { name: resource.name })}
                           confirmLabel={t('Remove')}
                           disabled={editingDisabled}
-                          onConfirm={() => removeResource(packageResourceKey(resource))}
+                          onConfirm={() => removeResource(resource)}
                         />
                       </div>
                     ) : null

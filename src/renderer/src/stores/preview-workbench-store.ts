@@ -407,13 +407,15 @@ const createProjectLibraryPreviewItem = (
   ...(libraryScopeRequest ? { libraryScopeRequest } : {})
 })
 
-const createProjectMarketplacePreviewItem = (skillId?: string): PreviewToolItem => ({
+const createProjectMarketplacePreviewItem = (
+  resourceDetailRequest?: PreviewToolItem['resourceDetailRequest']
+): PreviewToolItem => ({
   id: PROJECT_MARKETPLACE_PREVIEW_ID,
   sessionId: '__project_marketplace__',
   type: 'tool',
   toolKind: 'marketplace',
   title: 'Resource center',
-  ...(skillId ? { skillDetailRequest: { skillId } } : {})
+  ...(resourceDetailRequest ? { resourceDetailRequest } : {})
 })
 
 export const createProjectSchedulePreviewItem = (): PreviewToolItem => ({

@@ -931,7 +931,7 @@ export const PackageFileSelection = ({
             <PackageAttachmentSelection
               operationId={operationId}
               selection={summary.packageAttachments}
-              key={`${operationId}-${summary.packageAttachments.index?.revision ?? 0}`}
+              key={operationId}
               onSize={onAttachmentSizeChange}
               saved={attachmentDraft}
               onBusy={setAttachmentBusy}

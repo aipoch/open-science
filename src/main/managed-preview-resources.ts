@@ -4,12 +4,13 @@ import { open, stat, realpath } from 'node:fs/promises'
 import { basename, extname } from 'node:path'
 
 import type { OfficePreviewAdmissionError } from '../shared/office-preview'
-import type {
-  AcquireManagedPreviewRequest,
-  ManagedPreviewRangeResult,
-  ManagedPreviewResource,
-  ReadManagedPreviewRangeRequest,
-  ReleaseManagedPreviewRequest
+import {
+  VIDEO_PREVIEW_MIME_BY_EXTENSION,
+  type AcquireManagedPreviewRequest,
+  type ManagedPreviewRangeResult,
+  type ManagedPreviewResource,
+  type ReadManagedPreviewRangeRequest,
+  type ReleaseManagedPreviewRequest
 } from '../shared/preview-resources'
 import {
   FileObservationMismatchError,
@@ -82,8 +83,10 @@ const inferMimeType = (
   if (options?.preferTrustedHtmlMime && normalizedFallback === 'text/html; charset=utf-8') {
     return normalizedFallback
   }
+  const extension = extname(filePath).toLowerCase()
   return (
-    MIME_TYPES_BY_EXTENSION[extname(filePath).toLowerCase()] ??
+    MIME_TYPES_BY_EXTENSION[extension] ??
+    VIDEO_PREVIEW_MIME_BY_EXTENSION.get(extension.slice(1)) ??
     normalizedFallback ??
     'application/octet-stream'
   )

@@ -405,7 +405,7 @@ export const PreviewToolContent = ({
           <MarketplacePreview
             key={activeProjectId ?? 'no-active-project'}
             embedded
-            skillDetailRequest={item.skillDetailRequest}
+            resourceDetailRequest={item.resourceDetailRequest}
             previewScope={workbenchPreviewGuardScope(activeProjectId, item.id)}
           />
         </div>

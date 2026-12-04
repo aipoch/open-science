@@ -11,6 +11,11 @@ export type ManagedPreviewSource =
 
 export const MANAGED_PREVIEW_LOAD_ERROR = 'open-science-preview-load-error'
 export const IMAGE_PREVIEW_BUSY_MESSAGE = 'Image preview capacity is busy.'
+export const VIDEO_PREVIEW_MIME_BY_EXTENSION: ReadonlyMap<string, string> = new Map([
+  ['mp4', 'video/mp4'],
+  ['m4v', 'video/mp4'],
+  ['webm', 'video/webm']
+])
 
 type ManagedPreviewPresentation = {
   mimeType?: string

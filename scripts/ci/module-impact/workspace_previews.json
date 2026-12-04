@@ -74,6 +74,7 @@
     "src/renderer/src/pages/workspace/previews/renderers/TiffPreview.tsx",
     "src/renderer/src/pages/workspace/previews/renderers/TiffThumbnail.test.tsx",
     "src/renderer/src/pages/workspace/previews/renderers/TiffThumbnail.tsx",
+    "src/renderer/src/pages/workspace/previews/renderers/VideoPreview.tsx",
     "src/renderer/src/pages/workspace/previews/renderers/ZoomablePreview.tsx",
     "src/renderer/src/pages/workspace/previews/renderers/notebook-document.test.ts",
     "src/renderer/src/pages/workspace/previews/renderers/notebook-document.ts",

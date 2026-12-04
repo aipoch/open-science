@@ -221,6 +221,26 @@ describe('PreviewFileContent', () => {
     registerPreviewFrameSpy.mockClear()
   })
 
+  it('streams video from a managed capability and releases it on playback failure', async () => {
+    await renderFile(
+      createFileItem({ name: 'experiment.mp4', path: '/workspace/experiment.mp4', format: 'video' })
+    )
+    const video = container.querySelector('video')!
+    expect(video?.controls).toBe(true)
+    expect(video.getAttribute('src')).toBe('open-science-preview://resource-1/file-1')
+    expect(window.api.previewResources.acquire).toHaveBeenCalledWith({
+      source: 'artifact',
+      projectId: 'project-1',
+      fileId: 'file-1',
+      mimeType: 'video/mp4'
+    })
+    expect(container.querySelector('[aria-label="Playback speed"]')).not.toBeNull()
+
+    await act(async () => video.dispatchEvent(new Event('error')))
+    expect(window.api.previewResources.release).toHaveBeenCalledWith({ resourceId: 'resource-1' })
+    expect(container.textContent).toContain('This video could not be played.')
+  })
+
   it('downloads the selected historical version from the unsupported-preview fallback menu', async () => {
     const saveManagedFile = vi.fn().mockResolvedValue({ saved: false })
     window.api.saveManagedFile = saveManagedFile

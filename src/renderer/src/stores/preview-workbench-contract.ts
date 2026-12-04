@@ -4,6 +4,7 @@ import type { ProjectFileOriginSession } from '../../../shared/project-files'
 import type { PackageResource } from '../../../shared/package-attachment'
 import type { FindingLocator } from '../../../shared/reviewer'
 import type { SessionPdfSourceKind } from '../../../shared/session-persistence'
+import type { ResourceCenterIntent } from './navigation-store'
 
 export type PreviewPanelState = 'open' | 'collapsed'
 
@@ -16,6 +17,7 @@ export type PreviewFileFormat =
   | 'fasta'
   | 'html'
   | 'image'
+  | 'video'
   | 'tiff'
   | 'pdb'
   | 'molecule'
@@ -63,8 +65,8 @@ export type PreviewToolItem = PreviewItemBase & {
   sideChatId?: string
   // A message chip can request a transient Library scope without changing the durable tab format.
   libraryScopeRequest?: { section?: 'inbox'; collectionId?: string; collectionName?: string }
-  // Runtime-only reveal request; a fresh object also reopens the same Skill after Back.
-  skillDetailRequest?: { skillId: string }
+  // Runtime-only request. A fresh intent can reopen the same resource after Back.
+  resourceDetailRequest?: ResourceCenterIntent
   packageResource?: PackageResource
   toolKind?:
     | 'notebook'

@@ -4,7 +4,9 @@ import {
   type PackageAttachmentGroup,
   type PackageResource
 } from '../../../../shared/package-attachment'
+import type { ResourceCenterIntent } from '@/stores/navigation-store'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
+import { useSpecialistStore } from '@/stores/specialist-store'
 import { createPreviewFileItem } from '@/pages/workspace/preview-file-item'
 
 export function openPackageAttachment(
@@ -28,6 +30,29 @@ export function openPackageAttachment(
     isPackageNote
   })
   workbench.openPanel()
+}
+
+export async function resolvePackageResourceIntent({
+  kind,
+  id
+}: PackageResource): Promise<ResourceCenterIntent | undefined> {
+  if (kind === 'skill') return { resource: 'skills', skillId: id }
+  if (kind === 'connector') return { resource: 'connectors', view: { kind: 'detail', id } }
+
+  const catalog = useSpecialistStore.getState()
+  try {
+    await catalog.load()
+  } catch {
+    return undefined
+  }
+  const specialist = useSpecialistStore.getState().items.find((item) => item.id === id)
+  if (!specialist) return undefined
+  if (specialist.kind === 'reviewer') return { resource: 'specialists' }
+  return {
+    resource: 'specialists',
+    specialistId: id,
+    specialistKind: specialist.kind === 'builtin' ? 'builtin' : 'edit'
+  }
 }
 
 export function openPackageResourceReference(

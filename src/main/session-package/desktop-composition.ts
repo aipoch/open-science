@@ -53,11 +53,11 @@ export const createSessionPackageDesktop = ({
     },
     reserveImport: (projectId, signal) =>
       archiveCoordinator.reserveProjectImport(projectId, signal),
-    onAttachmentsCommitted: (projectId) =>
+    onAttachmentsCommitted: (projectId, kind = 'upsert') =>
       applicationEvents.publish('project-files:changed', {
         projectId,
         sources: [],
-        kind: 'upsert'
+        kind
       }),
     onOperationChanged: (snapshot) =>
       applicationEvents.publish('sessions:package-operation-changed', snapshot),

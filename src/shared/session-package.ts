@@ -1,6 +1,7 @@
 import {
   PACKAGE_ATTACHMENT_LIMIT,
   packageAttachmentDraftSchema,
+  packageAttachmentReferenceSchema,
   packageNotePageSchema,
   packageResourceKindSchema,
   packageResourceProblemSchema,
@@ -325,6 +326,12 @@ export const packageOperationRequestSchema = z
       action: z.literal('update-attachment-draft'),
       operationId: identity,
       draft: packageAttachmentDraftSchema
+    }),
+    z.strictObject({
+      action: z.literal('delete-attachment'),
+      operationId: identity,
+      attachmentId: packageAttachmentReferenceSchema.shape.attachmentId,
+      baseRevision: packageAttachmentDraftSchema.shape.baseRevision
     }),
     z.object({ action: z.literal('snapshot') }).strict(),
     z

@@ -713,7 +713,7 @@ export const ComposerEditor = ({
       event.preventDefault()
       usePreviewWorkbenchStore
         .getState()
-        .upsertAndActivateItem(createProjectMarketplacePreviewItem(skillId))
+        .upsertAndActivateItem(createProjectMarketplacePreviewItem({ resource: 'skills', skillId }))
       return
     }
     const sessionChip = (event.target as HTMLElement).closest?.(
