@@ -6,12 +6,12 @@ const cases = {
   external_readonly_mapping: [
     'exchanges a bundle while external processes keep an ordinary descriptor and a read-only mapping'
   ],
-  occupancy_scan_unknown: ['ps failure', 'lsof timeout']
-    .map(
-      (failure) =>
-        `admits preparation, recheck, and handoff with ${failure} and records the evidence`
-    )
-    .concat('admits a macOS replacement when the helper ownership scan fails'),
+  occupancy_scan_unknown: [
+    'admits preparation, recheck, and handoff with ps failure and records the evidence',
+    'admits preparation, recheck, and handoff with lsof timeout and records the evidence',
+    'admits a macOS replacement when the helper ownership scan fails',
+    'uses the macOS occupancy policy for manual ZIP preparation, recheck, and stopped handoff'
+  ],
   user_cancelled: ['lets cancellation win over a failing scanner and a late verification'],
   invalid_candidate: [
     'uses an admitted signed macOS patch and preserves ZIP fallback (invalid-signature)'
@@ -34,6 +34,7 @@ execFileSync(
   [
     'test',
     '--',
+    'src/main/desktop-update-integration.test.ts',
     'src/main/update/installation-file-occupancy.integration.test.ts',
     'src/main/update/installation-protection.test.ts',
     'src/main/update/electron-updater-strategy.test.ts',

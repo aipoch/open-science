@@ -127,7 +127,7 @@ jobs:
       ACCEPTANCE_MAC_SPARKLE_PRIVATE_KEY: ${{ secrets.ACCEPTANCE_MAC_SPARKLE_PRIVATE_KEY }}
 
   acceptance:
-    name: ${{ matrix.key }}
+    name: Signed self-update (${{ matrix.key }})
     needs: [plan, notarize, prepared-delta]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.notarize.result == 'success' && (needs.prepared-delta.result == 'success' || needs.prepared-delta.result == 'skipped') }}
     runs-on: ${{ matrix.runner }}

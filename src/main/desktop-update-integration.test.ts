@@ -525,6 +525,9 @@ describe('legacy install for uncertified channels', () => {
         .fn(async () => [process.pid + 100000])
         .mockRejectedValueOnce(new Error('ps unavailable'))
         .mockRejectedValueOnce(new Error('lsof timeout'))
+      const allowedProcessIds = vi.fn(() => {
+        throw new Error('Crash reporter ownership could not be inspected.')
+      })
       state.availability.mockImplementation((options, signal) =>
         inspectInstallationAvailability(
           {
@@ -536,7 +539,7 @@ describe('legacy install for uncertified channels', () => {
           signal
         )
       )
-      const { hooks, onHandoff } = setup('desktop', undefined, legacy)
+      const { hooks, onHandoff, stop } = setup('desktop', undefined, legacy, { allowedProcessIds })
       expect(await hooks.recheckInstall!()).toMatchObject({
         reason: undefined,
         recovery: { canRetryInstall: true }
@@ -545,6 +548,8 @@ describe('legacy install for uncertified channels', () => {
       await hooks.installGate!({})
       await hooks.beforeInstallHandoff!(status)
       expect(scan).toHaveBeenCalledTimes(3)
+      expect(allowedProcessIds).toHaveBeenCalledTimes(3)
+      expect(stop).toHaveBeenCalledOnce()
       expect(onHandoff).toHaveBeenCalledOnce()
     } finally {
       platform.mockRestore()
