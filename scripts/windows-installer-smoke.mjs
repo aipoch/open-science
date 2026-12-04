@@ -1065,6 +1065,10 @@ const launchAndProbe = async ({
       legacyConfigRoots
     })
 
+    if (env.ABA_PROJECT_READBACK === '1') {
+      const { verifyAbaProject } = await import('./windows-aba-project-readback.mjs')
+      await verifyAbaProject({ endpoint, auth, configRoot, version: bootstrap.appVersion })
+    }
     if (exerciseNotebookRuntime) await runPackagedNotebookEnvironmentSmoke(endpoint, auth)
     await requestPackagedAppShutdown(endpoint, auth)
     const exitCode = await waitForShutdownExit(exit, child, output)

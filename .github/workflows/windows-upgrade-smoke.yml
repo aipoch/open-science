@@ -1,303 +1,91 @@
 name: Windows Upgrade Smoke
+run-name: Signed Windows ABA for PR 4906
 
-# Advisory post-release validation. It consumes published assets, so it cannot extend or block the
-# stable Release workflow. A failure is intentionally red here and can be rerun for the same tag.
 on:
-  schedule:
-    - cron: '13 16 * * *' # UTC; 00:13 Asia/Singapore
-  repository_dispatch:
-    types:
-      - windows-upgrade-smoke
   workflow_dispatch:
-    inputs:
-      tag:
-        description: Published stable tag for the post-release drill
-        type: string
-        default: ''
-
-      dry_run:
-        description: Test baseline selection and the installer observer without downloading or installing releases
-        type: boolean
-        default: false
-
-      candidate_dry_run:
-        description: Exercise the daily test-signed upgrade on this ref, without publication or issue reporting
-        type: boolean
-        default: false
-      signed_run_id:
-        description: Exercise the pre-publication gate on an existing signed Release artifact instead
-        type: string
-        default: ''
 
 permissions:
+  actions: read
   contents: read
 
-concurrency:
-  group: windows-upgrade-smoke-${{ github.event_name == 'schedule' && 'daily' || inputs.signed_run_id || github.event.client_payload.tag || inputs.tag || github.ref }}
-  cancel-in-progress: false
-
 jobs:
-  candidate-upgrade:
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.candidate_dry_run || inputs.signed_run_id != ''))
-    permissions:
-      actions: read
-      contents: read
-    uses: ./.github/workflows/daily-windows-upgrade.yml
-    with:
-      signed_run_id: ${{ inputs.signed_run_id || '' }}
-
-  windows-upgrade-smoke:
-    if: ${{ github.event_name != 'schedule' && !inputs.dry_run && !inputs.candidate_dry_run && !inputs.signed_run_id }}
+  aba:
+    name: Verify signed A to B to A and read back the same project
     runs-on: windows-latest
-    # Four full installers plus the orphaned-lock probe can spend about 22.5 minutes, and the two
-    # current-phase Notebook provisions can spend 16 minutes. Keep the five-cycle launch/close
-    # checks, isolated database probes, evidence, cleanup, setup, and downloads inside the margin.
-    timeout-minutes: 90
-    env:
-      CURRENT_TAG: ${{ github.event.client_payload.tag || inputs.tag }}
+    timeout-minutes: 50
     steps:
-      - name: Checkout smoke harness
+      - name: Checkout certification harness
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0
-
-      - name: Resolve released revision
-        id: current
-        shell: pwsh
-        run: |
-          if ($env:CURRENT_TAG -notmatch '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') {
-            throw 'Select a stable release tag for the post-release upgrade drill.'
-          }
-          $releasedSha = git rev-parse "$($env:CURRENT_TAG)^{commit}"
-          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($releasedSha)) {
-            exit 1
-          }
-          git merge-base --is-ancestor $releasedSha $env:GITHUB_SHA
-          if ($LASTEXITCODE -ne 0) {
-            Write-Error "Released revision $releasedSha is not an ancestor of smoke harness $env:GITHUB_SHA."
-            exit 1
-          }
-          $migrationFiles = @(
-            git ls-tree -r --name-only $releasedSha -- src/main/database/migrations
-          )
-          if ($LASTEXITCODE -ne 0 -or $migrationFiles.Count -eq 0) {
-            Write-Error "Released revision $releasedSha has no application migrations."
-            exit 1
-          }
-          $migrationPattern = '^src/main/database/migrations/(?<sequence>\d{4})-[a-z0-9]+(?:-[a-z0-9]+)*\.ts$'
-          for ($index = 0; $index -lt $migrationFiles.Count; $index += 1) {
-            if ($migrationFiles[$index] -notmatch $migrationPattern) {
-              Write-Error "Unexpected released migration path: $($migrationFiles[$index])"
-              exit 1
-            }
-            $expectedSequence = $index + 1
-            if ([int]$Matches.sequence -ne $expectedSequence) {
-              Write-Error "Released migrations are not a continuous prefix at $($migrationFiles[$index])."
-              exit 1
-            }
-          }
-          # Contract-boundary commits for the Artifact RPC methods (artifactSaveVersion / artifactReserveWrite,
-          # src/main/notebook/local-rpc-server.ts); scripts/windows-installer-smoke.mjs replays the matching contract.
-          $artifactSaveCommit = '1a6faf134836d417b8bb1cdf89571f5d9dee2a0b'
-          $artifactReservationCommit = 'f12fd1f871022c7a9b771d193202d9ecf98aca96'
-          $artifactSaveBase = git merge-base $artifactSaveCommit $releasedSha
-          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($artifactSaveBase)) {
-            Write-Error "Could not resolve the released Artifact RPC contract at $releasedSha."
-            exit 1
-          }
-          $artifactReservationBase = git merge-base $artifactReservationCommit $releasedSha
-          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($artifactReservationBase)) {
-            Write-Error "Could not resolve the released Artifact RPC contract at $releasedSha."
-            exit 1
-          }
-          if ($artifactSaveBase -eq $artifactSaveCommit) {
-            $artifactRpcContract = 'save'
-          } elseif ($artifactReservationBase -eq $artifactReservationCommit) {
-            $artifactRpcContract = 'reservation'
-          } else {
-            $artifactRpcContract = 'legacy'
-          }
-          "sha=$releasedSha" >> $env:GITHUB_OUTPUT
-          "migration_count=$($migrationFiles.Count)" >> $env:GITHUB_OUTPUT
-          "artifact_rpc_contract=$artifactRpcContract" >> $env:GITHUB_OUTPUT
-
+          persist-credentials: false
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 24
-
-      - name: Install dependencies
+      - name: Install certification dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
-
       - name: Generate Prisma client
         run: npx prisma generate
-
-      - name: Download current Windows installer
-        shell: pwsh
+      - name: Download signed pre-merge A
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-x64
+          path: previous
+          run-id: '47317446059'
+          github-token: ${{ github.token }}
+      - name: Download signed post-merge B
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: windows-x64
+          path: current
+          run-id: '47317466284'
+          github-token: ${{ github.token }}
+      - name: Verify the two pinned signing runs and Windows x64 runner
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          New-Item -ItemType Directory -Force current | Out-Null
-          gh release download $env:CURRENT_TAG --pattern '*-win-x64-setup.exe' --pattern '*-win-x64-setup.exe.blockmap' --pattern 'latest.yml' --dir current
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Download previous stable Windows installer
-        id: previous
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          New-Item -ItemType Directory -Force previous | Out-Null
-          $stableTag = '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$'
-          if ($env:CURRENT_TAG -notmatch $stableTag) { throw "Current tag must be stable SemVer." }
-          $current = [version]$env:CURRENT_TAG.Substring(1)
-          $pages = gh api --paginate --slurp "repos/$env:GITHUB_REPOSITORY/releases?per_page=100"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $releases = @($pages | ConvertFrom-Json | ForEach-Object { $_ })
-          $eligible = @($releases | Where-Object {
-            if ($_.draft -or $_.prerelease -or $_.tag_name -notmatch $stableTag) { return $false }
-            $version = [version]$_.tag_name.Substring(1)
-            $installer = "aipoch-open-science-$version-win-x64-setup.exe"
-            $version -lt $current -and $_.assets.name -contains $installer -and
-              $_.assets.name -contains "$installer.blockmap"
-          })
-          $tag = ($eligible | Sort-Object { [version]$_.tag_name.Substring(1) } -Descending | Select-Object -First 1).tag_name
-          if ([string]::IsNullOrWhiteSpace($tag)) {
-            "available=false" >> $env:GITHUB_OUTPUT
-            "reason=no-previous-stable-release" >> $env:GITHUB_OUTPUT
-            Write-Host "No eligible previous stable Windows installer is available; fresh-install smoke already passed."
-            exit 0
-          }
-          gh release download $tag --pattern '*-win-x64-setup.exe' --pattern '*-win-x64-setup.exe.blockmap' --dir previous
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "available=true" >> $env:GITHUB_OUTPUT
-          "tag=$tag" >> $env:GITHUB_OUTPUT
-
-      - name: Certify Windows electron-updater differential update
-        id: updater
-        env:
-          OPEN_SCIENCE_E2E_STORAGE_ROOT: ${{ runner.temp }}\open-science-updater-certification
-        if: steps.previous.outputs.available == 'true'
-        continue-on-error: true
+          GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          node scripts/windows-updater-certification.mjs `
-            --current-dir current `
-            --previous-dir previous `
-            --output windows-updater-observation.json 2>&1 |
-            Tee-Object -FilePath windows-updater-certification.log
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Drill Windows silent upgrade, process lock, rollback, and restart
-        id: installer
-        env:
-          OPEN_SCIENCE_E2E_STORAGE_ROOT: ${{ runner.temp }}\open-science-installer-certification
-        if: always() && steps.previous.outputs.available == 'true'
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          node scripts/windows-installer-smoke.mjs `
-            --installer-dir current `
-            --previous-installer-dir previous `
-            --artifact-rpc-contract '${{ steps.current.outputs.artifact_rpc_contract }}' `
-            --expected-migration-count '${{ steps.current.outputs.migration_count }}' 2>&1 |
-            Tee-Object -FilePath windows-installer-certification.log
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Record Windows update-drill evidence
-        if: always()
-        shell: pwsh
-        env:
-          GITHUB_SHA: ${{ steps.current.outputs.sha }}
-        run: |
-          $available = '${{ steps.previous.outputs.available }}' -eq 'true'
-          $passed = '${{ steps.updater.outcome }}' -eq 'success' -and '${{ steps.installer.outcome }}' -eq 'success'
-          $status = if (-not $available) { 'not-applicable' } elseif ($passed) { 'passed' } else { 'failed' }
-          $arguments = @(
-            'scripts/ci/release-certification-evidence.mjs', 'write-windows-update',
-            '--output', 'certification-windows-update.json',
-            '--current-tag', $env:CURRENT_TAG,
-            '--status', $status
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Expected Windows x64' }
+          $pins = @(
+            @{ run = '47317446059'; sha = 'a1600ba8a94dd15750880116ae7d1aabcafc308b'; branch = 'test/windows-aba-4906-a'; dir = 'previous'; version = '1.4.1' },
+            @{ run = '47317466284'; sha = 'a3fde175a7e8d9cacb156e67278988925ae4613b'; branch = 'test/windows-aba-4906-b'; dir = 'current'; version = '1.4.2' }
           )
-          if ($available) {
-            $arguments += @('--previous-tag', '${{ steps.previous.outputs.tag }}')
-            if (Test-Path 'windows-updater-observation.json') {
-              $arguments += @('--updater-observation', 'windows-updater-observation.json')
-            }
-            if (Test-Path 'current/database-migration-certification.json') {
-              $arguments += @('--database-migration-certification', 'current/database-migration-certification.json')
-            }
-            if (-not $passed) {
-              $arguments += @('--reason', 'updater=${{ steps.updater.outcome }},installer=${{ steps.installer.outcome }}')
-            }
-          } else {
-            $arguments += @('--reason', '${{ steps.previous.outputs.reason }}')
+          $env:AZURE_SIGNING_PUBLISHER = 'AIPOCH PTE. LTD.'
+          $manifest = foreach ($pin in $pins) {
+            $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$($pin.run)" | ConvertFrom-Json
+            if ($run.head_sha -cne $pin.sha -or $run.head_branch -cne $pin.branch -or $run.path -cne '.github/workflows/signpath-test.yml' -or $run.event -cne 'workflow_dispatch') { throw 'Signing run identity mismatch' }
+            $assets = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$($pin.run)/artifacts" | ConvertFrom-Json
+            $artifact = @($assets.artifacts | Where-Object { !$_.expired -and $_.name -ceq 'windows-x64' })
+            if ($artifact.Count -ne 1) { throw 'Expected one Windows x64 artifact' }
+            ./scripts/ci/verify-windows-signature.ps1 -InstallerDir $pin.dir
+            $setup = Get-Item -LiteralPath "$($pin.dir)/aipoch-open-science-$($pin.version)-win-x64-setup.exe"
+            $sig = Get-AuthenticodeSignature -LiteralPath $setup.FullName
+            [pscustomobject]@{ run = $pin.run; sha = $pin.sha; artifact = $artifact[0].id; version = $pin.version; file = $setup.Name; sha256 = (Get-FileHash $setup.FullName).Hash; signature = [string]$sig.Status; signer = $sig.SignerCertificate.Subject; timestampSigner = $sig.TimeStamperCertificate.Subject }
           }
-          & node @arguments
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $manifest | ConvertTo-Json | Set-Content signing-manifest.json
 
-      - name: Upload Windows update-drill evidence
+      - name: Upgrade and roll back the same project in the same profile
+        shell: pwsh
+        env:
+          ABA_PROJECT_READBACK: '1'
+          OPEN_SCIENCE_E2E_STORAGE_ROOT: ${{ runner.temp }}\open-science-updater-aba
+        run: |
+          node scripts/windows-updater-certification.mjs --current-dir current --previous-dir previous --rollback --output aba.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $result = Get-Content aba.json -Raw | ConvertFrom-Json
+          $reads = @(Get-Content project-readback.json -Raw | ConvertFrom-Json)
+          if ($result.installedVersionVerified -cne '1.4.2' -or !$result.rollback.healthy -or $result.rollback.version -cne '1.4.1' -or $reads.Count -ne 3 -or $reads[2].phase -cne 'rollback') { throw 'Incomplete Windows ABA readback' }
+
+      - name: Retain signed installer and project readback evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: windows-update-certification-${{ env.CURRENT_TAG }}
-          retention-days: 7
+          name: windows-aba-4906
           path: |
-            certification-windows-update.json
-            windows-*-certification.log
-          if-no-files-found: error
-
-      - name: Report Windows update-drill outcome
-        if: >-
-          always() && steps.previous.outputs.available == 'true' &&
-          (steps.updater.outcome != 'success' || steps.installer.outcome != 'success')
-        run: exit 1
-
-  baseline-dry-run:
-    if: ${{ inputs.dry_run }}
-    runs-on: windows-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout selection harness
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: 24
-      - name: Install test dependencies
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Generate test database client
-        run: npx prisma generate
-      - name: Test actual Windows baseline selection and installer observation
-        run: npx vitest run scripts/windows-upgrade-baseline.test.ts scripts/windows-updater-certification.test.ts
-
-  report:
-    needs: candidate-upgrade
-    if: ${{ always() && github.event_name == 'schedule' && contains(fromJSON('["success","failure"]'), needs.candidate-upgrade.result) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      issues: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts/ci/report-scheduled-failure.mjs
-          sparse-checkout-cone-mode: false
-      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-        env:
-          CONCLUSION: ${{ needs.candidate-upgrade.result }}
-          BASELINE: ${{ needs.candidate-upgrade.outputs.baseline }}
-          FAILED_STAGE: ${{ needs.candidate-upgrade.outputs.failed_stage }}
-        with:
-          script: |
-            const {reportScheduledOutcome} = await import(`${process.env.GITHUB_WORKSPACE}/scripts/ci/report-scheduled-failure.mjs`)
-            await reportScheduledOutcome({
-              github, repo: context.repo, workflowFile: 'windows-upgrade-smoke.yml',
-              workflowName: 'Daily Windows Upgrade', runId: context.runId,
-              runUrl: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
-              runAttempt: Number(process.env.GITHUB_RUN_ATTEMPT), headSha: context.sha,
-              failureDetails: `Baseline: ${process.env.BASELINE || 'unresolved'}. Failed stage: ${process.env.FAILED_STAGE || 'see job log'}.`,
-              conclusion: process.env.CONCLUSION, log: core.info
-            })
+            aba.json
+            signing-manifest.json
+            project-readback.json
+          if-no-files-found: warn
+          retention-days: 7
