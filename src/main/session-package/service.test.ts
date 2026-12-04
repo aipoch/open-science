@@ -439,6 +439,12 @@ it('resumes historical export in a frame, verifies independent aliases and reuse
     await expect(stat(join(evidence, 'source'))).rejects.toMatchObject({ code: 'ENOENT' })
     await importer.recover({ collectDeletedPackages: true })
     expect((await importer.readOrigin(imported)).nativeLogOrigin).toBe(true)
+    // Forking a log import exports natively and never reads the reclaimed archive.
+    const forked = await importer.fork(imported)
+    const refork = await importer.fork(forked)
+    expect((await importer.readOrigin(refork)).sourceManifest.requiredFeatures).toContain(
+      'log-evidence'
+    )
   } finally {
     await exporter.close()
     await importer.close()
