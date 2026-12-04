@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { Readable } from 'node:stream'
@@ -15,7 +15,6 @@ import {
   TEAM_CLIENT_ID,
   TeamApiError,
   isTeamUsageRequestId,
-  normalizeTeamServerUrl,
   readTeamUsage
 } from '../../shared/team'
 import {
@@ -40,9 +39,6 @@ import { TEAM_RESOURCE_LIMITS } from './team-resource-limits'
 // Every method has a deadline and a response-size cap, and no token is ever written to a log.
 
 export { TeamApiError }
-
-export const teamUsageDeploymentKey = (serverUrl: string): string =>
-  createHash('sha256').update(normalizeTeamServerUrl(serverUrl)).digest('hex')
 
 type FetchLike = typeof globalThis.fetch
 

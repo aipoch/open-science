@@ -242,7 +242,6 @@ export class ProtocolForwardingBridge {
     }
 
     const target = this.target
-    const recordTeamReceipt = target.captureTeamReceipt?.(request.headers)
     const parsed = await request.readJsonObject()
     const adapted = target.adaptRequest?.(parsed) ?? parsed
     const connection = await target.resolveConnection?.(request.signal)
@@ -325,6 +324,7 @@ export class ProtocolForwardingBridge {
         signal: request.signal
       })
     }
+    const recordTeamReceipt = target.captureTeamReceipt?.(request.headers)
     let upstream = await send(endpoint, headersToForward, access)
     // A host-owned credential can expire mid-generation. Refresh exactly once; a second 401 is a
     // real authentication failure and must not loop.

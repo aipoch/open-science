@@ -14,8 +14,7 @@ import {
   teamModelWireId,
   mapTeamGatewayError
 } from '../../shared/team'
-import { teamUsageDeploymentKey } from './team-api'
-import { TeamTurnReceipts } from './team-turn-receipts'
+import { TeamTurnReceipts, teamUsageDeploymentKey } from './team-turn-receipts'
 import type {
   ProviderFailureObservation,
   ProviderFailureObserver

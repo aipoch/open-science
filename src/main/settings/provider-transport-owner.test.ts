@@ -23,7 +23,7 @@ import {
 } from './protocol-forwarding-bridge'
 import { MessagesBridge, type MessagesBridgeTarget } from './messages-bridge'
 import { NativeResponsesCompatibilityProxy } from './native-responses-compatibility'
-import { teamUsageDeploymentKey } from './team-api'
+import { teamUsageDeploymentKey } from './team-turn-receipts'
 import {
   ChatCompletionsCompatibilityBridge,
   type ChatCompletionsCompatibilityTarget

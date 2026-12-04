@@ -877,7 +877,6 @@ export class NativeResponsesCompatibilityProxy {
     }
 
     const target = this.target
-    const finishTeamReceipt = target.captureTeamReceipt?.(request.headers)
     const requestId = randomUUID()
     const startedAt = Date.now()
     const upstreamAbort = new AbortController()
@@ -1019,7 +1018,6 @@ export class NativeResponsesCompatibilityProxy {
       const allowInsecureHttp = await resolveProviderHttpAccess(target, upstreamUrl)
       const replay = this.deterministicErrors.get(replayKey)
       if (replay) {
-        finishTeamReceipt?.()
         phase = 'forward-response'
         response.writeHead(replay.status, replay.headers)
         response.end(replay.body)
@@ -1037,6 +1035,7 @@ export class NativeResponsesCompatibilityProxy {
       )
       const providerRequestStartedAt = Date.now()
       const fetchUpstream = withProviderConnectionMarker(this.fetchImpl, response)
+      const finishTeamReceipt = target.captureTeamReceipt?.(request.headers)
       let upstream = await fetchProviderRequest(fetchUpstream, upstreamUrl, {
         allowInsecureHttp,
         method: 'POST',

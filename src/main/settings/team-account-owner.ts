@@ -23,7 +23,8 @@ import type {
   TeamCaseDownloadTicket,
   TeamCasesPage
 } from '../../shared/team-cases'
-import { TeamApi, TeamApiError, teamUsageDeploymentKey, type UploadTeamCaseInput } from './team-api'
+import { TeamApi, TeamApiError, type UploadTeamCaseInput } from './team-api'
+import { teamUsageDeploymentKey } from './team-turn-receipts'
 import { TeamCredentialStore, type TeamPreviousSelection } from './team-credential-store'
 import { TeamOAuthController } from './team-oauth'
 import { assertTeamModelCatalog, assertTeamServerUrlLength } from './team-resource-limits'
@@ -90,7 +91,7 @@ export class TeamAccountOwner {
   private callPointsCache = new Map<string, { amount: number; expiresAt: number }>()
   private callPointsInFlight = new Map<
     string,
-    { signal?: AbortSignal; promise: Promise<number | undefined> }
+    { token: string; signal?: AbortSignal; promise: Promise<number | undefined> }
   >()
   private loginAttempt = 0
   private activeLoginAttempt: number | undefined
@@ -463,8 +464,9 @@ export class TeamAccountOwner {
 
     const inFlight = this.callPointsInFlight
     const pending = inFlight.get(requestId)
-    // Requests from the same desktop caller can share work and the same cancellation signal.
-    if (pending && pending.signal === signal) return pending.promise
+    // Requests from the same desktop caller and access token can share work; a 401 refresh retry
+    // must not reuse an in-flight call issued with the expired token.
+    if (pending && pending.signal === signal && pending.token === token) return pending.promise
     const promise = this.api
       .callMilliPoints(serverUrl, token, requestId, signal)
       .then((amount) => {
@@ -481,7 +483,7 @@ export class TeamAccountOwner {
       .finally(() => {
         if (isCurrentInFlight(inFlight.get(requestId)?.promise, promise)) inFlight.delete(requestId)
       })
-    inFlight.set(requestId, { signal, promise })
+    inFlight.set(requestId, { token, signal, promise })
     return promise
   }
 

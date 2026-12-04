@@ -15,7 +15,8 @@ import type { TeamBootstrap, TeamUsage } from '../../shared/team'
 import { TEAM_PROVIDER_ID } from '../../shared/team'
 import { TeamAccountOwner } from './team-account-owner'
 import { buildTeamProviderRecord } from './team-provider'
-import { TeamApi, TeamApiError, teamUsageDeploymentKey } from './team-api'
+import { TeamApi, TeamApiError } from './team-api'
+import { teamUsageDeploymentKey } from './team-turn-receipts'
 import { TeamCredentialStore } from './team-credential-store'
 import { buildConfiguredModelCatalog } from '../../shared/configured-model-catalog'
 import { defaultVendorModel } from '../../shared/provider-model-policy'
@@ -235,6 +236,39 @@ describe('Team account owner', () => {
     pending.resolve(2385)
     await expect(Promise.all([turn, call])).resolves.toEqual([2.385, 2.385])
     expect(api.callMilliPoints).toHaveBeenCalledOnce()
+  })
+
+  it('does not reuse an in-flight stale-token lookup after a 401 refresh retry', async () => {
+    const api = createApi()
+    const { owner, credentials } = await createOwner(await createRoot(), api)
+    await seedSession(credentials)
+    await owner.check()
+    const ids = ['req_abcdefghijklmnop', 'req_qrstuvwxyzABCDEF'] as const
+    const references = ids.map((id) => `${teamUsageDeploymentKey(SERVER)}:${id}`)
+    const signal = new AbortController().signal
+    const staleSecond = Promise.withResolvers<number>()
+    api.refreshToken.mockResolvedValueOnce({
+      accessToken: 'at_2',
+      refreshToken: 'rt_2',
+      tokenExpiresAt: Date.now() + 3_600_000
+    })
+    api.callMilliPoints.mockImplementation(async (_url, token, id) => {
+      if (token === 'at_1' && id === ids[0]) {
+        throw new TeamApiError('unauthorized', 'expired', 401)
+      }
+      if (token === 'at_1' && id === ids[1]) {
+        return staleSecond.promise
+      }
+      return id === ids[0] ? 1250 : 750
+    })
+
+    const result = owner.callPoints(references, signal)
+    await vi.waitFor(() =>
+      expect(api.callMilliPoints).toHaveBeenCalledWith(SERVER, 'at_2', ids[1], signal)
+    )
+    staleSecond.reject(new TeamApiError('unauthorized', 'expired', 401))
+    await expect(result).resolves.toBe(2)
+    expect(owner.getView().state).toBe('authenticated')
   })
 
   it('adds the Team provider without changing any existing model selection', async () => {

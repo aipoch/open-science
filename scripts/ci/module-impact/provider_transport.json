@@ -14,7 +14,8 @@
     "src/main/settings/provider-loopback-http-host.test.ts",
     "src/main/settings/provider-loopback-http-host.ts",
     "src/main/settings/skill-selection-contract.ts",
-    "src/main/settings/skill-selector-routing.ts"
+    "src/main/settings/skill-selector-routing.ts",
+    "src/main/settings/team-turn-receipts.ts"
   ],
   "interfacePaths": [
     "src/main/settings/chat-completions-compatibility.ts",
@@ -26,7 +27,8 @@
     "src/main/settings/provider-http-access.ts",
     "src/main/settings/provider-loopback-http-host.ts",
     "src/main/settings/skill-selection-contract.ts",
-    "src/main/settings/skill-selector-routing.ts"
+    "src/main/settings/skill-selector-routing.ts",
+    "src/main/settings/team-turn-receipts.ts"
   ],
   "testFiles": {
     "owner": [

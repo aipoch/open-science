@@ -407,15 +407,20 @@ export class AcpPromptOutcomeFinalizer {
             : undefined
       const terminal = interactions.settle(interaction, {})
       if (!terminal) throw error
-      const billing = handles.teamTurnBilling
-        ? this.accumulateTurnUsage(
-            sessionId,
-            handles.promptMessageId,
-            undefined,
-            undefined,
-            handles.teamTurnBilling
-          ).teamTurnBilling
-        : undefined
+      const hasPreviousBilling =
+        handles.promptMessageId !== undefined &&
+        this.logicalTurnUsage.get(`${sessionId.length}:${sessionId}${handles.promptMessageId}`)
+          ?.teamTurnBilling !== undefined
+      const billing =
+        handles.teamTurnBilling || hasPreviousBilling
+          ? this.accumulateTurnUsage(
+              sessionId,
+              handles.promptMessageId,
+              undefined,
+              undefined,
+              handles.teamTurnBilling
+            ).teamTurnBilling
+          : undefined
       const failureEvent: RuntimeEventInput = {
         kind: 'error',
         level: 'error',

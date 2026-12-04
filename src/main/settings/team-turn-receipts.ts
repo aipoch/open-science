@@ -1,10 +1,15 @@
+import { createHash } from 'node:crypto'
 import type { IncomingHttpHeaders } from 'node:http'
 import {
   isTeamUsageRecordRef,
   isTeamUsageRequestId,
   MAX_TEAM_TURN_RECORDS,
+  normalizeTeamServerUrl,
   type TeamTurnBilling
 } from '../../shared/team'
+
+export const teamUsageDeploymentKey = (serverUrl: string): string =>
+  createHash('sha256').update(normalizeTeamServerUrl(serverUrl)).digest('hex')
 
 export type TeamReceiptCapture = (
   headers: IncomingHttpHeaders
