@@ -1,10 +1,84 @@
+import type { BigIntStats } from 'node:fs'
+import { lstat, readdir, rmdir, unlink } from 'node:fs/promises'
+import { join } from 'node:path'
+
 import {
   beginNotebookWorkloadCacheMaintenance,
-  clearNotebookWorkloadCacheContents
+  resolveNotebookWorkloadCacheForClear,
+  type NotebookWorkloadCacheClearResult
 } from '@aipoch/environment'
 import { createLogger, diagnosticErrorFields, type Logger } from '@aipoch/diagnostics/node'
 
 import type { NotebookCacheClearResult } from '../../shared/storage'
+
+const isMissing = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === 'ENOENT'
+
+const removeLinkEntry = async (path: string): Promise<void> => {
+  try {
+    await unlink(path)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    // Windows directory symlinks and junctions are removed as directories; rmdir deletes only the
+    // reparse point, never the target's contents.
+    if (code !== 'EPERM' && code !== 'EISDIR') throw error
+    await rmdir(path)
+  }
+}
+
+type NativePublisher = typeof import('@aipoch/safe-file-publisher-native')
+
+// Hold the existing no-delete-sharing lease across enumeration and every descendant operation.
+// The caller still holds the parent lease when it removes the now-empty child directory.
+const emptyWindowsCacheDirectory = async (
+  path: string,
+  state: Pick<BigIntStats, 'dev' | 'ino'>,
+  tally: NotebookWorkloadCacheClearResult,
+  native: NativePublisher
+): Promise<boolean> => {
+  const lease = native.openDirectoryLease(path, state.dev, state.ino)
+  const before = tally.retainedEntries
+  try {
+    for (const name of await readdir(path)) {
+      const child = join(path, name)
+      try {
+        const entry = await lstat(child, { bigint: true })
+        if (entry.isSymbolicLink()) {
+          await removeLinkEntry(child)
+        } else if (entry.isDirectory()) {
+          if (await emptyWindowsCacheDirectory(child, entry, tally, native)) {
+            await rmdir(child)
+          }
+        } else {
+          await unlink(child)
+          if (entry.isFile() && entry.nlink === 1n) tally.removedBytes += Number(entry.size)
+        }
+      } catch (error) {
+        if (!isMissing(error)) tally.retainedEntries++
+      }
+    }
+    return tally.retainedEntries === before
+  } finally {
+    native.closeDirectoryLease(lease)
+  }
+}
+
+// Empties the marker-owned cache root in place. The root directory and its ownership marker survive,
+// so later preparation, sandbox write grants and tools that only create their own leaf directories
+// keep working. The caller owns admission (beginNotebookWorkloadCacheMaintenance) and must ensure
+// no workload is using the cache.
+export const clearNotebookWorkloadCacheContents = async (
+  runtimeRoot: string
+): Promise<NotebookWorkloadCacheClearResult> => {
+  const tally: NotebookWorkloadCacheClearResult = { removedBytes: 0, retainedEntries: 0 }
+  const root = resolveNotebookWorkloadCacheForClear(runtimeRoot)
+  if (!root) return tally
+  const { default: native } = await import('@aipoch/safe-file-publisher-native')
+  if (process.platform !== 'win32') {
+    return native.clearDirectoryContents(root.path, root.dev, root.ino)
+  }
+  await emptyWindowsCacheDirectory(root.path, root, tally, native)
+  return tally
+}
 
 type NotebookWorkloadCacheMaintenanceDeps = Readonly<{
   // Resolved per call so the action always targets the active data root's runtime directory.

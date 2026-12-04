@@ -1,5 +1,12 @@
-import { lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { lstat, readdir, realpath, rmdir, unlink } from 'node:fs/promises'
+import {
+  type BigIntStats,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
 const MARKER_FILE = '.open-science-notebook-cache.json'
@@ -243,74 +250,16 @@ export type NotebookWorkloadCacheClearResult = {
   retainedEntries: number
 }
 
-type ClearTally = { removedBytes: number; retainedEntries: number }
-
 const isMissing = (error: unknown): boolean => (error as NodeJS.ErrnoException).code === 'ENOENT'
-
-const removeLinkEntry = async (path: string): Promise<void> => {
-  try {
-    await unlink(path)
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    // Windows directory symlinks and junctions are removed as directories; rmdir deletes only the
-    // reparse point, never the target's contents.
-    if (code !== 'EPERM' && code !== 'EISDIR') throw error
-    await rmdir(path)
-  }
-}
-
-// Removes one cache entry without following links. `expectedPhysical` is the canonical path the entry
-// must resolve to; a directory that resolves elsewhere is a redirect (a junction, mount or link the
-// platform does not report as such), so only the link entry itself is removed.
-const removeCacheEntry = async (
-  path: string,
-  expectedPhysical: string,
-  tally: ClearTally
-): Promise<boolean> => {
-  let state: Awaited<ReturnType<typeof lstat>>
-  try {
-    state = await lstat(path)
-  } catch (error) {
-    if (isMissing(error)) return true
-    tally.retainedEntries++
-    return false
-  }
-  try {
-    if (state.isSymbolicLink()) {
-      await removeLinkEntry(path)
-      return true
-    }
-    if (state.isDirectory()) {
-      const physical = await realpath(path)
-      if (pathKey(physical) !== pathKey(expectedPhysical)) {
-        await removeLinkEntry(path)
-        return true
-      }
-      const names = await readdir(path)
-      let allRemoved = true
-      for (const name of names) {
-        if (!(await removeCacheEntry(join(path, name), join(expectedPhysical, name), tally))) {
-          allRemoved = false
-        }
-      }
-      // Retained children are already counted; their non-empty parent is not a separate entry.
-      if (!allRemoved) return false
-      await rmdir(path)
-      return true
-    }
-    await unlink(path)
-    if (state.nlink <= 1) tally.removedBytes += state.size
-    return true
-  } catch (error) {
-    if (isMissing(error)) return true
-    tally.retainedEntries++
-    return false
-  }
-}
 
 // Mirrors prepare/remove validation: the parent and root must be real directories at their expected
 // physical locations, and the protected ownership marker must name this root.
-const trustedCacheRoot = (runtimeRoot: string): string | undefined => {
+export const resolveNotebookWorkloadCacheForClear = (
+  runtimeRoot: string
+): { path: string; dev: bigint; ino: bigint } | undefined => {
+  if (!runtimeRoot || !isAbsolute(runtimeRoot)) {
+    throw new Error('Notebook workload cache requires an absolute runtime root.')
+  }
   const cacheRoot = notebookWorkloadCacheRoot(runtimeRoot)
   const cacheParent = dirname(cacheRoot)
   let parentState: ReturnType<typeof lstatSync>
@@ -326,9 +275,9 @@ const trustedCacheRoot = (runtimeRoot: string): string | undefined => {
   if (!isExpectedPhysicalChild(runtimeRoot, cacheParent, 'cache')) {
     throw new Error('Notebook workload cache parent resolves to an unexpected physical path.')
   }
-  let state: ReturnType<typeof lstatSync>
+  let state: BigIntStats
   try {
-    state = lstatSync(cacheRoot)
+    state = lstatSync(cacheRoot, { bigint: true })
   } catch (error) {
     if (isMissing(error)) return undefined
     throw error
@@ -339,7 +288,11 @@ const trustedCacheRoot = (runtimeRoot: string): string | undefined => {
   if (!isExpectedPhysicalChild(cacheParent, cacheRoot, 'notebook')) {
     throw new Error('Notebook workload cache resolves to an unexpected physical path.')
   }
-  const marker = expectedMarker(cacheRoot)
+  const marker = {
+    schema: 1,
+    kind: MARKER_KIND,
+    canonicalRoot: notebookWorkloadCacheRoot(realpathSync.native(runtimeRoot))
+  }
   let existing: WorkloadCacheMarker
   try {
     existing = JSON.parse(
@@ -351,26 +304,5 @@ const trustedCacheRoot = (runtimeRoot: string): string | undefined => {
   if (!markerMatches(existing, marker)) {
     throw new Error('Notebook workload cache ownership marker does not match this location.')
   }
-  return marker.canonicalRoot
-}
-
-// Empties the marker-owned cache root in place. The root directory and its ownership marker survive,
-// so later preparation, sandbox write grants and tools that only create their own leaf directories
-// keep working. The caller owns admission (beginNotebookWorkloadCacheMaintenance) and must ensure
-// no workload is using the cache.
-export const clearNotebookWorkloadCacheContents = async (
-  runtimeRoot: string
-): Promise<NotebookWorkloadCacheClearResult> => {
-  if (!runtimeRoot || !isAbsolute(runtimeRoot)) {
-    throw new Error('Notebook workload cache requires an absolute runtime root.')
-  }
-  const tally: ClearTally = { removedBytes: 0, retainedEntries: 0 }
-  const canonicalRoot = trustedCacheRoot(runtimeRoot)
-  if (!canonicalRoot) return tally
-  // Serialize unlinks across the tree so the final in-cache hard link observes nlink === 1.
-  for (const name of await readdir(canonicalRoot)) {
-    const entry = join(canonicalRoot, name)
-    await removeCacheEntry(entry, entry, tally)
-  }
-  return tally
+  return { path: marker.canonicalRoot, dev: state.dev, ino: state.ino }
 }

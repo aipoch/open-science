@@ -88,7 +88,7 @@ export {
   NOTEBOOK_WORKLOAD_CACHE_MAINTENANCE,
   NotebookWorkloadCacheMaintenanceError,
   beginNotebookWorkloadCacheMaintenance,
-  clearNotebookWorkloadCacheContents,
+  resolveNotebookWorkloadCacheForClear,
   isNotebookWorkloadCacheUnderMaintenance,
   notebookWorkloadCacheEnv,
   notebookWorkloadCacheRoot,

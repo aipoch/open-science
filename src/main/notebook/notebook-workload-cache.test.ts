@@ -6,22 +6,23 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   NotebookWorkloadCacheMaintenanceError,
   beginNotebookWorkloadCacheMaintenance,
-  clearNotebookWorkloadCacheContents,
   notebookWorkloadCacheRoot,
   prepareNotebookWorkloadCache,
   removeNotebookWorkloadCache
 } from '@aipoch/environment'
+import { clearNotebookWorkloadCacheContents } from '../storage/notebook-cache-maintenance'
 
 const roots: string[] = []
 const makeRuntime = (): string => {
@@ -263,6 +264,57 @@ describe('NotebookWorkloadCache clearing', () => {
       retainedEntries: 0
     })
   })
+
+  it('refuses a replacement directory after checking the ownership marker', async () => {
+    const runtimeRoot = makeRuntime()
+    prepareNotebookWorkloadCache(runtimeRoot)
+    const root = notebookWorkloadCacheRoot(runtimeRoot)
+    const oldRoot = join(runtimeRoot, 'previous')
+    const clear = clearNotebookWorkloadCacheContents(runtimeRoot)
+    renameSync(root, oldRoot)
+    mkdirSync(root)
+    writeFileSync(join(root, 'keep'), 'replacement')
+
+    await expect(clear).rejects.toThrow()
+    expect(readFileSync(join(root, 'keep'), 'utf8')).toBe('replacement')
+  })
+
+  it.runIf(process.platform === 'win32')(
+    'pins each directory while clearing its contents',
+    async () => {
+      const runtimeRoot = makeRuntime()
+      const env = prepareNotebookWorkloadCache(runtimeRoot)
+      const nested = join(env.PIP_CACHE_DIR!, 'nested')
+      mkdirSync(nested, { recursive: true })
+      const physical = realpathSync.native(nested)
+      writeFileSync(join(nested, 'wheel'), 'bytes')
+      const { default: native } = await import('@aipoch/safe-file-publisher-native')
+      const open = native.openDirectoryLease.bind(native)
+      let checked = false
+      const spy = vi.spyOn(native, 'openDirectoryLease').mockImplementation((path, dev, ino) => {
+        const lease = open(path, dev, ino)
+        if (path === physical) {
+          try {
+            expect(() => renameSync(nested, nested + '-moved')).toThrow()
+            checked = true
+          } catch (error) {
+            native.closeDirectoryLease(lease)
+            throw error
+          }
+        }
+        return lease
+      })
+      try {
+        await expect(clearNotebookWorkloadCacheContents(runtimeRoot)).resolves.toEqual({
+          removedBytes: 5,
+          retainedEntries: 0
+        })
+        expect(checked).toBe(true)
+      } finally {
+        spy.mockRestore()
+      }
+    }
+  )
 
   it('fences new workload preparation while maintenance holds the root', () => {
     const runtimeRoot = makeRuntime()
