@@ -278,14 +278,6 @@ jobs:
     outputs:
       matrix: ${{ steps.set.outputs.matrix }}
     steps:
-      - name: Validate acceptance build inputs
-        if: inputs.acceptance_sha != ''
-        shell: bash
-        env:
-          ACCEPTANCE_SHA: ${{ inputs.acceptance_sha }}
-          ACCEPTANCE_MODE: ${{ inputs.mac_only && inputs.skip_verify && !inputs.nightly && !inputs.sign_windows }}
-        run: |
-          [[ "$ACCEPTANCE_SHA" =~ ^[0-9a-f]{40}$ && "$ACCEPTANCE_SHA" == "$GITHUB_SHA" && "$ACCEPTANCE_MODE" == true ]]
       - id: set
         shell: bash
         env:
@@ -320,6 +312,15 @@ jobs:
             fi
           fi
           echo "matrix={\"include\":$include}" >> "$GITHUB_OUTPUT"
+
+      - name: Validate acceptance build inputs
+        if: inputs.acceptance_sha != ''
+        shell: bash
+        env:
+          ACCEPTANCE_SHA: ${{ inputs.acceptance_sha }}
+          ACCEPTANCE_MODE: ${{ inputs.mac_only && inputs.skip_verify && !inputs.nightly && !inputs.sign_windows }}
+        run: |
+          [[ "$ACCEPTANCE_SHA" =~ ^[0-9a-f]{40}$ && "$ACCEPTANCE_SHA" == "$GITHUB_SHA" && "$ACCEPTANCE_MODE" == true ]]
 
   build:
     name: Build ${{ matrix.name }}

@@ -104,7 +104,7 @@ jobs:
           CERTIFIED_BUILD: ${{ inputs.certified_build }}
           ACCEPTANCE_SHA: ${{ inputs.acceptance_sha }}
         run: |
-          if [ -n "$ACCEPTANCE_SHA" ]; then
+          if [ -n "${ACCEPTANCE_SHA:-}" ]; then
             [[ "$ACCEPTANCE_SHA" =~ ^[0-9a-f]{40}$ && "$ACCEPTANCE_SHA" == "$GITHUB_SHA" &&
               -z "$SOURCE_RUN" && "$OPERATION" == notarize && "$CERTIFIED_BUILD" == false ]]
           fi
