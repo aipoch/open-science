@@ -20,6 +20,11 @@ export const packageResourceSchema = z.strictObject({
 })
 export type PackageResource = z.infer<typeof packageResourceSchema>
 export type PackageResourceKind = PackageResource['kind']
+const packageResourceCandidateSchema = packageResourceSchema.extend({
+  referenceOnly: z.literal(true).optional(),
+  archiveFormat: z.enum(['ZIP', 'JSON']).optional()
+})
+export type PackageResourceCandidate = z.infer<typeof packageResourceCandidateSchema>
 export const packageResourceKey = (resource: Pick<PackageResource, 'kind' | 'id'>): string =>
   `${resource.kind}:${resource.id}`
 export const isLocalPackageResourceId = (id: string): boolean => /^local-[0-9a-f-]{36}$/i.test(id)
@@ -27,10 +32,33 @@ export const packageResourceUploadSchema = packageResourceSchema
   .extend({
     pendingId: z.uuid(),
     size: z.number().int().nonnegative().max(MAX_UPLOAD_FILE_BYTES),
+    sha256: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
+    contentSha256: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
     fileName: z.string().min(1).optional()
   })
   .refine(({ id, pendingId }) => id === `local-${pendingId}`)
 export type PackageResourceUpload = z.infer<typeof packageResourceUploadSchema>
+export const packageResourceProblemSchema = z.strictObject({
+  code: z.enum([
+    'RESOURCE_FORMAT_INVALID',
+    'RESOURCE_TYPE_UNSUPPORTED',
+    'RESOURCE_TOO_LARGE',
+    'ZIP_UNREADABLE',
+    'SKILL_NOT_FOUND',
+    'SKILL_NAME_MISSING',
+    'CONNECTOR_JSON_INVALID',
+    'CONNECTOR_CONFIG_INVALID',
+    'SPECIALIST_PACKAGE_INCOMPLETE'
+  ]),
+  technicalInfo: z.string().max(2048)
+})
+export type PackageResourceProblem = z.infer<typeof packageResourceProblemSchema>
 export const packageAttachmentKey = (name: string): string => name.normalize('NFC').toLowerCase()
 const forbidden = /[<>:"/\\|?*\u0000-\u001f\u007f-\u009f]/gu // eslint-disable-line no-control-regex
 const device = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i
@@ -89,6 +117,10 @@ const file = z.object({
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
   mimeType: z.string().min(1),
   resource: packageResourceSchema.optional(),
+  resourceContentSha256: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
   wholeSpecialistPackage: z.literal(true).optional(),
   addedAt: z.string().datetime({ offset: true }),
   updatedAt: z.string().datetime({ offset: true }).optional()
@@ -168,7 +200,7 @@ export const packageAttachmentSelectionSchema = z.strictObject({
   readOnly: z.boolean(),
   markdown: z.string().optional(),
   resources: z
-    .array(packageResourceSchema)
+    .array(packageResourceCandidateSchema)
     .max(2 * PACKAGE_ATTACHMENT_LIMIT)
     .optional()
 })

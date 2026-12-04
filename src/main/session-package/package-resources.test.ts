@@ -4,7 +4,7 @@ import type { PackageAttachmentIndex } from '../../shared/package-attachment'
 import type { ConnectorsSnapshot, ConnectorView } from '../../shared/settings'
 import { SessionPackageResources } from './package-resources'
 
-it('matches Core Connector usage from provider names and Notebook Skill records', async () => {
+it('marks reference-only session resources without writing selection metadata into the package', async () => {
   const connector = (name: string): ConnectorView => ({
     id: name,
     name,
@@ -17,7 +17,10 @@ it('matches Core Connector usage from provider names and Notebook Skill records'
     group: 'directory'
   })
   const settings = {
-    listSkills: vi.fn().mockResolvedValue([]),
+    listSkills: vi.fn().mockResolvedValue([
+      { id: 'featured-notes', name: 'featured-notes', source: 'featured' },
+      { id: 'personal-notes', name: 'personal-notes', source: 'personal' }
+    ]),
     listConnectors: vi.fn().mockResolvedValue({
       connectors: ['pubmed', 'open-alex', 'chemistry', 'unused'].map(connector),
       customServers: [],
@@ -29,7 +32,7 @@ it('matches Core Connector usage from provider names and Notebook Skill records'
   }
   const resources = new SessionPackageResources(
     settings,
-    async () => [],
+    vi.fn().mockResolvedValue([{ id: 'reviewer', kind: 'reviewer' }]),
     () => ({
       previewExport: vi.fn(),
       export: vi.fn(),
@@ -44,8 +47,26 @@ it('matches Core Connector usage from provider names and Notebook Skill records'
     status: 'idle',
     createdAt: 1,
     updatedAt: 2,
-    messages: [],
+    messages: [
+      {
+        id: 'reviewer-prompt',
+        role: 'user',
+        content: 'Review the result.',
+        status: 'complete',
+        createdAt: 1,
+        updatedAt: 2,
+        eventIds: [],
+        attribution: {
+          kind: 'application',
+          feature: 'reviewer',
+          purpose: 'correction',
+          causeReviewId: 'review'
+        }
+      }
+    ],
     activities: [
+      { title: 'Loaded skill: featured-notes' },
+      { title: 'Loaded skill: personal-notes' },
       { title: 'Loaded skill: mcp-pubmed' },
       { title: 'Tool', providerToolName: 'mcp.open_alex.search' },
       { title: 'chemistry_search' },
@@ -63,17 +84,43 @@ it('matches Core Connector usage from provider names and Notebook Skill records'
   }
 
   const selected = await resources.list(session)
-  expect(selected.map(({ id }) => id).sort()).toEqual(['chemistry', 'open-alex', 'pubmed'])
+  expect(selected.map(({ id }) => id).sort()).toEqual([
+    'chemistry',
+    'featured-notes',
+    'open-alex',
+    'personal-notes',
+    'pubmed',
+    'reviewer'
+  ])
+  for (const item of selected) {
+    if (item.id === 'personal-notes') {
+      expect(item).toMatchObject({ archiveFormat: 'ZIP' })
+      expect(item).not.toHaveProperty('referenceOnly')
+    } else {
+      expect(item).toHaveProperty('referenceOnly', true)
+      expect(item).not.toHaveProperty('archiveFormat')
+    }
+  }
   const items = []
   for await (const item of resources.prepare(
     'export',
     selected,
     null,
-    { baseRevision: 0, categories: [], files: [], excludedResourceKeys: ['connector:chemistry'] },
+    {
+      baseRevision: 0,
+      categories: [],
+      files: [],
+      excludedResourceKeys: ['connector:chemistry', 'skill:personal-notes']
+    },
     new AbortController().signal
   ))
     items.push(item)
-  expect(items).toEqual(selected.filter(({ id }) => id !== 'chemistry'))
+  expect(items).toEqual([
+    { kind: 'skill', id: 'featured-notes', name: 'featured-notes' },
+    { kind: 'connector', id: 'open-alex', name: 'open-alex' },
+    { kind: 'connector', id: 'pubmed', name: 'pubmed' },
+    { kind: 'specialist', id: 'reviewer', name: 'Reviewer' }
+  ])
   expect(settings.buildCustomServerTemplateExport).not.toHaveBeenCalled()
 })
 

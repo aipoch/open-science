@@ -338,6 +338,7 @@ export class SkillBundleImportOwner {
     const { roots, skipped } = discoverSkillRoots(zip)
     return this.transactions.runRecovered(async () => {
       const previews: SkillBundlePreview[] = []
+      const contentSignatures: string[] = []
       let previewContentBytes = 0
       for (const root of roots) {
         try {
@@ -353,7 +354,8 @@ export class SkillBundleImportOwner {
           }
 
           assertOrdinarySkillFiles(root.files)
-          const existing = await this.findImportedDirectoryNameBySignature(signatureOf(root.files))
+          const signature = signatureOf(root.files)
+          const existing = await this.findImportedDirectoryNameBySignature(signature)
           const alreadyImported =
             existing !== undefined && (await this.installedMatches(existing, root.files))
           const replaceableId = alreadyImported
@@ -384,11 +386,21 @@ export class SkillBundleImportOwner {
               : {}),
             subPath: root.subPath
           })
+          contentSignatures.push(signature)
         } catch (error) {
           skipped.push({ source: root.subPath || 'skill', reason: reasonFromError(error) })
         }
       }
-      return { previews, skipped }
+      return {
+        previews,
+        skipped,
+        ...(contentSignatures.length > 0 &&
+          skipped.length === 0 && {
+            contentSha256: createHash('sha256')
+              .update(JSON.stringify(contentSignatures.sort()))
+              .digest('hex')
+          })
+      }
     })
   }
 

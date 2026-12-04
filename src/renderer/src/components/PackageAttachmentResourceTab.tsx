@@ -1,19 +1,22 @@
 import { useId, useRef } from 'react'
-import { Check, Upload, X } from 'lucide-react'
+import { Check, Upload } from 'lucide-react'
 import { Checkbox } from 'radix-ui'
 import { useTranslation } from 'react-i18next'
 import { Button } from './ui/button'
 import {
+  attachmentItemContentClassName,
+  attachmentItemRowClassName,
+  PackageAttachmentRowText
+} from './PackageAttachmentRow'
+import { cn } from '@/lib/utils'
+import {
   isLocalPackageResourceId,
   packageResourceKey,
   type PackageResource,
-  type PackageResourceKind,
-  type PackageResourceUpload
+  type PackageResourceCandidate,
+  type PackageResourceKind
 } from '../../../shared/package-attachment'
-import {
-  packageResourceAccept,
-  packageResourceInputLimit
-} from '../../../shared/package-resource-input'
+import { packageResourceAccept } from '../../../shared/package-resource-input'
 import { formatPackageBytes } from '../../../shared/session-package'
 import { getFileExtension } from '../pages/workspace/preview-support'
 
@@ -21,26 +24,23 @@ export function PackageAttachmentResourceTab({
   kind,
   resources,
   excluded,
-  renderSavedRemoval,
+  renderRemoval,
   disabled,
   onToggle,
-  onRemove,
-  onUpload,
-  onError
+  onUpload
 }: {
   kind: PackageResourceKind
-  resources: ((PackageResource & { size?: number; fileName?: string }) | PackageResourceUpload)[]
+  resources: (PackageResourceCandidate & { size?: number; fileName?: string })[]
   excluded: ReadonlySet<string>
-  renderSavedRemoval: (resource: PackageResource) => React.ReactNode
+  renderRemoval: (resource: PackageResource) => React.ReactNode
   disabled: boolean
   onToggle: (key: string, selected: boolean) => void
-  onRemove: (key: string) => void
   onUpload: (file: File) => void
-  onError: (message: string) => void
 }): React.JSX.Element {
   const { t } = useTranslation()
   const input = useRef<HTMLInputElement>(null)
   const metadataIdPrefix = useId()
+  const acceptedFormats = packageResourceAccept(kind)
   return (
     <>
       <div className="flex shrink-0 items-start p-2">
@@ -57,27 +57,13 @@ export function PackageAttachmentResourceTab({
         <input
           ref={input}
           type="file"
-          accept={packageResourceAccept(kind)}
+          accept={acceptedFormats}
           disabled={disabled}
           hidden
           onChange={(event) => {
             const file = event.currentTarget.files?.[0]
             event.currentTarget.value = ''
-            if (!file) return
-            const limit = packageResourceInputLimit(kind, file.name)
-            if (limit === undefined) {
-              onError(t('This file format is not supported for this resource.'))
-              return
-            }
-            if (file.size > limit) {
-              onError(
-                t('Choose a smaller file. The per-file limit is {{limit}}.', {
-                  limit: formatPackageBytes(limit)
-                })
-              )
-              return
-            }
-            onUpload(file)
+            if (file) onUpload(file)
           }}
         />
       </div>
@@ -87,20 +73,22 @@ export function PackageAttachmentResourceTab({
             const key = packageResourceKey(resource)
             const included = !excluded.has(key)
             const metadataId = `${metadataIdPrefix}-${index}`
-            const size =
-              resource.size === undefined
-                ? t('Size unavailable')
-                : formatPackageBytes(resource.size)
-            const format = resource.fileName && getFileExtension(resource.fileName).toUpperCase()
+            const size = resource.size === undefined ? undefined : formatPackageBytes(resource.size)
+            const packaging = resource.referenceOnly ? t('Reference only') : size
+            const format =
+              (resource.fileName && getFileExtension(resource.fileName).toUpperCase()) ||
+              resource.archiveFormat
             const source = isLocalPackageResourceId(resource.id)
               ? t('Local upload')
               : t('From this session')
             return (
-              <li
-                key={key}
-                className="flex min-w-0 items-center rounded-md pe-1 transition-colors hover:bg-background motion-reduce:transition-none"
-              >
-                <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 px-2 py-1 text-xs has-[:disabled]:cursor-default [@media(pointer:coarse)]:min-h-11">
+              <li key={key} className={attachmentItemRowClassName}>
+                <label
+                  className={cn(
+                    attachmentItemContentClassName,
+                    'cursor-pointer has-[:disabled]:cursor-default'
+                  )}
+                >
                   <Checkbox.Root
                     aria-label={resource.name}
                     aria-describedby={metadataId}
@@ -113,30 +101,13 @@ export function PackageAttachmentResourceTab({
                       <Check className="size-3" aria-hidden="true" />
                     </Checkbox.Indicator>
                   </Checkbox.Root>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate font-medium" title={resource.name}>
-                      {resource.name}
-                    </span>
-                    <span id={metadataId} className="block text-muted-foreground tabular-nums">
-                      {[size, format, source].filter(Boolean).join(' · ')}
-                    </span>
-                  </span>
+                  <PackageAttachmentRowText
+                    name={resource.name}
+                    metadata={[packaging, format, source]}
+                    metadataId={metadataId}
+                  />
                 </label>
-                {'pendingId' in resource ? (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    className="text-muted-foreground [@media(pointer:coarse)]:size-11"
-                    aria-label={t('Remove {{name}}', { name: resource.name })}
-                    disabled={disabled}
-                    onClick={() => onRemove(key)}
-                  >
-                    <X className="size-3.5" aria-hidden="true" />
-                  </Button>
-                ) : (
-                  renderSavedRemoval(resource)
-                )}
+                {renderRemoval(resource)}
               </li>
             )
           })}

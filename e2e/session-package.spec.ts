@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test'
+import { expect, type Locator } from '@playwright/test'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { createHash } from 'node:crypto'
@@ -1069,14 +1069,74 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(page.getByRole('tooltip')).toHaveText(
     'Add supporting files to the research package. Drag in folders to organize files by folder name.'
   )
-  await dialog.getByRole('button', { name: 'New category', exact: true }).click()
-  await page.getByRole('textbox', { name: 'Category', exact: true }).fill('Data')
-  await page.getByRole('button', { name: 'Create', exact: true }).click()
+  const newCategory = dialog.getByRole('button', { name: 'New category', exact: true })
+  const filesPanel = dialog.getByRole('tabpanel', { name: 'Files', exact: true })
+  const newCategoryInput = filesPanel.getByRole('textbox', { name: 'Category', exact: true })
+  const confirmCategory = filesPanel.getByRole('button', { name: 'Confirm', exact: true })
+  await newCategory.click()
+  await expect(newCategoryInput).toBeFocused()
+  await expect(confirmCategory).toBeDisabled()
+  await expect(newCategoryInput).toHaveCSS('height', '28px', { timeout: 5000 })
+  await expect(newCategoryInput).toHaveCSS('border-top-width', '1px')
+  const categoryInputRadius = await newCategoryInput.evaluate(
+    (element) => getComputedStyle(element).borderRadius
+  )
+  await newCategoryInput.press('Escape')
+  await expect(newCategoryInput).toHaveCount(0)
+  await expect(newCategory).toBeFocused()
+  const createCategory = async (name: string): Promise<void> => {
+    await newCategory.click()
+    await newCategoryInput.fill(name)
+    expect((await confirmCategory.boundingBox())!.x).toBeGreaterThan(
+      (await newCategoryInput.boundingBox())!.x
+    )
+    await confirmCategory.click()
+    await expect(newCategoryInput).toHaveCount(0)
+  }
+  await createCategory('Existing')
+  await createCategory('Data')
+  const categoryRows = filesPanel.locator('[data-attachment-category-id]')
+  await expect(
+    categoryRows.first().getByRole('button', { name: 'Data', exact: true })
+  ).toBeVisible()
+  const existingRow = categoryRows.filter({
+    has: page.getByRole('button', { name: 'Existing', exact: true })
+  })
+  await existingRow.getByRole('button', { name: 'Delete category', exact: true }).click()
+  await page
+    .getByRole('dialog', { name: 'Delete “Existing”?', exact: true })
+    .getByRole('button', { name: 'Delete', exact: true })
+    .click()
+  await expect(existingRow).toHaveCount(0)
+  const dataCategory = categoryRows.first().getByRole('button', { name: 'Data', exact: true })
+  const categoryActions = categoryRows.first().locator('[data-slot="attachment-row-actions"]')
+  const categoryHeader = categoryActions.locator('..')
+  await newCategory.hover()
+  await expect(categoryActions).toHaveCSS('opacity', '0')
+  const restingCategoryBackground = await categoryHeader.evaluate(
+    (header) => getComputedStyle(header).backgroundColor
+  )
+  await dataCategory.hover()
+  await expect(categoryActions).toHaveCSS('opacity', '1')
+  await expect(categoryHeader).not.toHaveCSS('background-color', restingCategoryBackground)
+  const headerBounds = (await categoryHeader.boundingBox())!
+  const actionBounds = (await categoryActions.boundingBox())!
+  expect(actionBounds.x + actionBounds.width).toBeLessThanOrEqual(
+    headerBounds.x + headerBounds.width
+  )
   const categoryEditor = dialog.getByRole('textbox', { name: 'Rename category' })
   const renameCategory = dialog.getByRole('button', { name: 'Rename category' })
   await expect(categoryEditor).toHaveCount(0)
   await renameCategory.click()
   await expect(categoryEditor).toBeFocused()
+  await expect(categoryEditor).toHaveCSS('height', '28px')
+  await expect(categoryEditor).toHaveCSS('border-top-width', '1px')
+  await expect(categoryEditor).toHaveCSS('border-radius', categoryInputRadius)
+  await expect(categoryEditor).toHaveCSS('box-shadow', /2px inset/, { timeout: 5000 })
+  await page.emulateMedia({ forcedColors: 'active' })
+  await expect(categoryEditor).toHaveCSS('outline-style', 'solid')
+  await expect(categoryEditor).toHaveCSS('outline-offset', '-2px')
+  await page.emulateMedia({ forcedColors: 'none' })
   await categoryEditor.fill('Discarded name')
   await categoryEditor.press('Escape')
   await expect(categoryEditor).toHaveCount(0)
@@ -1085,6 +1145,9 @@ test('commits supplemental files and Markdown only after confirming the package 
   await categoryEditor.fill('Measurements')
   await categoryEditor.press('Enter')
   await expect(categoryEditor).toHaveCount(0)
+  await newCategory.click()
+  await expect(newCategoryInput).toHaveCSS('box-shadow', /2px inset/)
+  await newCategoryInput.press('Escape')
   const category = dialog.getByRole('button', { name: 'Measurements', exact: true })
   await expect(category).toBeVisible()
   const attachmentPane = upload.locator('../..')
@@ -1222,13 +1285,16 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(dialog.getByTitle('measurements.csv', { exact: true })).toHaveText(
     'measurements.csv'
   )
-  await expect(dialog.getByText('8 B', { exact: true })).toBeVisible()
+  const fileMetadata = dialog.getByText('8 B', { exact: true }).locator('..')
+  await expect(fileMetadata).toHaveCSS('font-size', '11px')
+  await expect(fileMetadata).toHaveCSS('column-gap', '3px')
+  await expect(fileMetadata.locator('[aria-hidden="true"]')).toHaveCount(2)
   await expect(dialog.getByText('CSV', { exact: true })).toBeVisible()
   await expect(dialog.locator('svg.lucide-file-spreadsheet')).toBeVisible()
   await expect(dialog.getByText('Ready', { exact: true })).toBeVisible()
   await expect(dialog.getByText('Uncategorized', { exact: true })).toHaveCount(0)
   const moveCategory = dialog.getByRole('combobox', { name: 'Move to category', exact: true })
-  await expect(moveCategory).toHaveCount(0)
+  await expect(moveCategory).toBeVisible()
   await page.evaluate(() => {
     const setDragImage = DataTransfer.prototype.setDragImage
     DataTransfer.prototype.setDragImage = function (image, x, y) {
@@ -1249,14 +1315,30 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(moveCategory).toHaveText('')
   await expect(moveCategory.locator('svg.lucide-folder-input')).toBeVisible()
   await expect(moveCategory.locator('svg')).toHaveCount(1)
+  const fileRow = fileName.locator('xpath=ancestor::*[@draggable="true"][1]')
+  const fileActions = fileRow.locator('[data-slot="attachment-row-actions"]')
+  await category.hover()
+  await expect(fileActions).toHaveCSS('opacity', '0', { timeout: 5000 })
+  const restingFileBackground = await fileRow.evaluate(
+    (row) => getComputedStyle(row).backgroundColor
+  )
+  await moveCategory.focus()
+  await expect(fileActions).toHaveCSS('opacity', '1')
+  await category.focus()
+  await expect(fileActions).toHaveCSS('opacity', '0')
   await fileName.hover()
+  await expect(fileActions).toHaveCSS('opacity', '1')
+  await expect(fileRow).not.toHaveCSS('background-color', restingFileBackground, { timeout: 5000 })
   await expect(moveCategory).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   await moveCategory.hover()
   await expect(moveCategory).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   await expect(moveCategory).toHaveCSS('border-top-width', '0px')
-  await expect(
-    dialog.getByRole('button', { name: 'Remove attachment measurements.csv' })
-  ).toHaveCSS('border-top-width', '0px')
+  const removeMeasurement = dialog.getByRole('button', {
+    name: 'Remove attachment measurements.csv'
+  })
+  await removeMeasurement.hover()
+  await expect(removeMeasurement).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await expect(removeMeasurement).toHaveCSS('border-top-width', '0px')
   await expect(categoryFiles).toHaveCSS('border-inline-start-width', '1px')
   await category.click()
   await expect(moveCategory).toBeHidden()
@@ -1282,19 +1364,39 @@ test('commits supplemental files and Markdown only after confirming the package 
   await moveCategory.click()
   await expect(selectedCategory).toBeVisible()
   await page.getByRole('option', { name: 'Uncategorized', exact: true }).click()
-  await expect(moveCategory).toHaveCount(0)
+  await expect(categoryFiles.getByTitle('measurements.csv', { exact: true })).toHaveCount(0)
   await expect(fileName).toBeVisible()
+  await moveCategory.click()
+  await expect(
+    categoryOptions.getByRole('option', { name: 'Uncategorized', exact: true, selected: true })
+  ).toBeFocused()
+  await categoryOptions.getByRole('option', { name: 'Measurements', exact: true }).click()
+  await expect(categoryFiles.getByTitle('measurements.csv', { exact: true })).toBeVisible()
+  await moveCategory.click()
+  await categoryOptions.getByRole('option', { name: 'Uncategorized', exact: true }).click()
+  await expect(categoryFiles.getByTitle('measurements.csv', { exact: true })).toHaveCount(0)
   await deleteCategory.click()
   await deleteCategoryConfirmation.getByRole('button', { name: 'Delete', exact: true }).click()
   await expect(category).toHaveCount(0)
-  await dialog.locator('input[type=file][multiple]').setInputFiles({
-    name: 'measurements.csv',
-    mimeType: 'text/csv',
-    buffer: Buffer.from('value\n43')
-  })
-  const conflicts = page.getByRole('dialog', { name: 'These files already exist' })
-  await conflicts.getByRole('combobox').selectOption('1')
-  await conflicts.getByRole('button', { name: 'Confirm' }).click()
+  await expect(moveCategory).toHaveCount(0)
+  await dialog.locator('input[type=file][multiple]').setInputFiles([
+    { name: 'measurements.csv', mimeType: 'text/csv', buffer: Buffer.from('value\n43') },
+    { name: 'renamed.csv', mimeType: 'text/csv', buffer: Buffer.from('value\n42') },
+    { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('first copy') },
+    { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('second copy') }
+  ])
+  const fileNotice = dialog.locator('[data-slot="attachment-upload-error"]')
+  const fileWarning = fileNotice.locator('[data-notice-level="warning"]')
+  await expect(fileWarning.getByRole('alert')).toHaveText(
+    'Skipped files already attached (measurements.csv, notes.txt, renamed.csv).'
+  )
+  await expect(fileWarning).toHaveClass(/\bbg-status-warning-surface\b/)
+  await expect(page.getByRole('dialog', { name: 'These files already exist' })).toHaveCount(0)
+  await expect(fileName).toHaveCount(1)
+  await expect(dialog.getByTitle('notes.txt', { exact: true })).toHaveCount(1)
+  await expect(dialog.getByTitle('renamed.csv', { exact: true })).toHaveCount(0)
+  await fileWarning.getByRole('button', { name: 'Dismiss error', exact: true }).click()
+  await expect(fileNotice).toHaveCSS('height', '0px')
   await expect(
     page.evaluate((projectId) => window.api.packageAttachments.list({ projectId }), projectId)
   ).resolves.toEqual([])
@@ -1330,7 +1432,11 @@ test('commits supplemental files and Markdown only after confirming the package 
     async (projectId) => (await window.api.packageAttachments.list({ projectId }))[0].index.files,
     projectId
   )
-  expect(files.map((f) => f.name).sort()).toEqual(['attachment.md', 'measurements.csv'])
+  expect(files.map((f) => f.name).sort()).toEqual([
+    'attachment.md',
+    'measurements.csv',
+    'notes.txt'
+  ])
   const note = await page.evaluate((ref) => window.api.packageAttachments.read(ref), {
     projectId,
     sessionId,
@@ -1342,7 +1448,13 @@ test('commits supplemental files and Markdown only after confirming the package 
     sessionId,
     attachmentId: files.find((f) => f.name === 'measurements.csv')!.id
   })
-  expect(data.content).toBe('value\n43')
+  expect(data.content).toBe('value\n42')
+  const newFile = await page.evaluate((ref) => window.api.packageAttachments.read(ref), {
+    projectId,
+    sessionId,
+    attachmentId: files.find((f) => f.name === 'notes.txt')!.id
+  })
+  expect(newFile.content).toBe('first copy')
 
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   const banner = page.getByRole('region', { name: 'Science package attachments', exact: true })
@@ -1371,7 +1483,7 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(noteFile).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   await noteFile.hover()
   await expect(noteFile).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
-  await expect(toggle).toHaveAccessibleDescription('2 files')
+  await expect(toggle).toHaveAccessibleDescription('3 files')
   await expect(banner.getByText('Uncategorized', { exact: true })).toHaveCount(0)
   const dataFile = banner.getByRole('button', { name: 'measurements.csv', exact: true })
   await expect(dataFile).toBeVisible()
@@ -1394,7 +1506,7 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(banner.getByText('Supplemental methods', { exact: true })).toHaveCount(0)
   await toggle.press('Space')
   await expect(toggle).toHaveAttribute('aria-expanded', 'false')
-  await expect(toggle).toHaveAccessibleDescription('2 files')
+  await expect(toggle).toHaveAccessibleDescription('3 files')
   await expect(attachmentDescription).toBeHidden()
   await expect(noteFile).toBeHidden()
   await toggle.click()
@@ -1443,7 +1555,7 @@ test('waits for native folder enumeration and keeps nested files in the highligh
   await expect(dialog.getByText('notes.txt', { exact: true })).toBeVisible()
   await dialog.getByRole('button', { name: 'New category', exact: true }).click()
   await page.getByRole('textbox', { name: 'Category', exact: true }).fill('Measurements')
-  await page.getByRole('button', { name: 'Create', exact: true }).click()
+  await dialog.getByRole('button', { name: 'Confirm', exact: true }).click()
   const category = dialog.getByRole('button', { name: 'Measurements', exact: true })
   const save = dialog.getByRole('button', { name: 'Choose save location…' })
   await expect(save).toBeEnabled()
@@ -1663,7 +1775,18 @@ test('validates local resources and exports selected session resources flat', as
         eventIds: [],
         createdAt: 1,
         updatedAt: 1
-      }
+      },
+      ...['boltz', 'alphafold2'].map((skillId, index) => ({
+        id: `loaded-${skillId}`,
+        kind: 'tool' as const,
+        title: `Loaded skill: ${skillId}`,
+        status: 'completed' as const,
+        promptMessageId: 'resource-prompt',
+        sortIndex: index + 1,
+        eventIds: [],
+        createdAt: 1,
+        updatedAt: 1
+      }))
     ],
     createdAt: 1,
     updatedAt: 1
@@ -1744,7 +1867,44 @@ test('validates local resources and exports selected session resources flat', as
   const filesPanelBounds = (await dialog.getByRole('tabpanel', { name: 'Files' }).boundingBox())!
   expect(filesPanelBounds.y).toBeCloseTo(tabListBounds.y + tabListBounds.height)
   await expect(filesTab).toHaveAccessibleDescription('0')
-  await expect(skillsTab).toHaveAccessibleDescription('0')
+  await expect(skillsTab).toHaveAccessibleDescription('2')
+  await page.emulateMedia({ colorScheme: 'light' })
+  await expect(page.locator('html')).not.toHaveClass(/\bdark\b/)
+  const filesPanel = dialog.getByRole('tabpanel', { name: 'Files', exact: true })
+  await filesPanel.locator('input[type=file][multiple]').setInputFiles({
+    name: 'row-reference.md',
+    mimeType: 'text/markdown',
+    buffer: Buffer.from('Example')
+  })
+  const referenceName = filesPanel.getByTitle('row-reference.md', { exact: true })
+  const referenceRow = referenceName.locator('xpath=ancestor::*[@draggable="true"][1]')
+  const rowHeight = (await referenceRow.boundingBox())!.height
+  const nameSize = await referenceName.evaluate((element) => getComputedStyle(element).fontSize)
+  await referenceRow.hover()
+  const hoverBackground = await referenceRow.evaluate(
+    (element) => getComputedStyle(element).backgroundColor
+  )
+  await referenceRow.getByRole('button', { name: 'Remove attachment row-reference.md' }).click()
+  await page
+    .getByRole('dialog', { name: 'Remove “row-reference.md”?' })
+    .getByRole('button', { name: 'Remove', exact: true })
+    .click()
+  await expect(filesTab).toHaveAccessibleDescription('0')
+  const expectSharedRowStyle = async (
+    row: Locator,
+    name: string,
+    firstMetadata: string,
+    dividers: number
+  ): Promise<void> => {
+    await expect(row.getByTitle(name, { exact: true })).toHaveCSS('font-size', nameSize)
+    const metadata = row.getByText(firstMetadata, { exact: true }).locator('..')
+    await expect(metadata).toHaveCSS('font-size', '11px', { timeout: 5000 })
+    await expect(metadata).toHaveCSS('column-gap', '3px')
+    await expect(metadata.locator(':scope > [aria-hidden="true"]')).toHaveCount(dividers)
+    expect((await row.boundingBox())!.height).toBeCloseTo(rowHeight)
+    await row.hover()
+    await expect(row).toHaveCSS('background-color', hoverBackground)
+  }
   for (const tab of await tabs.getByRole('tab').all()) {
     expect(await tab.evaluate((element) => element.getBoundingClientRect().height)).toBe(28)
     await expect(tab).toHaveCSS('align-items', 'baseline')
@@ -1779,9 +1939,21 @@ test('validates local resources and exports selected session resources flat', as
   await expect(tabs.getByRole('tab', { selected: true })).toHaveAccessibleName('Skills')
   await expect(skillsTab).toHaveCSS('font-weight', '500')
   await expect(skillsTab).toHaveCSS('border-bottom-width', '0px')
-  await expect(dialog.getByRole('tabpanel', { name: 'Skills' })).toContainText(
-    'No skills recorded in this session.'
+  const skills = dialog.getByRole('tabpanel', { name: 'Skills', exact: true })
+  const boltz = skills.getByRole('checkbox', { name: 'Boltz', exact: true })
+  await expectSharedRowStyle(
+    skills.getByRole('listitem').filter({
+      has: page.getByRole('checkbox', { name: 'Boltz', exact: true })
+    }),
+    'Boltz',
+    'Reference only',
+    1
   )
+  const alphaFold = skills.getByRole('checkbox', { name: 'AlphaFold2', exact: true })
+  await expect(boltz).toHaveAccessibleDescription('Reference only · From this session')
+  await alphaFold.uncheck()
+  await expect(alphaFold).toHaveAccessibleDescription('Reference only · From this session')
+  await alphaFold.check()
   const connectorsTab = dialog.getByRole('tab', { name: 'Connectors', exact: true })
   await expect(connectorsTab).toHaveAccessibleDescription('1')
   await connectorsTab.click()
@@ -1790,9 +1962,11 @@ test('validates local resources and exports selected session resources flat', as
   const pubmed = connectors.getByRole('checkbox', { name: /PubMed/i })
   const pubmedRow = connectors.getByRole('listitem').filter({ hasText: /PubMed/i })
   await expect(pubmed).toBeChecked()
-  expect(await pubmedRow.innerText()).toContain('Size unavailable · From this session')
   await connectorsTab.hover()
   const transparent = 'rgba(0, 0, 0, 0)'
+  const pubmedName = (await pubmed.getAttribute('aria-label'))!
+  await expectSharedRowStyle(pubmedRow, pubmedName, 'Reference only', 1)
+  await connectorsTab.hover()
   await expect(pubmedRow).toHaveCSS('background-color', transparent)
   await pubmedRow.hover()
   await expect(pubmedRow).not.toHaveCSS('background-color', transparent)
@@ -1806,14 +1980,58 @@ test('validates local resources and exports selected session resources flat', as
   await expect(pubmedRow).toHaveCSS('background-color', transparent)
   await pubmed.press('Space')
   await expect(pubmed).toBeChecked()
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const uploadError = dialog.locator('[data-slot="attachment-upload-error"]')
+  const uploadAlert = uploadError.getByRole('alert')
+  await connectors.locator('input[type=file]').setInputFiles({
+    name: 'invalid.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('wrong file type')
+  })
+  const connectorFormatError =
+    'This file does not meet the Connector format requirements. Choose another file and try again.'
+  await expect(uploadAlert).toHaveText(connectorFormatError)
+  await expect(uploadError).toHaveCSS('transition-duration', '0.15s')
+  const distanceFromTabs = await uploadError.evaluate(
+    (notice) =>
+      notice.getBoundingClientRect().top -
+      notice.previousElementSibling!.getBoundingClientRect().bottom
+  )
+  expect(distanceFromTabs).toBeCloseTo(0)
+  await expect
+    .poll(() => uploadError.evaluate((notice) => notice.getBoundingClientRect().height))
+    .toBeGreaterThan(0)
+  await uploadError.getByRole('button', { name: 'Dismiss error', exact: true }).click()
+  await expect(uploadAlert).toBeHidden()
+  await expect(uploadError).toHaveCSS('height', '0px')
+  await expect(connectorsTab).toBeFocused()
   await connectors.locator('input[type=file]').setInputFiles({
     name: 'invalid.json',
     mimeType: 'application/json',
     buffer: Buffer.from('{')
   })
-  await expect(dialog.getByRole('alert')).toContainText(/JSON/i)
+  const invalidJson =
+    'This file is not valid JSON. Correct it or choose another Connector configuration.'
+  await expect(uploadAlert).toHaveText(invalidJson)
+  const details = uploadError.locator('details')
+  await expect(details.locator('pre')).toBeHidden()
+  await details.locator('summary').click()
+  await expect(details.locator('pre')).toContainText('CONNECTOR_JSON_INVALID')
+  await expect(details.locator('pre')).toContainText('The selected file is not valid JSON.')
+  await skillsTab.click()
+  await expect(uploadAlert).toBeHidden()
+  await connectorsTab.click()
+  await expect(uploadAlert).toHaveText(invalidJson)
   await expect(connectors.getByRole('checkbox')).toHaveCount(1)
   await connectors.locator('input[type=file]').setInputFiles({
+    name: 'incomplete.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from('{}')
+  })
+  await expect(uploadAlert).toHaveText(
+    'This JSON does not describe a usable Connector. Choose a Connector configuration and try again.'
+  )
+  const connectorFile = {
     name: 'fixture-connector.json',
     mimeType: 'application/json',
     buffer: Buffer.from(
@@ -1828,10 +2046,62 @@ test('validates local resources and exports selected session resources flat', as
         }
       })
     )
-  })
+  }
+  await connectors.locator('input[type=file]').setInputFiles(connectorFile)
   const uploadedConnectorName = 'fixture-connector, fixture-other'
   await expect(connectors.getByRole('checkbox', { name: uploadedConnectorName })).toBeChecked()
+  await expect(uploadAlert).toBeHidden()
   await expect(connectorsTab).toHaveAccessibleDescription('2')
+  type ResourceUpload = { name: string; mimeType: string; buffer: Buffer }
+  const expectDuplicateSkipped = async (
+    panel: Locator,
+    name: string,
+    file: ResourceUpload
+  ): Promise<void> => {
+    await panel.locator('input[type=file]').setInputFiles({
+      ...file,
+      name: `duplicate-${file.name}`
+    })
+    await expect(uploadAlert).toContainText(`Skipped ${name} because it is already attached.`, {
+      timeout: 5000
+    })
+    await expect(uploadError.locator('[data-notice-level="warning"]')).toBeVisible()
+    await expect(panel.getByRole('checkbox', { name, exact: true })).toHaveCount(1)
+    await uploadError.getByRole('button', { name: 'Dismiss error', exact: true }).click()
+    await expect(uploadAlert).toBeHidden()
+  }
+  await expectDuplicateSkipped(connectors, uploadedConnectorName, connectorFile)
+  await expectDuplicateSkipped(connectors, uploadedConnectorName, {
+    ...connectorFile,
+    buffer: Buffer.from(connectorFile.buffer.toString().replace('fixture.js', 'alternate.js'))
+  })
+  const removeLocalResource = async (panel: Locator, name: string): Promise<void> => {
+    const checkbox = panel.getByRole('checkbox', { name, exact: true })
+    const remove = panel.getByRole('button', { name: `Remove ${name}`, exact: true })
+    const actions = panel
+      .getByRole('listitem')
+      .filter({ has: page.getByRole('checkbox', { name, exact: true }) })
+      .locator('[data-slot="attachment-row-actions"]')
+    await panel.getByRole('button', { name: 'Upload local file', exact: true }).hover()
+    await expect(actions).toHaveCSS('opacity', '0')
+    await checkbox.hover()
+    await expect(actions).toHaveCSS('opacity', '1')
+    await remove.hover()
+    await expect(remove).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    await expect(remove.locator('svg.lucide-trash-2')).toBeVisible({ timeout: 5000 })
+    const confirmation = page.getByRole('dialog', { name: `Remove “${name}”?`, exact: true })
+    await remove.click()
+    await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(confirmation).toBeHidden()
+    await expect(checkbox).toBeChecked()
+    await remove.click()
+    await confirmation.getByRole('button', { name: 'Remove', exact: true }).click()
+    await expect(checkbox).toHaveCount(0)
+  }
+  await removeLocalResource(connectors, uploadedConnectorName)
+  await expect(pubmed).toHaveAccessibleDescription('Reference only · From this session')
+  await connectors.locator('input[type=file]').setInputFiles(connectorFile)
+  await expect(connectors.getByRole('checkbox', { name: uploadedConnectorName })).toBeChecked()
 
   await dialog.getByRole('tab', { name: 'Specialists', exact: true }).click()
   const specialists = dialog.getByRole('tabpanel', { name: 'Specialists', exact: true })
@@ -1846,9 +2116,26 @@ test('validates local resources and exports selected session resources flat', as
     mimeType: 'application/zip',
     buffer: Buffer.from('invalid ZIP')
   })
-  await expect(dialog.getByRole('alert')).toContainText(/ZIP/i)
+  await expect(uploadAlert).toHaveText(
+    'This ZIP could not be opened. Create it again or choose another ZIP.'
+  )
+  const noticeSurface = uploadError.locator('[data-notice-level="error"]')
+  await expect(noticeSurface).toHaveAttribute('data-notice-inline', 'true')
+  await expect(noticeSurface).toHaveClass(/\bbg-status-failure-surface\b/)
+  await expect(noticeSurface.locator('details pre')).toBeHidden()
+  await expect(noticeSurface).toHaveCSS('border-top-width', '0px')
   await expect(specialists.getByRole('checkbox')).toHaveCount(0)
-  const specialistArchive = buildDeterministicSpecialistZip({
+  await specialists.locator('input[type=file]').setInputFiles({
+    name: 'incomplete.zip',
+    mimeType: 'application/zip',
+    buffer: Buffer.from(
+      buildDeterministicSpecialistZip({ 'README.txt': Buffer.from('No Specialist') })
+    )
+  })
+  await expect(uploadAlert).toHaveText(
+    'This ZIP does not contain a complete Specialist package. Export it again from Specialists and retry.'
+  )
+  const specialistEntries = {
     'manifest.json': Buffer.from(
       JSON.stringify({
         schema_version: 1,
@@ -1869,44 +2156,124 @@ test('validates local resources and exports selected session resources flat', as
     'skills/omit-methods/SKILL.md': Buffer.from(
       '---\nname: omit-methods\ndescription: Embedded Specialist skill\n---\nUse the Specialist method.'
     )
-  })
-  await specialists.locator('input[type=file]').setInputFiles({
+  }
+  const specialistArchive = buildDeterministicSpecialistZip(specialistEntries)
+  const specialistFile = {
     name: 'fixture-specialist.zip',
     mimeType: 'application/zip',
     buffer: Buffer.from(specialistArchive)
-  })
+  }
+  await specialists.locator('input[type=file]').setInputFiles(specialistFile)
   const specialist = specialists.getByRole('checkbox', { name: 'Package UI fixture' })
   await expect(specialist).toBeChecked()
-  await specialists.getByRole('button', { name: 'Remove Package UI fixture' }).click()
-  await expect(specialist).toHaveCount(0)
-  await specialists.locator('input[type=file]').setInputFiles({
-    name: 'fixture-specialist.zip',
-    mimeType: 'application/zip',
-    buffer: Buffer.from(specialistArchive)
+  await expectSharedRowStyle(
+    specialists.getByRole('listitem').filter({
+      has: page.getByRole('checkbox', { name: 'Package UI fixture', exact: true })
+    }),
+    'Package UI fixture',
+    formatPackageBytes(specialistArchive.byteLength),
+    2
+  )
+  const repackedSpecialist = {
+    ...specialistFile,
+    buffer: Buffer.from(
+      buildDeterministicSpecialistZip(
+        Object.fromEntries(
+          Object.entries(specialistEntries).map(([path, bytes]) => [`repacked/${path}`, bytes])
+        )
+      )
+    )
+  }
+  expect(repackedSpecialist.buffer).not.toEqual(specialistFile.buffer)
+  await expectDuplicateSkipped(specialists, 'Package UI fixture', repackedSpecialist)
+  await expectDuplicateSkipped(specialists, 'Package UI fixture', {
+    ...specialistFile,
+    buffer: Buffer.from(
+      buildDeterministicSpecialistZip({
+        ...specialistEntries,
+        'specialist.json': Buffer.from(
+          specialistEntries['specialist.json'].toString().replace('completeness', 'accuracy')
+        )
+      })
+    )
   })
+  await removeLocalResource(specialists, 'Package UI fixture')
+  await specialists.locator('input[type=file]').setInputFiles(specialistFile)
   await expect(specialist).toBeChecked()
   await dialog.getByRole('tab', { name: 'Skills', exact: true }).click()
-  const skills = dialog.getByRole('tabpanel', { name: 'Skills', exact: true })
   const skillSource = (name: string): Buffer =>
     Buffer.from(`---\nname: ${name}\ndescription: Local attachment fixture\n---\n# Methods\n`)
+  const skillFile = (name: string): ResourceUpload => ({
+    name: `${name}.md`,
+    mimeType: 'text/markdown',
+    buffer: skillSource(name)
+  })
+  const skillArchiveFile = (wrapped: boolean, method = 'Supplemental method.'): ResourceUpload => {
+    const prefix = wrapped ? 'repacked-skill/' : ''
+    return {
+      name: 'package-methods.zip',
+      mimeType: 'application/zip',
+      buffer: Buffer.from(
+        buildDeterministicSpecialistZip({
+          [`${prefix}SKILL.md`]: skillSource('package-methods'),
+          [`${prefix}references/method.txt`]: Buffer.from(method)
+        })
+      )
+    }
+  }
   await skills.locator('input[type=file]').setInputFiles({
     name: 'invalid.md',
     mimeType: 'text/markdown',
     buffer: Buffer.from('# No frontmatter')
   })
-  await expect(dialog.getByRole('alert')).toContainText(/frontmatter/i)
-  await expect(skills.getByRole('checkbox')).toHaveCount(0)
-  for (const name of ['package-methods', 'omit-methods']) {
-    await skills.locator('input[type=file]').setInputFiles({
-      name: `${name}.md`,
-      mimeType: 'text/markdown',
-      buffer: skillSource(name)
-    })
+  await expect(uploadAlert).toHaveText(
+    'SKILL.md is missing a Skill name. Add a name or choose another file.'
+  )
+  await uploadError.getByRole('button', { name: 'Dismiss error', exact: true }).click()
+  await expect(uploadAlert).toBeHidden()
+  await skills.locator('input[type=file]').setInputFiles({
+    name: 'invalid.zip',
+    mimeType: 'application/zip',
+    buffer: Buffer.from('invalid Skill archive')
+  })
+  await expect(uploadAlert).toHaveText(
+    'This ZIP could not be opened. Create it again or choose another ZIP.'
+  )
+  await skills.locator('input[type=file]').setInputFiles({
+    name: 'no-skill.zip',
+    mimeType: 'application/zip',
+    buffer: Buffer.from(buildDeterministicSpecialistZip({ 'README.txt': Buffer.from('No Skill') }))
+  })
+  await expect(uploadAlert).toHaveText(
+    'This ZIP does not contain a Skill. Choose a ZIP containing a SKILL.md file.'
+  )
+  await expect(details.locator('pre')).toBeHidden()
+  await details.locator('summary').click()
+  await expect(details.locator('pre')).toHaveText('SKILL_NOT_FOUND\nNo Skills found in the bundle.')
+  await expect(skills.getByRole('checkbox')).toHaveCount(2)
+  const skillArchive = skillArchiveFile(false)
+  const repackedSkill = skillArchiveFile(true)
+  expect(repackedSkill.buffer).not.toEqual(skillArchive.buffer)
+  const uploadedSkills = [
+    { name: 'package-methods', file: skillArchive, format: 'ZIP' },
+    { name: 'omit-methods', file: skillFile('omit-methods'), format: 'MD' }
+  ]
+  for (const { name, file, format } of uploadedSkills) {
+    await skills.locator('input[type=file]').setInputFiles(file)
     await expect(skills.getByRole('checkbox', { name })).toBeChecked()
     await expect(skills.getByRole('checkbox', { name })).toHaveAccessibleDescription(
-      `${formatPackageBytes(skillSource(name).byteLength)} · MD · Local upload`
+      `${formatPackageBytes(file.buffer.byteLength)} · ${format} · Local upload`
     )
   }
+  await expectDuplicateSkipped(skills, 'package-methods', repackedSkill)
+  await expectDuplicateSkipped(
+    skills,
+    'package-methods',
+    skillArchiveFile(false, 'Updated method.')
+  )
+  await expectDuplicateSkipped(skills, 'omit-methods', skillFile('omit-methods'))
+  await removeLocalResource(skills, 'omit-methods')
+  await skills.locator('input[type=file]').setInputFiles(skillFile('omit-methods'))
   await skills.getByRole('checkbox', { name: 'omit-methods' }).uncheck()
   await dialog.getByRole('button', { name: 'Choose save location…' }).click()
   await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible({
@@ -1920,17 +2287,19 @@ test('validates local resources and exports selected session resources flat', as
     'attachment.json',
     'fixture-connector.json',
     'fixture-specialist.zip',
-    'package-methods.md'
+    'package-methods.zip'
   ])
   const index = JSON.parse(await readFile(join(attachment, 'attachment.json'), 'utf8'))
   expect(index.resourceReferences).toEqual([
+    { kind: 'skill', id: 'boltz', name: 'Boltz' },
+    { kind: 'skill', id: 'alphafold2', name: 'AlphaFold2' },
     expect.objectContaining({ kind: 'connector', id: 'pubmed' })
   ])
   expect(index.files).toHaveLength(3)
   expect(index.files).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
-        name: 'package-methods.md',
+        name: 'package-methods.zip',
         resource: expect.objectContaining({ kind: 'skill', name: 'package-methods' })
       }),
       expect.objectContaining({
@@ -1943,9 +2312,7 @@ test('validates local resources and exports selected session resources flat', as
       })
     ])
   )
-  expect(await readFile(join(attachment, 'package-methods.md'))).toEqual(
-    skillSource('package-methods')
-  )
+  expect(await readFile(join(attachment, 'package-methods.zip'))).toEqual(skillArchive.buffer)
   const connectorContents = await readFile(join(attachment, 'fixture-connector.json'), 'utf8')
   expect(connectorContents).toContain('${FIXTURE_TOKEN}')
   expect(connectorContents).not.toContain('synthetic-fixture-value')
@@ -1971,7 +2338,7 @@ test('validates local resources and exports selected session resources flat', as
     'fixture-connector.json',
     'fixture-specialist.zip',
     'omit-methods.md',
-    'package-methods.md'
+    'package-methods.zip'
   ])
   const beginExport = async (): Promise<void> => {
     await page.evaluate(
@@ -1991,6 +2358,20 @@ test('validates local resources and exports selected session resources flat', as
   expect(await listSaved()).toEqual(firstSaved)
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
 
+  const indexPath = join(
+    await app.isolatedDataRoot(),
+    'uploads',
+    'attachment',
+    projectId,
+    sessionId,
+    'attachment.json'
+  )
+  const legacyIndex = JSON.parse(await readFile(indexPath, 'utf8')) as PackageAttachmentIndex
+  const savedSkillArchive = legacyIndex.files.find((file) => file.name === 'package-methods.zip')!
+  expect(savedSkillArchive.resourceContentSha256).toMatch(/^[a-f0-9]{64}$/)
+  delete savedSkillArchive.resourceContentSha256
+  await writeFile(indexPath, JSON.stringify(legacyIndex))
+
   await app.configureSessionPackageDialogs()
   await beginExport()
   await connectorsTab.click()
@@ -2004,12 +2385,15 @@ test('validates local resources and exports selected session resources flat', as
   await expect(specialist).toHaveAccessibleDescription(
     `${formatPackageBytes(specialistArchive.byteLength)} · ZIP · Local upload`
   )
+  await expectDuplicateSkipped(specialists, 'Package UI fixture', repackedSpecialist)
   await dialog.getByRole('tab', { name: 'Skills', exact: true }).click()
   const savedSkill = skills.getByRole('checkbox', { name: 'omit-methods' })
   await expect(savedSkill).toBeChecked()
   await expect(savedSkill).toHaveAccessibleDescription(
     `${formatPackageBytes(skillSource('omit-methods').byteLength)} · MD · Local upload`
   )
+  await expectDuplicateSkipped(skills, 'omit-methods', skillFile('omit-methods'))
+  await expectDuplicateSkipped(skills, 'package-methods', repackedSkill)
   await savedSkill.uncheck()
   await dialog.getByRole('button', { name: 'Choose save location…' }).click()
   await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
@@ -2021,7 +2405,7 @@ test('validates local resources and exports selected session resources flat', as
   expect(await readFile(join(repeated, 'attachment', 'fixture-specialist.zip'))).toEqual(
     Buffer.from(specialistArchive)
   )
-  expect(await listSaved()).toEqual(firstSaved)
+  expect(await listSaved()).toEqual(legacyIndex.files)
 
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await page.evaluate((projectId) => {
@@ -2031,7 +2415,7 @@ test('validates local resources and exports selected session resources flat', as
   await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
   const banner = page.getByRole('region', { name: 'Science package attachments', exact: true })
   const bannerToggle = banner.getByRole('button', { name: 'Science package attachments' })
-  await expect(bannerToggle).toHaveAccessibleDescription('4 resources')
+  await expect(bannerToggle).toHaveAccessibleDescription('6 resources')
   await page.mouse.move(0, 0)
   const bannerSurface = banner.locator(':scope > div')
   const restingFill = await bannerSurface.evaluate(

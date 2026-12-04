@@ -594,31 +594,102 @@ export class SessionPackageDesktop {
         })
       })
     }
-    if (request.action === 'inspect-attachment-resource') {
+    if (
+      request.action === 'inspect-attachment-resource' ||
+      request.action === 'inspect-attachment-upload'
+    ) {
       const snapshot = this.operations.snapshot
       const resources = this.options.service.options.resources
+      const { operationId, kind, pendingId } = request
       if (
-        snapshot?.id !== request.operationId ||
+        snapshot?.id !== operationId ||
         snapshot.kind !== 'export' ||
         snapshot.state !== 'awaiting-selection' ||
         !snapshot.summary?.packageAttachments ||
         snapshot.summary.packageAttachments.readOnly ||
-        !resources
+        (kind !== 'file' && !resources)
       )
         throw new Error('Package attachment selection is unavailable.')
-      return resources.inspect(request.operationId, request.kind, request.pendingId).then(
-        (packageResourceUpload) => ({
-          ...snapshot,
+      return (async () => {
+        const file = kind === 'file' ? await pendingPackageAttachment(operationId, pendingId) : null
+        const inspection =
+          kind === 'file' ? undefined : await resources?.inspect(operationId, kind, pendingId)
+        const packageResourceProblem = inspection && 'code' in inspection ? inspection : undefined
+        const packageResourceUpload = inspection && 'sha256' in inspection ? inspection : undefined
+        const current = this.operations.snapshot
+        if (current?.id !== operationId || current.state !== 'awaiting-selection') {
+          throw new Error('Package attachment selection is unavailable.')
+        }
+        const draft = current.packageAttachmentDraft
+        const draftFiles = draft?.files ?? []
+        const inactive = new Set(
+          draftFiles.filter((row) => row.deleted || row.pendingId).map((row) => row.id)
+        )
+        const saved = (current.summary?.packageAttachments?.index?.files ?? []).filter(
+          (row) => !inactive.has(row.id)
+        )
+        let packageAttachmentDuplicate: string | undefined
+        if (file) {
+          const regularName = (name: string): string =>
+            packageAttachmentKey(safePackageAttachmentName(name))
+          const name = regularName(file.originalName)
+          const sameFile = (originalName: string, checksum?: string): boolean => {
+            const otherName = regularName(originalName)
+            return (
+              otherName !== 'attachment.md' &&
+              (otherName === name || (file.checksum !== undefined && file.checksum === checksum))
+            )
+          }
+          const pending = await Promise.all(
+            draftFiles.flatMap((row) =>
+              !row.deleted && row.pendingId
+                ? [pendingPackageAttachment(operationId, row.pendingId)]
+                : []
+            )
+          )
+          if (
+            saved.some((row) => !row.resource && sameFile(row.originalName, row.sha256)) ||
+            pending.some((row) => sameFile(row.originalName, row.checksum))
+          )
+            packageAttachmentDuplicate = file.originalName
+        } else if (packageResourceUpload) {
+          const { name, sha256, contentSha256 } = packageResourceUpload
+          const normalizedName = packageAttachmentKey(name)
+          const matches = (otherName: string, digest?: string, contentDigest?: string): boolean =>
+            packageAttachmentKey(otherName) === normalizedName ||
+            digest === sha256 ||
+            (contentSha256 !== undefined && contentDigest === contentSha256)
+          if (
+            draft?.resourceUploads?.some(
+              (upload) =>
+                upload.kind === kind && matches(upload.name, upload.sha256, upload.contentSha256)
+            ) ||
+            saved.some(
+              (row) =>
+                row.resource?.kind === kind &&
+                matches(row.resource.name, row.sha256, row.resourceContentSha256)
+            )
+          )
+            packageAttachmentDuplicate = name
+        }
+        if (packageAttachmentDuplicate || packageResourceProblem) {
+          await discardPackageAttachmentTransfers(operationId, [pendingId])
+        }
+        return {
+          ...current,
           summary: undefined,
           files: undefined,
           packageAttachmentDraft: undefined,
-          packageResourceUpload
-        }),
-        async (error: unknown) => {
-          await discardPackageAttachmentTransfers(request.operationId, [request.pendingId])
-          throw error
+          ...(packageAttachmentDuplicate
+            ? { packageAttachmentDuplicate }
+            : packageResourceProblem
+              ? { packageResourceProblem, packageResourceInvalidFormat: true as const }
+              : { packageResourceUpload })
         }
-      )
+      })().catch(async (error: unknown) => {
+        await discardPackageAttachmentTransfers(operationId, [pendingId])
+        throw error
+      })
     }
     if (request.action === 'read-attachment-note-page') {
       const snapshot = this.operations.snapshot

@@ -1,7 +1,13 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
+import { redactSensitiveText } from '@aipoch/diagnostics'
 import { parseSkillDocument } from '@aipoch/skills/document'
-import type { SpecialistPackageService } from '@aipoch/specialists/node'
+import { InvalidSkillZipError } from '@aipoch/skills/sources'
+import {
+  normalizeSpecialistArchiveFiles,
+  scanSpecialistArchive,
+  type SpecialistPackageService
+} from '@aipoch/specialists/node'
 import {
   PACKAGE_ATTACHMENT_LIMIT,
   isLocalPackageResourceId,
@@ -9,7 +15,9 @@ import {
   type PackageAttachmentDraft,
   type PackageAttachmentIndex,
   type PackageResource,
+  type PackageResourceCandidate,
   type PackageResourceKind,
+  type PackageResourceProblem,
   type PackageResourceUpload
 } from '../../shared/package-attachment'
 import type { PersistedChatSession } from '../../shared/session-persistence'
@@ -22,17 +30,43 @@ import type { SettingsService } from '../settings/service'
 import { pendingPackageAttachment } from '../uploads/package-attachment-pending'
 import type { PreparedPackageResource } from './package-attachment-store'
 
-type Archive = { fileName: string; bytes: Uint8Array }
+type Archive = NonNullable<PreparedPackageResource['archive']>
 type CatalogResource = PackageResource & {
   aliases: string[]
   archive?: () => Promise<Archive | null>
 }
 type PreparedResourceFile = PackageResource & Archive
+class PackageResourceValidationError extends Error {
+  constructor(
+    readonly code: PackageResourceProblem['code'],
+    message: string
+  ) {
+    super(message)
+  }
+}
+
+const resourceDiagnosticCodes: Partial<Record<string, PackageResourceProblem['code']>> = {
+  'connector-template.invalid-json': 'CONNECTOR_JSON_INVALID',
+  'package.archive-invalid': 'ZIP_UNREADABLE',
+  'package.archive-layout-invalid': 'SPECIALIST_PACKAGE_INCOMPLETE',
+  'package.required-file-missing': 'SPECIALIST_PACKAGE_INCOMPLETE'
+}
 const resourceFromCatalog = ({ kind, id, name }: CatalogResource): PackageResource => ({
   kind,
   id,
   name: (name.trim() || id).slice(0, 512)
 })
+
+function specialistArchiveContentSha256(bytes: Uint8Array): string | undefined {
+  const archive = scanSpecialistArchive(bytes)
+  const files = archive.files && normalizeSpecialistArchiveFiles(archive.files)
+  if (!files) return undefined
+  const entries = files.map(({ path, bytes }) => [
+    path,
+    createHash('sha256').update(bytes).digest('hex')
+  ])
+  return createHash('sha256').update(JSON.stringify(entries)).digest('hex')
+}
 
 export function legacySpecialistResources(index: PackageAttachmentIndex | null): PackageResource[] {
   return (index?.files ?? []).flatMap(({ resource, wholeSpecialistPackage }) =>
@@ -172,11 +206,11 @@ export class SessionPackageResources {
     ]
   }
 
-  async list(session: PersistedChatSession): Promise<PackageResource[]> {
+  async list(session: PersistedChatSession): Promise<PackageResourceCandidate[]> {
     const used = sessionPackageResourceEvidence(session)
     if (!Object.values(used).some((ids) => ids.size)) return []
     const catalog = await this.catalog()
-    const matches = new Map<string, PackageResource>()
+    const matches = new Map<string, CatalogResource>()
     for (const kind of ['skill', 'connector', 'specialist'] as const) {
       const candidates = catalog.filter((resource) => resource.kind === kind)
       const connectorNames =
@@ -193,30 +227,53 @@ export class SessionPackageResources {
         const exact = candidates.find((resource) => resource.id === identity)
         const aliases = candidates.filter((resource) => resource.aliases.includes(identity))
         const resource = exact ?? (aliases.length === 1 ? aliases[0] : undefined)
-        if (resource) matches.set(packageResourceKey(resource), resourceFromCatalog(resource))
+        if (resource) matches.set(packageResourceKey(resource), resource)
       }
       if (kind === 'connector') {
         for (const connector of candidates) {
           if (connector.aliases.some((name) => used.skill.has(customConnectorSkillName(name))))
-            matches.set(packageResourceKey(connector), resourceFromCatalog(connector))
+            matches.set(packageResourceKey(connector), connector)
         }
       }
     }
-    return [...matches.values()].slice(0, 2 * PACKAGE_ATTACHMENT_LIMIT)
+    return [...matches.values()]
+      .slice(0, 2 * PACKAGE_ATTACHMENT_LIMIT)
+      .map((resource): PackageResourceCandidate => ({
+        ...resourceFromCatalog(resource),
+        ...(resource.archive
+          ? { archiveFormat: resource.kind === 'connector' ? 'JSON' : 'ZIP' }
+          : { referenceOnly: true })
+      }))
   }
 
   async inspect(
     operationId: string,
     kind: PackageResourceKind,
     pendingId: string
-  ): Promise<PackageResourceUpload> {
-    const result = await this.validateUpload(operationId, kind, pendingId)
+  ): Promise<(PackageResourceUpload & { sha256: string }) | PackageResourceProblem> {
+    let result
+    try {
+      result = await this.validateUpload(operationId, kind, pendingId)
+    } catch (error) {
+      if (
+        error instanceof PackageResourceValidationError ||
+        error instanceof InvalidSkillZipError
+      ) {
+        return {
+          code: error instanceof InvalidSkillZipError ? 'ZIP_UNREADABLE' : error.code,
+          technicalInfo: redactSensitiveText(error.message).slice(0, 2048)
+        }
+      }
+      throw error
+    }
     return {
       kind,
       pendingId,
       id: result.id,
       name: result.name,
       size: result.bytes.byteLength,
+      sha256: createHash('sha256').update(result.bytes).digest('hex'),
+      ...(result.contentSha256 ? { contentSha256: result.contentSha256 } : {}),
       fileName: result.fileName
     }
   }
@@ -230,8 +287,16 @@ export class SessionPackageResources {
     const extension = upload.originalName.toLowerCase().split('.').at(-1)
     const markdown = extension === 'md' || extension === 'markdown'
     const limit = packageResourceInputLimit(kind, upload.originalName)
-    if (limit === undefined) throw new Error('This file format is not supported for this resource.')
-    if (upload.size > limit) throw new Error('The selected resource file is too large.')
+    if (limit === undefined)
+      throw new PackageResourceValidationError(
+        'RESOURCE_TYPE_UNSUPPORTED',
+        'This file format is not supported for this resource.'
+      )
+    if (upload.size > limit)
+      throw new PackageResourceValidationError(
+        'RESOURCE_TOO_LARGE',
+        `Selected file size ${upload.size} bytes exceeds the ${limit}-byte limit.`
+      )
     const bytes = await readFile(upload.path)
     if (
       bytes.byteLength !== upload.size ||
@@ -241,14 +306,13 @@ export class SessionPackageResources {
     const item = { kind, id: `local-${pendingId}`, fileName: upload.originalName, bytes }
     if (kind === 'connector') {
       const preview = parseConnectorTemplate(bytes.toString('utf8'))
-      if (
-        !preview.ready ||
-        !preview.definition ||
-        preview.diagnostics.some((entry) => entry.severity === 'error')
-      )
-        throw new Error(
-          preview.diagnostics.find((entry) => entry.severity === 'error')?.message ??
-            'Could not validate the configuration.'
+      const diagnostic = preview.diagnostics.find((entry) => entry.severity === 'error')
+      if (!preview.ready || !preview.definition || diagnostic)
+        throw new PackageResourceValidationError(
+          resourceDiagnosticCodes[diagnostic?.code ?? ''] ?? 'CONNECTOR_CONFIG_INVALID',
+          diagnostic
+            ? `${diagnostic.code}: ${diagnostic.message}`
+            : 'Could not validate the configuration.'
         )
       const definitions = preview.definitions ?? [preview.definition]
       // Re-encode the validated model so original environment and header values never travel.
@@ -276,23 +340,42 @@ export class SessionPackageResources {
     }
     if (kind === 'specialist') {
       const preview = await this.specialistPackages().validateAttachment(bytes)
-      if (!preview.summary || preview.diagnostics.some((entry) => entry.severity === 'error'))
-        throw new Error(
-          preview.diagnostics.find((entry) => entry.severity === 'error')?.message ??
-            'Invalid Specialist package.'
+      const diagnostic = preview.diagnostics.find((entry) => entry.severity === 'error')
+      if (!preview.summary || diagnostic)
+        throw new PackageResourceValidationError(
+          resourceDiagnosticCodes[diagnostic?.code ?? ''] ?? 'RESOURCE_FORMAT_INVALID',
+          diagnostic ? `${diagnostic.code}: ${diagnostic.message}` : 'Invalid Specialist package.'
         )
-      return { ...item, name: preview.summary.name.slice(0, 512) }
+      return {
+        ...item,
+        name: preview.summary.name.slice(0, 512),
+        contentSha256: specialistArchiveContentSha256(bytes)
+      }
     }
     if (markdown) {
       const skill = parseSkillDocument(bytes.toString('utf8'))
-      if (!skill.name?.trim()) throw new Error('SKILL.md needs a name in its YAML frontmatter.')
+      if (!skill.name?.trim())
+        throw new PackageResourceValidationError(
+          'SKILL_NAME_MISSING',
+          'SKILL.md needs a name in its YAML frontmatter.'
+        )
       return { ...item, name: skill.name.trim().slice(0, 512) }
     }
-    const { previews, skipped } = await this.settings.previewSkillArchive(bytes)
-    if (!previews.length || skipped.length)
-      throw new Error(skipped[0]?.reason ?? 'No Skills found in the bundle.')
+    const { previews, skipped, contentSha256 } = await this.settings.previewSkillArchive(bytes)
+    if (!previews.length || skipped.length) {
+      const reason = skipped[0]?.reason
+      const hasNoSkill = !previews.length && (!reason || reason === 'no SKILL.md found')
+      const code =
+        reason === 'SKILL.md has no name'
+          ? 'SKILL_NAME_MISSING'
+          : hasNoSkill
+            ? 'SKILL_NOT_FOUND'
+            : 'RESOURCE_FORMAT_INVALID'
+      throw new PackageResourceValidationError(code, reason ?? 'No Skills found in the bundle.')
+    }
     return {
       ...item,
+      contentSha256,
       name: previews
         .map((skill) => skill.name)
         .join(', ')
@@ -328,7 +411,8 @@ export class SessionPackageResources {
       (selected.length ? await this.catalog() : []).map((item) => [packageResourceKey(item), item])
     )
     // Stream resource archives into the attachment transaction one at a time.
-    for (const [key, resource] of selected) {
+    for (const [key, { kind, id, name }] of selected) {
+      const resource = { kind, id, name }
       signal.throwIfAborted()
       const entry = catalog.get(key)
       if (!entry)
@@ -348,13 +432,13 @@ export class SessionPackageResources {
     for (const upload of draft.resourceUploads ?? []) {
       signal.throwIfAborted()
       if (known.has(packageResourceKey(upload))) continue
-      const { fileName, bytes, ...resource } = await this.validateUpload(
+      const { fileName, bytes, contentSha256, ...resource } = await this.validateUpload(
         operationId,
         upload.kind,
         upload.pendingId
       )
       signal.throwIfAborted()
-      yield { ...resource, archive: { fileName, bytes } }
+      yield { ...resource, archive: { fileName, bytes, contentSha256 } }
     }
   }
 }

@@ -3,7 +3,9 @@ import {
   packageAttachmentDraftSchema,
   packageNotePageSchema,
   packageResourceKindSchema,
+  packageResourceProblemSchema,
   packageResourceUploadSchema,
+  type PackageResourceProblem,
   type PackageResourceUpload,
   type PackageNotePage,
   packageAttachmentSelectionSchema,
@@ -258,6 +260,9 @@ export type PackageOperationSnapshot = {
   kind: 'export' | 'import' | 'fork'
   packageNotePage?: PackageNotePage
   packageResourceUpload?: PackageResourceUpload
+  packageResourceInvalidFormat?: true
+  packageResourceProblem?: PackageResourceProblem
+  packageAttachmentDuplicate?: string
   packageAttachmentDraft?: PackageAttachmentDraft
   session?: SessionPackageRequest
   sessionTitle?: string
@@ -302,6 +307,12 @@ export const packageOperationRequestSchema = z
       action: z.literal('inspect-attachment-resource'),
       operationId: identity,
       kind: packageResourceKindSchema,
+      pendingId: z.uuid()
+    }),
+    z.strictObject({
+      action: z.literal('inspect-attachment-upload'),
+      operationId: identity,
+      kind: packageResourceKindSchema.or(z.literal('file')),
       pendingId: z.uuid()
     }),
     z.strictObject({
@@ -559,6 +570,9 @@ const packageOperationSnapshotSchema: z.ZodType<PackageOperationSnapshot> = z
     kind: z.enum(['export', 'import', 'fork']),
     packageNotePage: packageNotePageSchema.optional(),
     packageResourceUpload: packageResourceUploadSchema.optional(),
+    packageResourceInvalidFormat: z.literal(true).optional(),
+    packageResourceProblem: packageResourceProblemSchema.optional(),
+    packageAttachmentDuplicate: z.string().min(1).max(512).optional(),
     packageAttachmentDraft: packageAttachmentDraftSchema.optional(),
     session: sessionPackageRequestSchema.optional(),
     sessionTitle: z.string().max(1000).optional(),
