@@ -1,6 +1,6 @@
 import { lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { lstat, readdir, realpath, rmdir, unlink } from 'node:fs/promises'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
 const MARKER_FILE = '.open-science-notebook-cache.json'
 const MARKER_KIND = 'notebook-workload-cache'
@@ -56,14 +56,27 @@ export class NotebookWorkloadCacheMaintenanceError extends Error {
 // so holding this key keeps new kernels, shells and package operations out of the subtree.
 const maintenanceRoots = new Set<string>()
 
+// A clear can start before the runtime exists. Resolve the nearest existing ancestor so the
+// fence has the same key before and after preparation, including through a data-folder alias.
+const physicalRuntimePath = (path: string): string => {
+  try {
+    return realpathSync.native(path)
+  } catch (error) {
+    const parent = dirname(path)
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || parent === path) throw error
+    return join(physicalRuntimePath(parent), basename(path))
+  }
+}
+
 export const isNotebookWorkloadCacheUnderMaintenance = (runtimeRoot: string): boolean =>
-  maintenanceRoots.has(pathKey(notebookWorkloadCacheRoot(runtimeRoot)))
+  maintenanceRoots.size > 0 &&
+  maintenanceRoots.has(pathKey(physicalRuntimePath(resolve(runtimeRoot))))
 
 // Returns a release callback, or undefined when another maintenance operation already holds the root.
 export const beginNotebookWorkloadCacheMaintenance = (
   runtimeRoot: string
 ): (() => void) | undefined => {
-  const key = pathKey(notebookWorkloadCacheRoot(runtimeRoot))
+  const key = pathKey(physicalRuntimePath(resolve(runtimeRoot)))
   if (maintenanceRoots.has(key)) return undefined
   maintenanceRoots.add(key)
   let released = false
@@ -274,11 +287,14 @@ const removeCacheEntry = async (
         return true
       }
       const names = await readdir(path)
-      const results = await Promise.all(
-        names.map((name) => removeCacheEntry(join(path, name), join(expectedPhysical, name), tally))
-      )
+      let allRemoved = true
+      for (const name of names) {
+        if (!(await removeCacheEntry(join(path, name), join(expectedPhysical, name), tally))) {
+          allRemoved = false
+        }
+      }
       // Retained children are already counted; their non-empty parent is not a separate entry.
-      if (results.some((removed) => !removed)) return false
+      if (!allRemoved) return false
       await rmdir(path)
       return true
     }
@@ -351,10 +367,10 @@ export const clearNotebookWorkloadCacheContents = async (
   const tally: ClearTally = { removedBytes: 0, retainedEntries: 0 }
   const canonicalRoot = trustedCacheRoot(runtimeRoot)
   if (!canonicalRoot) return tally
-  const cacheRoot = notebookWorkloadCacheRoot(runtimeRoot)
-  const names = await readdir(cacheRoot)
-  await Promise.all(
-    names.map((name) => removeCacheEntry(join(cacheRoot, name), join(canonicalRoot, name), tally))
-  )
+  // Serialize unlinks across the tree so the final in-cache hard link observes nlink === 1.
+  for (const name of await readdir(canonicalRoot)) {
+    const entry = join(canonicalRoot, name)
+    await removeCacheEntry(entry, entry, tally)
+  }
   return tally
 }

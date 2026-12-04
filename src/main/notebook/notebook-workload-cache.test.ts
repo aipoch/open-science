@@ -125,6 +125,16 @@ describe('NotebookWorkloadCache', () => {
     const runtimeRoot = join(aliasRoot, 'runtime')
     const physicalRuntimeRoot = join(physicalRoot, 'runtime')
 
+    const release = beginNotebookWorkloadCacheMaintenance(runtimeRoot)!
+    try {
+      mkdirSync(physicalRuntimeRoot)
+      expect(beginNotebookWorkloadCacheMaintenance(physicalRuntimeRoot)).toBeUndefined()
+      expect(() => prepareNotebookWorkloadCache(physicalRuntimeRoot)).toThrow(
+        NotebookWorkloadCacheMaintenanceError
+      )
+    } finally {
+      release()
+    }
     expect(() => prepareNotebookWorkloadCache(runtimeRoot)).not.toThrow()
     expect(existsSync(notebookWorkloadCacheRoot(runtimeRoot))).toBe(true)
     expect(() => prepareNotebookWorkloadCache(physicalRuntimeRoot)).not.toThrow()
@@ -177,6 +187,7 @@ describe('NotebookWorkloadCache clearing', () => {
     mkdirSync(env.PIP_CACHE_DIR!, { recursive: true })
     writeFileSync(join(env.HF_HUB_CACHE!, 'model.safetensors'), Buffer.alloc(1000))
     writeFileSync(join(env.PIP_CACHE_DIR!, 'wheel.whl'), Buffer.alloc(24))
+    linkSync(join(env.PIP_CACHE_DIR!, 'wheel.whl'), join(env.HF_HUB_CACHE!, 'wheel-copy.whl'))
 
     await expect(clearNotebookWorkloadCacheContents(runtimeRoot)).resolves.toEqual({
       removedBytes: 1024,
