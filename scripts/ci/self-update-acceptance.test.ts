@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DigestTransform } from 'builder-util-runtime'
@@ -9,6 +9,7 @@ import { load } from 'js-yaml'
 import { describe, expect, it } from 'vitest'
 import {
   acceptanceErrors,
+  readAcceptanceReports,
   reviewedPull,
   requireHeadApproval,
   requireProtectedEnvironment,
@@ -17,17 +18,28 @@ import {
   sourceVersion,
   targetArchive,
   bundleIdentifier,
-  teamIdentifier
+  teamIdentifier,
+  targetVersion
 } from './self-update-acceptance.mjs'
 import { serveInvalidCandidate } from './self-update-acceptance-macos.mjs'
+import { createDeltaReceipt, deltaArtifact } from './self-update-delta-receipt.mjs'
 
 const run = { sha: 'a'.repeat(40), runId: '123', runAttempt: '2' }
 const trustedPull = {
+  number: 42,
   state: 'open',
   draft: false,
   head: { ref: 'fix/update', sha: run.sha, repo: { full_name: 'aipoch/open-science' } },
   base: { ref: 'main', repo: { full_name: 'aipoch/open-science' } },
   user: { login: 'author' }
+}
+const forkPull = {
+  ...trustedPull,
+  head: {
+    ref: 'dev',
+    sha: run.sha,
+    repo: { full_name: 'wen2zhou/open-science', fork: true }
+  }
 }
 const approval = {
   state: 'APPROVED',
@@ -36,52 +48,182 @@ const approval = {
   author_association: 'MEMBER'
 }
 
-const passingReport = (() => {
+const installation = '/runner/installation/Open-Science.app'
+const receiptKey = generateKeyPairSync('ed25519').privateKey
+
+// eslint-disable-next-line @typescript-eslint/explicit-function-return-type
+function validReport(row: ReturnType<typeof selectAcceptance>['rows'][number]) {
+  const { arch, expected, id, key, path, platform, trigger } = row
+  const archive = targetArchive(arch)
+  const delta = path === 'prepared_delta'
+  const installed = expected === 'installed'
+  const badZIP = !installed && !delta
+  const format = delta ? 'app' : 'zip'
+  const fileName = delta ? 'Open-Science.app' : archive.name
   const identity = {
     bundleId: bundleIdentifier,
     teamId: teamIdentifier,
     developerId: `Developer ID Application: Acceptance fixture (${teamIdentifier})`,
-    arch: 'arm64',
-    notarized: true,
-    cdHash: 'b'.repeat(40)
+    arch,
+    notarized: true
   }
+  const source = {
+    ...identity,
+    cdHash: 'b'.repeat(40),
+    version: sourceVersion,
+    build: sourceVersion,
+    sha256: 'c'.repeat(64),
+    executable: installation + '/Contents/MacOS/Open-Science'
+  }
+  const zip = Buffer.from('target archive')
+  const target = {
+    ...identity,
+    ...archive,
+    build: archive.version,
+    cdHash: 'd'.repeat(40),
+    sha512: createHash('sha512').update(zip).digest('base64'),
+    size: zip.length
+  }
+  const checksum = Buffer.from(target.sha512, 'base64')
+  checksum[0] ^= 1
+  const before = 'a'.repeat(64)
+  const after = 'b'.repeat(64)
+  const deltaFile = deltaArtifact(arch, sourceVersion, targetVersion)
+  const receipt = createDeltaReceipt(
+    {
+      arch,
+      run,
+      source,
+      target,
+      rebuiltCDHash: target.cdHash,
+      patch: Buffer.from('delta'),
+      zip
+    },
+    receiptKey
+  )
+  const resource = installation + '/Contents/Resources/Assets.car'
+  const mapped = { pid: 81, size: 23, fnv1a64: 'c'.repeat(16) }
   return {
     ...run,
-    key: 'zip-invalid_candidate-manual-arm64',
-    scenario: 'invalid_candidate',
-    path: 'zip',
-    platform: 'macos',
-    arch: 'arm64',
-    trigger: 'manual',
-    result: 'candidate_rejected',
+    key,
+    scenario: id,
+    path,
+    platform,
+    arch,
+    trigger,
+    result: expected,
     fallback: false,
-    observedPath: 'zip_download',
-    failurePhase: 'zip_checksum',
-    feedRequests: [{ path: '/' + targetArchive('arm64').name, status: 200 }],
-    status: {
-      state: 'error',
-      current: sourceVersion,
-      latest: targetArchive('arm64').version,
-      error: 'sha512 checksum mismatch, expected foo, got bar'
-    },
-    installation: '/runner/installation/Open-Science.app',
-    source: { ...identity, version: sourceVersion, build: sourceVersion, sha256: 'c'.repeat(64) },
-    target: {
-      ...identity,
-      ...targetArchive('arm64'),
-      build: targetArchive('arm64').version,
-      cdHash: 'd'.repeat(40)
-    },
+    observedPath: delta ? 'prepared_delta' : installed ? 'shipit' : 'zip_download',
+    observedTrigger: badZIP
+      ? 'download_rejected'
+      : trigger === 'quit'
+        ? 'ordinary_quit'
+        : 'manual_apply',
+    failurePhase: installed ? undefined : delta ? 'prepared_signature' : 'zip_checksum',
+    feedRequests: [
+      { path: '/latest-mac.yml', status: 200 },
+      delta
+        ? { path: deltaFile.path, status: 200, bytes: receipt.size }
+        : { path: '/' + archive.name, status: 200, bytes: target.size },
+      ...(delta && !installed ? [{ path: deltaFile.zipPath, status: 503, bytes: 0 }] : [])
+    ],
+    status: badZIP
+      ? {
+          state: 'error',
+          current: sourceVersion,
+          latest: targetVersion,
+          error: `sha512 checksum mismatch, expected ${checksum.toString('base64')}, got ${target.sha512}`
+        }
+      : {
+          state: 'ready',
+          current: sourceVersion,
+          latest: targetVersion,
+          automaticDownloads: trigger === 'quit',
+          artifactSha512: receipt.zipSha512,
+          localPath: '/runner/cache/' + fileName
+        },
+    installer: badZIP ? null : { fileName, format, platform: 'darwin' },
+    installation,
+    bundleSnapshot: { before, target: after, after: installed ? after : before },
+    source,
+    target,
     final: {
-      installation: '/runner/installation/Open-Science.app',
-      version: sourceVersion,
-      cdHash: identity.cdHash,
+      installation,
+      resources: installation + '/Contents/Resources',
+      executable: source.executable,
+      version: installed ? targetVersion : sourceVersion,
+      cdHash: installed ? target.cdHash : source.cdHash,
       signatureVerified: true,
       backendReady: true,
       workspaceReady: true
-    }
+    },
+    ...(delta
+      ? {
+          delta: receipt,
+          fallbackAttempted: !installed,
+          prepared: {
+            path: '/runner/cache/' + fileName,
+            cdHash: target.cdHash,
+            exchanged: installed,
+            invalidated: !installed,
+            sourceInode: '37',
+            candidateInode: '80',
+            installedInode: installed ? '80' : undefined,
+            supersededInode: installed ? '37' : undefined
+          },
+          ...(installed
+            ? {}
+            : {
+                installFailure: {
+                  state: 'error',
+                  current: sourceVersion,
+                  latest: targetVersion,
+                  error: 'HTTP 503'
+                }
+              })
+        }
+      : installed
+        ? { shipIt: { started: 1, completed: 1, pid: 80, log: 'shipit-stderr.log' } }
+        : {}),
+    ...(id === 'external_readonly_mapping'
+      ? {
+          mapping: {
+            resource,
+            before: mapped,
+            after: { ...mapped },
+            lsof: `p81\nftxt\nn${resource}\n`
+          }
+        }
+      : {}),
+    ...(id === 'occupancy_scan_unknown'
+      ? {
+          occupancyScan: {
+            detail: 'occupancy-unknown',
+            reason: '/usr/sbin/lsof was terminated',
+            executable: '/usr/sbin/lsof',
+            parentPid: 51,
+            scannerPid: 61
+          }
+        }
+      : {}),
+    ...(id === 'concurrent_install'
+      ? {
+          concurrent: {
+            contenderPid: 82,
+            blockedReason: 'installation-busy',
+            blockedMessage: 'Installation coordination is busy.',
+            overlappingCalls: 2,
+            acceptedHandoffs: 1
+          }
+        }
+      : {})
   }
-})()
+}
+
+const signedSuite = selectAcceptance('pr', 'all')
+const passingReport = validReport(
+  signedSuite.rows.find(({ key }) => key === 'zip-invalid_candidate-manual-arm64')!
+)
 
 describe('Self-update acceptance review and signing boundary', () => {
   it('requires an exact same-repository head and an independent active approval', () => {
@@ -110,6 +252,19 @@ describe('Self-update acceptance review and signing boundary', () => {
     ).toThrow()
     expect(() =>
       requireHeadApproval(trustedPull, 'APPROVED', [approval, { ...approval, state: 'DISMISSED' }])
+    ).toThrow()
+  })
+
+  it('associates an upstream dispatch with exactly one reviewed fork PR at its current head', () => {
+    const dispatch = { sha: run.sha, branch: 'codex/self-update-acceptance/pr-42' }
+    expect(reviewedPull([forkPull], dispatch)).toBe(forkPull)
+    expect(() => requireHeadApproval(forkPull, 'APPROVED', [approval])).not.toThrow()
+    expect(() => reviewedPull([forkPull], { ...dispatch, branch: 'main' })).toThrow()
+    expect(() => reviewedPull([forkPull], { ...dispatch, sha: 'b'.repeat(40) })).toThrow()
+    expect(() => reviewedPull([forkPull, { ...forkPull, number: 73 }], dispatch)).toThrow()
+    expect(() => reviewedPull([{ ...forkPull, draft: true }], dispatch)).toThrow()
+    expect(() =>
+      reviewedPull([{ ...forkPull, base: { ...forkPull.base, ref: 'dev' } }], dispatch)
     ).toThrow()
   })
 
@@ -183,19 +338,27 @@ describe('Self-update acceptance review and signing boundary', () => {
   it('pins reusable calls and keeps signing credentials away from the test matrix', () => {
     const yaml = readFileSync('.github/workflows/self-update-acceptance.yml', 'utf8')
     const workflow = load(yaml) as {
-      on: { workflow_dispatch: { inputs: Record<string, { default: string }> } }
+      on: { workflow_dispatch: { inputs: Record<string, { default: string | boolean }> } }
       permissions: Record<string, string>
-      jobs: Record<string, { needs?: string[]; uses?: string; with?: Record<string, string> }>
+      jobs: Record<
+        string,
+        { needs?: string[] | string; if?: string; uses?: string; with?: Record<string, string> }
+      >
     }
     const { build, notarize, acceptance, report } = workflow.jobs
-    expect(workflow.on.workflow_dispatch.inputs.suite.default).toBe('pr')
-    expect(workflow.on.workflow_dispatch.inputs.architecture.default).toBe('all')
+    expect(Object.keys(workflow.on)).toEqual(['workflow_dispatch', 'workflow_call'])
+    expect(workflow.jobs.quick.if).toBe("github.event_name == 'workflow_dispatch'")
+    expect(Object.keys(workflow.on.workflow_dispatch.inputs)).toEqual(['signed'])
+    expect(workflow.on.workflow_dispatch.inputs.signed.default).toBe(false)
+    expect(workflow.jobs.plan).toMatchObject({ if: 'inputs.signed', needs: 'quick' })
+    expect(JSON.stringify(workflow.jobs.quick)).not.toMatch(/secrets\.|environment|notarize/)
+    expect(build.needs).toBe('plan')
     expect(workflow.permissions).toEqual({ contents: 'read' })
     expect(build.uses).toBe('./.github/workflows/build.yml')
     expect(notarize.uses).toBe('./.github/workflows/notarize-mac.yml')
     expect(build.with?.acceptance_sha).toBe('${{ needs.plan.outputs.sha }}')
     expect(notarize.with?.acceptance_sha).toBe('${{ needs.plan.outputs.sha }}')
-    expect(acceptance.needs).toEqual(['plan', 'notarize'])
+    expect(acceptance.needs).toEqual(['plan', 'notarize', 'prepared-delta'])
     expect(acceptance).not.toHaveProperty('environment')
     expect(JSON.stringify(acceptance)).not.toContain('secrets.')
     expect(report.needs).toContain('acceptance')
@@ -218,11 +381,50 @@ describe('Self-update acceptance results', () => {
     expect(() => selectAcceptance('unknown', 'all')).toThrow()
   })
 
-  it('accepts a complete focused checksum rejection but fails the incomplete PR suite', () => {
-    expect(
-      acceptanceErrors(selectAcceptance('invalid_candidate', 'arm64'), [passingReport], run)
-    ).toEqual([])
+  it('certifies the full matrix only when every signed scenario produced evidence', () => {
+    const reports = signedSuite.rows.map(validReport)
+    expect(acceptanceErrors(signedSuite, reports, run)).toEqual([])
     expect(acceptanceErrors(selectAcceptance('pr', 'all'), [passingReport], run)).toHaveLength(19)
+    const selection = selectAcceptance('invalid_candidate', 'arm64')
+    expect(acceptanceErrors(selection, [passingReport], run)).toHaveLength(1)
+    expect(
+      acceptanceErrors(
+        selection,
+        reports.filter(({ key }) => selection.rows.some((row) => row.key === key)),
+        run
+      )
+    ).toEqual([])
+  })
+
+  it('associates result files with the artifact name and exact workflow attempt', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'self-update-reports-'))
+    try {
+      const correct = join(directory, `self-update-case-${run.runAttempt}-${passingReport.key}`)
+      const wrongRow = join(directory, `self-update-case-${run.runAttempt}-wrong-row`)
+      const wrongAttempt = join(directory, `self-update-case-1-${passingReport.key}`)
+      const malformed = join(directory, `self-update-case-${run.runAttempt}-malformed`)
+      await Promise.all([correct, wrongRow, wrongAttempt, malformed].map((path) => mkdir(path)))
+      await Promise.all(
+        [correct, wrongRow, wrongAttempt, malformed].map((path) =>
+          writeFile(
+            join(path, 'result.json'),
+            path === malformed ? '{' : JSON.stringify(passingReport)
+          )
+        )
+      )
+      const { reports, issues } = readAcceptanceReports(directory, run.runAttempt)
+      expect(reports).toEqual([JSON.parse(JSON.stringify(passingReport))])
+      expect(issues).toHaveLength(3)
+      expect(issues).toEqual(
+        expect.arrayContaining([
+          expect.stringContaining('wrong-row'),
+          expect.stringContaining('self-update-case-1-'),
+          expect.stringContaining('malformed')
+        ])
+      )
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
   })
 
   it('serves the real fixture bytes and causes a checksum failure in the updater digest transform', async () => {
@@ -253,10 +455,12 @@ describe('Self-update acceptance results', () => {
         code: 'ERR_CHECKSUM_MISMATCH',
         message: expect.stringMatching(/^sha512 checksum mismatch/)
       })
-      expect(requests).toEqual([
-        { path: '/latest-mac.yml', status: 200 },
-        { path: '/' + target.name, status: 200 }
-      ])
+      await expect
+        .poll(() => requests)
+        .toEqual([
+          { path: '/latest-mac.yml', status: 200 },
+          { path: '/' + target.name, status: 200, bytes: bytes.length }
+        ])
     } finally {
       server.closeAllConnections()
       await new Promise<void>((closed) => server.close(() => closed()))
@@ -265,7 +469,10 @@ describe('Self-update acceptance results', () => {
   })
 
   it('rejects missing, duplicate, skipped, fallback and handoff-only results', () => {
-    const selection = selectAcceptance('invalid_candidate', 'arm64')
+    const selection = {
+      ...signedSuite,
+      rows: signedSuite.rows.filter(({ key }) => key === passingReport.key)
+    }
     expect(acceptanceErrors(selection, [], run)).toHaveLength(1)
     expect(acceptanceErrors(selection, [passingReport, passingReport], run)).toHaveLength(1)
     for (const changes of [
@@ -275,10 +482,22 @@ describe('Self-update acceptance results', () => {
       { runAttempt: '1' },
       { sha: 'f'.repeat(40) },
       { observedPath: 'manual_installer' },
+      { observedTrigger: 'manual_apply' },
+      { installer: { fileName: 'unexpected.zip', format: 'zip', platform: 'darwin' } },
+      { feedRequests: [null] },
       { feedRequests: [{ path: '/unrelated.zip', status: 200 }] },
       { target: { ...passingReport.target, developerId: 'Apple Development' } },
       { final: { ...passingReport.final, backendReady: false } },
       { final: { ...passingReport.final, installation: '/other/Open-Science.app' } },
+      {
+        final: { ...passingReport.final, resources: '/other/Open-Science.app/Contents/Resources' }
+      },
+      {
+        bundleSnapshot: {
+          ...passingReport.bundleSnapshot,
+          after: passingReport.bundleSnapshot.target
+        }
+      },
       { target: { ...passingReport.target, sha256: 'e'.repeat(64) } }
     ]) {
       expect(
@@ -286,5 +505,41 @@ describe('Self-update acceptance results', () => {
         JSON.stringify(changes)
       ).toHaveLength(1)
     }
+  })
+
+  it('rejects substitute path, scan, mapping, and concurrent install evidence', () => {
+    const reports = signedSuite.rows.map(validReport)
+    type Report = (typeof reports)[number]
+    const mutatedReports = (key: string, changes: Partial<Report>): typeof reports =>
+      reports.map((report) => (report.key === key ? { ...report, ...changes } : report))
+    const checker = (key: string, changes: Parameters<typeof mutatedReports>[1]): void => {
+      expect(acceptanceErrors(signedSuite, mutatedReports(key, changes), run)).toEqual([
+        expect.stringContaining(key)
+      ])
+    }
+    const quit = reports.find(({ key }) => key === 'zip-external_readonly_mapping-quit-arm64')!
+    checker(quit.key, { observedTrigger: 'manual_apply' })
+    checker(quit.key, { shipIt: { ...quit.shipIt!, completed: 0 } })
+    checker(quit.key, {
+      mapping: { ...quit.mapping!, lsof: quit.mapping!.lsof.replace('ftxt', 'f19') }
+    })
+    checker(quit.key, { mapping: { ...quit.mapping!, after: { ...quit.mapping!.after, pid: 82 } } })
+    const scan = reports.find(
+      ({ key }) => key === 'prepared_delta-occupancy_scan_unknown-manual-x64'
+    )!
+    checker(scan.key, { occupancyScan: { ...scan.occupancyScan!, reason: '' } })
+    checker(scan.key, { delta: { ...scan.delta!, sourceBuild: sourceVersion + '.1' } })
+    checker(scan.key, { prepared: { ...scan.prepared!, installedInode: '37' } })
+    const concurrent = reports.find(({ key }) => key === 'zip-concurrent_install-manual-arm64')!
+    checker(concurrent.key, { concurrent: { ...concurrent.concurrent!, acceptedHandoffs: 2 } })
+    const delta = reports.find(({ key }) => key === 'prepared_delta-invalid_candidate-manual-x64')!
+    checker(delta.key, { fallbackAttempted: false })
+    checker(delta.key, { prepared: { ...delta.prepared!, invalidated: false } })
+    checker(delta.key, { installFailure: { ...delta.installFailure!, error: 'checksum mismatch' } })
+    checker(delta.key, {
+      feedRequests: delta.feedRequests.map((request) =>
+        request.status === 503 ? { ...request, status: 200 } : request
+      )
+    })
   })
 })

@@ -534,6 +534,22 @@ function handleOccupancyScanFailure(cause: unknown, signal?: AbortSignal): numbe
   return []
 }
 
+type AllowedProcessIds = number[] | ((signal?: AbortSignal) => number[] | Promise<number[]>)
+
+async function resolveAllowedProcessIds(
+  source: AllowedProcessIds | undefined,
+  signal?: AbortSignal
+): Promise<number[] | undefined> {
+  if (typeof source !== 'function') return source
+  try {
+    return await source(signal)
+  } catch (cause) {
+    // Enumerating Electron and Crashpad helpers is part of the process scan.
+    handleOccupancyScanFailure(cause, signal)
+    return [process.pid]
+  }
+}
+
 function blockingForeignProcesses(pids: number[]): number[] {
   if (process.platform !== 'darwin' || !pids.length) return pids
   // A bundle replacement can coexist with external references to the original files.
@@ -855,7 +871,7 @@ export async function captureInstallationManifestAsync(
 }
 export async function beginInstallationUpdateAsync(
   options: Omit<Parameters<typeof beginInstallationUpdate>[0], 'allowedProcessIds'> & {
-    allowedProcessIds?: number[] | ((signal?: AbortSignal) => number[] | Promise<number[]>)
+    allowedProcessIds?: AllowedProcessIds
   },
   signal?: AbortSignal
 ): Promise<InstallationUpdateRecord> {
@@ -871,10 +887,7 @@ export async function beginInstallationUpdateAsync(
     signal
   )
   signal?.throwIfAborted()
-  const allowedProcessIds =
-    typeof options.allowedProcessIds === 'function'
-      ? await options.allowedProcessIds(signal)
-      : options.allowedProcessIds
+  const allowedProcessIds = await resolveAllowedProcessIds(options.allowedProcessIds, signal)
   signal?.throwIfAborted()
   try {
     return beginInstallationUpdate({
@@ -1055,7 +1068,7 @@ export async function advanceInstallationUpdateAsync(
   phase: InstallationUpdateRecord['phase'],
   stoppedClean?: boolean,
   options: {
-    allowedProcessIds?: number[]
+    allowedProcessIds?: AllowedProcessIds
     signal?: AbortSignal
     inspectProcesses?: (root: string, signal?: AbortSignal) => Promise<number[]>
   } = {}
@@ -1066,9 +1079,10 @@ export async function advanceInstallationUpdateAsync(
       options.inspectProcesses ?? inspectInstallationProcessesAsync,
       options.signal
     )
+    const allowed = await resolveAllowedProcessIds(options.allowedProcessIds, options.signal)
     options.signal?.throwIfAborted()
     const foreignProcesses = blockingForeignProcesses(
-      processIds.filter((pid) => pid !== process.pid && !options.allowedProcessIds?.includes(pid))
+      processIds.filter((pid) => pid !== process.pid && !allowed?.includes(pid))
     )
     if (foreignProcesses.length) {
       const record = inspectInstallationUpdate(location)
@@ -1098,7 +1112,7 @@ export async function advanceInstallationUpdateAsync(
 
 type InstallationAvailabilityOptions = InstallationLocation & {
   runtime?: InstallationRuntime
-  allowedProcessIds?: number[] | ((signal?: AbortSignal) => number[] | Promise<number[]>)
+  allowedProcessIds?: AllowedProcessIds
   requireIdle?: boolean
   inspectProcesses?: typeof inspectInstallationProcessesAsync
 }
@@ -1149,10 +1163,7 @@ async function checkInstallationAvailability(
     )
   }
   signal?.throwIfAborted()
-  const allowedProcessIds =
-    typeof options.allowedProcessIds === 'function'
-      ? await options.allowedProcessIds(signal)
-      : options.allowedProcessIds
+  const allowedProcessIds = await resolveAllowedProcessIds(options.allowedProcessIds, signal)
   signal?.throwIfAborted()
   if (replacement?.verify) await replacement.verify()
   signal?.throwIfAborted()

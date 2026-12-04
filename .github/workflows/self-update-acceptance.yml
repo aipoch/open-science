@@ -1,30 +1,66 @@
 name: Self-update acceptance
-run-name: Self-update acceptance (${{ inputs.suite }}, ${{ inputs.architecture }}) at ${{ github.sha }}
+run-name: Self-update acceptance (${{ inputs.signed && 'signed' || 'quick' }}) at ${{ github.sha }}
 
 on:
   workflow_dispatch:
     inputs:
-      suite:
-        description: PR suite or one stable scenario ID
-        type: choice
-        default: pr
-        options:
-          - pr
-          - invalid_candidate
-          - external_readonly_mapping
-          - occupancy_scan_unknown
-          - concurrent_install
-      architecture:
-        description: Native architecture
-        type: choice
-        default: all
-        options: [all, arm64, x64]
+      signed:
+        description: Also verify real signed upgrades (Apple Silicon and Intel)
+        type: boolean
+        default: false
+
+  workflow_call:
+    inputs:
+      signed:
+        type: boolean
+        default: false
+    secrets:
+      ACCEPTANCE_MAC_CSC_LINK:
+        required: false
+      ACCEPTANCE_MAC_CSC_KEY_PASSWORD:
+        required: false
+      ACCEPTANCE_APPLE_API_KEY_P8_BASE64:
+        required: false
+      ACCEPTANCE_APPLE_API_KEY_ID:
+        required: false
+      ACCEPTANCE_APPLE_API_ISSUER:
+        required: false
+      ACCEPTANCE_MAC_SPARKLE_PRIVATE_KEY:
+        required: false
 
 permissions:
   contents: read
 
 jobs:
+  quick:
+    if: github.event_name == 'workflow_dispatch'
+    name: macOS update admission
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: node scripts/ci/npm-ci.mjs
+      - name: Exercise native admission and verify executed cases
+        run: node scripts/ci/self-update-quick.mjs
+      - name: Archive quick results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: self-update-quick-${{ github.run_attempt }}
+          path: test-results/self-update-quick/
+          if-no-files-found: error
+          retention-days: 7
+
   plan:
+    needs: quick
+    if: inputs.signed
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -46,8 +82,8 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          SUITE: ${{ inputs.suite }}
-          ARCHITECTURE: ${{ inputs.architecture }}
+          SUITE: pr
+          ARCHITECTURE: all
         run: node scripts/ci/self-update-acceptance.mjs plan
 
   build:
@@ -59,8 +95,8 @@ jobs:
     with:
       mac_only: true
       skip_verify: true
-      platform_name: ${{ inputs.architecture != 'all' && format('macos-{0}', inputs.architecture) || '' }}
       acceptance_sha: ${{ needs.plan.outputs.sha }}
+      acceptance_prepared_delta: ${{ contains(needs.plan.outputs.matrix, '"prepared_delta"') }}
     secrets:
       ACCEPTANCE_MAC_CSC_LINK: ${{ secrets.ACCEPTANCE_MAC_CSC_LINK }}
       ACCEPTANCE_MAC_CSC_KEY_PASSWORD: ${{ secrets.ACCEPTANCE_MAC_CSC_KEY_PASSWORD }}
@@ -73,16 +109,27 @@ jobs:
       actions: read
     with:
       certified_build: false
-      architecture: ${{ inputs.architecture }}
+      architecture: all
       acceptance_sha: ${{ needs.plan.outputs.sha }}
     secrets:
       ACCEPTANCE_APPLE_API_KEY_P8_BASE64: ${{ secrets.ACCEPTANCE_APPLE_API_KEY_P8_BASE64 }}
       ACCEPTANCE_APPLE_API_KEY_ID: ${{ secrets.ACCEPTANCE_APPLE_API_KEY_ID }}
       ACCEPTANCE_APPLE_API_ISSUER: ${{ secrets.ACCEPTANCE_APPLE_API_ISSUER }}
 
+  prepared-delta:
+    needs: [plan, notarize]
+    if: contains(needs.plan.outputs.matrix, '"prepared_delta"')
+    uses: ./.github/workflows/self-update-acceptance-delta.yml
+    with:
+      acceptance_sha: ${{ needs.plan.outputs.sha }}
+      rows: ${{ needs.plan.outputs.matrix }}
+    secrets:
+      ACCEPTANCE_MAC_SPARKLE_PRIVATE_KEY: ${{ secrets.ACCEPTANCE_MAC_SPARKLE_PRIVATE_KEY }}
+
   acceptance:
     name: ${{ matrix.key }}
-    needs: [plan, notarize]
+    needs: [plan, notarize, prepared-delta]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.notarize.result == 'success' && (needs.prepared-delta.result == 'success' || needs.prepared-delta.result == 'skipped') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -109,12 +156,18 @@ jobs:
         with:
           name: self-update-source-macos-${{ matrix.arch }}
           path: source-provenance
+      - name: Download signed delta and receipt
+        if: matrix.path == 'prepared_delta'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: self-update-delta-${{ github.run_attempt }}-${{ matrix.arch }}
+          path: prepared-delta
       - name: Exercise packaged updater
         env:
           ROW: ${{ matrix.key }}
         run: |
           node scripts/ci/self-update-acceptance-macos.mjs run "$ROW" source-package source-provenance \
-            "$RUNNER_TEMP/self-update-installation" "$GITHUB_WORKSPACE/test-results/self-update"
+            "$RUNNER_TEMP/self-update-installation" "$GITHUB_WORKSPACE/test-results/self-update" prepared-delta
       - name: Archive scenario evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -150,8 +203,8 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
-          SUITE: ${{ inputs.suite }}
-          ARCHITECTURE: ${{ inputs.architecture }}
+          SUITE: pr
+          ARCHITECTURE: all
           ACCEPTANCE_RESULT: ${{ needs.acceptance.result }}
         run: |
           mkdir -p results

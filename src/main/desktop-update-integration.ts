@@ -689,7 +689,7 @@ export function createDesktopUpdateIntegration(options: {
           record.operationId,
           'handoff',
           undefined,
-          { allowedProcessIds: options.allowedProcessIds(), signal: cancellation.signal }
+          { allowedProcessIds: options.allowedProcessIds, signal: cancellation.signal }
         )
         options.onHandoff()
         publish()
@@ -785,7 +785,7 @@ export function createDesktopUpdateIntegration(options: {
               {
                 ...options.location,
                 ...(record.phase === 'stopping' ? { runtime: record.runtime } : {}),
-                allowedProcessIds: options.allowedProcessIds()
+                allowedProcessIds: options.allowedProcessIds
               },
               checking
             )

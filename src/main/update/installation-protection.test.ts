@@ -12,11 +12,14 @@ import {
   readdirSync,
   existsSync,
   copyFileSync,
-  symlinkSync
+  symlinkSync,
+  readFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn, spawnSync, type SpawnSyncReturns } from 'node:child_process'
+import { once } from 'node:events'
+import { build } from 'esbuild'
 import {
   captureInstallationHelperExit,
   advanceInstallationUpdate,
@@ -226,6 +229,23 @@ describe('macOS update occupancy', () => {
     }
   )
 
+  it('admits a macOS replacement when the helper ownership scan fails', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
+    const f = fixture()
+    const commit = vi.fn()
+    await replaceInstallationIfIdle(
+      {
+        ...f.location,
+        inspectProcesses: async () => [],
+        allowedProcessIds: () => {
+          throw new Error('Crash reporter ownership could not be inspected.')
+        }
+      },
+      { commit }
+    )
+    expect(commit).toHaveBeenCalledOnce()
+  })
+
   it('lets cancellation win over a failing scanner and a late verification', async () => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
     const f = fixture()
@@ -282,6 +302,79 @@ describe('macOS update occupancy', () => {
       inspectInstallationAvailability({ ...options, requireIdle: true })
     ).rejects.toMatchObject({ reason: 'installation-busy' })
   })
+
+  it.runIf(process.platform === 'darwin')(
+    'rejects replacement when another process reserves an update during verification',
+    async () => {
+      const { location, entry, directory, options } = fixture()
+      const writer = join(directory, 'reserve-update.cjs')
+      await build({
+        stdin: {
+          contents: `
+            import {
+              beginInstallationUpdate,
+              releasePreparingInstallationUpdate
+            } from './src/main/update/installation-protection'
+            const options = JSON.parse(process.argv[2])
+            options.runtime.pid = process.pid
+            const { operationId } = beginInstallationUpdate({
+              ...options,
+              inspectProcesses: () => []
+            })
+            process.stdin.on('end', () => releasePreparingInstallationUpdate(options, operationId))
+            process.stdin.resume()
+            process.stdout.write(operationId)
+          `,
+          resolveDir: process.cwd()
+        },
+        outfile: writer,
+        bundle: true,
+        platform: 'node',
+        format: 'cjs',
+        packages: 'external',
+        banner: {
+          js: `require = require('node:module').createRequire(${JSON.stringify(join(process.cwd(), 'package.json'))})`
+        }
+      })
+      const commit = vi.fn(() => writeFileSync(entry, 'new'))
+      let child: ReturnType<typeof spawn> | undefined
+      let exited: Promise<unknown[]> | undefined
+      const verify = async (): Promise<void> => {
+        child = spawn(process.execPath, [writer, JSON.stringify(options)], {
+          stdio: ['pipe', 'pipe', 'inherit']
+        })
+        exited = once(child, 'exit')
+        const [ready] = await Promise.race([
+          once(child.stdout!, 'data'),
+          exited.then(() => {
+            throw new Error('Second installer exited before reserving an update')
+          })
+        ])
+        expect(inspectInstallationUpdate(location)).toMatchObject({
+          operationId: ready.toString(),
+          phase: 'preparing',
+          runtime: { pid: child.pid }
+        })
+      }
+      try {
+        await expect(replaceInstallationIfIdle(location, { verify, commit })).rejects.toMatchObject(
+          {
+            reason: 'installation-busy',
+            message: 'An installation operation is already active.'
+          }
+        )
+        expect(commit).not.toHaveBeenCalled()
+        expect(readFileSync(entry, 'utf8')).toBe('old')
+      } finally {
+        child?.stdin?.end()
+        if (exited) expect(await exited).toEqual([0, null])
+      }
+      await expect(replaceInstallationIfIdle(location, { commit })).resolves.toBeUndefined()
+      expect(commit).toHaveBeenCalledOnce()
+      expect(readFileSync(entry, 'utf8')).toBe('new')
+    },
+    30_000
+  )
 })
 
 it.each(['home', 'explicit', 'environment', 'e2e'] as const)(

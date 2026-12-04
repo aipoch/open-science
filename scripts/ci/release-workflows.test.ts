@@ -260,7 +260,15 @@ describe('release and scheduled workflow topology', () => {
       const document = workflow(name)
       expect(document.permissions?.['id-token']).toBeUndefined()
       for (const job of Object.values(document.jobs)) {
-        if (callees.has(job.uses ?? '')) {
+        if (job.uses === './.github/workflows/self-update-acceptance.yml') {
+          expect(name).toBe('notarize-dryrun.yml')
+          expect(job.permissions).toEqual({
+            contents: 'read',
+            actions: 'read',
+            'pull-requests': 'read',
+            'id-token': 'write'
+          })
+        } else if (callees.has(job.uses ?? '')) {
           expect(job.permissions).toEqual({ contents: 'read', 'id-token': 'write' })
         } else {
           expect(job.permissions?.['id-token']).toBeUndefined()
@@ -1476,7 +1484,13 @@ describe('build verification throughput', () => {
       operation: '${{ inputs.operation }}'
     })
     expect(dryRun.jobs.notarize.if).toContain("needs.build.result == 'skipped'")
-    expect(Object.keys(dryRun.jobs)).toEqual(['validate', 'build', 'notarize'])
+    expect(Object.keys(dryRun.jobs)).toEqual(['self-update', 'validate', 'build', 'notarize'])
+    expect(dryRun.jobs['self-update'].if).toBe(
+      "inputs.operation == 'self-update-quick' || inputs.operation == 'self-update-signed'"
+    )
+    expect(dryRun.jobs.validate.if).toBe(
+      "inputs.operation != 'self-update-quick' && inputs.operation != 'self-update-signed'"
+    )
     const job = workflow('notarize-mac.yml').jobs.notarize
     expect(step(job, 'Download signed mac artifact (from this run)').with).toMatchObject({
       'run-id': '${{ inputs.source_run || github.run_id }}',

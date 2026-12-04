@@ -420,11 +420,12 @@ it.runIf(process.platform === 'darwin')(
     const opener = join(root, 'descriptor-reader')
     const readers: { child: ReturnType<typeof spawn>; closed: Promise<unknown> }[] = []
     try {
-      await mkdir(installation)
-      await mkdir(prepared)
-      const file = join(await realpath(installation), 'resource-without-extension')
+      const asset = join('Contents', 'Resources', 'Assets.car')
+      for (const app of [installation, prepared])
+        await mkdir(join(app, 'Contents', 'Resources'), { recursive: true })
+      const file = join(await realpath(installation), asset)
       await writeFile(file, 'old')
-      await writeFile(join(prepared, 'resource-without-extension'), 'new')
+      await writeFile(join(prepared, asset), 'new')
       await writeFile(
         fixture,
         `

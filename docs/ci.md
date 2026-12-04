@@ -260,29 +260,36 @@ and abandoned preparation directories at startup. A failed reconstruction falls 
 ### Reviewed macOS self-update acceptance
 
 **Self-update acceptance** is a manual, artifact-only workflow. GitHub requires the workflow on
-the default branch before it can dispatch runs on PR branches. Land the workflow infrastructure
-separately when a pending product PR needs this acceptance before it can merge.
+the default branch before it appears as a dispatch entry. For the introducing PR, dispatch the
+already registered **Notarize macOS (dry-run)** on the candidate branch with operation
+`self-update-quick` or `self-update-signed`. These choices delegate to the same workflow.
+The quick mode works on the fork with read-only permissions. For signed evidence of a fork PR,
+a maintainer dispatches an upstream branch pointing to the exact independently reviewed PR SHA.
 
 Configure the `macos-self-update-acceptance` environment with CI maintainers as required reviewers.
 Enable prevention of self-review and disable administrator bypass. Store
 `ACCEPTANCE_MAC_CSC_LINK`, `ACCEPTANCE_MAC_CSC_KEY_PASSWORD`,
 `ACCEPTANCE_APPLE_API_KEY_P8_BASE64`, `ACCEPTANCE_APPLE_API_KEY_ID` and
-`ACCEPTANCE_APPLE_API_ISSUER` in that environment. Keep these names scoped to the environment.
+`ACCEPTANCE_APPLE_API_ISSUER` in that environment. For prepared delta add the acceptance-only Ed25519 secret
+`ACCEPTANCE_MAC_SPARKLE_PRIVATE_KEY` (base64 PKCS#8 DER) and matching environment variable
+`ACCEPTANCE_MAC_SPARKLE_PUBLIC_KEY` (base64 raw 32-byte public key). Keep signing keys scoped
+to this environment.
 The deployment reviewer checks the fixed run SHA, including its workflow and build changes, against
-the approved same-repository PR before releasing either signing job. The plan requires an approval
+the approved PR head before releasing signing credentials. The plan requires an approval
 on that commit and GitHub's aggregate PR approval. A changed head invalidates the run's summary.
 
-Select the approved PR branch using **Use workflow from**. The build reuses Release's signing
+Select a branch using **Use workflow from**. **Run workflow** runs the native admission checks on one Mac. It exercises a live mapped resource and the directory exchange, scan failures, cancellation, invalid candidates and competing writers. Opening or updating a PR does not dispatch this workflow.
+
+For the reviewed final candidate, check **Also verify real signed upgrades**. The build reuses Release's signing
 and notarization jobs and packages A as version `1.3.99` with a signed loopback feed configuration.
 The source provenance artifact shows the modifications to the checkout. The macOS jobs without
-signing secrets use the pinned, official `1.4.1` ZIP as B. The initial `invalid_candidate` diagnostic
-exercises the normal ZIP download path with a wrong SHA-512 in the loopback feed. It requires the
-original signed bundle to start again and reopen its workspace.
+signing secrets use the pinned, official `1.4.1` ZIP as B. The signed matrix covers a live resource mapping, an interrupted scan, overlapping submissions
+and an invalid candidate. Successful upgrades must reopen the workspace from the original
+installation. Rejected candidates must leave A usable.
 
-Keep `suite=pr` and `architecture=all` for pre-merge evidence. Every matrix row must prove its
-outcome on a native runner, including rows still awaiting implementation. The workflow summary
-links the exact attempt and the artifacts retain per-case identities and traces. Use a fresh run or
-rerun all jobs to collect a complete attempt. A scenario filter or a single architecture is diagnostic.
+The signed option runs the quick checks first. It then verifies both native architectures and
+both installation paths. Every required case needs evidence for the selected SHA and run attempt;
+the summary links the run and its artifacts. Rerun the manual check if the candidate changes.
 
 Process Lifecycle runs its fixed source process collection daily on
 macOS, Linux and Windows at **19:23 UTC** (02:23 the next day in Asia/Saigon), even when the
