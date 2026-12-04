@@ -22,8 +22,13 @@ export type PackageResource = z.infer<typeof packageResourceSchema>
 export type PackageResourceKind = PackageResource['kind']
 export const packageResourceKey = (resource: Pick<PackageResource, 'kind' | 'id'>): string =>
   `${resource.kind}:${resource.id}`
+export const isLocalPackageResourceId = (id: string): boolean => /^local-[0-9a-f-]{36}$/i.test(id)
 export const packageResourceUploadSchema = packageResourceSchema
-  .extend({ pendingId: z.uuid(), size: z.number().int().nonnegative().max(MAX_UPLOAD_FILE_BYTES) })
+  .extend({
+    pendingId: z.uuid(),
+    size: z.number().int().nonnegative().max(MAX_UPLOAD_FILE_BYTES),
+    fileName: z.string().min(1).optional()
+  })
   .refine(({ id, pendingId }) => id === `local-${pendingId}`)
 export type PackageResourceUpload = z.infer<typeof packageResourceUploadSchema>
 export const packageAttachmentKey = (name: string): string => name.normalize('NFC').toLowerCase()

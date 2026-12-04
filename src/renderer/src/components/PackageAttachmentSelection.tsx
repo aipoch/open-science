@@ -448,8 +448,8 @@ export function PackageAttachmentSelection({
   const key = (row: Row): string =>
     packageAttachmentKey(safePackageAttachmentName(row.originalName))
   const storedResources = new Map(
-    selection.index?.files.flatMap(({ id, resource }) =>
-      resource ? [[id, resource] as const] : []
+    selection.index?.files.flatMap(({ id, resource, size, name }) =>
+      resource ? [[id, { ...resource, size, fileName: name }] as const] : []
     )
   )
   const isRegularFile = (row: Row): boolean => !row.id || !storedResources.has(row.id)
@@ -829,7 +829,7 @@ export function PackageAttachmentSelection({
                 <FieldHelp
                   label="attachment.md"
                   content={t(
-                    'Use attachment.md to describe the supplemental materials. Readers can open it from the attachment list above the imported conversation.'
+                    'Use attachment.md to explain what is included and how to use it. Readers can open it above the imported conversation.'
                   )}
                 />
               </div>
@@ -961,12 +961,12 @@ export function PackageAttachmentSelection({
           <Tabs.Root
             value={tab}
             onValueChange={setTab}
-            className="flex min-w-0 flex-col gap-2"
+            className="flex min-w-0 flex-col rounded-lg bg-muted/30"
             style={{ height: paneHeight }}
           >
             <Tabs.List
               aria-label={t('Attachments (optional)')}
-              className="flex shrink-0 gap-1 overflow-x-auto rounded-lg bg-muted/40 p-1"
+              className="flex shrink-0 gap-1 overflow-x-auto p-1"
             >
               {attachmentTabs.map(({ kind, label, count }) => (
                 <Tabs.Trigger
@@ -974,7 +974,7 @@ export function PackageAttachmentSelection({
                   value={kind}
                   aria-label={label}
                   aria-describedby={`${panesId}-${kind}-count`}
-                  className="flex min-w-fit flex-1 items-baseline justify-center gap-1.5 rounded-md px-2 py-1 text-xs leading-4 font-medium whitespace-nowrap text-muted-foreground focus-visible:keyboard-focus data-[state=active]:bg-primary/15 data-[state=active]:font-semibold data-[state=active]:text-primary data-[state=inactive]:hover:bg-muted data-[state=inactive]:hover:text-foreground"
+                  className="flex min-w-fit flex-1 items-baseline justify-center gap-1.5 rounded-md px-2 py-1.5 text-xs leading-4 font-medium whitespace-nowrap text-muted-foreground focus-visible:keyboard-focus data-[state=active]:bg-primary/15 data-[state=active]:text-primary data-[state=inactive]:hover:bg-muted data-[state=inactive]:hover:text-foreground"
                 >
                   {label}
                   <span id={`${panesId}-${kind}-count`} className="tabular-nums opacity-75">
@@ -987,7 +987,7 @@ export function PackageAttachmentSelection({
               value="files"
               forceMount
               className={cn(
-                'flex min-h-0 min-w-0 flex-1 flex-col rounded-lg bg-muted/30 data-[state=inactive]:hidden',
+                'flex min-h-0 min-w-0 flex-1 flex-col rounded-b-lg data-[state=inactive]:hidden',
                 !editingDisabled && dropTarget !== undefined && DROP_OUTLINE
               )}
               onDragEnter={trackDropTarget}
@@ -1021,8 +1021,10 @@ export function PackageAttachmentSelection({
                         </span>
                       </Button>
                     </TooltipTrigger>
-                    <TooltipContent side="top" align="end">
-                      {t('You can drop folders here. Each folder name becomes a category name.')}
+                    <TooltipContent side="top" align="end" className="max-w-72 whitespace-normal">
+                      {t(
+                        'Add supporting files to the research package. Drag in folders to organize files by folder name.'
+                      )}
                     </TooltipContent>
                   </Tooltip>
                 </TooltipProvider>
@@ -1262,7 +1264,7 @@ export function PackageAttachmentSelection({
               <Tabs.Content
                 key={kind}
                 value={kind}
-                className="flex min-h-0 min-w-0 flex-1 flex-col rounded-lg bg-muted/30"
+                className="flex min-h-0 min-w-0 flex-1 flex-col"
               >
                 <PackageAttachmentResourceTab
                   kind={kind}

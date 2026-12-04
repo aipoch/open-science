@@ -4,6 +4,7 @@ import { parseSkillDocument } from '@aipoch/skills/document'
 import type { SpecialistPackageService } from '@aipoch/specialists/node'
 import {
   PACKAGE_ATTACHMENT_LIMIT,
+  isLocalPackageResourceId,
   packageResourceKey,
   type PackageAttachmentDraft,
   type PackageAttachmentIndex,
@@ -37,7 +38,7 @@ export function legacySpecialistResources(index: PackageAttachmentIndex | null):
   return (index?.files ?? []).flatMap(({ resource, wholeSpecialistPackage }) =>
     resource?.kind === 'specialist' &&
     !wholeSpecialistPackage &&
-    !/^local-[0-9a-f-]{36}$/i.test(resource.id)
+    !isLocalPackageResourceId(resource.id)
       ? [resource]
       : []
   )
@@ -210,7 +211,14 @@ export class SessionPackageResources {
     pendingId: string
   ): Promise<PackageResourceUpload> {
     const result = await this.validateUpload(operationId, kind, pendingId)
-    return { kind, pendingId, id: result.id, name: result.name, size: result.bytes.byteLength }
+    return {
+      kind,
+      pendingId,
+      id: result.id,
+      name: result.name,
+      size: result.bytes.byteLength,
+      fileName: result.fileName
+    }
   }
 
   private async validateUpload(

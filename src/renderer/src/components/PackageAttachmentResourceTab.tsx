@@ -1,8 +1,10 @@
-import { useRef } from 'react'
-import { Upload, X } from 'lucide-react'
+import { useId, useRef } from 'react'
+import { Check, Upload, X } from 'lucide-react'
+import { Checkbox } from 'radix-ui'
 import { useTranslation } from 'react-i18next'
 import { Button } from './ui/button'
 import {
+  isLocalPackageResourceId,
   packageResourceKey,
   type PackageResource,
   type PackageResourceKind,
@@ -13,6 +15,7 @@ import {
   packageResourceInputLimit
 } from '../../../shared/package-resource-input'
 import { formatPackageBytes } from '../../../shared/session-package'
+import { getFileExtension } from '../pages/workspace/preview-support'
 
 export function PackageAttachmentResourceTab({
   kind,
@@ -26,7 +29,7 @@ export function PackageAttachmentResourceTab({
   onError
 }: {
   kind: PackageResourceKind
-  resources: (PackageResource | PackageResourceUpload)[]
+  resources: ((PackageResource & { size?: number; fileName?: string }) | PackageResourceUpload)[]
   excluded: ReadonlySet<string>
   renderSavedRemoval: (resource: PackageResource) => React.ReactNode
   disabled: boolean
@@ -37,13 +40,14 @@ export function PackageAttachmentResourceTab({
 }): React.JSX.Element {
   const { t } = useTranslation()
   const input = useRef<HTMLInputElement>(null)
+  const metadataIdPrefix = useId()
   return (
     <>
-      <div className="shrink-0 p-2">
+      <div className="flex shrink-0 items-start p-2">
         <Button
           type="button"
           size="sm"
-          className="w-full"
+          className="h-auto min-h-7 max-w-full border-0 whitespace-normal"
           disabled={disabled}
           onClick={() => input.current?.click()}
         >
@@ -79,25 +83,43 @@ export function PackageAttachmentResourceTab({
       </div>
       {resources.length ? (
         <ul className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain px-2 pb-2">
-          {resources.map((resource) => {
+          {resources.map((resource, index) => {
             const key = packageResourceKey(resource)
             const included = !excluded.has(key)
+            const metadataId = `${metadataIdPrefix}-${index}`
+            const size =
+              resource.size === undefined
+                ? t('Size unavailable')
+                : formatPackageBytes(resource.size)
+            const format = resource.fileName && getFileExtension(resource.fileName).toUpperCase()
+            const source = isLocalPackageResourceId(resource.id)
+              ? t('Local upload')
+              : t('From this session')
             return (
               <li
                 key={key}
-                data-included={included}
-                className="flex min-w-0 items-center rounded-md pe-1 transition-colors motion-reduce:transition-none data-[included=false]:hover:bg-background data-[included=false]:focus-within:bg-background data-[included=true]:bg-primary/10"
+                className="flex min-w-0 items-center rounded-md pe-1 transition-colors hover:bg-background motion-reduce:transition-none"
               >
-                <label className="flex min-h-8 min-w-0 flex-1 cursor-pointer items-center gap-2.5 px-2 text-xs has-[:disabled]:cursor-default [@media(pointer:coarse)]:min-h-11">
-                  <input
-                    type="checkbox"
-                    className="size-3.5 shrink-0 accent-primary disabled:opacity-50"
+                <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 px-2 py-1 text-xs has-[:disabled]:cursor-default [@media(pointer:coarse)]:min-h-11">
+                  <Checkbox.Root
+                    aria-label={resource.name}
+                    aria-describedby={metadataId}
+                    className="grid size-3.5 shrink-0 place-items-center rounded-sm bg-background ring-1 ring-muted-foreground/70 ring-inset focus-visible:keyboard-focus disabled:opacity-50 data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground data-[state=checked]:ring-0 forced-colors:border"
                     checked={included}
                     disabled={disabled}
-                    onChange={(event) => onToggle(key, event.currentTarget.checked)}
-                  />
-                  <span className="min-w-0 truncate font-medium" title={resource.name}>
-                    {resource.name}
+                    onCheckedChange={(checked) => onToggle(key, checked === true)}
+                  >
+                    <Checkbox.Indicator>
+                      <Check className="size-3" aria-hidden="true" />
+                    </Checkbox.Indicator>
+                  </Checkbox.Root>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-medium" title={resource.name}>
+                      {resource.name}
+                    </span>
+                    <span id={metadataId} className="block text-muted-foreground tabular-nums">
+                      {[size, format, source].filter(Boolean).join(' · ')}
+                    </span>
                   </span>
                 </label>
                 {'pendingId' in resource ? (
