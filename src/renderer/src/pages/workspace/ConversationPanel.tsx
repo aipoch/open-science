@@ -1,3 +1,4 @@
+import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
 import { useImageComposerHost } from './image-edit/image-composer-bridge'
 import { imageEditorScope } from './image-edit/image-editor-state'
@@ -705,6 +706,7 @@ const ConversationPanel = ({
       sideChat: { start: onStartSideChat },
       reportSessionSizeLimit: onSessionSizeLimit,
       resume: onResumeSession,
+      recoverCodexSession: onRecoverCodexSession,
       cancel: onCancelRun
     },
     queue: messageQueue,
@@ -1109,6 +1111,9 @@ const ConversationPanel = ({
     activeSession && state.errors[activeSession.id] === actionError
       ? state.failures?.[activeSession.id]
       : undefined
+  )
+  const unconfirmedSendStorage = useWorkspaceOperationErrors((state) =>
+    activeSession ? state.unconfirmedSendStorage[activeSession.id] === true : false
   )
   // An acknowledged first send belongs to the durable conversation, not its draft placeholder.
   const confirmedDestination = activeSession?.isPending
@@ -1586,6 +1591,15 @@ const ConversationPanel = ({
     [artifactRetryDisabled, artifactRetryingPromptMessageId, resolveRunError]
   )
 
+  const codexRecoveryBlocked =
+    !canResumeSession || isResuming || isStopping || rootTurnBusy || isImported
+  const handleCodexRecovery = async (
+    action: 'restore-transport' | 'continue-with-current-setup'
+  ): Promise<void> => {
+    if (codexRecoveryBlocked || !activeSession) return
+    await submissions.submitResume(activeSession.id, () => onRecoverCodexSession(action))
+  }
+
   const deliveryOwnsStorageNotice =
     persistenceBlocked &&
     Boolean(sendCheck) &&
@@ -1595,6 +1609,15 @@ const ConversationPanel = ({
       (composerNotices.notices[0]?.operation === 'action' &&
         Boolean(sessionTools.reviewPersistence)))
   const noticeHandlers: NoticeActionHandlers = {
+    'restore-codex-transport': {
+      available: () => !isRemoteWebSurface(),
+      run: () => handleCodexRecovery('restore-transport'),
+      disabled: () => codexRecoveryBlocked
+    },
+    'continue-with-current-setup': {
+      run: () => handleCodexRecovery('continue-with-current-setup'),
+      disabled: () => codexRecoveryBlocked
+    },
     'review-storage': {
       available: (notice) =>
         notice.operation === 'action' &&
@@ -1616,14 +1639,17 @@ const ConversationPanel = ({
     'send-again': {
       available: (notice) =>
         notice.operation === 'action' &&
-        operationFailure?.reason === 'internal/payload-prompt-not-sent',
-      disabled: () =>
-        !canEditDraft ||
-        !effectiveCanSend ||
-        authenticationRequired ||
-        ordinaryComposerBlocked ||
-        persistenceBlocked ||
-        submitMode === 'queue',
+        (notice.failure.reason === 'internal/payload-prompt-not-sent' ||
+          notice.failure.reason === 'session/send-storage-timeout'),
+      disabled: (notice) =>
+        notice.failure.reason === 'session/send-storage-timeout'
+          ? unconfirmedSendStorage || !effectiveCanSend || rootTurnBusy
+          : !canEditDraft ||
+            !effectiveCanSend ||
+            authenticationRequired ||
+            ordinaryComposerBlocked ||
+            persistenceBlocked ||
+            submitMode === 'queue',
       run: () => handleSubmit()
     },
     resume: {
@@ -1985,6 +2011,61 @@ const ConversationPanel = ({
     )
   }
 
+  const renderTranscript = (): React.JSX.Element => (
+    <ScheduleCardsProvider
+      projectId={activeSession?.projectId}
+      sessionId={activeSession?.id}
+      messages={activeSession?.messages}
+      activities={sessionActivities}
+    >
+      <WorkspaceMessageEditStateProvider canEditMessage={canEditMessage}>
+        <WorkspaceMessageScroller
+          activeSession={activeSession}
+          sessionImport={sessionImport}
+          onStartResearch={
+            canEditDraft && !draftDoc.nodes.some((node) => node.type !== 'text' || node.text.trim())
+              ? startResearchFromTranscript
+              : undefined
+          }
+          onOpenLibraryMention={layout.onOpenLibraryMention}
+          forkSourceContent={forkSourceContent}
+          credentialPending={pendingCredentialRequest !== undefined}
+          visiblePermissionPending={!isImported && pendingPermissions.length > 0}
+          optimisticMessage={optimisticMessage}
+          isResumingSession={isResuming}
+          sendPreparing={view.sendPreparing}
+          notebookReference={notebookReference}
+          onSendEditedMessage={onSendEditedMessage}
+          canBranchInNewSession={canBranchInNewSession}
+          onBranchInNewSession={onBranchFromAgentMessage}
+          pendingElicitations={sessionPendingElicitations}
+          pendingElicitationControl={
+            canRevealElicitation && pendingElicitationRequest
+              ? {
+                  activityId: pendingElicitationRequest.toolCallId,
+                  onReveal: () =>
+                    setElicitationPresentation((current) => ({
+                      key: elicitationPresentationKey,
+                      collapsed: false,
+                      focusRequestId: current.focusRequestId + 1
+                    }))
+                }
+              : undefined
+          }
+          handoffLifecycleSource={workspaceHandoffLifecycleClient}
+          onRetryHandoff={(request) => workspaceHandoffLifecycleClient.retry(request)}
+          reportPresentationRevealing
+          turnOutcomeActions={turnOutcomeActions}
+          annotations={annotations}
+          onAddAnnotation={handleAddTranscriptAnnotation}
+          onUpdateAnnotationNote={handleUpdateTranscriptAnnotation}
+          onRemoveAnnotation={onRemoveAnnotation}
+          onAnnotationError={handleTranscriptAnnotationError}
+        />
+      </WorkspaceMessageEditStateProvider>
+    </ScheduleCardsProvider>
+  )
+
   return (
     <ResizablePanel id="main-content" defaultSize="60%" minSize="30%">
       <ProjectPackageDropZone
@@ -2128,63 +2209,13 @@ const ConversationPanel = ({
                 onRetry={onRetrySessionLoad}
               />
             </div>
+          ) : !importPending && optimisticMessage ? (
+            renderTranscript()
           ) : (
             <SessionSwitchSkeleton />
           )
         ) : (
-          <ScheduleCardsProvider
-            projectId={activeSession?.projectId}
-            sessionId={activeSession?.id}
-            messages={activeSession?.messages}
-            activities={sessionActivities}
-          >
-            <WorkspaceMessageEditStateProvider canEditMessage={canEditMessage}>
-              <WorkspaceMessageScroller
-                activeSession={activeSession}
-                sessionImport={sessionImport}
-                onStartResearch={
-                  canEditDraft &&
-                  !draftDoc.nodes.some((node) => node.type !== 'text' || node.text.trim())
-                    ? startResearchFromTranscript
-                    : undefined
-                }
-                onOpenLibraryMention={layout.onOpenLibraryMention}
-                forkSourceContent={forkSourceContent}
-                credentialPending={pendingCredentialRequest !== undefined}
-                visiblePermissionPending={!isImported && pendingPermissions.length > 0}
-                optimisticMessage={optimisticMessage}
-                isResumingSession={isResuming}
-                sendPreparing={view.sendPreparing}
-                notebookReference={notebookReference}
-                onSendEditedMessage={onSendEditedMessage}
-                canBranchInNewSession={canBranchInNewSession}
-                onBranchInNewSession={onBranchFromAgentMessage}
-                pendingElicitations={sessionPendingElicitations}
-                pendingElicitationControl={
-                  canRevealElicitation && pendingElicitationRequest
-                    ? {
-                        activityId: pendingElicitationRequest.toolCallId,
-                        onReveal: () =>
-                          setElicitationPresentation((current) => ({
-                            key: elicitationPresentationKey,
-                            collapsed: false,
-                            focusRequestId: current.focusRequestId + 1
-                          }))
-                      }
-                    : undefined
-                }
-                handoffLifecycleSource={workspaceHandoffLifecycleClient}
-                onRetryHandoff={(request) => workspaceHandoffLifecycleClient.retry(request)}
-                reportPresentationRevealing
-                turnOutcomeActions={turnOutcomeActions}
-                annotations={annotations}
-                onAddAnnotation={handleAddTranscriptAnnotation}
-                onUpdateAnnotationNote={handleUpdateTranscriptAnnotation}
-                onRemoveAnnotation={onRemoveAnnotation}
-                onAnnotationError={handleTranscriptAnnotationError}
-              />
-            </WorkspaceMessageEditStateProvider>
-          </ScheduleCardsProvider>
+          renderTranscript()
         )}
 
         <ComposerDock

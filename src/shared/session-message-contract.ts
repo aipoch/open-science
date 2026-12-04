@@ -194,7 +194,13 @@ export type PersistedChatMessage = {
 
 export type PersistedToolActivityStatus = 'pending' | 'in_progress' | 'completed' | 'failed'
 
-export type PersistedToolActivityDisposition = 'declined' | 'permission-closed' | 'cancelled'
+const toolActivityDispositions = ['declined', 'permission-closed', 'cancelled'] as const
+export type PersistedToolActivityDisposition = (typeof toolActivityDispositions)[number]
+
+export const isPersistedToolActivityDisposition = (
+  value: unknown
+): value is PersistedToolActivityDisposition =>
+  typeof value === 'string' && (toolActivityDispositions as readonly string[]).includes(value)
 
 // A file location a tool touched; kept small so it can always be persisted.
 export type PersistedToolCallLocation = {

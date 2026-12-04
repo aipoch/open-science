@@ -426,6 +426,7 @@ export const WEB_INVOKE_CHANNELS = {
   'settings.replayPendingSkillImportApprovals': 'skills:conversation-import-replay-pending',
   'settings.respondConnectorApproval': 'connectors:approval-respond',
   'settings.respondSkillImportApproval': 'skills:conversation-import-respond',
+  'settings.restoreCodexSubscriptionTransport': 'settings:restore-codex-subscription-transport',
   'settings.retryConnectorProjection': 'settings:retry-connector-projection',
   'settings.retryCustomServer': 'settings:retry-custom-server',
   'settings.reviewNotebookPrivateDestination': 'settings:review-notebook-private-destination',

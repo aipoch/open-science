@@ -64,6 +64,10 @@ export type ProviderType =
 // sign-in and accidentally discard its imported loopback route.
 export type CodexSubscriptionAuthMode = 'imported' | 'isolated'
 export type CodexSubscriptionTransport = 'auto' | 'https' | 'websocket'
+export type RestoreCodexSubscriptionTransportRequest = Readonly<{
+  transport: CodexSubscriptionTransport
+  currentProvider: string
+}>
 export type ClaudeSubscriptionProviderId = 'builtin-claude-shared' | 'builtin-claude-isolated'
 
 // Detected claude executable metadata, persisted so later spawns skip re-detection.

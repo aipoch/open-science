@@ -36,7 +36,13 @@ import { AcpPermissionBroker } from './permission-broker'
 import { withTrustedMcpToolIdentity } from './permission-policy'
 
 import type { AcpPromptRequest } from '../../shared/acp'
-import type { SessionPlanDelivery, SessionRuntimeContext } from '../../shared/session-persistence'
+import { createLinearConversationGraph } from '../../shared/conversation-graph'
+import { NotebookExecutionIntentOwner } from '../notebook/execution-intent'
+import type {
+  PersistedChatSession,
+  SessionPlanDelivery,
+  SessionRuntimeContext
+} from '../../shared/session-persistence'
 import {
   derivePlanLifecycle,
   formatPlanProtectedContext,
@@ -2152,17 +2158,47 @@ describe('ACP Runtime Session Plan composition', () => {
     )
   })
 
-  it('atomically records detached feedback before allowing a revised Plan generation', async () => {
+  it('commits detached feedback without binding a replaced Notebook intent before Plan revision', async () => {
     const interactions = new SessionPlanInteractionOwner()
     const sessionInteractions = new AcpSessionInteractionOwner()
     let context: SessionRuntimeContext = { version: 1, revision: 0 }
+    const record: PersistedChatSession = {
+      id: 'session-1',
+      projectId: 'project-1',
+      title: 'Plan',
+      cwd: '/workspace',
+      status: 'idle',
+      createdAt: 1,
+      updatedAt: 1,
+      messages: [
+        {
+          id: 'plan-origin',
+          role: 'user',
+          content: 'Analyze the dataset.',
+          status: 'complete',
+          eventIds: [],
+          createdAt: 1,
+          updatedAt: 1
+        }
+      ]
+    }
+    const graph = createLinearConversationGraph({ ...record, sessionId: record.id })
+    record.conversationGraph = graph
+    const scope = {
+      projectId: record.projectId,
+      sessionId: record.id,
+      messageBranchId: graph.frames[0].activeBranchId
+    }
+    const intents = new NotebookExecutionIntentOwner()
+    const originalIntent = intents.create({ ...scope, promptMessageId: 'plan-origin' })
+    intents.remember(scope, 'plan-origin', originalIntent)
     let version = 0
     const artifacts = new Map<string, { content: string; checksum: string }>()
     const persistUserMessage = vi.fn(
       async (input: {
         content: string
         interactionId: string
-        beforePersist?: () => void
+        beforePersist?: (record: PersistedChatSession) => void
         markPlanReview?: {
           expectedRevision: number
           plan: NonNullable<SessionRuntimeContext['plan']>
@@ -2170,7 +2206,7 @@ describe('ACP Runtime Session Plan composition', () => {
           createdAt: number
         }
       }) => {
-        input.beforePersist?.()
+        input.beforePersist?.(record)
         const review = input.markPlanReview
         if (!review || review.expectedRevision !== context.revision) {
           throw new Error('revision conflict')
@@ -2200,6 +2236,7 @@ describe('ACP Runtime Session Plan composition', () => {
             }
           }
         }
+        intents.create({ ...scope, promptMessageId: 'new-turn' })
         return message
       }
     )
@@ -2254,6 +2291,11 @@ describe('ACP Runtime Session Plan composition', () => {
     interactions.release('session-1', original.projection.artifactVersionId)
     const workflow = composeAcpRuntimePlanWorkflow(
       {
+        notebook: {
+          currentExecutionIntent: intents.current.bind(intents),
+          resolveExecutionIntent: intents.resolve.bind(intents),
+          rememberExecutionIntent: intents.remember.bind(intents)
+        },
         plan: { sessions: { containsMessageOnActiveBranch: vi.fn(async () => true) } }
       } as unknown as Parameters<typeof composeAcpRuntimePlanWorkflow>[0],
       {
@@ -2282,6 +2324,11 @@ describe('ACP Runtime Session Plan composition', () => {
       message: { id: 'feedback-message-1' },
       deliveryCommandId: 'feedback-command-1'
     })
+    expect(intents.current(scope)).not.toBe(originalIntent)
+    expect(intents.resolve(scope, 'feedback-message-1')).toBeUndefined()
+    expect(
+      intents.resolve({ ...scope, messageBranchId: 'other' }, 'feedback-message-1')
+    ).toBeUndefined()
     expect(persistUserMessage).toHaveBeenCalledTimes(1)
     expect(context.plan).toMatchObject({
       reviewFeedbackMessageId: 'feedback-message-1',

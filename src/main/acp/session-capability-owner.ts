@@ -1753,7 +1753,10 @@ export class AcpSessionCapabilityOwner {
         const host = this.options.mcpHttpHost
         if (!host) throw new Error('Notebook HTTP host is unavailable.')
         const { token } = await host.ensureStarted()
-        rollbackHttpRoute = host.registerNotebook(routingId, environment)
+        rollbackHttpRoute = host.registerNotebook(routingId, {
+          ...environment,
+          memoryTools: notebook.memoryTools ?? true
+        })
         replacement = {
           type: 'http',
           name: old.name,

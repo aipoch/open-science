@@ -8,6 +8,9 @@ import { pathToFileURL } from 'node:url'
 import { describe, expect, it, vi, type Mock } from 'vitest'
 
 import type { AcpPromptRequest } from '../../shared/acp'
+import { CODEX_HISTORY_REPLAY_DESTINATION_CHANGED } from '../../shared/application-command-contract'
+import { assertCodexHistoryReplayDestination } from '../session-persistence/runtime-attachment-recovery'
+import type { PersistedChatSession } from '../../shared/session-persistence'
 import { NotebookExecutionIntent, withNotebookExecutionIntent } from '../notebook/execution-intent'
 import type { ActivePlanProjection } from '../../shared/session-plan/contract'
 import { getAgentFramework, opencodeFramework } from '../agent-framework'
@@ -154,6 +157,7 @@ const createHarness = (
     authorize?: () => TurnSkillHandle | Promise<TurnSkillHandle>
     notebookInterruptionCause?: AcpPromptTurnWorkflowOptions['environment']['notebookInterruptionCause']
     backend?: AcpBackendGenerationView
+    assertHistoryReplayDestination?: AcpPromptTurnWorkflowOptions['assertHistoryReplayDestination']
     beforePromptDispatch?: AcpPromptTurnWorkflowOptions['environment']['beforePromptDispatch']
     cancellationCheckpoint?: AcpPromptTurnWorkflowOptions['interactions']['cancellationCheckpoint']
     execute?: AcpPromptTurnWorkflowOptions['executor']['execute']
@@ -347,6 +351,7 @@ const createHarness = (
     serialization: input.serialization ?? new AcpProviderPromptSerializationOwner(),
     contextUsage,
     providerReconnectPending: input.providerReconnectPending ?? (() => false),
+    assertHistoryReplayDestination: input.assertHistoryReplayDestination,
     environment: {
       connection: input.connection,
       authorizedDirectories: input.authorizedDirectories,
@@ -1217,6 +1222,27 @@ describe('AcpPromptTurnWorkflow', () => {
     expect(turn).toMatchObject({ contextReset: true, historyPreamble: 'restored transcript' })
     expect(harness.executor.mock.calls[0][0].session).toBe(reloaded)
   })
+
+  it.each([null, 'a'.repeat(64)])(
+    'blocks history replay with an unknown or changed destination before provider dispatch (%s)',
+    async (destination) => {
+      const saved = { codexHistoryReplayDestination: destination } as PersistedChatSession
+      const harness = createHarness({
+        authorize: () => skillHandle('reload'),
+        backend: { ...backend, codexHistoryReplayDestination: 'b'.repeat(64) },
+        assertHistoryReplayDestination: async (_sessionId, _projectId, destination) =>
+          assertCodexHistoryReplayDestination(saved, destination)
+      })
+      harness.resumeAfterReload.mockResolvedValueOnce({ contextReset: true })
+      const turn = { ...request(), resumeFallback: { historyPreamble: 'previous conversation' } }
+
+      await expect(harness.workflow.run(turn, { kind: 'user' })).rejects.toMatchObject({
+        code: CODEX_HISTORY_REPLAY_DESTINATION_CHANGED
+      })
+      expect(harness.executor).not.toHaveBeenCalled()
+      expect(harness.interactions.activatePrompt).not.toHaveBeenCalled()
+    }
+  )
 
   it.each(['cancelled', 'superseded'] as const)(
     'does not reconnect a continuation %s during history preparation',

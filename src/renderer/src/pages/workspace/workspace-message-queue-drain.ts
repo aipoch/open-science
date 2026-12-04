@@ -126,6 +126,7 @@ const dispatchQueuedSession = (
           })
         : await current.runtime.sendMessage({
             sessionId,
+            ...(item.snapshot ? { composerSnapshot: item.snapshot } : {}),
             ...(item.kind === 'user' && item.notebookSubmission
               ? { notebookSubmission: item.notebookSubmission }
               : {}),
@@ -281,8 +282,7 @@ const sendQueuedItemNow = async (
         liveSession.conversationGraphSyncBlocked ||
         liveSession.compacting ||
         liveSession.specialistBindingPending === true ||
-        current.isBarrierInFlight(sessionId) ||
-        current.isSideChatOpen(sessionId)
+        current.isBarrierInFlight(sessionId)
       ) {
         owner.replaceItem(sessionId, itemId, {
           phase: 'queued',

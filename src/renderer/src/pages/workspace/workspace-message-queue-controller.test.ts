@@ -134,7 +134,6 @@ const options = (
   promptInFlightSessionIds: activeSession.status === 'running' ? ['session-a'] : [],
   sendPreparationInFlightSessionIds: [],
   saveAsSkillInFlightSessionIds: [],
-  isSideChatOpen: vi.fn(() => false),
   composer: {
     setError: vi.fn(),
     restoreQueuedDraft: vi.fn(() => true),

@@ -17,6 +17,8 @@ export type NotebookExecutionIntentScope = Readonly<{
   continuedFromRefusalId?: string
   source?: 'reproduction'
 }>
+export type NotebookExecutionOriginScope = NotebookExecutionIntentScope &
+  Readonly<{ restrictToMessageBranch?: true }>
 export type NotebookExecutionContinuation = NotebookExecutionIntentScope &
   Readonly<{ refusalId: string; kind?: 'memory' }>
 export type NotebookExecutionIntentDeletion =
@@ -325,11 +327,17 @@ export const notebookUserOperation = (request: object): NotebookUserOperation | 
 export class NotebookExecutionIntentOwner {
   private readonly scopes = new Map<string, Set<WeakRef<NotebookExecutionIntent>>>()
   private readonly currentIntents = new Map<string, NotebookExecutionIntent>()
-  private readonly origins = new Map<string, WeakRef<NotebookExecutionIntent>>()
+  private readonly origins = new Map<
+    string,
+    { intent: WeakRef<NotebookExecutionIntent>; messageBranchId?: string }
+  >()
   private readonly generation = randomUUID()
 
   private readonly collectedOrigins = new FinalizationRegistry<string>((key) => {
-    if (!this.origins.get(key)?.deref()) this.origins.delete(key)
+    const origin = this.origins.get(key)
+    // Keep a feedback message's branch restriction until its Session is deleted, even
+    // after the grant is collected. Only the identity is retained strongly.
+    if (!origin?.messageBranchId && !origin?.intent.deref()) this.origins.delete(key)
   })
 
   constructor(private readonly onRefused?: (refusal: NotebookExecutionRefusal) => void) {}
@@ -409,9 +417,9 @@ export class NotebookExecutionIntentOwner {
       this.scopes.delete(key)
       this.currentIntents.delete(key)
     }
-    for (const [key, ref] of this.origins) {
+    for (const [key, origin] of this.origins) {
       if (!matches(key)) continue
-      this.collectedOrigins.unregister(ref)
+      this.collectedOrigins.unregister(origin.intent)
       this.origins.delete(key)
     }
   }
@@ -450,17 +458,22 @@ export class NotebookExecutionIntentOwner {
   }
 
   remember(
-    scope: NotebookExecutionIntentScope,
+    scope: NotebookExecutionOriginScope,
     promptMessageId: string,
     intent: NotebookExecutionIntent
   ): void {
-    this.register(scope, intent)
     const key = JSON.stringify([scope.projectId, scope.sessionId, promptMessageId])
     const previous = this.origins.get(key)
-    if (previous?.deref() === intent) return
-    if (previous) this.collectedOrigins.unregister(previous)
+    if (scope.restrictToMessageBranch && !scope.messageBranchId) return
+    if (previous?.messageBranchId && previous.messageBranchId !== scope.messageBranchId) return
+    const messageBranchId =
+      previous?.messageBranchId ??
+      (scope.restrictToMessageBranch ? scope.messageBranchId : undefined)
+    if (previous?.intent.deref() === intent && previous.messageBranchId === messageBranchId) return
+    this.register(scope, intent)
+    if (previous) this.collectedOrigins.unregister(previous.intent)
     const ref = new WeakRef(intent)
-    this.origins.set(key, ref)
+    this.origins.set(key, { intent: ref, messageBranchId })
     this.collectedOrigins.register(intent, key, ref)
   }
 
@@ -468,9 +481,12 @@ export class NotebookExecutionIntentOwner {
     scope: NotebookExecutionIntentScope,
     promptMessageId: string
   ): NotebookExecutionIntent | undefined {
-    return this.origins
-      .get(JSON.stringify([scope.projectId, scope.sessionId, promptMessageId]))
-      ?.deref()
+    const origin = this.origins.get(
+      JSON.stringify([scope.projectId, scope.sessionId, promptMessageId])
+    )
+    if (origin?.messageBranchId && origin.messageBranchId !== scope.messageBranchId)
+      return undefined
+    return origin?.intent.deref()
   }
 
   refused(

@@ -2361,7 +2361,7 @@ describe('ProviderAccountsModule', () => {
     expect((await repository.getSettings()).providers[0].codexAutoUseHttps).toBeUndefined()
   })
 
-  it('preserves learned HTTPS while an Auto preference is resaved', async () => {
+  it('clears the legacy HTTPS fallback when Auto is explicitly resaved', async () => {
     await module.upsertProvider({ type: 'codex-isolated', codexTransport: 'auto' })
     const stored = (await repository.getSettings()).providers[0]
     await repository.upsertProvider({
@@ -2376,7 +2376,9 @@ describe('ProviderAccountsModule', () => {
       requireExisting: true
     })
 
-    expect((await repository.getSettings()).providers[0].codexAutoUseHttps).toBe(true)
+    const updated = (await repository.getSettings()).providers[0]
+    expect(updated.codexTransport).toBe('auto')
+    expect(updated).not.toHaveProperty('codexAutoUseHttps')
   })
 
   it.each([

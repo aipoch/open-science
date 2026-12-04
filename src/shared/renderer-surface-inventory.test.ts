@@ -364,6 +364,7 @@ const REMOTE_LOCAL_ONLY_CHANNELS: GroupedInventory = {
     'remove-device-credential',
     'remove-github-token',
     'remove-notebook-network',
+    'restore-codex-subscription-transport',
     'retry-connector-projection',
     'retry-custom-server',
     'review-notebook-private-destination',

@@ -249,7 +249,11 @@ describe('SettingsWorkflows runtime effects', () => {
     })
     const workflows = createSettingsWorkflows(
       capability,
-      testEffects({ requestProviderReconnect: () => calls.push('reconnect') })
+      testEffects({
+        requestProviderReconnect: () => {
+          calls.push('reconnect')
+        }
+      })
     ).runtime
 
     await workflows.upsertProvider({ id: 'active', name: 'Active', type: 'custom' })

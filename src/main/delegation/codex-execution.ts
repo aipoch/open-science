@@ -29,7 +29,9 @@ type PreparedCodexDelegateExecution = Readonly<{
   workspace: Readonly<{ cwd: string }>
   runtimeHome: string
   capability: DelegateExecutionCapability
-  spawn: AgentSpawnInput
+  // A shared Attempt runs in a pool-owned process and has no launch of its own.
+  spawn?: AgentSpawnInput
+  sharedRuntimeKey?: string
   releaseResources?(): Promise<void> | void
   disposeResources?(): Promise<void> | void
 }>
@@ -44,7 +46,7 @@ type CodexDelegateExecutionOptions = Readonly<{
   createRuntime(
     scope: PreparedCodexDelegateExecution,
     callbacks: AcpDelegateExecutionCallbacks,
-    agentProcess: ChildProcessWithoutNullStreams
+    agentProcess?: ChildProcessWithoutNullStreams
   ): AcpDelegateRuntime
   assertProviderAvailable?(): Promise<void> | void
 }>
@@ -83,6 +85,7 @@ const assertCodexScopeIsolated = (
   scope: PreparedCodexDelegateExecution,
   identity: CodexRuntimeIdentity
 ): void => {
+  if (!scope.spawn) throw new Error('Codex delegated launch is unavailable.')
   assertCodexLaunchIsolated(scope.spawn, scope.runtimeHome, identity)
 }
 
@@ -134,7 +137,8 @@ const createCodexDelegateExecution = (
     capacity: options.capacity,
     async prepare(input) {
       const scope = await options.prepare(input)
-      assertCodexScopeIsolated(scope, options.runtime)
+      // A shared scope launches no process of its own; the pool audits the shared launch once.
+      if (!scope.sharedRuntimeKey) assertCodexScopeIsolated(scope, options.runtime)
       if (issuedRuntimeHomes.has(scope.runtimeHome)) {
         throw new Error('Codex delegated execution cannot reuse a runtime home.')
       }
@@ -146,11 +150,14 @@ const createCodexDelegateExecution = (
     assertFrameworkNativeDelegationDisabled(scope) {
       const codexScope = prepared.get(scope)
       if (!codexScope) throw new Error('unknown Codex delegated execution scope')
+      if (codexScope.sharedRuntimeKey) return
       assertCodexScopeIsolated(codexScope, options.runtime)
     },
     createRuntime(scope, callbacks) {
       const codexScope = prepared.get(scope)
       if (!codexScope) throw new Error('unknown Codex delegated execution scope')
+      if (codexScope.sharedRuntimeKey) return options.createRuntime(codexScope, callbacks)
+      if (!codexScope.spawn) throw new Error('Codex delegated launch is unavailable.')
       const agentProcess = (options.framework ?? codexFramework).spawn(codexScope.spawn)
       let runtime: AcpDelegateRuntime
       try {

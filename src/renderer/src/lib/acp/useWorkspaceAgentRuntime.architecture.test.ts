@@ -484,6 +484,7 @@ const directReturnObject = (arrow: ReturnType<typeof variableArrow>): Node => {
 }
 const hookKeys = [
   'actionError',
+  'sendPreview',
   'actionErrorCode',
   'clearActionError',
   'isConnecting',
@@ -508,6 +509,7 @@ const hookKeys = [
   'retrySessionCleanup',
   'steerFollowUp',
   'resumeInterruptedSession',
+  'recoverCodexSession',
   'respondToPermission',
   'setPermissionProfile',
   'setMemoryEnabled',
@@ -520,6 +522,10 @@ const sendIntentKeys = [
   'expectedFrameworkId',
   'sessionId',
   'messageId',
+  'retryStorageTimeout',
+  'composerSnapshot',
+  'onPreparationStarted',
+  'onMessagePersisted',
   'onMessageAppended',
   'onPromptAccepted',
   'branchSourceSessionId',
@@ -586,7 +592,7 @@ const privateOwnerBoundaryViolations = (path: string, source?: string): string[]
 }
 describe('workspace runtime architecture', () => {
   const facadeFile = sourceFileFor(facadePath)
-  it('keeps the established runtime interface plus readiness and the owned child transcripts', () => {
+  it('keeps the public runtime interface, including readiness, recovery and child transcripts', () => {
     const runtimeType = typeLiteralAlias(facadeFile, 'WorkspaceAgentRuntime')
     const owner = variableArrow(facadeFile, 'useOwnedWorkspaceAgentRuntime')
     const consumer = variableArrow(facadeFile, 'useWorkspaceAgentRuntime')

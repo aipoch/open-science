@@ -1,6 +1,10 @@
 import { resolveMessageBranchPath } from '../../shared/conversation-graph'
 import { operationReplaySource } from './replay-source'
-import { isHiddenControlMessage, type PersistedChatSession } from '../../shared/session-persistence'
+import {
+  isHumanUserMessage,
+  isHiddenControlMessage,
+  type PersistedChatSession
+} from '../../shared/session-persistence'
 import type {
   ResearchVideoPresentationRequest,
   ResearchVideoPresentationStatus
@@ -73,13 +77,17 @@ export function researchVideoSessionSource(
       (message) =>
         !isHiddenControlMessage(message) &&
         ['user', 'agent', 'assistant'].includes(message.role) &&
-        message.content.trim()
+        (message.content.trim() || (request.mode === 'scene-video' && message.uploads?.length))
     )
     .map((message, i) => ({
       i,
       id: message.id,
       role: message.role,
       md: message.content,
+      ...(request.mode === 'scene-video' &&
+        (message.role === 'user'
+          ? !isHumanUserMessage(message)
+          : message.status !== 'complete') && { workspaceVisible: false }),
       artifactIds: message.artifactIds ?? []
     }))
   if (!messages.length) throw new Error('This session has no research content to explain.')

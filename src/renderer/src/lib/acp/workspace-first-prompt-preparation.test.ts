@@ -169,31 +169,45 @@ const flush = async (): Promise<void> => {
 const input = { text: 'First message', projectId: 'project', cwd: '/workspace' }
 
 describe('first prompt preparation boundaries', () => {
-  it('retains the durable prompt identity for a read-only check when first-send preparation disconnects', async () => {
-    const main = mainBoundary()
-    const save = main.saveSession.getMockImplementation()!
-    main.saveSession.mockImplementation(async (candidate, options) => {
-      const result = await save(candidate, options)
-      if (options?.conversationCommands?.some((command) => command.kind === 'prepare-prompt'))
-        throw new DesktopRuntimeDisconnectedError()
-      return result
-    })
-    const agent = runtime()
-    await sendWorkspaceMessage(agent, input, { awaitPendingPreparation: true })
-    const pending = useSessionStore.getState().sessions.find((session) => session.isPending)!
-    const marker = main.read()?.promptPreparation
-    expect(marker).toBeDefined()
-    expect(useWorkspaceOperationErrors.getState().failures[pending.id]).toMatchObject({
-      reason: 'internal/payload-write-unconfirmed',
-      sendCheck: {
-        sessionId: 'bound-session',
-        projectId: 'project',
-        id: marker!.id,
-        promptMessageId: marker!.promptMessageId
-      }
-    })
-    expect(agent.sendPrompt).not.toHaveBeenCalled()
-  })
+  it.each(['immediately', 'after the deadline'] as const)(
+    'retains the durable prompt identity for a read-only check when first-send preparation disconnects %s',
+    async (timing) => {
+      vi.useFakeTimers()
+      const written = gate()
+      const acknowledgement = gate()
+      const main = mainBoundary()
+      const save = main.saveSession.getMockImplementation()!
+      main.saveSession.mockImplementation(async (candidate, options) => {
+        const result = await save(candidate, options)
+        if (options?.conversationCommands?.some((command) => command.kind === 'prepare-prompt')) {
+          written.resolve()
+          await acknowledgement.promise
+          throw new DesktopRuntimeDisconnectedError()
+        }
+        return result
+      })
+      const agent = runtime()
+      const sending = sendWorkspaceMessage(agent, input, { awaitPendingPreparation: true })
+      await written.promise
+      if (timing === 'after the deadline') await vi.advanceTimersByTimeAsync(15_000)
+      acknowledgement.resolve()
+      await sending
+      await flush()
+      const pending = useSessionStore.getState().sessions.find((session) => session.isPending)!
+      const marker = main.read()?.promptPreparation
+      expect(marker).toBeDefined()
+      expect(useWorkspaceOperationErrors.getState().failures[pending.id]).toMatchObject({
+        reason: 'internal/payload-write-unconfirmed',
+        sendCheck: {
+          sessionId: 'bound-session',
+          projectId: 'project',
+          id: marker!.id,
+          promptMessageId: marker!.promptMessageId
+        }
+      })
+      expect(agent.sendPrompt).not.toHaveBeenCalled()
+    }
+  )
 
   it.each(['committed', 'not committed'] as const)(
     'cleans up an unbound Session after reconnect when the unconfirmed seed was %s',
