@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -129,6 +130,55 @@ describe('Self-update acceptance review and signing boundary', () => {
     ).toThrow()
     expect(() => requireProtectedEnvironment({ name: signingEnvironment })).toThrow()
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'guards the exact SHA in both reusable shell jobs',
+    () => {
+      const cases = [
+        {
+          file: 'build.yml',
+          job: 'setup',
+          step: 'Validate acceptance build inputs',
+          invalid: [{ ACCEPTANCE_SHA: 'b'.repeat(40) }, { ACCEPTANCE_MODE: 'false' }]
+        },
+        {
+          file: 'notarize-mac.yml',
+          job: 'notarize',
+          step: 'Require unpublished build artifacts',
+          invalid: [
+            { GITHUB_SHA: 'b'.repeat(40) },
+            { SOURCE_RUN: '123' },
+            { CERTIFIED_BUILD: 'true' }
+          ]
+        }
+      ]
+      for (const { file, job, step, invalid } of cases) {
+        const workflow = load(readFileSync('.github/workflows/' + file, 'utf8')) as {
+          jobs: Record<string, { steps: { name?: string; run?: string }[] }>
+        }
+        const script = workflow.jobs[job].steps.find(({ name }) => name === step)?.run
+        if (!script) throw new Error(`Missing guard in ${file}`)
+        const env = {
+          GITHUB_SHA: run.sha,
+          ACCEPTANCE_SHA: run.sha,
+          ACCEPTANCE_MODE: 'true',
+          FROM_RUN: 'true',
+          SOURCE_RUN: '',
+          CERTIFIED_BUILD: 'false',
+          OPERATION: 'notarize',
+          ARCHITECTURE: 'all'
+        }
+        expect(spawnSync('bash', ['-euo', 'pipefail', '-c', script], { env }).status).toBe(0)
+        for (const invalidInput of invalid) {
+          expect(
+            spawnSync('bash', ['-euo', 'pipefail', '-c', script], {
+              env: { ...env, ...invalidInput }
+            }).status
+          ).toBe(1)
+        }
+      }
+    }
+  )
 
   it('pins reusable calls and keeps signing credentials away from the test matrix', () => {
     const yaml = readFileSync('.github/workflows/self-update-acceptance.yml', 'utf8')

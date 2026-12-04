@@ -320,7 +320,10 @@ jobs:
           ACCEPTANCE_SHA: ${{ inputs.acceptance_sha }}
           ACCEPTANCE_MODE: ${{ inputs.mac_only && inputs.skip_verify && !inputs.nightly && !inputs.sign_windows }}
         run: |
-          [[ "$ACCEPTANCE_SHA" =~ ^[0-9a-f]{40}$ && "$ACCEPTANCE_SHA" == "$GITHUB_SHA" && "$ACCEPTANCE_MODE" == true ]]
+          if ! [[ "$ACCEPTANCE_SHA" =~ ^[0-9a-f]{40}$ && "$ACCEPTANCE_SHA" == "$GITHUB_SHA" && "$ACCEPTANCE_MODE" == true ]]; then
+            echo "::error::Self-update signing requires the exact reviewed SHA and macOS-only acceptance mode."
+            exit 1
+          fi
 
   build:
     name: Build ${{ matrix.name }}
