@@ -84,6 +84,7 @@ const file = z.object({
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
   mimeType: z.string().min(1),
   resource: packageResourceSchema.optional(),
+  wholeSpecialistPackage: z.literal(true).optional(),
   addedAt: z.string().datetime({ offset: true }),
   updatedAt: z.string().datetime({ offset: true }).optional()
 })
@@ -115,6 +116,7 @@ export const packageAttachmentIndexSchema = z
       new Set(index.files.map((f) => packageAttachmentKey(f.name))).size === index.files.length &&
       index.files.every(
         (f) =>
+          (!f.wholeSpecialistPackage || f.resource?.kind === 'specialist') &&
           (!f.resource || (f.categoryId === null && f.name !== 'attachment.md')) &&
           (f.categoryId === null || (f.name !== 'attachment.md' && ids.has(f.categoryId)))
       )
@@ -174,10 +176,20 @@ export const packageAttachmentReferenceSchema = packageAttachmentProjectSchema.e
   attachmentId: file.shape.id
 })
 export const packageAttachmentReadSchema = packageAttachmentReferenceSchema.extend({
+  expectedSha256: file.shape.sha256.optional(),
   encoding: z.enum(['utf8', 'base64']).optional(),
   offset: z.number().int().nonnegative().optional(),
   maxBytes: z.number().int().positive().optional()
 })
+export const packageAttachmentPreviewPath = (id: string, sha256: string): string =>
+  `${id}:${sha256}`
+export function parsePackageAttachmentPreviewPath(path: string): {
+  attachmentId: string
+  expectedSha256?: string
+} {
+  const [attachmentId, expectedSha256] = path.split(':', 2)
+  return { attachmentId, ...(expectedSha256 ? { expectedSha256 } : {}) }
+}
 export const packageAttachmentStageSchema = packageAttachmentReferenceSchema.extend({
   targetSessionId: packageAttachmentProjectSchema.shape.projectId
 })

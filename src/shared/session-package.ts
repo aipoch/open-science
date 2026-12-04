@@ -94,6 +94,7 @@ export type PackageSelectableFile = PackageExcludedFile & {
 
 export type PackageFileSelection = {
   excludedStorageKeys: readonly string[]
+  excludedAttachmentResourceKeys?: readonly string[]
   includePdfNotes: boolean
   includeResearchFilms?: boolean
 }

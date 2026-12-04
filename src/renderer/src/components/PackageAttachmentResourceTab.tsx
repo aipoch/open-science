@@ -18,18 +18,20 @@ export function PackageAttachmentResourceTab({
   kind,
   resources,
   excluded,
+  renderSavedRemoval,
   disabled,
   onToggle,
-  onRemoveUpload,
+  onRemove,
   onUpload,
   onError
 }: {
   kind: PackageResourceKind
   resources: (PackageResource | PackageResourceUpload)[]
   excluded: ReadonlySet<string>
+  renderSavedRemoval: (resource: PackageResource) => React.ReactNode
   disabled: boolean
   onToggle: (key: string, selected: boolean) => void
-  onRemoveUpload: (key: string) => void
+  onRemove: (key: string) => void
   onUpload: (file: File) => void
   onError: (message: string) => void
 }): React.JSX.Element {
@@ -98,7 +100,7 @@ export function PackageAttachmentResourceTab({
                     {resource.name}
                   </span>
                 </label>
-                {'pendingId' in resource && (
+                {'pendingId' in resource ? (
                   <Button
                     type="button"
                     variant="ghost"
@@ -106,10 +108,12 @@ export function PackageAttachmentResourceTab({
                     className="text-muted-foreground [@media(pointer:coarse)]:size-11"
                     aria-label={t('Remove {{name}}', { name: resource.name })}
                     disabled={disabled}
-                    onClick={() => onRemoveUpload(key)}
+                    onClick={() => onRemove(key)}
                   >
                     <X className="size-3.5" aria-hidden="true" />
                   </Button>
+                ) : (
+                  renderSavedRemoval(resource)
                 )}
               </li>
             )

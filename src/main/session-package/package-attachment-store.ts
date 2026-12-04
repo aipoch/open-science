@@ -38,6 +38,7 @@ const optional = async <T>(work: Promise<T>): Promise<T | undefined> =>
   })
 export type PreparedPackageResource = PackageResource & {
   archive?: { fileName: string; bytes: Uint8Array }
+  wholeSpecialistPackage?: true
 }
 const readIndex = async (dir: string, name: string): Promise<PackageAttachmentIndex> => {
   await assertRegularStoragePath(dir, name)
@@ -137,30 +138,46 @@ export class PackageAttachmentStore {
   }
   async read(identity: SessionPackageRequest): Promise<PackageAttachmentIndex | null> {
     const dir = this.directory(identity)
-    return this.serial(dir, async () => {
-      await this.recover(identity, dir)
-      const index = await optional(readIndex(dir, 'attachment.json'))
-      if (
-        index &&
-        (index.projectId !== identity.projectId || index.sessionId !== identity.sessionId)
-      )
-        throw new Error('Package attachment ownership mismatch.')
-      return index ?? null
-    })
+    return this.serial(dir, () => this.readCurrentIndex(identity, dir))
+  }
+  private async readCurrentIndex(
+    identity: SessionPackageRequest,
+    dir: string
+  ): Promise<PackageAttachmentIndex | null> {
+    await this.recover(identity, dir)
+    const index = await optional(readIndex(dir, 'attachment.json'))
+    if (index && (index.projectId !== identity.projectId || index.sessionId !== identity.sessionId))
+      throw new Error('Package attachment ownership mismatch.')
+    return index ?? null
   }
   async locate(
     identity: SessionPackageRequest,
-    id: string
+    id: string,
+    expectedSha256?: string
   ): Promise<{ file: PackageAttachmentIndex['files'][number]; path: string }> {
-    const index = await this.read(identity)
-    const file = index?.files.find((f) => f.id === id)
-    if (!file) throw new Error('Unknown package attachment.')
+    return this.withFile(identity, id, expectedSha256, async (file, path) => ({ file, path }))
+  }
+  async withFile<T>(
+    identity: SessionPackageRequest,
+    id: string,
+    expectedSha256: string | undefined,
+    read: (file: PackageAttachmentIndex['files'][number], path: string) => Promise<T>
+  ): Promise<T> {
     const dir = this.directory(identity)
-    await assertRegularStoragePath(
-      this.root,
-      `uploads/attachment/${identity.projectId}/${identity.sessionId}/${file.name}`
-    )
-    return { file, path: join(dir, file.name) }
+    return this.serial(dir, async () => {
+      const index = await this.readCurrentIndex(identity, dir)
+      const file = index?.files.find((f) => f.id === id)
+      if (!file) throw new Error('Unknown package attachment.')
+      if (expectedSha256 && expectedSha256 !== file.sha256)
+        throw new Error(
+          'Package attachment changed. Reopen the attachment to preview the latest version.'
+        )
+      await assertRegularStoragePath(
+        this.root,
+        `uploads/attachment/${identity.projectId}/${identity.sessionId}/${file.name}`
+      )
+      return read(file, join(dir, file.name))
+    })
   }
   async remove(identity: SessionPackageRequest, id: string): Promise<void> {
     const dir = this.directory(identity)
@@ -225,7 +242,7 @@ export class PackageAttachmentStore {
       await mkdir(incoming, { mode: 0o700 })
       const now = new Date().toISOString()
       try {
-        const excludedResources = new Set(draft.excludedResourceKeys)
+        const deleted = new Set(draft.files.filter((file) => file.deleted).map((file) => file.id))
         const categoryIds = new Map(
           draft.categories.map((c) => [
             c.id,
@@ -239,20 +256,14 @@ export class PackageAttachmentStore {
         }))
         const files: PackageAttachmentIndex['files'] = []
         const resourceNames = new Set(
-          old?.files.flatMap(({ resource, name }) =>
-            resource && !excludedResources.has(packageResourceKey(resource))
-              ? [packageAttachmentKey(name)]
-              : []
+          old?.files.flatMap(({ resource, id, name }) =>
+            resource && !deleted.has(id) ? [packageAttachmentKey(name)] : []
           )
         )
         for (const row of draft.files) {
           const existing = old?.files.find((f) => f.id === row.id)
           if (row.id && !existing) throw new Error('Unknown package attachment.')
-          if (
-            row.deleted ||
-            (existing?.resource && excludedResources.has(packageResourceKey(existing.resource)))
-          )
-            continue
+          if (row.deleted) continue
           if (existing?.resource && row.pendingId)
             throw new Error('A package resource must be replaced from its resource tab.')
           if (!row.pendingId) {
@@ -339,11 +350,7 @@ export class PackageAttachmentStore {
             })
           }
         }
-        const resourceReferences = [
-          ...(old?.resourceReferences ?? []).filter(
-            (resource) => !excludedResources.has(packageResourceKey(resource))
-          )
-        ]
+        const resourceReferences = [...(old?.resourceReferences ?? [])]
         const capacityError = (): Error =>
           new Error('Too many selected package resources. Uncheck some resources and try again.')
         let resourceFileCount = files.filter((file) => file.resource).length
@@ -352,18 +359,26 @@ export class PackageAttachmentStore {
           'attachment.md',
           ...files.map((row) => packageAttachmentKey(row.name))
         ])
-        for await (const { archive, ...resource } of prepared ?? []) {
+        for await (const { archive, wholeSpecialistPackage, ...resource } of prepared ?? []) {
+          const key = packageResourceKey(resource)
+          const at = files.findIndex(
+            (file) => file.resource && packageResourceKey(file.resource) === key
+          )
+          const previous = at < 0 ? undefined : files.splice(at, 1)[0]
+          if (previous) resourceFileCount--
           if (!archive) {
             resourceReferences.push(resource)
             continue
           }
           const { fileName, bytes } = archive
           if (++resourceFileCount > PACKAGE_ATTACHMENT_LIMIT) throw capacityError()
-          const id = `att_${randomUUID()}`
+          const id = previous?.id ?? `att_${randomUUID()}`
           const originalName = safePackageAttachmentName(fileName)
-          const name = names.has(packageAttachmentKey(originalName))
-            ? safePackageAttachmentName(`${id}-${originalName}`)
-            : originalName
+          const name =
+            previous?.name ??
+            (names.has(packageAttachmentKey(originalName))
+              ? safePackageAttachmentName(`${id}-${originalName}`)
+              : originalName)
           names.add(packageAttachmentKey(name))
           const staged = join(incoming, id)
           await writeFile(staged, bytes, { flag: 'wx', mode: 0o600 })
@@ -374,6 +389,7 @@ export class PackageAttachmentStore {
             originalName,
             categoryId: null,
             resource,
+            ...(wholeSpecialistPackage ? { wholeSpecialistPackage } : {}),
             size: bytes.byteLength,
             sha256: createHash('sha256').update(bytes).digest('hex'),
             mimeType:
@@ -382,7 +398,8 @@ export class PackageAttachmentStore {
                 : /\.(md|markdown)$/i.test(originalName)
                   ? 'text/markdown'
                   : 'application/zip',
-            addedAt: now
+            addedAt: previous?.addedAt ?? now,
+            ...(previous ? { updatedAt: now } : {})
           })
         }
         if (resourceReferences.length > PACKAGE_ATTACHMENT_LIMIT) throw capacityError()
@@ -394,8 +411,10 @@ export class PackageAttachmentStore {
           files,
           ...(resourceReferences.length ? { resourceReferences } : {})
         })
-        await defaultFileDurability.syncDirectory(incoming)
-        await writeDurableJsonFile(join(dir, '.commit.json'), JSON.stringify(index))
+        if (!old || JSON.stringify(old) !== JSON.stringify({ ...index, revision: old.revision })) {
+          await defaultFileDurability.syncDirectory(incoming)
+          await writeDurableJsonFile(join(dir, '.commit.json'), JSON.stringify(index))
+        }
       } finally {
         this.recovered.delete(dir)
         await this.recover(identity, dir)

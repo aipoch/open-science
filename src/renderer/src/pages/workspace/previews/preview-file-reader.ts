@@ -5,6 +5,7 @@ import type {
 import type { PreviewFileSource } from '@/stores/preview-workbench-contract'
 import type { AcquireManagedPreviewRequest } from '../../../../../shared/preview-resources'
 import { parseUploadVersionReference } from '../../../../../shared/uploads'
+import { parsePackageAttachmentPreviewPath } from '../../../../../shared/package-attachment'
 
 type PreviewFileReader = (request: ReadArtifactPreviewRequest) => Promise<ArtifactPreviewResult>
 
@@ -81,7 +82,7 @@ const getPreviewFileReader = (source: PreviewFileSource = 'artifact'): PreviewFi
       window.api.packageAttachments.read({
         projectId: projectId!,
         sessionId: sessionId!,
-        attachmentId: path,
+        ...parsePackageAttachmentPreviewPath(path),
         encoding,
         maxBytes,
         offset

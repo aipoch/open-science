@@ -256,7 +256,10 @@ const initial = (selection: Selection): PackageAttachmentDraft => ({
       categoryId
     })) ?? []
 })
-async function droppedFiles(transfer: DataTransfer): Promise<{ items: Intake[]; skipped: number }> {
+async function droppedFiles(
+  transfer: DataTransfer,
+  signal: AbortSignal
+): Promise<{ items: Intake[]; skipped: number }> {
   const nativeRoots = Array.from(transfer.files)
 
   const items: Intake[] = []
@@ -265,6 +268,7 @@ async function droppedFiles(transfer: DataTransfer): Promise<{ items: Intake[]; 
     (e): e is FileSystemEntry => !!e
   )
   const allowed = await window.api.packageAttachments?.expandDroppedPaths?.(nativeRoots)
+  signal.throwIfAborted()
   if (!entries.length)
     return {
       items: nativeRoots.flatMap((file, i) =>
@@ -279,6 +283,7 @@ async function droppedFiles(transfer: DataTransfer): Promise<{ items: Intake[]; 
     relative: string,
     folder?: string
   ): Promise<void> => {
+    signal.throwIfAborted()
     if (folder && (entry.name.startsWith('.') || entry.name.toLowerCase() === 'thumbs.db')) {
       skipped++
       return
@@ -308,6 +313,7 @@ async function droppedFiles(transfer: DataTransfer): Promise<{ items: Intake[]; 
       const children = await new Promise<FileSystemEntry[]>((ok, fail) =>
         reader.readEntries(ok, fail)
       )
+      signal.throwIfAborted()
       if (!children.length) break
       for (const child of children)
         await visit(
@@ -338,6 +344,7 @@ export function PackageAttachmentSelection({
   const attachmentsId = useId()
   const panesId = useId()
   const markdownId = useId()
+  const markdownErrorId = useId()
   const [expanded, setExpanded] = useState(false)
   const [paneHeight, setPaneHeight] = useState(DEFAULT_PANE_HEIGHT)
   const panesRef = useRef<HTMLDivElement>(null)
@@ -393,6 +400,7 @@ export function PackageAttachmentSelection({
   const [preview, setPreview] = useState(false)
   const [tab, setTab] = useState('files')
   const [error, setError] = useState('')
+  const [noteCapacityRejected, setNoteCapacityRejected] = useState(false)
   const [progress, setProgress] = useState<number | null>(null)
   const [skipped, setSkipped] = useState(0)
   const [dropTarget, setDropTarget] = useState<string | null>()
@@ -503,8 +511,13 @@ export function PackageAttachmentSelection({
         resourceUploads: [...(current.resourceUploads ?? []), result.packageResourceUpload]
       })
     })
-  const accept = (items: Intake[], target: string | null): Promise<void> =>
+  const accept = (
+    input: Intake[] | ((signal: AbortSignal) => Promise<Intake[]>),
+    target: string | null
+  ): Promise<void> =>
     runIntake(async (signal) => {
+      const items = typeof input === 'function' ? await input(signal) : input
+      signal.throwIfAborted()
       const current = draftRef.current
       const existing = new Map(
         current.files.filter((f) => !f.deleted && isRegularFile(f)).map((f) => [key(f), f])
@@ -524,18 +537,28 @@ export function PackageAttachmentSelection({
         if (seen.has(name) && !items[i].replaceNote) collisions.push(items[i].file.name)
         seen.add(name)
       }
-      if (seen.size > 50)
+      if (seen.size > PACKAGE_ATTACHMENT_LIMIT)
         throw new Error(
           t('Too many attachments. You can add {{count}} more.', {
-            count: 50 - existing.size,
+            count: PACKAGE_ATTACHMENT_LIMIT - existing.size,
             defaultValue_one: 'Too many attachments. You can add {{count}} more.'
           })
         )
       const choices = collisions.length
-        ? await new Promise<boolean[]>((resolve) =>
-            setConflicts({ names: collisions, choices: collisions.map(() => false), resolve })
-          )
+        ? await new Promise<boolean[]>((resolve) => {
+            const abort = (): void => resolve([])
+            signal.addEventListener('abort', abort, { once: true })
+            setConflicts({
+              names: collisions,
+              choices: collisions.map(() => false),
+              resolve: (choices) => {
+                signal.removeEventListener('abort', abort)
+                resolve(choices)
+              }
+            })
+          })
         : []
+      signal.throwIfAborted()
       const visited = new Set(existing.keys())
       let choice = 0
       names.forEach((name, i) => {
@@ -548,7 +571,7 @@ export function PackageAttachmentSelection({
       for (const [name, { file, folder, replaceNote }] of chosen) {
         signal.throwIfAborted()
         let categoryId = target
-        if (folder && name !== 'attachment.md') {
+        if (!target && folder && name !== 'attachment.md') {
           let c = next.categories.find(
             (c) => packageAttachmentKey(c.name) === packageAttachmentKey(folder.trim())
           )
@@ -559,6 +582,7 @@ export function PackageAttachmentSelection({
           categoryId = c.id
         }
         const pending = await stageAttachment(file, replaceNote ? name : file.name, signal)
+        signal.throwIfAborted()
         const old =
           existing.get(name) ?? next.files.find((f) => f.id && isRegularFile(f) && key(f) === name)
         next.files = next.files.filter((f) => !isRegularFile(f) || key(f) !== name)
@@ -612,20 +636,49 @@ export function PackageAttachmentSelection({
     (f) =>
       !f.deleted && isRegularFile(f) && (key(f) !== 'attachment.md' || draft.markdown === undefined)
   )
+  const atNoteCapacity =
+    files.filter((file) => key(file) !== 'attachment.md').length >= PACKAGE_ATTACHMENT_LIMIT
+  const noteCapacityError = noteCapacityRejected && atNoteCapacity
   const excludedResources = new Set(draft.excludedResourceKeys)
+  const removedResources = new Set(
+    draft.files.flatMap((file) => {
+      const resource = file.deleted && file.id ? storedResources.get(file.id) : undefined
+      return resource ? [packageResourceKey(resource)] : []
+    })
+  )
+  const storedResourceKeys = new Set([...storedResources.values()].map(packageResourceKey))
+  const removeResource = (key: string): void => {
+    const current = draftRef.current
+    update({
+      ...current,
+      files: current.files.map((file) => {
+        const saved = file.id ? storedResources.get(file.id) : undefined
+        return saved && packageResourceKey(saved) === key ? { ...file, deleted: true } : file
+      }),
+      excludedResourceKeys: current.excludedResourceKeys?.filter((item) => item !== key),
+      resourceUploads: current.resourceUploads?.filter((item) => packageResourceKey(item) !== key)
+    })
+  }
   const resourceRows = new Map(
     [
       ...(selection.resources ?? []),
       ...(selection.index?.resourceReferences ?? []),
       ...storedResources.values(),
       ...(draft.resourceUploads ?? [])
-    ].map((resource) => [packageResourceKey(resource), resource])
+    ].flatMap((resource) => {
+      const key = packageResourceKey(resource)
+      return removedResources.has(key) ? [] : [[key, resource] as const]
+    })
   )
   const size =
     files.reduce((sum, f) => sum + f.size, 0) +
     (selection.index?.files ?? []).reduce(
       (sum, f) =>
-        f.resource && !excludedResources.has(packageResourceKey(f.resource)) ? sum + f.size : sum,
+        f.resource &&
+        !excludedResources.has(packageResourceKey(f.resource)) &&
+        !removedResources.has(packageResourceKey(f.resource))
+          ? sum + f.size
+          : sum,
       0
     ) +
     (draft.resourceUploads ?? []).reduce(
@@ -687,12 +740,23 @@ export function PackageAttachmentSelection({
       if (row) move(row, target)
       return
     }
-    void droppedFiles(event.dataTransfer)
-      .then(({ items, skipped }) => {
+    const { dataTransfer } = event
+    void accept(async (signal) => {
+      const cancel = Promise.withResolvers<never>()
+      const onAbort = (): void => cancel.reject(signal.reason)
+      signal.addEventListener('abort', onAbort, { once: true })
+      try {
+        const { items, skipped } = await Promise.race([
+          droppedFiles(dataTransfer, signal),
+          cancel.promise
+        ])
+        signal.throwIfAborted()
         setSkipped(skipped)
-        return accept(items, target)
-      })
-      .catch((e) => setError(String(e)))
+        return items
+      } finally {
+        signal.removeEventListener('abort', onAbort)
+      }
+    }, target)
   }
   const editingDisabled = selection.readOnly || progress !== null
   const categoryName = category.trim()
@@ -846,6 +910,8 @@ export function PackageAttachmentSelection({
             ) : (
               <Textarea
                 aria-labelledby={markdownId}
+                aria-describedby={noteCapacityError ? markdownErrorId : undefined}
+                aria-invalid={noteCapacityError || undefined}
                 className="min-h-0 flex-1 resize-none border-0 bg-muted/30 font-mono leading-relaxed dark:bg-muted/30"
                 value={markdown}
                 readOnly={editingDisabled || (large && !page)}
@@ -854,9 +920,22 @@ export function PackageAttachmentSelection({
                     const pages = (draft.markdownPages ?? []).filter((p) => p.offset !== offset)
                     if (e.target.value !== page.text) pages.push({ ...page, text: e.target.value })
                     update({ ...draft, markdownPages: pages })
-                  } else update({ ...draft, markdown: e.target.value })
+                  } else {
+                    const value = e.target.value
+                    if (value && atNoteCapacity) {
+                      setNoteCapacityRejected(true)
+                      return
+                    }
+                    setNoteCapacityRejected(false)
+                    update({ ...draft, markdown: value })
+                  }
                 }}
               />
+            )}
+            {noteCapacityError && (
+              <p id={markdownErrorId} role="alert" className="shrink-0 text-xs text-destructive">
+                {t('Remove a file before adding attachment.md.')}
+              </p>
             )}
             {large && (
               <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -1189,6 +1268,17 @@ export function PackageAttachmentSelection({
                   kind={kind}
                   resources={resources}
                   excluded={excludedResources}
+                  renderSavedRemoval={(resource) =>
+                    storedResourceKeys.has(packageResourceKey(resource)) ? (
+                      <AttachmentDeleteButton
+                        label={t('Remove {{name}}', { name: resource.name })}
+                        prompt={t('Remove “{{name}}”?', { name: resource.name })}
+                        confirmLabel={t('Remove')}
+                        disabled={editingDisabled}
+                        onConfirm={() => removeResource(packageResourceKey(resource))}
+                      />
+                    ) : null
+                  }
                   disabled={editingDisabled}
                   onToggle={(key, included) => {
                     const current = draftRef.current
@@ -1197,18 +1287,7 @@ export function PackageAttachmentSelection({
                     else excluded.add(key)
                     update({ ...current, excludedResourceKeys: [...excluded] })
                   }}
-                  onRemoveUpload={(key) => {
-                    const current = draftRef.current
-                    update({
-                      ...current,
-                      excludedResourceKeys: current.excludedResourceKeys?.filter(
-                        (item) => item !== key
-                      ),
-                      resourceUploads: current.resourceUploads?.filter(
-                        (item) => packageResourceKey(item) !== key
-                      )
-                    })
-                  }}
+                  onRemove={removeResource}
                   onUpload={(file) => void uploadResource(kind, file)}
                   onError={setError}
                 />

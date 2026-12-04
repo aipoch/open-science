@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { readFileWithinLimit } from '@aipoch/durable-files'
 import {
   packageAttachmentIndexSchema,
+  packageResourceKey,
   type PackageAttachmentIndex
 } from '../../shared/package-attachment'
 import {
@@ -47,7 +48,8 @@ export async function copyPackageAttachmentContents(
 export async function snapshotPackageAttachments(
   root: string,
   session: SessionPackageRequest,
-  destination: string
+  destination: string,
+  excludedResourceKeys: readonly string[] = []
 ): Promise<PackageAttachmentIndex | null> {
   sessionPackageRequestSchema.parse(session)
   const key = `uploads/attachment/${session.projectId}/${session.sessionId}`
@@ -58,11 +60,21 @@ export async function snapshotPackageAttachments(
     throw error
   }
   const source = join(root, key)
-  const index = packageAttachmentIndexSchema.parse(
+  const stored = packageAttachmentIndexSchema.parse(
     JSON.parse(await readFileWithinLimit(join(source, 'attachment.json'), PACKAGE_MAX_JSON_BYTES))
   )
-  if (index.projectId !== session.projectId || index.sessionId !== session.sessionId)
+  if (stored.projectId !== session.projectId || stored.sessionId !== session.sessionId)
     throw new Error('Session package attachment ownership mismatch.')
+  const excluded = new Set(excludedResourceKeys)
+  const index = {
+    ...stored,
+    files: stored.files.filter(
+      ({ resource }) => !resource || !excluded.has(packageResourceKey(resource))
+    ),
+    resourceReferences: stored.resourceReferences?.filter(
+      (resource) => !excluded.has(packageResourceKey(resource))
+    )
+  }
   if (!index.files.length && !index.resourceReferences?.length) return null
   await copyPackageAttachmentContents(source, join(destination, 'attachment'), index)
   return index

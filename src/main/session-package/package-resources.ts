@@ -24,7 +24,7 @@ import type { PreparedPackageResource } from './package-attachment-store'
 type Archive = { fileName: string; bytes: Uint8Array }
 type CatalogResource = PackageResource & {
   aliases: string[]
-  archive?: (excluded: ReadonlySet<string>) => Promise<Archive | null>
+  archive?: () => Promise<Archive | null>
 }
 type PreparedResourceFile = PackageResource & Archive
 const resourceFromCatalog = ({ kind, id, name }: CatalogResource): PackageResource => ({
@@ -32,6 +32,16 @@ const resourceFromCatalog = ({ kind, id, name }: CatalogResource): PackageResour
   id,
   name: (name.trim() || id).slice(0, 512)
 })
+
+export function legacySpecialistResources(index: PackageAttachmentIndex | null): PackageResource[] {
+  return (index?.files ?? []).flatMap(({ resource, wholeSpecialistPackage }) =>
+    resource?.kind === 'specialist' &&
+    !wholeSpecialistPackage &&
+    !/^local-[0-9a-f-]{36}$/i.test(resource.id)
+      ? [resource]
+      : []
+  )
+}
 
 // Historical providers differ in what they retain. Match structured mentions, tool identities,
 // and recorded delegate targets without inferring usage from which resources are enabled.
@@ -97,6 +107,11 @@ export class SessionPackageResources {
       this.settings.listConnectors(),
       this.specialists()
     ])
+    const exportableSkills = new Set(
+      skills
+        .filter((skill) => skill.available !== false && skill.source !== 'featured')
+        .map((skill) => skill.id)
+    )
     return [
       ...skills
         .filter((skill) => skill.available !== false)
@@ -139,20 +154,15 @@ export class SessionPackageResources {
         archive:
           specialist.kind !== 'custom'
             ? undefined
-            : async (excluded) => {
+            : async () => {
                 const service = this.specialistPackages()
-                const preview = await service.previewExport(specialist.id)
+                const preview = await service.previewExport(specialist.id, [])
                 if (!preview.canExport) return null
                 const result = await service.export({
                   specialistId: specialist.id,
                   expectedRevision: preview.expectedRevision,
                   includedSkillIds: preview.skills
-                    .filter(
-                      (skill) =>
-                        skill.selected &&
-                        skill.selectable &&
-                        !excluded.has(packageResourceKey({ kind: 'skill', id: skill.id }))
-                    )
+                    .filter((skill) => skill.selectable && exportableSkills.has(skill.id))
                     .map((skill) => skill.id)
                 })
                 return { fileName: result.fileName, bytes: result.archiveBytes }
@@ -290,28 +300,42 @@ export class SessionPackageResources {
     signal: AbortSignal
   ): AsyncGenerator<PreparedPackageResource> {
     const excluded = new Set(draft.excludedResourceKeys)
+    const deleted = new Set(draft.files.filter((file) => file.deleted).map((file) => file.id))
+    const legacy = legacySpecialistResources(index)
+    const legacyKeys = new Set(legacy.map(packageResourceKey))
     const known = new Set([
       ...(index?.resourceReferences ?? []).map(packageResourceKey),
-      ...(index?.files ?? []).flatMap(({ resource }) =>
-        resource ? [packageResourceKey(resource)] : []
-      ),
-      ...excluded
+      ...(index?.files ?? []).flatMap(({ resource, id }) =>
+        resource && (deleted.has(id) || !legacyKeys.has(packageResourceKey(resource)))
+          ? [packageResourceKey(resource)]
+          : []
+      )
     ])
-    const selected = resources.filter((resource) => !known.has(packageResourceKey(resource)))
+    const selected = [
+      ...new Map(
+        [...legacy, ...resources].map((resource) => [packageResourceKey(resource), resource])
+      )
+    ].filter(([key]) => !known.has(key) && !excluded.has(key))
     const catalog = new Map(
       (selected.length ? await this.catalog() : []).map((item) => [packageResourceKey(item), item])
     )
     // Stream resource archives into the attachment transaction one at a time.
-    for (const resource of selected) {
+    for (const [key, resource] of selected) {
       signal.throwIfAborted()
-      const entry = catalog.get(packageResourceKey(resource))
+      const entry = catalog.get(key)
       if (!entry)
         throw new Error(
           `Resource is no longer available: ${resource.name}. Uncheck it and try again.`
         )
-      const archive = await entry.archive?.(excluded)
+      const archive = await entry.archive?.()
       signal.throwIfAborted()
-      yield archive ? { ...resource, archive } : resource
+      yield archive
+        ? {
+            ...resource,
+            archive,
+            ...(resource.kind === 'specialist' ? { wholeSpecialistPackage: true } : {})
+          }
+        : resource
     }
     for (const upload of draft.resourceUploads ?? []) {
       signal.throwIfAborted()

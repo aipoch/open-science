@@ -41,7 +41,8 @@ import {
   coordinateSessionPersistenceWithProjectDeletions,
   createDefaultReviewRepository,
   createDefaultSessionRepository,
-  createSessionPersistenceHandlersWithAttributionAuthority
+  createSessionPersistenceHandlersWithAttributionAuthority,
+  withSessionDeletionCleanup
 } from '../session-persistence/ipc'
 import { RuntimeWriterOwner } from '../session-persistence/runtime-writer'
 import { withDataRootWrite } from '../storage/migration-state'
@@ -202,6 +203,19 @@ export function composeArtifactSurfaces({
       notebookInputRegistry.readPreview(request)
     )
   })
+  const deleteSession = withSessionDeletionCleanup(
+    (projectId, sessionId) => sessionPersistenceBackend.deleteSession(projectId, sessionId),
+    async (projectId, sessionId) => {
+      const root = resolveDataRoot()
+      const key = `uploads/attachment/${projectId}/${sessionId}`
+      try {
+        await assertRegularStoragePath(root, key)
+        await rm(join(root, key), { recursive: true, force: true })
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+    }
+  )
   const sessionDeletionOwner = new SessionDeletionOwner({
     runtime,
     backgroundResults: {
@@ -220,17 +234,7 @@ export function composeArtifactSurfaces({
       archiveCoordinator.withSessionDeletionAdmissionById(request.sessionId, work),
     persistence: {
       deleteSession: (request) =>
-        withDataRootWrite(async () => {
-          await sessionPersistenceBackend.deleteSession(request.projectId, request.sessionId)
-          const root = resolveDataRoot()
-          const key = `uploads/attachment/${request.projectId}/${request.sessionId}`
-          try {
-            await assertRegularStoragePath(root, key)
-            await rm(join(root, key), { recursive: true, force: true })
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-          }
-        })
+        withDataRootWrite(() => deleteSession(request.projectId, request.sessionId))
     }
   })
   const runtimeWriter = new RuntimeWriterOwner()

@@ -4,7 +4,7 @@ import {
   copyPackageAttachmentContents
 } from './package-attachment-snapshot'
 import { hasPackageResources, packageAttachmentIndexSchema } from '../../shared/package-attachment'
-import type { SessionPackageResources } from './package-resources'
+import { legacySpecialistResources, type SessionPackageResources } from './package-resources'
 import { pendingDirectoryIdentity } from '../notebook/pending-run-files'
 import { readStoredImageTasks, withImageTaskSnapshot } from '../image-model/stored-tasks'
 import { imageTaskIsActive, type ImageTaskScope, type ImageTask } from '../../shared/image-task'
@@ -1123,7 +1123,29 @@ export class SessionPackageService {
     if (loaded.status !== 'found') throw new Error('Session not found or unreadable.')
     if (!loaded.session.packageOrigin) assertSettledHistory(loaded.session)
     // Remove local selectors before collecting annotation file dependencies as well.
-    await this.packageAttachments.read(request)
+    const attachmentIndex = await this.packageAttachments.read(request)
+    const resourceCatalog = this.options.resources
+    if (
+      resourceCatalog &&
+      attachmentIndex &&
+      !loaded.session.packageOrigin &&
+      !options.consumeSnapshot &&
+      !options.selectFiles &&
+      legacySpecialistResources(attachmentIndex).length
+    ) {
+      const draft = {
+        baseRevision: attachmentIndex.revision,
+        categories: attachmentIndex.categories,
+        files: attachmentIndex.files
+      }
+      await this.packageAttachments.commit(
+        request,
+        '',
+        draft,
+        true,
+        resourceCatalog.prepare('', [], attachmentIndex, draft, this.signal)
+      )
+    }
     const packageAttachments = options.selectFiles
       ? await this.packageAttachments.selection(request, Boolean(loaded.session.packageOrigin))
       : undefined
@@ -1457,7 +1479,8 @@ export class SessionPackageService {
           const attachmentIndex = await snapshotPackageAttachments(
             this.options.storageRoot,
             request,
-            staging
+            staging,
+            selection.excludedAttachmentResourceKeys
           )
           forwarded.requiredFeatures = forwarded.requiredFeatures?.filter(
             (feature) => feature !== 'attachment' && feature !== 'attachment-resources-v1'
@@ -2006,7 +2029,8 @@ export class SessionPackageService {
         const attachmentIndex = await snapshotPackageAttachments(
           this.options.storageRoot,
           request,
-          directory
+          directory,
+          selection.excludedAttachmentResourceKeys
         )
         const requiredFeatures = [
           ...(attachmentIndex ? (['attachment'] as const) : []),

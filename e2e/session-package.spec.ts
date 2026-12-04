@@ -2,9 +2,10 @@ import { expect } from '@playwright/test'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { createHash } from 'node:crypto'
-import { stat, writeFile, readFile, readdir } from 'node:fs/promises'
+import { stat, writeFile, readFile, readdir, mkdir } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { buildDeterministicSpecialistZip } from '@aipoch/specialists/node'
+import type { PackageAttachmentIndex } from '../src/shared/package-attachment'
 import { test } from './fixtures/electron-app'
 import { readPackageArchive } from '../src/main/session-package/archive'
 import { findBrowserImportPort } from '../src/main/session-package/test-helpers/browser-import-port'
@@ -1364,6 +1365,98 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(banner).toHaveCount(0)
 })
 
+test('waits for native folder enumeration and keeps nested files in the highlighted category', async ({
+  app
+}, testInfo) => {
+  const first = await app.completeOnboarding()
+  const projectId = await first.evaluate(
+    async () => (await window.api.projects.create({ name: 'Attachment folder drop' })).id
+  )
+  const sessionId = 'attachment-folder'
+  const page = await app.restartWithSessionFixture({
+    id: sessionId,
+    projectId,
+    title: 'Attachment folder drop',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1
+  })
+  await app.configureSessionPackageDialogs()
+  await page.evaluate(
+    (identity) => {
+      void window.api.sessions.exportPackage(identity)
+    },
+    { projectId, sessionId }
+  )
+  const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
+  await dialog.getByRole('button', { name: /^Attachments \(optional\)/ }).click()
+  await dialog.getByRole('button', { name: 'New category', exact: true }).click()
+  await page.getByRole('textbox', { name: 'Category', exact: true }).fill('Measurements')
+  await page.getByRole('button', { name: 'Create', exact: true }).click()
+  const category = dialog.getByRole('button', { name: 'Measurements', exact: true })
+  const save = dialog.getByRole('button', { name: 'Choose save location…' })
+  await expect(save).toBeEnabled()
+  const folder = testInfo.outputPath('Original folder')
+  await mkdir(join(folder, 'nested'), { recursive: true })
+  await writeFile(join(folder, 'first.txt'), 'first')
+  await writeFile(join(folder, 'nested', 'second.txt'), 'second')
+  await page.evaluate(() => {
+    document.addEventListener(
+      'drop',
+      (event) => {
+        const entry = event.dataTransfer?.items[0]?.webkitGetAsEntry()
+        if (!entry?.isDirectory) return
+        const reader = (entry as FileSystemDirectoryEntry).createReader()
+        const prototype = Object.getPrototypeOf(reader) as FileSystemDirectoryReader
+        const readEntries = prototype.readEntries
+        prototype.readEntries = function (read, reject) {
+          prototype.readEntries = readEntries
+          document.documentElement.dataset.attachmentEnumerating = 'true'
+          document.addEventListener(
+            'release-attachment-enumeration',
+            () => {
+              readEntries.call(this, read, reject)
+            },
+            { once: true }
+          )
+        }
+      },
+      { capture: true, once: true }
+    )
+  })
+  const cdp = await page.context().newCDPSession(page)
+  try {
+    const box = (await category.boundingBox())!
+    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    const data = { items: [], files: [folder], dragOperationsMask: 1 }
+    await cdp.send('Input.dispatchDragEvent', { type: 'dragEnter', ...point, data })
+    await cdp.send('Input.dispatchDragEvent', { type: 'dragOver', ...point, data })
+    await cdp.send('Input.dispatchDragEvent', { type: 'drop', ...point, data })
+    await expect(page.locator('html')).toHaveAttribute('data-attachment-enumerating', 'true')
+    await expect(save).toBeDisabled()
+    await page.evaluate(() => document.dispatchEvent(new Event('release-attachment-enumeration')))
+    await expect(save).toBeEnabled()
+    await save.click()
+    await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+    const [group] = await page.evaluate(
+      (projectId) => window.api.packageAttachments.list({ projectId }),
+      projectId
+    )
+    expect(group.index.categories.map(({ name }) => name)).toEqual(['Measurements'])
+    const categoryId = group.index.categories[0].id
+    expect(
+      group.index.files.map(({ originalName, categoryId }) => [originalName, categoryId]).sort()
+    ).toEqual([
+      ['first.txt', categoryId],
+      ['second.txt', categoryId]
+    ])
+  } finally {
+    await cdp.detach()
+  }
+})
+
 test('validates local resources and exports selected session resources flat', async ({
   app
 }, testInfo) => {
@@ -1553,12 +1646,14 @@ test('validates local resources and exports selected session resources flat', as
             command: 'node',
             args: ['fixture.js'],
             env: { FIXTURE_TOKEN: 'synthetic-fixture-value' }
-          }
+          },
+          'fixture-other': { command: 'node', args: ['other.js'] }
         }
       })
     )
   })
-  await expect(connectors.getByRole('checkbox', { name: 'fixture-connector' })).toBeChecked()
+  const uploadedConnectorName = 'fixture-connector, fixture-other'
+  await expect(connectors.getByRole('checkbox', { name: uploadedConnectorName })).toBeChecked()
   await expect(connectorsTab).toHaveAccessibleDescription('2')
 
   await dialog.getByRole('tab', { name: 'Specialists', exact: true }).click()
@@ -1586,9 +1681,12 @@ test('validates local resources and exports selected session resources flat', as
         name: 'Package UI fixture',
         description: 'Reviews the fixture results.',
         system_prompt: 'Review the fixture results for completeness.',
-        skill_ids: [],
+        skill_ids: ['omit-methods'],
         connector_ids: []
       })
+    ),
+    'skills/omit-methods/SKILL.md': Buffer.from(
+      '---\nname: omit-methods\ndescription: Embedded Specialist skill\n---\nUse the Specialist method.'
     )
   })
   await specialists.locator('input[type=file]').setInputFiles({
@@ -1660,7 +1758,7 @@ test('validates local resources and exports selected session resources flat', as
       }),
       expect.objectContaining({
         name: 'fixture-connector.json',
-        resource: expect.objectContaining({ kind: 'connector', name: 'fixture-connector' })
+        resource: expect.objectContaining({ kind: 'connector', name: uploadedConnectorName })
       }),
       expect.objectContaining({
         name: 'fixture-specialist.zip',
@@ -1674,6 +1772,67 @@ test('validates local resources and exports selected session resources flat', as
   const connectorContents = await readFile(join(attachment, 'fixture-connector.json'), 'utf8')
   expect(connectorContents).toContain('${FIXTURE_TOKEN}')
   expect(connectorContents).not.toContain('synthetic-fixture-value')
+  expect(Object.keys(JSON.parse(connectorContents).mcpServers).sort()).toEqual([
+    'fixture-connector',
+    'fixture-other'
+  ])
+  expect(await readFile(join(attachment, 'fixture-specialist.zip'))).toEqual(
+    Buffer.from(specialistArchive)
+  )
+
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  const listSaved = (): Promise<PackageAttachmentIndex['files']> =>
+    page.evaluate(
+      async ({ projectId, sessionId }) =>
+        (await window.api.packageAttachments.list({ projectId })).find(
+          (group) => group.index.sessionId === sessionId
+        )!.index.files,
+      { projectId, sessionId }
+    )
+  const firstSaved = await listSaved()
+  expect(firstSaved.map((file) => file.originalName).sort()).toEqual([
+    'fixture-connector.json',
+    'fixture-specialist.zip',
+    'omit-methods.md',
+    'package-methods.md'
+  ])
+  const beginExport = async (): Promise<void> => {
+    await page.evaluate(
+      (identity) => {
+        void window.api.sessions.exportPackage(identity)
+      },
+      { projectId, sessionId }
+    )
+    await dialog.getByRole('button', { name: 'Attachments (optional)', exact: true }).click()
+  }
+  await app.configureSessionPackageDialogs({ cancelSave: true })
+  await beginExport()
+  await dialog.getByRole('tab', { name: 'Specialists', exact: true }).click()
+  await specialist.uncheck()
+  await dialog.getByRole('button', { name: 'Choose save location…' }).click()
+  await expect(dialog.getByText('Package operation cancelled', { exact: true })).toBeVisible()
+  expect(await listSaved()).toEqual(firstSaved)
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+
+  await app.configureSessionPackageDialogs()
+  await beginExport()
+  await dialog.getByRole('tab', { name: 'Specialists', exact: true }).click()
+  await expect(specialist).toBeChecked()
+  await dialog.getByRole('tab', { name: 'Skills', exact: true }).click()
+  const savedSkill = skills.getByRole('checkbox', { name: 'omit-methods' })
+  await expect(savedSkill).toBeChecked()
+  await savedSkill.uncheck()
+  await dialog.getByRole('button', { name: 'Choose save location…' }).click()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+  const repeated = testInfo.outputPath('repeated')
+  await readPackageArchive(archive, repeated)
+  expect((await readdir(join(repeated, 'attachment'))).sort()).toEqual(
+    (await readdir(attachment)).sort()
+  )
+  expect(await readFile(join(repeated, 'attachment', 'fixture-specialist.zip'))).toEqual(
+    Buffer.from(specialistArchive)
+  )
+  expect(await listSaved()).toEqual(firstSaved)
 
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await page.evaluate((projectId) => {
@@ -1694,7 +1853,7 @@ test('validates local resources and exports selected session resources flat', as
   for (const name of ['Skills', 'Connectors', 'Specialists']) {
     await expect(banner.getByRole('heading', { name, exact: true })).toBeAttached()
   }
-  for (const name of ['package-methods', 'fixture-connector', 'Package UI fixture']) {
+  for (const name of ['package-methods', uploadedConnectorName, 'Package UI fixture']) {
     await expect(banner.getByRole('button', { name, exact: true })).toBeAttached()
   }
   await expect(banner.getByText(/PubMed/i)).toBeAttached()
@@ -1708,6 +1867,69 @@ test('validates local resources and exports selected session resources flat', as
   expect(imported?.files.map(({ resource }) => resource)).toEqual(
     index.files.map(({ resource }: { resource: unknown }) => resource)
   )
+})
+
+test('allows exporting 50 ordinary attachments while rejecting a new description at capacity', async ({
+  app
+}) => {
+  const first = await app.completeOnboarding()
+  const projectId = await first.evaluate(
+    async () => (await window.api.projects.create({ name: 'Attachment capacity' })).id
+  )
+  const sessionId = 'attachment-capacity'
+  const page = await app.restartWithSessionFixture({
+    id: sessionId,
+    projectId,
+    title: 'Attachment capacity',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1
+  })
+  const dir = join(await app.isolatedDataRoot(), 'uploads', 'attachment', projectId, sessionId)
+  await mkdir(dir, { recursive: true })
+  const sha256 = createHash('sha256').update('data').digest('hex')
+  const files = Array.from({ length: 50 }, (_, index) => {
+    const name = `file-${index}.txt`
+    return {
+      id: `att_${index}`,
+      name,
+      originalName: name,
+      categoryId: null,
+      size: 4,
+      sha256,
+      mimeType: 'text/plain',
+      addedAt: '2026-01-01T00:00:00Z'
+    }
+  })
+  await Promise.all(files.map(({ name }) => writeFile(join(dir, name), 'data')))
+  await writeFile(
+    join(dir, 'attachment.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      projectId,
+      sessionId,
+      revision: 1,
+      categories: [],
+      files
+    })
+  )
+  await app.configureSessionPackageDialogs()
+  await page.evaluate(
+    (identity) => {
+      void window.api.sessions.exportPackage(identity)
+    },
+    { projectId, sessionId }
+  )
+  const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
+  await dialog.getByRole('button', { name: 'Attachments (optional)', exact: true }).click()
+  const editor = dialog.getByRole('textbox', { name: 'attachment.md', exact: true })
+  await editor.fill('Description exceeds capacity')
+  await expect(dialog.getByText('Remove a file before adding attachment.md.')).toBeVisible()
+  await expect(editor).toHaveValue('')
+  await dialog.getByRole('button', { name: 'Choose save location…' }).click()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
 })
 
 test('pages through a large pending Markdown attachment and preserves the bytes around an edit', async ({

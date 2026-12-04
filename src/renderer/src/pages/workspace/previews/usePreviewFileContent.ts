@@ -7,8 +7,12 @@ import type { ArtifactPreviewResult } from '../../../../../shared/artifacts'
 import type { ManagedPreviewResource } from '../../../../../shared/preview-resources'
 import type { PreviewFileSource } from '@/stores/preview-workbench-contract'
 
-import { createManagedPreviewRequest } from './preview-file-reader'
-import { isManagedFilePublicationPendingError, isUnavailableFileError } from './preview-errors'
+import { createManagedPreviewRequest, getPreviewFileReader } from './preview-file-reader'
+import {
+  isManagedFilePublicationPendingError,
+  isPackageAttachmentChangedError,
+  isUnavailableFileError
+} from './preview-errors'
 
 export const PREVIEW_TEXT_MAX_BYTES = 1024 * 1024
 const MAX_PREVIEW_BYTES = 10 * 1024 * 1024
@@ -82,15 +86,7 @@ const readManagedPreviewPage = async (
   },
   owner?: PreviewResourceOwner
 ): Promise<ArtifactPreviewResult> => {
-  if (request.source === 'packageAttachment')
-    return window.api.packageAttachments.read({
-      projectId: request.projectId!,
-      sessionId: request.sessionId!,
-      attachmentId: request.path,
-      encoding: request.encoding,
-      offset: request.offset,
-      maxBytes: request.maxBytes
-    })
+  if (request.source === 'packageAttachment') return getPreviewFileReader(request.source)(request)
   const previewRequest = createManagedPreviewRequest({ ...request, maxBytes: request.maxFileBytes })
   let resource = owner?.resource
   for (let attempt = 0; !resource; attempt += 1) {
@@ -278,7 +274,8 @@ export const usePreviewFileContent = ({
         if (canceled) return
         // Unavailable files (missing / outside storage) surface as a handled preview state; only
         // log genuine read failures to avoid console noise for deleted/relocated files.
-        if (!isUnavailableFileError(error)) console.error('Failed to read file preview', error)
+        if (!isUnavailableFileError(error) && !isPackageAttachmentChangedError(error))
+          console.error('Failed to read file preview', error)
         if (!canceled) setState({ status: 'error', error, requestKey })
       })
 

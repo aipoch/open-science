@@ -8,6 +8,7 @@ import { persistentContentReferences } from '../storage/prisma-content-reference
 import type { NotebookDependencyAnalyzer } from '@aipoch/notebook-analysis'
 import { createNotebookDependencyAnalyzer } from '../notebook/dependency-analysis-adapter'
 import { parseLiteratureAttachmentVersionReference } from '../../shared/literature-attachment-reference'
+import { parsePackageAttachmentPreviewPath } from '../../shared/package-attachment'
 import type { ManagedPreviewSource } from '../../shared/preview-resources'
 import { createDefaultArtifactRepository } from '../artifacts/ipc'
 import { ProvenanceMessageSnapshotRepository } from '../artifacts/provenance-message-snapshot'
@@ -189,7 +190,10 @@ export function composeManagedFiles({
           session.archivedAt !== undefined
         )
           throw new Error('Session unavailable.')
-        return (await packageAttachments.locate({ projectId, sessionId }, path)).path
+        const { attachmentId, expectedSha256 } = parsePackageAttachmentPreviewPath(path)
+        return (
+          await packageAttachments.locate({ projectId, sessionId }, attachmentId, expectedSha256)
+        ).path
       })
     }
     if (source === 'literature') {

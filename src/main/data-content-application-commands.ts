@@ -1139,6 +1139,24 @@ const registerDataContentApplicationCommands = (
   )
   const scope = registrar.createScope()
   const runtimeWriter = dependencies.runtimeWriter ?? new RuntimeWriterOwner()
+  const withPackageAttachments = <Result>(
+    {
+      callerContext,
+      callerLease
+    }: Pick<ApplicationInvocation<readonly unknown[]>, 'callerContext' | 'callerLease'>,
+    use: (owner: PackageAttachmentApi) => Promise<Result>
+  ): Promise<Result> => {
+    const owner = dependencies.packageAttachments
+    if (
+      callerContext.surface === 'task' ||
+      callerContext.principalKind !== 'human' ||
+      !callerContext.isAuthorizationCurrent() ||
+      !callerLease.isCurrent() ||
+      !owner
+    )
+      throw new Error('Package attachments unavailable.')
+    return dependencies.withDataRootWrite(() => use(owner))
+  }
 
   try {
     scope.registerGroup(dataContentApplicationCommandGroups[0], {
@@ -1321,58 +1339,14 @@ const registerDataContentApplicationCommands = (
         assertElectronCaller(invocation, 'packageAttachments:expand-dropped-paths')
         return expandPackageAttachmentDrop(invocation.args[0])
       },
-      'packageAttachments:list': (invocation) => {
-        if (
-          invocation.callerContext.surface === 'task' ||
-          invocation.callerContext.principalKind !== 'human' ||
-          !invocation.callerContext.isAuthorizationCurrent() ||
-          !invocation.callerLease.isCurrent() ||
-          !dependencies.packageAttachments
-        )
-          throw new Error('Package attachments unavailable.')
-        return dependencies.withDataRootWrite(() =>
-          dependencies.packageAttachments!.list(invocation.args[0])
-        )
-      },
-      'packageAttachments:read': (invocation) => {
-        if (
-          invocation.callerContext.surface === 'task' ||
-          invocation.callerContext.principalKind !== 'human' ||
-          !invocation.callerContext.isAuthorizationCurrent() ||
-          !invocation.callerLease.isCurrent() ||
-          !dependencies.packageAttachments
-        )
-          throw new Error('Package attachments unavailable.')
-        return dependencies.withDataRootWrite(() =>
-          dependencies.packageAttachments!.read(invocation.args[0])
-        )
-      },
-      'packageAttachments:delete': (invocation) => {
-        if (
-          invocation.callerContext.surface === 'task' ||
-          invocation.callerContext.principalKind !== 'human' ||
-          !invocation.callerContext.isAuthorizationCurrent() ||
-          !invocation.callerLease.isCurrent() ||
-          !dependencies.packageAttachments
-        )
-          throw new Error('Package attachments unavailable.')
-        return dependencies.withDataRootWrite(() =>
-          dependencies.packageAttachments!.delete(invocation.args[0])
-        )
-      },
-      'packageAttachments:stage-for-chat': (invocation) => {
-        if (
-          invocation.callerContext.surface === 'task' ||
-          invocation.callerContext.principalKind !== 'human' ||
-          !invocation.callerContext.isAuthorizationCurrent() ||
-          !invocation.callerLease.isCurrent() ||
-          !dependencies.packageAttachments
-        )
-          throw new Error('Package attachments unavailable.')
-        return dependencies.withDataRootWrite(() =>
-          dependencies.packageAttachments!.stageForChat(invocation.args[0])
-        )
-      },
+      'packageAttachments:list': (invocation) =>
+        withPackageAttachments(invocation, (owner) => owner.list(invocation.args[0])),
+      'packageAttachments:read': (invocation) =>
+        withPackageAttachments(invocation, (owner) => owner.read(invocation.args[0])),
+      'packageAttachments:delete': (invocation) =>
+        withPackageAttachments(invocation, (owner) => owner.delete(invocation.args[0])),
+      'packageAttachments:stage-for-chat': (invocation) =>
+        withPackageAttachments(invocation, (owner) => owner.stageForChat(invocation.args[0])),
       'project-files:get-overview': ({ args }) => dependencies.projectFiles.getOverview(args[0]),
       'project-files:list-artifact-groups': ({ args }) =>
         dependencies.projectFiles.listArtifactGroups(args[0]),

@@ -1,44 +1,102 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useSyncExternalStore } from 'react'
 import type { PackageAttachmentGroup } from '../../../../shared/package-attachment'
 
-export function usePackageAttachments(projectId?: string): {
-  groups: PackageAttachmentGroup[]
-  error?: string
+type Result = { groups: PackageAttachmentGroup[]; error?: string }
+type ProjectQuery = {
   refresh: () => void
-} {
-  const [result, setResult] = useState<{
-    projectId?: string
-    groups: PackageAttachmentGroup[]
-    error?: string
-  }>({ groups: [] })
-  const [revision, setRevision] = useState(0)
-  const refresh = useCallback(() => setRevision((r) => r + 1), [])
-  useEffect(() => {
-    if (!projectId || !window.api?.packageAttachments) return
-    let live = true
-    void window.api.packageAttachments.list({ projectId }).then(
-      (groups) => {
-        if (live) setResult({ projectId, groups })
-      },
-      (error) => {
-        if (live) setResult({ projectId, groups: [], error: String(error) })
-      }
-    )
-    return () => {
-      live = false
+  getSnapshot: () => Result
+  subscribe: (listener: () => void) => () => void
+}
+const EMPTY_RESULT: Result = { groups: [] }
+const projectQueries = new Map<string, ProjectQuery>()
+
+function createProjectQuery(projectId: string): ProjectQuery {
+  let result = EMPTY_RESULT
+  let loading = false
+  let invalidated = false
+  let detach: (() => void) | undefined
+  const listeners = new Set<() => void>()
+  const refresh = (): void => {
+    const api = window.api?.packageAttachments
+    if (!api || !listeners.size) return
+    if (loading) {
+      invalidated = true
+      return
     }
-  }, [projectId, revision])
-  useEffect(() => {
-    window.addEventListener('focus', refresh)
-    const unsubscribe = window.api?.projectFiles?.onChanged?.(refresh)
-    return () => {
-      window.removeEventListener('focus', refresh)
-      unsubscribe?.()
-    }
-  }, [refresh])
-  return {
-    groups: result.projectId === projectId ? result.groups : [],
-    error: result.projectId === projectId ? result.error : undefined,
-    refresh
+    loading = true
+    void api
+      .list({ projectId })
+      .then(
+        (groups) => ({ groups }),
+        (error) => ({ groups: [], error: String(error) })
+      )
+      .then((next) => {
+        loading = false
+        if (!listeners.size) return
+        if (invalidated) {
+          invalidated = false
+          refresh()
+          return
+        }
+        result = next
+        for (const listener of listeners) listener()
+      })
   }
+  return {
+    refresh,
+    getSnapshot: () => result,
+    subscribe(listener: () => void): () => void {
+      listeners.add(listener)
+      if (!detach) {
+        window.addEventListener('focus', refresh)
+        const unsubscribeFiles = window.api?.projectFiles?.onChanged?.((event) => {
+          if (event.projectId === projectId) refresh()
+        })
+        const unsubscribeCatalog = window.api?.sessions?.onCatalogChanged?.(refresh)
+        detach = () => {
+          window.removeEventListener('focus', refresh)
+          unsubscribeFiles?.()
+          unsubscribeCatalog?.()
+        }
+        refresh()
+      }
+      return () => {
+        listeners.delete(listener)
+        if (!listeners.size) {
+          // StrictMode and adjacent surfaces can replace a subscriber in the same commit.
+          queueMicrotask(() => {
+            if (listeners.size || !detach) return
+            detach()
+            detach = undefined
+            projectQueries.delete(projectId)
+          })
+        }
+      }
+    }
+  }
+}
+
+export function usePackageAttachments(projectId?: string): Result & { refresh: () => void } {
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (!projectId) return () => {}
+      let query = projectQueries.get(projectId)
+      if (!query) {
+        query = createProjectQuery(projectId)
+        projectQueries.set(projectId, query)
+      }
+      return query.subscribe(listener)
+    },
+    [projectId]
+  )
+  const getSnapshot = useCallback(
+    () =>
+      projectId ? (projectQueries.get(projectId)?.getSnapshot() ?? EMPTY_RESULT) : EMPTY_RESULT,
+    [projectId]
+  )
+  const refresh = useCallback(() => {
+    if (projectId) projectQueries.get(projectId)?.refresh()
+  }, [projectId])
+  const result = useSyncExternalStore(subscribe, getSnapshot)
+  return { ...result, refresh }
 }

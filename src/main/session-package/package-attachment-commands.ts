@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createLogger, errorLogFields } from '@aipoch/diagnostics/node'
 import {
   packageAttachmentProjectSchema,
   packageAttachmentReadSchema,
@@ -14,6 +15,7 @@ import { assertRegularStoragePath } from '../artifacts/provenance-storage'
 import { readBoundedManagedFilePreview } from '../managed-file-preview'
 import type { ProjectRepository } from '../projects/repository'
 import type { SessionRepository } from '../session-persistence/repository'
+import { isImportedResearchSession } from '../storage/session-package-state'
 import type { UploadRepository } from '../uploads/repository'
 import { fileChecksum } from './archive'
 import type { SessionPackageService } from './service'
@@ -21,8 +23,10 @@ import type { SessionPackageService } from './service'
 export function createPackageAttachmentCommands(
   surfaces: {
     projectRepository: Pick<ProjectRepository, 'get'>
-    sessionRepository: Pick<SessionRepository, 'loadSession'>
-    sessionPackageService: Pick<SessionPackageService, 'options' | 'packageAttachments'>
+    sessionRepository: Pick<SessionRepository, 'loadSession' | 'loadSessionSummaries'>
+    sessionPackageService: Pick<SessionPackageService, 'packageAttachments'> & {
+      options: Pick<SessionPackageService['options'], 'storageRoot'>
+    }
   },
   uploads: Pick<UploadRepository, 'stageLocalFile' | 'deleteUpload'>,
   onDeleted: (projectId: string) => void
@@ -49,32 +53,46 @@ export function createPackageAttachmentCommands(
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
         throw error
       }
-      for (const child of await readdir(join(root, key), { withFileTypes: true })) {
-        if (
-          !child.isDirectory() ||
-          !packageAttachmentProjectSchema.shape.projectId.safeParse(child.name).success
+      const sessions = new Map(
+        (await surfaces.sessionRepository.loadSessionSummaries()).flatMap((session) =>
+          session.projectId === projectId && session.archivedAt === undefined
+            ? [[session.id, session] as const]
+            : []
         )
-          continue
-        const source = await surfaces.sessionRepository.loadSession(projectId, child.name)
-        if (!source || source.archivedAt !== undefined) continue
-        const index = await surfaces.sessionPackageService.packageAttachments.read({
-          projectId,
-          sessionId: child.name
-        })
-        if (index && (index.files.length || index.resourceReferences?.length))
-          groups.push({ index, title: source.title, readOnly: !!source.packageOrigin })
+      )
+      for (const child of await readdir(join(root, key), { withFileTypes: true })) {
+        const source = sessions.get(child.name)
+        if (!child.isDirectory() || !source) continue
+        try {
+          const index = await surfaces.sessionPackageService.packageAttachments.read({
+            projectId,
+            sessionId: source.id
+          })
+          if (index && (index.files.length || index.resourceReferences?.length)) {
+            const readOnly = await isImportedResearchSession(root, projectId, source.id)
+            groups.push({ index, title: source.title, readOnly })
+          }
+        } catch (error) {
+          createLogger('session-package').warn('Could not list Session attachments', {
+            projectId,
+            sessionId: source.id,
+            ...errorLogFields(error)
+          })
+        }
       }
       return groups
     },
     async read(raw) {
-      const { projectId, sessionId, attachmentId, ...options } =
+      const { projectId, sessionId, attachmentId, expectedSha256, ...options } =
         packageAttachmentReadSchema.parse(raw)
       await session(projectId, sessionId)
-      const { path } = await surfaces.sessionPackageService.packageAttachments.locate(
+      return surfaces.sessionPackageService.packageAttachments.withFile(
         { projectId, sessionId },
-        attachmentId
+        attachmentId,
+        expectedSha256,
+        (_file, path) =>
+          readBoundedManagedFilePreview(path, { path, ...options }, 'Invalid preview encoding.')
       )
-      return readBoundedManagedFilePreview(path, { path, ...options }, 'Invalid preview encoding.')
     },
     async delete(raw) {
       const { projectId, sessionId, attachmentId } = packageAttachmentReferenceSchema.parse(raw)

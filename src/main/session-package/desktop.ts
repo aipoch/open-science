@@ -9,6 +9,7 @@ import {
   sessionExportBlockerMessage
 } from '../archive/availability-error'
 import { readBoundedManagedFilePreview } from '../managed-file-preview'
+import { legacySpecialistResources } from './package-resources'
 import {
   PACKAGE_NOTE_PAGE_BYTES,
   packageAttachmentKey,
@@ -1455,7 +1456,10 @@ export class SessionPackageDesktop {
                               const index = attachmentSelection?.index
                               const draft: PackageAttachmentDraft | undefined =
                                 this.operations.snapshot?.packageAttachmentDraft ??
-                                (attachmentSelection?.resources?.length
+                                (attachmentSelection &&
+                                !attachmentSelection.readOnly &&
+                                (attachmentSelection.resources?.length ||
+                                  legacySpecialistResources(index ?? null).length)
                                   ? {
                                       baseRevision: index?.revision ?? 0,
                                       categories:
@@ -1497,6 +1501,10 @@ export class SessionPackageDesktop {
                                   true,
                                   prepared
                                 )
+                                excluded = {
+                                  ...excluded,
+                                  excludedAttachmentResourceKeys: draft.excludedResourceKeys
+                                }
                                 this.options.onAttachmentsCommitted?.(request.projectId)
                                 await discardPackageAttachmentTransfers(attachmentOperationId)
                                 break
