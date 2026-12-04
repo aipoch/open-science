@@ -119,7 +119,7 @@ it('leaves the normal composer as the Agent recovery entry', async () => {
   expect(execute).not.toHaveBeenCalled()
 })
 
-it('explains how to reopen checks while leaving resource management available across projects', async () => {
+it('keeps resource management available for a reproduction refusal in another project', async () => {
   const openChecks = vi.fn()
   await act(async () =>
     root.render(
@@ -144,9 +144,6 @@ it('explains how to reopen checks while leaving resource management available ac
       }
     })
   )
-  expect(
-    screen.getByText('Go to the affected project to access reproducibility checks.')
-  ).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Open reproducibility checks' })).toHaveProperty(
     'disabled',
     true

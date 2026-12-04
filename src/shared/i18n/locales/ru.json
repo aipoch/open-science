@@ -8781,7 +8781,6 @@
     "Return to the same active Notebook terminal to retry its current contents.": "Вернитесь в тот же активный терминал Notebook, чтобы повторить выполнение его текущего содержимого.",
     "Open the affected project to retry or manage its Notebook resources.": "Откройте соответствующий проект для повторной попытки или управления его ресурсами Notebook.",
     "Open reproducibility checks": "Открыть проверки воспроизводимости",
-    "Go to the affected project to access reproducibility checks.": "Перейдите в затронутый проект, чтобы открыть проверки воспроизводимости.",
     "Could not refresh Notebook resources": "Не удалось обновить ресурсы Notebook",
     "Notebook resources changed. Refresh and review the current resources.": "Ресурсы Notebook изменились. Обновите список и проверьте текущие ресурсы.",
     "Force close": "Завершить принудительно",

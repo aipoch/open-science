@@ -8630,7 +8630,6 @@
     "Return to the same active Notebook terminal to retry its current contents.": "Vuelva al mismo terminal activo de Notebook para reintentar su contenido actual.",
     "Open the affected project to retry or manage its Notebook resources.": "Abra el proyecto afectado para reintentar o gestionar sus recursos de Notebook.",
     "Open reproducibility checks": "Abrir comprobaciones de reproducibilidad",
-    "Go to the affected project to access reproducibility checks.": "Ve al proyecto afectado para acceder a las comprobaciones de reproducibilidad.",
     "Could not refresh Notebook resources": "No se pudieron actualizar los recursos de Notebook",
     "Notebook resources changed. Refresh and review the current resources.": "Los recursos de Notebook han cambiado. Actualice la lista y revise los recursos actuales.",
     "Force close": "Forzar cierre",

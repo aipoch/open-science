@@ -363,11 +363,6 @@ export const NotebookMemoryNoticeBridge = ({
                   {t('Open the affected project to retry or manage its Notebook resources.')}
                 </p>
               ) : null}
-              {!isRemote && projectMismatch && reproductionRejection ? (
-                <p className="mt-3 text-sm text-text-200">
-                  {t('Go to the affected project to access reproducibility checks.')}
-                </p>
-              ) : null}
               {actionError && actionError.owner === noticeOwner ? (
                 <ErrorNotice inline description={actionError.message} />
               ) : null}

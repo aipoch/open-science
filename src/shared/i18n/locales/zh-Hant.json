@@ -8282,7 +8282,6 @@
     "Return to the same active Notebook terminal to retry its current contents.": "請返回同一個使用中的 Notebook 終端，重試目前編輯內容。",
     "Open the affected project to retry or manage its Notebook resources.": "請開啟受影響的專案，以重試或管理其 Notebook 資源。",
     "Open reproducibility checks": "開啟可重現性檢查",
-    "Go to the affected project to access reproducibility checks.": "請前往受影響的專案以開啟可重現性檢查。",
     "Could not refresh Notebook resources": "無法重新整理 Notebook 資源",
     "Notebook resources changed. Refresh and review the current resources.": "Notebook 資源已變更。請重新整理後檢視目前的資源。",
     "Force close": "強制關閉",

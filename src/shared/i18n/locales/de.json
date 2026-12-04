@@ -8452,7 +8452,6 @@
     "Return to the same active Notebook terminal to retry its current contents.": "Kehren Sie zum selben aktiven Notebook-Terminal zurück, um dessen aktuellen Inhalt erneut auszuführen.",
     "Open the affected project to retry or manage its Notebook resources.": "Öffnen Sie das betroffene Projekt, um es erneut zu versuchen oder dessen Notebook-Ressourcen zu verwalten.",
     "Open reproducibility checks": "Reproduzierbarkeitsprüfungen öffnen",
-    "Go to the affected project to access reproducibility checks.": "Wechseln Sie zum betroffenen Projekt, um die Reproduzierbarkeitsprüfungen aufzurufen.",
     "Could not refresh Notebook resources": "Notebook-Ressourcen konnten nicht aktualisiert werden",
     "Notebook resources changed. Refresh and review the current resources.": "Die Notebook-Ressourcen haben sich geändert. Aktualisieren und prüfen Sie die aktuellen Ressourcen.",
     "Force close": "Beenden erzwingen",
