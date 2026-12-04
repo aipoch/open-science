@@ -8,11 +8,7 @@ import type {
   NotebookMemoryPolicyChangedEvent
 } from '../../../../shared/notebook-memory'
 import { useNotebookMemoryNoticeStore } from '@/stores/notebook-memory-notice-store'
-import {
-  createInitialPreviewWorkbenchState,
-  PROJECT_COMPUTE_PREVIEW_ID,
-  usePreviewWorkbenchStore
-} from '@/stores/preview-workbench-store'
+import type { ComputeResourceTarget } from '@/stores/preview-workbench-contract'
 import { BottomNoticeStack } from '@/components/ActionToast'
 import {
   NotebookMemoryNoticeBridge,
@@ -39,7 +35,6 @@ beforeEach(() => {
     dismissedPressureScopes: [],
     pressure: undefined
   })
-  usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
   window.api = {
     notebook: {
       onMemoryRejected: vi.fn((listener) => {
@@ -124,12 +119,55 @@ it('leaves the normal composer as the Agent recovery entry', async () => {
   expect(execute).not.toHaveBeenCalled()
 })
 
-it('updates recovery without running and opens the existing Compute preview on Manage', async () => {
+it('keeps resource management available for a reproduction refusal in another project', async () => {
+  const openChecks = vi.fn()
+  await act(async () =>
+    root.render(
+      <NotebookMemoryNoticeBridge
+        projectId="current-project"
+        onManage={vi.fn()}
+        onContinue={openChecks}
+      />
+    )
+  )
+  await act(async () =>
+    rejected({
+      projectId: 'affected-project',
+      sessionId: 'session',
+      source: 'reproduction',
+      memory: {
+        status: 'pressured',
+        reason: 'linux-memory-low',
+        source: 'linux-proc',
+        executionScope: 'linux:host',
+        checkedAt: 1
+      }
+    })
+  )
+  expect(screen.getByRole('button', { name: 'Open reproducibility checks' })).toHaveProperty(
+    'disabled',
+    true
+  )
+  expect(screen.getByRole('button', { name: 'Manage Notebook resources' })).toHaveProperty(
+    'disabled',
+    false
+  )
+  expect(openChecks).not.toHaveBeenCalled()
+})
+
+it('updates recovery without running and opens resources for the rejected session on Manage', async () => {
   const continueExecution = vi.fn()
+  const openResources = vi.fn((_target: ComputeResourceTarget | undefined, onOpened: () => void) =>
+    onOpened()
+  )
   await act(async () =>
     root.render(
       <>
-        <NotebookMemoryNoticeBridge projectId="project" onContinue={continueExecution} />
+        <NotebookMemoryNoticeBridge
+          projectId="another-project"
+          onManage={openResources}
+          onContinue={continueExecution}
+        />
         <NotebookMemoryPressureNotice />
       </>
     )
@@ -181,7 +219,10 @@ it('updates recovery without running and opens the existing Compute preview on M
   await act(async () =>
     fireEvent.click(screen.getByRole('button', { name: 'Manage Notebook resources' }))
   )
-  expect(usePreviewWorkbenchStore.getState().activeItemId).toBe(PROJECT_COMPUTE_PREVIEW_ID)
+  expect(openResources).toHaveBeenCalledWith(
+    expect.objectContaining({ projectId: 'project', sessionId: 'session' }),
+    expect.any(Function)
+  )
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(continueExecution).not.toHaveBeenCalled()
   expect(execute).not.toHaveBeenCalled()
