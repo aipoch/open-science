@@ -1015,7 +1015,10 @@ describe('AcpPromptPreparationOwner', () => {
     }
     const shellRuntimeBindingFor = vi.fn(() => shellRuntime)
     const fixture = setup(undefined, undefined, undefined, { shellRuntimeBindingFor })
+    const onTeamTurnBilling = vi.fn()
+    const teamBilling = { recordRefs: [`${'a'.repeat(64)}:req_abcdefghijklmnop`] }
     fixture.turnSkill.prepareProvider.mockImplementationOnce(async (input) => {
+      input.codebuddy?.observeUsage?.({ teamBilling })
       input.codebuddy?.observeUsage?.({
         sourceInvocationId: 'selector-call-1',
         usage: {
@@ -1040,6 +1043,7 @@ describe('AcpPromptPreparationOwner', () => {
     })
 
     const handle = await fixture.prepare({
+      onTeamTurnBilling,
       backend: {
         framework: codeBuddyFramework,
         session: {
@@ -1071,6 +1075,7 @@ describe('AcpPromptPreparationOwner', () => {
       })
     )
     expect(shellRuntimeBindingFor).toHaveBeenCalledWith('session-1')
+    expect(onTeamTurnBilling).toHaveBeenCalledExactlyOnceWith(teamBilling)
     expect(handle).toMatchObject({
       status: 'ready',
       skillRuntimeAllowlist: [],

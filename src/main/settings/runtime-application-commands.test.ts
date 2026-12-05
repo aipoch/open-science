@@ -6,7 +6,7 @@ import {
   type ApplicationCallerLease,
   type ApplicationInvocation
 } from '../application-command-router'
-import { createWebCallerContext } from '../caller-context'
+import { createElectronCallerContext, createWebCallerContext } from '../caller-context'
 import {
   registerRuntimeSettingsApplicationCommands,
   settingsRuntimeApplicationCommandGroup,
@@ -47,6 +47,7 @@ const expectedChannels = [
   'settings:logout-xai-oauth',
   'settings:lab-set-server',
   'settings:lab-check',
+  'settings:team-call-points',
   'settings:lab-begin-login',
   'settings:lab-wait-login',
   'settings:lab-cancel-login',
@@ -411,6 +412,27 @@ describe('Settings runtime application commands', () => {
     expect(teamMethod('cancelTeamLogin')).toHaveBeenCalledOnce()
     expect(teamMethod('refreshTeam')).toHaveBeenCalledOnce()
     expect(teamMethod('logoutTeam')).toHaveBeenCalledOnce()
+  })
+
+  it('routes call billing from Electron with its caller lifetime and refuses browser invocation', async () => {
+    const { dependencies, teamMethod } = createDependencies()
+    const router = createApplicationCommandRouter()
+    registerRuntimeSettingsApplicationCommands(router.registrar, dependencies)
+    const lookup = settingsRuntimeApplicationCommands.getTeamCallPoints
+    const args = ['reference'] as const
+    const callerContext = createElectronCallerContext(1)
+    const caller = { ...callerLease(), leaseId: callerContext.leaseId }
+    teamMethod('getTeamCallPoints').mockResolvedValue(0)
+    await expect(
+      router.dispatcher.invoke(lookup, {
+        args,
+        callerContext,
+        callerLease: caller
+      })
+    ).resolves.toBe(0)
+    expect(teamMethod('getTeamCallPoints')).toHaveBeenCalledWith('reference', caller.signal)
+    await expect(router.dispatcher.invoke(lookup, invocation(args))).rejects.toThrow('desktop app')
+    expect(teamMethod('getTeamCallPoints')).toHaveBeenCalledOnce()
   })
 
   it('preserves reasoning and isolated-token transport validation before workflow delegation', async () => {

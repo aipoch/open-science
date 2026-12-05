@@ -55,6 +55,8 @@ export type PreviewFileItem = PreviewItemBase & {
   originSession?: ProjectFileOriginSession
 }
 
+export type ComputeResourceTarget = Readonly<{ projectId: string; sessionId: string }>
+
 // Tool previews share the workbench chrome with files, but keep their own render path.
 export type PreviewToolItem = PreviewItemBase & {
   type: 'tool'
@@ -63,6 +65,8 @@ export type PreviewToolItem = PreviewItemBase & {
   libraryScopeRequest?: { section?: 'inbox'; collectionId?: string; collectionName?: string }
   // Runtime-only reveal request; a fresh object also reopens the same Skill after Back.
   skillDetailRequest?: { skillId: string }
+  // Runtime-only navigation, consumed after the local monitor locates the session or shows the list.
+  computeResourceRequest?: ComputeResourceTarget
   toolKind?:
     | 'notebook'
     | 'files'

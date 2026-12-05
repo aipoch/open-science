@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import {
   mkdtemp,
@@ -16,7 +16,10 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { describe, expect, it, vi } from 'vitest'
 import { inspectInstallationProcessesAsync } from './installation-occupancy'
-import { inspectInstallationAvailability } from './installation-protection'
+import {
+  inspectInstallationAvailability,
+  replaceInstallationIfIdle
+} from './installation-protection'
 import { once } from 'node:events'
 import { resolveWindowsPowerShellExecutable } from '../windows-powershell'
 
@@ -407,39 +410,105 @@ it.runIf(process.platform === 'win32')(
 )
 
 it.runIf(process.platform === 'darwin')(
-  'ignores a path argument and ordinary descriptor for an installation file',
+  'exchanges a bundle while external processes keep an ordinary descriptor and a read-only mapping',
   async () => {
     const root = await mkdtemp(join(tmpdir(), 'installation-handle-'))
     const installation = join(root, 'Science.app')
-    await mkdir(installation)
-    const file = join(await realpath(installation), 'helper.dat')
-    await writeFile(file, 'fixture')
-    const child = spawn(
-      process.execPath,
-      [
-        '-e',
-        `
-    process.once('message', () => {
-      require('node:fs').openSync(process.argv[1], 'r');
-      process.send('ready');
-      setInterval(() => {}, 1000);
-    });
-  `,
-        file
-      ],
-      { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] }
-    )
+    const prepared = join(root, 'Prepared.app')
+    const fixture = join(root, 'holder.c')
+    const mapper = join(root, 'asset-mapping-reader')
+    const opener = join(root, 'descriptor-reader')
+    const readers: { child: ReturnType<typeof spawn>; closed: Promise<unknown> }[] = []
     try {
-      const ready = new Promise<void>((resolve, reject) => {
-        child.once('message', () => resolve())
-        child.once('error', reject)
-        child.once('exit', () => reject(new Error('Fixture exited before opening file')))
-      })
-      child.send('start')
-      await ready
-      expect(await inspectInstallationProcessesAsync(installation)).not.toContain(child.pid)
+      const asset = join('Contents', 'Resources', 'Assets.car')
+      for (const app of [installation, prepared])
+        await mkdir(join(app, 'Contents', 'Resources'), { recursive: true })
+      const file = join(await realpath(installation), asset)
+      await writeFile(file, 'old')
+      await writeFile(join(prepared, asset), 'new')
+      await writeFile(
+        fixture,
+        `
+          #include <fcntl.h>
+          #include <stdio.h>
+          #include <sys/mman.h>
+          #include <unistd.h>
+
+          int main(int argc, char **argv) {
+            if (argc == 4) return renamex_np(argv[2], argv[3], RENAME_SWAP) != 0;
+            int fd = open(argv[1], O_RDONLY);
+            if (fd < 0) return 1;
+            char *mapping = NULL;
+            if (argc == 2) {
+              mapping = mmap(NULL, 3, PROT_READ, MAP_PRIVATE, fd, 0);
+              if (mapping == MAP_FAILED) return 2;
+              close(fd);
+            }
+            puts("ready");
+            fflush(stdout);
+            while (getchar() != EOF) {
+              char bytes[3];
+              if (!mapping && pread(fd, bytes, 3, 0) != 3) return 3;
+              fwrite(mapping ? mapping : bytes, 1, 3, stdout);
+              fflush(stdout);
+            }
+            return 0;
+          }
+        `
+      )
+      execFileSync('/usr/bin/cc', [fixture, '-o', mapper])
+      await copyFile(mapper, opener)
+      for (const [command, args] of [
+        [mapper, [file]],
+        [opener, [file, 'open']]
+      ] as const) {
+        const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'inherit'] })
+        const closed = once(child, 'close')
+        readers.push({ child, closed })
+        expect(await Promise.race([once(child.stdout!, 'data'), closed])).toEqual([
+          Buffer.from('ready\n')
+        ])
+      }
+
+      for (const [{ child }, descriptor] of [
+        [readers[0], /^ftxt$/m],
+        [readers[1], /^f\d+$/m]
+      ] as const) {
+        const evidence = execFileSync(
+          '/usr/sbin/lsof',
+          ['-n', '-P', '-p', String(child.pid), '-Ffn'],
+          {
+            encoding: 'utf8'
+          }
+        )
+        const reference = evidence.split('\n').findIndex((line) => line === 'n' + file)
+        expect(evidence.split('\n')[reference - 1]).toMatch(descriptor)
+      }
+      const pids = readers.map(({ child }) => child.pid)
+      expect(await inspectInstallationProcessesAsync(installation)).toEqual(
+        expect.arrayContaining(pids)
+      )
+
+      const stateRoot = join(root, 'state')
+      const replace = (): Promise<void> =>
+        replaceInstallationIfIdle(
+          { installationRoot: installation, stateRoot },
+          { commit: () => execFileSync(mapper, ['swap', prepared, installation]) }
+        )
+      await replace()
+      expect(await readFile(file, 'utf8')).toBe('new')
+      for (const { child, closed } of readers) {
+        const response = Promise.race([once(child.stdout!, 'data'), closed])
+        child.stdin!.write('r')
+        expect(await response).toEqual([Buffer.from('old')])
+      }
+      await replace()
+      expect(await readFile(file, 'utf8')).toBe('old')
     } finally {
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+      for (const { child, closed } of readers) {
+        child.stdin?.end()
+        await closed.catch(() => undefined)
+      }
       await rm(root, { recursive: true, force: true })
     }
   },

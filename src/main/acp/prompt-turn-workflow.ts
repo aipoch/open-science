@@ -1,8 +1,10 @@
+import { currentSendAttempt, writeSendAttempt } from '../send-attempt-diagnostics'
 import { assertTaskRunTracingReady, requiresTaskRunTracing } from './task-run-tracing'
 import { SCHEDULE_TURN_META, scheduleTurnPromptText } from '../../shared/session-schedules'
 import { taskPromptOwnerOf } from '../../shared/task-continuation'
 import { SessionPromptAdmissionError } from './runtime-activity-port'
 import type { AuthorizedDirectoryNotices } from '../local-fs/authorized-directories'
+import { mergeTeamTurnBilling, type TeamTurnBilling } from '../../shared/team'
 import type {
   ActiveSession,
   ClientConnection,
@@ -672,7 +674,10 @@ class AcpPromptTurnWorkflow {
         this.options.onPromptStarted(request.sessionId, interaction.turnToken, mode.promptAttemptId)
       )
       this.options.emitState()
+      writeSendAttempt({ phase: 'prompt-admission', result: 'completed' })
       log.info('prompt start', {
+        ...currentSendAttempt(),
+        ...(mode.promptAttemptId ? { promptAttemptId: mode.promptAttemptId } : {}),
         sessionId: request.sessionId,
         textLength: request.text?.length ?? 0
       })
@@ -724,6 +729,7 @@ class AcpPromptTurnWorkflow {
     let skillFinalized = false
     let userMessageEmitted = false
     let notebookProviderDispatched = false
+    let everDispatched = false
     let sideChatRelay: ReturnType<NonNullable<typeof env.sideChatRelays>['claim']>
     let sideChatRelaySettled = false
     const notebookWorkingFiles = new NotebookWorkingFileObserver()
@@ -745,6 +751,10 @@ class AcpPromptTurnWorkflow {
       })
     }
     let scheduleTurn: { ref: string; close: () => void } | undefined
+    let teamTurnBilling: TeamTurnBilling | undefined
+    const onTeamTurnBilling = (billing: TeamTurnBilling): void => {
+      teamTurnBilling = mergeTeamTurnBilling(teamTurnBilling, billing)
+    }
     const execute = async (): Promise<ProviderPromptOutcome> => {
       artifact = await artifacts.open(sessionId, turnToken, request.provenanceContext)
       if ((await this.checkpoint(interaction)) === 'cancelled') {
@@ -812,6 +822,7 @@ class AcpPromptTurnWorkflow {
         signal: interaction.signal,
         isCurrent: () => this.isCurrent(turn),
         cancellationCheckpoint: () => this.checkpoint(interaction),
+        onTeamTurnBilling,
         contextEstimateInput: env.contextEstimateInput(sessionId),
         selectedContextWindow: env.selectedContextWindow(sessionId),
         ...(env.onSkillImportAttachmentEligible
@@ -901,8 +912,17 @@ class AcpPromptTurnWorkflow {
             : providerContent,
           cwd,
           frameworkId,
+          onTeamTurnBilling,
           signal: interaction.signal,
           cancellationCheckpoint: () => this.checkpoint(interaction),
+          ...(frameworkId === 'open-science-agent' &&
+          turn.mode.kind === 'user' &&
+          turn.mode.runtimeReviewOwner !== 'task' &&
+          !request.continuation &&
+          !request.suppressUserMessage &&
+          !accumulatedFacts
+            ? { harnessSteeringTurnToken: turnToken }
+            : {}),
           ...(turn.traceThisRun
             ? { authorizeHarnessTracing: true as const }
             : frameworkId === 'open-science-agent' && resolveProjectTracing
@@ -985,6 +1005,7 @@ class AcpPromptTurnWorkflow {
               }
             })
             // A synchronous throw from session.prompt cannot prove that no request left.
+            everDispatched = true
             if (turn.mode.kind === 'app-continuation') {
               turn.mode.onProviderDispatched?.()
             }
@@ -1143,7 +1164,11 @@ class AcpPromptTurnWorkflow {
       if (preDispatchOutcome?.kind === 'not-dispatched') await this.checkpoint(interaction)
       outcome = preDispatchOutcome ?? (await execute())
     } catch (error) {
-      outcome = Object.freeze({ kind: 'failed', error })
+      outcome = Object.freeze({
+        kind: 'failed',
+        error,
+        ...(!everDispatched ? { execution: 'not-started' as const } : {})
+      })
     } finally {
       scheduleTurn?.close()
     }
@@ -1164,6 +1189,7 @@ class AcpPromptTurnWorkflow {
         ...(context ? { context } : {}),
         skill,
         ...(model ? { model } : {}),
+        ...(teamTurnBilling ? { teamTurnBilling } : {}),
         providerName: promptBackend?.providerName,
         emitUserMessage,
         emitArtifact: (onPublished) => artifacts.publish(sessionId, artifact, onPublished),

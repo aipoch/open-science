@@ -83,13 +83,6 @@ for (const queued of [false, true]) {
         await phone.getByRole('button', { name: 'Send message', exact: true }).click()
       }
       await expect.poll(() => acknowledged, { timeout: 45_000 }).toBe(true)
-      const saved = await desktop.evaluate(
-        ({ projectId, id }) => window.api.sessions.loadOne({ projectId, sessionId: id }),
-        session
-      )
-      expect(
-        saved?.messages.filter((message) => message.role === 'user' && message.content === text)
-      ).toHaveLength(1)
       await expect(phone.getByText(text, { exact: true })).toHaveCount(1)
       await expect(phone.getByText('Sending…', { exact: true })).toHaveCount(0)
       await expect(phone.getByRole('button', { name: 'Sending…', exact: true })).toHaveCount(0)
@@ -98,6 +91,13 @@ for (const queued of [false, true]) {
         fullPage: true
       })
       release()
+      const saved = await desktop.evaluate(
+        ({ projectId, id }) => window.api.sessions.loadOne({ projectId, sessionId: id }),
+        session
+      )
+      expect(
+        saved?.messages.filter((message) => message.role === 'user' && message.content === text)
+      ).toHaveLength(1)
       await expect(phone.getByText(reply, { exact: true })).toHaveCount(6)
       await expect.poll(() => desktop.evaluate(() => window.api.storage.detectActive())).toEqual([])
       await phone.unroute(routePattern)

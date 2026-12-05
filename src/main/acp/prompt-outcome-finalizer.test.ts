@@ -4,7 +4,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ACP_ARTIFACT_CLEANUP_FAILED_EVENT_TITLE, type AcpRuntimeEvent } from '../../shared/acp'
 import { NotebookExecutionStopError } from '../../shared/notebook-execution-error'
 import {
+  createSessionFile,
   materializeSessionConversationGraph,
+  normalizeSessionFile,
   type PersistedChatSession
 } from '../../shared/session-persistence'
 import { RuntimeSessionOwner } from '../session-persistence/runtime-session-owner'
@@ -975,6 +977,75 @@ const ownerHarness = () => {
 }
 
 describe('prompt finalization with the Runtime Session owner', () => {
+  it.each(['stop', 'error'] as const)(
+    'stores Team receipts on the response without a token sample after %s',
+    async (terminalKind) => {
+      const h = ownerHarness()
+      await h.owner.begin(h.scope)
+      const handles = h.handles(async () => undefined)
+      handles.teamTurnBilling = { recordRefs: [`${'f'.repeat(64)}:req_abcdefghijklmnop`] }
+      handles.pushEvent({
+        kind: 'message',
+        role: 'assistant',
+        level: 'info',
+        title: 'Output',
+        text: 'Response',
+        sessionId: h.scope.sessionId,
+        promptMessageId: h.scope.promptMessageId
+      })
+      const finalizer = new AcpPromptOutcomeFinalizer()
+      if (terminalKind === 'stop') {
+        h.interactions.captureTerminal(h.interaction, 'stop')
+        await finalizer.finalize(handles, h.stopped('end_turn'))
+      } else {
+        const failure = new Error('Provider connection closed')
+        await expect(finalizer.finalize(handles, { kind: 'failed', error: failure })).rejects.toBe(
+          failure
+        )
+      }
+      await h.owner.flush(h.scope.sessionId, h.scope.promptMessageId)
+      const reopened = normalizeSessionFile(JSON.parse(JSON.stringify(createSessionFile(h.read()))))
+      const response = reopened?.messages.find(({ role }) => role === 'agent')
+      expect(response?.teamTurnBilling).toEqual(handles.teamTurnBilling)
+      expect(response?.turnUsage).toBeUndefined()
+    }
+  )
+
+  it('preserves earlier continuation Team receipts when a later continuation fails before calling Team', async () => {
+    const h = ownerHarness()
+    await h.owner.begin(h.scope)
+    const finalizer = new AcpPromptOutcomeFinalizer()
+    const firstHandles = h.handles(async () => undefined)
+    firstHandles.teamTurnBilling = { recordRefs: [`${'f'.repeat(64)}:req_abcdefghijklmnop`] }
+    firstHandles.pushEvent({
+      kind: 'message',
+      role: 'assistant',
+      level: 'info',
+      title: 'Output',
+      text: 'Part 1',
+      sessionId: h.scope.sessionId,
+      promptMessageId: h.scope.promptMessageId
+    })
+    h.interactions.captureTerminal(h.interaction, 'stop')
+    await finalizer.finalize(firstHandles, h.stopped('end_turn'))
+
+    const secondInteraction = h.interactions.claim({ sessionId: h.scope.sessionId, kind: 'prompt' })
+    const secondHandles = {
+      ...h.handles(async () => undefined),
+      interaction: secondInteraction,
+      teamTurnBilling: undefined
+    }
+    const failure = new Error('Local pre-dispatch failure')
+    await expect(
+      finalizer.finalize(secondHandles, { kind: 'failed', error: failure })
+    ).rejects.toBe(failure)
+
+    await h.owner.flush(h.scope.sessionId, h.scope.promptMessageId)
+    const reopened = normalizeSessionFile(JSON.parse(JSON.stringify(createSessionFile(h.read()))))
+    const response = reopened?.messages.find(({ role }) => role === 'agent')
+    expect(response?.teamTurnBilling).toEqual(firstHandles.teamTurnBilling)
+  })
+
   it.each([
     ['cancelled', 'cancelled'],
     ['end_turn', 'completed']

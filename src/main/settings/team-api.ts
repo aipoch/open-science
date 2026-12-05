@@ -11,7 +11,12 @@ import type {
   TeamErrorCode,
   TeamUsage
 } from '../../shared/team'
-import { TEAM_CLIENT_ID, TeamApiError, readTeamUsage } from '../../shared/team'
+import {
+  TEAM_CLIENT_ID,
+  TeamApiError,
+  isTeamUsageRequestId,
+  readTeamUsage
+} from '../../shared/team'
 import {
   TEAM_CASE_DEFAULT_PAGE_SIZE,
   TEAM_CASE_MAX_PAGE_SIZE,
@@ -373,6 +378,37 @@ export class TeamApi {
     const usage = readTeamUsage(body)
     if (!usage) throw new TeamApiError('invalid-response', 'team returned invalid usage data.')
     return usage
+  }
+
+  async callMilliPoints(
+    serverUrl: string,
+    accessToken: string,
+    requestId: string,
+    signal?: AbortSignal
+  ): Promise<number | undefined> {
+    if (!isTeamUsageRequestId(requestId)) return undefined
+    const body = await this.request(
+      `${serverUrl}/api/me/usage/records/${requestId}`,
+      { method: 'GET', headers: { authorization: `Bearer ${accessToken}` } },
+      TEAM_RESOURCE_LIMITS.usageTimeoutMs,
+      { signal }
+    ).catch((error: unknown) => {
+      if (error instanceof TeamApiError && error.status === 404) return undefined
+      throw error
+    })
+    const record = body?.record
+    if (
+      !isRecord(record) ||
+      record.id !== requestId ||
+      record.status !== 'settled' ||
+      record.needs_reconcile !== false ||
+      typeof record.billed_mp !== 'number' ||
+      !Number.isSafeInteger(record.billed_mp) ||
+      record.billed_mp < 0
+    ) {
+      return undefined
+    }
+    return record.billed_mp
   }
 
   async logout(serverUrl: string, accessToken: string): Promise<void> {

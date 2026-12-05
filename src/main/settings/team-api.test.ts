@@ -268,6 +268,28 @@ describe('Team API client', () => {
     await expect(api.clientBootstrap(SERVER)).rejects.toMatchObject({ code: 'invalid-response' })
   })
 
+  it('reads the billed amount for exactly one settled request, including zero', async () => {
+    const requestId = 'req_abcdefghijklmnop'
+    const record = { id: requestId, status: 'settled', billed_mp: 2385, needs_reconcile: false }
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(200, { record }))
+      .mockResolvedValueOnce(jsonResponse(200, { record: { ...record, billed_mp: 0 } }))
+      .mockResolvedValueOnce(jsonResponse(200, { record: { ...record, needs_reconcile: true } }))
+      .mockResolvedValueOnce(jsonResponse(200, { record: { ...record, id: 'req_other' } }))
+      .mockResolvedValueOnce(jsonResponse(404, { error: { code: 'MODEL_REQUEST_NOT_FOUND' } }))
+    const api = new TeamApi({ fetch: fetchMock })
+    await expect(api.callMilliPoints(SERVER, 'at_1', requestId)).resolves.toBe(2385)
+    await expect(api.callMilliPoints(SERVER, 'at_1', requestId)).resolves.toBe(0)
+    await expect(api.callMilliPoints(SERVER, 'at_1', requestId)).resolves.toBeUndefined()
+    await expect(api.callMilliPoints(SERVER, 'at_1', requestId)).resolves.toBeUndefined()
+    await expect(api.callMilliPoints(SERVER, 'at_1', requestId)).resolves.toBeUndefined()
+    await expect(api.callMilliPoints(SERVER, 'at_1', '../usage')).resolves.toBeUndefined()
+    expect(fetchMock).toHaveBeenCalledTimes(5)
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(`${SERVER}/api/me/usage/records/${requestId}`)
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toMatchObject({ authorization: 'Bearer at_1' })
+  })
+
   it('fails fast with a timeout instead of hanging', async () => {
     vi.useFakeTimers()
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(

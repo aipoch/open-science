@@ -84,7 +84,7 @@ const registerAcpIpcHandlerSet = (
   ipcMainHandle(
     'acp:continue-interrupted-turn',
     (_event, request: AcpContinueInterruptedTurnRequest) =>
-      stateCommand(workflows.continueInterruptedTurn(request))
+      acpSessionAdmissionIpcResult(() => stateCommand(workflows.continueInterruptedTurn(request)))
   )
   ipcMainHandle('acp:reset-session-context', (_event, request: AcpResetSessionContextRequest) =>
     withAgentAuthenticationRecovery(() =>

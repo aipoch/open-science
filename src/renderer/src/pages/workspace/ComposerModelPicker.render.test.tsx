@@ -717,6 +717,7 @@ describe('ComposerModelPicker', () => {
       'team:model-a'
     ])
     expect(radioItems()[0]?.getAttribute('aria-checked')).toBe('true')
+    expect(radioItems()[0]?.querySelector('svg.lucide-handshake')).not.toBeNull()
     const unsupported = menuItems().find((item) => item.getAttribute('aria-disabled') === 'true')
     expect(unsupported?.textContent).toBe('non-streaming1.00xunsupported')
 

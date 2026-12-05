@@ -63,6 +63,47 @@ const session = (messages: PersistedChatMessage[]): PersistedChatSession => ({
 })
 
 describe('continueInterruptedTurn', () => {
+  it('retries in the previously admitted Runtime Segment without replaying history again', async () => {
+    const durable = session([
+      message('prompt-1', 'user', 'Compare cohorts', {
+        turnOutcome: { kind: 'failed', settledAt: 3 }
+      })
+    ])
+    delete durable.resumeRecovery
+    const graph = durable.conversationGraph!
+    const original = graph.runtimeSegments[0]
+    original.endedAt = 2
+    graph.runtimeSegments.push({ ...original, id: 'restored', startedAt: 2, endedAt: undefined })
+    durable.runtimeTranscriptOwner = 'main'
+    durable.runtimeSessionAdmissions = [
+      {
+        executionId: 'earlier-recovery',
+        promptMessageId: 'prompt-1',
+        promptRuntimeSegmentId: original.id,
+        rootFrameId: graph.rootFrameId,
+        agentFrameId: graph.activeFrameId,
+        messageBranchId: graph.branches[0].id,
+        runtimeSegmentId: 'restored'
+      }
+    ]
+    const startContinuation = vi.fn<(request: AcpPromptRequest) => Promise<void>>(async () => {})
+    await continueInterruptedTurn(
+      {
+        runtime: {
+          getState: () => snapshot(),
+          getLatestUserPrompt: () => undefined,
+          startContinuation
+        },
+        loadSession: async () => durable
+      },
+      { sessionId: 'session-1', projectId: 'project-1', promptMessageId: 'prompt-1' }
+    )
+    const request = startContinuation.mock.calls[0][0]
+    expect(request.provenanceContext?.runtimeSegmentId).toBe('restored')
+    expect(request.historyPreamble).toBeUndefined()
+    expect(graph.messages[0].runtimeSegmentId).toBe(original.id)
+  })
+
   it('replays the immutable PDF snapshot from the interrupted user turn', async () => {
     const durable = session([
       message('prompt-1', 'user', 'Read the paper', {
@@ -361,7 +402,22 @@ describe('continueInterruptedTurn', () => {
         })
       ])
       durable.agentFrameworkId = frameworkId
-      durable.conversationGraph!.runtimeSegments.push({
+      durable.conversationGraph = synchronizeActiveConversationActivities(
+        durable.conversationGraph!,
+        ['prompt-0', 'prompt-1'].map((promptMessageId, sortIndex) => ({
+          id: `tool-${sortIndex}`,
+          kind: 'tool' as const,
+          title: promptMessageId === 'prompt-1' ? 'Saved cohort chart' : 'Read baseline',
+          promptMessageId,
+          status: 'completed' as const,
+          sortIndex,
+          eventIds: [],
+          createdAt: 1,
+          updatedAt: 1
+        })),
+        []
+      )
+      durable.conversationGraph.runtimeSegments.push({
         id: 'runtime-resumed',
         agentFrameId: durable.conversationGraph!.activeFrameId,
         frameworkId,
@@ -399,6 +455,8 @@ describe('continueInterruptedTurn', () => {
       expect(request.historyPreamble).toContain('I loaded both cohort tables')
       expect(request.historyPreamble).not.toContain('Save as skill')
       expect(request.text).not.toContain('Compare the cohorts')
+      expect(request.text).toContain('Saved cohort chart')
+      expect(request.text).not.toContain('Read baseline')
     }
   )
 

@@ -691,8 +691,13 @@ const definitions: readonly OfficialVendor[] = [
       }
     ],
     models: [
-      // M3.1 always thinks and supports five effort levels (default: max).
+      // M4 and M3.1 always think and support five effort levels (default: max).
       // https://platform.minimax.cn/docs/guides/text-generation
+      {
+        id: 'MiniMax-M4',
+        contextWindow: 1_000_000,
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
+      },
       {
         id: 'MiniMax-M3.1-Flash',
         contextWindow: 1_000_000,
@@ -713,9 +718,14 @@ const definitions: readonly OfficialVendor[] = [
       { id: 'MiniMax-M2.7', contextWindow: 204_800 },
       { id: 'MiniMax-M2.5', contextWindow: 204_800 }
     ],
-    // M3 and M3.1 are natively multimodal; older M2 models remain text-only.
+    // M4, M3 and M3.1 are natively multimodal; older M2 models remain text-only.
     multimodal: {
-      multimodalModels: ['MiniMax-M3', 'MiniMax-M3.1-Flash', 'MiniMax-M3.1-Flash-Preview']
+      multimodalModels: [
+        'MiniMax-M4',
+        'MiniMax-M3',
+        'MiniMax-M3.1-Flash',
+        'MiniMax-M3.1-Flash-Preview'
+      ]
     }
   },
   {

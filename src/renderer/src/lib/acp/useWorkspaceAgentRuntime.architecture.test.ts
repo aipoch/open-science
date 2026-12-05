@@ -484,6 +484,7 @@ const directReturnObject = (arrow: ReturnType<typeof variableArrow>): Node => {
 }
 const hookKeys = [
   'actionError',
+  'sendPreview',
   'actionErrorCode',
   'clearActionError',
   'isConnecting',
@@ -503,6 +504,7 @@ const hookKeys = [
   'saveAsSkill',
   'sendMessage',
   'resendEditedMessage',
+  'retryMessage',
   'cancelRun',
   'deleteSession',
   'retrySessionCleanup',
@@ -521,6 +523,10 @@ const sendIntentKeys = [
   'expectedFrameworkId',
   'sessionId',
   'messageId',
+  'retryStorageTimeout',
+  'composerSnapshot',
+  'onPreparationStarted',
+  'onMessagePersisted',
   'onMessageAppended',
   'onPromptAccepted',
   'branchSourceSessionId',
@@ -631,7 +637,7 @@ describe('workspace runtime architecture', () => {
       compact: 1,
       ensureReady: 1,
       reconfigureMemory: 1,
-      resume: 1,
+      resume: 2,
       cancel: 1
     })
     expect(Object.fromEntries(propertyCallCounts(facadeFile, 'runtime'))).toEqual({

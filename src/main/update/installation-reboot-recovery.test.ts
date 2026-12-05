@@ -187,7 +187,7 @@ it.each(['configRoot', 'dataRoot', 'profilePath'] as const)(
     expect(inspectInstallationUpdate(f.location)).toBeDefined()
   }
 )
-it('refuses an active executor lock or another installation process', async () => {
+it('checks the executor and applies the native occupancy policy during recovery', async () => {
   const f = fixture(),
     directory = handoff(f),
     db = new DatabaseSync(join(directory, 'executor.sqlite'))
@@ -199,11 +199,15 @@ it('refuses an active executor lock or another installation process', async () =
   } finally {
     db.close()
   }
-  await expect(
-    recoverInstallationAfterSystemRestart(f.location, f.record.operationId, {
-      ...f.options,
-      inspectProcesses: async () => [987654]
-    })
-  ).rejects.toThrow('Another process')
-  expect(inspectInstallationUpdate(f.location)).toBeDefined()
+  const recovery = recoverInstallationAfterSystemRestart(f.location, f.record.operationId, {
+    ...f.options,
+    inspectProcesses: async () => [987654]
+  })
+  if (process.platform === 'darwin') {
+    await expect(recovery).resolves.toMatchObject({ intent: 'cancel' })
+    expect(inspectInstallationUpdate(f.location)).toBeUndefined()
+  } else {
+    await expect(recovery).rejects.toThrow('Another process')
+    expect(inspectInstallationUpdate(f.location)).toBeDefined()
+  }
 })

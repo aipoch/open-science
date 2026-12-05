@@ -109,9 +109,21 @@ const ComposerFailureNoticeSlot = ({
     current.failure.reason === 'input/context-overflow'
       ? providerErrorExcerpt(current.failure.diagnostics.raw)
       : undefined
-  const title = current.summary?.title ?? t(presentation.titleKey)
-  const description = current.summary
-    ? (current.summary.description ?? '')
+  const actionDisabled = (action: NoticeActionId, notice: ComposerNotice): boolean =>
+    pending.has(notice.id) ||
+    Boolean(handlers[action]?.busy || handlers[action]?.disabled?.(notice))
+  const summary =
+    current.failure.reason === 'session/send-storage-timeout'
+      ? {
+          title: t(presentation.titleKey),
+          description: actionDisabled('send-again', current)
+            ? t('Your draft is in the message box below. Wait until Send again is available.')
+            : t(presentation.descriptionKey)
+        }
+      : current.summary
+  const title = summary?.title ?? t(presentation.titleKey)
+  const description = summary
+    ? (summary.description ?? '')
     : excerpt
       ? `${t(presentation.descriptionKey)} ${excerpt}`
       : !presentation.informationalOnly &&
@@ -125,14 +137,13 @@ const ComposerFailureNoticeSlot = ({
           : t(presentation.descriptionKey)
   const diagnostics = formatNoticeDiagnostics(current, title, description)
   const deliveryNotice =
+    current.failure.reason === 'session/send-storage-timeout' ||
     current.failure.reason === 'internal/payload-write-unconfirmed' ||
     current.failure.reason === 'internal/payload-prompt-not-sent'
   const diagnosticFields = deliveryNotice ? [] : noticeSummaryDiagnosticFields(current.failure)
   const showDiagnostics = current.failure.reason !== 'input/image-pixel-limit'
   const canCopyError =
-    showDiagnostics &&
-    !presentation.informationalOnly &&
-    (!current.summary || Boolean(diagnostics.details))
+    showDiagnostics && !presentation.informationalOnly && (!summary || Boolean(diagnostics.details))
   const details = [diagnostics.details, actionFailure?.id === current.id && actionFailure.message]
     .filter(Boolean)
     .join('\n')
@@ -219,9 +230,7 @@ const ComposerFailureNoticeSlot = ({
                 ? t('Retry Artifact publication')
                 : labels[action]
         }
-        disabled={
-          pending.has(notice.id) || handlers[action]?.busy || handlers[action]?.disabled?.(notice)
-        }
+        disabled={actionDisabled(action, notice)}
         aria-busy={pending.get(notice.id) === action || handlers[action]?.busy || undefined}
         onClick={() => void run(action, notice)}
       >
@@ -333,7 +342,10 @@ const ComposerFailureNoticeSlot = ({
       </div>
     ) : null
 
-  if (current.failure.category === 'session') {
+  if (
+    current.failure.category === 'session' &&
+    current.failure.reason !== 'session/send-storage-timeout'
+  ) {
     return (
       <TooltipProvider delayDuration={800}>
         <div
@@ -418,10 +430,10 @@ const ComposerFailureNoticeSlot = ({
               className="space-y-1"
             >
               <h2 className="min-w-0 text-sm font-semibold leading-5 text-foreground">
-                <TruncatedText text={title} lines={current.summary ? 2 : 1} />
+                <TruncatedText text={title} lines={summary ? 2 : 1} />
               </h2>
               {description ? (
-                current.summary ? (
+                summary ? (
                   <p className="break-words text-sm leading-5 text-muted-foreground">
                     {description}
                   </p>

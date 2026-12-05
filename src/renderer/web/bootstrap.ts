@@ -10,6 +10,7 @@ import {
 } from '@/pages/workspace/composer-draft-storage'
 import { createElement } from 'react'
 import type { z } from 'zod'
+import type { AcpSteerFollowUpRequest } from '../../shared/acp'
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import { OpenScienceLogoLoader } from '@/components/OpenScienceLogoLoader'
@@ -294,8 +295,15 @@ const invokeRaw = async (
   // These operations own their completion/cancellation. Connection liveness, not a generic
   // wall clock, bounds their transport while the business owner is legitimately working.
   const connectionSignal = eventConnectionController.signal
+  const steeringFramework =
+    channel === 'acp:steer-follow-up'
+      ? (args[0] as AcpSteerFollowUpRequest | undefined)?.agentTarget?.frameworkId
+      : undefined
+  const waitsForBuiltInSteering =
+    channel === 'acp:steer-follow-up' &&
+    (steeringFramework === undefined || steeringFramework === 'open-science-agent')
   const { response, body } = await (
-    DOMAIN_OWNED_WEB_RPC_CHANNELS.has(channel)
+    waitsForBuiltInSteering || DOMAIN_OWNED_WEB_RPC_CHANNELS.has(channel)
       ? request(connectionSignal)
       : withRequestTimeout(
           WEB_RPC_TIMEOUT_MS,

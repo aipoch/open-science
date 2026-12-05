@@ -71,6 +71,7 @@ export const APPLICATION_COMMAND_ERROR_CODES = [
 export const isAcpSessionAdmissionChannel = (channel: string): boolean =>
   channel === 'acp:create-session' ||
   channel === 'acp:resume-session' ||
+  channel === 'acp:continue-interrupted-turn' ||
   channel === 'acp:send-prompt'
 
 export const isSessionReadChannel = (channel: string): boolean =>
@@ -169,7 +170,8 @@ export const acpSessionAdmissionIpcResult = async <T>(
       error instanceof ApplicationCommandError &&
       (error.code === MODEL_HTTP_DESTINATION_NOT_ALLOWED ||
         error.code === CODEX_SESSION_PROVIDER_MISMATCH ||
-        error.code === CODEX_HISTORY_REPLAY_DESTINATION_CHANGED)
+        error.code === CODEX_HISTORY_REPLAY_DESTINATION_CHANGED ||
+        error.code === 'session-revision-conflict')
     )
       return { ok: false, error: toApplicationCommandErrorEnvelope(error) }
     throw error

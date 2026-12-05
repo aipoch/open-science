@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { openAgentSession } from './session'
 import { createMemoryAgentStore } from './memory-store'
 import { createJsonFileAgentStore } from './file-store'
+import { createJournalAgentStore } from './journal-store'
 import type {
   AgentCheckpoint,
   AgentEvent,
@@ -491,6 +492,261 @@ describe('standalone session capability journeys', () => {
     expect((await session.snapshot()).inbox).toHaveLength(1)
     expect(await session.continue()).toBe('complete')
     expect((await session.snapshot()).inbox).toEqual([])
+    await session.dispose()
+  })
+
+  it.each(['cancelled', 'budget'] as const)(
+    'drops undelivered run-bound steering after a %s run and preserves legacy steering',
+    async (outcome) => {
+      const entered = deferred<void>()
+      const release = deferred<void>()
+      const admitted = deferred<void>()
+      const requests: ModelRequest[] = []
+      const session = await openAgentSession(
+        options({
+          maxSteps: 1,
+          onEvent(event) {
+            if (event.type === 'checkpoint' && event.checkpoint.inbox?.some(({ runId }) => runId))
+              admitted.resolve()
+          },
+          model: model(async function* (request, index) {
+            requests.push(request)
+            if (index === 0) {
+              entered.resolve()
+              await release.promise
+            }
+            yield done()
+          })
+        })
+      )
+      const running = session.prompt(text('initial'))
+      await entered.promise
+      const steering = session.steerCurrentRun(text('current run only'))
+      await admitted.promise
+      await session.steer(text('standalone continuation'))
+      if (outcome === 'cancelled') session.cancel()
+      release.resolve()
+      expect(await running).toBe(outcome)
+      expect(await steering).toBe('refused')
+      expect((await session.snapshot()).inbox).toMatchObject([
+        { content: text('standalone continuation') }
+      ])
+      expect(await session.continue()).toBe('complete')
+      expect(requests[1].messages.at(-1)?.content).toEqual(text('standalone continuation'))
+      expect(JSON.stringify(requests)).not.toContain('current run only')
+      await session.dispose()
+    }
+  )
+
+  it('discards steering when cancellation wins during the next request checkpoint', async () => {
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    const admitted = deferred<void>()
+    const saving = deferred<void>()
+    const saved = deferred<void>()
+    const requests: ModelRequest[] = []
+    const store = createMemoryAgentStore()
+    let pauseCommit = true
+    const session = await openAgentSession(
+      options({
+        store: {
+          load: store.load,
+          async commit(id, revision, next) {
+            if (pauseCommit && next.requests.length === 2) {
+              pauseCommit = false
+              saving.resolve()
+              await saved.promise
+            }
+            return store.commit(id, revision, next)
+          }
+        },
+        onEvent(event) {
+          if (event.type === 'checkpoint' && event.checkpoint.inbox?.length) admitted.resolve()
+        },
+        model: model(async function* (request, index) {
+          requests.push(request)
+          if (index === 0) {
+            entered.resolve()
+            await release.promise
+          }
+          yield done()
+        })
+      })
+    )
+    const running = session.prompt(text('initial'))
+    await entered.promise
+    const steering = session.steerCurrentRun(text('current run only'))
+    await admitted.promise
+    release.resolve()
+    await saving.promise
+    session.cancel()
+    saved.resolve()
+    expect(await running).toBe('cancelled')
+    expect(await steering).toBe('refused')
+    expect(await session.continue()).toBe('complete')
+    expect(requests).toHaveLength(2)
+    expect(JSON.stringify(await session.snapshot())).not.toContain('current run only')
+    expect(JSON.stringify(requests)).not.toContain('current run only')
+    await session.dispose()
+  })
+
+  it.each([
+    ['admission rejects before opening the stream', 'refused'],
+    ['stream throws before producing evidence', 'unconfirmed'],
+    ['stream emits an invalid event', 'unconfirmed']
+  ] as const)('leaves steering out of history when %s', async (failure, receipt) => {
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    const admitted = deferred<void>()
+    const streams = vi
+      .fn<AgentModel['stream']>()
+      .mockImplementationOnce(async function* () {
+        entered.resolve()
+        await release.promise
+        yield done()
+      })
+      .mockImplementationOnce(() => {
+        if (failure === 'stream emits an invalid event')
+          return (async function* () {
+            yield { type: 'text-delta', text: 10 } as unknown as ModelEvent
+          })()
+        throw new Error('model stream refused')
+      })
+    const session = await openAgentSession(
+      options({
+        admit(request) {
+          if (
+            failure === 'admission rejects before opening the stream' &&
+            request.messages.length > 1
+          )
+            throw new Error('request refused before dispatch')
+        },
+        onEvent(event) {
+          if (event.type === 'checkpoint' && event.checkpoint.inbox?.length) admitted.resolve()
+        },
+        model: { ...model(() => [done()]), stream: streams }
+      })
+    )
+    const running = expect(session.prompt(text('initial'))).rejects.toThrow(
+      failure === 'stream emits an invalid event' ? 'Invalid model text delta' : 'refused'
+    )
+    await entered.promise
+    const steering = session.steerCurrentRun(text('current run only'))
+    await admitted.promise
+    release.resolve()
+    await running
+    expect(await steering).toBe(receipt)
+    expect(streams).toHaveBeenCalledTimes(receipt === 'refused' ? 1 : 2)
+    expect(JSON.stringify(await session.snapshot())).not.toContain('current run only')
+    await session.dispose()
+  })
+
+  it('lets a started tool finish and cancels the remaining plan before applying steering', async () => {
+    const entered = deferred<void>()
+    const admitted = deferred<void>()
+    const release = deferred<void>()
+    const execute = vi.fn(async () => {
+      entered.resolve()
+      await release.promise
+      return { content: text('committed result') }
+    })
+    const requests: ModelRequest[] = []
+    const session = await openAgentSession(
+      options({
+        tools: [tool({ execute })],
+        onEvent(event) {
+          if (event.type === 'checkpoint' && event.checkpoint.inbox?.length) admitted.resolve()
+        },
+        model: model((request, index) => {
+          requests.push(request)
+          return index === 0
+            ? [
+                {
+                  type: 'finish',
+                  reason: 'tools',
+                  content: [],
+                  calls: [
+                    { id: 'started', name: 'work', arguments: {} },
+                    { id: 'planned', name: 'work', arguments: {} }
+                  ]
+                }
+              ]
+            : [done()]
+        })
+      })
+    )
+    const running = session.prompt(text('initial'))
+    await entered.promise
+    const steering = session.steerCurrentRun(text('change course'))
+    await admitted.promise
+    release.resolve()
+    expect(await steering).toBe('delivered')
+    expect(await running).toBe('complete')
+    expect(execute).toHaveBeenCalledOnce()
+    expect(requests[1].messages.slice(-3)).toMatchObject([
+      { role: 'tool', content: text('committed result') },
+      { role: 'tool', content: text('Cancelled before execution'), isError: true },
+      { role: 'user', content: text('change course') }
+    ])
+    await session.dispose()
+  })
+
+  it('skips the steered plan and still guards against repeating an unverified effect', async () => {
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    const admitted = deferred<void>()
+    const execute = vi.fn(async () => {
+      throw new Error('lost tool acknowledgement')
+    })
+    const recoverDeferredTool = vi.fn(async () => ({ content: text('verified earlier result') }))
+    const work = tool({ execute })
+    const requests: ModelRequest[] = []
+    const session = await openAgentSession(
+      options({
+        tools: [work],
+        model: model(() => [call()]),
+        recoverDeferredTool,
+        onEvent(event) {
+          if (event.type === 'checkpoint' && event.checkpoint.inbox?.length) admitted.resolve()
+        }
+      })
+    )
+    await expect(session.prompt(text('initial effect'))).rejects.toThrow(
+      'lost tool acknowledgement'
+    )
+    const [unknown] = (await session.inspect()).pending
+    await session.defer(unknown.invocationId)
+    session.configure({
+      tools: [work],
+      model: model(async function* (request, index) {
+        requests.push(request)
+        if (index === 0) {
+          entered.resolve()
+          await release.promise
+        }
+        yield index < 2 ? call() : done()
+      })
+    })
+
+    const running = session.prompt(text('continue'))
+    await entered.promise
+    const receipt = session.steerCurrentRun(text('change course'))
+    await admitted.promise
+    release.resolve()
+
+    expect(await receipt).toBe('delivered')
+    expect(await running).toBe('complete')
+    expect(requests[1].messages.slice(-2)).toMatchObject([
+      { role: 'tool', content: text('Cancelled before execution'), isError: true },
+      { role: 'user', content: text('change course') }
+    ])
+    expect(requests[2].messages.at(-1)).toMatchObject({
+      role: 'tool',
+      content: text('verified earlier result')
+    })
+    expect(recoverDeferredTool).toHaveBeenCalledExactlyOnceWith(unknown, expect.any(AbortSignal))
+    expect(execute).toHaveBeenCalledOnce()
+    expect((await session.inspect()).deferred).toEqual([unknown])
     await session.dispose()
   })
 
@@ -2144,4 +2400,93 @@ describe('standalone session capability journeys', () => {
     store.rows.get('session')!.version = 2 as 1
     await expect(openAgentSession(options({ store }))).rejects.toThrow('checkpoint')
   })
+})
+
+it.each([createJsonFileAgentStore, createJournalAgentStore])(
+  'defers an unknown effect durably, blocks equivalent calls with fresh IDs, and permits independent work (%s)',
+  async (createStore) => {
+    const directory = await mkdtemp(join(tmpdir(), 'harness-deferred-'))
+    const execute = vi.fn(async () => {
+      throw new Error('acknowledgement lost after append')
+    })
+    const independent = vi.fn(async () => ({ content: text('independent result') }))
+    try {
+      const first = await openAgentSession(
+        options({
+          store: createStore({ directory }),
+          tools: [tool({ execute })],
+          model: model(() => [call('work', { path: 'result.csv', value: 1 })])
+        })
+      )
+      await expect(first.prompt(text('append once'))).rejects.toThrow('acknowledgement lost')
+      const unknown = (await first.snapshot()).pending[0]
+      expect(unknown.status).toBe('unknown')
+      await first.defer(unknown.invocationId)
+      await first.defer(unknown.invocationId)
+      expect((await first.snapshot()).deferred).toEqual([unknown])
+      expect((await first.snapshot()).messages.at(-1)).toMatchObject({
+        role: 'tool',
+        isError: true
+      })
+      await expect(first.fork('fork')).rejects.toThrow('Cannot fork unresolved history')
+      await first.dispose()
+      const reopened = await openAgentSession(
+        options({
+          store: createStore({ directory }),
+          tools: [tool({ execute }), tool({ name: 'independent', execute: independent })],
+          model: model((_request, index) =>
+            index === 0
+              ? [
+                  {
+                    type: 'finish',
+                    reason: 'tools',
+                    content: [],
+                    calls: [
+                      {
+                        id: 'fresh-call',
+                        name: 'work',
+                        arguments: { value: 1, path: 'result.csv' }
+                      }
+                    ]
+                  }
+                ]
+              : index === 1
+                ? [call('independent')]
+                : [done('finished independent work')]
+          )
+        })
+      )
+      expect(await reopened.prompt(text('continue other work'))).toBe('complete')
+      expect(execute).toHaveBeenCalledTimes(1)
+      expect(independent).toHaveBeenCalledOnce()
+      expect((await reopened.snapshot()).deferred).toEqual([unknown])
+      await reopened.dispose()
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  }
+)
+
+it('retains multiple independent unverified effects without mutating earlier witnesses', async () => {
+  const execute = vi.fn(async () => {
+    throw new Error('lost acknowledgement')
+  })
+  const session = await openAgentSession(
+    options({
+      tools: [tool({ execute })],
+      model: model((_request, index) => [call('work', { operation: index })])
+    })
+  )
+  for (const operation of [0, 1]) {
+    await expect(session.prompt(text(`request ${operation}`))).rejects.toThrow(
+      'lost acknowledgement'
+    )
+    await session.defer((await session.snapshot()).pending[0].invocationId)
+  }
+  expect((await session.snapshot()).deferred?.map((entry) => entry.call.arguments)).toEqual([
+    { operation: 0 },
+    { operation: 1 }
+  ])
+  expect(execute).toHaveBeenCalledTimes(2)
+  await session.dispose()
 })

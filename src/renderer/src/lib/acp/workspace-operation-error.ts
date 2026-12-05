@@ -80,6 +80,7 @@ const useWorkspaceOperationErrors = create<{
   providerValidations: Record<string, ProviderValidationSnapshot>
   providerTargets: Record<string, ProviderTarget | undefined>
   diagnostics: Record<string, OperationDiagnostic>
+  unconfirmedSendStorage: Record<string, true>
 }>(() => ({
   contextResets: {},
   codexResumeRecoveries: {},
@@ -87,8 +88,18 @@ const useWorkspaceOperationErrors = create<{
   failures: {},
   providerValidations: {},
   providerTargets: {},
-  diagnostics: {}
+  diagnostics: {},
+  unconfirmedSendStorage: {}
 }))
+
+const setUnconfirmedWorkspaceSendStorage = (sessionId: string, unconfirmed: boolean): void => {
+  useWorkspaceOperationErrors.setState(({ unconfirmedSendStorage }) => {
+    const next = { ...unconfirmedSendStorage }
+    if (unconfirmed) next[sessionId] = true
+    else delete next[sessionId]
+    return { unconfirmedSendStorage: next }
+  })
+}
 
 const readCodexResumeRecovery = (error: unknown): CodexResumeRecovery | undefined => {
   const command = parseApplicationCommandError(error)
@@ -101,9 +112,11 @@ const readCodexResumeRecovery = (error: unknown): CodexResumeRecovery | undefine
 const reportWorkspaceOperationError = (
   sessionId: string,
   error: string,
-  context?: { providerTarget?: ProviderTarget; sendCheck?: WorkspaceSendCheck } & (
-    { operation: 'resume'; rawError: unknown } | { operation?: undefined; rawError?: unknown }
-  )
+  context?: {
+    providerTarget?: ProviderTarget
+    sendStorageTimeout?: boolean
+    sendCheck?: WorkspaceSendCheck
+  } & ({ operation: 'resume'; rawError: unknown } | { operation?: undefined; rawError?: unknown })
 ): void => {
   const commandError = parseApplicationCommandError(context?.rawError)
   const recovery = readCodexResumeRecovery(commandError)
@@ -140,26 +153,30 @@ const reportWorkspaceOperationError = (
         errors: { ...errors, [sessionId]: error },
         failures: {
           ...failures,
-          [sessionId]: {
-            ...classifyFailure({
-              origin: 'operation',
-              code: recovery
-                ? recovery.recoverableTransport
-                  ? 'codex-session-transport-mismatch'
-                  : CODEX_SESSION_PROVIDER_MISMATCH
-                : code === MODEL_HTTP_DESTINATION_NOT_ALLOWED || code?.startsWith('payload-')
-                  ? code
-                  : operation === 'resume'
-                    ? 'resume-operation'
-                    : undefined,
-              text:
-                context?.operation === 'resume' ? (errorDetail(context.rawError) ?? error) : error,
-              model: context?.providerTarget?.model
-            }),
-            ...(code === 'payload-write-unconfirmed' && context?.sendCheck
-              ? { sendCheck: context.sendCheck }
-              : {})
-          }
+          [sessionId]: context?.sendStorageTimeout
+            ? { category: 'session', reason: 'session/send-storage-timeout', diagnostics: {} }
+            : {
+                ...classifyFailure({
+                  origin: 'operation',
+                  code: recovery
+                    ? recovery.recoverableTransport
+                      ? 'codex-session-transport-mismatch'
+                      : CODEX_SESSION_PROVIDER_MISMATCH
+                    : code === MODEL_HTTP_DESTINATION_NOT_ALLOWED || code?.startsWith('payload-')
+                      ? code
+                      : operation === 'resume'
+                        ? 'resume-operation'
+                        : undefined,
+                  text:
+                    context?.operation === 'resume'
+                      ? (errorDetail(context.rawError) ?? error)
+                      : error,
+                  model: context?.providerTarget?.model
+                }),
+                ...(code === 'payload-write-unconfirmed' && context?.sendCheck
+                  ? { sendCheck: context.sendCheck }
+                  : {})
+              }
         },
         providerValidations: {
           ...providerValidations,
@@ -248,6 +265,7 @@ const clearWorkspaceOperationError = (sessionId: string): void => {
 export {
   useWorkspaceOperationErrors,
   reportWorkspaceOperationError,
+  setUnconfirmedWorkspaceSendStorage,
   readCodexResumeRecovery,
   clearWorkspaceOperationError,
   useWorkspaceElicitationFailures,

@@ -9,6 +9,7 @@ import type { DelegatedCallerSource } from '../delegated-work-contract'
 import { isReasoningEffort } from '../model-preference-contract'
 import type { AgentFrameworkId } from '../settings'
 import type { PersistedUploadedAttachment } from '../uploads'
+import { isTeamUsageRecordRef, MAX_TEAM_TURN_RECORDS } from '../team'
 import {
   sanitizeMessageImages,
   sanitizeMessageParts,
@@ -453,6 +454,19 @@ export const sanitizeMessage = (
     if (sessionId && messageId) sanitized.usageOrigin = { sessionId, messageId }
   }
   if (turnUsage) sanitized.turnUsage = turnUsage
+  const billing = message.teamTurnBilling
+  if (role === 'agent' && isRecord(billing) && Array.isArray(billing.recordRefs)) {
+    const recordRefs = [
+      ...new Set(billing.recordRefs.slice(0, MAX_TEAM_TURN_RECORDS).filter(isTeamUsageRecordRef))
+    ]
+    const incomplete =
+      billing.incomplete === true ||
+      billing.recordRefs.length > MAX_TEAM_TURN_RECORDS ||
+      !billing.recordRefs.every(isTeamUsageRecordRef)
+    if (recordRefs.length || incomplete) {
+      sanitized.teamTurnBilling = { recordRefs, ...(incomplete ? { incomplete: true } : {}) }
+    }
+  }
   if (hasMatchingModelCallTotals) sanitized.modelCallUsage = modelCallUsage
   if (contextWindowSamples.length > 0) sanitized.contextWindowSamples = contextWindowSamples
   if (turnUsageUnavailable) sanitized.turnUsageUnavailable = true
@@ -475,6 +489,21 @@ export const sanitizeMessage = (
   if (role === 'user') {
     const outcome = sanitizeTurnOutcome(message.turnOutcome)
     if (outcome) sanitized.turnOutcome = outcome
+    if (message.failureHistory !== undefined) {
+      const suppliedHistory = Array.isArray(message.failureHistory) ? message.failureHistory : []
+      const history = suppliedHistory
+        .map(sanitizeTurnOutcome)
+        .filter(
+          (attempt): attempt is Exclude<NonNullable<typeof attempt>, { kind: 'completed' }> =>
+            attempt !== undefined && attempt.kind !== 'completed'
+        )
+      if (history.length) sanitized.failureHistory = history
+      if (
+        (!Array.isArray(message.failureHistory) || history.length !== suppliedHistory.length) &&
+        sanitized.turnOutcome?.kind === 'failed'
+      )
+        sanitized.turnOutcome = { ...sanitized.turnOutcome, execution: undefined }
+    }
   }
   if (role === 'user' && message.interrupted === true) sanitized.interrupted = true
   if (role === 'user') {

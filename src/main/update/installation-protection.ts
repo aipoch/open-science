@@ -8,6 +8,7 @@ import { installationFs } from './installation-filesystem'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { boundedRuntimeDiagnostic, createLogger } from '@aipoch/diagnostics/node'
 import {
   inspectInstallationProcesses,
   inspectInstallationProcessesAsync,
@@ -34,6 +35,7 @@ const {
   writeFileSync
 } = installationFs
 const { readdir, readlink, realpath, stat } = installationFs.promises
+const hostPlatform = process.platform
 
 export type InstallationLocation = { installationRoot: string; stateRoot?: string }
 export type InstallationRuntime = {
@@ -198,7 +200,10 @@ function atomicWrite(path: string, value: unknown): void {
   }
   renameSync(temporary, path)
   // Windows cannot open a directory handle through Node; the file itself is still flushed.
-  if (process.platform !== 'win32') {
+  // Tests may temporarily override process.platform to exercise another platform's policy. The
+  // directory handle capability belongs to the actual host, so capture the host platform before
+  // the injectable process.platform value can change.
+  if (hostPlatform !== 'win32') {
     const dir = openSync(dirname(path), 'r')
     try {
       fsyncSync(dir)
@@ -521,6 +526,57 @@ async function createInstallationBusyErrorAsync(
   )
   return createInstallationBusyError(otherRuntimePids, foreignProcessPids, processNames)
 }
+
+function handleOccupancyScanFailure(cause: unknown, signal?: AbortSignal): number[] {
+  signal?.throwIfAborted()
+  if (process.platform !== 'darwin') throw cause
+  const reason = cause instanceof Error ? cause.message : String(cause)
+  createLogger('update').warn('macOS installation occupancy could not be inspected', {
+    detail: 'occupancy-unknown',
+    reason: boundedRuntimeDiagnostic(reason)
+  })
+  return []
+}
+
+type AllowedProcessIds = number[] | ((signal?: AbortSignal) => number[] | Promise<number[]>)
+
+async function resolveAllowedProcessIds(
+  source: AllowedProcessIds | undefined,
+  signal?: AbortSignal
+): Promise<number[] | undefined> {
+  if (typeof source !== 'function') return source
+  try {
+    return await source(signal)
+  } catch (cause) {
+    // Enumerating Electron and Crashpad helpers is part of the process scan.
+    handleOccupancyScanFailure(cause, signal)
+    return [process.pid]
+  }
+}
+
+function blockingForeignProcesses(pids: number[]): number[] {
+  if (process.platform !== 'darwin' || !pids.length) return pids
+  // A bundle replacement can coexist with external references to the original files.
+  createLogger('update').info('macOS installation files in use', {
+    detail: 'foreign-process',
+    processIds: pids
+  })
+  return []
+}
+
+async function scanInstallationProcesses(
+  root: string,
+  inspect: (root: string, signal?: AbortSignal) => number[] | Promise<number[]>,
+  signal?: AbortSignal
+): Promise<number[]> {
+  signal?.throwIfAborted()
+  try {
+    return await inspect(root, signal)
+  } catch (cause) {
+    return handleOccupancyScanFailure(cause, signal)
+  }
+}
+
 export function beginInstallationUpdate(
   options: InstallationLocation & {
     targetVersion: string
@@ -544,15 +600,21 @@ export function beginInstallationUpdate(
     const ownHelper = (runtime: InstallationRuntime): boolean =>
       isOwnedInstallationHelper(runtime, options.runtime)
     const helperPids = new Set(registered.filter(ownHelper).map((runtime) => runtime.pid))
-    const processPids = (options.inspectProcesses ?? inspectInstallationProcesses)(
-      realpathSync(options.installationRoot)
-    )
-    const foreignProcesses = processPids.filter(
-      (pid) =>
-        pid !== process.pid &&
-        pid !== options.runtime.pid &&
-        !helperPids.has(pid) &&
-        !options.allowedProcessIds?.includes(pid)
+    const root = realpathSync(options.installationRoot)
+    let processPids: number[]
+    try {
+      processPids = (options.inspectProcesses ?? inspectInstallationProcesses)(root)
+    } catch (cause) {
+      processPids = handleOccupancyScanFailure(cause)
+    }
+    const foreignProcesses = blockingForeignProcesses(
+      processPids.filter(
+        (pid) =>
+          pid !== process.pid &&
+          pid !== options.runtime.pid &&
+          !helperPids.has(pid) &&
+          !options.allowedProcessIds?.includes(pid)
+      )
     )
     const others = registered.filter(
       (runtime) =>
@@ -591,6 +653,29 @@ export function beginInstallationUpdate(
     return record
   })
 }
+
+/** Release a reservation before runtime shutdown or an installer has started. */
+export function releasePreparingInstallationUpdate(
+  location: InstallationLocation,
+  operationId: string
+): void {
+  coordinated(location, (directory) => {
+    const record = readRecord(directory)
+    if (
+      !record ||
+      record.operationId !== operationId ||
+      record.phase !== 'preparing' ||
+      record.executor ||
+      record.preparedDebGate
+    )
+      throw new UpdateLifecycleError(
+        'install-failed',
+        'The installation operation cannot be deferred.'
+      )
+    rmSync(join(directory, 'update-in-progress.json'))
+  })
+}
+
 export function advanceInstallationUpdate(
   location: InstallationLocation,
   operationId: string,
@@ -790,7 +875,7 @@ export async function captureInstallationManifestAsync(
 }
 export async function beginInstallationUpdateAsync(
   options: Omit<Parameters<typeof beginInstallationUpdate>[0], 'allowedProcessIds'> & {
-    allowedProcessIds?: number[] | ((signal?: AbortSignal) => number[] | Promise<number[]>)
+    allowedProcessIds?: AllowedProcessIds
   },
   signal?: AbortSignal
 ): Promise<InstallationUpdateRecord> {
@@ -800,14 +885,13 @@ export async function beginInstallationUpdateAsync(
     signal
   )
   signal?.throwIfAborted()
-  const processIds = options.inspectProcesses
-    ? options.inspectProcesses(options.installationRoot)
-    : await inspectInstallationProcessesAsync(options.installationRoot, signal)
+  const processIds = await scanInstallationProcesses(
+    options.installationRoot,
+    options.inspectProcesses ?? inspectInstallationProcessesAsync,
+    signal
+  )
   signal?.throwIfAborted()
-  const allowedProcessIds =
-    typeof options.allowedProcessIds === 'function'
-      ? await options.allowedProcessIds(signal)
-      : options.allowedProcessIds
+  const allowedProcessIds = await resolveAllowedProcessIds(options.allowedProcessIds, signal)
   signal?.throwIfAborted()
   try {
     return beginInstallationUpdate({
@@ -988,18 +1072,21 @@ export async function advanceInstallationUpdateAsync(
   phase: InstallationUpdateRecord['phase'],
   stoppedClean?: boolean,
   options: {
-    allowedProcessIds?: number[]
+    allowedProcessIds?: AllowedProcessIds
     signal?: AbortSignal
     inspectProcesses?: (root: string, signal?: AbortSignal) => Promise<number[]>
   } = {}
 ): Promise<InstallationUpdateRecord> {
   if (phase === 'handoff') {
-    const processIds = await (options.inspectProcesses ?? inspectInstallationProcessesAsync)(
+    const processIds = await scanInstallationProcesses(
       location.installationRoot,
+      options.inspectProcesses ?? inspectInstallationProcessesAsync,
       options.signal
     )
-    const foreignProcesses = processIds.filter(
-      (pid) => pid !== process.pid && !options.allowedProcessIds?.includes(pid)
+    const allowed = await resolveAllowedProcessIds(options.allowedProcessIds, options.signal)
+    options.signal?.throwIfAborted()
+    const foreignProcesses = blockingForeignProcesses(
+      processIds.filter((pid) => pid !== process.pid && !allowed?.includes(pid))
     )
     if (foreignProcesses.length) {
       const record = inspectInstallationUpdate(location)
@@ -1027,20 +1114,39 @@ export async function advanceInstallationUpdateAsync(
   return advanceInstallationUpdate(location, operationId, phase, stoppedClean)
 }
 
-/** Inspect occupancy and optionally commit a synchronous replacement while startup admission is locked. */
+type InstallationAvailabilityOptions = InstallationLocation & {
+  runtime?: InstallationRuntime
+  allowedProcessIds?: AllowedProcessIds
+  requireIdle?: boolean
+  inspectProcesses?: typeof inspectInstallationProcessesAsync
+}
+
 export async function inspectInstallationAvailability(
-  options: InstallationLocation & {
-    runtime?: InstallationRuntime
-    allowedProcessIds?: number[] | ((signal?: AbortSignal) => number[] | Promise<number[]>)
-    replaceIfIdle?: () => void
-    inspectProcesses?: typeof inspectInstallationProcessesAsync
-  },
+  options: InstallationAvailabilityOptions,
   signal?: AbortSignal
+): Promise<void> {
+  await checkInstallationAvailability(options, signal)
+}
+
+/** Recheck runtime registrations and the operation record under the coordinator before replacing. */
+export async function replaceInstallationIfIdle(
+  options: InstallationAvailabilityOptions,
+  replacement: { verify?: () => Promise<void>; commit: () => void },
+  signal?: AbortSignal
+): Promise<void> {
+  await checkInstallationAvailability({ ...options, requireIdle: true }, signal, replacement)
+}
+
+async function checkInstallationAvailability(
+  options: InstallationAvailabilityOptions,
+  signal?: AbortSignal,
+  replacement?: Parameters<typeof replaceInstallationIfIdle>[1]
 ): Promise<void> {
   let processes: number[]
   try {
-    processes = await (options.inspectProcesses ?? inspectInstallationProcessesAsync)(
+    processes = await scanInstallationProcesses(
       options.installationRoot,
+      options.inspectProcesses ?? inspectInstallationProcessesAsync,
       signal
     )
   } catch (cause) {
@@ -1061,13 +1167,18 @@ export async function inspectInstallationAvailability(
     )
   }
   signal?.throwIfAborted()
-  const allowedProcessIds =
-    typeof options.allowedProcessIds === 'function'
-      ? await options.allowedProcessIds(signal)
-      : options.allowedProcessIds
+  const allowedProcessIds = await resolveAllowedProcessIds(options.allowedProcessIds, signal)
+  signal?.throwIfAborted()
+  if (replacement?.verify) await replacement.verify()
   signal?.throwIfAborted()
   let conflict: { otherRuntimePids: number[]; foreignProcessPids: number[] } | undefined
   coordinated(options, (directory) => {
+    signal?.throwIfAborted()
+    if (options.requireIdle && (readRecord(directory) || readStartupTicket(directory)))
+      throw new UpdateLifecycleError(
+        'installation-busy',
+        'An installation operation is already active.'
+      )
     const bootstrap = (
       globalThis as typeof globalThis & {
         [key: symbol]:
@@ -1102,22 +1213,22 @@ export async function inspectInstallationAvailability(
           candidate.generation !== options.runtime?.generation ||
           candidate.configRoot !== options.runtime?.configRoot)
     )
-    const foreignProcesses = processes.filter(
-      (pid) =>
-        pid !== process.pid &&
-        pid !== options.runtime?.pid &&
-        !helperPids.has(pid) &&
-        !allowedProcessIds?.includes(pid)
+    const foreignProcesses = blockingForeignProcesses(
+      processes.filter(
+        (pid) =>
+          pid !== process.pid &&
+          pid !== options.runtime?.pid &&
+          !helperPids.has(pid) &&
+          !allowedProcessIds?.includes(pid)
+      )
     )
     if (others.length || foreignProcesses.length) {
       conflict = {
         otherRuntimePids: others.map(({ pid }) => pid),
         foreignProcessPids: foreignProcesses
       }
-    } else if (options.replaceIfIdle) {
-      signal?.throwIfAborted()
-      if (readRecord(directory)) throw new Error('An installation operation is already active.')
-      options.replaceIfIdle()
+    } else {
+      replacement?.commit()
     }
   })
   if (conflict) {

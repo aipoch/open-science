@@ -45,6 +45,7 @@ import { useNavigationStore } from '@/stores/navigation-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { useSessionPendingInteractions } from '@/hooks/useSessionPendingInteractions'
+import type { ComputeResourceTarget } from '@/stores/preview-workbench-contract'
 import {
   createNotebookPreviewItem,
   createProjectComputePreviewItem,
@@ -1628,11 +1629,6 @@ const WorkspacePage = ({
     if (scheduleScope?.projectId === scopedProjectId) navigation.closeSchedule()
     else navigation.openSchedule(scopedProjectId)
   }
-  const openComputePreview = (): void => {
-    if (!isSessionPersistenceReady) return
-    usePreviewWorkbenchStore.getState().upsertAndActivateItem(createProjectComputePreviewItem())
-  }
-
   const openMarketplacePreview = (): boolean => {
     if (!isSessionPersistenceReady) return false
     usePreviewWorkbenchStore.getState().upsertAndActivateItem(createProjectMarketplacePreviewItem())
@@ -1646,6 +1642,12 @@ const WorkspacePage = ({
     typeof window.api.notebook?.onChanged === 'function' &&
     typeof window.api.compute?.jobsList === 'function' &&
     typeof window.api.compute?.onJobUpdated === 'function'
+  const openComputePreview = (target?: ComputeResourceTarget, onOpened?: () => void): void => {
+    if (!isSessionPersistenceReady || !canOpenProjectCompute) return
+    usePreviewWorkbenchStore
+      .getState()
+      .upsertAndActivateItem(createProjectComputePreviewItem(target), onOpened)
+  }
   const bookmarkSession =
     activeSession && isSessionPersistenceReady && !activeSession.packageOrigin
       ? activeSession
@@ -1674,7 +1676,9 @@ const WorkspacePage = ({
       >
         <NotebookMemoryNoticeBridge
           projectId={activeProjectId}
-          canManage={isSessionPersistenceReady && canOpenProjectCompute}
+          onManage={
+            isSessionPersistenceReady && canOpenProjectCompute ? openComputePreview : undefined
+          }
           onContinue={async (event) => {
             const session = useSessionStore
               .getState()
@@ -1777,7 +1781,7 @@ const WorkspacePage = ({
                 isComputeOpen={
                   canOpenProjectCompute && activePreviewItemId === PROJECT_COMPUTE_PREVIEW_ID
                 }
-                onOpenCompute={canOpenProjectCompute ? openComputePreview : undefined}
+                onOpenCompute={canOpenProjectCompute ? () => openComputePreview() : undefined}
                 onOpenSession={openSessionWithoutExportError}
                 onRenameSession={sessionController.actions.openEdit}
                 onRenameSessionTitle={sessionController.actions.renameTitle}

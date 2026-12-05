@@ -505,6 +505,88 @@ describe('ContextWindowDialog', () => {
     )
   })
 
+  it('shows the selected Team call’s settled points, including zero, and ignores a late preview', async () => {
+    const data = sessionWithCalls()
+    const calls = data.messages[1].modelCallUsage!
+    calls[0].teamUsageRecordRef = `${'a'.repeat(64)}:req_abcdefghijklmnop`
+    calls[1].teamUsageRecordRef = `${'a'.repeat(64)}:req_qrstuvwxyz012345`
+    data.messages[1].teamTurnBilling = { recordRefs: calls.map((call) => call.teamUsageRecordRef!) }
+    const laterCall = Promise.withResolvers<number>()
+    const teamCallPoints = vi.fn((reference: string) =>
+      reference === calls[0].teamUsageRecordRef ? Promise.resolve(0) : laterCall.promise
+    )
+    vi.useFakeTimers()
+    vi.stubGlobal('api', { settings: { teamCallPoints } })
+    try {
+      useSettingsStore.setState({ team: { state: 'authenticated', accountId: 'usr_1' } })
+      act(() => {
+        root.render(<ContextWindowDialog open session={data} onOpenChange={vi.fn()} />)
+      })
+      switchToCalls()
+      await act(async () => vi.advanceTimersByTimeAsync(150))
+      expect(teamCallPoints).toHaveBeenLastCalledWith(calls[1].teamUsageRecordRef)
+      const details = (): Element | null =>
+        document.body.querySelector('[data-slot="context-call-details"]')
+      expect(details()?.textContent).toContain('Team points used—')
+
+      const first = document.body.querySelector<HTMLButtonElement>(
+        '[data-slot="context-call-point"]'
+      )
+      act(() => first?.click())
+      await act(async () => vi.advanceTimersByTimeAsync(150))
+      expect(teamCallPoints).toHaveBeenLastCalledWith(calls[0].teamUsageRecordRef)
+      expect(details()?.textContent).toContain('Team points used0')
+      await act(async () => laterCall.resolve(2.385))
+      expect(details()?.textContent).toContain('Team points used0')
+      expect(details()?.textContent).not.toContain('2.385')
+    } finally {
+      act(() => useSettingsStore.setState({ team: undefined }))
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([false, true])(
+    'shows the whole turn’s Team points without a per-call receipt (incomplete: %s)',
+    async (incomplete) => {
+      const data = sessionWithCalls()
+      const recordRefs = [
+        `${'a'.repeat(64)}:req_abcdefghijklmnop`,
+        `${'a'.repeat(64)}:req_qrstuvwxyz012345`
+      ]
+      data.messages[1].teamTurnBilling = { recordRefs, ...(incomplete ? { incomplete: true } : {}) }
+      const teamCallPoints = vi.fn().mockResolvedValue(2.385)
+      vi.useFakeTimers()
+      vi.stubGlobal('api', { settings: { teamCallPoints } })
+      try {
+        act(() => {
+          useSettingsStore.setState({ team: { state: 'authenticated', accountId: 'usr_1' } })
+          root.render(<ContextWindowDialog open session={data} onOpenChange={vi.fn()} />)
+        })
+        await act(async () => vi.advanceTimersByTimeAsync(150))
+        expect(teamCallPoints).not.toHaveBeenCalled()
+        switchToCalls()
+        await act(async () => vi.advanceTimersByTimeAsync(150))
+        const details = document.body.querySelector('[data-slot="context-call-details"]')
+        const expectedText = `Team points used this turn${incomplete ? '—' : '2.385'}`
+        expect(details?.textContent).toContain(expectedText)
+
+        const first = document.body.querySelector<HTMLButtonElement>(
+          '[data-slot="context-call-point"]'
+        )
+        act(() => first?.click())
+        await act(async () => vi.advanceTimersByTimeAsync(150))
+        expect(details?.textContent).toContain(expectedText)
+        if (incomplete) expect(teamCallPoints).not.toHaveBeenCalled()
+        else expect(teamCallPoints).toHaveBeenCalledExactlyOnceWith(recordRefs)
+      } finally {
+        act(() => useSettingsStore.setState({ team: undefined }))
+        vi.unstubAllGlobals()
+        vi.useRealTimers()
+      }
+    }
+  )
+
   it('previews on hover and pins a selected call on activation', () => {
     act(() => {
       root.render(<ContextWindowDialog open session={sessionWithCalls()} onOpenChange={vi.fn()} />)

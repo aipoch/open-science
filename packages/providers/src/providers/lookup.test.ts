@@ -573,7 +573,7 @@ describe('provider registry', () => {
     expect(resolveVendorChatCompletionsBaseUrl('minimax', 'nope')).toBe('https://api.minimax.io/v1')
   })
 
-  it.each(['MiniMax-M3.1-Flash', 'MiniMax-M3.1-Flash-Preview'])(
+  it.each(['MiniMax-M4', 'MiniMax-M3.1-Flash', 'MiniMax-M3.1-Flash-Preview'])(
     'offers %s in both MiniMax regions',
     (model) => {
       for (const region of ['global', 'china']) {

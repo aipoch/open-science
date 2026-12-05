@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isTeamUsageRecordRef } from '../../shared/team'
 import { createLogger } from '@aipoch/diagnostics/node'
 import { HARNESS_CONTEXT_BUDGET } from '../harness-acp/config'
 import { LocalContextBudgetError } from './prompt-error'
@@ -11,6 +12,7 @@ const receipt = z
     z.object({
       id: z.string().min(1),
       status: z.enum(['started', 'completed', 'failed', 'interrupted']),
+      teamUsageRecordRef: z.unknown().optional(),
       usage: z
         .object({
           inputTokens: count,
@@ -54,6 +56,9 @@ export const harnessTurnAdapter: AcpProviderTurnAdapter = {
         if (!Number.isSafeInteger(cache) || cache > usage.inputTokens) return { modelTurnCount }
         calls.push({
           sourceInvocationId: request.id,
+          ...(isTeamUsageRecordRef(request.teamUsageRecordRef)
+            ? { teamUsageRecordRef: request.teamUsageRecordRef }
+            : {}),
           inputTokens: usage.inputTokens - cache,
           outputTokens: usage.outputTokens,
           cacheTokens: cache,

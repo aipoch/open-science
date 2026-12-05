@@ -1,6 +1,7 @@
 import { writeDurableJsonFile } from '@aipoch/durable-files'
 import {
   parseResearchVideoScreenplay,
+  SCENE_VIDEO_ALIGNMENT_ENGINE,
   ResearchVideoBuildCleanupError,
   ResearchVideoSpeechCleanupError
 } from '@aipoch/research-film'
@@ -23,6 +24,7 @@ import {
   type ResearchVideoActiveSession
 } from '../../shared/research-video-presentation'
 import {
+  digestFilmInput,
   filmAuthoringCheckpoint,
   PENDING_FILM_OWNER,
   pendingFilmSchema,
@@ -558,6 +560,126 @@ it.each([undefined, 'scene-video'] as const)(
     ).toBeUndefined()
   }
 )
+
+it.each(['research-explanation', 'operation-replay', 'scene-video'] as const)(
+  'publishes %s for an ordinary session without package services',
+  async (mode) => {
+    const { options } = await fixture()
+    const directory = join(options.dataRoot(), 'artifacts', 'project', 'session')
+    await mkdir(directory, { recursive: true })
+    const path = join(directory, 'lab.html')
+    await writeFile(path, '<meta name="open-science-film" content="scene-v1"><canvas></canvas>')
+    options.loadSession = async () => ({
+      ...session,
+      packageOrigin: undefined,
+      artifacts: [{ id: 'lab', name: 'lab.html', kind: 'managed-file', path }],
+      messages: [session.messages[0], { ...session.messages[1], artifactIds: ['lab'] }]
+    })
+    options.loadReplayRecords = async () => ({ reviews: [], jobs: [] })
+    options.writeReplay = async () =>
+      JSON.stringify({
+        schemaVersion: 1,
+        title: 'Lab',
+        scenes: [
+          { id: 's1', evidenceIds: ['message:result'], narration: 'The trend was uncertain.' }
+        ]
+      })
+    const camera = { eye: [5, 4, 6], aim: [0, 0, 0], fov: 42 }
+    options.writeSceneTour = async () =>
+      JSON.stringify({
+        title: 'Lab',
+        titleLines: ['Lab'],
+        series: '3D Studio',
+        duration: 12,
+        shots: [
+          { at: 0, title: 'Lab', treatment: 'open', start: camera, finish: camera },
+          { at: 4, title: 'End', treatment: 'close', start: camera, finish: camera }
+        ],
+        narration: [
+          { at: 0.3, text: 'Explore the lab.' },
+          { at: 5, role: 'signoff', text: 'Science, Open to All' }
+        ]
+      })
+    const loadImportedFilm = vi.fn(async () => {
+      throw new Error('Ordinary sessions must not read an imported film.')
+    })
+    const owner = createResearchVideoPresentationOwner({ ...options, loadImportedFilm })
+    const scope = { ...request, mode }
+    try {
+      await owner.start(scope)
+      await vi.waitFor(async () => {
+        const status = await owner.status(scope)
+        expect(status.error).toBeUndefined()
+        expect(status.result).toBeDefined()
+        expect(owner.activeSessions()).toEqual([])
+      })
+      expect(options.generate).toHaveBeenCalledOnce()
+      expect((await owner.remove(scope)).result).toBeUndefined()
+      expect(loadImportedFilm).not.toHaveBeenCalled()
+    } finally {
+      await owner.close()
+    }
+  }
+)
+
+it('retains a v1 scene checkpoint without extra evidence and restarts when a review is added', async () => {
+  const { options } = await fixture()
+  const scope = { ...request, mode: 'scene-video' as const }
+  const directory = join(options.dataRoot(), 'artifacts', request.projectId, request.sessionId)
+  await mkdir(directory, { recursive: true })
+  const path = join(directory, 'scene.html')
+  await writeFile(path, '<meta name="open-science-film" content="scene-v1">')
+  options.loadSession = async () => ({
+    ...session,
+    artifacts: [{ id: 'scene', name: 'scene.html', kind: 'managed-file', path }],
+    messages: session.messages.map((m) => ({
+      ...m,
+      artifactIds: m.id === 'result' ? ['scene'] : []
+    }))
+  })
+  options.loadReplayRecords = async () => ({ reviews: [], jobs: [] })
+  options.writeSceneTour = async () => {
+    throw new Error('Model interrupted')
+  }
+  const owner = createResearchVideoPresentationOwner(options)
+  await owner.start(scope)
+  await vi.waitFor(async () =>
+    expect((await owner.status(scope)).error).toContain('Model interrupted')
+  )
+  await owner.close()
+  const base = join(options.dataRoot(), 'research-video-presentations', researchFilmScopeKey(scope))
+  const pointer = join(base, 'pending.json')
+  const pending = JSON.parse(await readFile(pointer, 'utf8'))
+  const { scene } = JSON.parse(await readFile(join(base, 'pending', 'session.json'), 'utf8'))
+  // A scene without additional materials or evidence retains the original v1 input signature.
+  expect(pending.source).toBe(
+    digestFilmInput(
+      JSON.stringify([
+        pending.conversation,
+        [],
+        'session-scene-v1',
+        SCENE_VIDEO_ALIGNMENT_ENGINE,
+        scene
+      ])
+    )
+  )
+  const reopened = createResearchVideoPresentationOwner(options)
+  expect((await reopened.status(scope)).canResume).toBe(true)
+  options.loadReplayRecords = async () => ({
+    reviews: [
+      { id: 'review', messageId: 'result', status: 'complete', text: 'New finding', recordedAt: 1 }
+    ],
+    jobs: []
+  })
+  await reopened.start({ ...scope, resume: true })
+  await vi.waitFor(async () =>
+    expect((await reopened.status(scope)).error).toContain('Model interrupted')
+  )
+  const refreshed = JSON.parse(await readFile(pointer, 'utf8'))
+  expect(refreshed.source).not.toBe(pending.source)
+  expect(refreshed.id).not.toBe(pending.id)
+  await reopened.close()
+})
 
 it('requires a Film scene only when starting scene generation', async () => {
   const f = await fixture()

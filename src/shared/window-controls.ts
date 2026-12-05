@@ -59,11 +59,17 @@ export const CLOSE_ACTIVE_PANE_UNREADY_CHANNEL = 'shortcut:close-active-pane-unr
 export const WINDOW_FIND_READY_CHANNEL = 'shortcut:window-find-ready'
 export const WINDOW_FIND_UNREADY_CHANNEL = 'shortcut:window-find-unready'
 export const WINDOW_FIND_CONTENT_READY_CHANNEL = 'shortcut:window-find-content-ready'
+export const WINDOW_FIND_QUERY_READY_CHANNEL = 'shortcut:window-find-query-ready'
+export const WINDOW_FIND_REFRESH_CHANNEL = 'shortcut:window-find-refresh'
 
 // Renderer -> main requests and main -> renderer result events for Electron's native whole-window find.
 export const WINDOW_FIND_REQUEST_CHANNEL = 'window:find-in-page'
 export const WINDOW_FIND_CLEAR_CHANNEL = 'window:clear-find-in-page'
 export const WINDOW_FIND_RESULT_CHANNEL = 'window:find-in-page-result'
+
+// Main -> main renderer: notify the active find query text so only matching collapsible sections expand.
+export const WINDOW_FIND_QUERY_CHANNEL = 'window:find-query'
+export const WINDOW_FIND_REFRESH_DONE_CHANNEL = 'window:find-refresh-done'
 
 // Main -> overlay: the find bar was just shown — apply the main renderer's resolved appearance,
 // focus the field, and re-run the remembered query. `followsSystem` lets the separate file:// overlay
@@ -93,6 +99,18 @@ export type WindowFindRequest = {
   findNext: boolean
   forward: boolean
 }
+
+export type WindowFindQuery = {
+  queryId: number
+  text: string
+}
+
+export type WindowFindQueryReady = {
+  queryId: number
+  reexpanded?: boolean
+}
+
+export type WindowFindRefreshPhase = 'reset' | 'scan'
 
 export type WindowFindResult = {
   requestId: number

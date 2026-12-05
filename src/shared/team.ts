@@ -16,6 +16,36 @@ export const TEAM_CLIENT_ID = 'open-science-desktop'
 export const TEAM_MODEL_ID_PREFIX = 'team:'
 export const TEAM_CALLBACK_PATH = '/oauth/callback'
 
+// The loopback bridge stamps this receipt with the issuing deployment's fingerprint.
+export const TEAM_USAGE_RECORD_HEADER = 'x-open-science-team-usage-record'
+export const TEAM_USAGE_SESSION_HEADER = 'x-open-science-team-usage-session'
+export const isTeamUsageRequestId = (value: unknown): value is string =>
+  typeof value === 'string' && /^req_[A-Za-z0-9_-]{16}$/u.test(value)
+
+export const isTeamUsageRecordRef = (value: unknown): value is string =>
+  typeof value === 'string' && /^[a-f0-9]{64}:req_[A-Za-z0-9_-]{16}$/u.test(value)
+
+export const MAX_TEAM_TURN_RECORDS = 256
+
+export type TeamTurnBilling = Readonly<{
+  recordRefs: readonly string[]
+  incomplete?: true
+}>
+
+export const mergeTeamTurnBilling = (
+  previous: TeamTurnBilling | undefined,
+  current: TeamTurnBilling | undefined
+): TeamTurnBilling | undefined => {
+  if (!previous || !current) return current ?? previous
+  const recordRefs = [...new Set([...previous.recordRefs, ...current.recordRefs])]
+  const incomplete =
+    previous.incomplete || current.incomplete || recordRefs.length > MAX_TEAM_TURN_RECORDS
+  return {
+    recordRefs: recordRefs.slice(0, MAX_TEAM_TURN_RECORDS),
+    ...(incomplete ? { incomplete: true } : {})
+  }
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 

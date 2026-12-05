@@ -201,6 +201,7 @@ const ELECTRON_NATIVE_COMMAND_NAMES = Object.freeze([
   'specialist:package-select',
   'specialist:package-report-save',
   'specialist:export-contribution-template',
+  'settings:team-call-points',
   'settings:select-custom-server-template',
   'settings:export-custom-server-template',
 
