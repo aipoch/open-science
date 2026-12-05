@@ -3,7 +3,6 @@ import type { BigIntStats } from 'node:fs'
 import type { FileHandle } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { removeAnchoredFile } from '../uploads/atomic-no-replace-publisher'
 import { installationFs } from './installation-filesystem'
 
 // Supervised macOS/AppImage replacement keeps the displaced bundle beside the installation as the
@@ -360,7 +359,19 @@ async function reclaimStaging(
     const remaining = await fs.readdir(staging)
     if (remaining.some((name) => name !== marker)) return 'retained'
     const proof = await fs.lstat(markerPath, { bigint: true })
-    removeAnchoredFile(dirname(staging), basename(staging), marker, parent, proof)
+    const native = await import('@aipoch/safe-file-publisher-native')
+    native.default.removeAnchoredFile(
+      dirname(staging),
+      basename(staging),
+      marker,
+      parent.dev,
+      parent.ino,
+      proof.dev,
+      proof.ino,
+      proof.size,
+      proof.mtimeNs,
+      `.publication-recovery-${randomUUID()}`
+    )
   } catch (error) {
     return code(error) === 'ENOENT' ? 'abandoned' : 'retained'
   } finally {
@@ -432,7 +443,19 @@ async function reclaimRollbackCandidate(
       if (visible.dev !== stats.dev || visible.ino !== stats.ino) return 'abandoned'
       await fs.rmdir(candidate)
     } else {
-      removeAnchoredFile(dirname(staging), basename(staging), name, parent, stats)
+      const native = await import('@aipoch/safe-file-publisher-native')
+      native.default.removeAnchoredFile(
+        dirname(staging),
+        basename(staging),
+        name,
+        parent.dev,
+        parent.ino,
+        stats.dev,
+        stats.ino,
+        stats.size,
+        stats.mtimeNs,
+        `.publication-recovery-${randomUUID()}`
+      )
     }
     return 'reclaimed'
   } finally {
