@@ -89,7 +89,7 @@ import {
   projectWebRendererEvent
 } from './application-event-projections'
 import { authenticateRequest, persistAuthCookie } from './auth'
-import { InternalWebEventStream } from './internal-web-event-stream'
+import { InternalWebEventStream, serializeWebEventPayload } from './internal-web-event-stream'
 import { PublicTaskEventStream } from './public-task-event-stream'
 import { TaskApiError, type HeadlessTaskApi } from './task-api'
 
@@ -3274,10 +3274,15 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
     const publicMessages = projectPublicTaskEvents(event, (sessionId, promptMessageId) =>
       options.tasks?.resolveActiveRun?.(sessionId, promptMessageId)
     ).map((projection) => publicTaskEventStream.publish(projection))
-    const replayInternalMessage = projection ? internalEventStream.publish(projection) : undefined
+    const payloadJson = projection ? serializeWebEventPayload(projection) : undefined
+    const replayInternalMessage = projection
+      ? internalEventStream.publish(projection, payloadJson)
+      : undefined
     const remoteProjection =
       projection && remoteEventChannels.has(projection.channel) ? projection : undefined
-    const remoteReplay = remoteProjection ? remoteEventStream.publish(remoteProjection) : undefined
+    const remoteReplay = remoteProjection
+      ? remoteEventStream.publish(remoteProjection, payloadJson)
+      : undefined
     // Legacy sockets cannot hydrate invalidations. Encode their live-only message on demand.
     let legacyInternalMessage: string | null | undefined
     for (const socket of sockets) {
