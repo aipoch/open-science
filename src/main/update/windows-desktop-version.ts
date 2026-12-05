@@ -15,8 +15,6 @@ const preparedName = 'open-science-prepared'
 const log = createLogger('windows-prepared-update')
 type Prepared = { version: string; sha512: string; executable: string; fileName: string }
 
-export const WINDOWS_AUTOMATIC_INSTALL_ARGUMENTS = '--updated /currentuser'
-
 // Keep published payloads outside the SDK's replaceable pending/ tree. A short cache key
 // leaves room for nested Windows paths; the receipt still verifies the full SHA-512.
 export function preparedWindowsUpdateId(executable: string, sha512: string): string {
@@ -300,7 +298,7 @@ $stage = [IO.Path]::GetDirectoryName($env:OPEN_SCIENCE_UPDATE_ACK)
 [IO.File]::WriteAllText($env:OPEN_SCIENCE_UPDATE_ACK, '')
 if (!$parent.WaitForExit(30000)) { throw 'Desktop did not exit' }
 try {
-  $setup = Start-Process -FilePath $file -ArgumentList '${WINDOWS_AUTOMATIC_INSTALL_ARGUMENTS}' -Wait -PassThru
+  $setup = Start-Process -FilePath $file -ArgumentList '--updated /currentuser' -Wait -PassThru
 } finally {
   Remove-Item Env:\OPEN_SCIENCE_PREPARED_ID -ErrorAction SilentlyContinue
   $next = [Diagnostics.ProcessStartInfo]::new($env:OPEN_SCIENCE_UPDATE_SOURCE, $env:OPEN_SCIENCE_UPDATE_ARGUMENTS)
@@ -372,7 +370,7 @@ $null = $parent.Handle
 if (!$parent.WaitForExit(30000)) { throw 'Desktop did not exit' }
 $installed = $false
 try {
-  $arguments = if ($env:OPEN_SCIENCE_UPDATE_OPERATION) { "--updated --force-run --open-science-update-operation=$env:OPEN_SCIENCE_UPDATE_OPERATION" } else { '${WINDOWS_AUTOMATIC_INSTALL_ARGUMENTS}' }
+  $arguments = if ($env:OPEN_SCIENCE_UPDATE_OPERATION) { "--updated --force-run --open-science-update-operation=$env:OPEN_SCIENCE_UPDATE_OPERATION" } else { '--updated /currentuser' }
   $setup = Start-Process -FilePath $file -ArgumentList $arguments -PassThru
   $lock.Dispose()
   $setup.WaitForExit()

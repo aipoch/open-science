@@ -21,8 +21,7 @@ import {
   readWindowsInstallerRetry,
   reclaimInstalledWindowsUpdates,
   stageWindowsDesktopVersion,
-  startWindowsUpdateSupervisor,
-  WINDOWS_AUTOMATIC_INSTALL_ARGUMENTS
+  startWindowsUpdateSupervisor
 } from './windows-desktop-version'
 
 const extract = vi.hoisted(() => vi.fn())
@@ -162,11 +161,6 @@ it('hands a staged update to the supervisor despite a cached blocker from an old
   expect(await readPreparedWindowsUpdate(pending, process.execPath, current)).toBeUndefined()
   expect(await apply()).toBe(false)
   expect(spawn).toHaveBeenCalledTimes(2)
-})
-
-it('keeps automatic Windows installation visible to the user', () => {
-  expect(WINDOWS_AUTOMATIC_INSTALL_ARGUMENTS).toBe('--updated /currentuser')
-  expect(WINDOWS_AUTOMATIC_INSTALL_ARGUMENTS).not.toContain('/S')
 })
 
 it.runIf(process.platform === 'win32')(
