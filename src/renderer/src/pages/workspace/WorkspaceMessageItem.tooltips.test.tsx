@@ -3,11 +3,13 @@ import { act } from 'react'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { useSettingsStore } from '@/stores/settings-store'
+import type { TeamTurnBilling } from '../../../../shared/team'
 import { WorkspaceAssistantTurnCompletion } from './WorkspaceMessageItem'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const renderGroup = (): ReturnType<typeof render> =>
+const renderGroup = (teamTurnBilling?: TeamTurnBilling): ReturnType<typeof render> =>
   render(
     <TooltipProvider delayDuration={200} skipDelayDuration={300}>
       {['first', 'second'].map((id) => (
@@ -22,7 +24,9 @@ const renderGroup = (): ReturnType<typeof render> =>
             createdAt: 1710000000000,
             updatedAt: 1710000001000,
             completedAt: 1710000001000,
-            turnUsage: { inputTokens: 12, cacheTokens: 3, outputTokens: 4 }
+            ...(teamTurnBilling && id === 'first'
+              ? { teamTurnBilling }
+              : { turnUsage: { inputTokens: 12, cacheTokens: 3, outputTokens: 4 } })
           }}
           canBranchInNewSession
           onBranchInNewSession={() => {}}
@@ -45,8 +49,34 @@ const leave = (element: Element): void => {
 }
 afterEach(() => {
   cleanup()
+  useSettingsStore.setState({ team: undefined })
+  vi.unstubAllGlobals()
   vi.useRealTimers()
 })
+
+it.each([
+  [2.385, '2.385'],
+  [0, '0'],
+  [undefined, '—']
+] as const)(
+  'looks up Team points only while Calls is open and displays %s even without token usage',
+  async (value, displayed) => {
+    vi.useFakeTimers()
+    const teamCallPoints = vi.fn().mockResolvedValue(value)
+    vi.stubGlobal('api', { settings: { teamCallPoints } })
+    useSettingsStore.setState({ team: { state: 'authenticated', accountId: 'usr_1' } })
+    const recordRefs = ['req_abcdefghijklmnop', 'req_qrstuvwxyzABCDEF'].map(
+      (id) => `${'f'.repeat(64)}:${id}`
+    )
+    const view = renderGroup({ recordRefs })
+    await advance(1000)
+    expect(teamCallPoints).not.toHaveBeenCalled()
+    fireEvent.click(view.getByRole('button', { name: 'Token usage unavailable for this response' }))
+    await advance(150)
+    expect(teamCallPoints).toHaveBeenCalledExactlyOnceWith(recordRefs)
+    expect(view.getByText('Team points used').nextElementSibling?.textContent).toBe(displayed)
+  }
+)
 
 it('shares the skip window across messages and restores the initial delay after leaving', async () => {
   vi.useFakeTimers()

@@ -20,11 +20,9 @@ import {
   recordNotebookMemoryCheck,
   useNotebookMemoryNoticeStore
 } from '@/stores/notebook-memory-notice-store'
-import {
-  createProjectComputePreviewItem,
-  usePreviewWorkbenchStore
-} from '@/stores/preview-workbench-store'
+import type { ComputeResourceTarget } from '@/stores/preview-workbench-contract'
 import type { NotebookMemoryRejectedEvent } from '../../../../shared/notebook-memory'
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../shared/web-caller-location'
 
 type MemoryReading = NotebookMemoryRejectedEvent['memory']
 
@@ -171,11 +169,11 @@ function MemoryCheckDetails({
 
 export const NotebookMemoryNoticeBridge = ({
   projectId,
-  canManage = true,
+  onManage,
   onContinue
 }: {
   projectId?: string
-  canManage?: boolean
+  onManage?: (target: ComputeResourceTarget | undefined, onOpened: () => void) => void
   onContinue?: (event: NotebookMemoryRejectedEvent) => void | Promise<void>
 }): React.JSX.Element => {
   const { t } = useTranslation()
@@ -253,11 +251,15 @@ export const NotebookMemoryNoticeBridge = ({
       'platform-unavailable',
       'execution-domain-unavailable'
     ].includes(memory.reason)
-  const manageDisabled = !canManage || Boolean(rejection && rejection.projectId !== projectId)
+  const isRemote = document.documentElement.getAttribute(WEB_CALLER_LOCATION_ATTRIBUTE) === 'remote'
+  const projectMismatch = Boolean(rejection && rejection.projectId !== projectId)
+  const manageDisabled = !onManage || (isRemote && projectMismatch)
   const manage = (): void => {
-    if (manageDisabled) return
-    dismissNotebookMemoryRejection()
-    usePreviewWorkbenchStore.getState().upsertAndActivateItem(createProjectComputePreviewItem())
+    if (!rejection || !onManage || manageDisabled) return
+    onManage(isRemote ? undefined : rejection, () => {
+      if (useNotebookMemoryNoticeStore.getState().rejection === rejection)
+        dismissNotebookMemoryRejection()
+    })
   }
   const retry = async (): Promise<void> => {
     if (!rejection || retrying.current || !noticeOwner) return
@@ -356,7 +358,7 @@ export const NotebookMemoryNoticeBridge = ({
                   {t('Return to the same active Notebook terminal to retry its current contents.')}
                 </p>
               ) : null}
-              {rejection && rejection.projectId !== projectId ? (
+              {isRemote && projectMismatch ? (
                 <p className="mt-3 text-sm text-text-200">
                   {t('Open the affected project to retry or manage its Notebook resources.')}
                 </p>

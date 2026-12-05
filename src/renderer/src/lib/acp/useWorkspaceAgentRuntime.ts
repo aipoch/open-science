@@ -57,7 +57,9 @@ import {
 import {
   resendEditedWorkspaceMessage,
   deleteWorkspaceSession,
+  readWorkspaceSendPreview,
   sendWorkspaceMessage,
+  subscribeWorkspaceSendPreview,
   type ResendEditedMessageInput,
   type SendWorkspaceMessageIntent,
   type SendWorkspaceMessageResult
@@ -150,7 +152,13 @@ const setWorkspacePermissionProfile = async (
   return true
 }
 
+const workspaceSendPreview = {
+  read: readWorkspaceSendPreview,
+  subscribe: subscribeWorkspaceSendPreview
+}
+
 type WorkspaceAgentRuntime = {
+  sendPreview?: typeof workspaceSendPreview
   actionErrorCode?: ReturnType<typeof useAcpRuntime>['actionErrorCode']
   clearActionError: () => void
   actionError: string | null
@@ -188,6 +196,7 @@ type WorkspaceAgentRuntime = {
       expectedFrameworkId?: AgentFrameworkId
     }
   ) => Promise<AcpSteerFollowUpResult>
+  retryMessage: (sessionId: string, promptMessageId: string) => Promise<void>
   resumeInterruptedSession: (
     sessionId: string
   ) => Promise<{ continued: boolean; resumeRecovery: ChatSession['resumeRecovery'] }>
@@ -359,8 +368,9 @@ const useOwnedWorkspaceAgentRuntime = (
         })
       }
       rememberAdmittedTarget(resolvedInput.sessionId)
-      const pendingPdfContextSelection = resolvedInput.projectId
-        ? usePreviewWorkbenchStore.getState().pendingPdfContextByProject[resolvedInput.projectId]
+      const projectId = resolvedInput.projectId
+      const pendingPdfContextSelection = projectId
+        ? usePreviewWorkbenchStore.getState().pendingPdfContextByProject[projectId]
         : undefined
       return sendWorkspaceMessage(
         runtime,
@@ -381,13 +391,9 @@ const useOwnedWorkspaceAgentRuntime = (
             rememberAdmittedTarget(sessionId)
           },
           onPdfContextLinked: (_sessionId, pdfContext) => {
-            if (!resolvedInput.projectId) return
-            revealLinkedPdfContext(resolvedInput.projectId, pdfContext)
-            clearLinkedPendingPdfContext(
-              resolvedInput.projectId,
-              pendingPdfContextSelection,
-              pdfContext
-            )
+            if (!projectId) return
+            revealLinkedPdfContext(projectId, pdfContext)
+            clearLinkedPendingPdfContext(projectId, pendingPdfContextSelection, pdfContext)
           },
           onSessionSizeLimit
         }
@@ -491,6 +497,7 @@ const useOwnedWorkspaceAgentRuntime = (
     ): Promise<{ continued: boolean; resumeRecovery: ChatSession['resumeRecovery'] }> => {
       const selected = getSessionRuntimeSelection(sessionId)
       return lifecycleOwner.resume(runtime, sessionId, drainRuntimeEvents, {
+        rejectOnFailure: true,
         historyReplayDescriptor: getSessionHistoryReplayDescriptor(sessionId),
         supportsImageInput: selected.supportsImageInput || visionRelayAvailable,
         agentTarget: selected.agentTarget
@@ -518,6 +525,28 @@ const useOwnedWorkspaceAgentRuntime = (
         handleSendPreparationStateChange
       ),
     [getSessionAgentTarget, handleSendPreparationStateChange, resumeInterruptedSession, runtime]
+  )
+  const retryMessage = useCallback(
+    async (sessionId: string, promptMessageId: string): Promise<void> => {
+      const selected = getSessionRuntimeSelection(sessionId)
+      const recovery = await lifecycleOwner.resume(runtime, sessionId, drainRuntimeEvents, {
+        promptMessageId,
+        rejectOnFailure: true,
+        historyReplayDescriptor: getSessionHistoryReplayDescriptor(sessionId),
+        supportsImageInput: selected.supportsImageInput || visionRelayAvailable,
+        agentTarget: selected.agentTarget
+      })
+      if (!recovery.continued)
+        throw new Error('Recovery no longer matches the active conversation turn.')
+    },
+    [
+      drainRuntimeEvents,
+      getSessionHistoryReplayDescriptor,
+      getSessionRuntimeSelection,
+      lifecycleOwner,
+      runtime,
+      visionRelayAvailable
+    ]
   )
   const cancelRun = useCallback(
     (sessionId: string): Promise<void> => lifecycleOwner.cancel(runtime, sessionId),
@@ -659,6 +688,7 @@ const useOwnedWorkspaceAgentRuntime = (
   return {
     clearActionError: runtime.clearActionError,
     actionError: runtime.actionError,
+    sendPreview: workspaceSendPreview,
     actionErrorCode: runtime.actionErrorCode,
     isConnecting: runtime.isConnecting,
     pendingPermissions: visiblePendingPermissions,
@@ -684,6 +714,7 @@ const useOwnedWorkspaceAgentRuntime = (
     steerFollowUp,
     resumeInterruptedSession,
     recoverCodexSession,
+    retryMessage,
     respondToPermission,
     setPermissionProfile,
     revokePermissionGrant,

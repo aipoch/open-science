@@ -1994,7 +1994,10 @@ if (process.argv.includes('--version')) {
       if (prompt.includes(PROVIDER_RUNTIME_FAILURE_PROMPT)) await rejectThroughProviderBridge()
       // Outcome journeys escape the ordinary successful-reply catch below. These checkpoints
       // let the isolated Electron fixture arm an exact write fault before a terminal response.
-      if (prompt.includes('Fail the turn outcome fixture.')) {
+      if (
+        prompt.includes('Fail the turn outcome fixture.') &&
+        !prompt.includes('Continue the interrupted turn from where it stopped.')
+      ) {
         await context.client.notify(acp.methods.client.session.update, {
           sessionId: context.params.sessionId,
           update: {

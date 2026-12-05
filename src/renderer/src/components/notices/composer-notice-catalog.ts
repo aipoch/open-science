@@ -93,6 +93,13 @@ export const noticeCatalog = {
 
 // Unknown reasons retain category copy.
 export const reasonCatalog: Partial<Record<FailureReason, NoticePresentation>> = {
+  'session/send-storage-timeout': {
+    ...noticeCatalog.session,
+    level: 'warning',
+    titleKey: 'Message not sent',
+    descriptionKey: 'Review your draft below, then select Send again.',
+    primaryAction: 'send-again'
+  },
   'configuration/model-http-destination-not-allowed': {
     level: 'warning',
     titleKey: 'Model request blocked',

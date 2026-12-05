@@ -60,7 +60,7 @@ export const createActiveResearchSafeInstallGate =
   async (options = {}) => {
     if (isExclusiveHandoffActive()) return { completed: false, reaped: false }
     const blockedBy = [...new Set(detectBlockers())]
-    if (blockedBy.length > 0 && !options.force)
+    if (blockedBy.length > 0 && (!options.force || !canForceUpdateBlockers(blockedBy)))
       return {
         completed: false,
         reaped: false,

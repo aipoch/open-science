@@ -158,6 +158,8 @@
       "src/main/update/update-temporary.test.ts"
     ],
     "contract": [
+      "scripts/ci/self-update-acceptance.test.ts",
+      "scripts/ci/self-update-delta-receipt.test.ts",
       "src/preload/index.test.ts",
       "src/renderer/web/api-installer.test.ts",
       "src/shared/renderer-contract-catalog.test.ts",

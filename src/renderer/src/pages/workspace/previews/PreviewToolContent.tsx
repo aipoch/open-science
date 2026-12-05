@@ -394,7 +394,14 @@ export const PreviewToolContent = ({
 
   if (item.toolKind === 'schedule') return null
   if (item.toolKind === 'compute') {
-    return <ProjectComputeInbox key={activeProjectId ?? 'no-active-project'} isActive={isActive} />
+    return (
+      <ProjectComputeInbox
+        key={activeProjectId ?? 'no-active-project'}
+        isActive={isActive}
+        resourceRequest={item.computeResourceRequest}
+        onResourceRequestHandled={usePreviewWorkbenchStore.getState().consumeComputeResourceRequest}
+      />
+    )
   }
 
   if (item.toolKind === 'reviewer') {

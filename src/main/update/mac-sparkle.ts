@@ -1,11 +1,11 @@
 import { createHash, createPublicKey, randomUUID, verify } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { lstatSync, readFileSync } from 'node:fs'
+import { lstatSync, readFileSync, type BigIntStats } from 'node:fs'
 import { createRequire } from 'node:module'
 import { installationFs } from './installation-filesystem'
 import { isNewer } from '../../shared/update'
-import { inspectInstallationAvailability } from './installation-protection'
+import { replaceInstallationIfIdle } from './installation-protection'
 import { dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
 import { APP } from '../../shared/app-config'
@@ -306,6 +306,7 @@ export class MacSparkleUpdate {
     stillAdmitted: () => boolean = () => true,
     signal?: AbortSignal
   ): Promise<void> {
+    signal?.throwIfAborted()
     const offer = this.staged
     if (!offer || !this.isReady(version)) throw new Error('Sparkle update was superseded')
     const prepared = join(this.appDirectory(offer), 'Open-Science.app')
@@ -319,16 +320,22 @@ export class MacSparkleUpdate {
         source = join(copied, 'Open-Science.app')
         await run('/usr/bin/ditto', [prepared, source], { signal })
       }
-      const before = await lstat(source, { bigint: true })
-      await this.verifyBundle(source, offer, this.arch, signal)
-      await inspectInstallationAvailability(
+      let verifiedIdentity: BigIntStats | undefined
+      await replaceInstallationIfIdle(
         {
           installationRoot: this.sourceBundle,
-          allowedProcessIds: this.swap.allowedProcessIds,
-          replaceIfIdle: () => {
+          allowedProcessIds: this.swap.allowedProcessIds
+        },
+        {
+          verify: async () => {
+            verifiedIdentity = await lstat(source, { bigint: true })
+            await this.verifyBundle(source, offer, this.arch, signal)
+          },
+          commit: () => {
             const current = lstatSync(this.sourceBundle, { bigint: true })
             const candidate = lstatSync(source, { bigint: true })
             if (
+              !verifiedIdentity ||
               !this.isReady(version) ||
               !stillAdmitted() ||
               !current.isDirectory() ||
@@ -336,19 +343,20 @@ export class MacSparkleUpdate {
               current.ino !== installed.ino ||
               // First launch can change bundle metadata (ctime) without replacing its contents.
               current.mtimeNs !== installed.mtimeNs ||
-              candidate.dev !== before.dev ||
-              candidate.ino !== before.ino ||
-              candidate.ctimeNs !== before.ctimeNs
+              !candidate.isDirectory() ||
+              candidate.dev !== verifiedIdentity.dev ||
+              candidate.ino !== verifiedIdentity.ino ||
+              candidate.ctimeNs !== verifiedIdentity.ctimeNs
             )
               throw new Error('Prepared installation changed before replacement')
             this.swap.exchange(source, this.sourceBundle)
-            this.installedIdentity = before
+            this.installedIdentity = verifiedIdentity
             exchanged = true
           }
         },
         signal
       )
-      if (!exchanged) throw new Error('Installation occupancy changed; retry the update.')
+      if (!exchanged) throw new Error('The prepared installation was not replaced.')
       this.staged = undefined
     } finally {
       if (copied) await rm(copied, { recursive: true, force: true }).catch(() => undefined)

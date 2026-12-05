@@ -7,6 +7,7 @@
     "src/main/managed-preview-ipc.test.ts",
     "src/main/managed-preview-ipc.ts",
     "src/main/managed-preview-protocol.test.ts",
+    "src/main/managed-preview-policy.ts",
     "src/main/managed-preview-protocol.ts",
     "src/main/managed-preview-resources.test.ts",
     "src/main/managed-preview-resources.ts",

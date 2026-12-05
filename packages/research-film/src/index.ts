@@ -29,3 +29,5 @@ export * from './build-player.js'
 export * from './timeline.js'
 export * from './scene-video.js'
 export { inspectSceneAdapter } from './scene-adapter.js'
+
+export { sceneStudyPlayer } from './scene-video.js'

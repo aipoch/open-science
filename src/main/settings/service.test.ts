@@ -4258,7 +4258,7 @@ describe('SettingsService: preflight & spawn config', () => {
       headers: { authorization: expect.stringMatching(/^Bearer [a-f0-9]+$/) }
     })
     // This is not the Chat Completions bridge: preserve the provider model and native catalog.
-    expect(backend.sessionModel).toBe('MiniMax-M3.1-Flash')
+    expect(backend.sessionModel).toBe('MiniMax-M4')
     const codexConfig = JSON.parse(backend.env.CODEX_CONFIG ?? '{}')
     expect(codexConfig.model_catalog_json).toMatch(
       new RegExp(

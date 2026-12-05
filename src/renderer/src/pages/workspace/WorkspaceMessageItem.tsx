@@ -35,6 +35,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode
@@ -60,6 +61,8 @@ import {
   isReviewerCorrectionAttribution
 } from '../../../../shared/session-persistence'
 import { getUploadedAttachmentName } from '../../../../shared/uploads'
+import type { TeamTurnBilling } from '../../../../shared/team'
+import { TeamPointsRow } from './TeamPointsRow'
 import {
   GeneratedFileCard,
   artifactCardClassName,
@@ -240,10 +243,12 @@ type TurnTokenUsageEntry = readonly [
 
 const TurnTokenUsage = ({
   usage,
-  runtimeIdentity
+  runtimeIdentity,
+  billing
 }: {
   usage?: AcpTurnTokenUsage
   runtimeIdentity?: MessageRuntimeIdentity
+  billing?: TeamTurnBilling
 }): React.JSX.Element => {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
@@ -423,6 +428,12 @@ const TurnTokenUsage = ({
             {safeTotalTokens !== undefined ? formatDisplayNumber(safeTotalTokens) : '—'}
           </span>
         </div>
+        {open && billing ? (
+          <TeamPointsRow
+            className="mt-2 border-t border-border pt-2"
+            reference={billing.incomplete ? undefined : billing.recordRefs}
+          />
+        ) : null}
         {frameworkName || model ? (
           <div
             data-slot="turn-runtime-details"
@@ -494,7 +505,13 @@ const WorkspaceAssistantTurnCompletion = ({
   const { t } = useTranslation()
   const isCompleted = turnOutcome ? turnOutcome.kind === 'completed' : message.status === 'complete'
   const isFailed = turnOutcome ? turnOutcome.kind === 'failed' : message.status === 'error'
-  const hasTurnUsage = Boolean(message.turnUsage || message.turnUsageUnavailable)
+  const billing = useMemo(() => {
+    if (message.teamTurnBilling) return message.teamTurnBilling
+    // Messages saved before turn billing may already have an exact receipt for each call.
+    const refs = message.modelCallUsage?.map((call) => call.teamUsageRecordRef)
+    return refs?.length && refs.every((ref) => ref !== undefined) ? { recordRefs: refs } : undefined
+  }, [message.teamTurnBilling, message.modelCallUsage])
+  const hasTurnUsage = Boolean(message.turnUsage || message.turnUsageUnavailable || billing)
   const showTurnUsage = hasTurnUsage || (isCompleted && Boolean(runtimeIdentity))
   const timestamp =
     turnOutcome?.settledAt ??
@@ -577,7 +594,11 @@ const WorkspaceAssistantTurnCompletion = ({
         </span>
       ) : null}
       {showTurnUsage ? (
-        <TurnTokenUsage usage={message.turnUsage} runtimeIdentity={runtimeIdentity} />
+        <TurnTokenUsage
+          usage={message.turnUsage}
+          runtimeIdentity={runtimeIdentity}
+          billing={billing}
+        />
       ) : null}
     </div>
   )

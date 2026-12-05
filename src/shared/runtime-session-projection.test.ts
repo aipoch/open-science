@@ -63,6 +63,38 @@ const fixture = (): { session: PersistedChatSession; scope: RuntimeSessionScope 
 }
 
 describe('runtime Session business changes', () => {
+  it('persists confirmed steering once on the current prompt branch', () => {
+    const { session, scope } = fixture()
+    const steer = event('message', {
+      id: 'steering-event',
+      timestamp: 2,
+      messageId: 'steering-message',
+      promptMessageId: scope.promptMessageId,
+      role: 'user',
+      text: 'Change the analysis',
+      parts: [{ type: 'text', text: 'Change the analysis' }],
+      steering: true
+    })
+    const result = applyRuntimeSessionEvents(session, scope, [
+      { ...steer, id: 'stale-event', messageId: 'stale-message', promptMessageId: 'previous' },
+      steer,
+      { ...steer, id: 'repeated-event' }
+    ])
+    expect(result.messages).toMatchObject([
+      { id: scope.promptMessageId },
+      {
+        id: steer.messageId,
+        role: 'user',
+        responseToMessageId: scope.promptMessageId,
+        content: steer.text,
+        parts: steer.parts,
+        eventIds: [steer.id]
+      }
+    ])
+    expect(result.activeRun).toEqual(session.activeRun)
+    expect(result.conversationGraph!.branches[0].headMessageId).toBe(steer.messageId)
+  })
+
   it('collects accepted original text events with canonical identities across messages and batches', () => {
     const initial = fixture()
     const first = event('message', {

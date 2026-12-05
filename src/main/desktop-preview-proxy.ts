@@ -1,3 +1,4 @@
+import { scenePlayerPolicy, scenePreviewHeader } from './managed-preview-policy'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
@@ -46,6 +47,11 @@ export async function createDesktopPreviewProxy(
         }
       )
       const outgoing = new Headers(response.headers)
+      // Only the desktop protocol assigns each player a separate, unguessable origin.
+      if (outgoing.get(scenePreviewHeader) === '1') {
+        outgoing.set('content-security-policy', scenePlayerPolicy)
+        outgoing.delete(scenePreviewHeader)
+      }
       outgoing.delete('set-cookie')
       return new Response(response.body, {
         status: response.status,

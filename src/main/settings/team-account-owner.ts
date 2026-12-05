@@ -7,6 +7,8 @@ import type {
 } from '../../shared/team'
 import {
   getTeamServerUrlError,
+  isTeamUsageRecordRef,
+  MAX_TEAM_TURN_RECORDS,
   teamModelSummaries,
   normalizeTeamServerUrl
 } from '../../shared/team'
@@ -22,6 +24,7 @@ import type {
   TeamCasesPage
 } from '../../shared/team-cases'
 import { TeamApi, TeamApiError, type UploadTeamCaseInput } from './team-api'
+import { teamUsageDeploymentKey } from './team-turn-receipts'
 import { TeamCredentialStore, type TeamPreviousSelection } from './team-credential-store'
 import { TeamOAuthController } from './team-oauth'
 import { assertTeamModelCatalog, assertTeamServerUrlLength } from './team-resource-limits'
@@ -55,6 +58,8 @@ const isUnauthorized = (error: unknown): boolean =>
   error instanceof TeamApiError && (error.code === 'unauthorized' || error.code === 'expired')
 
 const log = createLogger('team')
+const CALL_POINTS_TTL_MS = 5 * 60_000
+const MAX_CACHED_CALL_POINTS = 512
 
 const hostOf = (value: string | undefined): string | undefined => {
   if (!value) return undefined
@@ -83,6 +88,11 @@ export class TeamAccountOwner {
   private refreshState:
     { promise: Promise<string>; generation: number; serverUrl: string } | undefined
   private refreshGeneration = 0
+  private callPointsCache = new Map<string, { amount: number; expiresAt: number }>()
+  private callPointsInFlight = new Map<
+    string,
+    { token: string; signal?: AbortSignal; promise: Promise<number | undefined> }
+  >()
   private loginAttempt = 0
   private activeLoginAttempt: number | undefined
   // Distinguishes concurrent quota reads on the same connection. A slower earlier response must
@@ -188,7 +198,7 @@ export class TeamAccountOwner {
     if (previous !== serverUrl) {
       // Bump the connection generation first so an in-flight refresh from the old institution cannot
       // commit, then atomically swap the address and drop the old token pair.
-      this.refreshGeneration += 1
+      this.advanceConnectionGeneration()
       this.access = undefined
       this.loginAttempt += 1
       this.activeLoginAttempt = undefined
@@ -305,7 +315,7 @@ export class TeamAccountOwner {
         expiresAt: session.tokenExpiresAt,
         serverUrl: serverUrl!
       }
-      this.refreshGeneration += 1
+      this.advanceConnectionGeneration()
       generation = this.refreshGeneration
       await this.credentials.clearPreviousSelection().catch(() => undefined)
       const bootstrap = await this.bootstrapWithAuth()
@@ -336,7 +346,7 @@ export class TeamAccountOwner {
       // generation so old results cannot publish, and remove any session the callback saved.
       this.loginAttempt += 1
       this.activeLoginAttempt = undefined
-      this.refreshGeneration += 1
+      this.advanceConnectionGeneration()
       this.access = undefined
     }
     await this.oauth.cancelLogin()
@@ -372,7 +382,7 @@ export class TeamAccountOwner {
     await this.credentials.clearSession().catch(() => undefined)
     this.access = undefined
     this.refreshState = undefined
-    this.refreshGeneration += 1
+    this.advanceConnectionGeneration()
     this.loginAttempt += 1
     this.activeLoginAttempt = undefined
     await this.removeProviderRecord()
@@ -405,6 +415,76 @@ export class TeamAccountOwner {
     return this.withAuthorizedCaseRequest(signal, (serverUrl, accessToken) =>
       this.api.getCaseDownload(serverUrl, accessToken, caseId, signal)
     )
+  }
+
+  async callPoints(reference: unknown, signal?: AbortSignal): Promise<number | undefined> {
+    const { serverUrl, state } = this.view
+    if (!serverUrl || state !== 'authenticated') return undefined
+    const references: unknown[] = Array.isArray(reference) ? reference : [reference]
+    if (!references.length || references.length > MAX_TEAM_TURN_RECORDS) return undefined
+    const deploymentKey = teamUsageDeploymentKey(serverUrl)
+    const requestIds = new Set<string>()
+    for (const ref of references) {
+      if (!isTeamUsageRecordRef(ref) || !ref.startsWith(`${deploymentKey}:`)) return undefined
+      requestIds.add(ref.split(':')[1])
+    }
+    const ids = [...requestIds]
+    const cache = this.callPointsCache
+    return this.withAuthorizedCaseRequest(signal, async (url, token) => {
+      let milliPoints = 0
+      const batchSize = 8
+      for (let start = 0; start < ids.length; start += batchSize) {
+        if (this.callPointsCache !== cache || signal?.aborted) return undefined
+        const batch = await Promise.all(
+          ids
+            .slice(start, start + batchSize)
+            .map((id) => this.readCallMilliPoints(url, token, id, signal))
+        )
+        if (this.callPointsCache !== cache || signal?.aborted) return undefined
+        for (const amount of batch) {
+          if (amount === undefined) return undefined
+          milliPoints += amount
+          if (!Number.isSafeInteger(milliPoints)) return undefined
+        }
+      }
+      return milliPoints / 1000
+    })
+  }
+
+  private readCallMilliPoints(
+    serverUrl: string,
+    token: string,
+    requestId: string,
+    signal?: AbortSignal
+  ): Promise<number | undefined> {
+    const cache = this.callPointsCache
+    const cached = cache.get(requestId)
+    if (cached && cached.expiresAt > this.now()) return Promise.resolve(cached.amount)
+    cache.delete(requestId)
+
+    const inFlight = this.callPointsInFlight
+    const pending = inFlight.get(requestId)
+    // Requests from the same desktop caller and access token can share work; a 401 refresh retry
+    // must not reuse an in-flight call issued with the expired token.
+    if (pending && pending.signal === signal && pending.token === token) return pending.promise
+    const promise = this.api
+      .callMilliPoints(serverUrl, token, requestId, signal)
+      .then((amount) => {
+        if (amount !== undefined && cache === this.callPointsCache && !signal?.aborted) {
+          cache.delete(requestId)
+          cache.set(requestId, { amount, expiresAt: this.now() + CALL_POINTS_TTL_MS })
+          if (cache.size > MAX_CACHED_CALL_POINTS) {
+            const oldest = cache.keys().next().value
+            if (oldest !== undefined) cache.delete(oldest)
+          }
+        }
+        return amount
+      })
+      .finally(() => {
+        if (isCurrentInFlight(inFlight.get(requestId)?.promise, promise)) inFlight.delete(requestId)
+      })
+    inFlight.set(requestId, { token, signal, promise })
+    return promise
   }
 
   async uploadCase(input: UploadTeamCaseInput, signal?: AbortSignal): Promise<TeamCaseDetail> {
@@ -627,7 +707,7 @@ export class TeamAccountOwner {
       return Promise.resolve()
     }
     this.access = undefined
-    this.refreshGeneration += 1
+    this.advanceConnectionGeneration()
     const serverUrl = this.view.serverUrl
     this.publish({ state: 'expired', ...(serverUrl ? { serverUrl } : {}), error: { code } })
     const clear = this.credentials
@@ -810,7 +890,7 @@ export class TeamAccountOwner {
 
   private async clearInvalidSession(): Promise<void> {
     this.access = undefined
-    this.refreshGeneration += 1
+    this.advanceConnectionGeneration()
     await this.credentials.clearSession().catch(() => undefined)
   }
 
@@ -864,7 +944,24 @@ export class TeamAccountOwner {
     return { provider, ...(restoredModel ? { model: restoredModel } : {}) }
   }
 
+  private resetCallPointsCache(): void {
+    this.callPointsCache = new Map()
+    this.callPointsInFlight = new Map()
+  }
+
+  private advanceConnectionGeneration(): void {
+    this.refreshGeneration += 1
+    this.resetCallPointsCache()
+  }
+
   private publish(view: TeamView): TeamView {
+    if (
+      view.state !== this.view.state ||
+      view.serverUrl !== this.view.serverUrl ||
+      view.orgId !== this.view.orgId ||
+      view.accountId !== this.view.accountId
+    )
+      this.resetCallPointsCache()
     this.view = Object.freeze(view)
     this.onChange?.()
     return this.view

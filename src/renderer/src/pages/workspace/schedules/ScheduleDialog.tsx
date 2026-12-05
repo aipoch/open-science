@@ -13,7 +13,15 @@ import {
   SelectTrigger,
   SelectValue
 } from '@/components/ui/select'
-import { ChevronDown, Clock3, LoaderCircle, X } from 'lucide-react'
+import {
+  ChevronDown,
+  Clock3,
+  LoaderCircle,
+  Shield,
+  ShieldAlert,
+  ShieldCheck,
+  X
+} from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import * as Dialog from '@/components/ui/dialog'
 import {
@@ -25,6 +33,7 @@ import {
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { ErrorNotice } from '@/components/error-notice'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { cn } from '@/lib/utils'
 import { useSessionStore } from '@/stores/session-store'
 import {
   nextScheduleTime,
@@ -119,6 +128,124 @@ function ScheduleSelect({
       </DisabledHint>
       <SelectContent>{children}</SelectContent>
     </Select>
+  )
+}
+
+function SchedulePermissionField({
+  profile,
+  followsConversation,
+  disabled,
+  onProfileChange
+}: {
+  profile: PermissionProfileId
+  followsConversation: boolean
+  disabled: boolean
+  onProfileChange: (profile: PermissionProfileId) => void
+}): React.JSX.Element {
+  const { t } = useTranslation()
+  const descriptionId = useId()
+  const label = t('Execution permissions')
+  const options = {
+    full: {
+      label: t('Full access'),
+      description: t(
+        'Run commands, edit files, execute Notebook code, and make network requests without approval prompts.'
+      ),
+      icon: ShieldAlert,
+      color: 'text-status-warning-foreground dark:text-status-warning-dark-foreground',
+      surface:
+        'border-status-warning-foreground/20 bg-status-warning-surface/50 hover:bg-status-warning-surface/75 data-[state=open]:bg-status-warning-surface/75 dark:border-status-warning-dark-foreground/25 dark:bg-status-warning-dark-surface/30 dark:hover:bg-status-warning-dark-surface/50 dark:data-[state=open]:bg-status-warning-dark-surface/50'
+    },
+    auto: {
+      label: t('Auto'),
+      description: t(
+        'Eligible actions are allowed automatically. Actions still requiring approval are declined.'
+      ),
+      icon: ShieldCheck,
+      color: 'text-blue-600 dark:text-blue-400',
+      surface:
+        'border-blue-500/20 bg-blue-500/10 hover:bg-blue-500/15 data-[state=open]:bg-blue-500/15'
+    },
+    ask: {
+      label: t('Existing permissions only'),
+      description: t(
+        'Actions that need additional permission are declined. Task results may be incomplete.'
+      ),
+      icon: Shield,
+      color: 'text-foreground',
+      surface: ''
+    }
+  }
+  const selected = options[profile]
+  const Icon = selected.icon
+  return (
+    <div className="space-y-1.5 text-sm">
+      <div className="flex items-center justify-between gap-3">
+        <span>{label}</span>
+        {followsConversation ? (
+          <span className="text-muted-foreground">{t('Follow conversation permissions')}</span>
+        ) : (
+          <Select
+            value={profile}
+            disabled={disabled}
+            onValueChange={(value) => onProfileChange(value as PermissionProfileId)}
+          >
+            <SelectTrigger
+              aria-label={label}
+              aria-describedby={descriptionId}
+              className={cn('w-auto max-w-full', selected.color, selected.surface)}
+            >
+              <Icon className="size-4 shrink-0" aria-hidden="true" />
+              <SelectValue>{selected.label}</SelectValue>
+            </SelectTrigger>
+            <SelectContent
+              side="top"
+              align="end"
+              collisionPadding={12}
+              className="w-[min(19rem,var(--radix-select-content-available-width))]"
+            >
+              {Object.entries(options).map(([value, option]) => {
+                const OptionIcon = option.icon
+                const itemId = `${descriptionId}-${value}`
+                return (
+                  <SelectItem
+                    key={value}
+                    value={value}
+                    textValue={option.label}
+                    aria-labelledby={`${itemId}-label`}
+                    aria-describedby={`${itemId}-description`}
+                    icon={
+                      <OptionIcon
+                        className={cn('mt-0.5 size-4', option.color)}
+                        aria-hidden="true"
+                      />
+                    }
+                    className="items-start py-2 [&>span]:min-w-0"
+                  >
+                    <span id={`${itemId}-label`} className="block font-medium">
+                      {option.label}
+                    </span>
+                    <span
+                      id={`${itemId}-description`}
+                      className="mt-0.5 block text-xs leading-snug break-words text-muted-foreground"
+                    >
+                      {option.description}
+                    </span>
+                  </SelectItem>
+                )
+              })}
+            </SelectContent>
+          </Select>
+        )}
+      </div>
+      <p className="text-xs text-muted-foreground" id={descriptionId}>
+        {followsConversation
+          ? t(
+              'Runs with the selected conversation’s permissions. Actions that still require approval are declined.'
+            )
+          : selected.description}
+      </p>
+    </div>
   )
 }
 
@@ -383,7 +510,7 @@ function ScheduleEditor({
         : undefined)
   const base = initialDraft ?? task?.draft
   const [permissionProfile, setPermissionProfile] = useState<PermissionProfileId>(
-    base?.permissionProfile ?? 'ask'
+    base?.permissionProfile ?? (task ? 'ask' : 'full')
   )
   const [zone] = useState(base?.rule.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone)
   const initialAt =
@@ -1225,35 +1352,12 @@ function ScheduleEditor({
                         </span>
                       </p>
                     )}
-                    <div className="space-y-1.5 text-sm">
-                      <div className="flex items-center justify-between gap-3">
-                        <span>{t('Execution permissions')}</span>
-                        {sessionId === null ? (
-                          <ScheduleSelect
-                            compact
-                            label={t('Execution permissions')}
-                            value={permissionProfile}
-                            disabled={disabled || pending}
-                            onValueChange={(value) =>
-                              setPermissionProfile(value as PermissionProfileId)
-                            }
-                          >
-                            <SelectItem value="ask">{t('Existing permissions only')}</SelectItem>
-                            <SelectItem value="auto">{t('Auto')}</SelectItem>
-                            <SelectItem value="full">{t('Full access')}</SelectItem>
-                          </ScheduleSelect>
-                        ) : (
-                          <span className="text-muted-foreground">
-                            {t('Follow conversation permissions')}
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-muted-foreground">
-                        {t(
-                          'Runs without approval prompts. Actions requiring approval are declined.'
-                        )}
-                      </p>
-                    </div>
+                    <SchedulePermissionField
+                      profile={permissionProfile}
+                      followsConversation={sessionId !== null}
+                      disabled={disabled || pending}
+                      onProfileChange={setPermissionProfile}
+                    />
                     {(kind !== 'once' || action === 'run_script') && (
                       <details className="group/advanced">
                         <summary className="flex min-h-9 cursor-pointer list-none items-center gap-2 rounded-lg text-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
