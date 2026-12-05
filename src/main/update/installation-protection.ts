@@ -17,7 +17,6 @@ import {
 } from './installation-occupancy'
 import { UpdateLifecycleError, type UpdateRecoveryStatus } from '../../shared/update'
 import { runtimeStartupOptionsSchema, type RuntimeStartupOptions } from '../runtime-startup-options'
-import { createLogger } from '@aipoch/diagnostics/node'
 import {
   POST_UPDATE_RECLAIM_FILE,
   capturePostUpdateReclaimEntry,
