@@ -14,6 +14,7 @@ import {
 import { useVersionHistoryPages } from './use-version-history-pages'
 import { ExecutionContextDetails } from './ExecutionContextDetails'
 import { VersionHistoryLoadButton } from './VersionHistoryLoadButton'
+import { saveBrowserExport } from '@/lib/save-browser-export'
 import {
   provenanceReadFailure,
   unwrapProvenanceRead,
@@ -1725,13 +1726,14 @@ const ArtifactProvenancePanel = ({
     setExportingEnvironmentLockChecksum(lock.lockChecksum)
     setEnvironmentLockExportFailure(undefined)
     try {
-      await exportEnvironmentLock({
+      const result = await exportEnvironmentLock({
         projectId,
         appSessionId: item.sessionId,
         artifactId: item.artifactId,
         versionId: selectedVersionId,
         lockChecksum: lock.lockChecksum
       })
+      await saveBrowserExport(result)
     } catch {
       setEnvironmentLockExportFailure({
         key: provenanceKey,

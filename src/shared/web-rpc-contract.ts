@@ -38,7 +38,6 @@ export const WEB_RPC_UNAVAILABLE_CHANNELS = [
   'file:cancel-artifact-save',
   'file:save-blob',
   'file:save-managed',
-  'sessions:export-conversation',
   'sessions:inspect-diagnostics',
   'sessions:export-diagnostics',
   'sessions:cancel-diagnostics',
@@ -46,9 +45,7 @@ export const WEB_RPC_UNAVAILABLE_CHANNELS = [
   'file:save-session-artifacts',
   'file:save-project-artifacts',
   'uploads:stage-local-file',
-  'window:close',
-  'settings:list-agent-home-skills',
-  'settings:import-agent-home-skills'
+  'window:close'
 ] as const
 
 const unavailableChannels = new Set<string>(WEB_RPC_UNAVAILABLE_CHANNELS)

@@ -254,9 +254,12 @@ export class TeamAccountOwner {
     }
   }
 
-  async beginLogin(): Promise<TeamSignInChallenge> {
+  async beginLogin(openBrowser = true): Promise<TeamSignInChallenge> {
     // Register the attempt before reading the saved address: Cancel/leaving the panel may arrive
     // while that read is still pending, and it must invalidate this flow before OAuth starts.
+    if (this.activeLoginAttempt !== undefined) {
+      throw new TeamApiError('cancelled', 'Sign-in cancelled because another sign-in is pending.')
+    }
     const attempt = ++this.loginAttempt
     this.activeLoginAttempt = attempt
     let serverUrl: string | undefined
@@ -269,7 +272,7 @@ export class TeamAccountOwner {
       if (!serverUrl) {
         throw new TeamApiError('server-url-missing', 'Configure the team server address first.')
       }
-      const challenge = await this.oauth.beginLogin(serverUrl)
+      const challenge = await this.oauth.beginLogin(serverUrl, openBrowser)
       // Cancel covers the whole attempt, including the window where a fast browser callback has
       // already saved a session but openExternal has not returned yet.
       if (this.activeLoginAttempt !== attempt) {
@@ -330,17 +333,15 @@ export class TeamAccountOwner {
       await this.oauth.cancelLogin().catch(() => undefined)
       return this.view
     }
-    if (wasLoginActive) {
-      // Cancel covers the whole sign-in flow, including the window before beginLogin publishes
-      // signingIn and the catalog load after the browser callback. Advance the attempt and
-      // generation so old results cannot publish, and remove any session the callback saved.
-      this.loginAttempt += 1
-      this.activeLoginAttempt = undefined
-      this.refreshGeneration += 1
-      this.access = undefined
-    }
+    // Cancel covers the whole sign-in flow, including the window before beginLogin publishes
+    // signingIn and the catalog load after the browser callback. Advance the attempt and
+    // generation so old results cannot publish, and remove any session the callback saved.
+    this.loginAttempt += 1
+    this.activeLoginAttempt = undefined
+    this.refreshGeneration += 1
+    this.access = undefined
     await this.oauth.cancelLogin()
-    if (wasLoginActive) await this.credentials.clearSession().catch(() => undefined)
+    await this.credentials.clearSession().catch(() => undefined)
     const document = await this.credentials.readDocument()
     return this.publish({
       state: document.serverUrl ? 'signedOut' : 'unconfigured',

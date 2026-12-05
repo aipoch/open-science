@@ -93,7 +93,7 @@ import {
   type ApplicationCommandRegistrar
 } from './application-command-router'
 import type { BackgroundResultActivityOwner } from './background-result-delivery/ipc'
-import type { CallerContext } from './caller-context'
+import { requireLocalHumanCaller, type CallerContext } from './caller-context'
 import type { CliCommandOwner } from './cli-install/ipc'
 import type { GithubCommandOwner } from './github-ipc'
 import type { PdfStructureReader } from './literature/pdf-structure/reader'
@@ -989,15 +989,16 @@ const registerHostApplicationCommands = (
     })
     scope.registerGroup(hostApplicationCommandGroups[14], {
       'specialist:get-handoff-events': ({ callerContext, args }) => {
-        requireDesktopCaller(callerContext)
+        requireLocalHumanCaller(callerContext)
         return dependencies.completionHandoff.getEvents(args[0])
       },
-      'specialist:retry-handoff': ({ callerContext, args }) => {
-        requireDesktopCaller(callerContext)
-        return dependencies.completionHandoff.retry(args[0])
+      'specialist:retry-handoff': async ({ callerContext, args }) => {
+        requireLocalHumanCaller(callerContext)
+        const handoff = await dependencies.completionHandoff.retry(args[0])
+        return callerContext.surface === 'electron' ? handoff : undefined
       },
       'specialist:cancel-handoff': ({ callerContext, args }) => {
-        requireDesktopCaller(callerContext)
+        requireLocalHumanCaller(callerContext)
         return dependencies.completionHandoff.cancel(args[0])
       }
     })

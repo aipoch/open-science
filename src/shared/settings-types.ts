@@ -910,7 +910,8 @@ export type SkillDetailView = SkillView & {
 
 export type ExportSkillRequest = { id: string }
 
-export type ExportSkillResult = { saved: boolean }
+export type ExportSkillResult =
+  { saved: boolean } | { suggestedName: string; mimeType: 'application/zip'; dataBase64: string }
 
 // Resolves a renderable SKILL.md document by its canonical invocation name across every source the
 // runtime can load from: the managed Skills catalog, enabled bundled connectors (rendered on the
@@ -1336,6 +1337,8 @@ export type ConnectorTemplatePreview = {
 }
 
 export type ConnectorTemplateExportPreview = ConnectorTemplatePreview & {
+  contents?: string
+  mcpClientContents?: string
   connectorId: string
   digest?: string
   suggestedFileName?: string

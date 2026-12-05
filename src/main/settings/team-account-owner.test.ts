@@ -504,6 +504,7 @@ describe('Team account owner', () => {
     })
     const starting = owner.beginLogin().catch((error: unknown) => error)
     await vi.waitFor(() => expect(readPaused).toBe(true))
+    await expect(owner.beginLogin(false)).rejects.toMatchObject({ code: 'cancelled' })
     await owner.cancelLogin()
     releaseRead?.()
     const error = await starting

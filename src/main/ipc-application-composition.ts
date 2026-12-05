@@ -130,7 +130,7 @@ export type IpcRegistrationOptions = {
     clientId: string,
     state: import('../shared/office-preview').OfficePreviewRuntimeState
   ) => void
-  canRequestDesktopCredential?: () => boolean
+  canRequestCredential?: () => boolean
   reportMarketplaceProgress?: (
     clientId: string,
     progress: import('../shared/specialist-marketplace').MarketplaceDownloadProgress
@@ -233,7 +233,7 @@ export const createApplicationModules = async (
     systemLanguageTags,
     reportUploadProgress,
     reportOfficePreviewState,
-    canRequestDesktopCredential,
+    canRequestCredential,
     reportMarketplaceProgress,
     reportReproducibilityCheck,
     notificationDelivery,
@@ -501,7 +501,7 @@ export const createApplicationModules = async (
     modules
   })
   const connectors = await composeConnectors({
-    canRequestDesktopCredential,
+    canRequestCredential,
     ...settingsBootstrap,
     uploadRepository: uploadStorage.uploadRepository,
     managedFileVersionService: uploadStorage.managedFileVersionService,

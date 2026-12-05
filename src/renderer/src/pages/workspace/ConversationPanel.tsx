@@ -2194,7 +2194,8 @@ const ConversationPanel = ({
                     : undefined
                 }
                 handoffLifecycleSource={workspaceHandoffLifecycleClient}
-                onRetryHandoff={(request) => workspaceHandoffLifecycleClient.retry(request)}
+                onRetryHandoff={window.api?.specialist?.retryHandoff}
+                onCancelHandoff={window.api?.specialist?.cancelHandoff}
                 reportPresentationRevealing
                 turnOutcomeActions={turnOutcomeActions}
                 annotations={annotations}

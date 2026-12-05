@@ -9,6 +9,7 @@ import { createRuntimePayloadClient } from '../shared/runtime-payload-client'
 import { parseRpcJson, stringifyRpcJson } from './rpc-json'
 import {
   RUNTIME_PAYLOAD_PAGE_BYTES,
+  RUNTIME_PAYLOAD_CHANNEL_MAX_BYTES,
   runtimePayloadDescriptorSchema,
   type RuntimePayloadRequest
 } from '../shared/runtime-payload-transfer'
@@ -90,43 +91,46 @@ function caller(
   }
 }
 
-it('keeps one immutable snapshot and reconstructs all Unicode bytes in order', async () => {
-  const client = caller()
-  const result = { text: '科学\u0000😀'.repeat(600_000), revision: 12 }
-  client.dispatch.mockResolvedValue(result)
-  const descriptor = runtimePayloadDescriptorSchema.parse(await client.invoke('sessions:load-one'))
-  const expected = JSON.stringify(result)
-  result.text = 'new revision'
-  const parts: Buffer[] = []
-  let offset = 0
-  while (offset < descriptor.$payload.byteLength) {
-    const page = (await client.invoke('sessions:load-one', [], {
-      kind: 'read',
-      snapshotId: descriptor.$payload.snapshotId,
-      offset
-    })) as { data: string; nextOffset: number; offset: number }
-    const bytes = Buffer.from(page.data, 'base64')
-    expect(bytes.length).toBeLessThanOrEqual(1024 * 1024)
-    expect(page.offset).toBe(offset)
-    expect(page.nextOffset).toBe(offset + bytes.length)
-    offset = page.nextOffset
-    parts.push(bytes)
+it.each(['sessions:load-one', 'specialist:export-save'])(
+  'reconstructs an immutable %s result across page boundaries',
+  async (channel) => {
+    const client = caller()
+    const result = { text: '科学\u0000😀'.repeat(600_000), revision: 12 }
+    client.dispatch.mockResolvedValue(result)
+    const descriptor = runtimePayloadDescriptorSchema.parse(await client.invoke(channel))
+    const expected = JSON.stringify(result)
+    result.text = 'new revision'
+    const parts: Buffer[] = []
+    let offset = 0
+    while (offset < descriptor.$payload.byteLength) {
+      const page = (await client.invoke(channel, [], {
+        kind: 'read',
+        snapshotId: descriptor.$payload.snapshotId,
+        offset
+      })) as { data: string; nextOffset: number; offset: number }
+      const bytes = Buffer.from(page.data, 'base64')
+      expect(bytes.length).toBeLessThanOrEqual(1024 * 1024)
+      expect(page.offset).toBe(offset)
+      expect(page.nextOffset).toBe(offset + bytes.length)
+      offset = page.nextOffset
+      parts.push(bytes)
+    }
+    expect(Buffer.concat(parts).toString()).toBe(expected)
+    expect(client.dispatch).toHaveBeenCalledOnce()
+    const [directory] = await readdir(root)
+    if (process.platform !== 'win32') {
+      expect((await stat(join(root, directory))).mode & 0o777).toBe(0o700)
+      expect((await stat(join(root, directory, descriptor.$payload.snapshotId))).mode & 0o777).toBe(
+        0o600
+      )
+    }
+    await client.invoke(channel, [], {
+      kind: 'release',
+      snapshotId: descriptor.$payload.snapshotId
+    })
+    expect(await readdir(root)).toEqual([])
   }
-  expect(Buffer.concat(parts).toString()).toBe(expected)
-  expect(client.dispatch).toHaveBeenCalledOnce()
-  const [directory] = await readdir(root)
-  if (process.platform !== 'win32') {
-    expect((await stat(join(root, directory))).mode & 0o777).toBe(0o700)
-    expect((await stat(join(root, directory, descriptor.$payload.snapshotId))).mode & 0o777).toBe(
-      0o600
-    )
-  }
-  await client.invoke('sessions:load-one', [], {
-    kind: 'release',
-    snapshotId: descriptor.$payload.snapshotId
-  })
-  expect(await readdir(root)).toEqual([])
-})
+)
 
 it('does not invoke a mutation until an upload is complete and committed once', async () => {
   const client = caller()
@@ -161,6 +165,18 @@ it('rejects incomplete uploads and never invokes or leaves their temporary files
     client.invoke('sessions:save-session', [], { kind: 'commit', snapshotId: $payload.snapshotId })
   ).rejects.toThrow('incomplete')
   expect(client.dispatch).not.toHaveBeenCalled()
+  expect(await readdir(root)).toEqual([])
+})
+
+it('rejects Environment lock uploads above their channel budget before allocating temp files', async () => {
+  const client = caller()
+  const maximum = RUNTIME_PAYLOAD_CHANNEL_MAX_BYTES.get('artifacts:import-environment-lock')!
+  await expect(
+    client.invoke('artifacts:import-environment-lock', [], {
+      kind: 'upload',
+      byteLength: maximum + 1
+    })
+  ).rejects.toThrow('Payload upload exceeds the byte budget.')
   expect(await readdir(root)).toEqual([])
 })
 

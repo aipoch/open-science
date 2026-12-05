@@ -222,10 +222,14 @@ describe('MarketplaceService', () => {
       }
     })
 
-    const inspected = await service.inspectGitHubSource({
-      repositoryUrl: 'https://github.com/example/marketplace/tree/main'
-    })
-    await service.addSource({ candidateToken: inspected.candidateToken })
+    const inspected = await service.inspectGitHubSource(
+      { repositoryUrl: 'https://github.com/example/marketplace/tree/main' },
+      17
+    )
+    expect((await repository.getAll()).sources).toHaveLength(0)
+    const confirmation = { candidateToken: inspected.candidateToken }
+    await expect(service.addSource(confirmation, 18)).rejects.toThrow('review expired')
+    await service.addSource(confirmation, 17)
     const listed = await service.list()
     expect(listed.specialists).toMatchObject([
       { id: 'example-specialist', author: 'Example Author' }

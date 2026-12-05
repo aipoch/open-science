@@ -224,6 +224,7 @@ import type {
   CustomServerRuntimeProjectionProvider,
   DeviceCredentialConsumerMutation
 } from './connector-settings'
+import type { ConnectorTemplateExport } from './connector-template'
 import { ConnectorSettingsModule, type CustomServerSecurityChangeGuard } from './connector-settings'
 import { getCredentialStore } from './credential-store-mode'
 import { isCredentialStorageAvailable, isEncryptionAvailable } from './crypto'
@@ -1996,8 +1997,8 @@ class SettingsService {
     return this.team.check(request)
   }
 
-  beginTeamLogin(): Promise<TeamSignInChallenge> {
-    return this.team.beginLogin()
+  beginTeamLogin(openBrowser = true): Promise<TeamSignInChallenge> {
+    return this.team.beginLogin(openBrowser)
   }
 
   waitTeamLogin(): Promise<TeamView> {
@@ -2175,13 +2176,11 @@ class SettingsService {
   }
 
   async previewCustomServerTemplateExport(id: string): Promise<ConnectorTemplateExportPreview> {
-    return (await this.connectors.buildCustomServerTemplateExport(id)).preview
+    const { preview, contents, mcpClientContents } = await this.buildCustomServerTemplateExport(id)
+    return { ...preview, contents, mcpClientContents }
   }
 
-  async buildCustomServerTemplateExport(id: string): Promise<{
-    preview: ConnectorTemplateExportPreview
-    contents?: string
-  }> {
+  async buildCustomServerTemplateExport(id: string): Promise<ConnectorTemplateExport> {
     return this.connectors.buildCustomServerTemplateExport(id)
   }
 

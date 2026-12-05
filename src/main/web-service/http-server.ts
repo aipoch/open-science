@@ -151,11 +151,16 @@ async function isReadableSessionPackage(path: string): Promise<boolean> {
 
 // Remote Browser access is an application session, not authority over native host lifecycle and
 // shell integration. The catalog keeps that authority decision aligned with renderer installation.
+const remoteEventChannels = new Set(
+  RENDERER_CONTRACT_CATALOG.flatMap(({ channel, surfaceInstallation }) =>
+    channel && surfaceInstallation.remoteWeb === 'web-event' ? [channel] : []
+  )
+)
 export const REMOTE_LOCAL_ONLY_RPC_CHANNELS = new Set(
   RENDERER_CONTRACT_CATALOG.flatMap(({ channel, surfaceInstallation }) =>
     channel !== null &&
     surfaceInstallation.localWeb === 'web-rpc' &&
-    surfaceInstallation.remoteWeb === 'rejecting-stub'
+    surfaceInstallation.remoteWeb !== 'web-rpc'
       ? [channel]
       : []
   )
@@ -2490,6 +2495,7 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
   const livenessSockets = new Set<WebSocket>()
   const awaitingPong = new WeakSet<WebSocket>()
   const internalEventStream = new InternalWebEventStream()
+  const remoteEventStream = new InternalWebEventStream()
   const publicTaskEventStream = new PublicTaskEventStream()
   // A current remote authorization grants replay only from the first sequence that principal saw.
   // Local Web clients keep the process-wide cursor so remote lifecycle changes never reload them.
@@ -2509,7 +2515,7 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
     const existing = remoteReplayFloors.get(principalId)
     if (existing) return existing
     const created = {
-      internalAfter: internalEventStream.cursor().latestSequence,
+      internalAfter: remoteEventStream.cursor().latestSequence,
       publicTaskAfter: publicTaskEventStream.cursor().latestSequence
     }
     remoteReplayFloors.set(principalId, created)
@@ -2739,7 +2745,7 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
           rpcProtocolVersion: WEB_RPC_PROTOCOL_VERSION,
           rpcCapabilities: auth.ok ? WEB_RPC_CAPABILITIES : [RUNTIME_PAYLOAD_CAPABILITY],
           rpcChannels,
-          eventStream: internalEventStream.cursor(),
+          eventStream: (auth.ok ? internalEventStream : remoteEventStream).cursor(),
           restrictedRpcChannels
         })
         return
@@ -3225,6 +3231,7 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
         }
       }
     } else {
+      const stream = externalAuthorization ? remoteEventStream : internalEventStream
       const requestedProtocol = url.searchParams.get('eventProtocol')
       // A page loaded before this server upgrade has no cursor query. Keep it live-only until its
       // next reload instead of breaking an already-open Web surface.
@@ -3236,7 +3243,7 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
           socket,
           JSON.stringify({
             kind: 'resync-required',
-            ...internalEventStream.cursor(),
+            ...stream.cursor(),
             reason: 'stream-changed'
           })
         )
@@ -3247,16 +3254,17 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
         const streamId = url.searchParams.get('stream') ?? ''
         const afterValue = url.searchParams.get('after')
         const after = afterValue === null ? Number.NaN : Number(afterValue)
-        for (const message of internalEventStream.resume(
-          { streamId, after },
-          replayFloor?.internalAfter
-        )) {
+        for (const message of stream.resume({ streamId, after }, replayFloor?.internalAfter)) {
           if (!sendCurrentWebSocketMessage(socket, message)) break
         }
       }
-      if (url.searchParams.get('liveness') !== '1') {
-        releaseApprovalPresence = options.permissionApprovalPresence?.acquire()
-      }
+      const permissions = !livenessSockets.has(socket)
+      const localCredentials = !externalAuthorization && url.searchParams.get('credentials') === '1'
+      if (permissions || localCredentials)
+        releaseApprovalPresence = options.permissionApprovalPresence?.acquire(
+          permissions,
+          localCredentials
+        )
     }
     if (socket.readyState === WebSocket.OPEN) sockets.add(socket)
   })
@@ -3267,6 +3275,9 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
       options.tasks?.resolveActiveRun?.(sessionId, promptMessageId)
     ).map((projection) => publicTaskEventStream.publish(projection))
     const replayInternalMessage = projection ? internalEventStream.publish(projection) : undefined
+    const remoteProjection =
+      projection && remoteEventChannels.has(projection.channel) ? projection : undefined
+    const remoteReplay = remoteProjection ? remoteEventStream.publish(remoteProjection) : undefined
     // Legacy sockets cannot hydrate invalidations. Encode their live-only message on demand.
     let legacyInternalMessage: string | null | undefined
     for (const socket of sockets) {
@@ -3275,8 +3286,9 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
           if (!sendCurrentWebSocketMessage(socket, publicMessage)) break
         }
       } else if (internalEventSockets.get(socket) === 'replay') {
-        if (replayInternalMessage) sendCurrentWebSocketMessage(socket, replayInternalMessage)
-      } else if (projection) {
+        const message = externalSockets.has(socket) ? remoteReplay : replayInternalMessage
+        if (message) sendCurrentWebSocketMessage(socket, message)
+      } else if (projection && (!externalSockets.has(socket) || remoteProjection)) {
         if (legacyInternalMessage === undefined) {
           legacyInternalMessage =
             projectSessionEventPayload(projection) === projection.payload
@@ -3327,6 +3339,7 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
       type: 'connection.heartbeat',
       data: { timestamp: Date.now() }
     })
+    const remoteHeartbeat = remoteEventStream.heartbeat()
     const internalHeartbeat = internalEventStream.heartbeat()
     for (const socket of livenessSockets) {
       if (socket.readyState !== WebSocket.OPEN) continue
@@ -3339,7 +3352,10 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
       socket.ping()
       if (publicEventSockets.has(socket)) sendCurrentWebSocketMessage(socket, publicHeartbeat)
       else if (internalEventSockets.has(socket)) {
-        sendCurrentWebSocketMessage(socket, internalHeartbeat)
+        sendCurrentWebSocketMessage(
+          socket,
+          externalSockets.has(socket) ? remoteHeartbeat : internalHeartbeat
+        )
       }
     }
   }, options.eventHeartbeatIntervalMs ?? DEFAULT_EVENT_HEARTBEAT_INTERVAL_MS)

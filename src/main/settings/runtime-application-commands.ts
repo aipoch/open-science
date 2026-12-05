@@ -414,7 +414,9 @@ const registerRuntimeSettingsApplicationCommands = (
       },
       'settings:lab-begin-login': ({ callerContext }) => {
         requireLocalCaller(callerContext, 'settings:lab-begin-login')
-        return dependencies.snapshotCommits.projectAfter(dependencies.team.beginTeamLogin())
+        return dependencies.snapshotCommits.projectAfter(
+          dependencies.team.beginTeamLogin(callerContext.surface !== 'web')
+        )
       },
       'settings:lab-wait-login': ({ callerContext }) => {
         requireLocalCaller(callerContext, 'settings:lab-wait-login')

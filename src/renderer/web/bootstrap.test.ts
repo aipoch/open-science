@@ -14,7 +14,7 @@ import {
   WEB_EVENT_CONSUMERS_READY_EVENT,
   WEB_EVENTS_OPEN_EVENT
 } from '../../shared/web-event-connection'
-import type { SaveManagedFileRequest } from '../../shared/file-save'
+import type { BrowserSaveManagedFileRequest } from './download-destination'
 
 const themeMocks = vi.hoisted(() => ({
   applyTheme: vi.fn(),
@@ -69,8 +69,13 @@ type WebApi = {
     | 'cancelPackage',
     (request: unknown) => Promise<unknown>
   >
-  settings: Record<
-    'installClaude' | 'installCodeBuddy' | 'installCodex' | 'installOpencode' | 'testImageModel',
+  settings: { labWaitLogin: () => Promise<unknown> } & Record<
+    | 'installClaude'
+    | 'codeBuddyAccount'
+    | 'installCodeBuddy'
+    | 'installCodex'
+    | 'installOpencode'
+    | 'testImageModel',
     (request: unknown) => Promise<unknown>
   >
   notebook: {
@@ -80,7 +85,7 @@ type WebApi = {
     create: (request: unknown) => Promise<unknown>
     onCreated: (listener: (payload: unknown) => void) => () => void
   }
-  saveManagedFile: (request: SaveManagedFileRequest) => Promise<{ saved: boolean }>
+  saveManagedFile: (request: BrowserSaveManagedFileRequest) => Promise<{ saved: boolean }>
 }
 
 const chunkOperations = [
@@ -782,96 +787,115 @@ describe('Web bootstrap event connection', () => {
     await expect(request).resolves.toMatchObject({ id: 'project-1' })
   })
 
-  it('streams a managed file to the browser-selected destination without buffering a Blob', async () => {
-    const savedBytes: number[] = []
-    const createWritable = vi.fn().mockResolvedValue(
-      new WritableStream<Uint8Array>({
-        write: (chunk) => {
-          savedBytes.push(...chunk)
+  it.each([false, true])(
+    'streams to the selected file and releases it (cancel during write: %s)',
+    async (cancel) => {
+      const controller = new AbortController()
+      const abort = vi.fn()
+      const close = vi.fn()
+      const savedBytes: number[] = []
+      const createWritable = vi.fn().mockResolvedValue(
+        new WritableStream<Uint8Array>({
+          abort,
+          close,
+          write: (chunk) => {
+            savedBytes.push(...chunk)
+            if (cancel) controller.abort()
+          }
+        })
+      )
+      const showSaveFilePicker = vi.fn().mockResolvedValue({ createWritable })
+      vi.stubGlobal('showSaveFilePicker', showSaveFilePicker)
+      const resourceResponse = new Response(
+        new ReadableStream({
+          start(stream) {
+            stream.enqueue(new Uint8Array([1, 2, 3]))
+            if (!cancel) stream.close()
+          }
+        })
+      )
+      const blob = vi.spyOn(resourceResponse, 'blob')
+      let released = false
+      let acquireRequest: unknown
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input)
+          if (url === '/api/bootstrap') {
+            return new Response(JSON.stringify(bootstrapPayload), {
+              status: 200,
+              headers: { 'content-type': 'application/json' }
+            })
+          }
+          if (url === '/rpc/preview-resources%3Aacquire') {
+            acquireRequest = JSON.parse(String(init?.body))
+            return new Response(
+              JSON.stringify({
+                protocolVersion: WEB_RPC_PROTOCOL_VERSION,
+                ok: true,
+                result: { id: 'resource-1', url: '/preview/resource-1', size: 3 }
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } }
+            )
+          }
+          if (url === '/preview/resource-1') return resourceResponse
+          if (url === '/rpc/preview-resources%3Arelease') {
+            released = true
+            return new Response(
+              JSON.stringify({
+                protocolVersion: WEB_RPC_PROTOCOL_VERSION,
+                ok: true,
+                result: null
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } }
+            )
+          }
+          throw new Error(`Unexpected fetch: ${url}`)
+        })
+      )
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+      vi.stubGlobal(
+        'URL',
+        class extends URL {
+          static createObjectURL = vi.fn(() => 'blob:test')
+          static revokeObjectURL = vi.fn()
         }
-      })
-    )
-    const showSaveFilePicker = vi.fn().mockResolvedValue({ createWritable })
-    vi.stubGlobal('showSaveFilePicker', showSaveFilePicker)
-    const resourceResponse = new Response(new Uint8Array([1, 2, 3]))
-    const blob = vi.spyOn(resourceResponse, 'blob')
-    let released = false
-    let acquireRequest: unknown
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input)
-        if (url === '/api/bootstrap') {
-          return new Response(JSON.stringify(bootstrapPayload), {
-            status: 200,
-            headers: { 'content-type': 'application/json' }
-          })
-        }
-        if (url === '/rpc/preview-resources%3Aacquire') {
-          acquireRequest = JSON.parse(String(init?.body))
-          return new Response(
-            JSON.stringify({
-              protocolVersion: WEB_RPC_PROTOCOL_VERSION,
-              ok: true,
-              result: { id: 'resource-1', url: '/preview/resource-1', size: 3 }
-            }),
-            { status: 200, headers: { 'content-type': 'application/json' } }
-          )
-        }
-        if (url === '/preview/resource-1') return resourceResponse
-        if (url === '/rpc/preview-resources%3Arelease') {
-          released = true
-          return new Response(
-            JSON.stringify({
-              protocolVersion: WEB_RPC_PROTOCOL_VERSION,
-              ok: true,
-              result: null
-            }),
-            { status: 200, headers: { 'content-type': 'application/json' } }
-          )
-        }
-        throw new Error(`Unexpected fetch: ${url}`)
-      })
-    )
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
-    vi.stubGlobal(
-      'URL',
-      class extends URL {
-        static createObjectURL = vi.fn(() => 'blob:test')
-        static revokeObjectURL = vi.fn()
-      }
-    )
+      )
 
-    const api = await loadBootstrap()
-    await expect(
-      api.saveManagedFile({
-        source: 'artifact',
-        projectId: 'project-1',
-        fileId: 'artifact-1',
-        versionId: 'version-3',
-        path: 'artifact-version:project-1/session-1/artifact-1/version-3',
-        suggestedName: 'report.bin'
-      } as SaveManagedFileRequest)
-    ).resolves.toEqual({ saved: true })
-
-    expect(showSaveFilePicker).toHaveBeenCalledWith({ suggestedName: 'report.bin' })
-    expect(createWritable).toHaveBeenCalledOnce()
-    expect(blob).not.toHaveBeenCalled()
-    expect(savedBytes).toEqual([1, 2, 3])
-    expect(acquireRequest).toEqual({
-      protocolVersion: WEB_RPC_PROTOCOL_VERSION,
-      args: [
-        {
+      const api = await loadBootstrap()
+      await expect(
+        api.saveManagedFile({
           source: 'artifact',
           projectId: 'project-1',
           fileId: 'artifact-1',
           versionId: 'version-3',
-          purpose: 'download'
-        }
-      ]
-    })
-    expect(released).toBe(true)
-  })
+          path: 'artifact-version:project-1/session-1/artifact-1/version-3',
+          suggestedName: 'report.bin',
+          signal: controller.signal
+        } as BrowserSaveManagedFileRequest)
+      ).resolves.toEqual({ saved: !cancel })
+      expect(abort).toHaveBeenCalledTimes(cancel ? 1 : 0)
+      expect(close).toHaveBeenCalledTimes(cancel ? 0 : 1)
+
+      expect(showSaveFilePicker).toHaveBeenCalledWith({ suggestedName: 'report.bin' })
+      expect(createWritable).toHaveBeenCalledOnce()
+      expect(blob).not.toHaveBeenCalled()
+      expect(savedBytes).toEqual([1, 2, 3])
+      expect(acquireRequest).toEqual({
+        protocolVersion: WEB_RPC_PROTOCOL_VERSION,
+        args: [
+          {
+            source: 'artifact',
+            projectId: 'project-1',
+            fileId: 'artifact-1',
+            versionId: 'version-3',
+            purpose: 'download'
+          }
+        ]
+      })
+      expect(released).toBe(true)
+    }
+  )
 
   it('rejects an oversized managed file before Blob fallback fetch and releases it', async () => {
     const previewFetch = vi.fn()
@@ -941,90 +965,100 @@ describe('Web bootstrap event connection', () => {
     expect(released).toBe(true)
   })
 
-  it('settles a stalled managed download and releases its acquired resource', async () => {
-    let downloadSignal: AbortSignal | undefined
-    let released = false
-    vi.stubGlobal(
-      'fetch',
-      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input)
-        if (url === '/api/bootstrap') {
-          return Promise.resolve(
-            new Response(JSON.stringify(bootstrapPayload), {
-              status: 200,
-              headers: { 'content-type': 'application/json' }
-            })
-          )
-        }
-        if (url === '/rpc/preview-resources%3Aacquire') {
-          return Promise.resolve(
-            new Response(
-              JSON.stringify({
-                protocolVersion: WEB_RPC_PROTOCOL_VERSION,
-                ok: true,
-                result: { id: 'resource-1', url: '/preview/resource-1' }
-              }),
-              { status: 200, headers: { 'content-type': 'application/json' } }
-            )
-          )
-        }
-        if (url === '/preview/resource-1') {
-          downloadSignal = init?.signal ?? undefined
-          return Promise.resolve({
-            ok: true,
-            blob: () =>
-              new Promise<Blob>((_resolve, reject) => {
-                downloadSignal?.addEventListener(
-                  'abort',
-                  () =>
-                    reject(
-                      downloadSignal?.reason ?? new DOMException('Download aborted', 'AbortError')
-                    ),
-                  { once: true }
-                )
+  it.each(['user', 'timeout'])(
+    'releases a stalled managed download on %s cancellation',
+    async (cause) => {
+      const controller = new AbortController()
+      let downloadSignal: AbortSignal | undefined
+      let released = false
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input)
+          if (url === '/api/bootstrap') {
+            return Promise.resolve(
+              new Response(JSON.stringify(bootstrapPayload), {
+                status: 200,
+                headers: { 'content-type': 'application/json' }
               })
-          } as Response)
-        }
-        if (url === '/rpc/preview-resources%3Arelease') {
-          released = true
-          return Promise.resolve(
-            new Response(
-              JSON.stringify({
-                protocolVersion: WEB_RPC_PROTOCOL_VERSION,
-                ok: true,
-                result: null
-              }),
-              { status: 200, headers: { 'content-type': 'application/json' } }
             )
-          )
-        }
-        throw new Error(`Unexpected fetch: ${url}`)
-      })
-    )
-
-    const api = await loadBootstrap()
-    const request = api.saveManagedFile({
-      source: 'artifact',
-      projectId: 'project-1',
-      fileId: 'artifact-1',
-      suggestedName: 'report.pdf'
-    })
-    const outcome = Promise.race([
-      request.then(
-        () => 'resolved' as const,
-        () => 'rejected' as const
-      ),
-      new Promise<'still-pending'>((resolve) =>
-        window.setTimeout(() => resolve('still-pending'), 300_001)
+          }
+          if (url === '/rpc/preview-resources%3Aacquire') {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  protocolVersion: WEB_RPC_PROTOCOL_VERSION,
+                  ok: true,
+                  result: { id: 'resource-1', url: '/preview/resource-1' }
+                }),
+                { status: 200, headers: { 'content-type': 'application/json' } }
+              )
+            )
+          }
+          if (url === '/preview/resource-1') {
+            downloadSignal = init?.signal ?? undefined
+            return Promise.resolve({
+              ok: true,
+              blob: () =>
+                new Promise<Blob>((_resolve, reject) => {
+                  downloadSignal?.addEventListener(
+                    'abort',
+                    () =>
+                      reject(
+                        downloadSignal?.reason ?? new DOMException('Download aborted', 'AbortError')
+                      ),
+                    { once: true }
+                  )
+                })
+            } as Response)
+          }
+          if (url === '/rpc/preview-resources%3Arelease') {
+            released = true
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  protocolVersion: WEB_RPC_PROTOCOL_VERSION,
+                  ok: true,
+                  result: null
+                }),
+                { status: 200, headers: { 'content-type': 'application/json' } }
+              )
+            )
+          }
+          throw new Error(`Unexpected fetch: ${url}`)
+        })
       )
-    ])
 
-    await vi.advanceTimersByTimeAsync(300_001)
+      const api = await loadBootstrap()
+      const request = api.saveManagedFile({
+        signal: controller.signal,
+        source: 'artifact',
+        projectId: 'project-1',
+        fileId: 'artifact-1',
+        suggestedName: 'report.pdf'
+      })
+      const outcome = Promise.race([
+        request.then(
+          () => 'resolved' as const,
+          () => 'rejected' as const
+        ),
+        new Promise<'still-pending'>((resolve) =>
+          window.setTimeout(() => resolve('still-pending'), 300_001)
+        )
+      ])
 
-    await expect(outcome).resolves.toBe('rejected')
-    expect(downloadSignal?.aborted).toBe(true)
-    expect(released).toBe(true)
-  })
+      if (cause === 'user') {
+        await vi.waitFor(() => expect(downloadSignal).toBeDefined())
+        controller.abort()
+        await expect(request).resolves.toEqual({ saved: false })
+      } else {
+        await vi.advanceTimersByTimeAsync(300_001)
+        await expect(outcome).resolves.toBe('rejected')
+      }
+      expect(downloadSignal?.aborted).toBe(true)
+      expect(released).toBe(true)
+    }
+  )
 
   it('waits for renderer consumers before opening the event stream', async () => {
     const bootstrapImport = import('./bootstrap')
@@ -1048,6 +1082,19 @@ describe('Web bootstrap event connection', () => {
       after: '0',
       liveness: '1'
     })
+  })
+
+  it('advertises credential prompts on the interactive socket when local Web can answer them', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(
+      Response.json({
+        ...bootstrapPayload,
+        rpcChannels: ['connectors:credential-respond']
+      })
+    )
+    await loadBootstrap()
+    const params = new URL(FakeWebSocket.instances[0].url).searchParams
+    expect(params.get('liveness')).toBe('1')
+    expect(params.get('credentials')).toBe('1')
   })
 
   it('reconnects with exponential backoff after consecutive closes', async () => {
@@ -1480,14 +1527,17 @@ describe('Web bootstrap event connection', () => {
 })
 
 describe('Web reliability regressions', () => {
+  const installed = { installId: 'install-1', ok: true }
   it.each([
-    ['installClaude', 'settings:install-claude'],
-    ['installCodeBuddy', 'settings:install-codebuddy'],
-    ['installCodex', 'settings:install-codex'],
-    ['installOpencode', 'settings:install-opencode']
+    ['installClaude', 'settings:install-claude', installed],
+    ['installCodeBuddy', 'settings:install-codebuddy', installed],
+    ['codeBuddyAccount', 'settings:codebuddy-account', { ok: true, category: 'ok' }],
+    ['labWaitLogin', 'settings:lab-wait-login', { state: 'authenticated' }],
+    ['installCodex', 'settings:install-codex', installed],
+    ['installOpencode', 'settings:install-opencode', installed]
   ] as const)(
     'W02 keeps healthy long %s pending until its business result arrives',
-    async (method, channel) => {
+    async (method, channel, businessResult) => {
       let backendCompleted = false
       let outcome: unknown = 'pending'
       vi.stubGlobal(
@@ -1506,7 +1556,7 @@ describe('Web reliability regressions', () => {
           if (String(input) !== `/rpc/${encodeURIComponent(channel)}`)
             throw new Error(String(input))
           return new Promise<Response>((resolve, reject) => {
-            // Transport abort does not cancel the real installer owner.
+            // Transport abort does not cancel the backend operation.
             window.setTimeout(() => {
               backendCompleted = true
               resolve(
@@ -1514,7 +1564,7 @@ describe('Web reliability regressions', () => {
                   JSON.stringify({
                     protocolVersion: WEB_RPC_PROTOCOL_VERSION,
                     ok: true,
-                    result: { installId: 'install-1', ok: true }
+                    result: businessResult
                   })
                 )
               )
@@ -1529,7 +1579,13 @@ describe('Web reliability regressions', () => {
       const socket = FakeWebSocket.instances[0]
       socket.emit('open')
       socket.emit('message', { data: readyFrame(0) })
-      const request = api.settings[method]({ source: 'managed' }).then(
+      const operation =
+        method === 'codeBuddyAccount'
+          ? api.settings.codeBuddyAccount({ site: 'internal', action: 'login' })
+          : method === 'labWaitLogin'
+            ? api.settings.labWaitLogin()
+            : api.settings[method]({ source: 'managed' })
+      const request = operation.then(
         (result) => {
           outcome = result
         },
@@ -1547,7 +1603,7 @@ describe('Web reliability regressions', () => {
       expect(socket.closed).toBe(false)
       expect(backendCompleted).toBe(true)
       expect(beforeCompletion).toBe('pending')
-      expect(outcome).toEqual({ installId: 'install-1', ok: true })
+      expect(outcome).toEqual(businessResult)
     }
   )
 
