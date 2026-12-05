@@ -107,6 +107,11 @@ describe('desktop packaging preparation', () => {
       const stat = { isDirectory: () => false } as ReturnType<typeof statSync>
       for (const name of platformBackendOnlyElectronDependencies('darwin', 'x64'))
         expect(filter(join(repoRoot, 'node_modules', name, 'package.json'), stat)).toBe(!pruned)
+      for (const name of ['lottie-web', 'playwright-core']) {
+        expect(filter(join(repoRoot, 'node_modules', name, 'package.json'), stat)).toBe(
+          platform !== 'win32' || arch !== 'x64'
+        )
+      }
       expect(filter(join(repoRoot, 'node_modules/@babel/runtime/package.json'), stat)).toBe(true)
       expect(filter(join(repoRoot, 'docs/internal/local-plan.md'), stat)).toBe(false)
       expect(calls).toEqual(
