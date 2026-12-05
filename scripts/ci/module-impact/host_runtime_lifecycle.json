@@ -928,5 +928,6 @@
     ]
   },
   "capabilityOverlays": ["e2e_regressions", "e2e_delegation", "windows_sensitive"],
-  "fallbackCapability": "main_runtime"
+  "fallbackCapability": "main_runtime",
+  "fullTestReason": "Owned temporary directory cleanup adds filesystem ownership and recovery behavior beyond the reviewed runtime lifecycle sources; retain full CI validation until the trusted lifecycle boundary is reclassified."
 }

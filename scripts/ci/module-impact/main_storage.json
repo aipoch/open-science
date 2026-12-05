@@ -713,5 +713,6 @@
     ]
   },
   "capabilityOverlays": ["e2e_regressions", "e2e_delegation", "windows_sensitive"],
-  "fallbackCapability": "main_runtime"
+  "fallbackCapability": "main_runtime",
+  "fullTestReason": "Notebook cache maintenance adds a native directory-cleanup boundary beyond the reviewed storage sources; retain full CI validation until the trusted storage boundary is reclassified."
 }
