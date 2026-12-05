@@ -285,6 +285,10 @@ export function createDesktopDependencyFilter(manifest) {
     'fast-uri@3.1.9': /^(?:\.github\/|benchmark\/|\.gitattributes$|eslint\.config\.js$)/,
     'is-url@1.2.4': /^\.travis\.yml$/,
     'json-schema-traverse@1.0.0': /^(?:\.github\/|spec\/|\.eslintrc\.yml$)/,
+    // Onboarding imports the default player. Keep its entry and omit alternate builds.
+    'lottie-web@5.13.0': /^build\/player\/(?!lottie\.js$).*\.js$/,
+    // The film scene renderer imports the Node ESM parser.
+    'marked@17.0.6': /^lib\/marked\.umd\.js(?:\.map)?$/,
     'papaparse@5.7.0': /^(?:\.github\/|player\/|\.eslintrc\.js$|bower\.json$|Gruntfile\.js$)/,
     'tesseract.js@6.0.1':
       /^(?:dist\/[^/]+\.js(?:\.map)?$|docs\/|scripts\/|src\/worker(?:-script)?\/browser\/|karma\.conf\.js$)/,
