@@ -19,7 +19,6 @@
       "src/main/host-layer-dependencies.architecture.test.ts"
     ],
     "consumer": [
-      "src/main/update/post-update-reclamation.test.ts",
       "src/main/application-command-wiring.test.ts",
       "src/main/composition/project-lifecycle.test.ts",
       "src/main/acp/application-commands.test.ts",
