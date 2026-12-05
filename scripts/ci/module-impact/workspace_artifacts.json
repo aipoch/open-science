@@ -235,5 +235,6 @@
     ]
   },
   "capabilityOverlays": [],
-  "fallbackCapability": "renderer_view"
+  "fallbackCapability": "renderer_view",
+  "fullTestReason": "Browser ZIP export adds a project archive writer beyond the reviewed workspace artifact sources. Run full CI until the expanded boundary is reclassified."
 }

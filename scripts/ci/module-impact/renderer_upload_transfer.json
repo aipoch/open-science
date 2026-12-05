@@ -75,5 +75,6 @@
     ]
   },
   "capabilityOverlays": [],
-  "fallbackCapability": "renderer_view"
+  "fallbackCapability": "renderer_view",
+  "fullTestReason": "Browser file destinations and download adapters extend the reviewed upload-only boundary. Run full CI until the transfer boundary is reclassified."
 }
