@@ -300,11 +300,17 @@ const installNotebookApplicationCommands = (
         dependencies.workflows.cancelBackgroundRun(invocation.args[0]),
       'notebook:export-ipynb': (invocation) => {
         assertLocalCaller(invocation.callerContext, notebookExportIpynbCommand.name)
-        return dependencies.workflows.exportIpynb(invocation.args[0])
+        return dependencies.workflows.exportIpynb({
+          ...invocation.args[0],
+          browserDownload: invocation.callerContext.surface === 'web'
+        })
       },
       'notebook:export-ipynb-all': (invocation) => {
         assertLocalCaller(invocation.callerContext, notebookExportIpynbAllCommand.name)
-        return dependencies.workflows.exportIpynbAll(invocation.args[0])
+        return dependencies.workflows.exportIpynbAll({
+          ...invocation.args[0],
+          browserDownload: invocation.callerContext.surface === 'web'
+        })
       },
       'notebook:restart': (invocation) => dependencies.workflows.restart(invocation.args[0]),
       'notebook:shutdown': (invocation) => dependencies.workflows.shutdown(invocation.args[0]),

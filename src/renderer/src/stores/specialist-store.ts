@@ -19,6 +19,7 @@ import type {
   SpecialistDeleteResult,
   SpecialistPackageInstallRequest
 } from '@aipoch/specialists'
+import { saveBrowserExport } from '@/lib/save-browser-export'
 import type { SpecialistExportSaveResult } from '../../../shared/specialist'
 
 // Draft key for the create-specialist form; edit drafts are keyed by specialist id.
@@ -318,11 +319,13 @@ const useSpecialistStore = create<SpecialistStore>((set) => ({
     preview: SpecialistExportPreview,
     includedSkillIds: readonly string[]
   ) => {
-    return window.api.specialist.exportSpecialist({
+    const result = await window.api.specialist.exportSpecialist({
       specialistId: preview.specialistId,
       expectedRevision: preview.expectedRevision,
       includedSkillIds
     })
+    if ('saved' in result) return result
+    return (await saveBrowserExport(result)) ?? { saved: false }
   },
 
   clearExport: () => {

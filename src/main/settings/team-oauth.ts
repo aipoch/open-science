@@ -106,13 +106,6 @@ const base64Url = (bytes: number): string => randomBytes(bytes).toString('base64
 const codeChallengeFor = (verifier: string): string =>
   createHash('sha256').update(verifier).digest('base64url')
 
-// The Node backend bundle is built without Electron, so the default browser opener goes through the
-// desktop host abstraction. The desktop app supplies it directly, the runtime bridges it to Desktop,
-// and a CLI-only host fails closed with a typed "requires the desktop app" error.
-const defaultOpenExternal = async (url: string): Promise<void> => {
-  await desktopShellInteraction().openExternal(url)
-}
-
 type CallbackResult = Readonly<{ code?: string; error?: string }>
 
 class TeamLoopbackCallbackHost {
@@ -225,12 +218,13 @@ export class TeamOAuthController {
   constructor(options: TeamOAuthControllerOptions) {
     this.api = options.api
     this.credentials = options.credentials
-    this.openExternal = options.openExternal ?? defaultOpenExternal
+    this.openExternal =
+      options.openExternal ?? ((url) => desktopShellInteraction().openExternal(url))
     this.now = options.now ?? Date.now
     this.createCallbackHost = options.createCallbackHost ?? (() => new TeamLoopbackCallbackHost())
   }
 
-  async beginLogin(serverUrl: string): Promise<TeamSignInChallenge> {
+  async beginLogin(serverUrl: string, openBrowser = true): Promise<TeamSignInChallenge> {
     this.assertOpen()
     await this.cancelLogin()
     const host = this.createCallbackHost()
@@ -281,7 +275,11 @@ export class TeamOAuthController {
           'team returned an insecure authorization address.'
         )
       }
-      if (authorizationUrl.origin !== server.origin) {
+      if (
+        authorizationUrl.origin !== server.origin ||
+        authorizationUrl.username ||
+        authorizationUrl.password
+      ) {
         throw new TeamApiError(
           'invalid-response',
           'team returned an unexpected authorization host.'
@@ -298,17 +296,12 @@ export class TeamOAuthController {
       // The renderer may cancel or navigate away before it calls waitForLogin; observe the rejection
       // here so a timed-out callback never becomes an unhandled rejection. waitForLogin still sees it.
       void pending.completion.catch(() => undefined)
-      try {
-        await this.openExternal(attempt.authorizationUrl)
-      } catch (error) {
-        await this.cancelLogin()
-        throw error
-      }
+      if (openBrowser) await this.openExternal(attempt.authorizationUrl)
       this.assertPending(pending)
       return { authorizationUrl: attempt.authorizationUrl, expiresAt }
     } catch (error) {
-      if (this.pending === pending) this.pending = undefined
-      await host.close()
+      if (this.pending === pending) await this.cancelLogin()
+      else await host.close()
       throw error
     }
   }

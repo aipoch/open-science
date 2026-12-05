@@ -1,3 +1,5 @@
+import { HostPathButton } from '@/components/HostPathButton'
+import { isLocalWebSurface, isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { Notice } from '@/components/notice'
 import { InlineNotice } from '@/components/ui/inline-notice'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 */
@@ -42,6 +44,7 @@ import { useNotebookEnvStore } from '@/stores/notebook-env-store'
 import { useRuntimeSettingsStore } from '@/stores/runtime-settings-store'
 import { type DiscoveredInterpreter, type EnvPackage } from '@aipoch/environment/contracts'
 import type { ImportArtifactEnvironmentLockResult } from '../../../../shared/artifact-reproducibility'
+import { fileToBase64 } from '../workspace/browser-artifact-download'
 import type { NotebookLanguage } from '../../../../shared/notebook-language-contract'
 import { isEnvEnabled, type RuntimeUsage } from '../../../../shared/notebook-runtime'
 import type { Wsl2BashPreviewStatus } from '../../../../shared/wsl-setup'
@@ -208,6 +211,7 @@ const RuntimesPanel = ({
     Partial<Record<NotebookLanguage, boolean>>
   >({})
   const [importingEnvironmentLock, setImportingEnvironmentLock] = useState(false)
+  const environmentLockFileInputRef = useRef<HTMLInputElement>(null)
   const [environmentLockImportResult, setEnvironmentLockImportResult] =
     useState<ImportArtifactEnvironmentLockResult>()
   // Set while confirming a disable that would affect live sessions (WS11): the runtime being disabled
@@ -331,14 +335,20 @@ const RuntimesPanel = ({
     }
   }
 
-  const importEnvironmentLock = async (): Promise<void> => {
+  const importEnvironmentLock = async (file?: File): Promise<void> => {
     const importBundle = window.api?.artifacts?.importEnvironmentLock
     if (!importBundle || importingEnvironmentLock) return
+    if (isLocalWebSurface() && !file) {
+      environmentLockFileInputRef.current?.click()
+      return
+    }
     setImportingEnvironmentLock(true)
     setEnvironmentLockImportResult(undefined)
     setError(null)
     try {
-      const result = await importBundle({})
+      const result = await importBundle(
+        file ? { archiveBase64: await fileToBase64(file, 16 * 1024 * 1024) } : {}
+      )
       setEnvironmentLockImportResult(result)
       if (result.imported) {
         try {
@@ -499,15 +509,20 @@ const RuntimesPanel = ({
     }
   }
 
-  const addInterpreter = async (language: NotebookLanguage): Promise<void> => {
+  const addInterpreter = async (
+    language: NotebookLanguage,
+    enteredPath?: string
+  ): Promise<void> => {
     if (languageOperationActive(language)) return
     setBusy(true)
     setError(null)
     try {
-      const path = await window.api.runtime.pickInterpreter()
+      const path = enteredPath ?? (await window.api.runtime.pickInterpreter())
       if (!path) return
-      // Add the picked path to the discovery catalog; it then surfaces as a (user-own) card once
-      // discovery probes it. It starts DISABLED (user-own default) — the user enables it explicitly.
+      // The native picker already checks the selected file. Validate a typed path with a
+      // bounded file read before registration writes it to the runtime settings.
+      if (enteredPath)
+        await window.api.localFs.readPreview({ path, maxBytes: 1, encoding: 'base64' })
       await window.api.runtime.registerInterpreter(language, path)
       const nextSnapshot = await recheckRuntimeSettings()
       // Best-effort: enable the just-added env so it is usable immediately.
@@ -904,17 +919,28 @@ const RuntimesPanel = ({
                       'If you have already set up a personal package folder in this R, select that folder here.'
                     )}
                   </p>
-                  <RuntimeDisabledHint reason={libraryHint} label={t('Choose library folder…')}>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
+                  {isLocalWebSurface() ? (
+                    <HostPathButton
+                      label={t('Choose library folder…')}
+                      title={t('Personal R package library')}
                       disabled={Boolean(libraryHint)}
-                      onClick={() => void chooseRLibrary(env)}
-                    >
-                      {t('Choose library folder…')}
-                    </Button>
-                  </RuntimeDisabledHint>
+                      onSelect={(path) =>
+                        setInstallLibraries((current) => ({ ...current, [env.envId]: path }))
+                      }
+                    />
+                  ) : (
+                    <RuntimeDisabledHint reason={libraryHint} label={t('Choose library folder…')}>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={isRemoteWebSurface() || Boolean(libraryHint)}
+                        onClick={() => void chooseRLibrary(env)}
+                      >
+                        {t('Choose library folder…')}
+                      </Button>
+                    </RuntimeDisabledHint>
+                  )}
                 </details>
               </div>
             ) : null}
@@ -940,6 +966,21 @@ const RuntimesPanel = ({
 
   return (
     <div className="p-5" data-testid="runtimes-panel">
+      {isLocalWebSurface() ? (
+        <input
+          ref={environmentLockFileInputRef}
+          type="file"
+          accept=".zip,application/zip"
+          className="hidden"
+          tabIndex={-1}
+          aria-hidden="true"
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0]
+            event.currentTarget.value = ''
+            if (file) void importEnvironmentLock(file)
+          }}
+        />
+      ) : null}
       <SettingsSection
         data-settings-anchor="runtimes.runtimes"
         title={title}
@@ -1101,31 +1142,40 @@ const RuntimesPanel = ({
                 icon={icon}
                 aria-label={t('{{label}} runtime', { label })}
                 action={
-                  <TooltipProvider>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={busy || languageOperationActive(id)}
-                          onClick={() => void addInterpreter(id)}
-                        >
-                          <FolderInput aria-hidden="true" />
-                          {t('Add interpreter…')}
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent className="max-w-xs">
-                        {id === 'r'
-                          ? t(
-                              'Pick your Rscript executable — e.g. Rscript.exe (Windows) or bin/Rscript (macOS/Linux). Choose the file, not a folder.'
-                            )
-                          : t(
-                              'Pick your Python interpreter executable — e.g. python.exe (Windows) or bin/python (macOS/Linux). Choose the file, not a folder.'
-                            )}
-                      </TooltipContent>
-                    </Tooltip>
-                  </TooltipProvider>
+                  isLocalWebSurface() ? (
+                    <HostPathButton
+                      label={t('Add interpreter…')}
+                      title={t('Add interpreter…')}
+                      disabled={busy || languageOperationActive(id)}
+                      onSelect={(path) => void addInterpreter(id, path)}
+                    />
+                  ) : (
+                    <TooltipProvider>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={isRemoteWebSurface() || busy || languageOperationActive(id)}
+                            onClick={() => void addInterpreter(id)}
+                          >
+                            <FolderInput aria-hidden="true" />
+                            {t('Add interpreter…')}
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent className="max-w-xs">
+                          {id === 'r'
+                            ? t(
+                                'Pick your Rscript executable — e.g. Rscript.exe (Windows) or bin/Rscript (macOS/Linux). Choose the file, not a folder.'
+                              )
+                            : t(
+                                'Pick your Python interpreter executable — e.g. python.exe (Windows) or bin/python (macOS/Linux). Choose the file, not a folder.'
+                              )}
+                        </TooltipContent>
+                      </Tooltip>
+                    </TooltipProvider>
+                  )
                 }
               >
                 <div className="space-y-2" data-testid={`runtimes-cards-${id}`}>

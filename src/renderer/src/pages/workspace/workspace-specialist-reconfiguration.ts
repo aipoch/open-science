@@ -1,7 +1,6 @@
 import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 
 import type {
-  CompletionHandoffLifecycleEvent,
   SetSessionSpecialistResponse,
   SpecialistListItem
 } from '../../../../shared/specialist'
@@ -135,22 +134,7 @@ const useWorkspaceSpecialistReconfiguration = (
   return { error, setError, idleErrorFor, clearIdleRetry, beginIdleAttempt, retryIdle }
 }
 
-const compareHandoffEventOrder = (
-  left: Pick<CompletionHandoffLifecycleEvent, 'commitOrder' | 'observedAt' | 'sequence' | 'id'>,
-  right: Pick<CompletionHandoffLifecycleEvent, 'commitOrder' | 'observedAt' | 'sequence' | 'id'>
-): number =>
-  (left.commitOrder !== undefined || right.commitOrder !== undefined
-    ? left.commitOrder === undefined
-      ? -1
-      : right.commitOrder === undefined
-        ? 1
-        : left.commitOrder - right.commitOrder
-    : left.observedAt - right.observedAt) ||
-  left.sequence - right.sequence ||
-  left.id.localeCompare(right.id)
-
 export {
-  compareHandoffEventOrder,
   pendingSpecialistReconfigureError,
   specialistNameFor,
   useWorkspaceSpecialistReconfiguration

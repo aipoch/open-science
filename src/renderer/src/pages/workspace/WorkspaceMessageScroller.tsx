@@ -82,10 +82,8 @@ import type {
   TextAnnotation
 } from '../../../../shared/annotation-contract'
 import type { AnnotationValidationError } from '../../../../shared/annotations'
-import type {
-  HandoffLifecycleEventSource,
-  HandoffRetryRequest
-} from '../../../../shared/handoff-lifecycle'
+import type { HandoffLifecycleEventSource } from '../../../../shared/handoff-lifecycle'
+import type { CompletionHandoffCommand } from '../../../../shared/specialist'
 import type { NotebookSessionReference } from '../../../../shared/notebook'
 import type { GoToTranscriptIntent, ReviewWithChecks } from '../../../../shared/reviewer'
 import { isHumanUserMessage } from '../../../../shared/session-persistence'
@@ -175,7 +173,8 @@ type WorkspaceMessageScrollerProps = {
   pendingElicitationControl?: { activityId: string; onReveal: () => void }
   // Events are read-only projections; retry sends an intent that main validates against its state.
   handoffLifecycleSource?: HandoffLifecycleEventSource
-  onRetryHandoff?: (request: HandoffRetryRequest) => Promise<void>
+  onRetryHandoff?: (request: CompletionHandoffCommand) => Promise<unknown>
+  onCancelHandoff?: (request: CompletionHandoffCommand) => Promise<void>
   // Opt-in (main panel only): report smooth-streaming reveal activity so the workspace
   // message queue can hold queued sends until the transcript finishes presenting.
   reportPresentationRevealing?: boolean
@@ -731,6 +730,7 @@ const WorkspaceMessageScrollerImpl = ({
   pendingElicitationControl,
   handoffLifecycleSource,
   onRetryHandoff,
+  onCancelHandoff,
   reportPresentationRevealing = false,
   turnOutcomeActions
 }: WorkspaceMessageScrollerProps): React.JSX.Element => {
@@ -2947,21 +2947,16 @@ const WorkspaceMessageScrollerImpl = ({
                   }
 
                   if (item.type === 'handoff') {
+                    const request = { sessionId: item.sessionId, id: item.handoffId }
                     return (
                       <MessageScrollerItem key={item.id} messageId={item.id} className="min-w-0">
                         <div className="px-4 pb-1 pt-3 md:px-6">
                           <div className="mx-auto w-full max-w-[56rem]">
                             <HandoffLifecycleStatus
+                              key={JSON.stringify([item.handoffId, item.phase === 'failed'])}
                               handoff={item}
-                              onRetry={
-                                item.phase === 'failed' && onRetryHandoff
-                                  ? async () =>
-                                      onRetryHandoff({
-                                        sessionId: item.sessionId,
-                                        originatingTurnId: item.originatingTurnId
-                                      })
-                                  : undefined
-                              }
+                              onRetry={onRetryHandoff && (() => onRetryHandoff(request))}
+                              onCancel={onCancelHandoff && (() => onCancelHandoff(request))}
                             />
                           </div>
                         </div>

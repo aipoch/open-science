@@ -1,3 +1,8 @@
+import { saveBrowserExport } from '@/lib/save-browser-export'
+import {
+  isRemoteWebSurface,
+  localSettingsCommandsAvailable
+} from '@/lib/session-package-capabilities'
 import { useTeamSkillContext } from './team-skills/team-skill-api'
 import { TeamSkillStatusText } from './team-skills/TeamSkillProvider'
 import { Share2 } from 'lucide-react'
@@ -181,7 +186,6 @@ type SkillsPanelProps = {
   onNavigate: (view: SkillsView) => void
   onOpenTag?: (tagId: string) => void
   onOpenSpecialist?: (usage: SpecialistUsage) => void
-  canImportInstalledSkills?: boolean
   onOpenGitHubCredential?: () => void
 }
 
@@ -194,9 +198,13 @@ const SkillsPanel = ({
   onSaved,
   onOpenTag,
   onOpenSpecialist,
-  onOpenGitHubCredential,
-  canImportInstalledSkills = true
+  onOpenGitHubCredential
 }: SkillsPanelProps): React.JSX.Element => {
+  const canImportInstalledSkills = localSettingsCommandsAvailable(
+    'listAgentHomeSkills',
+    'previewAgentHomeSkill',
+    'importAgentHomeSkills'
+  )
   const { t } = useTranslation()
   const skills = useSettingsStore((state) => state.skills)
   const {
@@ -257,7 +265,8 @@ const SkillsPanel = ({
       await deleteSkill(id, current.source, current.directoryName)
     }
   })
-  const canExportSkills = typeof window.api?.settings?.exportSkill === 'function'
+  const canExportSkills =
+    !isRemoteWebSurface() && typeof window.api?.settings?.exportSkill === 'function'
   const chatProjectId = useMemo(
     () => resolveCustomizeProjectId(projects.filter((project) => project.archivedAt === undefined)),
     [projects]
@@ -277,7 +286,10 @@ const SkillsPanel = ({
     setExportingId(id)
     try {
       const result = await window.api.settings.exportSkill({ id })
-      if (result.saved) setExportStatus({ id, message: t('Exported {{name}}.', { name }) })
+      if ('dataBase64' in result) {
+        if ((await saveBrowserExport(result))?.saved)
+          setExportStatus({ id, message: t('Download started') })
+      } else if (result.saved) setExportStatus({ id, message: t('Exported {{name}}.', { name }) })
     } catch (error) {
       // Main-process failures arrive already worded; only the fallback is ours to translate.
       setExportError(skillOperationErrorMessage(error) || t('Could not export this Skill.'))

@@ -9,6 +9,7 @@ import type {
   ConnectorTemplateExportFormat,
   ConnectorTemplateExportPreview
 } from '../../../../shared/settings'
+import { isDesktopRenderer } from '@/lib/interface-scale'
 import { Button } from '@/components/ui/button'
 import { localizeConnectorError } from './connector-error-message'
 
@@ -48,17 +49,41 @@ export function ConnectorExportView({ id, onDone }: ConnectorExportViewProps): R
 
   const save = async (): Promise<void> => {
     const expectedDigest = format === 'mcp-client' ? preview?.mcpClientDigest : preview?.digest
-    if (!preview?.ready || !expectedDigest) return
+    if (preview?.connectorId !== id || !preview.ready || !expectedDigest) return
     setSaving(true)
     setSaved(false)
     setError(undefined)
     try {
-      const result = await window.api.settings.exportCustomServerTemplate({
-        id,
-        expectedDigest,
-        format
-      })
-      setSaved(result.saved)
+      if (isDesktopRenderer()) {
+        const result = await window.api.settings.exportCustomServerTemplate({
+          id,
+          expectedDigest,
+          format
+        })
+        setSaved(result.saved)
+      } else {
+        const current = await window.api.settings.previewCustomServerTemplateExport(id)
+        const mcp = format === 'mcp-client'
+        const contents = mcp ? current.mcpClientContents : current.contents
+        const suggestedName = mcp ? current.mcpClientSuggestedFileName : current.suggestedFileName
+        if (
+          current.connectorId !== id ||
+          !current.ready ||
+          !contents ||
+          !suggestedName ||
+          (mcp ? current.mcpClientDigest : current.digest) !== expectedDigest
+        ) {
+          setPreview(current)
+          setError(t('The Connector configuration changed. Review it before downloading.'))
+          return
+        }
+        const result = await window.api.saveBlobFile({
+          suggestedName,
+          mimeType: 'application/json',
+          data: new TextEncoder().encode(contents).buffer
+        })
+        setSaved(result.saved)
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not save the configuration.')
     } finally {
@@ -178,7 +203,7 @@ export function ConnectorExportView({ id, onDone }: ConnectorExportViewProps): R
         {saved ? (
           <p className="flex items-center gap-2 text-xs text-foreground" role="status">
             <CheckCircle2 className="size-4 text-primary" aria-hidden="true" />
-            {t('Configuration saved.')}
+            {isDesktopRenderer() ? t('Configuration saved.') : t('Download started')}
           </p>
         ) : null}
 
@@ -188,7 +213,7 @@ export function ConnectorExportView({ id, onDone }: ConnectorExportViewProps): R
           </Button>
           <Button
             type="button"
-            disabled={!preview?.ready || !selectedDigest || saving}
+            disabled={preview?.connectorId !== id || !preview.ready || !selectedDigest || saving}
             onClick={() => void save()}
           >
             <Download data-icon="inline-start" aria-hidden="true" />

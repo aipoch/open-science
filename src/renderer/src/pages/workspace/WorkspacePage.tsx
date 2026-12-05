@@ -1,3 +1,4 @@
+import { canDownloadArtifacts } from './browser-artifact-download'
 import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
 import type { ScheduleSummary } from '../../../../shared/session-schedules'
 import { ScheduleStarterPanel } from './schedules/ScheduleStarterPanel'
@@ -1784,7 +1785,7 @@ const WorkspacePage = ({
                 onOpenSession={openSessionWithoutExportError}
                 onRenameSession={sessionController.actions.openEdit}
                 onRenameSessionTitle={sessionController.actions.renameTitle}
-                canDownloadArtifacts={typeof window.api?.saveSessionArtifacts === 'function'}
+                canDownloadArtifacts={canDownloadArtifacts('session')}
                 onDownloadArtifacts={sessionController.actions.openDownloadArtifacts}
                 onOpenArtifacts={
                   isSessionPersistenceReady ? openSessionArtifactsPreview : undefined
@@ -1813,7 +1814,7 @@ const WorkspacePage = ({
                 }}
                 onNewProject={projectFormDialog.openCreateDialog}
                 canDownloadProjectArtifacts={
-                  typeof window.api?.saveProjectArtifacts === 'function' &&
+                  canDownloadArtifacts('project') &&
                   !isDownloadingProjectArtifacts &&
                   canCollectProjectArtifacts
                 }
@@ -1884,7 +1885,7 @@ const WorkspacePage = ({
                   close()
                   sessionController.actions.openEdit(session)
                 }}
-                canDownloadArtifacts={typeof window.api?.saveSessionArtifacts === 'function'}
+                canDownloadArtifacts={canDownloadArtifacts('session')}
                 onDownloadArtifacts={(session) => {
                   close()
                   sessionController.actions.openDownloadArtifacts(session)
@@ -1960,7 +1961,7 @@ const WorkspacePage = ({
                   projectFormDialog.openCreateDialog()
                 }}
                 canDownloadProjectArtifacts={
-                  typeof window.api?.saveProjectArtifacts === 'function' &&
+                  canDownloadArtifacts('project') &&
                   !isDownloadingProjectArtifacts &&
                   canCollectProjectArtifacts
                 }

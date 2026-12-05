@@ -10,6 +10,7 @@ import { createLogger } from '@aipoch/diagnostics/node'
 import {
   MAX_RUNTIME_PAYLOAD_BYTES,
   RUNTIME_PAYLOAD_CHANNELS,
+  RUNTIME_PAYLOAD_CHANNEL_MAX_BYTES,
   RUNTIME_PAYLOAD_READ_CHANNELS,
   RUNTIME_PAYLOAD_UPLOAD_CHANNELS,
   RUNTIME_PAYLOAD_INLINE_BYTES,
@@ -215,6 +216,13 @@ export class RuntimePayloadTransfers {
     }
     if (request?.kind === 'upload' && !RUNTIME_PAYLOAD_UPLOAD_CHANNELS.has(channel))
       throw new Error('Payload uploads are unavailable for this command.')
+    if (
+      request?.kind === 'upload' &&
+      request.byteLength >
+        (RUNTIME_PAYLOAD_CHANNEL_MAX_BYTES.get(channel) ?? MAX_RUNTIME_PAYLOAD_BYTES)
+    ) {
+      throw new Error('Payload upload exceeds the byte budget.')
+    }
     let readResult: unknown
     let readBytes: string | undefined
     if (!request && RUNTIME_PAYLOAD_READ_CHANNELS.has(channel)) {

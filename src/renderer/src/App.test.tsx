@@ -8,6 +8,12 @@ import { useDesktopRuntimeRecoveryStore } from '@/stores/desktop-runtime-recover
 import { WindowsTitleBar } from '@/components/WindowsTitleBar'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../shared/web-caller-location'
+import {
+  WEB_EVENTS_OPEN_EVENT,
+  WEB_EVENT_SURFACE_ATTRIBUTE,
+  WEB_EVENT_CONSUMERS_READY_EVENT
+} from '../../shared/web-event-connection'
 import { createLinearConversationGraph } from '../../shared/conversation-graph'
 
 const mocks = vi.hoisted(() => {
@@ -1117,6 +1123,14 @@ describe('App startup routing', () => {
     expect(mocks.presentationProps.skillImportApproval?.active).toBe(false)
   })
 
+  it('replays pending connector credentials after the Web event stream reconnects', async () => {
+    await render()
+    const replay = vi.mocked(window.api.settings.replayPendingConnectorCredentialRequests!)
+    expect(replay).toHaveBeenCalledOnce()
+    window.dispatchEvent(new Event(WEB_EVENTS_OPEN_EVENT))
+    expect(replay).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps Session credential recovery in the workspace and reserves the dialog for sessionless calls', async () => {
     mocks.settings.isLoaded = true
     mocks.navigation.view = 'workspace'
@@ -1805,6 +1819,27 @@ describe('App startup routing', () => {
     expect(home).not.toBeNull()
     expect(home?.closest('[inert]')?.getAttribute('aria-hidden')).toBe('true')
     expect(home?.getAttribute('data-can-delete-projects')).toBe('false')
+  })
+
+  it('connects local Web events during first-run setup after session hydration for safe data-root changes', async () => {
+    document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
+    document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'local')
+    const ready = vi.fn()
+    window.addEventListener(WEB_EVENT_CONSUMERS_READY_EVENT, ready)
+    try {
+      mocks.startupView = 'onboarding'
+      mocks.settings.isLoaded = true
+      mocks.sessionPersistence.isHydrated = false
+      await render()
+      expect(ready).not.toHaveBeenCalled()
+      mocks.sessionPersistence.isHydrated = true
+      await act(async () => root.render(<App />))
+      await vi.waitFor(() => expect(ready).toHaveBeenCalledOnce())
+    } finally {
+      window.removeEventListener(WEB_EVENT_CONSUMERS_READY_EVENT, ready)
+      document.documentElement.removeAttribute(WEB_EVENT_SURFACE_ATTRIBUTE)
+      document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE)
+    }
   })
 
   it('uses lightweight storage status at startup and defers the full scan to onboarding', async () => {

@@ -12,6 +12,7 @@ import {
   dialogPanelClassName
 } from '@/components/ui/dialog-chrome'
 import { useRetainedDialogValue } from '@/components/ui/use-retained-dialog-value'
+import { isDesktopRenderer } from '@/lib/interface-scale'
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat'
 import { cn } from '@/lib/utils'
 import { flushSessionPersistence } from '@/lib/session-persistence/session-persistence'
@@ -113,6 +114,11 @@ const ConversationExportDialogContent = ({
     const exporter = onExport ?? window.api?.sessions?.exportConversation
     if (!exporter) return
 
+    const printWindow = format === 'pdf' && !isDesktopRenderer() ? window.open('about:blank') : null
+    if (format === 'pdf' && !isDesktopRenderer() && !printWindow) {
+      setError(t('Could not open this file.'))
+      return
+    }
     setIsExporting(true)
     setError(undefined)
     try {
@@ -129,8 +135,26 @@ const ConversationExportDialogContent = ({
             }
           : {})
       })
+      if (result.saved && result.download) {
+        if (result.format === 'markdown') {
+          const url = URL.createObjectURL(new Blob([result.content], { type: 'text/markdown' }))
+          const anchor = document.createElement('a')
+          anchor.href = url
+          anchor.download = result.fileName
+          anchor.click()
+          window.setTimeout(() => URL.revokeObjectURL(url), 0)
+        } else if (printWindow) {
+          printWindow.document.open()
+          printWindow.addEventListener('load', () => printWindow.print(), { once: true })
+          printWindow.document.write(result.content)
+          printWindow.document.close()
+        }
+      } else {
+        printWindow?.close()
+      }
       if (result.saved) onClose()
     } catch (caught) {
+      printWindow?.close()
       setError(caught instanceof Error ? caught.message : String(caught))
     } finally {
       setIsExporting(false)

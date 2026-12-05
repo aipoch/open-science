@@ -14,6 +14,9 @@ const originalSetPackageMirror = useSettingsStore.getState().setPackageMirror
 
 beforeEach(() => {
   vi.useFakeTimers()
+  Object.assign(window, {
+    api: { network: { checkConnectivity: vi.fn().mockResolvedValue(true) } }
+  })
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
@@ -54,7 +57,9 @@ describe('NetworkPanel offline retry', () => {
       .fn()
       .mockRejectedValueOnce(new Error('bridge lost'))
       .mockResolvedValue({ connectionType: 'wifi', ipAddress: '192.0.2.10' })
-    ;(window as unknown as { api: unknown }).api = { network: { getInfo } }
+    ;(window as unknown as { api: unknown }).api = {
+      network: { getInfo, checkConnectivity: vi.fn().mockResolvedValue(true) }
+    }
     await act(async () =>
       root.render(<NetworkPanel view={{ kind: 'list' }} onNavigate={() => {}} />)
     )
@@ -279,6 +284,20 @@ describe('NetworkPanel offline retry', () => {
     expect(container.querySelector('[aria-label="Custom public domains"]')).toBeNull()
     expect(container.querySelector('[aria-label="Network status"]')).not.toBeNull()
     expect(onNavigate).not.toHaveBeenCalled()
+  })
+
+  it('rechecks the browser link without reporting a registry result', async () => {
+    Object.assign(window, { api: {} })
+    await act(async () =>
+      root.render(<NetworkPanel view={{ kind: 'list' }} onNavigate={vi.fn()} />)
+    )
+    const section = container.querySelector('[aria-label="Network status"]')!
+    expect(section.textContent).toContain('Offline')
+    Object.defineProperty(window.navigator, 'onLine', { value: true, configurable: true })
+    await act(async () => buttonWithText('Check again').click())
+    expect(section.textContent).toContain('Connected')
+    expect(useNetworkStore.getState().connectivity).toBe('unknown')
+    expect(section.textContent).not.toMatch(/registr|npmjs|Checking…/i)
   })
 
   it('shows a retry action for a failed cold-start probe', async () => {

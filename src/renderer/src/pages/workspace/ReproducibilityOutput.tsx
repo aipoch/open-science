@@ -1,3 +1,4 @@
+import { saveBrowserExport } from '@/lib/save-browser-export'
 import { useContext, useEffect, useState } from 'react'
 import { OutputComparisonDetails } from './OutputComparison'
 import { useTranslation } from 'react-i18next'
@@ -99,7 +100,7 @@ const ReproducibilityOutputContent = ({
     setDownloading(true)
     setError(undefined)
     try {
-      await window.api.artifacts.exportReproducibilityReceipt({
+      const result = await window.api.artifacts.exportReproducibilityReceipt({
         projectId: scope.projectId,
         appSessionId: scope.appSessionId,
         artifactId: scope.artifactId,
@@ -108,6 +109,7 @@ const ReproducibilityOutputContent = ({
         suggestedName: comparison.relativePath,
         outputEntityId: comparison.entityId
       })
+      await saveBrowserExport(result)
     } catch {
       setError(t('Reproduced output could not be downloaded.'))
     } finally {

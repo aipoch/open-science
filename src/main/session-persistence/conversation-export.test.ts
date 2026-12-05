@@ -233,6 +233,26 @@ describe('conversation export service', () => {
     expect(result).toEqual({ saved: true, filePath: '/downloads/export.md' })
   })
 
+  it.each(['markdown', 'pdf'] as const)(
+    'returns browser-ready %s content without opening a native save dialog',
+    async (format) => {
+      const result = await createService().exportConversation({
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        format,
+        browserDownload: true
+      })
+
+      expect(result).toMatchObject({ saved: true, download: true, format })
+      if (result.saved && result.download) {
+        expect(result.content).toContain(format === 'markdown' ? '# Export test' : '<html')
+        expect(result.fileName).toBe(format === 'markdown' ? 'Export test.md' : 'Export test.pdf')
+      }
+      expect(showSaveDialog).not.toHaveBeenCalled()
+      expect(printToPDF).not.toHaveBeenCalled()
+    }
+  )
+
   it('preserves an existing Markdown destination when writing fails after partial output', async () => {
     const root = await mkdtemp(join(tmpdir(), 'open-science-conversation-export-failure-'))
     const destinationPath = join(root, 'export.md')
