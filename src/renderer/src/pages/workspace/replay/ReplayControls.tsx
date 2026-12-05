@@ -1,7 +1,7 @@
 import { replayAutomaticEvent } from './replay-presentation'
 import { Slider } from 'radix-ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Popover, PopoverContent, PopoverTrigger, PopoverClose } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger, PopoverClose } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger, TooltipProvider } from '@/components/ui/tooltip'
 import {
   formatReplayTime,
@@ -396,12 +396,13 @@ export const ReplayControls = (props: ReplayControlsProps): React.JSX.Element =>
             </Tooltip>
           </TooltipProvider>
         </div>
-        <PopoverContent
+        <PopoverPanel
+          layout="custom"
           side="top"
           align="start"
           sideOffset={8}
           collisionPadding={12}
-          className="flex max-h-[min(24rem,var(--radix-popover-content-available-height))] w-[min(26rem,calc(100vw-1.5rem))] flex-col overflow-hidden border border-border bg-popover p-2 text-popover-foreground shadow-lg"
+          className="flex max-h-[min(24rem,var(--radix-popover-content-available-height))] w-[min(26rem,calc(100vw-1.5rem))] flex-col overflow-hidden p-2"
           aria-label={t('Browse steps')}
           onEscapeKeyDown={(event) => {
             if (detailTrigger.current !== null) {
@@ -598,7 +599,7 @@ export const ReplayControls = (props: ReplayControlsProps): React.JSX.Element =>
               </Button>
             </nav>
           ) : null}
-        </PopoverContent>
+        </PopoverPanel>
       </Popover>
       <div className="flex items-center gap-1" role="group" aria-label={t('Playback controls')}>
         <Button

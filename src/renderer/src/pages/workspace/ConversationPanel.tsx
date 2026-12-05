@@ -70,7 +70,7 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { ResizablePanel } from '@/components/ui/resizable'
-import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
+import { Popover, PopoverAnchor, PopoverPanel } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { sessionPackageImportAvailable } from '@/lib/session-package-capabilities'
 import { cn } from '@/lib/utils'
@@ -88,7 +88,6 @@ import type { ChatSession } from '@/stores/session-store-contract'
 import { useSettingsStore } from '@/stores/settings-store'
 import { useSpecialistStore } from '@/stores/specialist-store'
 import { resolveEffectiveSpecialistSkills } from '@aipoch/specialists'
-import { Popover as PopoverPrimitive } from 'radix-ui'
 import {
   ArrowUp,
   BookMarked,
@@ -3982,13 +3981,26 @@ const ConversationPanel = ({
                                   </SplitButton>
                                 </>
                               )}
-                              <PopoverContent
+                              <PopoverPanel
                                 side="top"
                                 align="end"
-                                sideOffset={12}
+                                sideOffset={18}
                                 collisionPadding={16}
-                                className="w-80 max-w-[calc(100vw-2rem)] p-4"
+                                className="w-80 max-w-[calc(100vw-2rem)]"
                                 aria-label={t('This Specialist is no longer available')}
+                                footer={
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    className="h-auto min-h-6 max-w-full whitespace-normal focus-visible:transition-none"
+                                    onClick={() => {
+                                      setSpecialistNoticeTarget(undefined)
+                                      setAgentControlsOpenRequest((request) => request + 1)
+                                    }}
+                                  >
+                                    {t('Choose Specialist')}
+                                  </Button>
+                                }
                                 onOpenAutoFocus={(event) => event.preventDefault()}
                                 onCloseAutoFocus={(event) => event.preventDefault()}
                                 onInteractOutside={(event) => {
@@ -4010,18 +4022,9 @@ const ConversationPanel = ({
                                 }}
                               >
                                 <SpecialistUnavailableNotice
-                                  onChoose={() => {
-                                    setSpecialistNoticeTarget(undefined)
-                                    setAgentControlsOpenRequest((request) => request + 1)
-                                  }}
                                   onDismiss={() => setSpecialistNoticeTarget(undefined)}
                                 />
-                                <PopoverPrimitive.Arrow
-                                  width={12}
-                                  height={6}
-                                  className="fill-popover"
-                                />
-                              </PopoverContent>
+                              </PopoverPanel>
                             </Popover>
                             {hasRunningSubagents && !rootTurnBusy ? (
                               <>
