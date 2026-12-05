@@ -47,7 +47,7 @@ class ManagedFileIndexRepository {
       legacyUploadVersionUpgrader
     )
     this.queryOwner = new ProjectFilesQueryOwner(getClient, (projectId, sessionId) =>
-      this.mutationOwner.isIndexComplete(projectId, sessionId)
+      this.mutationOwner.getIndexStatus(projectId, sessionId)
     )
   }
 

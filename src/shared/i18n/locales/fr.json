@@ -3046,6 +3046,7 @@
     "Skipped {{count}} skills_one": "{{count}} compétence ignorée",
     "Skipped {{count}} skills_other": "{{count}} compétences ignorées",
     "Skipped {{count}} skills_many": "{{count}} compétences ignorées",
+    "This version cannot index some older artifacts.": "Cette version ne peut pas indexer certains artefacts anciens.",
     "Some files could not be indexed yet.": "Certains fichiers n'ont pas encore pu être indexés.",
     "Some permission details are unavailable": "Certains détails d'autorisation ne sont pas disponibles",
     "Someone else saved a newer version": "Quelqu'un d'autre a enregistré une version plus récente",

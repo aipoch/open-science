@@ -217,6 +217,23 @@ describe('SessionArtifactsPreview', () => {
     expect(vi.mocked(window.api.projectFiles.repairIndex)).toHaveBeenCalled()
   })
 
+  it('explains unsupported legacy artifacts without offering an ineffective repair', async () => {
+    vi.mocked(window.api.projectFiles.getOverview).mockResolvedValue({
+      totalCount: 0,
+      uploadCount: 0,
+      artifactCount: 0,
+      artifactGroupCount: 0,
+      isIndexComplete: false,
+      onlyUnsupportedLegacyArtifacts: true
+    })
+    await renderView({ session: createSession() })
+    await waitFor(() =>
+      expect(container.textContent).toContain('This version cannot index some older artifacts.')
+    )
+    expect(container.textContent).not.toContain('Retry')
+    expect(container.textContent).not.toContain('No artifacts yet')
+  })
+
   it('shows the empty state only after the overview confirms the index', async () => {
     let releaseOverview: (() => void) | undefined
     vi.mocked(window.api.projectFiles.getOverview).mockImplementation(

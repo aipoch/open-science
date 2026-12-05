@@ -3067,6 +3067,7 @@
     "Skipped {{count}} skills_few": "Пропущено {{count}} навыка",
     "Skipped {{count}} skills_many": "Пропущено {{count}} навыков",
     "Skipped {{count}} skills_other": "Пропущено {{count}} навыка",
+    "This version cannot index some older artifacts.": "В этой версии не удаётся проиндексировать некоторые старые артефакты.",
     "Some files could not be indexed yet.": "Некоторые файлы ещё не были индексированы.",
     "Some permission details are unavailable": "Некоторая информация о разрешениях недоступна",
     "Someone else saved a newer version": "Кто-то другой сохранил более новую версию",
