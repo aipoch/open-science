@@ -35,6 +35,7 @@ const {
   writeFileSync
 } = installationFs
 const { readdir, readlink, realpath, stat } = installationFs.promises
+const hostPlatform = process.platform
 
 export type InstallationLocation = { installationRoot: string; stateRoot?: string }
 export type InstallationRuntime = {
@@ -199,7 +200,10 @@ function atomicWrite(path: string, value: unknown): void {
   }
   renameSync(temporary, path)
   // Windows cannot open a directory handle through Node; the file itself is still flushed.
-  if (process.platform !== 'win32') {
+  // Tests may temporarily override process.platform to exercise another platform's policy. The
+  // directory handle capability belongs to the actual host, so capture the host platform before
+  // the injectable process.platform value can change.
+  if (hostPlatform !== 'win32') {
     const dir = openSync(dirname(path), 'r')
     try {
       fsyncSync(dir)
