@@ -34,13 +34,14 @@ export const chooseDownloadStream = async (
   const showSaveFilePicker = (window as unknown as { showSaveFilePicker?: BrowserSaveFilePicker })
     .showSaveFilePicker
   if (!showSaveFilePicker) return undefined
+  let handle: BrowserSaveFileHandle
   try {
-    const handle = await showSaveFilePicker.call(window, { suggestedName })
-    return await handle.createWritable()
+    handle = await showSaveFilePicker.call(window, { suggestedName })
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') return null
     if (error instanceof Error && ['NotAllowedError', 'SecurityError'].includes(error.name))
       return undefined
     throw error
   }
+  return handle.createWritable()
 }

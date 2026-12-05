@@ -14,7 +14,7 @@ import {
   WEB_EVENT_CONSUMERS_READY_EVENT,
   WEB_EVENTS_OPEN_EVENT
 } from '../../shared/web-event-connection'
-import type { BrowserSaveManagedFileRequest } from './download-destination'
+import { chooseDownloadStream, type BrowserSaveManagedFileRequest } from './download-destination'
 
 const themeMocks = vi.hoisted(() => ({
   applyTheme: vi.fn(),
@@ -356,9 +356,19 @@ describe('Web HTML browser opening', () => {
   })
 })
 
+it('surfaces write denial after a download destination was selected', async () => {
+  const denied = Object.assign(new Error('File is read-only'), { name: 'NotAllowedError' })
+  vi.stubGlobal(
+    'showSaveFilePicker',
+    vi.fn().mockResolvedValue({
+      createWritable: vi.fn().mockRejectedValue(denied)
+    })
+  )
+  await expect(chooseDownloadStream('report.zip')).rejects.toBe(denied)
+})
+
 describe('Web bootstrap event connection', () => {
   it('starts on an insecure LAN origin without crypto.randomUUID', async () => {
-    sessionStorage.removeItem('open-science-web-client')
     const getRandomValues = vi.fn((bytes: Uint8Array) => {
       bytes.set(Array.from({ length: bytes.length }, (_, index) => index))
       return bytes
@@ -368,7 +378,7 @@ describe('Web bootstrap event connection', () => {
     await loadBootstrap()
 
     expect(getRandomValues).toHaveBeenCalledOnce()
-    expect(sessionStorage.getItem('open-science-web-client')).toMatch(
+    expect(new URL(FakeWebSocket.instances[0].url).searchParams.get('client')).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/
     )
   })
@@ -1121,13 +1131,16 @@ describe('Web bootstrap event connection', () => {
     expect(FakeWebSocket.instances).toHaveLength(1)
   })
 
-  it('opens the initial event socket with the stable Web client id', async () => {
+  it('gives the page its own event socket identity when session storage was copied', async () => {
     await loadBootstrap()
 
     const url = new URL(FakeWebSocket.instances[0].url)
+    expect(url.searchParams.get('client')).not.toBe(
+      sessionStorage.getItem('open-science-web-client')
+    )
     expect(url.pathname).toBe('/events')
     expect(Object.fromEntries(url.searchParams)).toEqual({
-      client: 'web-client-1',
+      client: expect.stringMatching(/^[a-f0-9-]{36}$/),
       eventProtocol: String(WEB_EVENT_STREAM_PROTOCOL_VERSION),
       stream: 'stream-1',
       after: '0',
@@ -1157,6 +1170,9 @@ describe('Web bootstrap event connection', () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(FakeWebSocket.instances).toHaveLength(2)
 
+    expect(new URL(FakeWebSocket.instances[1].url).searchParams.get('client')).toBe(
+      new URL(FakeWebSocket.instances[0].url).searchParams.get('client')
+    )
     FakeWebSocket.instances[1].emit('close')
     await vi.advanceTimersByTimeAsync(1_999)
     expect(FakeWebSocket.instances).toHaveLength(2)

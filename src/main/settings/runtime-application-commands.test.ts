@@ -407,7 +407,10 @@ describe('Settings runtime application commands', () => {
     expect(workflowMethod('logoutXaiOAuth')).toHaveBeenCalledOnce()
     expect(teamMethod('setTeamServer')).toHaveBeenCalledWith({ serverUrl: 'https://lab.example' })
     expect(teamMethod('checkTeam')).toHaveBeenCalledWith(undefined)
-    expect(teamMethod('beginTeamLogin')).toHaveBeenCalledExactlyOnceWith(false)
+    expect(teamMethod('beginTeamLogin')).toHaveBeenCalledExactlyOnceWith(
+      false,
+      expect.any(AbortSignal)
+    )
     expect(teamMethod('waitTeamLogin')).toHaveBeenCalledOnce()
     expect(teamMethod('cancelTeamLogin')).toHaveBeenCalledOnce()
     expect(teamMethod('refreshTeam')).toHaveBeenCalledOnce()

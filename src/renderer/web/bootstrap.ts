@@ -110,8 +110,8 @@ if (!crypto.randomUUID) {
   })
 }
 
-const clientId = sessionStorage.getItem('open-science-web-client') ?? crypto.randomUUID()
-sessionStorage.setItem('open-science-web-client', clientId)
+// Duplicated tabs inherit sessionStorage, but must acquire independent host leases.
+const clientId = crypto.randomUUID()
 
 const listeners = new Map<string, Set<Listener>>()
 let eventConnectionController = new AbortController()

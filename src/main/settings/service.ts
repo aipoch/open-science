@@ -2001,8 +2001,8 @@ class SettingsService {
     return this.team.check(request)
   }
 
-  beginTeamLogin(openBrowser = true): Promise<TeamSignInChallenge> {
-    return this.team.beginLogin(openBrowser)
+  beginTeamLogin(openBrowser = true, signal?: AbortSignal): Promise<TeamSignInChallenge> {
+    return this.team.beginLogin(openBrowser, signal)
   }
 
   waitTeamLogin(): Promise<TeamView> {
