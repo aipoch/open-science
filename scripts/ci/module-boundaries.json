@@ -8571,8 +8571,7 @@
         "src/renderer/src/pages/workspace/artifact-publication-preview.integration.test.tsx",
         "src/renderer/src/pages/workspace/literature-save-contract.test.tsx",
         "src/renderer/src/pages/workspace/project-artifact-download-data.test.ts",
-        "src/main/host-layer-dependencies.architecture.test.ts",
-        "src/renderer/src/pages/workspace/browser-artifact-download.test.ts"
+        "src/main/host-layer-dependencies.architecture.test.ts"
       ],
       "externalImports": [
         "fflate",
