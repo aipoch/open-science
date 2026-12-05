@@ -161,58 +161,6 @@ it('rejects unsupported targets before downloading', async () => {
   )
 })
 
-it('stages the desktop runtime without npm or its launchers', async () => {
-  const directory = await temporary()
-  const key = 'win32-x64'
-  const original = nodeRuntime.archives[key]
-  const name = `node-v${nodeRuntime.version}-win-x64`
-  const archive = join(directory, original.file)
-  await writeFile(
-    archive,
-    zipSync({
-      [`${name}/node.exe`]: strToU8('node-fixture'),
-      [`${name}/LICENSE`]: strToU8('license'),
-      ...npmZipFiles(name)
-    })
-  )
-  nodeRuntime.archives[key] = {
-    ...original,
-    sha256: createHash('sha256')
-      .update(await readFile(archive))
-      .digest('hex')
-  }
-  try {
-    const output = join(directory, 'output')
-    await stageNodeRuntime({
-      platform: 'win32',
-      arch: 'x64',
-      cache: directory,
-      output,
-      includeNpm: false,
-      reuse: true
-    })
-    expect(await readFile(join(output, 'node.exe'), 'utf8')).toBe('node-fixture')
-    expect(await readFile(join(output, 'LICENSE'), 'utf8')).toBe('license')
-    for (const file of ['npm', 'npx', 'npm.cmd', 'npx.cmd', 'node_modules/npm'])
-      await expect(access(join(output, file))).rejects.toMatchObject({ code: 'ENOENT' })
-    const receipt = JSON.parse(await readFile(join(output, 'version.json'), 'utf8'))
-    expect(receipt.includeNpm).toBe(false)
-    expect(Object.keys(receipt.files)).toEqual(['LICENSE', 'node.exe'])
-    await writeFile(join(output, 'marker'), 'kept')
-    await stageNodeRuntime({
-      platform: 'win32',
-      arch: 'x64',
-      cache: directory,
-      output,
-      includeNpm: false,
-      reuse: true
-    })
-    expect(await readFile(join(output, 'marker'), 'utf8')).toBe('kept')
-  } finally {
-    nodeRuntime.archives[key] = original
-  }
-})
-
 it('retries a transient Node runtime download before succeeding', async () => {
   const attempts: number[] = []
   const delays: number[] = []

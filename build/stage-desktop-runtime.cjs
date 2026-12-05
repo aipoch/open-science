@@ -21,7 +21,7 @@ module.exports = async (context) => {
   const { stageNodeRuntime } = await import(
     pathToFileURL(path.join(root, 'scripts/stage-node-runtime.mjs')).href
   )
-  await stageNodeRuntime({ platform: process.platform, arch, includeNpm: false })
+  await stageNodeRuntime({ platform: process.platform, arch })
   const result = spawnSync(
     process.execPath,
     [path.join(root, 'scripts/stage-backend.mjs'), '--desktop'],

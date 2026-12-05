@@ -126,13 +126,9 @@ async function bundleNpm(runtime) {
     outfile: join(output, initTemplate)
   })
   for (const result of [bundle, template]) {
-    const sourceRoot = `${source}${sep}`
-    const outsideInputs = Object.keys(result.metafile.inputs).filter((name) => {
-      if (!isAbsolute(name) && !name.startsWith('../') && !name.startsWith('..\\')) return false
-      const input = resolve(name)
-      return input !== source && !input.startsWith(sourceRoot)
-    })
-    if (outsideInputs.length)
+    if (
+      Object.keys(result.metafile.inputs).some((name) => isAbsolute(name) || name.startsWith('../'))
+    )
       throw new Error('npm resolved a build input outside the verified Node archive.')
     for (const file of Object.values(result.metafile.outputs)) {
       for (const item of file.imports) {
@@ -190,10 +186,8 @@ const includeNpmFile = (path) => {
   )
 }
 
-async function runtimeFiles(output, executable, includeNpm) {
-  const files = [executable, 'LICENSE']
-  if (!includeNpm) return files.sort()
-  files.push(...launchers(executable === 'node.exe' ? 'win32' : 'unix'))
+async function runtimeFiles(output, executable) {
+  const files = [executable, 'LICENSE', ...launchers(executable === 'node.exe' ? 'win32' : 'unix')]
   async function visit(relative) {
     for (const entry of await readdir(join(output, relative), { withFileTypes: true })) {
       const path = `${relative}/${entry.name}`
@@ -254,14 +248,13 @@ async function fileDigest(path, limit = Infinity) {
   return hash.digest('hex')
 }
 
-async function reusableRuntime(output, identity, executable, includeNpm) {
+async function reusableRuntime(output, identity, executable) {
   try {
     const receipt = JSON.parse(await readFile(join(output, 'version.json'), 'utf8'))
     if (!receipt || typeof receipt !== 'object') return false
     if (Object.entries(identity).some(([key, value]) => receipt[key] !== value)) return false
-    const files = await runtimeFiles(output, executable, includeNpm)
-    if (includeNpm && npmRequiredFiles.some((name) => !files.includes(`${npmDirectory}/${name}`)))
-      return false
+    const files = await runtimeFiles(output, executable)
+    if (npmRequiredFiles.some((name) => !files.includes(`${npmDirectory}/${name}`))) return false
     if (JSON.stringify(Object.keys(receipt.files ?? {}).sort()) !== JSON.stringify(files))
       return false
     for (const name of files) {
@@ -276,7 +269,6 @@ async function reusableRuntime(output, identity, executable, includeNpm) {
       )
         return false
       if (
-        includeNpm &&
         executable === 'node' &&
         ['npm', 'npx'].includes(name) &&
         (await readlink(path)) !== `${npmDirectory}/bin/${name}-cli.js`
@@ -352,8 +344,7 @@ export async function stageNodeRuntime({
   arch = process.arch,
   output = join(root, 'out/node-runtime', `${platform}-${arch}`),
   cache = join(root, 'node_modules/.cache/node-runtime'),
-  reuse = false,
-  includeNpm = true
+  reuse = false
 } = {}) {
   const source = nodeRuntime.archives[`${platform}-${arch}`]
   if (!source) throw new Error(`No pinned Node runtime for ${platform}/${arch}.`)
@@ -394,23 +385,17 @@ export async function stageNodeRuntime({
     version: nodeRuntime.version,
     platform,
     arch,
-    sha256: source.sha256,
-    includeNpm
+    sha256: source.sha256
   }
   const executable = platform === 'win32' ? 'node.exe' : 'node'
-  if (reuse && (await reusableRuntime(output, identity, executable, includeNpm))) return output
+  if (reuse && (await reusableRuntime(output, identity, executable))) return output
   await mkdir(dirname(output), { recursive: true })
-  const temporary = await mkdtemp(join(resolve(dirname(output)), '.node-runtime-'))
+  const temporary = await mkdtemp(join(dirname(output), '.node-runtime-'))
   try {
     await extractNodeRuntime(archive, temporary, platform, arch)
-    if (includeNpm) await bundleNpm(resolve(temporary))
-    else {
-      await rm(join(temporary, npmDirectory), { recursive: true })
-      for (const launcher of launchers(platform))
-        await rm(join(temporary, launcher), { force: true })
-    }
+    await bundleNpm(resolve(temporary))
     const files = {}
-    for (const name of await runtimeFiles(temporary, executable, includeNpm))
+    for (const name of await runtimeFiles(temporary, executable))
       files[name] = await fileDigest(join(temporary, name))
     await writeFile(
       join(temporary, 'version.json'),

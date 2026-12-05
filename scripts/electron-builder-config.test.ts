@@ -146,7 +146,7 @@ describe('electron-builder local evidence exclusion', () => {
         )
       await writeFile(
         join(root, 'scripts/stage-node-runtime.mjs'),
-        `import { appendFileSync } from 'node:fs'; export async function stageNodeRuntime(options) { appendFileSync(${JSON.stringify(join(root, 'calls.jsonl'))}, JSON.stringify({name:'stage-node-runtime',options})+'\\n') }`
+        `export async function stageNodeRuntime() {}`
       )
       const require = createRequire(import.meta.url)
       await require('../build/stage-desktop-runtime.cjs')({
@@ -162,10 +162,6 @@ describe('electron-builder local evidence exclusion', () => {
       ).toEqual([
         { name: 'native-components', args: [] },
         { name: 'build-backend', args: ['--desktop'] },
-        {
-          name: 'stage-node-runtime',
-          options: { includeNpm: false, platform: process.platform, arch: process.arch }
-        },
         { name: 'stage-backend', args: ['--desktop'] }
       ])
     } finally {
@@ -270,12 +266,19 @@ describe('electron-builder local evidence exclusion', () => {
     }
   })
 
-  it('copies the desktop Node runtime without npm through the real builder filter', async () => {
+  it('copies bundled npm and its nested dependencies through the real builder filter', async () => {
     const config = load(readFileSync('electron-builder.yml', 'utf8')) as {
       extraResources: Array<{ from: string; to: string; filter?: string[] }>
     }
     const root = await mkdtemp(join(tmpdir(), 'desktop-npm-package-'))
-    const files = ['node', 'version.json']
+    const files = [
+      'node',
+      'version.json',
+      'npm',
+      'node_modules/npm/bin/npx-cli.js',
+      'node_modules/npm/node_modules/package/lib/index.js',
+      'node_modules/npm/LICENSE'
+    ]
     try {
       for (const file of files) {
         const path = join(root, 'out/node-runtime/darwin-arm64', file)
@@ -297,10 +300,6 @@ describe('electron-builder local evidence exclusion', () => {
       )
       for (const file of files)
         expect(await readFile(join(root, 'resources/node-runtime', file), 'utf8')).toBe(file)
-      for (const file of ['npm', 'npx', 'node_modules/npm'])
-        await expect(readFile(join(root, 'resources/node-runtime', file))).rejects.toMatchObject({
-          code: 'ENOENT'
-        })
     } finally {
       await rm(root, { recursive: true, force: true })
     }
