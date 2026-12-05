@@ -53,7 +53,8 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 
 import type { MigrationProgress } from '../../shared/storage'
 import { copyAndVerify, deleteSources, validateMigrationSourceLinks } from './data-migration'
-import { MIGRATABLE_DATA_DIRS } from './data-directories'
+import { DATA_ROOT_MIGRATION_PATHS, MIGRATABLE_DATA_DIRS } from './data-directories'
+import { computeStorageUsage } from './usage'
 
 let from: string
 let to: string
@@ -347,6 +348,61 @@ describe('copyAndVerify', () => {
       expect((await stat(join(to, 'artifacts', 'private'))).mode & 0o777).toBe(0o700)
     }
   )
+
+  it('sizes the move like the Storage estimate, once per identity across moved directories', async () => {
+    const seed = async (relativePath: string, contents: string): Promise<void> => {
+      await mkdir(dirname(join(from, relativePath)), { recursive: true })
+      await writeFile(join(from, relativePath), contents)
+    }
+    const alias = async (existing: string, relativePath: string): Promise<void> => {
+      await mkdir(dirname(join(from, relativePath)), { recursive: true })
+      await link(join(from, existing), join(from, relativePath))
+    }
+    await seed('notebook-inputs/project-1/session-1/input.csv', 'immutable input')
+    await seed('uploads/project-1/dataset.csv', 'shared upload bytes')
+    await alias('uploads/project-1/dataset.csv', 'execution-file-evidence-blobs/ab/blob.bin')
+    await seed('artifacts/project-1/session-1/plot.png', 'artifact bytes')
+    await alias(
+      'artifacts/project-1/session-1/plot.png',
+      'execution-file-evidence/project-1/blobs/cd/blob.bin'
+    )
+    await seed('runtime/pkgs/numpy/lib.so', 'package cache bytes')
+    await alias('runtime/pkgs/numpy/lib.so', 'runtime/envs/default-python/lib/lib.so')
+    await seed('runtime/envs/default-python/only-in-env.bin', 'rebuilt, not moved')
+
+    const usage = await computeStorageUsage(from)
+    const progress: MigrationProgress[] = []
+    const result = await copyAndVerify({
+      from,
+      to,
+      dirs: [...DATA_ROOT_MIGRATION_PATHS],
+      signal: new AbortController().signal,
+      onProgress: (entry) => progress.push(entry)
+    })
+
+    expect(result).toEqual({ ok: true })
+    const expected = [
+      'immutable input',
+      'shared upload bytes',
+      'artifact bytes',
+      'package cache bytes'
+    ]
+      .map((text) => Buffer.byteLength(text))
+      .reduce((sum, bytes) => sum + bytes, 0)
+    expect(progress.find((entry) => entry.phase === 'scan')?.totalBytes).toBe(expected)
+    expect(usage.migratableBytes).toBe(expected)
+    const nonRuntimeRows = usage.categories
+      .filter((category) => category.key !== 'runtime')
+      .reduce((sum, category) => sum + category.bytes, 0)
+    expect(nonRuntimeRows).toBeGreaterThan(expected - Buffer.byteLength('package cache bytes'))
+    expect(await readFile(join(to, 'notebook-inputs/project-1/session-1/input.csv'), 'utf8')).toBe(
+      'immutable input'
+    )
+    expect((await stat(join(to, 'execution-file-evidence-blobs/ab/blob.bin'))).ino).toBe(
+      (await stat(join(to, 'uploads/project-1/dataset.csv'))).ino
+    )
+    expect(await exists(join(to, 'runtime', 'envs'))).toBe(false)
+  })
 
   it('preserves hard-link relationships instead of duplicating linked file data', async () => {
     const sourceDir = join(from, 'artifacts')

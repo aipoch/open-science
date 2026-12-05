@@ -1,11 +1,15 @@
 import type { LocalModelApi, LocalModelCapability, OcrLanguage } from '../../shared/local-models'
 import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
-import { lstat, mkdir, rename, rmdir, unlink } from 'node:fs/promises'
+import { constants, createReadStream } from 'node:fs'
+import { copyFile, link, lstat, mkdir, readdir, rename, rmdir, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { LOCAL_MODEL_NOT_INSTALLED, type LocalModelSnapshot } from '../../shared/local-models'
-import { DownloadChecksumError, resilientDownload } from '@aipoch/resilient-download'
+import {
+  DownloadChecksumError,
+  isResumeMetadataTempPath,
+  resilientDownload
+} from '@aipoch/resilient-download'
 import { netFetchStandard } from '../network-fetch'
 import { readFileWithinLimit, writeDurableJsonFile } from '@aipoch/durable-files'
 import { acquireDataRootWriter } from '../storage/migration-state'
@@ -25,6 +29,9 @@ class IncompatibleReceiptError extends Error {}
 class CorruptModelReceiptError extends Error {}
 class UnsafeModelPathError extends Error {}
 const missing = (error: unknown): boolean => (error as NodeJS.ErrnoException)?.code === 'ENOENT'
+const ignoreMissing = (error: unknown): void => {
+  if (!missing(error)) throw error
+}
 const bytes = (revision: LocalModelRevision): number =>
   revision.assets.reduce((total, asset) => total + asset.size, 0)
 
@@ -68,6 +75,9 @@ export const createLocalModelOwner = (
   const uses = new Set<{ revision?: string }>()
   let usesDrained = Promise.resolve()
   let finishUses: (() => void) | undefined
+  // Active revision whose superseded revisions still wait for their last use to be released.
+  let reclaimPendingFor: string | undefined
+  let reclaiming: Promise<void> | undefined
   const currentSnapshot = (): LocalModelSnapshot => ({ ...snapshot, inUse: uses.size > 0 })
 
   const directory = async (parts: string[], create = false): Promise<string | undefined> => {
@@ -109,7 +119,7 @@ export const createLocalModelOwner = (
     for await (const chunk of createReadStream(path)) hash.update(chunk)
     return hash.digest('hex') === asset.sha256
   }
-  const readInstalled = async (): Promise<LocalModelRevision | undefined> => {
+  const readReceipt = async (): Promise<LocalModelRevision | undefined> => {
     const base = await directory([])
     if (!base || !(await regularFile(join(base, 'active.json')))) return undefined
     const text = await readFileWithinLimit(join(base, 'active.json'), 4096)
@@ -129,6 +139,11 @@ export const createLocalModelOwner = (
       throw new IncompatibleReceiptError()
     const revision = revisions.find((entry) => entry.revision === receipt.revision)
     if (!revision) throw new IncompatibleReceiptError()
+    return revision
+  }
+  const readInstalled = async (): Promise<LocalModelRevision | undefined> => {
+    const revision = await readReceipt()
+    if (!revision) return undefined
     const folder = await directory(['revisions', revision.revision])
     if (!folder) throw new DownloadChecksumError()
     for (const asset of revision.assets) {
@@ -146,6 +161,128 @@ export const createLocalModelOwner = (
       downloadProgress: undefined,
       error: undefined
     }
+  }
+  // Removes only catalog-owned names in one revision folder: assets, resumable partials, their
+  // metadata and the metadata temp files an interrupted commit leaves. Other names keep the folder.
+  const removeOwnedFiles = async (parent: string, revision: LocalModelRevision): Promise<void> => {
+    const folder = await directory([parent, revision.revision])
+    if (!folder) return
+    const owned = new Set(
+      revision.assets.flatMap((asset) =>
+        ['', '.part', '.part.meta'].map((suffix) => asset.file + suffix)
+      )
+    )
+    const entries = await readdir(folder).catch((error: unknown) => {
+      ignoreMissing(error)
+      return [] as string[]
+    })
+    for (const entry of entries) {
+      if (
+        !owned.has(entry) &&
+        !revision.assets.some((asset) => isResumeMetadataTempPath(asset.file, entry))
+      )
+        continue
+      const path = join(folder, entry)
+      if (await regularFile(path)) await unlink(path).catch(ignoreMissing)
+    }
+    await removeEmptyDirectory(folder)
+  }
+  const removeEmptyDirectory = async (path: string): Promise<void> => {
+    await rmdir(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOTEMPTY' && error.code !== 'EEXIST' && !missing(error)) throw error
+    })
+  }
+  // A use without a revision is still verifying and may have read the previous receipt.
+  const blocksReclaim = (active: string): boolean =>
+    [...uses].some((use) => use.revision !== active)
+  // Best effort, with the data-root writer held by the caller. Staging leftovers of the active
+  // revision are always removed; once the recommended revision is active, catalog revisions it
+  // superseded are removed when no use can still read them. Reused assets are hardlinks, so
+  // unlinking the old name keeps the active revision's bytes. Failures never change the snapshot
+  // and are retried by the next initialization or install.
+  const reclaim = async (active: LocalModelRevision): Promise<void> => {
+    try {
+      await removeOwnedFiles('staging', active)
+      if (active.revision !== recommended.revision) return
+      if (blocksReclaim(active.revision)) {
+        reclaimPendingFor = active.revision
+        return
+      }
+      reclaimPendingFor = undefined
+      for (const revision of revisions) {
+        if (revision.revision === active.revision) continue
+        for (const parent of ['revisions', 'staging']) await removeOwnedFiles(parent, revision)
+      }
+      const staging = await directory(['staging'])
+      if (staging) await removeEmptyDirectory(staging)
+    } catch {
+      reclaimPendingFor = undefined
+    }
+  }
+  // Runs a reclamation deferred by an old-revision use once the last such use is released.
+  const resumeReclaim = (): void => {
+    const active = reclaimPendingFor
+    if (!active || closed || operation || reclaiming || blocksReclaim(active)) return
+    let releaseWriter: () => void
+    try {
+      releaseWriter = acquire()
+    } catch {
+      // Migration owns the data root now; the next initialization reclaims instead.
+      reclaimPendingFor = undefined
+      return
+    }
+    reclaiming = (async () => {
+      try {
+        // Only the receipt matters: a superseded revision is never read once it names another.
+        const installed = await readReceipt()
+        if (installed?.revision === active) await reclaim(installed)
+        else reclaimPendingFor = undefined
+      } catch {
+        reclaimPendingFor = undefined
+      } finally {
+        releaseWriter()
+      }
+    })().finally(() => {
+      reclaiming = undefined
+    })
+  }
+  // Another catalog revision may already hold a byte-identical asset. Its file is re-hashed (names
+  // are never trusted) and hardlinked, or copied where links are unsupported, instead of downloaded.
+  // An old revision in use is only read here, and its files keep their names until reclamation.
+  const reuseInstalledAsset = async (
+    asset: LocalModelRevision['assets'][number],
+    target: string
+  ): Promise<boolean> => {
+    for (const revision of revisions) {
+      if (revision.revision === recommended.revision) continue
+      const match = revision.assets.find(
+        (candidate) => candidate.sha256 === asset.sha256 && candidate.size === asset.size
+      )
+      if (!match) continue
+      let source: string
+      try {
+        const folder = await directory(['revisions', revision.revision])
+        if (!folder) continue
+        source = join(folder, match.file)
+        if (!(await validAsset(source, asset))) continue
+      } catch {
+        continue
+      }
+      for (const suffix of ['', '.part', '.part.meta'])
+        if (await regularFile(target + suffix)) await unlink(target + suffix)
+      try {
+        await link(source, target)
+      } catch {
+        try {
+          await copyFile(source, target, constants.COPYFILE_EXCL)
+        } catch {
+          await unlink(target).catch(ignoreMissing)
+          continue
+        }
+      }
+      return true
+    }
+    return false
   }
   const fail = (error: unknown, downloading = false): void => {
     snapshot = {
@@ -181,7 +318,12 @@ export const createLocalModelOwner = (
                 }
               }
           }
-        applyInstalled(await readInstalled())
+        const installed = await readInstalled()
+        applyInstalled(installed)
+        // The safest startup hook: it already holds the writer and verified the receipt, and no use
+        // can register before it settles. It reclaims revisions superseded by any earlier install,
+        // including installs from before reclamation existed and reclamations deferred at exit.
+        if (installed) await reclaim(installed)
       } catch (error) {
         fail(error)
       } finally {
@@ -223,6 +365,7 @@ export const createLocalModelOwner = (
       if (!uses.delete(use)) return
       releaseWriter()
       if (uses.size === 0) finishUses?.()
+      resumeReclaim()
     }
     try {
       let installed: LocalModelRevision | undefined
@@ -281,6 +424,7 @@ export const createLocalModelOwner = (
     }
     const run = async (): Promise<void> => {
       try {
+        await reclaiming
         // Re-read the receipt before mutation. A newer app's receipt is never overwritten.
         let installed: LocalModelRevision | undefined
         try {
@@ -295,6 +439,8 @@ export const createLocalModelOwner = (
           }
         }
         if (installed?.revision === recommended.revision) {
+          // Reclaim before publishing readiness: uses are refused until this operation ends.
+          await reclaim(installed)
           applyInstalled(installed)
           return
         }
@@ -304,7 +450,7 @@ export const createLocalModelOwner = (
         for (const asset of recommended.assets) {
           const target = join(staging, asset.file)
           for (const suffix of ['', '.part', '.part.meta']) await regularFile(target + suffix)
-          if (!(await validAsset(target, asset))) {
+          if (!(await validAsset(target, asset)) && !(await reuseInstalledAsset(asset, target))) {
             const options = {
               expectedSha256: asset.sha256,
               expectedSize: asset.size,
@@ -353,6 +499,7 @@ export const createLocalModelOwner = (
             installedAt: Date.now()
           })
         )
+        await reclaim(recommended)
         applyInstalled(recommended)
       } catch (error) {
         if (!controller.signal.aborted) fail(error, true)
@@ -380,6 +527,8 @@ export const createLocalModelOwner = (
   }
   const remove = async (): Promise<LocalModelSnapshot> => {
     await initialize()
+    // Only yield when a deferred reclamation runs, so removal admission stays synchronous.
+    if (reclaiming) await reclaiming
     if (closed || operation || uses.size > 0 || snapshot.error === 'incompatible')
       return currentSnapshot()
     let release: () => void
@@ -406,18 +555,7 @@ export const createLocalModelOwner = (
         applyInstalled(undefined)
         // Only catalog-owned files are removed. Unknown revisions and unrelated files are retained.
         for (const revision of revisions)
-          for (const parent of ['revisions', 'staging']) {
-            const folder = await directory([parent, revision.revision])
-            if (!folder) continue
-            for (const asset of revision.assets)
-              for (const suffix of ['', '.part', '.part.meta']) {
-                const path = join(folder, asset.file + suffix)
-                if (await regularFile(path)) await unlink(path)
-              }
-            await rmdir(folder).catch((error: NodeJS.ErrnoException) => {
-              if (error.code !== 'ENOTEMPTY') throw error
-            })
-          }
+          for (const parent of ['revisions', 'staging']) await removeOwnedFiles(parent, revision)
         snapshot = { ...snapshot, hasFiles: false }
       } catch (error) {
         fail(error)
@@ -440,6 +578,7 @@ export const createLocalModelOwner = (
     // Application module disposal may time out and continue to this owner. Only the worker
     // owner can release its use after verified termination; a timeout must not revoke it.
     await usesDrained
+    await reclaiming
   }
   const installForUse = async (signal: AbortSignal): Promise<LocalModelSnapshot> => {
     signal.throwIfAborted()

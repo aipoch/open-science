@@ -15,7 +15,15 @@ import type {
 } from '../immutable-input-authority'
 import { readBoundedManagedFilePreviewLease } from '../managed-file-preview'
 import type { ArtifactProducerInputScope } from '../managed-file-versions/read-port'
-import { materializeNotebookPromptInput } from './prompt-input-materialization'
+import { createLogger } from '@aipoch/diagnostics/node'
+
+import {
+  materializeNotebookPromptInputFile,
+  removeNotebookPromptInput,
+  type MaterializedNotebookPromptInput
+} from './prompt-input-materialization'
+
+const log = createLogger('notebook:inputs')
 
 type RegisterNotebookTurnInputsRequest = {
   projectId: string
@@ -26,9 +34,12 @@ type RegisterNotebookTurnInputsRequest = {
   materializeOnly?: boolean
 }
 
+// commit and discard are mutually exclusive and idempotent. discard is best-effort and never
+// rejects; it removes only working copies this preparation created and nothing else still uses.
 type PreparedNotebookTurnInputs = {
   inputs: readonly NotebookPromptInput[]
   commit: () => void
+  discard: () => Promise<void>
 }
 
 type GetNotebookTurnInputsRequest = Pick<
@@ -82,6 +93,25 @@ type RegisteredTurn = {
 const turnKey = (request: GetNotebookTurnInputsRequest): string =>
   JSON.stringify([request.projectId, request.appSessionId, request.promptMessageId])
 
+const promptPathKey = (projectId: string, appSessionId: string, notebookPath: string): string =>
+  JSON.stringify([projectId, appSessionId, notebookPath])
+
+const sessionGateKey = (projectId: string, appSessionId: string): string =>
+  JSON.stringify([projectId, appSessionId])
+
+type HeldPromptInput = MaterializedNotebookPromptInput & {
+  pathKey: string
+  input: NotebookRunInputFile
+}
+
+// Materialization reuses any matching working copy, so a discard must not delete a file between
+// another preparation's reuse check and its reference registration. Materializations in one
+// Session run concurrently; a discard waits for them and blocks new ones while it deletes.
+type SessionInputGate = {
+  materializing: Set<Promise<unknown>>
+  discarding?: Promise<void>
+}
+
 const versionKey = (input: NotebookRunInputFile): string =>
   `${input.sourceKind}\0${input.inputFileVersionId}`
 
@@ -129,12 +159,18 @@ class NotebookInputRunLease {
 class NotebookInputRegistry {
   private readonly turns = new Map<string, RegisteredTurn>()
   private readonly sessionGenerations = new Map<string, symbol>()
+  // Working-copy paths published to a committed turn or a materialize-only caller. Never discarded.
+  private readonly retainedPromptPaths = new Set<string>()
+  // Reference counts of working-copy paths held by preparations not yet committed or discarded.
+  private readonly pendingPromptPaths = new Map<string, number>()
+  private readonly sessionGates = new Map<string, SessionInputGate>()
 
   constructor(private readonly options: NotebookInputRegistryOptions) {}
 
   async registerTurn(request: RegisterNotebookTurnInputsRequest): Promise<NotebookPromptInput[]> {
     const prepared = await this.prepareTurn(request)
-    if (!request.materializeOnly) prepared.commit()
+    if (request.materializeOnly) this.retainPreparedPaths(request, prepared.inputs)
+    else prepared.commit()
     return [...prepared.inputs]
   }
 
@@ -189,30 +225,17 @@ class NotebookInputRegistry {
     if (existing && existing.fingerprint !== fingerprint) {
       throw new Error('Notebook turn inputs conflict with an existing immutable registration.')
     }
-    const promptInputs = await Promise.all(
-      deduplicated.map(async (input) =>
-        materializeNotebookPromptInput({
-          storageRoot: this.options.storageRoot,
-          projectId: request.projectId,
-          appSessionId: request.appSessionId,
-          input,
-          copyContent: async (destination) => {
-            const lease = await this.options.inputAuthority.openContent(input)
-            try {
-              await lease.copyTo(destination, { exclusive: true })
-              await lease.verifyUnchanged()
-            } finally {
-              await lease.close()
-            }
-          }
-        })
-      )
-    )
-    let committed = false
+    const held = await this.materializeHeld(request, deduplicated)
+    const heldPathKeys = held.map((entry) => entry.pathKey)
+    let state: 'pending' | 'committed' | 'discarded' = 'pending'
+    let discarded: Promise<void> | undefined
     return {
-      inputs: promptInputs,
+      inputs: held.map((entry) => entry.promptInput),
       commit: () => {
-        if (committed) return
+        if (state === 'committed') return
+        if (state === 'discarded') {
+          throw new Error('Notebook turn inputs were discarded before registration committed.')
+        }
         if (this.sessionGenerations.get(sessionId) !== generation) {
           throw new Error('Notebook input Session was cleared before registration committed.')
         }
@@ -221,7 +244,17 @@ class NotebookInputRegistry {
           throw new Error('Notebook turn inputs conflict with an existing immutable registration.')
         }
         this.turns.set(key, { fingerprint, inputs: deduplicated })
-        committed = true
+        for (const pathKey of heldPathKeys) this.retainedPromptPaths.add(pathKey)
+        this.releasePendingPaths(heldPathKeys)
+        state = 'committed'
+      },
+      discard: () => {
+        if (state === 'committed') return Promise.resolve()
+        if (discarded) return discarded
+        state = 'discarded'
+        this.releasePendingPaths(heldPathKeys)
+        discarded = this.removeUnreferencedPaths(request, held)
+        return discarded
       }
     }
   }
@@ -340,6 +373,161 @@ class NotebookInputRegistry {
       const parsed = JSON.parse(key) as [string, string, string]
       if (parsed[1] === appSessionId) this.turns.delete(key)
     }
+    for (const key of this.retainedPromptPaths) {
+      const parsed = JSON.parse(key) as [string, string, string]
+      if (parsed[1] === appSessionId) this.retainedPromptPaths.delete(key)
+    }
+  }
+
+  // Materializes and holds every working-copy path before the Session gate releases, so a
+  // concurrent discard always observes this preparation's references.
+  private async materializeHeld(
+    request: RegisterNotebookTurnInputsRequest,
+    inputs: readonly NotebookRunInputFile[]
+  ): Promise<HeldPromptInput[]> {
+    const gateKey = sessionGateKey(request.projectId, request.appSessionId)
+    const gate = this.sessionGate(gateKey)
+    while (gate.discarding) await gate.discarding
+    const task = (async () => {
+      const settled = await Promise.allSettled(
+        inputs.map(async (input): Promise<HeldPromptInput> => {
+          const materialized = await materializeNotebookPromptInputFile({
+            storageRoot: this.options.storageRoot,
+            projectId: request.projectId,
+            appSessionId: request.appSessionId,
+            input,
+            copyContent: async (destination) => {
+              const lease = await this.options.inputAuthority.openContent(input)
+              try {
+                await lease.copyTo(destination, { exclusive: true })
+                await lease.verifyUnchanged()
+              } finally {
+                await lease.close()
+              }
+            }
+          })
+          return {
+            ...materialized,
+            input,
+            pathKey: promptPathKey(
+              request.projectId,
+              request.appSessionId,
+              materialized.promptInput.notebookPath
+            )
+          }
+        })
+      )
+      const held = settled.flatMap((result) =>
+        result.status === 'fulfilled' ? [result.value] : []
+      )
+      for (const entry of held) {
+        this.pendingPromptPaths.set(
+          entry.pathKey,
+          (this.pendingPromptPaths.get(entry.pathKey) ?? 0) + 1
+        )
+      }
+      const failure = settled.find((result) => result.status === 'rejected')
+      if (!failure) return held
+      // A failed preparation is never returned to a caller, so release its own new copies here.
+      this.releasePendingPaths(held.map((entry) => entry.pathKey))
+      void this.removeUnreferencedPaths(request, held)
+      throw failure.reason
+    })()
+    gate.materializing.add(task)
+    try {
+      return await task
+    } finally {
+      gate.materializing.delete(task)
+      this.dropIdleGate(gateKey, gate)
+    }
+  }
+
+  private retainPreparedPaths(
+    request: RegisterNotebookTurnInputsRequest,
+    inputs: readonly NotebookPromptInput[]
+  ): void {
+    const keys = inputs.map((input) =>
+      promptPathKey(request.projectId, request.appSessionId, input.notebookPath)
+    )
+    for (const pathKey of keys) this.retainedPromptPaths.add(pathKey)
+    this.releasePendingPaths(keys)
+  }
+
+  private releasePendingPaths(pathKeys: readonly string[]): void {
+    for (const pathKey of pathKeys) {
+      const count = (this.pendingPromptPaths.get(pathKey) ?? 0) - 1
+      if (count > 0) this.pendingPromptPaths.set(pathKey, count)
+      else this.pendingPromptPaths.delete(pathKey)
+    }
+  }
+
+  private sessionGate(gateKey: string): SessionInputGate {
+    const existing = this.sessionGates.get(gateKey)
+    if (existing) return existing
+    const gate: SessionInputGate = { materializing: new Set() }
+    this.sessionGates.set(gateKey, gate)
+    return gate
+  }
+
+  private dropIdleGate(gateKey: string, gate: SessionInputGate): void {
+    if (
+      gate.materializing.size === 0 &&
+      !gate.discarding &&
+      this.sessionGates.get(gateKey) === gate
+    )
+      this.sessionGates.delete(gateKey)
+  }
+
+  // Best-effort removal of copies a discarded preparation created. Never rejects.
+  private removeUnreferencedPaths(
+    request: Pick<RegisterNotebookTurnInputsRequest, 'projectId' | 'appSessionId'>,
+    held: readonly HeldPromptInput[]
+  ): Promise<void> {
+    const created = held.filter((entry) => entry.created)
+    if (created.length === 0) return Promise.resolve()
+    const gateKey = sessionGateKey(request.projectId, request.appSessionId)
+    const gate = this.sessionGate(gateKey)
+    const previous = gate.discarding ?? Promise.resolve()
+    const run = async (): Promise<void> => {
+      await previous
+      while (gate.materializing.size > 0) await Promise.allSettled([...gate.materializing])
+      for (const entry of created) {
+        if (
+          this.retainedPromptPaths.has(entry.pathKey) ||
+          this.pendingPromptPaths.has(entry.pathKey)
+        )
+          continue
+        try {
+          const removed = await removeNotebookPromptInput({
+            storageRoot: this.options.storageRoot,
+            projectId: request.projectId,
+            appSessionId: request.appSessionId,
+            notebookPath: entry.promptInput.notebookPath,
+            expectedInputsRoot: entry.inputsRoot,
+            input: entry.input
+          })
+          if (!removed) {
+            log.info('notebook prompt input discard skipped changed file', {
+              appSessionId: request.appSessionId,
+              notebookPath: entry.promptInput.notebookPath
+            })
+          }
+        } catch (error) {
+          log.info('notebook prompt input discard failed', {
+            appSessionId: request.appSessionId,
+            notebookPath: entry.promptInput.notebookPath,
+            reason: error instanceof Error ? error.message : String(error)
+          })
+        }
+      }
+    }
+    const discarding = run().catch(() => undefined)
+    gate.discarding = discarding
+    void discarding.then(() => {
+      if (gate.discarding === discarding) gate.discarding = undefined
+      this.dropIdleGate(gateKey, gate)
+    })
+    return discarding
   }
 
   async resolvePreview(

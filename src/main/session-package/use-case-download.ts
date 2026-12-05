@@ -3,7 +3,8 @@ import {
   DownloadSourceError,
   resilientDownload
 } from '@aipoch/resilient-download'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { createOwnedTemporaryDirectory } from './cleanup'
+import { mkdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseUseCases, USE_CASE_MANIFEST_URL, type UseCase } from '../../shared/use-cases'
@@ -210,7 +211,7 @@ export const downloadUseCase = async (
   let directory: string
   try {
     await mkdir(temporaryRoot, { recursive: true, mode: 0o700 })
-    directory = await mkdtemp(join(temporaryRoot, 'open-science-use-case-'))
+    directory = await createOwnedTemporaryDirectory(temporaryRoot, 'open-science-use-case-')
   } catch (error) {
     throw classifyDownloadError(error)
   }

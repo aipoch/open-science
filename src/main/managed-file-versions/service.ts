@@ -927,6 +927,19 @@ class ManagedFileVersionService {
         actualHead: toDescriptor('artifact', logicalFile.displayName, head)
       }
     }
+    // Same unchanged-content no-op as text and binary edits, after the head comparison above. A
+    // derived Version also carries its Literature manifest, so identical bytes are a no-op only
+    // when the base already records the same manifest; otherwise the formatting change publishes.
+    if (checksum === basedOn.checksum && bytes.byteLength === Number(basedOn.sizeBytes)) {
+      const requestedManifest = this.parseDerivedLiteratureManifest(operationMetadata)
+      const baseManifest = await client.artifactLiteratureManifest.findUnique({
+        where: { artifactVersionId: basedOn.id },
+        select: { checksum: true }
+      })
+      if (requestedManifest && baseManifest?.checksum === requestedManifest.checksum) {
+        return this.noOpResult(client, logicalFile, request, basedOn)
+      }
+    }
     const operation = await this.createOperation(
       client,
       logicalFile,

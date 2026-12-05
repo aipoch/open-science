@@ -238,3 +238,19 @@ it('selects the SDK package alongside a claimed older package and reclaims both 
   await reclaimInstalledWindowsUpdates(pending, executable, '1.2.0')
   expect(await readdir(root)).toEqual([])
 })
+
+it('reclaims only unpublished extraction directories whose owner process is gone', async ({
+  onTestFinished
+}) => {
+  const root = await mkdtemp(join(tmpdir(), 'prepared-sweep-'))
+  onTestFinished(() => rm(root, { recursive: true, force: true }))
+  const pending = join(root, 'pending')
+  const dead = 'prepare-2147483646-abc123'
+  const own = `prepare-${process.pid}-abc123`
+  const legacy = 'prepare-abc123'
+  for (const name of [dead, own, legacy]) await mkdir(join(pending, name), { recursive: true })
+  await writeFile(join(pending, dead, 'partial.bin'), 'x')
+  await writeFile(join(pending, 'setup.exe'), 'installer')
+  await reclaimInstalledWindowsUpdates(pending, process.execPath, '1.0.0')
+  expect((await readdir(pending)).sort()).toEqual([legacy, own, 'setup.exe'].sort())
+})

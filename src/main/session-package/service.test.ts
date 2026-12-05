@@ -166,6 +166,20 @@ it('round-trips a compaction activity and its conversation through a science pac
       }
     ])
     expect(session?.conversationGraph?.activities).toHaveLength(1)
+    // Non-log imports forward the retained archive, so startup reclamation must keep it.
+    const retained = join(
+      target.storageRoot,
+      'artifacts',
+      imported.projectId,
+      imported.sessionId,
+      '.session-package',
+      'source'
+    )
+    const retainedEntries = (await readdir(retained)).sort()
+    expect(retainedEntries).toContain('manifest.json')
+    await importer.recover({ collectDeletedPackages: true })
+    expect((await readdir(retained)).sort()).toEqual(retainedEntries)
+    expect((await importer.readOrigin(imported)).nativeLogOrigin).toBeUndefined()
   } finally {
     await Promise.all([exporter.close(), importer.close()])
   }
@@ -402,6 +416,39 @@ it('resumes historical export in a frame, verifies independent aliases and reuse
     expect((await importer.readOrigin(imported)).sourceManifest.requiredFeatures).toContain(
       'log-evidence'
     )
+    // Log-evidence imports keep verified metadata only; materialized evidence owns the bytes.
+    const evidence = join(
+      target.storageRoot,
+      'artifacts',
+      imported.projectId,
+      imported.sessionId,
+      '.session-package'
+    )
+    await expect(stat(join(evidence, 'source'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect((await readdir(join(evidence, 'origin-metadata'))).sort()).toEqual([
+      'manifest.json',
+      'records.json'
+    ])
+    expect(await readdir(join(target.storageRoot, 'session-package-imports'))).toEqual([])
+    const reexported = join(target.storageRoot, 'reexported.science')
+    await importer.exportTo(imported, reexported)
+    const reimported = await importer.importFrom(reexported)
+    const reorigin = await importer.readOrigin(reimported)
+    expect(reorigin.nativeLogOrigin).toBe(true)
+    expect(reorigin.sourceManifest.requiredFeatures).toContain('log-evidence')
+    // Earlier builds retained the archive as source/. Startup reclaims it for proven log imports.
+    await mkdir(join(evidence, 'source', 'objects'), { recursive: true })
+    await writeFile(join(evidence, 'source', 'objects', 'duplicate'), 'retained bytes')
+    await importer.recover({ collectDeletedPackages: true })
+    await expect(stat(join(evidence, 'source'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await importer.recover({ collectDeletedPackages: true })
+    expect((await importer.readOrigin(imported)).nativeLogOrigin).toBe(true)
+    // Forking a log import exports natively and never reads the reclaimed archive.
+    const forked = await importer.fork(imported)
+    const refork = await importer.fork(forked)
+    expect((await importer.readOrigin(refork)).sourceManifest.requiredFeatures).toContain(
+      'log-evidence'
+    )
   } finally {
     await exporter.close()
     await importer.close()
@@ -509,6 +556,24 @@ it('activates project accounting for imported logs with no generation objects', 
     const first = JSON.parse(await readFile(join(retries, allocation), 'utf8'))
     await importer.recover()
     expect(await readdir(retries)).toEqual([])
+    // Committed recovery finishes without moving the archive objects into the evidence scope.
+    await expect(
+      stat(
+        join(
+          target.storageRoot,
+          'artifacts',
+          first.projectId,
+          first.sessionId,
+          '.session-package',
+          'source'
+        )
+      )
+    ).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readdir(join(target.storageRoot, 'session-package-imports'))).toEqual([])
+    expect(
+      (await importer.readOrigin({ projectId: first.projectId, sessionId: first.sessionId }))
+        .nativeLogOrigin
+    ).toBe(true)
     const { SessionProjectionRepository } = await import('../session-persistence/projection')
     const sessions = new SessionRepository(
       target.storageRoot,
@@ -2103,17 +2168,19 @@ it('forwards the remapped frozen Compute input after deleting its source archive
     await fsPromises.rm(archive)
     const origin = await importer.readOrigin(child)
     expect(origin.sourceManifest.requiredFeatures).toContain('compute-log-evidence')
-    await fsPromises.rm(
-      join(
-        target.storageRoot,
-        'artifacts',
-        child.projectId,
-        child.sessionId,
-        '.session-package',
-        'source'
-      ),
-      { recursive: true }
-    )
+    // Log-evidence imports never retain the archive objects; forks and re-export use metadata.
+    await expect(
+      stat(
+        join(
+          target.storageRoot,
+          'artifacts',
+          child.projectId,
+          child.sessionId,
+          '.session-package',
+          'source'
+        )
+      )
+    ).rejects.toMatchObject({ code: 'ENOENT' })
     for (let hop = 0; hop < 2; hop++) {
       child = await importer.fork(child)
       const records = (await importer.readOrigin(child)).history!.computeJobs
@@ -3440,7 +3507,7 @@ it.each(['root', 'frame'] as const)(
             imported.projectId,
             imported.sessionId,
             '.session-package',
-            'source',
+            'origin-metadata',
             'manifest.json'
           )
         )
@@ -3564,7 +3631,7 @@ it.each(['root', 'frame'] as const)(
           imported.projectId,
           imported.sessionId,
           '.session-package',
-          'source',
+          'origin-metadata',
           'records.json'
         ),
         'utf8'
@@ -3579,17 +3646,18 @@ it.each(['root', 'frame'] as const)(
         .lineageBuilder
     })
     await fsPromises.rm(archive)
-    await fsPromises.rm(
-      join(
-        target.storageRoot,
-        'artifacts',
-        imported.projectId,
-        imported.sessionId,
-        '.session-package',
-        'source'
-      ),
-      { recursive: true }
-    )
+    await expect(
+      stat(
+        join(
+          target.storageRoot,
+          'artifacts',
+          imported.projectId,
+          imported.sessionId,
+          '.session-package',
+          'source'
+        )
+      )
+    ).rejects.toMatchObject({ code: 'ENOENT' })
     await importer.exportTo(imported, join(target.storageRoot, 'without-source.science'))
     const runs = await target.notebookRepository.readSessionRuns(
       imported.projectId,

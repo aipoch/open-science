@@ -9,7 +9,11 @@ import type {
   MovePendingRunArtifactsRequest,
   WritePendingArtifactFileRequest
 } from '../../shared/artifacts'
-import { runPendingFileTransaction } from './pending-file-transaction'
+import {
+  claimPendingStagingSuffix,
+  runPendingFileTransaction,
+  sweepPendingStagingDebris
+} from './pending-file-transaction'
 import { parseArtifactRunFinalizationMarker } from './run-marker-codec'
 import {
   METADATA_DIR,
@@ -123,7 +127,8 @@ class ArtifactPublicationOwner {
       ).checksum
     } catch (error) {
       if (!this.storage.isMissingFileError(error)) throw error
-      const temporaryPath = join(directory, `.${randomUUID()}.tmp`)
+      const staging = claimPendingStagingSuffix()
+      const temporaryPath = join(directory, staging.name('tmp'))
       try {
         const source = await stat(request.sourcePath)
         assertDiskReserve(
@@ -146,13 +151,15 @@ class ArtifactPublicationOwner {
         await this.storage.durability.syncDirectory(directory)
       } finally {
         await rm(temporaryPath, { force: true }).catch(() => undefined)
+        staging.release()
       }
     }
     if (checksum !== routing.checksum) {
       if (existingRouting || !request.replaceUnroutedBytes) {
         throw new Error('Artifact pending bytes conflict with Version routing.')
       }
-      const replacementPath = join(directory, `.${randomUUID()}.tmp`)
+      const staging = claimPendingStagingSuffix()
+      const replacementPath = join(directory, staging.name('tmp'))
       try {
         const source = await stat(request.sourcePath)
         assertDiskReserve(
@@ -174,6 +181,7 @@ class ArtifactPublicationOwner {
         await this.storage.durability.syncDirectory(directory)
       } finally {
         await rm(replacementPath, { force: true }).catch(() => undefined)
+        staging.release()
       }
     }
     await this.storage.writeArtifactMetadata(directory, filename, {
@@ -359,6 +367,21 @@ class ArtifactPublicationOwner {
       : undefined
     const pendingDir = this.storage.getPendingRunDir(projectId, sourceSessionId, runId)
     const messageDir = this.storage.getMessageDir(projectId, sessionId, messageId)
+    // Finalization runs under the Session mutation barrier, so dead staging debris can be resolved
+    // here: restorable backups return under their artifact name before entries are read.
+    const debris = await sweepPendingStagingDebris({
+      directory: pendingDir,
+      metadataDirectory: join(pendingDir, METADATA_DIR),
+      getArtifactMetadataPath: this.storage.getArtifactMetadataPath,
+      restore: {
+        withFileLock: (filename, operation) =>
+          this.withPendingFileWriteLock(
+            this.writeKey({ projectId, sessionId: sourceSessionId, runId, filename }),
+            operation
+          ),
+        conflictDirectories: [messageDir]
+      }
+    })
     const entries = await this.storage.readFileEntries(pendingDir)
     await this.writeRunMarker(projectId, sourceSessionId, runId, {
       sessionId,
@@ -366,6 +389,9 @@ class ArtifactPublicationOwner {
       ...(artifactVersionIds ? { artifactVersionIds } : {}),
       ...(request.provenanceContext ? { provenanceContext: request.provenanceContext } : {})
     })
+    // Carry unresolved backups before any artifact moves. A replay must never see a backup whose
+    // artifact name looks absent only because an earlier attempt already moved the replacement.
+    await this.carryRetainedStaging(pendingDir, messageDir, debris)
     if (entries.length === 0) {
       await this.storage.recoverMovedArtifactMetadata(pendingDir, messageDir)
       await rm(pendingDir, { recursive: true, force: true })
@@ -379,6 +405,23 @@ class ArtifactPublicationOwner {
     await this.storage.recoverMovedArtifactMetadata(pendingDir, messageDir)
     await rm(pendingDir, { recursive: true, force: true })
     return this.storage.listMessageFiles({ projectId, sessionId, messageId })
+  }
+
+  private async carryRetainedStaging(
+    pendingDir: string,
+    messageDir: string,
+    debris: { retainedFiles: string[]; retainedMetadataFiles: string[] }
+  ): Promise<void> {
+    if (debris.retainedFiles.length > 0) await mkdir(messageDir, { recursive: true })
+    for (const name of debris.retainedFiles) {
+      await rename(join(pendingDir, name), join(messageDir, name))
+    }
+    if (debris.retainedMetadataFiles.length > 0) {
+      await mkdir(join(messageDir, METADATA_DIR), { recursive: true })
+    }
+    for (const name of debris.retainedMetadataFiles) {
+      await rename(join(pendingDir, METADATA_DIR, name), join(messageDir, METADATA_DIR, name))
+    }
   }
 
   async prepareRunFinalization(request: PrepareArtifactRunFinalizationRequest): Promise<void> {
@@ -479,6 +522,13 @@ class ArtifactPublicationOwner {
           }
           if (!SAFE_SEGMENT_PATTERN.test(runId)) continue
           const runDirectory = join(pendingDirectory, runId)
+          // Drop dead temporary copies so crashed writes do not leak disk. Backups are left for
+          // finalization: this scan can run while the caller holds a pending-file write lock.
+          await sweepPendingStagingDebris({
+            directory: runDirectory,
+            metadataDirectory: join(runDirectory, METADATA_DIR),
+            getArtifactMetadataPath: this.storage.getArtifactMetadataPath
+          })
           const files = await this.storage.readFileEntries(runDirectory)
           const metadataFiles =
             files.length === 0
