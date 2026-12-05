@@ -11432,7 +11432,8 @@
       "sources": [
         "src/main/settings/connector-resource-limits.ts",
         "src/main/settings/device-credential-resource-limits.ts",
-        "src/main/settings/settings-resource-limits.ts"
+        "src/main/settings/settings-resource-limits.ts",
+        "src/shared/settings-resource-limits.ts"
       ],
       "consumerModules": []
     },
@@ -11620,7 +11621,8 @@
         "src/main/settings/document-shape.ts",
         "src/main/settings/provider-validation-state.ts",
         "src/main/settings/types.ts",
-        "src/shared/model-protocol-storage.ts"
+        "src/shared/model-protocol-storage.ts",
+        "src/shared/connector-template.ts"
       ],
       "layer": "record-codec",
       "consumerModules": [
@@ -11636,15 +11638,21 @@
         "src/main/settings/file-credential-storage.test.ts",
         "src/main/settings/connector-credential-recovery.integration.test.ts",
         "src/shared/settings.test.ts",
-        "src/main/host-layer-dependencies.architecture.test.ts"
+        "src/main/host-layer-dependencies.architecture.test.ts",
+        "src/renderer/src/pages/settings/ConnectorTemplateViews.render.test.tsx"
       ],
-      "externalImports": ["node:crypto", "node:path"],
+      "externalImports": [
+        "@aipoch/connector-mcp-client/oauth-redirect",
+        "node:crypto",
+        "node:path"
+      ],
       "sourceLayers": {
         "src/main/settings/types.ts": "record-contract",
         "src/main/settings/document-read-error.ts": "record-contract",
         "src/main/settings/credential-store-mode.ts": "bootstrap-state",
         "src/main/settings/provider-validation-state.ts": "record-contract",
-        "src/shared/model-protocol-storage.ts": "shared-contract"
+        "src/shared/model-protocol-storage.ts": "shared-contract",
+        "src/shared/connector-template.ts": "domain-contract"
       }
     },
     "settings_provider_accounts": {

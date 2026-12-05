@@ -2,11 +2,13 @@
   "ownerPaths": [
     "src/main/settings/connector-resource-limits.ts",
     "src/main/settings/device-credential-resource-limits.ts",
-    "src/main/settings/settings-resource-limits.ts"
+    "src/main/settings/settings-resource-limits.ts",
+    "src/shared/settings-resource-limits.ts"
   ],
   "interfacePaths": [
     "src/main/settings/connector-resource-limits.ts",
-    "src/main/settings/settings-resource-limits.ts"
+    "src/main/settings/settings-resource-limits.ts",
+    "src/shared/settings-resource-limits.ts"
   ],
   "consumerModules": [],
   "testFiles": {
