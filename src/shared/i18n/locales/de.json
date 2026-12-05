@@ -2737,6 +2737,7 @@
     "Skipped": "Übersprungen",
     "Skipped {{count}} skills_one": "Fähigkeit {{count}} übersprungen",
     "Skipped {{count}} skills_other": "{{count}} Fähigkeiten wurden übersprungen",
+    "This version cannot index some older artifacts.": "Einige ältere Artefakte lassen sich mit dieser Version nicht indexieren.",
     "Some files could not be indexed yet.": "Einige Dateien konnten noch nicht indiziert werden.",
     "Some permission details are unavailable": "Einige Berechtigungsdetails sind nicht verfügbar",
     "Someone else saved a newer version": "Jemand anderes hat eine neuere Version gespeichert",

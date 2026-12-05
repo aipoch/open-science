@@ -3029,6 +3029,7 @@
     "User skipped": "用户跳过",
     "Skipped": "已跳过",
     "Skipped {{count}} skills_other": "已跳过 {{count}} 个技能",
+    "This version cannot index some older artifacts.": "当前版本无法为部分旧版产物建立索引。",
     "Some files could not be indexed yet.": "部分文件尚未完成索引。",
     "Some permission details are unavailable": "部分权限详情不可用",
     "Someone else saved a newer version": "其他人保存了更新的版本",

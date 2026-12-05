@@ -42,7 +42,7 @@ import { canonicalJson, sha256, type CanonicalJson } from '../artifacts/provenan
 import { normalizeArtifactFilename } from '../artifacts/provenance-version-writer'
 import { LOCAL_RESOURCE_BUDGETS, assertWithinResourceBudget } from '../resource-budget'
 import { ManagedTextDiffTaskRunner } from './diff-task'
-import { ManagedFileVersionError } from './error'
+import { ManagedFileVersionError, UnsupportedLegacyArtifactIdError } from './error'
 import {
   NodeVersionFileOperator,
   VersionFileOperatorError,
@@ -231,7 +231,8 @@ class ManagedFileVersionService {
   async adoptLegacyArtifact(request: AdoptLegacyArtifactRequest): Promise<AdoptedLegacyArtifact> {
     assertSafeStorageSegment(request.projectId, 'project id')
     assertSafeStorageSegment(request.sessionId, 'session id')
-    assertSafeStorageSegment(request.sourceFileId, 'legacy artifact id')
+    if (!SAFE_STORAGE_SEGMENT.test(request.sourceFileId))
+      throw new UnsupportedLegacyArtifactIdError()
     if (
       await isImportedResearchSession(
         this.options.storageRoot,

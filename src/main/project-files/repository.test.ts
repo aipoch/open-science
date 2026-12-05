@@ -285,6 +285,39 @@ describe('ManagedFileIndexRepository', () => {
     }
   )
 
+  it('offers repair for mixed failures but not for unsupported legacy IDs alone', async () => {
+    const path = join(storageRoot, 'artifacts', PROJECT_ID, SESSION_ID, 'plot.png')
+    await writeManagedFile(path, 'image')
+    const artifact = {
+      id: `${SESSION_ID}:message-1:plot.png`,
+      name: 'plot.png',
+      kind: 'managed-file' as const,
+      path
+    }
+    const session = createSession({ artifacts: [artifact] })
+    await repository.syncSession(session)
+    expect(await repository.getOverview(PROJECT_ID)).toMatchObject({
+      isIndexComplete: false,
+      onlyUnsupportedLegacyArtifacts: true
+    })
+    expect(
+      (await repository.getOverview({ projectId: PROJECT_ID, sessionId: 'other' })).isIndexComplete
+    ).toBe(true)
+
+    await repository.syncSession(
+      createSession({
+        artifacts: [
+          artifact,
+          { ...artifact, id: 'missing', path: join(storageRoot, 'artifacts', 'missing.png') }
+        ]
+      }),
+      { force: true }
+    )
+    const mixed = await repository.getOverview(PROJECT_ID)
+    expect(mixed.isIndexComplete).toBe(false)
+    expect(mixed.onlyUnsupportedLegacyArtifacts).toBeUndefined()
+  })
+
   it('adopts a path-only legacy Artifact into an immutable v1 before indexing it', async () => {
     const artifactPath = join(
       storageRoot,

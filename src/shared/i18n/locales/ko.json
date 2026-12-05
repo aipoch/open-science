@@ -2947,6 +2947,7 @@
     "User skipped": "사용자가 건너뜀",
     "Skipped": "건너뛰었습니다.",
     "Skipped {{count}} skills_other": "스킬 {{count}}개를 건너뜀",
+    "This version cannot index some older artifacts.": "이 버전에서는 일부 이전 아티팩트를 색인화할 수 없습니다.",
     "Some files could not be indexed yet.": "일부 파일의 색인을 아직 생성할 수 없습니다.",
     "Some permission details are unavailable": "일부 권한 세부정보를 사용할 수 없습니다.",
     "Someone else saved a newer version": "다른 사람이 최신 버전을 저장했습니다.",
