@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto'
 import {
   existsSync,
+  lstatSync,
+  readdirSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync
 } from 'node:fs'
@@ -14,6 +17,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   POST_UPDATE_RECLAIM_FILE,
   capturePostUpdateReclaimEntry,
+  createStagingOwnershipMarker,
   provePostUpdateReclaim,
   readPostUpdateReclaimLedger,
   reclaimPostUpdateEntry,
@@ -56,6 +60,7 @@ type Fixture = {
   location: { installationRoot: string; stateRoot: string }
   stateDirectory: string
   staging: string
+  stagingOwner: string
   backup: string
   executorDirectory: string
   record: {
@@ -82,6 +87,7 @@ function fixture(channel: Channel = 'supervised-mac'): Fixture {
   const stateDirectory = installationStateDirectory(location)
   mkdirSync(stateDirectory, { recursive: true })
   const staging = mkdtempSync(join(directory, '.open-science-install-'))
+  const stagingOwner = createStagingOwnershipMarker(staging)
   const backup = join(staging, 'previous.app')
   writeBundle(backup, 'old')
   const executorDirectory = mkdtempSync(join(stateDirectory, 'executor-'))
@@ -89,6 +95,7 @@ function fixture(channel: Channel = 'supervised-mac'): Fixture {
   const bytes = JSON.stringify({
     operationId,
     channel,
+    stagingOwner,
     installationRoot,
     stagedBundle: join(staging, mac ? 'replacement.app' : 'replacement.AppImage'),
     backup,
@@ -107,6 +114,7 @@ function fixture(channel: Channel = 'supervised-mac'): Fixture {
     location,
     stateDirectory,
     staging,
+    stagingOwner,
     backup,
     executorDirectory,
     record,
@@ -116,6 +124,13 @@ function fixture(channel: Channel = 'supervised-mac'): Fixture {
 
 const macDeps = (overrides: PostUpdateReclaimDeps = {}): PostUpdateReclaimDeps => ({
   platform: 'darwin',
+  // Windows can run the portable policy tests, but has no POSIX descriptor-relative clear.
+  ...(process.platform === 'win32' && {
+    clearBundleContents: async (path: string) => {
+      for (const name of readdirSync(path)) rmSync(join(path, name), { recursive: true })
+      return { removedBytes: 0, retainedEntries: 0 }
+    }
+  }),
   runningExecutables: () => [],
   inspectProcesses: vi.fn(async () => []),
   readBundleIdentifier: vi.fn(async () => 'com.aipoch.open-science'),
@@ -297,6 +312,9 @@ describe('reclaimPostUpdateEntry', () => {
     rmSync(f.staging, { recursive: true })
     mkdirSync(f.staging)
     f.writeBundle(join(f.staging, 'previous.app'), 'someone else')
+    // Make inode reuse deterministic on every filesystem.
+    const replacement = lstatSync(f.staging, { bigint: true })
+    entry.stagingIdentity = { dev: String(replacement.dev), ino: String(replacement.ino) }
     const outcome = await reclaimPostUpdateEntry(
       entry,
       { stateDirectory: f.stateDirectory, installationRoot: f.location.installationRoot },
@@ -304,6 +322,52 @@ describe('reclaimPostUpdateEntry', () => {
     )
     expect(outcome).toBe('abandoned')
     expect(existsSync(join(f.staging, 'previous.app'))).toBe(true)
+  })
+
+  it('preserves both recorded directories for a legacy ledger without an ownership proof', async () => {
+    const f = fixture()
+    const { stagingOwner, ...legacy } = provenEntry(f)
+    expect(stagingOwner).toBe(f.stagingOwner)
+    writeFileSync(
+      join(f.stateDirectory, POST_UPDATE_RECLAIM_FILE),
+      JSON.stringify({ schema: 1, entries: [legacy] })
+    )
+    await reclaimProvenInstallationArtifacts(f.location, macDeps())
+    expect(readFileSync(join(f.backup, 'Contents', 'program'), 'utf8')).toBe('old')
+    expect(existsSync(join(f.executorDirectory, 'request.json'))).toBe(true)
+  })
+
+  it('protects the rollback files during a directory replacement at the occupancy check', async () => {
+    const f = fixture()
+    const entry = provenEntry(f)
+    let renameError: string | undefined
+    const outcome = await reclaimPostUpdateEntry(
+      entry,
+      { stateDirectory: f.stateDirectory, installationRoot: f.location.installationRoot },
+      macDeps({
+        inspectProcesses: async () => {
+          try {
+            renameSync(f.staging, join(f.directory, 'detached'))
+          } catch (error) {
+            renameError = (error as NodeJS.ErrnoException).code
+            throw error
+          }
+          f.writeBundle(f.backup, 'replacement')
+          return []
+        }
+      })
+    )
+    if (process.platform === 'win32' && renameError) {
+      expect(['EPERM', 'EACCES', 'EBUSY']).toContain(renameError)
+      expect(outcome).toBe('retained')
+      expect(readFileSync(join(f.backup, 'Contents', 'program'), 'utf8')).toBe('old')
+      return
+    }
+    expect(outcome).toBe('abandoned')
+    expect(
+      readFileSync(join(f.directory, 'detached', 'previous.app', 'Contents', 'program'), 'utf8')
+    ).toBe('old')
+    expect(readFileSync(join(f.backup, 'Contents', 'program'), 'utf8')).toBe('replacement')
   })
 
   it('abandons the entry when the installation moved', async () => {
@@ -380,6 +444,7 @@ describe('installation protection integration', () => {
       channel: 'supervised-mac',
       installationRoot: record.installationRoot,
       stagedBundle: join(f.staging, 'replacement.app'),
+      stagingOwner: f.stagingOwner,
       backup: f.backup,
       discard: join(f.staging, 'interrupted.app')
     })

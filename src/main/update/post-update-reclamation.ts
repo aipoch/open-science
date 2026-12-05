@@ -1,19 +1,31 @@
 import { createHash, randomUUID } from 'node:crypto'
+import type { BigIntStats } from 'node:fs'
+import type { FileHandle } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { removeAnchoredFile } from '../uploads/atomic-no-replace-publisher'
 import { installationFs } from './installation-filesystem'
 
 // Supervised macOS/AppImage replacement keeps the displaced bundle beside the installation as the
 // rollback copy, and keeps the executor materials in the installation state directory. Neither may
 // be removed until the replacement has proved it can start. The ledger below records the exact
 // paths this application created for one operation, bound to the executor request digest and the
-// staging directory's file identity. Reclamation never globs the installation parent.
+// staging directory's identity and ownership marker. Schema 1 had no marker and cannot authorize deletion.
 
 export const POST_UPDATE_RECLAIM_FILE = 'post-update-reclaim.json'
 export const MAC_BUNDLE_IDENTIFIER = 'com.aipoch.open-science'
 
 const stagingName = /^\.open-science-install-[A-Za-z0-9]{6}$/
 const executorName = /^executor-[A-Za-z0-9]{6}$/
+const ownerPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const markerName = (owner: string): string => `.open-science-owner-${owner}`
+
+/** Issue the proof only while preparing a fresh staging directory, never during recovery. */
+export function createStagingOwnershipMarker(directory: string): string {
+  const owner = randomUUID()
+  installationFs.writeFileSync(join(directory, markerName(owner)), '', { flag: 'wx', mode: 0o600 })
+  return owner
+}
 
 export type PostUpdateReclaimChannel = 'supervised-mac' | 'supervised-appimage'
 export type PostUpdateReclaimEntry = {
@@ -22,11 +34,12 @@ export type PostUpdateReclaimEntry = {
   installationRoot: string
   stagingDirectory: string
   stagingIdentity: { dev: string; ino: string }
+  stagingOwner: string
   executorDirectory: string
   executorRequestSha256: string
   proven: boolean
 }
-type Ledger = { schema: 1; entries: PostUpdateReclaimEntry[] }
+type Ledger = { schema: 2; entries: PostUpdateReclaimEntry[] }
 
 const ledgerPath = (stateDirectory: string): string =>
   join(stateDirectory, POST_UPDATE_RECLAIM_FILE)
@@ -49,6 +62,8 @@ function validEntry(value: unknown): value is PostUpdateReclaimEntry {
     isAbsolute(entry.stagingDirectory) &&
     stagingName.test(basename(entry.stagingDirectory)) &&
     dirname(entry.stagingDirectory) === dirname(entry.installationRoot) &&
+    typeof entry.stagingOwner === 'string' &&
+    ownerPattern.test(entry.stagingOwner) &&
     typeof entry.stagingIdentity?.dev === 'string' &&
     typeof entry.stagingIdentity?.ino === 'string' &&
     typeof entry.executorDirectory === 'string' &&
@@ -64,7 +79,7 @@ function validEntry(value: unknown): value is PostUpdateReclaimEntry {
 export function readPostUpdateReclaimLedger(stateDirectory: string): PostUpdateReclaimEntry[] {
   try {
     const ledger = JSON.parse(installationFs.readFileSync(ledgerPath(stateDirectory), 'utf8'))
-    if (ledger?.schema !== 1 || !Array.isArray(ledger.entries)) return []
+    if (ledger?.schema !== 2 || !Array.isArray(ledger.entries)) return []
     return (ledger.entries as unknown[])
       .filter(validEntry)
       .filter((entry) => dirname(entry.executorDirectory) === stateDirectory)
@@ -82,7 +97,7 @@ function writeLedger(stateDirectory: string, entries: PostUpdateReclaimEntry[]):
   const temporary = `${path}.${randomUUID()}.tmp`
   const fd = installationFs.openSync(temporary, 'wx', 0o600)
   try {
-    installationFs.writeFileSync(fd, JSON.stringify({ schema: 1, entries } satisfies Ledger))
+    installationFs.writeFileSync(fd, JSON.stringify({ schema: 2, entries } satisfies Ledger))
     installationFs.fsyncSync(fd)
   } finally {
     installationFs.closeSync(fd)
@@ -120,6 +135,8 @@ export function capturePostUpdateReclaimEntry(
       request.operationId !== record.operationId ||
       request.installationRoot !== record.installationRoot ||
       request.channel !== executor.channel ||
+      typeof request.stagingOwner !== 'string' ||
+      !ownerPattern.test(request.stagingOwner) ||
       typeof request.stagedBundle !== 'string'
     )
       return undefined
@@ -135,13 +152,15 @@ export function capturePostUpdateReclaimEntry(
     )
       return undefined
     const stats = installationFs.lstatSync(staging, { bigint: true })
-    if (!stats.isDirectory()) return undefined
+    const marker = installationFs.lstatSync(join(staging, markerName(request.stagingOwner)))
+    if (!stats.isDirectory() || !marker.isFile() || marker.size !== 0) return undefined
     return {
       operationId: record.operationId,
       channel: executor.channel,
       installationRoot: record.installationRoot,
       stagingDirectory: staging,
       stagingIdentity: { dev: String(stats.dev), ino: String(stats.ino) },
+      stagingOwner: request.stagingOwner,
       executorDirectory: executor.directory,
       executorRequestSha256: executor.requestSha256,
       proven: false
@@ -211,9 +230,16 @@ export type PostUpdateReclaimDeps = {
   inspectProcesses?: (path: string) => Promise<number[]>
   /** CFBundleIdentifier of a macOS bundle. */
   readBundleIdentifier?: (bundle: string) => Promise<string>
+  clearBundleContents?: ClearBundleContents
   /** True when the executor's lifetime lock is free and its terminal receipt exists. */
   executorSettled?: (directory: string) => boolean
 }
+
+type ClearBundleContents = (
+  path: string,
+  dev: bigint,
+  ino: bigint
+) => Promise<{ removedBytes: number; retainedEntries: number }>
 
 export type PostUpdateReclaimOutcome =
   // Every recorded path is gone.
@@ -256,19 +282,161 @@ function defaultExecutorSettled(directory: string): boolean {
   }
 }
 
-async function isAppImageFile(fs: typeof installationFs.promises, path: string): Promise<boolean> {
-  const file = await fs.open(path, 'r')
+async function isAppImageFile(file: FileHandle): Promise<boolean> {
+  const header = Buffer.alloc(11)
+  const { bytesRead } = await file.read(header, 0, 11, 0)
+  // ELF magic followed by the AppImage type-2 magic at offset 8.
+  return (
+    bytesRead === 11 &&
+    header.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])) &&
+    header.subarray(8, 11).equals(Buffer.from([0x41, 0x49, 0x02]))
+  )
+}
+
+// Keep the checked directory open while inspecting its children. The native mutations bind to
+// file identities so a replacement at the public staging path cannot redirect deletion.
+async function reclaimStaging(
+  entry: PostUpdateReclaimEntry,
+  marker: string,
+  running: string[],
+  platform: NodeJS.Platform,
+  deps: PostUpdateReclaimDeps
+): Promise<PostUpdateReclaimOutcome> {
+  const fs = deps.fs ?? installationFs.promises
+  const staging = entry.stagingDirectory
+  const directory = await fs.opendir(staging)
   try {
-    const header = Buffer.alloc(11)
-    const { bytesRead } = await file.read(header, 0, 11, 0)
-    // ELF magic followed by the AppImage type-2 magic at offset 8.
-    return (
-      bytesRead === 11 &&
-      header.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])) &&
-      header.subarray(8, 11).equals(Buffer.from([0x41, 0x49, 0x02]))
+    const parent = await fs.lstat(staging, { bigint: true })
+    if (
+      !parent.isDirectory() ||
+      String(parent.dev) !== entry.stagingIdentity.dev ||
+      String(parent.ino) !== entry.stagingIdentity.ino
     )
+      return 'abandoned'
+    const markerPath = join(staging, marker)
+    const ownsDirectory = async (): Promise<boolean> => {
+      const current = await fs.lstat(staging, { bigint: true })
+      const proof = await fs.lstat(markerPath)
+      return (
+        current.isDirectory() &&
+        current.dev === parent.dev &&
+        current.ino === parent.ino &&
+        proof.isFile() &&
+        proof.size === 0 &&
+        (await fs.realpath(staging)) === staging
+      )
+    }
+    if (!(await ownsDirectory())) return 'abandoned'
+    const allowed = new Set([
+      'previous.app',
+      'interrupted.app',
+      entry.channel === 'supervised-mac' ? 'replacement.app' : 'replacement.AppImage'
+    ])
+    let outcome: PostUpdateReclaimOutcome = 'reclaimed'
+    for (const name of await fs.readdir(staging)) {
+      if (name === marker) continue
+      if (!allowed.has(name)) {
+        if (outcome !== 'retained') outcome = 'abandoned'
+        continue
+      }
+      const candidate = join(staging, name)
+      if (running.some((exe) => isInside(candidate, exe))) {
+        outcome = 'retained'
+        continue
+      }
+      const result = await reclaimRollbackCandidate(
+        entry.channel,
+        staging,
+        name,
+        parent,
+        ownsDirectory,
+        platform,
+        deps
+      )
+      if (result === 'retained' || outcome === 'reclaimed') outcome = result
+    }
+    if (outcome !== 'reclaimed') return outcome
+    if (!(await ownsDirectory())) return 'abandoned'
+    const remaining = await fs.readdir(staging)
+    if (remaining.some((name) => name !== marker)) return 'retained'
+    const proof = await fs.lstat(markerPath, { bigint: true })
+    removeAnchoredFile(dirname(staging), basename(staging), marker, parent, proof)
+  } catch (error) {
+    return code(error) === 'ENOENT' ? 'abandoned' : 'retained'
   } finally {
-    await file.close()
+    await directory.close()
+  }
+  // Non-recursive. Any content appearing after marker removal is preserved.
+  const current = await fs.lstat(staging, { bigint: true })
+  if (
+    String(current.dev) !== entry.stagingIdentity.dev ||
+    String(current.ino) !== entry.stagingIdentity.ino
+  )
+    return 'abandoned'
+  await fs.rmdir(staging)
+  return 'reclaimed'
+}
+
+async function reclaimRollbackCandidate(
+  channel: PostUpdateReclaimChannel,
+  staging: string,
+  name: string,
+  parent: BigIntStats,
+  ownsDirectory: () => Promise<boolean>,
+  platform: NodeJS.Platform,
+  deps: PostUpdateReclaimDeps
+): Promise<PostUpdateReclaimOutcome> {
+  const fs = deps.fs ?? installationFs.promises
+  const candidate = join(staging, name)
+  const bundle = channel === 'supervised-mac'
+  const stats = await fs.lstat(candidate, { bigint: true })
+  if (bundle ? !stats.isDirectory() : !stats.isFile()) return 'abandoned'
+  // Holding the candidate through the native operation also prevents recycling its inode
+  // between the asynchronous bundle/occupancy checks and the final identity-bound deletion.
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = installationFs.constants
+  const image = bundle ? undefined : await fs.open(candidate, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+  const pin = image ?? (platform === 'win32' ? undefined : await fs.opendir(candidate))
+  try {
+    const current = await fs.lstat(candidate, { bigint: true })
+    if (current.dev !== stats.dev || current.ino !== stats.ino || !(await ownsDirectory()))
+      return 'abandoned'
+    const ours = image
+      ? await isAppImageFile(image)
+      : (await (deps.readBundleIdentifier ?? defaultReadBundleIdentifier)(candidate)) ===
+        MAC_BUNDLE_IDENTIFIER
+    if (!ours) return 'abandoned'
+    if ((await (deps.inspectProcesses ?? defaultInspectProcesses)(candidate)).length)
+      return 'retained'
+    if (!(await ownsDirectory())) return 'abandoned'
+    if (bundle && platform === 'win32') {
+      const native = await import('@aipoch/safe-file-publisher-native')
+      const lease = native.default.openDirectoryLease(staging, parent.dev, parent.ino)
+      try {
+        const current = await fs.lstat(candidate, { bigint: true })
+        if (current.dev !== stats.dev || current.ino !== stats.ino) return 'abandoned'
+        await fs.rm(candidate, { recursive: true })
+      } finally {
+        native.default.closeDirectoryLease(lease)
+      }
+    } else if (bundle) {
+      const clear =
+        deps.clearBundleContents ??
+        (
+          (await import('@aipoch/safe-file-publisher-native')) as unknown as {
+            default: { clearDirectoryContents: ClearBundleContents }
+          }
+        ).default.clearDirectoryContents
+      const { retainedEntries } = await clear(candidate, stats.dev, stats.ino)
+      if (retainedEntries) return 'retained'
+      const visible = await fs.lstat(candidate, { bigint: true })
+      if (visible.dev !== stats.dev || visible.ino !== stats.ino) return 'abandoned'
+      await fs.rmdir(candidate)
+    } else {
+      removeAnchoredFile(dirname(staging), basename(staging), name, parent, stats)
+    }
+    return 'reclaimed'
+  } finally {
+    await pin?.close()
   }
 }
 
@@ -284,6 +452,8 @@ export async function reclaimPostUpdateEntry(
   const fs = deps.fs ?? installationFs.promises
   const platform = deps.platform ?? process.platform
   if (!entry.proven) return 'retained'
+  if (typeof entry.stagingOwner !== 'string' || !ownerPattern.test(entry.stagingOwner))
+    return 'abandoned'
   if ((entry.channel === 'supervised-mac') !== (platform === 'darwin')) return 'retained'
   if (entry.channel === 'supervised-appimage' && platform !== 'linux') return 'retained'
   if (dirname(entry.executorDirectory) !== context.stateDirectory) return 'abandoned'
@@ -308,68 +478,10 @@ export async function reclaimPostUpdateEntry(
   }
 
   // 1. Staging directory beside the installation.
-  let stagingPresent = true
   try {
-    const stats = await fs.lstat(staging, { bigint: true })
-    if (
-      !stats.isDirectory() ||
-      String(stats.dev) !== entry.stagingIdentity.dev ||
-      String(stats.ino) !== entry.stagingIdentity.ino ||
-      (await fs.realpath(staging)) !== staging
-    ) {
-      downgrade('abandoned')
-      stagingPresent = false
-    }
+    downgrade(await reclaimStaging(entry, markerName(entry.stagingOwner), running, platform, deps))
   } catch (error) {
     if (code(error) !== 'ENOENT') downgrade('retained')
-    stagingPresent = false
-  }
-  if (stagingPresent) {
-    const expected = new Set([
-      'previous.app',
-      'interrupted.app',
-      entry.channel === 'supervised-mac' ? 'replacement.app' : 'replacement.AppImage'
-    ])
-    let unknown = false
-    for (const name of await fs.readdir(staging)) {
-      if (!expected.has(name)) {
-        unknown = true
-        continue
-      }
-      const candidate = join(staging, name)
-      try {
-        if (running.some((executable) => isInside(candidate, executable))) {
-          downgrade('retained')
-          continue
-        }
-        const stats = await fs.lstat(candidate)
-        const ours =
-          entry.channel === 'supervised-mac'
-            ? stats.isDirectory() &&
-              (await (deps.readBundleIdentifier ?? defaultReadBundleIdentifier)(candidate)) ===
-                MAC_BUNDLE_IDENTIFIER
-            : stats.isFile() && (await isAppImageFile(fs, candidate))
-        if (!ours) {
-          unknown = true
-          continue
-        }
-        if ((await (deps.inspectProcesses ?? defaultInspectProcesses)(candidate)).length) {
-          downgrade('retained')
-          continue
-        }
-        await fs.rm(candidate, { recursive: true, force: true })
-      } catch {
-        downgrade('retained')
-      }
-    }
-    if (unknown) downgrade('abandoned')
-    else
-      try {
-        // Non-recursive: anything that appeared meanwhile keeps the directory.
-        await fs.rmdir(staging)
-      } catch (error) {
-        if (code(error) !== 'ENOENT') downgrade('retained')
-      }
   }
 
   // 2. Executor materials in the installation state directory.

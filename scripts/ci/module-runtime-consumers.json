@@ -31,6 +31,7 @@
   ],
   "packages/safe-file-publisher-native/index.cjs": [
     "src/main/bounded-file-io.ts",
+    "src/main/update/post-update-reclamation.ts",
     "src/main/storage/notebook-cache-maintenance.ts",
     "src/main/uploads/atomic-no-replace-publisher.ts",
     "src/main/storage/remote-data-root.ts",
