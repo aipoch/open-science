@@ -25,6 +25,7 @@ import {
   downloadArtifactsIndividually,
   isLocalWebArtifactDownload
 } from './browser-artifact-download'
+import { chooseDownloadDirectory } from '../../../web/download-destination'
 
 type DownloadSessionArtifactsDialogProps = {
   session: ChatSession | undefined
@@ -156,10 +157,16 @@ const DownloadSessionArtifactsDialog = ({
     setDownloadError(undefined)
     try {
       if (browserSignal) {
+        const directory = await chooseDownloadDirectory()
+        if (directory === null) {
+          setSelectedIds(new Set(selectedArtifacts.map((artifact) => artifact.id)))
+          return
+        }
         const result = await downloadArtifactsIndividually(
           selectedArtifacts,
           browserSignal,
-          transfer.report
+          transfer.report,
+          directory
         )
         if (result.cancelled) {
           setSelectedIds(new Set(result.failedIds))

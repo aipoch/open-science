@@ -120,7 +120,8 @@ describe('DownloadSessionArtifactsDialog', () => {
       projectId: 'project-1',
       fileId: 'artifact-1',
       versionId: 'artifact-version-1',
-      suggestedName: 'report.csv'
+      suggestedName: 'report.csv',
+      browserDownload: true
     })
     expect(onClose).toHaveBeenCalledOnce()
   })

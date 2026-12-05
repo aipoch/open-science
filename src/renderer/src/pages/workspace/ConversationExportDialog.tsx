@@ -114,7 +114,9 @@ const ConversationExportDialogContent = ({
     const exporter = onExport ?? window.api?.sessions?.exportConversation
     if (!exporter) return
 
-    const printWindow = format === 'pdf' && !isDesktopRenderer() ? window.open('about:blank') : null
+    const printWindow =
+      format === 'pdf' && !isDesktopRenderer() ? window.open('about:blank', '_blank') : null
+    if (printWindow) printWindow.opener = null
     if (format === 'pdf' && !isDesktopRenderer() && !printWindow) {
       setError(t('Could not open this file.'))
       return
@@ -143,10 +145,11 @@ const ConversationExportDialogContent = ({
           anchor.download = result.fileName
           anchor.click()
           window.setTimeout(() => URL.revokeObjectURL(url), 0)
-        } else if (printWindow) {
+        } else if (printWindow && !printWindow.closed) {
           printWindow.document.open()
           printWindow.addEventListener('load', () => printWindow.print(), { once: true })
           printWindow.document.write(result.content)
+          printWindow.document.title = result.fileName
           printWindow.document.close()
         }
       } else {

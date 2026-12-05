@@ -4,6 +4,7 @@ import { saveBrowserExport } from '@/lib/save-browser-export'
 import type { ProjectFileItem } from '../../../../shared/project-files'
 import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../shared/web-caller-location'
 import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../../shared/web-event-connection'
+import type { BrowserDownloadDirectory } from '../../../web/download-destination'
 import {
   downloadArtifactsIndividually,
   fileToBase64,
@@ -58,8 +59,19 @@ describe('browser artifact downloads', () => {
       projectId: 'project',
       fileId: 'file-one',
       versionId: 'version-one',
-      suggestedName: 'one.csv'
+      suggestedName: 'one.csv',
+      browserDownload: true
     })
+  })
+
+  it('reuses one selected directory for every file', async () => {
+    const saveManagedFile = vi.fn().mockResolvedValue({ saved: true })
+    const directory = {} as BrowserDownloadDirectory
+    vi.stubGlobal('window', { api: { saveManagedFile } })
+
+    await downloadArtifactsIndividually([file('one'), file('two')], undefined, undefined, directory)
+
+    expect(saveManagedFile).toHaveBeenNthCalledWith(2, expect.objectContaining({ directory }))
   })
 
   it('stops at a cancelled browser save and keeps that file plus the remainder selected', async () => {

@@ -109,7 +109,9 @@ const ReproducibilityOutputContent = ({
         suggestedName: comparison.relativePath,
         outputEntityId: comparison.entityId
       })
-      await saveBrowserExport(result)
+      if (!(await saveBrowserExport(result)).saved) {
+        setError(t('Reproduced output could not be downloaded.'))
+      }
     } catch {
       setError(t('Reproduced output could not be downloaded.'))
     } finally {

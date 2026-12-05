@@ -105,6 +105,7 @@ const HandoffLifecycleStatus = ({
       {action && failedAction === handoff.phase ? (
         <ErrorNotice
           inline
+          role="alert"
           title={
             canRetry
               ? t('Retry could not start. The saved handoff remains available.')

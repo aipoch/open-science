@@ -1083,7 +1083,9 @@ export const ArtifactReproducibilityPanel = ({
         receiptChecksum: receipt.receiptChecksum,
         suggestedName: artifactName
       })
-      await saveBrowserExport(result)
+      if (!(await saveBrowserExport(result)).saved) {
+        setExportError(t('Verification record could not be exported.'))
+      }
     } catch {
       setExportError(t('Verification record could not be exported.'))
     } finally {

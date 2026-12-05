@@ -631,12 +631,12 @@ const SpecialistsPanel = ({
           const { downloadSpecialistTemplate } = await import('@/lib/download-specialist-template')
           result = await downloadSpecialistTemplate()
         } else {
-          setTemplateSaveError('Contribution templates are only available in the desktop app.')
+          setTemplateSaveError(t('Contribution templates are only available in the desktop app.'))
           return
         }
         if (result?.saved) setTemplateSaved(true)
       } catch {
-        setTemplateSaveError('Could not save contribution template. Try again.')
+        setTemplateSaveError(t('Could not save contribution template. Try again.'))
       } finally {
         setTemplateSaving(false)
       }

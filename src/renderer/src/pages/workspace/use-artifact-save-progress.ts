@@ -46,6 +46,7 @@ export const useArtifactSaveProgress = (): {
   }, [])
 
   const end = useCallback((): void => {
+    browserController.current?.abort()
     browserController.current = undefined
     activeId.current = undefined
     setOperationId(undefined)
@@ -54,6 +55,8 @@ export const useArtifactSaveProgress = (): {
     setCancelError(false)
     setProgressUnavailable(false)
   }, [])
+
+  useEffect(() => () => browserController.current?.abort(), [])
 
   useEffect(() => {
     if (!operationId || !window.api.getArtifactSaveProgress) return

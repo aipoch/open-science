@@ -1,6 +1,9 @@
 import type { ProjectFileItem } from '../../../../shared/project-files'
 import { isLocalWebSurface } from '@/lib/session-package-capabilities'
-import type { BrowserSaveManagedFileRequest } from '../../../web/download-destination'
+import type {
+  BrowserDownloadDirectory,
+  BrowserSaveManagedFileRequest
+} from '../../../web/download-destination'
 
 export { isLocalWebSurface as isLocalWebArtifactDownload }
 
@@ -16,7 +19,8 @@ export const canDownloadArtifacts = (scope: 'project' | 'session'): boolean =>
 export const downloadArtifactsIndividually = async (
   files: readonly ProjectFileItem[],
   signal?: AbortSignal,
-  report?: (processed: number) => void
+  report?: (processed: number) => void,
+  directory?: BrowserDownloadDirectory
 ): Promise<{ completedIds: string[]; failedIds: string[]; cancelled: boolean }> => {
   const completedIds: string[] = []
   const failedIds: string[] = []
@@ -36,7 +40,8 @@ export const downloadArtifactsIndividually = async (
         fileId: file.sourceFileId,
         versionId: file.sourceVersionId,
         suggestedName: file.name,
-        signal
+        signal,
+        ...(directory ? { directory } : { browserDownload: true })
       }
       const result = await window.api.saveManagedFile(request)
       if (result.saved) completedIds.push(file.id)

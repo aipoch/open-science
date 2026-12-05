@@ -1733,7 +1733,12 @@ const ArtifactProvenancePanel = ({
         versionId: selectedVersionId,
         lockChecksum: lock.lockChecksum
       })
-      await saveBrowserExport(result)
+      if (!(await saveBrowserExport(result)).saved) {
+        setEnvironmentLockExportFailure({
+          key: provenanceKey,
+          message: t('Environment lock could not be exported.')
+        })
+      }
     } catch {
       setEnvironmentLockExportFailure({
         key: provenanceKey,

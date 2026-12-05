@@ -36,6 +36,7 @@ import {
 } from '../../shared/web-event-connection'
 import {
   type BrowserSaveManagedFileRequest,
+  chooseDirectoryDownloadStream,
   chooseDownloadStream,
   downloadBlob,
   WEB_BLOB_DOWNLOAD_MAX_BYTES,
@@ -623,7 +624,11 @@ const installWebApi = async (): Promise<EventCursor> => {
       },
       saveManagedFile: async (request: BrowserSaveManagedFileRequest) => {
         if (request.signal?.aborted) return { saved: false }
-        const writable = await chooseDownloadStream(request.suggestedName)
+        const writable = request.browserDownload
+          ? undefined
+          : request.directory
+            ? await chooseDirectoryDownloadStream(request.directory, request.suggestedName)
+            : await chooseDownloadStream(request.suggestedName)
         if (writable === null) return { saved: false }
 
         let resource: { id: string; url: string; size: number } | undefined
