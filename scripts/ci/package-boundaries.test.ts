@@ -33,6 +33,14 @@ it('resolves every exported implementation in this checkout without installed so
   expect(Object.keys(localPackageSourcePaths()).length).toBeGreaterThan(manifests.length)
 })
 
+it('exposes research sources through explicit provider subpaths', () => {
+  const sources = manifests.find((entry) => entry.root === 'packages/research-sources')
+  expect(sources?.manifest.exports).toEqual({
+    './pubmed': { types: './dist/pubmed.d.ts', default: './dist/pubmed.js' },
+    './errors': { types: './dist/errors.d.ts', default: './dist/errors.js' }
+  })
+})
+
 for (const entry of manifests) {
   it(`${entry.manifest.name} declares every direct import and contains its relative imports`, () => {
     const violations: string[] = []

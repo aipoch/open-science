@@ -244,6 +244,7 @@ describe('Connector application composition', () => {
     expect(application.mcpClientManager).toBe(mcpClientManager)
     expect(application.connectorApprovals).toBe(connectorApprovals)
     expect(application.connectorService).toBeDefined()
+    expect(application).not.toHaveProperty('manualPubmedTransport')
     expect(application.runtimeSettings).toBeDefined()
     expect(settings.setCustomServerRuntimeProjectionProvider).toHaveBeenCalledOnce()
     expect(settings.setCustomServerAuthenticator).toHaveBeenCalledOnce()
@@ -333,6 +334,48 @@ describe('Connector application composition', () => {
 
     await module.dispose?.()
   })
+
+  it.each([
+    ['expired', 'approval_unavailable'],
+    ['rejected', 'user_denied']
+  ] as const)(
+    'classifies a real %s approval before any PubMed request',
+    async (state, category) => {
+      const { settings, deps } = createHarness()
+      settings.getConnectors.mockResolvedValue({
+        enabledIds: [],
+        autoAllowIds: [],
+        askToolIds: ['pubmed/search_articles']
+      })
+      const module = await createConnectorApplicationModule({
+        ...deps,
+        connectorApprovals: undefined
+      })
+      vi.useFakeTimers()
+      try {
+        await module.capability.runtimeSettings.refresh()
+        const service = module.capability.connectorService
+        const result = service.call(
+          'pubmed',
+          'search_articles',
+          { query: 'sleep' },
+          { origin: 'internal' }
+        )
+        const rejected = expect(result).rejects.toMatchObject({ category })
+        await vi.advanceTimersByTimeAsync(0)
+        const [[{ id }]] = vi.mocked(deps.broadcastConnectorApproval).mock.calls
+        if (state === 'expired') vi.runOnlyPendingTimers()
+        else module.capability.connectorApprovals.respond(id, 'deny')
+        await rejected
+        expect(deps.onConnectorApprovalSettled).toHaveBeenCalledWith(id, state)
+        expect(module.capability.connectorApprovals.getPending(id)).toBeNull()
+        expect(deps.fetchImpl).not.toHaveBeenCalled()
+      } finally {
+        vi.useRealTimers()
+        await module.dispose?.()
+      }
+    }
+  )
 
   it('captures the immutable custom Connector target and full arguments for approval', async () => {
     const { settings, mcpClientManager, connectorApprovals, deps } = createHarness()

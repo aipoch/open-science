@@ -13,6 +13,7 @@ const npmCli = process.env.npm_execpath
 if (!npmCli) throw new Error('Run this check through npm run check:connector-packages.')
 const plan = familyVerificationPlan([
   'connector-core',
+  'research-sources',
   'connector-builtins',
   'connector-mcp-client'
 ])
@@ -50,7 +51,7 @@ try {
         '--no-audit',
         '--no-fund',
         ...offline,
-        ...(tarballs.length ? ['--no-save', tarballs[0]] : [])
+        ...(tarballs.length ? ['--no-save', ...tarballs] : [])
       ],
       directory
     )

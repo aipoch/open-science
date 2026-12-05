@@ -33,7 +33,8 @@
     "src/main/connector-reload.test.ts",
     "src/main/connector-reload.ts",
     "src/main/connectors/mcp-stdio-launch.ts",
-    "src/main/connectors/mcp-stdio-launch.test.ts"
+    "src/main/connectors/mcp-stdio-launch.test.ts",
+    "src/main/connectors/pubmed-search-provider.ts"
   ],
   "interfacePaths": [
     "src/main/composition/connector-application.ts",
@@ -104,7 +105,8 @@
     "test/runtime-host.ts",
     "test/runtime-metadata.ts",
     "src/main/websocket-frame-sender.ts",
-    "src/main/connectors/mcp-stdio-launch.ts"
+    "src/main/connectors/mcp-stdio-launch.ts",
+    "src/main/connectors/pubmed-search-provider.ts"
   ],
   "consumerModules": ["main_web_service"],
   "testFiles": {
@@ -1042,7 +1044,8 @@
       "src/main/websocket-frame-sender.test.ts",
       "src/main/desktop-runtime-session-size.integration.test.ts",
       "src/main/notebook-payload.integration.test.ts",
-      "src/main/web-service/session-payload.integration.test.ts"
+      "src/main/web-service/session-payload.integration.test.ts",
+      "src/main/literature/source-search.test.ts"
     ]
   },
   "capabilityOverlays": ["e2e_regressions", "e2e_delegation", "windows_sensitive"],

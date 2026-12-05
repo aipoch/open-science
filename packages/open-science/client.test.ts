@@ -346,6 +346,7 @@ describe('OpenScienceClient', () => {
         'getLiteratureItem',
         'listCitationStyles',
         'formatReferences',
+        'searchLiteratureSource',
         'getReferenceMetadata',
         'importLiterature',
         'createLiteratureItem',

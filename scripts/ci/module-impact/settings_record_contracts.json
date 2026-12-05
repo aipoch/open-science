@@ -9,7 +9,8 @@
     "src/main/settings/document-shape.ts",
     "src/main/settings/provider-validation-state.ts",
     "src/main/settings/types.ts",
-    "src/shared/model-protocol-storage.ts"
+    "src/shared/model-protocol-storage.ts",
+    "src/main/settings/research-source-credentials.ts"
   ],
   "interfacePaths": [
     "src/main/settings/connector-template.ts",
@@ -20,7 +21,8 @@
     "src/main/settings/document-shape.ts",
     "src/main/settings/provider-validation-state.ts",
     "src/main/settings/types.ts",
-    "src/shared/model-protocol-storage.ts"
+    "src/shared/model-protocol-storage.ts",
+    "src/main/settings/research-source-credentials.ts"
   ],
   "testFiles": {
     "owner": ["src/main/settings/connector-template.test.ts"],
