@@ -775,6 +775,11 @@ The upper-right pin toggles the current Session through the shared Session contr
 
 ### Composer
 
+- Switching Sessions stops desktop microphone capture without waiting for recognition. Final text
+  belongs only to the originating draft, never to the newly selected Session. Changed or sent
+  drafts offer the text for explicit insertion; deleted drafts are not recreated. Escape discards
+  the current recording. Dictation never submits a message or grants another microphone request.
+
 - Outer shell: `mx-auto w-full max-w-[520px] px-6 pb-4`.
 - Panel: `rounded-2xl bg-card px-3 py-2 shadow-sm`; target size is approximately `502px x 92px`.
 - Text area: `min-h-10 max-h-[200px] resize-none bg-transparent px-0 py-1.5 text-[15px] leading-6 outline-none`.

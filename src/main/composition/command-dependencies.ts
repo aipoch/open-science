@@ -1,3 +1,4 @@
+import type { DictationOwner } from '../dictation/owner'
 import { sessionMetadataReceipt } from '../../shared/session-persistence'
 import type { ImageTaskOwner } from '../image-model/tasks'
 import { hasCallerAuthority } from '../caller-context'
@@ -82,6 +83,7 @@ export function composeCommandDependencies({
   sessionAuthority,
   documentReading,
   researchFilm,
+  dictation,
   localModels,
   projectLifecycle,
   notebookRuntime,
@@ -129,6 +131,7 @@ export function composeCommandDependencies({
   schedules: ScheduleManagement
   sessionAuthority: Awaited<ReturnType<typeof composeSessionAuthority>>
   researchFilm: Awaited<ReturnType<typeof composeResearchFilm>>
+  dictation?: DictationOwner
   localModels: LocalModelApi
   documentReading: Awaited<ReturnType<typeof composeDocumentReading>>
   projectLifecycle: ReturnType<typeof composeProjectLifecycle>
@@ -550,6 +553,7 @@ export function composeCommandDependencies({
       locale: localeOwner,
       network: createNetworkCommandOwner(),
       backgroundResults: settingsEffects.backgroundResultActivity,
+      dictation,
       localModels,
       pdfStructure: documentReading.pdfStructureReader,
       cli: cliCommandOwner,

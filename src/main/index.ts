@@ -686,8 +686,11 @@ async function startDesktop(): Promise<void> {
     openConnectMobileWindow
   } = await import('./windows')
   const { applyInterfaceScaleShortcut, installWindowShortcuts } = await import('./window-shortcuts')
-  const { registerWindowZoomIpcHandler, registerWindowCloseIpcHandler } =
-    await import('./window-ipc')
+  const {
+    registerWindowZoomIpcHandler,
+    registerWindowCloseIpcHandler,
+    registerMicrophoneIpcHandlers
+  } = await import('./window-ipc')
   const { registerWindowsTitleBarIpc } = await import('./windows-titlebar')
   const { registerWindowFindIpcHandlers } = await import('./window-find-ipc')
   const { createAppIconController, buildAppIconPreviews } = await import('./app-icon')
@@ -732,6 +735,7 @@ async function startDesktop(): Promise<void> {
   if (menu) Menu.setApplicationMenu(menu)
   electronApp.setAppUserModelId(APP_USER_MODEL_ID)
   installWindowShortcuts(app, undefined, isMainWindow)
+  registerMicrophoneIpcHandlers()
   registerWindowZoomIpcHandler()
   registerWindowsTitleBarIpc({ isMainWindow })
   registerWindowCloseIpcHandler()

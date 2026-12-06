@@ -27,12 +27,27 @@ describe('renderer contract catalog', () => {
     const group = RENDERER_CONTRACT_GROUPS.find(({ capability }) => capability === 'local-models')
     expect(group?.contracts.map(({ publicPath }) => publicPath).sort()).toEqual([
       'localModels.cancel',
+      'localModels.cancelTranscription',
       'localModels.getSnapshot',
       'localModels.install',
+      'localModels.prepareTranscription',
       'localModels.remove',
-      'localModels.setOcrLanguages'
+      'localModels.setOcrLanguages',
+      'localModels.transcribe'
     ])
     for (const contract of group!.contracts) {
+      if (
+        [
+          'localModels.prepareTranscription',
+          'localModels.transcribe',
+          'localModels.cancelTranscription'
+        ].includes(contract.publicPath)
+      ) {
+        expect(contract.surfaceInstallation.electron).toBe('preload')
+        expect(contract.surfaceInstallation.localWeb).not.toBe('web-rpc')
+        expect(contract.surfaceInstallation.remoteWeb).not.toBe('web-rpc')
+        continue
+      }
       expect(contract.surfaceInstallation).toMatchObject({
         electron: 'preload',
         localWeb: 'web-rpc',

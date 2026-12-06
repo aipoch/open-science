@@ -9,12 +9,21 @@
     "src/main/local-models/ocr-owner.ts",
     "src/main/local-models/owner.test.ts",
     "src/main/local-models/owner.ts",
-    "src/main/local-models/ipc.test.ts"
+    "src/main/local-models/ipc.test.ts",
+    "src/main/dictation/owner.ts",
+    "src/main/dictation/decoder.ts",
+    "src/main/dictation/models.ts",
+    "src/main/dictation/windows.ts",
+    "src/main/dictation/owner.test.ts",
+    "resources/dictation.cjs",
+    "scripts/dictation/engine.py"
   ],
   "interfacePaths": [
     "src/main/local-models/catalog.ts",
     "src/main/local-models/ipc.ts",
-    "src/main/local-models/owner.ts"
+    "src/main/local-models/owner.ts",
+    "src/main/dictation/owner.ts",
+    "src/main/dictation/models.ts"
   ],
   "consumerModules": [],
   "testFiles": {
@@ -22,7 +31,8 @@
       "src/main/local-models/download.test.ts",
       "src/main/local-models/ocr-owner.test.ts",
       "src/main/local-models/owner.test.ts",
-      "scripts/narration-publish.test.ts"
+      "scripts/narration-publish.test.ts",
+      "src/main/dictation/owner.test.ts"
     ],
     "contract": [
       "src/preload/index.test.ts",

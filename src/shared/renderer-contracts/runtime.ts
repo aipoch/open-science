@@ -1,5 +1,10 @@
 // Ordered fragments keep the public registration order when capabilities interleave.
-import type { LocalModelCapability, LocalModelSnapshot, OcrLanguage } from '../local-models'
+import type {
+  DictationLanguage,
+  LocalModelCapability,
+  LocalModelSnapshot,
+  OcrLanguage
+} from '../local-models'
 
 import type { NotebookLanguage } from '../notebook-language-contract'
 
@@ -9,6 +14,7 @@ import type { RuntimeEnablement, RuntimeUsage } from '../notebook-runtime'
 import {
   callable,
   EVENT,
+  ELECTRON,
   LOCAL,
   RUNTIME_ENABLEMENT,
   RUNTIME_INSTALL_AUTH,
@@ -83,11 +89,27 @@ export const runtimeDescribeUsageContracts = {
 } as const
 
 export const localModelsGetSnapshotContracts = {
+  'localModels.prepareTranscription': callable<
+    (id: string, language: DictationLanguage) => Promise<void>
+  >()('local-models', ['local-models:prepare-transcription', ELECTRON], { optionalMember: true }),
+  'localModels.transcribe': callable<
+    (
+      id: string,
+      pcmBase64: string,
+      language?: DictationLanguage,
+      mode?: 'preview'
+    ) => Promise<string>
+  >()('local-models', ['local-models:transcribe', ELECTRON], { optionalMember: true }),
+  'localModels.cancelTranscription': callable<(id: string) => Promise<void>>()(
+    'local-models',
+    ['local-models:cancel-transcription', ELECTRON],
+    { optionalMember: true }
+  ),
   'localModels.getSnapshot': callable<
     (capability?: LocalModelCapability) => Promise<LocalModelSnapshot>
   >()('local-models', ['local-models:get-snapshot', WEB]),
   'localModels.install': callable<
-    (capability?: LocalModelCapability) => Promise<LocalModelSnapshot>
+    (capability?: LocalModelCapability, attemptId?: string) => Promise<LocalModelSnapshot>
   >()('local-models', ['local-models:install', WEB]),
   'localModels.cancel': callable<
     (capability?: LocalModelCapability) => Promise<LocalModelSnapshot>

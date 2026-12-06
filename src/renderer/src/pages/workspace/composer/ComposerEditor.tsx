@@ -37,6 +37,7 @@ import {
   MAX_COMPOSER_SESSION_MENTIONS,
   PASTED_TEXT_CARET_MARKER,
   shouldAttachPastedText,
+  slotAtLogicalIndex,
   syncPastedTextAnchors,
   type ComposerCaretPosition,
   type ComposerDoc,
@@ -62,7 +63,19 @@ export type ComposerEditorHandle = {
   flush: () => ComposerDoc | undefined
 }
 
+export type DictationInsertion = {
+  capture():
+    | {
+        caret: ComposerCaretPosition
+        preview(text: string): void
+        clear(): void
+        commit(text: string): boolean
+      }
+    | undefined
+}
+
 type ComposerEditorProps = {
+  dictationRef?: React.Ref<DictationInsertion>
   editorHandleRef?: React.Ref<ComposerEditorHandle>
   doc: ComposerDoc
   onDocChange: (doc: ComposerDoc, caret?: ComposerCaretPosition) => void
@@ -412,12 +425,34 @@ const moveCaretToEnd = (root: HTMLElement): void => {
 }
 
 const moveCaretToPosition = (root: HTMLElement, position: ComposerCaretPosition): void => {
-  const node = root.childNodes[position.nodeIndex]
+  const node = position.insideSlot
+    ? slotAtLogicalIndex(root, position.nodeIndex)
+    : root.childNodes[position.nodeIndex]
   root.focus()
   const range = document.createRange()
   if (!node) range.setStart(root, root.childNodes.length)
   else if (node.nodeType === Node.TEXT_NODE) {
     range.setStart(node, Math.min(position.offset, node.textContent?.length ?? 0))
+  } else if (
+    position.insideSlot &&
+    node instanceof HTMLElement &&
+    node.dataset.composerNodeType === 'slot'
+  ) {
+    range.selectNodeContents(node)
+    range.collapse(false)
+    const walker = root.ownerDocument.createTreeWalker(node, NodeFilter.SHOW_TEXT)
+    let remaining = position.offset
+    for (let part = walker.nextNode(); part; part = walker.nextNode()) {
+      const raw = part.textContent ?? ''
+      let index = 0
+      while (index < raw.length && remaining > 0) {
+        if (raw[index++] !== '\u200B') remaining--
+      }
+      if (!remaining) {
+        range.setStart(part, index)
+        break
+      }
+    }
   } else {
     range.setStart(root, position.nodeIndex)
   }
@@ -443,6 +478,9 @@ const currentCaretPosition = (root: HTMLElement): ComposerCaretPosition | undefi
   }
   let topLevel: Node = range.startContainer
   while (topLevel.parentNode && topLevel.parentNode !== root) topLevel = topLevel.parentNode
+  if (topLevel instanceof HTMLElement && topLevel.dataset.composerNodeType === 'slot') {
+    return domToDocWithCaret(root, range.startContainer, range.startOffset).caret
+  }
   const nodeIndex = Array.prototype.indexOf.call(root.childNodes, topLevel) as number
   if (nodeIndex < 0) return undefined
   return {
@@ -459,6 +497,7 @@ const canReceiveFocus = (root: HTMLElement): boolean =>
 // DOM via applyDocToDom; user edits flow out via domToDoc. A `/` mention trigger mounts a skill popup.
 export const ComposerEditor = ({
   editorHandleRef,
+  dictationRef,
   doc,
   onDocChange,
   onSubmit,
@@ -583,6 +622,93 @@ export const ComposerEditor = ({
     }
     undoCaretRef.current = undefined
   }, [onDocChange])
+
+  useImperativeHandle(
+    dictationRef,
+    () => ({
+      capture() {
+        const root = editorRef.current
+        if (!root || !canReceiveFocus(root) || composingRef.current) return undefined
+        const selection = selectedRangeIn(root)
+        const range = selection?.range.cloneRange() ?? document.createRange()
+        if (!selection) range.selectNodeContents(root)
+        range.collapse(false)
+        // A selection may end inside an atomic mention or pasted-text chip.
+        const edge =
+          range.endContainer.nodeType === Node.ELEMENT_NODE
+            ? (range.endContainer as Element)
+            : range.endContainer.parentElement
+        const chip = edge?.closest('[contenteditable="false"]')
+        if (chip && root.contains(chip)) range.setStartAfter(chip)
+        range.collapse(true)
+        const { doc: original, caret: insertionCaret } = domToDocWithCaret(
+          root,
+          range.startContainer,
+          range.startOffset
+        )
+        let consumed = false
+        let marker: HTMLSpanElement | undefined
+        const valid = (): boolean =>
+          !consumed &&
+          root.isConnected &&
+          canReceiveFocus(root) &&
+          !composingRef.current &&
+          root.contains(range.startContainer) &&
+          nodesEqual(original.nodes, domToDoc(root).nodes)
+        const clear = (): void => {
+          if (marker) {
+            const parent = marker.parentNode
+            marker.remove()
+            parent?.normalize()
+            marker = undefined
+          }
+        }
+        return {
+          caret: insertionCaret,
+          clear,
+          preview(text) {
+            if (!valid() || !text) {
+              clear()
+              return
+            }
+            if (!marker) {
+              marker = document.createElement('span')
+              marker.contentEditable = 'false'
+              marker.setAttribute('aria-hidden', 'true')
+              // Generated content can wrap inline but never becomes part of domToDoc or copy.
+              marker.className =
+                'pointer-events-none text-muted-foreground before:content-[attr(data-dictation-preview)]'
+              range.insertNode(marker)
+              range.setStartBefore(marker)
+              range.collapse(true)
+            }
+            if (marker.dataset.dictationPreview !== text) {
+              marker.dataset.dictationPreview = text
+              if (root.scrollHeight > root.clientHeight) {
+                const overflow =
+                  marker.getBoundingClientRect().bottom - root.getBoundingClientRect().bottom
+                if (overflow > 0) root.scrollTop += overflow
+              }
+            }
+          },
+          commit(text) {
+            clear()
+            if (!text || !valid()) return false
+            consumed = true
+            root.focus()
+            const live = window.getSelection()
+            live?.removeAllRanges()
+            live?.addRange(range)
+            undoCaretRef.current = insertionCaret
+            if (!insertPlainTextAtCaret(root, text)) return false
+            emitDocFromDom()
+            return true
+          }
+        }
+      }
+    }),
+    [emitDocFromDom]
+  )
 
   // Apply the incoming doc to the DOM only when it diverges from what the editor already shows.
   // Comparing against domToDoc(root) avoids clobbering the caret on the keystroke the user just made.
@@ -1092,7 +1218,7 @@ export const ComposerEditor = ({
   }
 
   return (
-    <div className="relative min-w-0 pr-7">
+    <div className="group/editor relative min-w-0 pr-7">
       <div
         ref={editorRef}
         role="textbox"
@@ -1112,7 +1238,7 @@ export const ComposerEditor = ({
           composerEditorClassName,
           'transition-opacity duration-150 motion-reduce:transition-none',
           showInlinePlaceholder &&
-            'after:pointer-events-none after:text-muted-foreground after:content-[attr(data-placeholder)]',
+            'after:pointer-events-none after:text-muted-foreground after:content-[attr(data-placeholder)] has-[[data-dictation-preview]]:after:hidden',
           hasPreviewText ? 'opacity-0' : 'opacity-100',
           className
         )}
@@ -1179,7 +1305,7 @@ export const ComposerEditor = ({
           aria-hidden="true"
           className={cn(
             composerPlaceholderClassName,
-            'transition-opacity duration-150 motion-reduce:transition-none',
+            'group-has-[[data-dictation-preview]]/editor:invisible transition-opacity duration-150 motion-reduce:transition-none',
             hasPreviewText ? 'opacity-0' : 'opacity-100'
           )}
         >
