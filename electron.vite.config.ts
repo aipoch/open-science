@@ -136,7 +136,10 @@ export default defineConfig(({ command, mode }) => ({
       tailwindcss()
     ],
     build: {
-      minify: mode === 'production' && process.platform === 'win32' && process.arch === 'x64',
+      minify:
+        mode === 'production' && process.platform === 'win32' && process.arch === 'x64'
+          ? true
+          : undefined,
       // Local npm packages resolve outside node_modules through their file: links.
       commonjsOptions: {
         include: [

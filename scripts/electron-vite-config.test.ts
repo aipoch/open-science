@@ -31,10 +31,10 @@ describe('electron-vite main process dependencies', () => {
 describe('electron-vite renderer dependency optimization', () => {
   it('minifies the Windows x64 production renderer', () => {
     expect(resolvedConfig.renderer?.build?.minify).toBe(
-      process.platform === 'win32' && process.arch === 'x64'
+      process.platform === 'win32' && process.arch === 'x64' ? true : undefined
     )
     expect(resolveConfig({ command: 'build', mode: 'development' }).renderer?.build?.minify).toBe(
-      false
+      undefined
     )
   })
 
@@ -81,9 +81,9 @@ describe('electron-vite renderer dependency optimization', () => {
     const { minify: developmentMinify, ...developmentBuild } = dev.renderer?.build ?? {}
     expect(developmentBuild).toEqual(productionBuild)
     expect(productionMinify).toBe(
-      process.platform === 'win32' && process.arch === 'x64' ? true : false
+      process.platform === 'win32' && process.arch === 'x64' ? true : undefined
     )
-    expect(developmentMinify).toBe(false)
+    expect(developmentMinify).toBe(undefined)
     expect(dev.renderer?.worker).toEqual(resolvedConfig.renderer?.worker)
   })
 })
