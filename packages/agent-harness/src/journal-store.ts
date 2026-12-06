@@ -20,7 +20,7 @@ export type JournalAgentStoreOptions = {
 type JournalLockWaitEvent = { sessionId: string; timeoutMs: number } & (
   { status: 'waiting' } | { status: 'acquired' | 'timed-out' | 'failed'; durationMs: number }
 )
-const arrays = ['messages', 'compactions', 'requests', 'pending', 'inbox'] as const
+const arrays = ['messages', 'compactions', 'requests', 'pending', 'inbox', 'deferred'] as const
 type ArrayKey = (typeof arrays)[number]
 type Delta = {
   kind: 'delta'
@@ -60,8 +60,9 @@ const equal = (left: unknown, right: unknown): boolean =>
 const deltaFor = (before: AgentCheckpoint, next: AgentCheckpoint): Delta => {
   const changes: Delta['arrays'] = {}
   for (const key of arrays) {
-    if (key === 'inbox' && before.inbox !== undefined && next.inbox === undefined) {
-      changes.inbox = null
+    const optional = key === 'inbox' || key === 'deferred'
+    if (optional && before[key] !== undefined && next[key] === undefined) {
+      changes[key] = null
       continue
     }
     const previous = before[key] ?? []
@@ -71,7 +72,7 @@ const deltaFor = (before: AgentCheckpoint, next: AgentCheckpoint): Delta => {
     if (
       at !== previous.length ||
       at !== current.length ||
-      (key === 'inbox' && before.inbox === undefined && next.inbox !== undefined)
+      (optional && before[key] === undefined && next[key] !== undefined)
     )
       changes[key] = { at, items: current.slice(at) }
   }
@@ -96,8 +97,8 @@ const applyDelta = (before: AgentCheckpoint, delta: Delta): AgentCheckpoint => {
   const next: AgentCheckpoint = { ...before, revision: delta.revision }
   for (const [key, change] of Object.entries(delta.arrays)) {
     if (!arrays.includes(key as ArrayKey)) throw new Error('Invalid agent journal field')
-    if (key === 'inbox' && change === null) {
-      delete next.inbox
+    if ((key === 'inbox' || key === 'deferred') && change === null) {
+      delete next[key]
       continue
     }
     const previous = before[key as ArrayKey] ?? []

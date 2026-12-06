@@ -49,7 +49,7 @@ import {
 import { ReproducibilityStartPreview } from './ReproducibilityStartPreview'
 import { previewNodeStart } from './artifact-reproducibility-start'
 import { DEFAULT_OUTPUT_COMPARISON_POLICY } from '@aipoch/reproducibility/comparison'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import type {
@@ -2374,7 +2374,8 @@ export const ArtifactReproducibilityPanel = ({
                       {t('View details')}
                     </Button>
                   </PopoverTrigger>
-                  <PopoverContent
+                  <PopoverPanel
+                    layout="custom"
                     data-capture-issue-details
                     aria-label={t('Areas needing attention')}
                     side="top"
@@ -2409,7 +2410,7 @@ export const ArtifactReproducibilityPanel = ({
                         </li>
                       ))}
                     </ul>
-                  </PopoverContent>
+                  </PopoverPanel>
                 </Popover>
               ) : null}
             </div>

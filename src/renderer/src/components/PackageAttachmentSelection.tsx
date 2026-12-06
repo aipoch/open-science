@@ -22,7 +22,7 @@ import {
   dialogSectionTriggerClassName
 } from './ui/dialog-chrome'
 import { Input } from './ui/input'
-import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from './ui/popover'
+import { Popover, PopoverClose, PopoverPanel, PopoverTrigger } from './ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger } from './ui/select'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip'
 import { FieldHelp } from './FieldHelp'
@@ -150,27 +150,35 @@ function AttachmentDeleteButton({
           <TooltipContent>{blockedReason ?? label}</TooltipContent>
         </Tooltip>
       </TooltipProvider>
-      <PopoverContent aria-label={prompt} align="end" className="w-64 space-y-3 p-3">
+      <PopoverPanel
+        aria-label={prompt}
+        align="end"
+        arrow={false}
+        className="w-64"
+        bodyClassName="p-3"
+        footer={
+          <>
+            <PopoverClose asChild>
+              <Button type="button" size="xs" variant="ghost">
+                {t('Cancel')}
+              </Button>
+            </PopoverClose>
+            <PopoverClose asChild>
+              <Button
+                type="button"
+                size="xs"
+                variant="destructive"
+                disabled={disabled || Boolean(blockedReason)}
+                onClick={onConfirm}
+              >
+                {confirmLabel}
+              </Button>
+            </PopoverClose>
+          </>
+        }
+      >
         <p className="break-words text-sm font-medium">{prompt}</p>
-        <div className="flex justify-end gap-2">
-          <PopoverClose asChild>
-            <Button type="button" size="sm" variant="ghost">
-              {t('Cancel')}
-            </Button>
-          </PopoverClose>
-          <PopoverClose asChild>
-            <Button
-              type="button"
-              size="sm"
-              variant="destructive"
-              disabled={disabled || Boolean(blockedReason)}
-              onClick={onConfirm}
-            >
-              {confirmLabel}
-            </Button>
-          </PopoverClose>
-        </div>
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
 }

@@ -23,6 +23,11 @@ export const HARNESS_EPHEMERAL_SESSION = 'open-science-agent/ephemeral-session'
 export const HARNESS_USER_TEXT_RANGE = 'open-science-agent/user-text-range'
 export const HARNESS_TRACE_READINESS_METHOD = '_open-science-agent/trace-readiness'
 export const HARNESS_TRACE_ENABLED = 'open-science-agent/trace-enabled'
+export const HARNESS_STEERING_TURN = 'open-science-agent/steering-turn'
+export const HARNESS_STEERING_RECEIPT = 'open-science-agent/steering-receipt'
+export const HARNESS_STEERING_UNCONFIRMED = 'deliveryUnconfirmed'
+export const ACP_STEERING_METHOD = '_session/steering'
+export const STEERING_IDLE_BEHAVIOR = 'promptRequired' as const
 export const HARNESS_OTLP_TRACES_ENDPOINT = 'OPEN_SCIENCE_AGENT_OTLP_TRACES_ENDPOINT'
 export const HARNESS_OTLP_TRACES_API_KEY = 'OPEN_SCIENCE_AGENT_OTLP_TRACES_API_KEY'
 export const HARNESS_OTLP_TRACES_HEADERS_FILE = 'OPEN_SCIENCE_AGENT_OTLP_TRACES_HEADERS_FILE'
@@ -87,6 +92,7 @@ export const harnessConfigSchema = z
     model: z.string().trim().min(1),
     // Stable across connection generations; opaque reasoning may not cross providers/models.
     modelIdentity: z.string().min(1),
+    teamUsage: z.literal(true).optional(),
     inputCapabilities: z
       .object({
         images: z.boolean().optional(),

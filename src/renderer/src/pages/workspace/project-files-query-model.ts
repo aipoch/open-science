@@ -55,7 +55,7 @@ const fileLoadMessage = (
 type IndexWarning = {
   message: string
   checkingStatus: boolean
-  button: {
+  button?: {
     children: string
     'aria-label'?: string
     disabled: boolean
@@ -65,6 +65,9 @@ type IndexWarning = {
 
 const indexWarning = (index: ProjectFilesIndexState, t: TFunction): IndexWarning | undefined => {
   if (index.overview.isIndexComplete) return undefined
+  if (index.overview.onlyUnsupportedLegacyArtifacts) {
+    return { message: t('This version cannot index some older artifacts.'), checkingStatus: false }
+  }
   const error = index.repairError
   let message = t('Some files could not be indexed yet.')
   if (error?.connection === 'desktop-runtime-not-submitted') {

@@ -70,6 +70,7 @@ export type ResponsesToChatCompletionsBridgeOptions = {
   maxResponseBytes?: number
   skillSelectorTimeoutMs?: number
   skillSelectorFailureMode?: 'empty' | 'throw'
+  skillSelectorTeamReceiptFromLoopback?: true
   reasoningCacheMaxEntries?: number
   reasoningCacheMaxCharacters?: number
 }
@@ -182,6 +183,7 @@ export class ResponsesToChatCompletionsBridge {
         ),
         timeoutMs: this.options.skillSelectorTimeoutMs ?? 15_000,
         maxResponseBytes: this.options.maxResponseBytes ?? DEFAULT_MAX_PROVIDER_RESPONSE_BYTES,
+        teamReceiptFromLoopback: this.options.skillSelectorTeamReceiptFromLoopback,
         signal: signal
           ? AbortSignal.any([signal, this.skillSelectionAbort.signal])
           : this.skillSelectionAbort.signal,

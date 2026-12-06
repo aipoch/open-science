@@ -897,6 +897,7 @@ describe('preload bridge — public surface inventory', () => {
       'settings.startSkillMarketplaceBatch',
       'settings.stopSkillMarketplaceBatch',
       'settings.switchLocalShellToPowerShell',
+      'settings.teamCallPoints',
       'settings.testClassification',
       'settings.testImageModel',
       'settings.uninstallClaude',

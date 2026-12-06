@@ -59,6 +59,17 @@ const bookmark: Bookmark = {
     quote: 'A useful result'
   }
 }
+const bookmarkFailure = params.get('bookmarkFailure')
+const bookmarks = bookmarkFailure
+  ? [
+      bookmark,
+      ...Array.from({ length: 14 }, (_, index): Bookmark => ({
+        ...bookmark,
+        id: `bookmark-${index + 2}`,
+        note: `Review result ${index + 2}`
+      }))
+    ]
+  : [bookmark]
 // Native boundaries only; all hit testing, controls, menus and styles are production code.
 window.api = {
   platform: params.get('platform') ?? 'darwin',
@@ -209,7 +220,7 @@ export function Fixture(): React.JSX.Element {
     })
     return subscribeBookmarkReveal(() => {
       record('bookmark')
-      return 'revealed'
+      return bookmarkFailure === 'reveal' ? 'locator-unsupported' : 'revealed'
     })
   }, [])
   const surface = params.get('surface') ?? 'home'
@@ -301,16 +312,18 @@ export function Fixture(): React.JSX.Element {
             value={{
               scoped: true,
               available: true,
-              bookmarks: [bookmark],
-              total: 1,
+              bookmarks,
+              total: bookmarks.length,
               loading: false,
               retryLoad: noop,
               create: async () => bookmark,
               updateNote: async () => {
+                if (bookmarkFailure === 'save') throw new Error('Fixture bookmark save failure')
                 record('edit-bookmark')
                 return bookmark
               },
               remove: async () => {
+                if (bookmarkFailure === 'delete') throw new Error('Fixture bookmark delete failure')
                 record('delete-bookmark')
                 return true
               }

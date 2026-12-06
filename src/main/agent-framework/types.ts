@@ -100,10 +100,13 @@ export type AgentModelCatalogEntry = Readonly<{
   reasoningEfforts?: readonly ModelReasoningEffort[]
 }>
 
-export type SkillSelectorUsageObservation = Readonly<{
-  usage: AcpModelStepTokenUsage
-  sourceInvocationId?: string
-}>
+export type SkillSelectorUsageObservation =
+  | Readonly<{
+      usage: AcpModelStepTokenUsage
+      sourceInvocationId?: string
+      teamBilling?: never
+    }>
+  | Readonly<{ teamBilling: import('../../shared/team').TeamTurnBilling }>
 
 // Secret-free, side-effect-free projection of one persisted model selection onto the live runtime.
 // Settings owns provider/vendor/route resolution; AcpRuntime only compares this identity with its
@@ -433,10 +436,16 @@ export type ResolvedAgentBackend = {
   // targets carry only an opaque id into this lease.
   messagesBridgeLease?: {
     setTarget: (targetId: string) => boolean
+    beginTeamTurn?: (
+      sessionId: string
+    ) => () => import('../../shared/team').TeamTurnBilling | undefined
     release: () => Promise<void>
   }
   providerTransportLease?: {
     setTarget: (targetId: string) => boolean
+    beginTeamTurn?: (
+      sessionId: string
+    ) => () => import('../../shared/team').TeamTurnBilling | undefined
     selectSkills?: (
       text: string,
       catalog: ResponsesSkillCandidate[],

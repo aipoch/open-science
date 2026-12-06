@@ -53,17 +53,17 @@
 
 > Dieses Dokument ist eine Übersetzung der englischen `README.md`. Bei Abweichungen ist die [englische Version](../../README.md) maßgeblich.
 
-### 💡 AIPOCH Open-Science v1.4.1 — Neuerungen
+### 💡 AIPOCH Open-Science v1.4.2 — Neuerungen
 
-_2. Dezember 2026_
+_4. Dezember 2026_
 
-- **Forschungsfilme in 3D**: Aus einem abgeschlossenen Konversationszweig wird ein vertontes 3D-Szenenvideo, und eine neue Fähigkeit zum Erstellen bereitet die Ausstellungsinhalte auf.
-- **Forschungsfilme im Browser**: Sitzungsfilme lassen sich aus der lokalen Web-App erzeugen und exportieren und in einem gekoppelten Browser in einem isolierten Player abspielen.
-- **Eine Werkbank für jede Sitzung**: Ein neuer Artefakt-Tab listet, was eine Sitzung erzeugt hat, gruppiert nach Interaktion, als Raster oder Liste, mit einem Download aller Ergebnisse.
-- **Schnellaufgaben mit Vorschau**: Forschungs-Schnellaufgaben bringen jetzt Prompt-Vorlagen mit — Zeigen Sie sie per Hover an, füllen Sie die Platzhalter aus und passen Sie den Wortlaut vor dem Senden an.
-- **Notebooks überwachen und stoppen**: Lokale Notebook-Ressourcen sind nach Projekt und Sitzung gruppiert, lassen sich öffnen und stoppen, und eine geschlossene Sitzung wird mit einem Klick fortgesetzt.
+- **Den Agenten während der Ausführung korrigieren**: „Jetzt senden" übergibt einen Nachtrag an den integrierten Agenten, während eine Interaktion noch läuft, sodass eine Korrektur ankommt, bevor die Interaktion weiterläuft.
+- **Fehlgeschlagene Interaktion ohne neuen Branch erneut versuchen**: Ein erneuter Versuch der letzten fehlgeschlagenen Interaktion setzt die ursprüngliche Unterhaltung und Nachricht fort und behält die bisherigen Ausgaben, die Fehlerdiagnose und den nicht gesendeten Entwurf.
+- **Ein Fähigkeiten-Marktplatz für Ihr Team**: Die von Ihrem Team veröffentlichten Fähigkeiten lassen sich ansehen, in der Vorschau prüfen, installieren und aktualisieren; lokale Fähigkeiten lassen sich zurück an Ihr Team teilen.
+- **Teampunkte im Aufrufverlauf**: Wird ein Modell von einem Team-Server bereitgestellt, zeigen die Nachrichtenfußzeile und der Dialog zum Kontextfenster die Punkte, die jeder Aufruf und die gesamte Interaktion verbraucht haben.
+- **Lab heißt jetzt Team**: Die Funktion Team ist in Navigation, Modellauswahl und Einstellungen umbenannt; bestehende Server, Fälle und Fähigkeiten funktionieren weiterhin.
 
-[Vollständige Versionshinweise v1.4.1](https://github.com/aipoch/open-science/releases/tag/v1.4.1)
+[Vollständige Versionshinweise v1.4.2](https://github.com/aipoch/open-science/releases/tag/v1.4.2)
 
 <a id="share-your-research"></a>
 

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { RequestError } from '@agentclientprotocol/sdk'
 
 import { createMainPromptSideChatRelay } from '../side-chat/main-prompt-relay'
 import {
@@ -8,6 +9,7 @@ import {
 } from './native-follow-up-workflow'
 import { ACP_STEERING_METHOD, CODEBUDDY_STEER_METHOD } from './native-follow-up'
 import { SideChatRelayOwner } from './side-chat-relay-owner'
+import { HARNESS_STEERING_RECEIPT } from '../harness-acp/config'
 
 const published: NativeFollowUpUserMessage[] = []
 
@@ -21,7 +23,7 @@ const createWorkflow = (
     pendingPermission?: boolean | (() => boolean)
     livePromptTurn?: () =>
       { turnToken: string; signal: AbortSignal; promptMessageId?: string } | undefined
-    frameworkId?: 'claude-code' | 'opencode' | 'codex' | 'codebuddy'
+    frameworkId?: 'claude-code' | 'opencode' | 'codex' | 'codebuddy' | 'open-science-agent'
     openCodeHttp?: boolean
     openCodeVersion?: 2
     providerSessionId?: string | null
@@ -109,6 +111,88 @@ const createWorkflow = (
 }
 
 describe('AcpNativeFollowUpWorkflow', () => {
+  it.each(['receipt', 'turn release'] as const)(
+    'waits for the ordered built-in receipt after RPC success until %s',
+    async (finish) => {
+      const requestSent = Promise.withResolvers<void>()
+      const { workflow, request } = createWorkflow({
+        frameworkId: 'open-science-agent',
+        request: vi.fn(async () => {
+          requestSent.resolve()
+          return { outcome: 'injected' }
+        })
+      })
+      const sending = workflow.steerFollowUp({ sessionId: 'app-1', text: 'steer' })
+      await requestSent.promise
+      expect(request).toHaveBeenCalledWith(
+        ACP_STEERING_METHOD,
+        expect.objectContaining({
+          _meta: expect.objectContaining({ [HARNESS_STEERING_RECEIPT]: 'message-steer-1' })
+        })
+      )
+      expect(published).toEqual([])
+      const update = {
+        sessionUpdate: 'user_message_chunk' as const,
+        messageId: 'message-steer-1',
+        content: { type: 'text' as const, text: '' },
+        _meta: { [HARNESS_STEERING_RECEIPT]: true }
+      }
+      workflow.acceptBuiltInReceipt('app-1', { sessionId: 'different-provider', update })
+      expect(published).toEqual([])
+      if (finish === 'receipt') {
+        workflow.acceptBuiltInReceipt('app-1', { sessionId: 'provider-1', update })
+        workflow.acceptBuiltInReceipt('app-1', { sessionId: 'provider-1', update })
+        await expect(sending).resolves.toMatchObject({
+          injected: true,
+          messageId: 'message-steer-1'
+        })
+        expect(published).toHaveLength(1)
+      } else {
+        workflow.releaseTurn('app-1', 'turn-1')
+        await expect(sending).resolves.toEqual({
+          injected: false,
+          reason: 'delivery-unconfirmed',
+          source: 'transport'
+        })
+        expect(published).toEqual([])
+      }
+    }
+  )
+
+  it('keeps a built-in RPC rejected before the steering handler eligible for fallback', async () => {
+    const { workflow } = createWorkflow({
+      frameworkId: 'open-science-agent',
+      request: vi.fn(async () => {
+        throw RequestError.invalidParams()
+      })
+    })
+    await expect(workflow.steerFollowUp({ sessionId: 'app-1', text: 'steer' })).resolves.toEqual({
+      injected: false,
+      reason: 'dispatch-failed'
+    })
+    expect(published).toEqual([])
+  })
+
+  it.each([
+    [{ outcome: 'promptRequired', reason: 'noRunningTurn' }, { reason: 'prompt-required' }],
+    [{ outcome: 'deliveryUnconfirmed' }, { reason: 'delivery-unconfirmed', source: 'model' }],
+    [{}, { reason: 'delivery-unconfirmed', source: 'transport' }]
+  ] as const)('keeps the built-in acknowledgement outcome %j distinct', async (reply, result) => {
+    const close = vi.fn()
+    const { workflow, request } = createWorkflow({
+      frameworkId: 'open-science-agent',
+      request: vi.fn(async () => reply),
+      prepareFollowUp: async () => ({ prompt: [{ type: 'text', text: 'steer' }], close })
+    })
+    await expect(workflow.steerFollowUp({ sessionId: 'app-1', text: 'steer' })).resolves.toEqual({
+      injected: false,
+      ...result
+    })
+    expect(request).toHaveBeenCalledOnce()
+    expect(close).toHaveBeenCalledOnce()
+    expect(published).toEqual([])
+  })
+
   it('steers into the OpenCode 2.x inbox without starting a second runner', async () => {
     const fetchImpl = vi.fn<FetchImpl>(async (url, init) => {
       if (String(url) !== 'http://127.0.0.1:4096/api/session/provider-1/prompt')

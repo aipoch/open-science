@@ -1,4 +1,9 @@
-import type { ClientConnection, ContentBlock } from '@agentclientprotocol/sdk'
+import {
+  RequestError,
+  type ClientConnection,
+  type ContentBlock,
+  type SessionNotification
+} from '@agentclientprotocol/sdk'
 import { randomUUID } from 'node:crypto'
 
 import { createLogger } from '@aipoch/diagnostics/node'
@@ -12,6 +17,11 @@ import type { FileReference } from '../../shared/artifacts'
 import type { NotebookPromptInput } from '../../shared/notebook'
 import type { MessagePart } from '../../shared/session-message-contract'
 import type { AgentFrameworkId } from '../../shared/settings'
+import {
+  HARNESS_STEERING_RECEIPT,
+  HARNESS_STEERING_TURN,
+  HARNESS_STEERING_UNCONFIRMED
+} from '../harness-acp/config'
 import {
   toPersistedUploadedAttachment,
   type PersistedUploadedAttachment,
@@ -47,9 +57,18 @@ type NativeFollowUpUserMessage = Readonly<{
   sessionId: string
   messageId: string
   text: string
+  steeringOrigin?: Readonly<{ promptMessageId: string; executionId: string }>
   uploads?: readonly PersistedUploadedAttachment[]
   parts?: readonly MessagePart[]
 }>
+
+type BuiltInSteeringReceipt = {
+  providerSessionId: string
+  turnToken: string
+  message: NativeFollowUpUserMessage
+  published: boolean
+  settle(published: boolean): void
+}
 
 type NativeFollowUpNotebookTurnInputs = Readonly<{
   projectId: string
@@ -185,10 +204,49 @@ const injected = (transport: NativeFollowUpTransport, messageId: string): AcpSte
 
 class AcpNativeFollowUpWorkflow {
   private readonly preparedBySession = new Map<string, Map<string, Set<() => void>>>()
+  private readonly builtInReceipts = new Map<string, BuiltInSteeringReceipt>()
 
   constructor(private readonly options: NativeFollowUpWorkflowOptions) {}
 
+  acceptBuiltInReceipt(sessionId: string, notification: SessionNotification): boolean {
+    const { update } = notification
+    if (
+      update.sessionUpdate !== 'user_message_chunk' ||
+      update._meta?.[HARNESS_STEERING_RECEIPT] !== true
+    )
+      return false
+    const id = update.messageId
+    if (!id) return true
+    const receipt = this.builtInReceipts.get(id)
+    if (
+      receipt &&
+      receipt.providerSessionId === notification.sessionId &&
+      receipt.message.sessionId === sessionId
+    ) {
+      this.builtInReceipts.delete(id)
+      try {
+        this.options.publishUserMessage(receipt.message)
+        receipt.published = true
+      } catch {
+        log.warn('Could not publish confirmed built-in steering', { sessionId, messageId: id })
+      } finally {
+        receipt.settle(receipt.published)
+      }
+    }
+    return true
+  }
+
+  private releaseBuiltInReceipts(sessionId?: string, turnToken?: string): void {
+    for (const [id, receipt] of this.builtInReceipts) {
+      if (sessionId !== undefined && receipt.message.sessionId !== sessionId) continue
+      if (turnToken !== undefined && receipt.turnToken !== turnToken) continue
+      this.builtInReceipts.delete(id)
+      receipt.settle(false)
+    }
+  }
+
   releaseTurn(sessionId: string, turnToken: string): void {
+    this.releaseBuiltInReceipts(sessionId, turnToken)
     const turns = this.preparedBySession.get(sessionId)
     const prepared = turns?.get(turnToken)
     turns?.delete(turnToken)
@@ -206,6 +264,7 @@ class AcpNativeFollowUpWorkflow {
   }
 
   releaseSession(sessionId: string): void {
+    this.releaseBuiltInReceipts(sessionId)
     const turns = this.preparedBySession.get(sessionId)
     this.preparedBySession.delete(sessionId)
     for (const close of [...(turns?.values() ?? [])].flatMap((prepared) => [...prepared])) {
@@ -221,6 +280,7 @@ class AcpNativeFollowUpWorkflow {
   }
 
   clear(): void {
+    this.releaseBuiltInReceipts()
     for (const sessionId of [...this.preparedBySession.keys()]) this.releaseSession(sessionId)
   }
 
@@ -250,14 +310,28 @@ class AcpNativeFollowUpWorkflow {
   ): Promise<AcpSteerFollowUpResult> {
     const initialLive = this.options.livePrompt?.(request.sessionId)
     if (!isCurrent()) return refused('prompt-required')
+    const frameworkId = this.options.frameworkId()
+    const builtIn = frameworkId === 'open-science-agent'
     const text = typeof request.text === 'string' ? request.text : ''
     const attachments = request.attachments ?? []
     const forcedSkillIds = request.forcedSkillIds ?? []
+    if (builtIn) {
+      if (!publishUserMessage) return refused('not-advertised')
+      if (!initialLive || initialLive.signal.aborted) return refused('no-live-turn')
+      if (
+        attachments.length ||
+        request.referencedArtifacts?.length ||
+        forcedSkillIds.length ||
+        request.parts?.some(({ type }) => type !== 'text')
+      )
+        return refused('attachments')
+      if (this.options.hasPendingPermission(request.sessionId)) return refused('prompt-required')
+    }
     const openCodeUsageApi = this.options.openCodeUsageApi()
     const route = resolveNativeFollowUpRoute({
       advertisedSteering: this.options.capabilities().steering,
       hasLivePrompt: this.options.hasLivePrompt(request.sessionId),
-      frameworkId: this.options.frameworkId(),
+      frameworkId,
       hasOpenCodeHttp: Boolean(openCodeUsageApi),
       text,
       hasAttachments: attachments.length > 0 || (request.referencedArtifacts?.length ?? 0) > 0,
@@ -305,6 +379,15 @@ class AcpNativeFollowUpWorkflow {
     const refusePrepared = (reason: AcpSteerFollowUpRefuseReason): AcpSteerFollowUpResult => {
       closePreparedNow()
       return refused(reason)
+    }
+    const unconfirmed = (source: 'model' | 'transport'): AcpSteerFollowUpResult => {
+      closePreparedNow()
+      log.info('native follow-up delivery unconfirmed', {
+        sessionId: request.sessionId,
+        transport: route.transport,
+        source
+      })
+      return Object.freeze({ injected: false, reason: 'delivery-unconfirmed', source })
     }
     try {
       if (this.options.prepareFollowUp) {
@@ -412,23 +495,91 @@ class AcpNativeFollowUpWorkflow {
     if (!isCurrent() || !this.sameLivePrompt(request.sessionId, live))
       return refusePrepared('no-live-turn')
     // Preparation can await notebook input materialization. Recheck at the last synchronous
-    // dispatch point: an advisory must never enter a turn that now awaits a user decision.
+    // dispatch point before submitting built-in steering or an advisory to the provider.
     if (
-      !publishUserMessage &&
+      (builtIn || !publishUserMessage) &&
       (this.options.hasPendingPermission(request.sessionId) ||
-        this.options.hasPendingSideChatInteraction?.(request.sessionId))
+        (!publishUserMessage && this.options.hasPendingSideChatInteraction?.(request.sessionId)))
     )
       return refusePrepared('prompt-required')
+    const builtInTurn = builtIn ? live : undefined
+    if (builtInTurn?.signal.aborted) return refusePrepared('no-live-turn')
+    let builtInMessageId: string | undefined
     const transportSignal = this.transportTimeout(route.transport)
-    if (route.transport === 'acp-steering') {
+    if (builtInTurn) {
+      const messageId = this.options.createMessageId?.() ?? `message-${randomUUID()}`
+      builtInMessageId = messageId
+      const { promise: published, resolve: settle } = Promise.withResolvers<boolean>()
+      const receipt: BuiltInSteeringReceipt = {
+        providerSessionId,
+        turnToken: builtInTurn.turnToken,
+        message: {
+          sessionId: request.sessionId,
+          messageId,
+          text,
+          ...(builtInTurn.promptMessageId
+            ? {
+                steeringOrigin: {
+                  promptMessageId: builtInTurn.promptMessageId,
+                  executionId: builtInTurn.turnToken
+                }
+              }
+            : {}),
+          ...(request.parts?.length ? { parts: request.parts } : {})
+        },
+        published: false,
+        settle
+      }
+      this.builtInReceipts.set(messageId, receipt)
       let result: unknown
       try {
+        const params = buildAcpSteeringParams(providerSessionId, prompt)
+        result = await connection.agent.request(ACP_STEERING_METHOD, {
+          ...params,
+          _meta: {
+            ...params._meta,
+            [HARNESS_STEERING_TURN]: builtInTurn.turnToken,
+            [HARNESS_STEERING_RECEIPT]: messageId
+          }
+        })
+      } catch (error) {
+        if (!receipt.published) {
+          // The built-in ACP router rejects these before invoking the steering handler.
+          if (error instanceof RequestError && (error.code === -32601 || error.code === -32602)) {
+            this.builtInReceipts.delete(messageId)
+            return refusePrepared(error.code === -32601 ? 'not-advertised' : 'dispatch-failed')
+          }
+          // An ordered receipt already on its way can still publish before later deltas.
+          return unconfirmed('transport')
+        }
+      }
+      if (!receipt.published) {
+        if (
+          result &&
+          typeof result === 'object' &&
+          'outcome' in result &&
+          result.outcome === HARNESS_STEERING_UNCONFIRMED
+        ) {
+          this.builtInReceipts.delete(messageId)
+          return unconfirmed('model')
+        }
+        const outcome = parseSteerOutcome(result)
+        if (outcome.kind === 'prompt-required') {
+          this.builtInReceipts.delete(messageId)
+          return refusePrepared('prompt-required')
+        }
+        // The RPC can settle while earlier Session updates are still in the prompt's queue.
+        // Only the ordered receipt may publish the user message.
+        if (outcome.kind !== 'injected' || !(await published)) return unconfirmed('transport')
+      }
+    } else if (route.transport === 'acp-steering') {
+      let result: unknown
+      try {
+        const params = buildAcpSteeringParams(providerSessionId, prompt)
         result = await Promise.race([
-          connection.agent.request(
-            ACP_STEERING_METHOD,
-            buildAcpSteeringParams(providerSessionId, prompt),
-            { cancellationSignal: transportSignal }
-          ),
+          connection.agent.request(ACP_STEERING_METHOD, params, {
+            cancellationSignal: transportSignal
+          }),
           this.rejectWhenAborted(transportSignal)
         ])
       } catch {
@@ -532,10 +683,11 @@ class AcpNativeFollowUpWorkflow {
       })
     }
 
-    const messageId = this.options.createMessageId?.() ?? `message-${randomUUID()}`
+    const messageId =
+      builtInMessageId ?? this.options.createMessageId?.() ?? `message-${randomUUID()}`
     const uploads = persistableUploads(preparedUploads ?? attachments)
     const parts = request.parts ?? []
-    if (publishUserMessage) {
+    if (publishUserMessage && !builtInTurn) {
       this.options.publishUserMessage({
         sessionId: request.sessionId,
         messageId,

@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   mkdir,
@@ -16,6 +16,7 @@ import { expect, it, vi } from 'vitest'
 import {
   applyPreparedWindowsUpdate,
   claimWindowsDesktopVersion,
+  launchRequestedWindowsUpdate,
   preparedWindowsUpdateId,
   readPreparedWindowsUpdate,
   readWindowsInstallerRetry,
@@ -64,6 +65,16 @@ it('hands a staged update to the supervisor despite a cached blocker from an old
   const marker = join(root, 'cache', 'open-science-prepared', id, 'occupant-123-456')
   await writeFile(marker, '')
   const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process')
+  const acknowledge = (env: NodeJS.ProcessEnv | undefined): ChildProcess =>
+    actual.spawn(
+      process.execPath,
+      ['-e', "require('node:fs').writeFileSync(process.env.OPEN_SCIENCE_UPDATE_ACK, '')"],
+      { env, windowsHide: true, stdio: 'ignore' }
+    )
+  const supervisorScript = (args: readonly string[]): string => {
+    const encoded = /-EncodedCommand ([A-Za-z0-9+/=]+)"/.exec(args.join(' '))
+    return Buffer.from(encoded?.[1] ?? '', 'base64').toString('utf16le')
+  }
   const apply = (): Promise<boolean> =>
     applyPreparedWindowsUpdate({ current, enabled: async () => true })
   vi.mocked(spawn).mockClear()
@@ -74,17 +85,12 @@ it('hands a staged update to the supervisor despite a cached blocker from an old
   })
   // Continue startup when the installer cannot take over. The unclaimed update can be retried.
   expect(await apply()).toBe(false)
-  vi.mocked(spawn).mockImplementationOnce((_exe, _args, options) =>
-    actual.spawn(
-      process.execPath,
-      ['-e', "require('node:fs').writeFileSync(process.env.OPEN_SCIENCE_UPDATE_ACK, '')"],
-      {
-        env: options.env,
-        windowsHide: true,
-        stdio: 'ignore'
-      }
+  vi.mocked(spawn).mockImplementationOnce((_exe, args, options) => {
+    expect(supervisorScript(args)).toContain(
+      "Start-Process -FilePath $file -ArgumentList '--updated /currentuser'"
     )
-  )
+    return acknowledge(options.env)
+  })
   expect(await apply()).toBe(true)
   expect(spawn).toHaveBeenCalledWith(
     expect.any(String),
@@ -100,9 +106,14 @@ it('hands a staged update to the supervisor despite a cached blocker from an old
   )
   // The SDK installer can be cancelled after the desktop has exited. Its handoff must
   // consume the same cold-start receipt without removing the SDK's retryable package.
-  await claimWindowsDesktopVersion(status)
+  vi.mocked(spawn).mockImplementationOnce((_exe, args, options) => {
+    expect(options.env?.OPEN_SCIENCE_UPDATE_OPERATION).toBeUndefined()
+    expect(supervisorScript(args)).toContain("else { '--updated /currentuser' }")
+    return acknowledge(options.env)
+  })
+  expect(await launchRequestedWindowsUpdate(status)).toBe(true)
   expect(await apply()).toBe(false)
-  expect(spawn).toHaveBeenCalledTimes(2)
+  expect(spawn).toHaveBeenCalledTimes(3)
   expect(JSON.parse(await readFile(join(pending, 'update-info.json'), 'utf8'))).toEqual({
     fileName,
     sha512
@@ -131,7 +142,7 @@ it('hands a staged update to the supervisor despite a cached blocker from an old
     ...status,
     retryInstallation: true
   })
-  expect(spawn).toHaveBeenCalledTimes(2)
+  expect(spawn).toHaveBeenCalledTimes(3)
 
   // Cancelling during extraction must leave no receipt for a subsequent cold launch.
   await rm(dirname(marker), { recursive: true })
@@ -160,7 +171,7 @@ it('hands a staged update to the supervisor despite a cached blocker from an old
   await stageWindowsDesktopVersion(status)
   expect(await readPreparedWindowsUpdate(pending, process.execPath, current)).toBeUndefined()
   expect(await apply()).toBe(false)
-  expect(spawn).toHaveBeenCalledTimes(2)
+  expect(spawn).toHaveBeenCalledTimes(3)
 })
 
 it.runIf(process.platform === 'win32')(

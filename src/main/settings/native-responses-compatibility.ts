@@ -7,6 +7,11 @@ import {
 import { randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import {
+  teamBillingForAcceptedResponse,
+  teamUsageRef,
+  type TeamReceiptCapture
+} from './team-turn-receipts'
+import {
   observeProviderFailure,
   safeNetworkErrorCode,
   type ProviderFailureObserver
@@ -67,6 +72,8 @@ import {
 type JsonObject = Record<string, any>
 
 type NativeResponsesCompatibilityTarget = {
+  teamUsageDeploymentKey?: string
+  captureTeamReceipt?: TeamReceiptCapture
   onProviderFailure?: ProviderFailureObserver
   allowInsecureHttp?: boolean
   isInsecureHttpAllowed?: (url: string) => Promise<boolean>
@@ -692,7 +699,8 @@ export class NativeResponsesCompatibilityProxy {
     if (explicit.length > 0) return explicit
     const selectorCatalog = boundedSkillSelectorCatalog(catalog)
     if (selectorCatalog.length === 0) return []
-    if (!this.target.model) return []
+    const target = this.target
+    if (!target.model) return []
 
     const timeout = new AbortController()
     let timedOut = false
@@ -704,9 +712,9 @@ export class NativeResponsesCompatibilityProxy {
     }, this.options.skillSelectorTimeoutMs ?? 15_000)
     timer.unref?.()
     try {
-      const resolvedKey = this.target.resolveKey ? await this.target.resolveKey() : this.target.key
-      const url = responsesUrl(this.target.baseUrl)
-      const allowInsecureHttp = await resolveProviderHttpAccess(this.target, url)
+      const resolvedKey = target.resolveKey ? await target.resolveKey() : target.key
+      const url = responsesUrl(target.baseUrl)
+      const allowInsecureHttp = await resolveProviderHttpAccess(target, url)
       const response = await fetchProviderRequest(this.fetchImpl, url, {
         allowInsecureHttp,
         method: 'POST',
@@ -715,7 +723,7 @@ export class NativeResponsesCompatibilityProxy {
           ...(resolvedKey ? { authorization: `Bearer ${resolvedKey}` } : {})
         },
         body: JSON.stringify({
-          model: this.target.model,
+          model: target.model,
           stream: false,
           instructions:
             'Select only the Skills needed to execute the current user request. Do not perform the task. Call select_skills exactly once using only catalog names. Return an empty list when no Skill applies.\n\nSkill catalog:\n' +
@@ -748,11 +756,18 @@ export class NativeResponsesCompatibilityProxy {
       if (!response.ok) {
         void response.body?.cancel().catch(() => undefined)
         log.warn('native Responses Skill selection failed', {
-          model: this.target.model,
+          model: target.model,
           reason: 'upstream-http',
           status: response.status
         })
         return []
+      }
+      if (target.teamUsageDeploymentKey) {
+        observeUsage?.({
+          teamBilling: teamBillingForAcceptedResponse(
+            teamUsageRef(target.teamUsageDeploymentKey, response)
+          )
+        })
       }
       const payload = JSON.parse(
         await readBoundedResponseText(
@@ -779,14 +794,14 @@ export class NativeResponsesCompatibilityProxy {
 
       const selected = resolveSelectedSkills(argumentsValue.skill_names, selectorCatalog)
       log.info('native Responses Skill selection completed', {
-        model: this.target.model,
+        model: target.model,
         catalogCount: catalog.length,
         selectedCount: selected.length
       })
       return selected
     } catch {
       log.warn('native Responses Skill selection failed', {
-        model: this.target.model,
+        model: target.model,
         reason: timedOut ? 'timeout' : selectionSignal.aborted ? 'cancelled' : 'invalid-response'
       })
       return []
@@ -1020,6 +1035,7 @@ export class NativeResponsesCompatibilityProxy {
       )
       const providerRequestStartedAt = Date.now()
       const fetchUpstream = withProviderConnectionMarker(this.fetchImpl, response)
+      const finishTeamReceipt = target.captureTeamReceipt?.(request.headers)
       let upstream = await fetchProviderRequest(fetchUpstream, upstreamUrl, {
         allowInsecureHttp,
         method: 'POST',
@@ -1039,6 +1055,8 @@ export class NativeResponsesCompatibilityProxy {
         })
       }
       clearUpstreamTimeout()
+      const reference = teamUsageRef(target.teamUsageDeploymentKey, upstream)
+      if (reference || !upstream.ok) finishTeamReceipt?.(reference)
       const contentType = upstream.headers.get('content-type') ?? ''
       const responseType = upstreamResponseType(contentType)
       log.info('native Responses compatibility upstream response', {

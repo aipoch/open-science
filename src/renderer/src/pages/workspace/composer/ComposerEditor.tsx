@@ -4,7 +4,7 @@ import { CircleHelp } from 'lucide-react'
 
 import type { SkillView } from '../../../../../shared/settings'
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { resolveLocalPath } from '../../../../../shared/local-fs'
 import { cn } from '@/lib/utils'
 import { useGrantedFoldersStore } from '@/stores/granted-folders-store'
@@ -1198,12 +1198,18 @@ export const ComposerEditor = ({
             <CircleHelp className="size-3.5" aria-hidden="true" />
           </Button>
         </PopoverTrigger>
-        <PopoverContent side="top" align="end" className="w-72 max-w-[calc(100vw-2rem)] p-3">
+        <PopoverPanel
+          aria-label={t('Input help')}
+          side="top"
+          align="end"
+          className="w-72 max-w-[calc(100vw-2rem)]"
+          bodyClassName="p-3"
+        >
           <div className="space-y-2">
             <p className="font-medium">{t('Input help')}</p>
             <p className="whitespace-normal">{placeholder}</p>
           </div>
-        </PopoverContent>
+        </PopoverPanel>
       </Popover>
       {mention.active ? (
         <SkillMentionPopup

@@ -11,7 +11,7 @@ import {
   type ApplicationCommandInstallation,
   type ApplicationCommandRegistrar
 } from '../application-command-router'
-import type { CallerContext } from '../caller-context'
+import { requireDesktopCaller, type CallerContext } from '../caller-context'
 import {
   readAgentRouting,
   readIsolatedClaudeToken,
@@ -60,6 +60,7 @@ type RuntimeSettingsTeamOwner = Pick<
   SettingsService,
   | 'setTeamServer'
   | 'checkTeam'
+  | 'getTeamCallPoints'
   | 'beginTeamLogin'
   | 'waitTeamLogin'
   | 'cancelTeamLogin'
@@ -200,6 +201,11 @@ const settingsRuntimeApplicationCommands = Object.freeze({
     readonly [request?: TeamCheckRequest],
     TeamView
   >('settings:lab-check'),
+  getTeamCallPoints: defineApplicationCommand<
+    'settings:team-call-points',
+    readonly [reference: unknown],
+    number | undefined
+  >('settings:team-call-points'),
   beginTeamLogin: defineApplicationCommand<
     'settings:lab-begin-login',
     readonly [],
@@ -246,6 +252,7 @@ const settingsRuntimeApplicationCommandGroup = defineApplicationCommandGroup('se
   settingsRuntimeApplicationCommands.logoutXaiOAuth,
   settingsRuntimeApplicationCommands.setTeamServer,
   settingsRuntimeApplicationCommands.checkTeam,
+  settingsRuntimeApplicationCommands.getTeamCallPoints,
   settingsRuntimeApplicationCommands.beginTeamLogin,
   settingsRuntimeApplicationCommands.waitTeamLogin,
   settingsRuntimeApplicationCommands.cancelTeamLogin,
@@ -411,6 +418,10 @@ const registerRuntimeSettingsApplicationCommands = (
       'settings:lab-check': ({ args, callerContext }) => {
         requireLocalCaller(callerContext, 'settings:lab-check')
         return dependencies.snapshotCommits.projectAfter(dependencies.team.checkTeam(args[0]))
+      },
+      'settings:team-call-points': ({ args, callerContext, callerLease }) => {
+        requireDesktopCaller(callerContext)
+        return dependencies.team.getTeamCallPoints(args[0], callerLease.signal)
       },
       'settings:lab-begin-login': ({ callerContext }) => {
         requireLocalCaller(callerContext, 'settings:lab-begin-login')

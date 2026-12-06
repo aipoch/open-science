@@ -1,8 +1,7 @@
 import type { TeamCheckRequest, TeamSignInChallenge, TeamView, SetTeamServerRequest } from '../team'
-import { callable, LOCAL } from './definition'
+import { callable, ELECTRON, LOCAL } from './definition'
 
-// Team is authenticated and driven entirely by the Electron main process. Every entry is LOCAL so the
-// browser build installs a rejecting stub instead of exposing an enterprise credential flow there.
+// Team credentials stay in the host process. Call billing is available only to the desktop.
 export const settingsTeamContracts = {
   'settings.labBeginLogin': callable<() => Promise<TeamSignInChallenge>>()('settings', [
     'settings:lab-begin-login',
@@ -16,6 +15,9 @@ export const settingsTeamContracts = {
     'settings:lab-check',
     LOCAL
   ]),
+  'settings.teamCallPoints': callable<
+    (reference: string | readonly string[]) => Promise<number | undefined>
+  >()('settings', ['settings:team-call-points', ELECTRON], { optionalMember: true }),
   'settings.labLogout': callable<() => Promise<TeamView>>()('settings', [
     'settings:lab-logout',
     LOCAL

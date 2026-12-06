@@ -156,7 +156,7 @@ export function LibraryChatButton({
           if (openedByHover.current) event.preventDefault()
         }}
         aria-label={t('Choose another conversation')}
-        className="z-[130] w-80 max-w-[calc(100vw-2rem)] border border-border bg-popover p-0 text-popover-foreground shadow-menu"
+        className="z-[130] w-80 max-w-[calc(100vw-2rem)] p-0"
         onCloseAutoFocus={(event) => {
           if (selected.current || openedByHover.current) event.preventDefault()
         }}
