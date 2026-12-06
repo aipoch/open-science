@@ -77,7 +77,13 @@ describe('electron-vite renderer dependency optimization', () => {
       ])
     )
     expect(resolvedConfig.renderer?.optimizeDeps).toBeUndefined()
-    expect(dev.renderer?.build).toEqual(resolvedConfig.renderer?.build)
+    const { minify: productionMinify, ...productionBuild } = resolvedConfig.renderer?.build ?? {}
+    const { minify: developmentMinify, ...developmentBuild } = dev.renderer?.build ?? {}
+    expect(developmentBuild).toEqual(productionBuild)
+    expect(productionMinify).toBe(
+      process.platform === 'win32' && process.arch === 'x64' ? true : false
+    )
+    expect(developmentMinify).toBe(false)
     expect(dev.renderer?.worker).toEqual(resolvedConfig.renderer?.worker)
   })
 })
