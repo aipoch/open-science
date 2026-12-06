@@ -44,6 +44,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  realpath,
   rename,
   rm,
   stat,
@@ -122,7 +123,11 @@ import {
   writePackageArchive
 } from './archive'
 import { assertPackageCapacity } from './capacity'
-import { PackageCleanupPendingError, withPackageCleanup } from './cleanup'
+import {
+  isActivePackageTemporaryDirectory,
+  PackageCleanupPendingError,
+  withPackageCleanup
+} from './cleanup'
 import { SessionPackageDeletion } from './deletion'
 import {
   collectPackageLogEvidence,
@@ -895,6 +900,7 @@ export class SessionPackageService {
 
   async preparePackageTemporaryRoot(): Promise<void> {
     await this.ensurePackageTemporaryRoot()
+    const root = await realpath(this.packageTemporaryRoot)
     const cutoff = Date.now() - 24 * 60 * 60 * 1000
     const prefixes = [
       'open-science-package-dialog-',
@@ -904,14 +910,17 @@ export class SessionPackageService {
       'open-science-package-inspect-',
       'open-science-package-inspection-',
       'open-science-package-validation-',
-      'open-science-use-case-'
+      'open-science-use-case-',
+      'open-science-team-case-',
+      'open-science-case-preview-'
     ]
-    for (const entry of await readdir(this.packageTemporaryRoot, { withFileTypes: true })) {
+    for (const entry of await readdir(root, { withFileTypes: true })) {
       if (!entry.isDirectory() || !prefixes.some((prefix) => entry.name.startsWith(prefix)))
         continue
-      const path = join(this.packageTemporaryRoot, entry.name)
+      const path = join(root, entry.name)
       try {
-        if ((await stat(path)).mtimeMs < cutoff)
+        const info = await lstat(path)
+        if (info.isDirectory() && info.mtimeMs < cutoff && !isActivePackageTemporaryDirectory(path))
           await rm(path, { recursive: true, force: true, maxRetries: 2, retryDelay: 50 })
       } catch {
         // A racing operation or unreadable entry must not block the package operation.

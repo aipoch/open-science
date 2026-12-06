@@ -1193,36 +1193,43 @@ describe('PreviewFileContent', () => {
     expect(URL.createObjectURL).toHaveBeenCalledTimes(1)
   })
 
-  it('streams a large decoded image and releases its resource when the preview closes', async () => {
-    vi.mocked(window.api.previewResources.acquire).mockResolvedValueOnce({
-      id: 'large-image',
-      url: 'open-science-preview://large/image',
-      size: 2048,
-      mimeType: 'image/png',
-      version: 1,
-      width: 4100,
-      height: 4100
-    })
-    await renderFile(
-      createFileItem({
-        format: 'image',
-        name: 'large-chart.png',
-        path: '/workspace/large-chart.png',
-        mimeType: 'image/png'
+  it.each([
+    { source: 'local', width: 4100 },
+    { source: 'caseAttachment', width: 64 }
+  ] as const)(
+    'streams a $width-pixel $source image and releases it when the preview closes',
+    async ({ source, width }) => {
+      vi.mocked(window.api.previewResources.acquire).mockResolvedValueOnce({
+        id: 'large-image',
+        url: 'open-science-preview://large/image',
+        size: 2048,
+        mimeType: 'image/png',
+        version: 1,
+        width,
+        height: width
       })
-    )
-    await vi.waitFor(() =>
-      expect(container.querySelector('img')?.getAttribute('src')).toBe(
-        'open-science-preview://large/image'
+      await renderFile(
+        createFileItem({
+          format: 'image',
+          source,
+          name: 'large-chart.png',
+          path: '/workspace/large-chart.png',
+          mimeType: 'image/png'
+        })
       )
-    )
-    expect(fetch).not.toHaveBeenCalled()
+      await vi.waitFor(() =>
+        expect(container.querySelector('img')?.getAttribute('src')).toBe(
+          'open-science-preview://large/image'
+        )
+      )
+      expect(fetch).not.toHaveBeenCalled()
 
-    await act(async () => root.render(<div />))
-    expect(window.api.previewResources.release).toHaveBeenCalledExactlyOnceWith({
-      resourceId: 'large-image'
-    })
-  })
+      await act(async () => root.render(<div />))
+      expect(window.api.previewResources.release).toHaveBeenCalledExactlyOnceWith({
+        resourceId: 'large-image'
+      })
+    }
+  )
 
   it('shows the format-aware quiet progress state while a file is loading', async () => {
     vi.mocked(window.api.artifacts.readPreview).mockReturnValue(new Promise(() => undefined))

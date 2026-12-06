@@ -1,5 +1,7 @@
 import { expandPackageAttachmentDrop } from './session-package/package-attachment-drop'
 import type { PackageAttachmentApi } from '../shared/package-attachment'
+import { caseAttachmentCommandContracts, type CaseAttachmentApi } from '../shared/case-attachments'
+import type { CaseAttachmentPreviews } from './session-package/case-attachments'
 import {
   SESSION_HISTORY_CURSOR_STALE,
   SessionHistoryCursorStaleError,
@@ -267,6 +269,7 @@ type DataRootWrite = <Result>(operation: () => Promise<Result>) => Promise<Resul
 
 type DataContentApplicationCommandDependencies = Readonly<{
   useCaseCatalog: UseCaseCatalog
+  caseAttachments?: Pick<CaseAttachmentPreviews, 'open' | 'read' | 'close' | 'progress'>
   teamCases: {
     listCases(query?: TeamCases.ListTeamCasesQuery): Promise<TeamCases.ListTeamCasesResult>
     getCase(caseId: string): Promise<TeamCases.GetTeamCaseDetailResult>
@@ -309,7 +312,29 @@ const sessionCommand = commandFor<SessionApplicationCommandOwner>()
 const electronCommand = invocationCommandFor<ElectronDataContentApplicationCommandAdapter>()
 const uploadCommand = invocationCommandFor<UploadApplicationCommandOwner>()
 
+const caseAttachmentCommand = commandFor<CaseAttachmentApi>()
+
 const dataContentApplicationCommands = Object.freeze({
+  caseAttachmentOpen: caseAttachmentCommand(
+    'caseAttachments:open',
+    'open',
+    caseAttachmentCommandContracts.open
+  ),
+  caseAttachmentRead: caseAttachmentCommand(
+    'caseAttachments:read',
+    'read',
+    caseAttachmentCommandContracts.read
+  ),
+  caseAttachmentClose: caseAttachmentCommand(
+    'caseAttachments:close',
+    'close',
+    caseAttachmentCommandContracts.close
+  ),
+  caseAttachmentProgress: caseAttachmentCommand(
+    'caseAttachments:progress',
+    'progress',
+    caseAttachmentCommandContracts.progress
+  ),
   useCaseIntroduction: defineApplicationCommand<
     'sessions:use-case-introduction',
     readonly [string],
@@ -935,6 +960,10 @@ const dataContentApplicationCommandGroups = Object.freeze([
     dataContentApplicationCommands.sessionExportPackage,
     dataContentApplicationCommands.sessionImportPackage,
     dataContentApplicationCommands.sessionPackageOperation,
+    dataContentApplicationCommands.caseAttachmentOpen,
+    dataContentApplicationCommands.caseAttachmentRead,
+    dataContentApplicationCommands.caseAttachmentClose,
+    dataContentApplicationCommands.caseAttachmentProgress,
     dataContentApplicationCommands.teamCasesList,
     dataContentApplicationCommands.teamCaseDetail,
     dataContentApplicationCommands.teamCaseImport,
@@ -1056,6 +1085,21 @@ const assertElectronOrLocalWebCaller = (
   throw new Error(`Channel only available from the desktop app or local Web session: ${name}`)
 }
 
+const assertCaseAttachmentCaller = (
+  invocation: ApplicationInvocation<readonly unknown[]>,
+  name: string
+): void => {
+  assertElectronOrLocalWebCaller(invocation, name)
+  const { callerContext, callerLease } = invocation
+  if (
+    callerContext.principalKind !== 'human' ||
+    callerContext.actionOrigin !== 'human' ||
+    !callerContext.isAuthorizationCurrent() ||
+    !callerLease.isCurrent()
+  )
+    throw new Error('Case attachment preview is unavailable.')
+}
+
 const assertFilmCaller = (invocation: ApplicationInvocation<readonly unknown[]>): void => {
   const { surface, isAuthorizationCurrent } = invocation.callerContext
   if ((surface !== 'electron' && surface !== 'web') || !isAuthorizationCurrent())
@@ -1139,6 +1183,19 @@ const registerDataContentApplicationCommands = (
   )
   const scope = registrar.createScope()
   const runtimeWriter = dependencies.runtimeWriter ?? new RuntimeWriterOwner()
+  const caseAttachmentsFor = (
+    invocation: ApplicationInvocation<readonly unknown[]>,
+    name: string
+  ): {
+    previews: NonNullable<DataContentApplicationCommandDependencies['caseAttachments']>
+    ownerId: number
+  } => {
+    assertCaseAttachmentCaller(invocation, name)
+    const previews = dependencies.caseAttachments
+    if (!previews) throw new Error('Case attachment preview is unavailable.')
+    const { ownerId } = dependencies.managedPreview.register(invocation.callerLease)
+    return { previews, ownerId }
+  }
   const withPackageAttachments = <Result>(
     {
       callerContext,
@@ -1249,6 +1306,9 @@ const registerDataContentApplicationCommands = (
       'preview-resources:acquire': (invocation) => {
         if (invocation.args[0].source === 'local') {
           assertLocalCaller(invocation, 'preview-resources:acquire')
+        }
+        if (invocation.args[0].source === 'caseAttachment') {
+          assertCaseAttachmentCaller(invocation, 'preview-resources:acquire')
         }
         return dependencies.managedPreview.acquire(invocation.callerLease, invocation.args[0])
       },
@@ -1548,6 +1608,31 @@ const registerDataContentApplicationCommands = (
         return invocation.args[0] === 'cached'
           ? dependencies.useCaseCatalog.cached()
           : dependencies.useCaseCatalog.refresh(invocation.args[0] === 'reload')
+      },
+      'caseAttachments:open': (invocation) => {
+        const { previews, ownerId } = caseAttachmentsFor(invocation, 'caseAttachments:open')
+        return previews.open(
+          ownerId,
+          {
+            signal: invocation.callerLease.signal,
+            isCurrent: () =>
+              invocation.callerLease.isCurrent() &&
+              invocation.callerContext.isAuthorizationCurrent()
+          },
+          invocation.args[0]
+        )
+      },
+      'caseAttachments:read': (invocation) => {
+        const { previews, ownerId } = caseAttachmentsFor(invocation, 'caseAttachments:read')
+        return previews.read(ownerId, invocation.args[0])
+      },
+      'caseAttachments:close': (invocation) => {
+        const { previews, ownerId } = caseAttachmentsFor(invocation, 'caseAttachments:close')
+        return previews.close(ownerId, invocation.args[0])
+      },
+      'caseAttachments:progress': (invocation) => {
+        const { previews, ownerId } = caseAttachmentsFor(invocation, 'caseAttachments:progress')
+        return previews.progress(ownerId, invocation.args[0])
       },
       'sessions:org-cases-list': (invocation) => {
         assertElectronOrLocalWebCaller(

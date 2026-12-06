@@ -1,9 +1,10 @@
-import { mkdtemp, mkdir, writeFile, readFile, rm, stat, symlink } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, rm, stat, symlink, utimes } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
 import { SessionPackageService } from './service'
+import { createPackageTemporaryDirectory } from './cleanup'
 
 const roots: string[] = []
 afterEach(async () => {
@@ -83,3 +84,37 @@ it.each(['invalid-name', 'invalid-journal'] as const)(
     expect(getClient).not.toHaveBeenCalled()
   }
 )
+
+it('reaps stale case staging only under the private package root', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'case-staging-recovery-'))
+  roots.push(root)
+  const service = new SessionPackageService({ storageRoot: root, getClient: vi.fn() })
+  const stale = [
+    'open-science-case-preview-crash1',
+    'open-science-team-case-crash2',
+    'open-science-use-case-crash3'
+  ].map((name) => join(service.packageTemporaryRoot, name))
+  const unrelated = [
+    join(service.packageTemporaryRoot, 'some-other-owner'),
+    join(root, 'open-science-team-case-outside')
+  ]
+  const cutoff = new Date(0)
+  for (const path of [...stale, ...unrelated]) {
+    await mkdir(path, { recursive: true })
+    await utimes(path, cutoff, cutoff)
+  }
+  const active = await Promise.all(
+    ['open-science-use-case-', 'open-science-team-case-', 'open-science-case-preview-'].map(
+      (prefix) => createPackageTemporaryDirectory(service.packageTemporaryRoot, prefix)
+    )
+  )
+  try {
+    for (const { directory } of active) await utimes(directory, cutoff, cutoff)
+    await service.preparePackageTemporaryRoot()
+    for (const path of stale) await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' })
+    for (const path of [...unrelated, ...active.map(({ directory }) => directory)])
+      expect((await stat(path)).isDirectory()).toBe(true)
+  } finally {
+    await Promise.all(active.map(({ release }) => release()))
+  }
+})

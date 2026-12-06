@@ -4,7 +4,7 @@ import type { ProjectFileOriginSession } from '../../../shared/project-files'
 import type { PackageResource } from '../../../shared/package-attachment'
 import type { FindingLocator } from '../../../shared/reviewer'
 import type { SessionPdfSourceKind } from '../../../shared/session-persistence'
-import type { ResourceCenterIntent } from './navigation-store'
+import type { ResourceCenterIntent } from '@/lib/settings-navigation'
 
 export type PreviewPanelState = 'open' | 'collapsed'
 

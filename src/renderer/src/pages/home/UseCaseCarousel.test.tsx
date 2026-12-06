@@ -4,10 +4,13 @@ import { createRoot, type Root } from 'react-dom/client'
 import { fireEvent, within } from '@testing-library/dom'
 import { beforeEach, afterEach, expect, it, vi } from 'vitest'
 import { parseUseCases } from '../../../../shared/use-cases'
+import type { PackageAttachmentIndex } from '../../../../shared/package-attachment'
+import type { CaseAttachmentApi } from '../../../../shared/case-attachments'
 import { UseCaseCarousel } from './UseCaseCarousel'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { useUseCaseGalleryStore } from './use-case-gallery-store'
 import { usePackageOperationStore } from '@/stores/package-operation-store'
+import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 
 let container: HTMLDivElement
 let root: Root
@@ -128,6 +131,187 @@ it('opens details inside the app and imports through the existing flow', async (
   expect(importButton.parentElement?.className).toContain('justify-end')
   await act(async () => fireEvent.click(importButton))
   expect(window.api.sessions.importPackage).toHaveBeenCalledWith({}, { useCase: 'case-1' })
+})
+
+const caseAttachmentFile = (
+  name: string,
+  mimeType: string
+): PackageAttachmentIndex['files'][number] => ({
+  id: `att_${name.split('.')[0]}`,
+  name,
+  originalName: name,
+  categoryId: null,
+  size: 100,
+  sha256: 'b'.repeat(64),
+  mimeType,
+  addedAt: '2026-12-04T00:00:00Z'
+})
+
+const caseAttachmentIndex = {
+  schemaVersion: 1,
+  projectId: 'archived-project',
+  sessionId: 'archived-session',
+  revision: 1,
+  categories: [],
+  files: [
+    caseAttachmentFile('data.txt', 'text/plain'),
+    caseAttachmentFile('attachment.md', 'text/markdown'),
+    caseAttachmentFile('archive.zip', 'application/zip')
+  ],
+  resourceReferences: [{ kind: 'skill', id: 'skill-1', name: 'Reference skill' }]
+} satisfies PackageAttachmentIndex
+
+const openCaseDetails = async (): Promise<ReturnType<typeof within>> => {
+  await render()
+  await act(async () => fireEvent.click(within(container).getByRole('button', { name: 'Case 1' })))
+  return within(within(document.body).getByRole('dialog', { name: 'Case details' }))
+}
+
+it('lazily opens official attachments, handles note links in the same dialog and resets on collapse', async () => {
+  const open = vi.fn<CaseAttachmentApi['open']>(async () => ({ index: caseAttachmentIndex }))
+  const close = vi.fn(async () => undefined)
+  const read = vi.fn(async ({ attachmentId }: { attachmentId: string }) => ({
+    content:
+      attachmentId === 'att_attachment'
+        ? 'Archive instructions. [Open data](./data.txt) [Open skill](./.resources/skill/skill-1)'
+        : 'Case dataset',
+    size: 100,
+    encoding: 'utf8',
+    truncated: false
+  }))
+  const progress = vi.fn(async () => null)
+  vi.stubGlobal('api', { ...window.api, caseAttachments: { open, close, read, progress } })
+
+  const dialog = await openCaseDetails()
+  const workspacePreview = usePreviewWorkbenchStore.getState()
+  const banner = dialog.getByRole('button', { name: 'Science package attachments' })
+  expect(banner.getAttribute('aria-expanded')).toBe('false')
+  expect(open).not.toHaveBeenCalled()
+  await act(async () => fireEvent.click(banner))
+  await act(async () => vi.dynamicImportSettled())
+  const requestId = open.mock.calls[0][0].requestId
+  expect(open).toHaveBeenCalledWith({ requestId, source: { kind: 'official', slug: 'case-1' } })
+  expect(read).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      requestId,
+      attachmentId: 'att_attachment',
+      expectedSha256: 'b'.repeat(64),
+      offset: 0
+    })
+  )
+
+  await act(async () => fireEvent.click(dialog.getByRole('link', { name: 'Open data' })))
+  expect(dialog.getByText('Case dataset')).toBeTruthy()
+  expect(dialog.queryByText('Archive instructions.')).toBeNull()
+  await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'archive.zip' })))
+  expect(dialog.getByText("This file type isn't supported for preview")).toBeTruthy()
+  expect(dialog.queryByRole('button', { name: 'Download archive.zip' })).toBeNull()
+  await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'attachment.md' })))
+  await act(async () => fireEvent.click(dialog.getByRole('link', { name: 'Open skill' })))
+  expect(dialog.getByText('Reference skill', { selector: 'h3' })).toBeTruthy()
+  expect(within(document.body).getAllByRole('dialog')).toHaveLength(1)
+
+  await act(async () => fireEvent.click(banner))
+  expect(close).toHaveBeenCalledWith({ requestId })
+  expect(banner.getAttribute('aria-expanded')).toBe('false')
+  expect(document.activeElement).toBe(banner)
+  await act(async () => fireEvent.click(banner))
+  expect(open).toHaveBeenCalledTimes(2)
+  expect(open.mock.lastCall).not.toEqual(open.mock.calls[0])
+  expect(dialog.getByRole('link', { name: 'Open data' })).toBeTruthy()
+  expect(usePreviewWorkbenchStore.getState()).toBe(workspacePreview)
+})
+
+it('discards a cancelled open, supports retry, and shows an empty case without reading files', async () => {
+  const pending = Promise.withResolvers<{ index: PackageAttachmentIndex }>()
+  const open = vi
+    .fn()
+    .mockReturnValueOnce(pending.promise)
+    .mockRejectedValueOnce(new Error('Offline'))
+    .mockResolvedValueOnce({ index: null })
+  const close = vi.fn(async () => undefined)
+  const read = vi.fn()
+  const progress = vi.fn(async () => null)
+  vi.stubGlobal('api', { ...window.api, caseAttachments: { open, close, read, progress } })
+  const dialog = await openCaseDetails()
+  const banner = dialog.getByRole('button', { name: 'Science package attachments' })
+
+  await act(async () => fireEvent.click(banner))
+  expect(dialog.getByText('Loading attachments…')).toBeTruthy()
+  await act(async () => fireEvent.click(banner))
+  expect(close).toHaveBeenCalledWith({ requestId: open.mock.calls[0][0].requestId })
+  await act(async () => fireEvent.click(banner))
+  expect(dialog.getByText('Could not load case attachments.')).toBeTruthy()
+  await act(async () => pending.resolve({ index: caseAttachmentIndex }))
+  expect(dialog.getByText('Could not load case attachments.')).toBeTruthy()
+  await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'Try again' })))
+  expect(dialog.getByText('This case has no attachments.')).toBeTruthy()
+  expect(read).not.toHaveBeenCalled()
+})
+
+it('reopens an expired preview on retry and restores the selected attachment', async () => {
+  const open = vi.fn<CaseAttachmentApi['open']>(async () => ({ index: caseAttachmentIndex }))
+  const close = vi.fn(async () => undefined)
+  const progress = vi.fn(async () => null)
+  const read = vi.fn<CaseAttachmentApi['read']>(async ({ requestId, attachmentId }) => {
+    if (requestId === open.mock.calls[0][0].requestId && attachmentId === 'att_data')
+      throw new Error('Case attachment preview is unavailable.')
+    return { content: 'Content from this lease', encoding: 'utf8', size: 23, truncated: false }
+  })
+  vi.stubGlobal('api', { ...window.api, caseAttachments: { open, close, progress, read } })
+  const dialog = await openCaseDetails()
+  await act(async () =>
+    fireEvent.click(dialog.getByRole('button', { name: 'Science package attachments' }))
+  )
+  await act(async () => vi.dynamicImportSettled())
+  await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'data.txt' })))
+  await act(async () => fireEvent.click(await dialog.findByRole('button', { name: 'Retry' })))
+  await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(2))
+  expect(read).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      attachmentId: 'att_data',
+      requestId: open.mock.calls[1][0].requestId
+    })
+  )
+})
+
+it('selects the first previewable file and ignores a read that finishes after a file switch', async () => {
+  const pending = Promise.withResolvers<Awaited<ReturnType<CaseAttachmentApi['read']>>>()
+  const open = vi.fn<CaseAttachmentApi['open']>(async () => ({
+    index: {
+      ...caseAttachmentIndex,
+      files: [
+        caseAttachmentFile('archive.zip', 'application/zip'),
+        caseAttachmentFile('data.txt', 'text/plain'),
+        caseAttachmentFile('other.txt', 'text/plain')
+      ]
+    }
+  }))
+  const close = vi.fn(async () => undefined)
+  const progress = vi.fn(async () => null)
+  const read = vi.fn<CaseAttachmentApi['read']>(({ attachmentId }) =>
+    attachmentId === 'att_data'
+      ? pending.promise
+      : Promise.resolve({ content: 'Latest file', encoding: 'utf8', size: 11, truncated: false })
+  )
+  vi.stubGlobal('api', { ...window.api, caseAttachments: { open, close, read, progress } })
+  const dialog = await openCaseDetails()
+
+  await act(async () =>
+    fireEvent.click(dialog.getByRole('button', { name: 'Science package attachments' }))
+  )
+  await act(async () => vi.dynamicImportSettled())
+  expect(dialog.getByRole('button', { name: 'data.txt' }).getAttribute('aria-current')).toBe('true')
+  expect(read).toHaveBeenCalledWith(expect.objectContaining({ attachmentId: 'att_data' }))
+  await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'other.txt' })))
+  await act(async () =>
+    pending.resolve({ content: 'Obsolete file', encoding: 'utf8', size: 13, truncated: false })
+  )
+  expect(dialog.getByText('Latest file')).toBeTruthy()
+  expect(dialog.queryByText('Obsolete file')).toBeNull()
+  const { requestId } = open.mock.calls[0][0]
+  await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'Close' })))
+  expect(close).toHaveBeenCalledExactlyOnceWith({ requestId })
 })
 
 it('pins the home gallery before paint and keeps the offset after scrolling away and back', async () => {

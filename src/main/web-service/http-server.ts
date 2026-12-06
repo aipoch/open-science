@@ -177,7 +177,7 @@ const MIME_TYPES: Record<string, string> = {
 const COMPRESSIBLE_EXTENSIONS = new Set(['.css', '.html', '.js', '.mjs', '.json', '.svg'])
 
 type WebServerOptions = {
-  fetchPreview?: (request: Request) => Promise<Response>
+  fetchPreview?: (request: Request, remote?: boolean) => Promise<Response>
   host: string
   port: number
   token: string
@@ -1144,7 +1144,8 @@ const streamPreviewResource = async (
         method: request.method,
         headers,
         signal: abortController.signal
-      })
+      }),
+      Boolean(authorization)
     )
     // Recheck before committing headers; an already committed read may drain.
     if (abortController.signal.aborted || (authorization && !authorization.isCurrent())) {
@@ -2952,6 +2953,15 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
             403,
             'method_not_found',
             `Channel only available from the local app: ${channel}`
+          )
+          return
+        }
+        if (auth.localBearer && channel.startsWith('caseAttachments:')) {
+          webRpcError(
+            response,
+            403,
+            'method_not_found',
+            'Case attachment preview is only available in the app.'
           )
           return
         }

@@ -16,6 +16,13 @@ import {
 } from '../../../../../shared/package-attachment'
 import { readBoundedManagedFilePreview } from '../../../../../main/managed-file-preview'
 import type { PackageAttachmentApi } from '../../../../../shared/package-attachment'
+import {
+  caseAttachmentPreviewPath,
+  type CaseAttachmentApi
+} from '../../../../../shared/case-attachments'
+import { createManagedPreviewRequest } from './preview-file-reader'
+
+const caseRequestId = '859298a3-8b29-4686-8c4b-a65140b4985d'
 
 const Probe = (): React.JSX.Element => {
   const state = usePreviewFileContent({
@@ -48,14 +55,17 @@ const PackagePageProbe = ({
   maxBytes
 }: {
   name?: string
-  source?: 'packageAttachment' | 'local'
+  source?: 'caseAttachment' | 'packageAttachment' | 'local'
   maxBytes?: number
 }): React.JSX.Element => {
   const state = usePreviewFileContent({
     projectId: 'project-1',
     sessionId: 'session-1',
     source,
-    path: packageAttachmentPreviewPath('att_1', 'a'.repeat(64)),
+    path:
+      source === 'caseAttachment'
+        ? caseAttachmentPreviewPath(caseRequestId, 'att_1', 'a'.repeat(64))
+        : packageAttachmentPreviewPath('att_1', 'a'.repeat(64)),
     name,
     maxBytes
   })
@@ -244,6 +254,53 @@ describe('usePreviewFileContent', () => {
     await changeAttachmentPage(() => next.click())
     expect(container.querySelector('pre')?.dataset.start).toBe('8')
     expect(container.querySelector('pre')?.textContent).toBe(link.slice(8, 16))
+  })
+
+  it('pages a case note at intact link boundaries using its request ID and digest', async () => {
+    const prefix = '引😀\n'
+    const link = '[report](./report.txt)'
+    const bytes = Buffer.from(prefix + link)
+    const read = vi.fn<CaseAttachmentApi['read']>(async ({ offset = 0, maxBytes, encoding }) => ({
+      content: bytes.subarray(offset, offset + (maxBytes ?? bytes.length)).toString(encoding),
+      size: bytes.length,
+      encoding: 'base64',
+      truncated: false
+    }))
+    window.api = { ...window.api, caseAttachments: { read } } as unknown as Window['api']
+    root = createRoot(container)
+    await act(async () => root.render(<PackagePageProbe source="caseAttachment" maxBytes={24} />))
+    expect(container.querySelector('pre')?.textContent).toBe(prefix)
+    const [, next] = container.querySelectorAll('button')
+    await act(async () => next.click())
+    expect(container.querySelector('pre')?.textContent).toBe(link)
+    expect(container.querySelectorAll('button')[1].disabled).toBe(true)
+    expect(read.mock.calls).toEqual(
+      [0, Buffer.byteLength(prefix)].map((offset) => [
+        {
+          requestId: caseRequestId,
+          attachmentId: 'att_1',
+          expectedSha256: 'a'.repeat(64),
+          encoding: 'base64',
+          maxBytes: 24 + 8192,
+          offset
+        }
+      ])
+    )
+    expect(window.api.previewResources.acquire).not.toHaveBeenCalled()
+  })
+
+  it('acquires case attachment capabilities without forwarding a project or session', () => {
+    const path = caseAttachmentPreviewPath(caseRequestId, 'att_1', 'a'.repeat(64))
+    expect(
+      createManagedPreviewRequest({
+        source: 'caseAttachment',
+        projectId: 'archive-project',
+        sessionId: 'archive-session',
+        path,
+        mimeType: 'application/pdf',
+        maxBytes: 10
+      })
+    ).toEqual({ source: 'caseAttachment', path, mimeType: 'application/pdf', maxBytes: 10 })
   })
 
   it.each([

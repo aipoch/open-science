@@ -45,6 +45,7 @@ export function composeManagedFiles({
   getNotebookInputRegistry,
   projectRepository,
   packageAttachments,
+  openCaseAttachment,
   isSceneVideoFile,
   captureImageGenerationPreviewScope,
   readLiteratureItems
@@ -59,6 +60,7 @@ export function composeManagedFiles({
   notebookNetworkSandbox: NotebookNetworkSandboxOwner
   projectRepository: Pick<import('../projects/repository').ProjectRepository, 'get'>
   packageAttachments?: import('../session-package/package-attachment-store').PackageAttachmentStore
+  openCaseAttachment?: import('../managed-preview-resources').ManagedPreviewResourcesOptions['openCaseAttachment']
   getNotebookInputRegistry: () => NotebookInputRegistry
   isSceneVideoFile: (file: LocalPreviewFile) => Promise<boolean>
   captureImageGenerationPreviewScope?: (request: {
@@ -215,6 +217,7 @@ export function composeManagedFiles({
   // One registry owns short-lived capability URLs for both managed artifact repositories.
   const previewResources = new ManagedPreviewResources({
     isSceneVideoFile,
+    openCaseAttachment,
     openStagedEdit: async (key) => pptxEditSessions.openStaged(key),
     resolvePath: resolveManagedFilePath,
     openComputeOutput: openComputeOutputPreview,

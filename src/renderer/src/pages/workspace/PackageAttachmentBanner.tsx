@@ -47,7 +47,7 @@ function AttachmentGroup({
   name: string
   icon: React.ReactNode
   children: React.ReactNode
-  onToggle: () => void
+  onToggle?: () => void
   layout?: keyof typeof attachmentLists
 }): React.JSX.Element {
   const listId = useId()
@@ -62,7 +62,7 @@ function AttachmentGroup({
           aria-controls={listId}
           className="group flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-start text-sm font-semibold text-foreground hover:bg-primary/10 focus-visible:keyboard-focus focus-visible:-outline-offset-2"
           onClick={() => {
-            onToggle()
+            onToggle?.()
             setExpanded((value) => !value)
           }}
         >
@@ -93,18 +93,21 @@ function AttachmentGroup({
 function AttachmentRow({
   name,
   icon,
-  onOpen
+  onOpen,
+  selected
 }: {
   name: string
   icon: React.ReactNode
   onOpen: () => void
+  selected?: boolean
 }): React.JSX.Element {
   return (
     <li className="min-w-0">
       <button
         type="button"
         title={name}
-        className="flex min-h-9 w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2.5 text-start text-xs text-text-000 hover:bg-primary/10 focus-visible:keyboard-focus focus-visible:-outline-offset-2 [@media(pointer:coarse)]:min-h-11"
+        aria-current={selected || undefined}
+        className="flex min-h-9 w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2.5 text-start text-xs text-text-000 hover:bg-primary/10 aria-[current=true]:bg-primary/15 focus-visible:keyboard-focus focus-visible:-outline-offset-2 [@media(pointer:coarse)]:min-h-11"
         onClick={onOpen}
       >
         {icon}
@@ -123,7 +126,6 @@ export function PackageAttachmentBanner({
 }): React.JSX.Element | null {
   const { t } = useTranslation()
   const listId = useId()
-  const countId = useId()
   const [expanded, setExpanded] = useState(true)
   const listRef = useRef<HTMLDivElement>(null)
   const openRequest = useRef(0)
@@ -196,21 +198,7 @@ export function PackageAttachmentBanner({
             Math.max(MIN_LIST_HEIGHT, listSize.contentHeight - sizing.clippedHeight)
           )
         : sizing?.height
-  if (!group) return null
-
-  const files = group.index.files.filter((file) => !file.resource)
-  const note = files.find((file) => file.name === 'attachment.md')
-  const resourceFiles = group.index.files.filter((file) => file.resource)
-  const references = group.index.resourceReferences ?? []
-  const resourceCount = resourceFiles.length + references.length
-  if (!files.length && !resourceCount) return null
-  const uncategorized = files.filter((file) => file !== note && file.categoryId === null)
-  const resourceGroups = [
-    { kind: 'skill', name: t('Skills'), icon: ScrollText },
-    { kind: 'connector', name: t('Connectors'), icon: Plug },
-    { kind: 'specialist', name: t('Specialists'), icon: Users }
-  ]
-  const title = t('Science package attachments')
+  if (!group || (!group.index.files.length && !group.index.resourceReferences?.length)) return null
 
   const openReference = async (resource: PackageResource): Promise<void> => {
     const request = ++openRequest.current
@@ -227,158 +215,38 @@ export function PackageAttachmentBanner({
       .upsertAndActivateItem(createProjectMarketplacePreviewItem(intent))
   }
 
-  const renderFile = (file: PackageAttachmentIndex['files'][number]): React.JSX.Element => (
-    <AttachmentRow
-      key={file.id}
-      name={file.resource?.name ?? file.originalName}
-      icon={
-        <FileTypeIcon
-          name={file.name}
-          mimeType={file.mimeType}
-          className="size-4 border-0 bg-transparent p-0"
-        />
-      }
-      onOpen={() => {
+  return (
+    <PackageAttachmentBannerView
+      index={group.index}
+      expanded={expanded}
+      listId={listId}
+      onToggle={() => setExpanded((value) => !value)}
+      onToggleGroup={syncClippedHeight}
+      onOpenFile={(file) => {
         openRequest.current += 1
         setUnavailableReference(undefined)
         openPackageAttachment(group, file)
       }}
-    />
-  )
-
-  return (
-    <section
-      aria-label={title}
-      className="relative z-20 mx-auto w-full max-w-4xl shrink-0 px-4 pt-2"
-    >
-      <div className="@container/attachments rounded-xl bg-primary/8 shadow-[0_4px_22px_-14px] shadow-foreground/28 transition-colors hover:bg-primary/12 motion-reduce:transition-none dark:shadow-foreground/17">
-        <h2>
-          <button
-            type="button"
-            className="group flex min-h-10 w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-start text-sm text-text-000 transition-colors hover:bg-primary/8 focus-visible:keyboard-focus focus-visible:-outline-offset-2 motion-reduce:transition-none [@media(pointer:coarse)]:min-h-11"
-            aria-label={title}
-            aria-describedby={countId}
-            aria-expanded={expanded}
-            aria-controls={listId}
-            onClick={() => setExpanded((value) => !value)}
-          >
-            <Paperclip className="size-4 shrink-0 text-primary" aria-hidden="true" />
-            <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3">
-              <span className="min-w-0 font-semibold [overflow-wrap:anywhere]">{title}</span>
-              <span id={countId} className="text-xs text-muted-foreground tabular-nums">
-                {[
-                  files.length
-                    ? t('{{count}} files', {
-                        count: files.length,
-                        defaultValue_one: '{{count}} file'
-                      })
-                    : '',
-                  resourceCount
-                    ? t('{{count}} resources', {
-                        count: resourceCount,
-                        defaultValue_one: '{{count}} resource'
-                      })
-                    : ''
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </span>
-            </span>
-            <ChevronDown
-              className="size-4 shrink-0 text-muted-foreground transition-transform duration-150 group-aria-expanded:rotate-180 motion-reduce:transition-none"
-              aria-hidden="true"
-            />
-          </button>
-        </h2>
-        <div
-          id={listId}
-          ref={listRef}
-          hidden={!expanded}
-          className="max-h-[min(12rem,30dvh)] overflow-y-auto overscroll-contain px-2 pb-2"
-          style={
-            heightLimit === undefined ? undefined : { maxHeight: `min(${heightLimit}px, 60dvh)` }
-          }
-        >
-          <p className="px-2.5 pb-2 text-xs leading-5 text-muted-foreground">
-            {packageAttachmentDescription(t, Boolean(note))}
-          </p>
-          {unavailableReference && (
-            <ErrorNotice
-              className="mb-2"
-              title={t('Unavailable')}
-              description={unavailableReference}
-              dismissButton={{
-                label: t('Dismiss error'),
-                onClick: () => setUnavailableReference(undefined)
-              }}
-            />
-          )}
-          <ul className="space-y-2">
-            {note && renderFile(note)}
-            {files.some((file) => file !== note) && (
-              <AttachmentGroup
-                name={t('Files')}
-                icon={<Files className="size-4 shrink-0" aria-hidden="true" />}
-                layout="files"
-                onToggle={syncClippedHeight}
-              >
-                {group.index.categories.map(({ id, name }) => {
-                  const categoryFiles = files.filter(
-                    (file) => file !== note && file.categoryId === id
-                  )
-                  if (!categoryFiles.length) return null
-                  return (
-                    <AttachmentGroup
-                      key={id}
-                      name={name}
-                      icon={<Folder className="size-4 shrink-0" aria-hidden="true" />}
-                      layout="directory"
-                      onToggle={syncClippedHeight}
-                    >
-                      {categoryFiles.map((file) => renderFile(file))}
-                    </AttachmentGroup>
-                  )
-                })}
-                {uncategorized.length > 0 && (
-                  <li>
-                    <ul className={attachmentGrid}>
-                      {uncategorized.map((file) => renderFile(file))}
-                    </ul>
-                  </li>
-                )}
-              </AttachmentGroup>
-            )}
-            {resourceGroups.map(({ kind, name, icon: Icon }) => {
-              const packaged = resourceFiles.filter((file) => file.resource?.kind === kind)
-              const linked = references.filter((resource) => resource.kind === kind)
-              if (!packaged.length && !linked.length) return null
-              return (
-                <AttachmentGroup
-                  key={kind}
-                  name={name}
-                  icon={<Icon className="size-4 shrink-0" aria-hidden="true" />}
-                  onToggle={syncClippedHeight}
-                >
-                  {packaged.map((file) => renderFile(file))}
-                  {linked.map((resource) => (
-                    <AttachmentRow
-                      key={packageResourceKey(resource)}
-                      name={resource.name}
-                      icon={
-                        <Link2
-                          className="size-4 shrink-0 text-muted-foreground"
-                          aria-hidden="true"
-                        />
-                      }
-                      onOpen={() => void openReference(resource)}
-                    />
-                  ))}
-                </AttachmentGroup>
-              )
-            })}
-          </ul>
-        </div>
-        {expanded && listSize.max > MIN_LIST_HEIGHT && (
+      onOpenReference={(resource) => void openReference(resource)}
+      listProps={{
+        ref: listRef,
+        style: heightLimit === undefined ? undefined : { maxHeight: `min(${heightLimit}px, 60dvh)` }
+      }}
+      listNotice={
+        unavailableReference && (
+          <ErrorNotice
+            className="mb-2"
+            title={t('Unavailable')}
+            description={unavailableReference}
+            dismissButton={{
+              label: t('Dismiss error'),
+              onClick: () => setUnavailableReference(undefined)
+            }}
+          />
+        )
+      }
+      listFooter={
+        listSize.max > MIN_LIST_HEIGHT ? (
           <div
             role="separator"
             tabIndex={0}
@@ -421,7 +289,193 @@ export function PackageAttachmentBanner({
               className="h-1 w-12 rounded-full bg-muted-foreground/40 group-hover:bg-muted-foreground group-focus-visible:bg-muted-foreground group-active:bg-foreground"
             />
           </div>
-        )}
+        ) : undefined
+      }
+    />
+  )
+}
+
+type AttachmentFile = PackageAttachmentIndex['files'][number]
+
+export function PackageAttachmentBannerView({
+  index,
+  expanded,
+  listId,
+  onToggle,
+  onToggleGroup,
+  onOpenFile,
+  onOpenReference,
+  selectedKey,
+  listProps,
+  listNotice,
+  listFooter,
+  className
+}: {
+  index?: PackageAttachmentIndex | null
+  expanded: boolean
+  listId: string
+  onToggle: (event: React.MouseEvent<HTMLButtonElement>) => void
+  onToggleGroup?: () => void
+  onOpenFile: (file: AttachmentFile) => void
+  onOpenReference: (resource: PackageResource) => void
+  selectedKey?: string
+  listProps?: Pick<React.ComponentPropsWithRef<'div'>, 'ref' | 'style'>
+  listNotice?: React.ReactNode
+  listFooter?: React.ReactNode
+  className?: string
+}): React.JSX.Element {
+  const { t } = useTranslation()
+  const countId = useId()
+  const files = index?.files.filter((file) => !file.resource) ?? []
+  const note = files.find((file) => file.name === 'attachment.md')
+  const resourceFiles = index?.files.filter((file) => file.resource) ?? []
+  const references = index?.resourceReferences ?? []
+  const resourceCount = resourceFiles.length + references.length
+  const uncategorized = files.filter((file) => file !== note && file.categoryId === null)
+  const resourceGroups = [
+    { kind: 'skill', name: t('Skills'), icon: ScrollText },
+    { kind: 'connector', name: t('Connectors'), icon: Plug },
+    { kind: 'specialist', name: t('Specialists'), icon: Users }
+  ]
+  const title = t('Science package attachments')
+
+  const renderFile = (file: PackageAttachmentIndex['files'][number]): React.JSX.Element => (
+    <AttachmentRow
+      key={file.id}
+      name={file.resource?.name ?? file.originalName}
+      icon={
+        <FileTypeIcon
+          name={file.name}
+          mimeType={file.mimeType}
+          className="size-4 border-0 bg-transparent p-0"
+        />
+      }
+      selected={selectedKey === file.id}
+      onOpen={() => onOpenFile(file)}
+    />
+  )
+
+  return (
+    <section
+      aria-label={title}
+      className={cn('relative z-20 mx-auto w-full max-w-4xl shrink-0 px-4 pt-2', className)}
+    >
+      <div className="@container/attachments rounded-xl bg-primary/8 shadow-[0_4px_22px_-14px] shadow-foreground/28 transition-colors hover:bg-primary/12 motion-reduce:transition-none dark:shadow-foreground/17">
+        <h2>
+          <button
+            type="button"
+            className="group flex min-h-10 w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-start text-sm text-text-000 transition-colors hover:bg-primary/8 focus-visible:keyboard-focus focus-visible:-outline-offset-2 motion-reduce:transition-none [@media(pointer:coarse)]:min-h-11"
+            aria-label={title}
+            aria-describedby={countId}
+            aria-expanded={expanded}
+            aria-controls={listId}
+            onClick={onToggle}
+          >
+            <Paperclip className="size-4 shrink-0 text-primary" aria-hidden="true" />
+            <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3">
+              <span className="min-w-0 font-semibold [overflow-wrap:anywhere]">{title}</span>
+              <span id={countId} className="text-xs text-muted-foreground tabular-nums">
+                {[
+                  files.length
+                    ? t('{{count}} files', {
+                        count: files.length,
+                        defaultValue_one: '{{count}} file'
+                      })
+                    : '',
+                  resourceCount
+                    ? t('{{count}} resources', {
+                        count: resourceCount,
+                        defaultValue_one: '{{count}} resource'
+                      })
+                    : ''
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
+            </span>
+            <ChevronDown
+              className="size-4 shrink-0 text-muted-foreground transition-transform duration-150 group-aria-expanded:rotate-180 motion-reduce:transition-none"
+              aria-hidden="true"
+            />
+          </button>
+        </h2>
+        <div
+          id={listId}
+          hidden={!expanded || (!files.length && !resourceCount)}
+          {...listProps}
+          className="max-h-[min(12rem,30dvh)] overflow-y-auto overscroll-contain px-2 pb-2"
+        >
+          <p className="px-2.5 pb-2 text-xs leading-5 text-muted-foreground">
+            {packageAttachmentDescription(t, Boolean(note))}
+          </p>
+          {listNotice}
+          <ul className="space-y-2">
+            {note && renderFile(note)}
+            {files.some((file) => file !== note) && (
+              <AttachmentGroup
+                name={t('Files')}
+                icon={<Files className="size-4 shrink-0" aria-hidden="true" />}
+                layout="files"
+                onToggle={onToggleGroup}
+              >
+                {index?.categories.map(({ id, name }) => {
+                  const categoryFiles = files.filter(
+                    (file) => file !== note && file.categoryId === id
+                  )
+                  if (!categoryFiles.length) return null
+                  return (
+                    <AttachmentGroup
+                      key={id}
+                      name={name}
+                      icon={<Folder className="size-4 shrink-0" aria-hidden="true" />}
+                      layout="directory"
+                      onToggle={onToggleGroup}
+                    >
+                      {categoryFiles.map((file) => renderFile(file))}
+                    </AttachmentGroup>
+                  )
+                })}
+                {uncategorized.length > 0 && (
+                  <li>
+                    <ul className={attachmentGrid}>
+                      {uncategorized.map((file) => renderFile(file))}
+                    </ul>
+                  </li>
+                )}
+              </AttachmentGroup>
+            )}
+            {resourceGroups.map(({ kind, name, icon: Icon }) => {
+              const packaged = resourceFiles.filter((file) => file.resource?.kind === kind)
+              const linked = references.filter((resource) => resource.kind === kind)
+              if (!packaged.length && !linked.length) return null
+              return (
+                <AttachmentGroup
+                  key={kind}
+                  name={name}
+                  icon={<Icon className="size-4 shrink-0" aria-hidden="true" />}
+                  onToggle={onToggleGroup}
+                >
+                  {packaged.map((file) => renderFile(file))}
+                  {linked.map((resource) => (
+                    <AttachmentRow
+                      key={packageResourceKey(resource)}
+                      name={resource.name}
+                      icon={
+                        <Link2
+                          className="size-4 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                      }
+                      selected={selectedKey === packageResourceKey(resource)}
+                      onOpen={() => onOpenReference(resource)}
+                    />
+                  ))}
+                </AttachmentGroup>
+              )
+            })}
+          </ul>
+        </div>
+        {expanded && listFooter}
       </div>
     </section>
   )

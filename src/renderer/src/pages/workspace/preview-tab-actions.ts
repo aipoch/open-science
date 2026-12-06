@@ -207,7 +207,7 @@ const downloadManagedFile = async (
   deps: PreviewTabActionDeps
 ): Promise<void> => {
   const source = item.source ?? 'artifact'
-  if (source === 'packageAttachment') return
+  if (source === 'packageAttachment' || source === 'caseAttachment') return
   if (source === 'artifact' || source === 'upload') {
     if (!item.projectId || !item.managedFileId) {
       throw new Error('Managed file download requires a logical identity.')

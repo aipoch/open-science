@@ -242,6 +242,7 @@ const WEB_UNAVAILABLE_CHANNELS = [
 
 const REMOTE_LOCAL_ONLY_CHANNELS: GroupedInventory = {
   artifacts: ['open-file'],
+  caseAttachments: ['close', 'open', 'progress', 'read'],
   cli: ['install', 'uninstall'],
   compute: [
     'account-status',

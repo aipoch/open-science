@@ -110,6 +110,7 @@ export function composeCommandDependencies({
   artifactSurfaces,
   sessionPackageSurfaces,
   teamCases,
+  caseAttachments,
   reviewerCommandOwner,
   listAppIconPreviews
 }: {
@@ -125,6 +126,7 @@ export function composeCommandDependencies({
   runtimeRef: { current: ReturnType<typeof createAcpRuntime> | undefined }
   sessionFoundation: Awaited<ReturnType<typeof composeSessionFoundation>>
   sessionPackages: Awaited<ReturnType<typeof composeSessionPackages>>
+  caseAttachments?: import('../session-package/case-attachments').CaseAttachmentPreviews
   teamCases?: Pick<TeamCaseService, 'listCases' | 'getCase' | 'importCase' | 'cancelImport'>
   managedFiles: ReturnType<typeof composeManagedFiles>
   schedules: ScheduleManagement
@@ -292,6 +294,7 @@ export function composeCommandDependencies({
     },
     dataContent: {
       useCaseCatalog,
+      caseAttachments,
       teamCases: teamCases ?? {
         listCases: async () => ({ ok: false, errorCode: 'unconfigured' }),
         getCase: async () => ({ ok: false, errorCode: 'unconfigured' }),

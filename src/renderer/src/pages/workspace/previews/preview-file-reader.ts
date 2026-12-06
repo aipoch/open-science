@@ -6,6 +6,7 @@ import type { PreviewFileSource } from '@/stores/preview-workbench-contract'
 import type { AcquireManagedPreviewRequest } from '../../../../../shared/preview-resources'
 import { parseUploadVersionReference } from '../../../../../shared/uploads'
 import { parsePackageAttachmentPreviewPath } from '../../../../../shared/package-attachment'
+import { parseCaseAttachmentPreviewPath } from '../../../../../shared/case-attachments'
 
 type PreviewFileReader = (request: ReadArtifactPreviewRequest) => Promise<ArtifactPreviewResult>
 
@@ -51,6 +52,8 @@ const createManagedPreviewRequest = (
     ...(input.maxBytes === undefined ? {} : { maxBytes: input.maxBytes })
   }
 
+  if (source === 'caseAttachment') return { source, path: input.path, ...presentation }
+
   if (source === 'artifact' || source === 'upload') {
     if (!scope.projectId || !input.managedFileId) {
       throw new Error('Managed preview requires a logical identity.')
@@ -77,6 +80,14 @@ const createManagedPreviewRequest = (
 
 // Selects the managed IPC reader once so callers remain source-neutral.
 const getPreviewFileReader = (source: PreviewFileSource = 'artifact'): PreviewFileReader => {
+  if (source === 'caseAttachment')
+    return async ({ path, encoding, maxBytes, offset }) =>
+      window.api.caseAttachments.read({
+        ...parseCaseAttachmentPreviewPath(path),
+        ...(encoding ? { encoding } : {}),
+        ...(maxBytes === undefined ? {} : { maxBytes }),
+        ...(offset === undefined ? {} : { offset })
+      })
   if (source === 'packageAttachment')
     return ({ projectId, sessionId, path, encoding, maxBytes, offset }) =>
       window.api.packageAttachments.read({

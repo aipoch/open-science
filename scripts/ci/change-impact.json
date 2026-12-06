@@ -501,6 +501,7 @@
         "e2e/wsl-setup-conversation.spec.ts",
         "e2e/session-package.spec.ts",
         "e2e/home-use-cases.spec.ts",
+        "e2e/case-attachment-preview.spec.ts",
         "e2e/session-package-drop.spec.ts",
         "e2e/session-fork.spec.ts",
         "e2e/session-diagnostics.spec.ts",

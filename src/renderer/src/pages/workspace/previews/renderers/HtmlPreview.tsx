@@ -338,6 +338,7 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
         ))}
       </div>
       {!exporting &&
+        item.source !== 'caseAttachment' &&
         mode === 'render' &&
         canExportFilm &&
         !hasFailed &&

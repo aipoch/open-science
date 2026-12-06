@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TeamView } from '../../../../shared/team'
+import type { CaseAttachmentApi } from '../../../../shared/case-attachments'
 import type {
   TeamCaseDetail,
   TeamCaseDownloadSnapshot,
@@ -187,6 +188,33 @@ describe('UseCaseCarousel team cases source', () => {
     expect(screen.queryByRole('tablist', { name: 'Case source' })).toBeNull()
     expect(screen.queryByText('Case sharing is not configured')).toBeNull()
     expect(screen.getByRole('article', { name: 'Official Case' })).toBeTruthy()
+  })
+
+  it('cancels the case attachment request when the team identity changes', async () => {
+    setupWindowApi()
+    const open = vi.fn<CaseAttachmentApi['open']>(() => new Promise(() => {}))
+    const close = vi.fn(async () => undefined)
+    const progress = vi.fn(async () => null)
+    Object.assign(window.api, { caseAttachments: { open, close, progress } })
+    render(<UseCaseCarousel variant="marketplace" />)
+    fireEvent.click(screen.getByTestId('use-case-source-team'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Details' }))
+    const dialog = within(await screen.findByRole('dialog'))
+    const banner = dialog.getByRole('button', { name: 'Science package attachments' })
+    expect(banner.getAttribute('aria-expanded')).toBe('false')
+    expect(open).not.toHaveBeenCalled()
+    fireEvent.click(banner)
+    const { requestId } = open.mock.calls[0][0]
+    expect(open).toHaveBeenCalledWith({ requestId, source: { kind: 'team', caseId: 'case_1' } })
+
+    await act(async () => {
+      const team = useSettingsStore.getState().team
+      if (team?.state === 'authenticated') {
+        useSettingsStore.setState({ team: { ...team, accountId: 'usr_2' } })
+      }
+    })
+    expect(close).toHaveBeenCalledWith({ requestId })
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('streams download progress, allows cancelling, and displays verification errors without closing detail dialog on failure', async () => {

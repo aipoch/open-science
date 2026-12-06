@@ -73,12 +73,15 @@ const createStrictFileResponse = async (
   >,
   request: Request
 ): Promise<Response> => {
+  const signal = resource.signal
+    ? AbortSignal.any([resource.signal, request.signal])
+    : request.signal
   let closed = false
   let onAbort: (() => void) | undefined
   const closeHandle = async (): Promise<void> => {
     if (closed) return
     closed = true
-    if (onAbort) request.signal.removeEventListener('abort', onAbort)
+    if (onAbort) signal.removeEventListener('abort', onAbort)
     await resource.fileHandle.close()
   }
   let canceled = false
@@ -116,19 +119,17 @@ const createStrictFileResponse = async (
       start: (controller) => {
         // An abandoned response may never be consumed or receive a stream cancel callback.
         onAbort = () => {
-          controller.error(
-            request.signal.reason ?? new DOMException('Preview read aborted', 'AbortError')
-          )
+          controller.error(signal.reason ?? new DOMException('Preview read aborted', 'AbortError'))
           void cancelReading().catch(() => undefined)
         }
-        request.signal.addEventListener('abort', onAbort, { once: true })
-        if (request.signal.aborted) onAbort()
+        signal.addEventListener('abort', onAbort, { once: true })
+        if (signal.aborted) onAbort()
       },
       pull: (controller) => {
         reading = (async () => {
           try {
-            if (request.signal.aborted) {
-              throw request.signal.reason ?? new DOMException('Preview read aborted', 'AbortError')
+            if (signal.aborted) {
+              throw signal.reason ?? new DOMException('Preview read aborted', 'AbortError')
             }
             const length = Math.min(64 * 1024, range.end - position + 1)
             const buffer = new Uint8Array(length)
@@ -177,15 +178,17 @@ const createManagedPreviewProtocolHandler = (
   resources: ManagedPreviewResources,
   fetchFile: FetchManagedFile = fetchManagedFile,
   options: ManagedPreviewProtocolOptions = {}
-): ((request: Request) => Promise<Response>) => {
-  return async (request) => {
+): ((request: Request, remote?: boolean) => Promise<Response>) => {
+  return async (request, remote) => {
     let fileResponse: Response | undefined
     try {
       const url = new URL(request.url)
       if (options.isResourceAllowed && !options.isResourceAllowed(url.hostname)) {
         throw new Error('Managed preview resource is not assigned to this session.')
       }
-      const resource = await resources.resolveProtocolResource(url.hostname)
+      const resource = remote
+        ? await resources.resolveProtocolResource(url.hostname, true)
+        : await resources.resolveProtocolResource(url.hostname)
       fileResponse =
         'fileHandle' in resource
           ? await createStrictFileResponse(resource, request)
@@ -211,6 +214,14 @@ const createManagedPreviewProtocolHandler = (
         // only when serving the verified bytes on their dedicated custom-protocol origin.
         if (resource.sceneFilmPlayer && !options.isolatedDesktopOrigin)
           headers.set(scenePreviewHeader, '1')
+      }
+
+      if ('caseAttachment' in resource && resource.caseAttachment) {
+        const htmlPolicy = headers.get('content-security-policy')
+        headers.set(
+          'content-security-policy',
+          htmlPolicy ? htmlPolicy + '; sandbox allow-scripts' : "default-src 'none'; sandbox"
+        )
       }
 
       return new Response(fileResponse.body, {

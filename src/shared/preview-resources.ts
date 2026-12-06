@@ -8,6 +8,7 @@ export type ManagedPreviewSource =
   | 'literature'
   | 'local'
   | 'packageAttachment'
+  | 'caseAttachment'
 
 export const MANAGED_PREVIEW_LOAD_ERROR = 'open-science-preview-load-error'
 export const IMAGE_PREVIEW_BUSY_MESSAGE = 'Image preview capacity is busy.'
@@ -44,6 +45,7 @@ type AcquirePathPreviewRequest = ManagedPreviewPresentation & {
     | { source: 'literature' }
     | { source: 'local' }
     | { source: 'packageAttachment' }
+    | { source: 'caseAttachment'; projectId?: never; sessionId?: never }
     | { source: 'staged-edit' }
   )
 

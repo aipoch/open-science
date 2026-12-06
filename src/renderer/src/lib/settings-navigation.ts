@@ -7,6 +7,16 @@ import type {
 } from '../../../shared/settings'
 import type { CreateSpecialistInput } from '@aipoch/specialists'
 
+export type NavigationView = 'home' | 'library' | 'marketplace' | 'workspace'
+export type ResourceCenterIntent = {
+  settingsOrigin?: { view: NavigationView; route: SettingsRoute }
+} & (
+  | { resource: 'marketplace' }
+  | { resource: 'connectors'; view?: ConnectorsView }
+  | { resource: 'skills'; skillId?: string }
+  | { resource: 'specialists'; specialistId?: string; specialistKind?: 'builtin' | 'edit' }
+)
+
 export type ArchivedView = { kind: 'list' } | { kind: 'project'; projectId: string }
 
 export const computeTargetAddLabels = {

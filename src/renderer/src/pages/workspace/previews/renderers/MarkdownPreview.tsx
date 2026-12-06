@@ -6,8 +6,7 @@ import { PackageNoteMarkdown } from '@/components/PackageNoteMarkdown'
 import { AgentMarkdown } from '@/components/streamdown/AgentMarkdown'
 import {
   packageAttachmentPreviewPath,
-  resolvePackageNoteLink,
-  type PackageAttachmentGroup
+  resolvePackageNoteLink
 } from '../../../../../../shared/package-attachment'
 
 import {
@@ -99,27 +98,6 @@ function getPackageNoteCodeAfter(
     : fence
 }
 
-function PackageNotePreview({
-  group,
-  content
-}: {
-  group?: PackageAttachmentGroup
-  content: string
-}): React.JSX.Element {
-  return (
-    <PackageNoteMarkdown
-      content={content}
-      onOpenLink={(destination) => {
-        const target = group && resolvePackageNoteLink(group.index, destination)
-        if (!group || !target) return false
-        if ('file' in target) openPackageAttachment(group, target.file)
-        else openPackageResourceReference(group, target.resource)
-        return true
-      }}
-    />
-  )
-}
-
 export const MarkdownPreviewRenderer = (props: PreviewFileRendererProps): React.JSX.Element => {
   const { item } = props
   const { t } = useTranslation()
@@ -137,7 +115,19 @@ export const MarkdownPreviewRenderer = (props: PreviewFileRendererProps): React.
           packageAttachmentPreviewPath(file.id, file.sha256) === item.path
       )
   )
-  const isPackageNote = noteCandidate && (item.isPackageNote ?? Boolean(noteGroup))
+  const isPackageNote =
+    item.source === 'caseAttachment'
+      ? Boolean(item.isPackageNote)
+      : noteCandidate && (item.isPackageNote ?? Boolean(noteGroup))
+  const openNoteLink =
+    props.onOpenPackageNoteLink ??
+    ((destination: string): boolean => {
+      const target = noteGroup && resolvePackageNoteLink(noteGroup.index, destination)
+      if (!noteGroup || !target) return false
+      if ('file' in target) openPackageAttachment(noteGroup, target.file)
+      else openPackageResourceReference(noteGroup, target.resource)
+      return true
+    })
   const state = usePreviewFileContent({ ...item, isPackageNote, getPackageNoteCodeAfter })
 
   if (state.status === 'loading') return <PreviewLoadingContent />
@@ -181,7 +171,9 @@ export const MarkdownPreviewRenderer = (props: PreviewFileRendererProps): React.
                           {literal}
                         </pre>
                       )}
-                      {markdown && <PackageNotePreview group={noteGroup} content={markdown} />}
+                      {markdown && (
+                        <PackageNoteMarkdown onOpenLink={openNoteLink} content={markdown} />
+                      )}
                     </>
                   )
                 }
@@ -202,7 +194,7 @@ export const MarkdownPreviewRenderer = (props: PreviewFileRendererProps): React.
         }
       >
         {isPackageNote ? (
-          <PackageNotePreview group={noteGroup} content={state.preview.content} />
+          <PackageNoteMarkdown onOpenLink={openNoteLink} content={state.preview.content} />
         ) : (
           <AgentMarkdown content={state.preview.content} />
         )}

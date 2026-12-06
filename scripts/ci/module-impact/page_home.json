@@ -1,5 +1,6 @@
 {
   "ownerPaths": [
+    "src/renderer/src/pages/home/CaseAttachmentDialogContent.tsx",
     "src/renderer/src/pages/home/DeleteProjectDialog.tsx",
     "src/renderer/src/pages/home/HomePage.persistence.test.tsx",
     "src/renderer/src/pages/home/HomePage.render.test.tsx",

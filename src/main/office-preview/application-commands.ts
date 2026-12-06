@@ -77,7 +77,10 @@ export function createOfficePreviewCommands(
     { clientId: string; lease: ApplicationCallerLease; release(): void }
   >()
   const supervisor = new OfficePreviewSupervisor({
-    inspectResource: (request) => resources.inspect(getOfficeManagedPreviewRequest(request)),
+    inspectResource: (request, ownerId) =>
+      ownerId === undefined
+        ? resources.inspect(getOfficeManagedPreviewRequest(request))
+        : resources.inspect(getOfficeManagedPreviewRequest(request), ownerId),
     acquireResource: (ownerId, request, snapshot, maxBytes) =>
       resources.acquire(ownerId, getOfficeManagedPreviewRequest(request), { snapshot, maxBytes }),
     releaseResource: (ownerId, resourceId) => {

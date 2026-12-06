@@ -125,11 +125,15 @@ const packageNotePageEnd = (binary: string, maxBytes: number): number => {
 }
 
 const readPackageNotePage = async (
-  request: ReadArtifactPreviewRequest & { offset: number; maxBytes: number }
+  request: ReadArtifactPreviewRequest & {
+    source: 'packageAttachment' | 'caseAttachment'
+    offset: number
+    maxBytes: number
+  }
 ): Promise<ArtifactPreviewResult> => {
   const maxBytes = Math.min(request.maxBytes, MAX_PREVIEW_BYTES - PACKAGE_NOTE_BOUNDARY_BYTES)
   // Read raw bytes so an invalid UTF-8 sequence never shifts the next byte offset.
-  const preview = await getPreviewFileReader('packageAttachment')({
+  const preview = await getPreviewFileReader(request.source)({
     ...request,
     encoding: 'base64',
     maxBytes: maxBytes + PACKAGE_NOTE_BOUNDARY_BYTES
@@ -160,11 +164,11 @@ const readManagedPreviewPage = async (
   },
   owner?: PreviewResourceOwner
 ): Promise<ArtifactPreviewResult> => {
-  if (request.source === 'packageAttachment') {
+  if (request.source === 'packageAttachment' || request.source === 'caseAttachment') {
     return request.paginatePackageNote &&
       Number.isSafeInteger(request.maxBytes) &&
       request.maxBytes > 0
-      ? readPackageNotePage(request)
+      ? readPackageNotePage({ ...request, source: request.source })
       : getPreviewFileReader(request.source)(request)
   }
   const previewRequest = createManagedPreviewRequest({ ...request, maxBytes: request.maxFileBytes })
@@ -275,7 +279,7 @@ export const usePreviewFileContent = ({
   const generation = usePreviewResourceGeneration()
   const initialPosition = useContext(PreviewInitialPosition)
   const paginatePackageNote =
-    source === 'packageAttachment' &&
+    (source === 'packageAttachment' || source === 'caseAttachment') &&
     encoding === 'utf8' &&
     (size === undefined || size > maxBytes) &&
     (isPackageNote ??

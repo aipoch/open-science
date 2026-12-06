@@ -126,6 +126,23 @@ describe('shared Office preview owner', () => {
     expect(resources.inspect).toHaveBeenCalledWith(source)
     expect(resources.acquire).toHaveBeenCalledWith(expect.any(Number), source, expect.any(Object))
   })
+  it('uses the same caller for case attachment inspection and Office resource acquisition', async () => {
+    const { commands, resources, registry } = setup()
+    const owner = document()
+    const id = registry.register(owner.lease).ownerId
+    const source = {
+      source: 'caseAttachment' as const,
+      path: `${randomUUID()}/att_doc:${'a'.repeat(64)}`
+    }
+    const result = await commands.open(
+      owner.invoke([
+        { ...source, requestId: 'request', name: 'report.docx', extension: 'docx', attempt: 0 }
+      ])
+    )
+    expect(result.kind).toBe('started')
+    expect(resources.inspect).toHaveBeenCalledWith(source, id)
+    expect(resources.acquire).toHaveBeenCalledWith(id, source, expect.any(Object))
+  })
   it.each(['inspect', 'acquire'] as const)(
     'revokes an open cancelled while awaiting %s',
     async (phase) => {

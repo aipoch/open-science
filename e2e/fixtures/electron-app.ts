@@ -481,6 +481,7 @@ type ElectronApp = {
   readonly page: Page
   openAdditionalRenderer: (options?: { mouseAndTouch?: boolean }) => Promise<Page>
   readNotebookFixtureRuns: (projectId: string, sessionId: string) => Promise<NotebookRunRecord[]>
+  restoreTeamFixtureSession: (serverUrl: string) => Promise<Page>
   authenticatedWebUrl: () => Promise<string>
   allowRendererConsoleError: (text: string) => void
   captureMainLog: (name: string) => Promise<string>
@@ -1386,6 +1387,29 @@ class ElectronAppHarness implements ElectronApp {
       async () => (await window.api.storage.getInfo()).dataRoot
     )
     return new NotebookRunRepository(dataRoot).readSessionRuns(projectId, sessionId)
+  }
+
+  async restoreTeamFixtureSession(serverUrl: string): Promise<Page> {
+    if (new URL(serverUrl).hostname !== '127.0.0.1')
+      throw new Error('Expected loopback Team fixture')
+    const tokens = {
+      accessToken: 'fixture-access',
+      refreshToken: 'fixture-refresh',
+      tokenExpiresAt: Date.now() + 3600000
+    }
+    // Seed the supported legacy encoding in this disposable profile only. The real account owner
+    // restores the session by validating it against the test server before the Team tab is shown.
+    await writeFile(
+      join(this.roots.storageRoot, 'team-credentials.json'),
+      JSON.stringify({
+        version: 1,
+        serverUrl,
+        credentialRef: 'plain:' + Buffer.from(JSON.stringify(tokens)).toString('base64'),
+        updatedAt: Date.now()
+      }),
+      { mode: 0o600 }
+    )
+    return this.restart()
   }
 
   async authenticatedWebUrl(): Promise<string> {

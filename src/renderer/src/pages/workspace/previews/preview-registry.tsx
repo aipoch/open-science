@@ -56,6 +56,7 @@ export const renderPreviewFile = ({
   onImageEditActionChange,
   presentation,
   readOnly,
+  onOpenPackageNoteLink,
   annotationVersionId,
   annotationBlockedByHistoricalVersion,
   annotationVersionPending,
@@ -110,7 +111,7 @@ export const renderPreviewFile = ({
     case 'json':
       return <PlanJsonPreview item={item} readOnly={readOnly} />
     case 'markdown':
-      return <MarkdownPreviewRenderer {...props} />
+      return <MarkdownPreviewRenderer {...props} onOpenPackageNoteLink={onOpenPackageNoteLink} />
     case 'pdb':
       return <PdbPreviewRenderer item={item} />
     case 'molecule':

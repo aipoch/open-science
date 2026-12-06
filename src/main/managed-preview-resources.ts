@@ -74,6 +74,17 @@ const normalizeMimeType = (value: string | undefined): string | undefined => {
   return essence === 'text/html' ? 'text/html; charset=utf-8' : essence
 }
 
+const CASE_ATTACHMENT_PREVIEW_MIME_TYPES = new Set([
+  ...Object.values(MIME_TYPES_BY_EXTENSION),
+  ...VIDEO_PREVIEW_MIME_BY_EXTENSION.values()
+])
+
+export function caseAttachmentPreviewMimeType(value: string): string | undefined {
+  const mimeType = normalizeMimeType(value)
+  if (mimeType === 'image/x-tiff') return 'image/tiff'
+  return mimeType && CASE_ATTACHMENT_PREVIEW_MIME_TYPES.has(mimeType) ? mimeType : undefined
+}
+
 const inferMimeType = (
   filePath: string,
   fallback?: string,
@@ -121,6 +132,7 @@ type ManagedPreviewResourcesOptions = {
     request: Extract<AcquireManagedPreviewRequest, { source: 'notebook-input' }>
   ) => Promise<ManagedPreviewTrustedLease>
   openLiterature?: (reference: string) => Promise<ManagedPreviewTrustedLease>
+  openCaseAttachment?: (ownerId: number, path: string) => Promise<ManagedPreviewTrustedLease>
   openStagedEdit?: (key: string) => Promise<ManagedPreviewTrustedLease>
   createId?: () => string
 }
@@ -130,6 +142,8 @@ type ManagedPreviewTrustedLease = Pick<
   'path' | 'size' | 'versionToken' | 'snapshot' | 'read' | 'readRange' | 'verifyUnchanged' | 'close'
 > & {
   checksum?: string
+  mimeType?: string
+  signal?: AbortSignal
   version?: Pick<ManagedFileReadLease['version'], 'checksum'> &
     Partial<Pick<ManagedFileReadLease['version'], 'filename'>>
 }
@@ -154,6 +168,8 @@ type ResourceEntry = ManagedPreviewResource & {
   ownerId: number
   filePath: string
   trustedLease?: ManagedPreviewTrustedLease
+  detachRevocation?: () => void
+  localOnly?: boolean
   imagePreview?: ResizedImagePreview
   activeReaders?: number
   releasePath?: () => void
@@ -174,6 +190,8 @@ type PreviewProtocolResource = Pick<ManagedPreviewResource, 'sceneFilmPlayer'> &
         fileHandle: PreviewProtocolFileHandle
         mimeType: string
         size: number
+        signal?: AbortSignal
+        caseAttachment?: true
         verifyUnchanged: () => Promise<void>
       }
   )
@@ -257,8 +275,11 @@ class ManagedPreviewResources {
     this.createId = options.createId ?? randomUUID
   }
 
-  async inspect(request: AcquireManagedPreviewRequest): Promise<ManagedPreviewResourceSnapshot> {
-    const trustedLease = await this.openTrustedLease(request)
+  async inspect(
+    request: AcquireManagedPreviewRequest,
+    ownerId?: number
+  ): Promise<ManagedPreviewResourceSnapshot> {
+    const trustedLease = await this.openTrustedLease(request, ownerId)
     if (trustedLease) {
       try {
         return {
@@ -295,7 +316,7 @@ class ManagedPreviewResources {
     request: AcquireManagedPreviewRequest,
     options?: AcquireManagedPreviewOptions
   ): Promise<ManagedPreviewResource> {
-    const trustedLease = await this.openTrustedLease(request)
+    const trustedLease = await this.openTrustedLease(request, ownerId)
     let imagePreview: ResizedImagePreview | undefined
     let admitted = false
     let releasePath: (() => void) | undefined
@@ -351,9 +372,13 @@ class ManagedPreviewResources {
       let mimeType =
         request.purpose === 'download'
           ? 'application/octet-stream'
-          : inferMimeType(filePath, request.mimeType, {
-              preferTrustedHtmlMime: request.source === 'artifact' || request.source === 'upload'
-            })
+          : inferMimeType(
+              filePath,
+              request.source === 'caseAttachment' ? trustedLease?.mimeType : request.mimeType,
+              {
+                preferTrustedHtmlMime: request.source === 'artifact' || request.source === 'upload'
+              }
+            )
       // Reused below as the resource's width/height, so consumers learn the exact geometry from
       // the same header read that enforces the decoded-pixel limit.
       let imageDimensions: RasterImageDimensions | undefined
@@ -466,6 +491,10 @@ class ManagedPreviewResources {
         ...(imageDimensions ? { width: imageDimensions.width, height: imageDimensions.height } : {})
       }
 
+      const signal = trustedLease?.signal
+      signal?.throwIfAborted()
+      const revoke = (): void => this.revokeResource(id, ownerId)
+      signal?.addEventListener('abort', revoke, { once: true })
       this.releasedOwners.delete(id)
       this.resources.set(id, {
         ...resource,
@@ -474,6 +503,8 @@ class ManagedPreviewResources {
         filePath,
         releasePath,
         ...(trustedLease ? { trustedLease } : {}),
+        ...(signal ? { detachRevocation: () => signal.removeEventListener('abort', revoke) } : {}),
+        ...(request.source === 'caseAttachment' ? { localOnly: true } : {}),
         ...(imagePreview ? { imagePreview } : {}),
         // Capability identity is independent of an optional whole-file admission limit.
         ...(!trustedLease
@@ -622,21 +653,30 @@ class ManagedPreviewResources {
     }
   }
 
-  async resolveProtocolResource(resourceId: string): Promise<PreviewProtocolResource> {
+  async resolveProtocolResource(
+    resourceId: string,
+    remote = false
+  ): Promise<PreviewProtocolResource> {
     // Protocol access uses the unguessable resource id and never accepts a renderer-supplied path.
     const resource = this.resources.get(resourceId)
 
-    if (!resource) {
+    if (!resource || (remote && resource.localOnly)) {
       throw new Error('Managed preview resource is not available.')
     }
+
+    const previewScope = resource.localOnly
+      ? { caseAttachment: true as const, signal: resource.trustedLease?.signal }
+      : {}
 
     if (resource.imagePreview) {
       let data: Buffer | undefined = resource.imagePreview.data
       const size = data.byteLength
       const releaseRead = this.retainResourceRead(resource)
       return {
+        ...previewScope,
         fileHandle: {
           read: async (buffer, offset, length, position) => {
+            previewScope.signal?.throwIfAborted()
             if (!data) throw new Error('Managed preview reader is closed.')
             const bytes = data.subarray(position, position + length)
             buffer.set(bytes, offset)
@@ -649,12 +689,13 @@ class ManagedPreviewResources {
         },
         mimeType: resource.mimeType,
         size,
-        verifyUnchanged: async () => undefined
+        verifyUnchanged: async () => previewScope.signal?.throwIfAborted()
       }
     }
     if (resource.trustedLease) {
       const releaseRead = this.retainResourceRead(resource)
       return {
+        ...previewScope,
         fileHandle: {
           read: (buffer, offset, length, position) =>
             resource.trustedLease!.read(buffer, offset, length, position),
@@ -769,6 +810,7 @@ class ManagedPreviewResources {
   private revokeResource(resourceId: string, ownerId: number): void {
     const resource = this.resources.get(resourceId)
     this.resources.delete(resourceId)
+    resource?.detachRevocation?.()
     if (resource && !resource.activeReaders) {
       resource.releasePath?.()
       resource.releasePath = undefined
@@ -813,8 +855,20 @@ class ManagedPreviewResources {
   }
 
   private openTrustedLease(
-    request: AcquireManagedPreviewRequest
+    request: AcquireManagedPreviewRequest,
+    ownerId?: number
   ): Promise<ManagedPreviewTrustedLease | undefined> {
+    if (request.source === 'caseAttachment') {
+      if (
+        ownerId === undefined ||
+        !this.options.openCaseAttachment ||
+        request.projectId !== undefined ||
+        request.sessionId !== undefined ||
+        request.purpose === 'download'
+      )
+        return Promise.reject(new Error('Case attachment preview is unavailable.'))
+      return this.options.openCaseAttachment(ownerId, request.path)
+    }
     if (request.source === 'literature') {
       if (!this.options.openLiterature)
         return Promise.reject(new Error('Literature preview lease is not configured.'))

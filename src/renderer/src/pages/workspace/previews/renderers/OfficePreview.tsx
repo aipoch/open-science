@@ -116,7 +116,8 @@ const OfficeFileFallback = ({
       title={title}
       message={message}
       action={
-        source && (
+        source &&
+        source !== 'caseAttachment' && (
           <ManagedFileDownloadButton
             source={source}
             path={item.path}
@@ -217,6 +218,7 @@ const RemoteOfficePreviewContent = ({
     source === 'literature' ||
     source === 'local' ||
     source === 'packageAttachment' ||
+    source === 'caseAttachment' ||
     Boolean(item.projectId && item.managedFileId)
   useRegisterPreviewContextMenuFrame({
     id: `office-preview:${hostId}`,
@@ -246,7 +248,8 @@ const RemoteOfficePreviewContent = ({
           : source === 'compute-output' ||
               source === 'notebook-input' ||
               source === 'literature' ||
-              source === 'local'
+              source === 'local' ||
+              source === 'caseAttachment'
             ? { source, path: item.path }
             : {
                 source,

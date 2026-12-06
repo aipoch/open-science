@@ -457,6 +457,10 @@ const WRAPPED_COMMAND_KEYS = [
   'sessionExportPackage',
   'sessionImportPackage',
   'sessionPackageOperation',
+  'caseAttachmentOpen',
+  'caseAttachmentRead',
+  'caseAttachmentClose',
+  'caseAttachmentProgress',
   'useCaseCatalog',
   'useCaseIntroduction',
   'teamCasesList',
@@ -512,6 +516,82 @@ const dispatchCommand = (
 }
 
 describe('Data and content application commands', () => {
+  it('scopes case preview commands to local renderer leases and rejects source injection', async () => {
+    const router = createApplicationCommandRouter()
+    const deps = createDependencies()
+    const caseAttachments = {
+      open: vi.fn(async () => ({ index: null })),
+      read: vi.fn(async () => ({
+        content: 'note',
+        encoding: 'utf8' as const,
+        size: 4,
+        truncated: false
+      })),
+      close: vi.fn(async () => {}),
+      progress: vi.fn(() => null)
+    }
+    const register = vi.fn(() => ({ ownerId: -1, ownershipKey: 'lease', generation: 7 }))
+    registerDataContentApplicationCommands(router.registrar, {
+      ...deps.dependencies,
+      caseAttachments,
+      managedPreview: { ...deps.dependencies.managedPreview, register }
+    })
+    const identity = { requestId: randomUUID() }
+    const request = { ...identity, source: { kind: 'official', slug: 'example' } }
+    const read = { ...identity, attachmentId: 'att_note', expectedSha256: 'a'.repeat(64) }
+    await expect(dispatchCommand(router, 'caseAttachmentOpen', [request]).result).resolves.toEqual({
+      index: null
+    })
+    expect(caseAttachments.open).toHaveBeenCalledWith(
+      -1,
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      request
+    )
+    await expect(
+      dispatchCommand(router, 'caseAttachmentProgress', [identity]).result
+    ).resolves.toBeNull()
+    expect(caseAttachments.progress).toHaveBeenCalledWith(-1, identity)
+    await expect(
+      dispatchCommand(router, 'caseAttachmentRead', [read], electronCaller).result
+    ).resolves.toMatchObject({ content: 'note' })
+    expect(caseAttachments.read).toHaveBeenCalledWith(-1, read)
+    await expect(
+      dispatchCommand(router, 'caseAttachmentClose', [identity]).result
+    ).resolves.toBeUndefined()
+    expect(caseAttachments.close).toHaveBeenCalledWith(-1, identity)
+    await expect(
+      dispatchCommand(router, 'caseAttachmentOpen', [
+        {
+          ...request,
+          source: { ...request.source, url: 'https://example.test/archive' }
+        }
+      ]).result
+    ).rejects.toMatchObject({ code: 'invalid-command-arguments' })
+    await expect(
+      dispatchCommand(router, 'caseAttachmentOpen', [request], remoteCaller).result
+    ).rejects.toThrow()
+    await expect(
+      dispatchCommand(router, 'caseAttachmentRead', [read], createTaskCallerContext()).result
+    ).rejects.toThrow()
+    await expect(
+      dispatchCommand(
+        router,
+        'previewResourceAcquire',
+        [
+          {
+            source: 'caseAttachment',
+            path: `${identity.requestId}/att_note:${read.expectedSha256}`
+          }
+        ],
+        remoteCaller
+      ).result
+    ).rejects.toThrow()
+    expect(caseAttachments.open).toHaveBeenCalledOnce()
+    expect(caseAttachments.read).toHaveBeenCalledOnce()
+    expect(deps.managedPreview.acquire).not.toHaveBeenCalled()
+    router.dispose()
+  })
+
   it('gates each package attachment command on a current human caller and the storage write guard', async () => {
     const router = createApplicationCommandRouter()
     const deps = createDependencies()
@@ -914,6 +994,10 @@ describe('Data and content application commands', () => {
         'sessions:export-package',
         'sessions:import-package',
         'sessions:package-operation',
+        'caseAttachments:open',
+        'caseAttachments:read',
+        'caseAttachments:close',
+        'caseAttachments:progress',
         'sessions:org-cases-list',
         'sessions:org-case-detail',
         'sessions:org-case-import',

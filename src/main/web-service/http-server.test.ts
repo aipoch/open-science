@@ -5528,6 +5528,53 @@ describe('startWebHttpServer', () => {
   })
 })
 
+it('admits case preview from the local browser and forwards remote media location to its owner', async () => {
+  const invoke = vi.fn(async () => ({ index: null }))
+  const fetchPreview = vi.fn(async (_request: Request, remote?: boolean) =>
+    remote ? new Response(null, { status: 404 }) : new Response('case media')
+  )
+  const server = await startTestWebHttpServer({
+    host: '127.0.0.1',
+    port: 0,
+    token: 'test-token',
+    staticRoot: '/unused',
+    rpc: { channels: () => ['caseAttachments:open'], invoke },
+    fetchPreview,
+    externalAccess: {
+      authorizeHttp: async () => accessOnlyExternalAccess(),
+      authorizeWebSocket: async () => undefined
+    },
+    bootstrap: {
+      appName: 'Open-Science',
+      appVersion: 'test',
+      configRoot: '/unused',
+      platform: 'test',
+      versions: { node: 'test' }
+    }
+  })
+  servers.push(server)
+  const base = `http://127.0.0.1:${server.port}`
+  const local = { authorization: 'Bearer test-token', origin: base }
+  const rpc = (headers: Record<string, string>): Promise<Response> =>
+    fetch(`${base}/rpc/caseAttachments:open`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-open-science-client': 'case-preview',
+        ...headers
+      },
+      body: JSON.stringify({ protocolVersion: WEB_RPC_PROTOCOL_VERSION, args: [] })
+    })
+  expect((await rpc(local)).status).toBe(200)
+  expect((await rpc({ authorization: local.authorization })).status).toBe(403)
+  expect((await rpc({})).status).toBe(403)
+  expect(invoke).toHaveBeenCalledOnce()
+  const url = `${base}/preview/opaque-case-media`
+  expect(await (await fetch(url, { headers: local })).text()).toBe('case media')
+  expect((await fetch(url)).status).toBe(404)
+  expect(fetchPreview.mock.calls.map(([, remote]) => remote)).toEqual([false, true])
+})
+
 describe('Web preview reconnect owner contract', () => {
   it('W01 replays a valid cursor after revoking the disconnected caller capabilities', async () => {
     const staticRoot = await mkdtemp(join(tmpdir(), 'web-preview-reconnect-'))
