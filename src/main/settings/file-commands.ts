@@ -10,11 +10,10 @@ import type {
   SelectCustomServerTemplateRequest
 } from '../../shared/settings'
 import type { ApplicationInvocation } from '../application-command-router'
-import { requireDesktopCaller } from '../caller-context'
+import { requireDesktopCaller, requireLocalHumanCaller } from '../caller-context'
 import { desktopFileInteraction } from '../desktop-interaction'
 import type { NativeTranslator } from '../locale/main-process-messages'
-import { saveSkillExport } from '../skills/export'
-import type { SkillExportArchive } from '@aipoch/skills/sources'
+import { SKILL_IMPORT_LIMITS, type SkillExportArchive } from '@aipoch/skills/sources'
 import { publishUserFile } from '../user-file-publisher'
 import { connectorTemplateExportSelection } from './connector-template'
 import type { SettingsService } from './service'
@@ -27,32 +26,43 @@ export type SettingsExportFiles = {
   saveTemplate(fileName: string, contents: string, invocation: Invocation): Promise<boolean>
   saveSkill(archive: SkillExportArchive, invocation: Invocation): Promise<ExportSkillResult>
 }
-const assertCaller = ({ callerContext, callerLease }: Invocation): void => {
-  requireDesktopCaller(callerContext)
+const assertCaller = ({ callerContext, callerLease }: Invocation, allowLocalWeb = false): void => {
+  if (allowLocalWeb && callerContext.surface === 'web') requireLocalHumanCaller(callerContext)
+  else requireDesktopCaller(callerContext)
   callerLease.signal.throwIfAborted()
   if (!callerLease.isCurrent()) throw new Error('Settings export caller is no longer current.')
 }
 
 export function createSettingsExportFiles(translate: NativeTranslator): SettingsExportFiles {
-  const publish =
-    (invocation: Invocation): typeof publishUserFile =>
-    (destination, write, options) => {
-      assertCaller(invocation)
-      return publishUserFile(
-        destination,
-        async (temporaryPath) => {
-          await write(temporaryPath)
-          assertCaller(invocation)
-        },
-        {
-          ...options,
-          validateDestination: async () => {
-            await options?.validateDestination?.()
-            assertCaller(invocation)
-          }
-        }
-      )
-    }
+  const save = async (
+    invocation: Invocation,
+    name: string,
+    data: string | Uint8Array,
+    title: string,
+    filter: string,
+    extension: string
+  ): Promise<boolean> => {
+    assertCaller(invocation)
+    const selected = await desktopFileInteraction().chooseSavePath(
+      {
+        title,
+        defaultPath: name,
+        filters: [{ name: filter, extensions: [extension] }]
+      },
+      invocation.callerContext.clientId
+    )
+    assertCaller(invocation)
+    if (selected.canceled || !selected.filePath) return false
+    await publishUserFile(
+      selected.filePath,
+      async (temporaryPath) => {
+        await writeFile(temporaryPath, data)
+        assertCaller(invocation)
+      },
+      { validateDestination: async () => assertCaller(invocation) }
+    )
+    return true
+  }
   return {
     selectTemplate: async (invocation) => {
       const selected = await desktopFileInteraction().chooseFiles(
@@ -72,33 +82,25 @@ export function createSettingsExportFiles(translate: NativeTranslator): Settings
       assertCaller(invocation)
       return { cancelled: false, fileName: basename(filePath), contents }
     },
-    saveTemplate: async (fileName, contents, invocation) => {
-      const selected = await desktopFileInteraction().chooseSavePath(
-        {
-          title: translate('Export Connector configuration'),
-          defaultPath: fileName,
-          filters: [{ name: translate('Connector configuration'), extensions: ['json'] }]
-        },
-        invocation.callerContext.clientId
+    saveTemplate: (name, contents, invocation) =>
+      save(
+        invocation,
+        name,
+        contents,
+        translate('Export Connector configuration'),
+        translate('Connector configuration'),
+        'json'
+      ),
+    saveSkill: async ({ fileName, archiveBytes }, invocation) => ({
+      saved: await save(
+        invocation,
+        fileName,
+        archiveBytes,
+        translate('Export Skill'),
+        translate('Skill ZIP'),
+        'zip'
       )
-      assertCaller(invocation)
-      if (selected.canceled || !selected.filePath) return false
-      await publish(invocation)(selected.filePath, (temporaryPath) =>
-        writeFile(temporaryPath, contents, 'utf8')
-      )
-      return true
-    },
-    saveSkill: (archive, invocation) =>
-      saveSkillExport(
-        {
-          showSaveDialog: (options) =>
-            desktopFileInteraction().chooseSavePath(options, invocation.callerContext.clientId),
-          writeFile: (path, bytes) => writeFile(path, bytes),
-          publishUserFile: publish(invocation)
-        },
-        archive,
-        translate
-      )
+    })
   }
 }
 
@@ -121,10 +123,22 @@ export function createSettingsFileCommands(
 } {
   return {
     exportSkill: async (invocation) => {
-      assertCaller(invocation)
+      assertCaller(invocation, true)
       const archive = await service.buildSkillExport(invocation.args[0].id)
-      assertCaller(invocation)
-      return files.saveSkill(archive, invocation)
+      assertCaller(invocation, true)
+      if (invocation.callerContext.surface === 'electron')
+        return files.saveSkill(archive, invocation)
+      if (archive.archiveBytes.byteLength > SKILL_IMPORT_LIMITS.maxBundleBytes)
+        throw new Error('Skill archive exceeds the export size limit.')
+      return {
+        suggestedName: archive.fileName,
+        mimeType: 'application/zip',
+        dataBase64: Buffer.from(
+          archive.archiveBytes.buffer,
+          archive.archiveBytes.byteOffset,
+          archive.archiveBytes.byteLength
+        ).toString('base64')
+      }
     },
     selectTemplate: async (invocation) => {
       assertCaller(invocation)

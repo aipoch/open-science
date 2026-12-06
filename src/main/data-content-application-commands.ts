@@ -1441,10 +1441,7 @@ const registerDataContentApplicationCommands = (
           })
         ),
       'sessions:export-conversation': (invocation) => {
-        assertElectronCaller(
-          invocation,
-          dataContentApplicationCommands.sessionExportConversation.name
-        )
+        assertLocalCaller(invocation, dataContentApplicationCommands.sessionExportConversation.name)
         return dependencies.electron.exportConversationFromInvokingWindow(invocation)
       },
       'sessions:inspect-diagnostics': (invocation) => {
@@ -1849,8 +1846,7 @@ const registerDataContentApplicationCommands = (
         ) {
           throw new Error('Managed file version identity does not match the requested scope.')
         }
-        // Web can inspect versions, but its renderer has no edit or diff commands.
-        if (result.ok && invocation.callerContext.surface === 'web') {
+        if (result.ok && invocation.callerContext.location === 'remote') {
           return { ...result, value: { ...result.value, canEdit: false, canDiff: false } }
         }
         return result

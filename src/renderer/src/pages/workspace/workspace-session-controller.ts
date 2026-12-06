@@ -1,3 +1,4 @@
+import { compareHandoffEventOrder } from '../../../../shared/handoff-lifecycle'
 import {
   useCallback,
   useEffect,
@@ -36,7 +37,6 @@ import {
   subscribeWorkspaceSpecialistBarriers
 } from './workspace-specialist-barrier'
 import {
-  compareHandoffEventOrder,
   pendingSpecialistReconfigureError,
   specialistNameFor,
   useWorkspaceSpecialistReconfiguration,

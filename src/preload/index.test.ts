@@ -926,6 +926,7 @@ describe('preload bridge — public surface inventory', () => {
       'specialist.exportContributionTemplate',
       'specialist.exportSpecialist',
       'specialist.getHandoffEvents',
+      'specialist.getMarketplaceDownloadProgress',
       'specialist.getMarketplaceRelease',
       'specialist.inspectGitHubMarketplaceSource',
       'specialist.installMarketplace',

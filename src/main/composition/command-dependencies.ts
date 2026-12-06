@@ -402,7 +402,10 @@ export function composeCommandDependencies({
         },
         exportConversationFromInvokingWindow: (invocation) =>
           sessionPackageSurfaces.conversationExportService.exportConversation(
-            invocation.args[0],
+            {
+              ...invocation.args[0],
+              browserDownload: invocation.callerContext.surface === 'web'
+            },
             invocation.callerContext.clientId
           ),
         stageLocalFileWithProgress: (invocation) => {

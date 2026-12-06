@@ -423,9 +423,13 @@ const registerRuntimeSettingsApplicationCommands = (
         requireDesktopCaller(callerContext)
         return dependencies.team.getTeamCallPoints(args[0], callerLease.signal)
       },
-      'settings:lab-begin-login': ({ callerContext }) => {
+      'settings:lab-begin-login': ({ callerContext, callerLease }) => {
         requireLocalCaller(callerContext, 'settings:lab-begin-login')
-        return dependencies.snapshotCommits.projectAfter(dependencies.team.beginTeamLogin())
+        return dependencies.snapshotCommits.projectAfter(
+          callerContext.surface === 'web'
+            ? dependencies.team.beginTeamLogin(false, callerLease.signal)
+            : dependencies.team.beginTeamLogin()
+        )
       },
       'settings:lab-wait-login': ({ callerContext }) => {
         requireLocalCaller(callerContext, 'settings:lab-wait-login')
