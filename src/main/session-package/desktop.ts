@@ -1,3 +1,4 @@
+import { findPackageAttachmentDuplicate } from './package-attachment-duplicates'
 import {
   pendingPackageAttachment,
   beginPackageAttachmentTransfers,
@@ -12,6 +13,7 @@ import { readBoundedManagedFilePreview } from '../managed-file-preview'
 import { legacySpecialistResources } from './package-resources'
 import {
   PACKAGE_NOTE_PAGE_BYTES,
+  packageAttachmentDraftFromIndex,
   packageAttachmentKey,
   safePackageAttachmentName,
   type PackageAttachmentDraft
@@ -620,58 +622,19 @@ export class SessionPackageDesktop {
         if (current?.id !== operationId || current.state !== 'awaiting-selection') {
           throw new Error('Package attachment selection is unavailable.')
         }
-        const draft = current.packageAttachmentDraft
-        const draftFiles = draft?.files ?? []
-        const inactive = new Set(
-          draftFiles.filter((row) => row.deleted || row.pendingId).map((row) => row.id)
-        )
-        const saved = (current.summary?.packageAttachments?.index?.files ?? []).filter(
-          (row) => !inactive.has(row.id)
-        )
-        let packageAttachmentDuplicate: string | undefined
-        if (file) {
-          const regularName = (name: string): string =>
-            packageAttachmentKey(safePackageAttachmentName(name))
-          const name = regularName(file.originalName)
-          const sameFile = (originalName: string, checksum?: string): boolean => {
-            const otherName = regularName(originalName)
-            return (
-              otherName !== 'attachment.md' &&
-              (otherName === name || (file.checksum !== undefined && file.checksum === checksum))
-            )
-          }
-          const pending = await Promise.all(
-            draftFiles.flatMap((row) =>
-              !row.deleted && row.pendingId
-                ? [pendingPackageAttachment(operationId, row.pendingId)]
-                : []
-            )
-          )
-          if (
-            saved.some((row) => !row.resource && sameFile(row.originalName, row.sha256)) ||
-            pending.some((row) => sameFile(row.originalName, row.checksum))
-          )
-            packageAttachmentDuplicate = file.originalName
-        } else if (packageResourceUpload) {
-          const { name, sha256, contentSha256 } = packageResourceUpload
-          const normalizedName = packageAttachmentKey(name)
-          const matches = (otherName: string, digest?: string, contentDigest?: string): boolean =>
-            packageAttachmentKey(otherName) === normalizedName ||
-            digest === sha256 ||
-            (contentSha256 !== undefined && contentDigest === contentSha256)
-          if (
-            draft?.resourceUploads?.some(
-              (upload) =>
-                upload.kind === kind && matches(upload.name, upload.sha256, upload.contentSha256)
-            ) ||
-            saved.some(
-              (row) =>
-                row.resource?.kind === kind &&
-                matches(row.resource.name, row.sha256, row.resourceContentSha256)
-            )
-          )
-            packageAttachmentDuplicate = name
-        }
+        const candidate = file
+          ? { file }
+          : packageResourceUpload
+            ? { resource: packageResourceUpload }
+            : undefined
+        const packageAttachmentDuplicate =
+          candidate &&
+          (await findPackageAttachmentDuplicate(
+            operationId,
+            candidate,
+            current.summary?.packageAttachments?.index,
+            current.packageAttachmentDraft
+          ))
         if (packageAttachmentDuplicate || packageResourceProblem) {
           await discardPackageAttachmentTransfers(operationId, [pendingId])
         }
@@ -1545,21 +1508,7 @@ export class SessionPackageDesktop {
                                 !attachmentSelection.readOnly &&
                                 (attachmentSelection.resources?.length ||
                                   legacySpecialistResources(index ?? null).length)
-                                  ? {
-                                      baseRevision: index?.revision ?? 0,
-                                      categories:
-                                        index?.categories.map(({ id, name }) => ({ id, name })) ??
-                                        [],
-                                      files:
-                                        index?.files.map(
-                                          ({ id, originalName, size, categoryId }) => ({
-                                            id,
-                                            originalName,
-                                            size,
-                                            categoryId
-                                          })
-                                        ) ?? []
-                                    }
+                                  ? packageAttachmentDraftFromIndex(index)
                                   : undefined)
                               if (!draft) {
                                 if (attachmentSelection)

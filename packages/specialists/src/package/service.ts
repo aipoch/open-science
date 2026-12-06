@@ -493,12 +493,28 @@ export class SpecialistPackageService {
     return { status: 'deleted' }
   }
 
-  async validateAttachment(archiveBytes: Uint8Array): Promise<SpecialistPackagePreview> {
-    return validateSpecialistZip(
+  async validateAttachment(
+    archiveBytes: Uint8Array
+  ): Promise<SpecialistPackagePreview & { contentSha256?: string }> {
+    const { preview, archiveFiles } = validateSpecialistZip(
       archiveBytes,
       await this.validationCatalog(),
       this.options.parseSkillDocument
-    ).preview
+    )
+    if (
+      !archiveFiles ||
+      !preview.summary ||
+      preview.diagnostics.some(({ severity }) => severity === 'error')
+    )
+      return preview
+    const members = archiveFiles.map(({ path, bytes }) => [
+      path,
+      createHash('sha256').update(bytes).digest('hex')
+    ])
+    return {
+      ...preview,
+      contentSha256: createHash('sha256').update(JSON.stringify(members)).digest('hex')
+    }
   }
 
   async preview(

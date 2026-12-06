@@ -275,6 +275,8 @@
     "Could not remove the attachment. Try again.": "Der Anhang konnte nicht entfernt werden. Versuchen Sie es erneut.",
     "Upload files": "Dateien hochladen",
     "Upload local file": "Lokale Datei hochladen",
+    "Some folders were skipped. Check their names and the category limit.": "Einige Ordner wurden übersprungen. Prüfen Sie die Ordnernamen und die maximale Anzahl an Kategorien.",
+    "This drop contains too many items. Choose a smaller folder or fewer files.": "Die Auswahl enthält zu viele Elemente. Wählen Sie einen kleineren Ordner oder weniger Dateien aus.",
     "Check the selected files and try again.": "Prüfen Sie die ausgewählten Dateien und versuchen Sie es erneut.",
     "Skipped {{name}} because it is already attached.": "{{name}} wurde übersprungen, weil die Ressource bereits angehängt ist.",
     "This file does not meet the Skill format requirements. Choose another file and try again.": "Diese Datei entspricht nicht den Formatanforderungen für Fähigkeiten. Wählen Sie eine andere Datei und versuchen Sie es erneut.",

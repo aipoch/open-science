@@ -274,6 +274,8 @@
     "Could not remove the attachment. Try again.": "无法删除附件，请重试。",
     "Upload files": "上传文件",
     "Upload local file": "上传本地文件",
+    "Some folders were skipped. Check their names and the category limit.": "已跳过部分文件夹。请检查文件夹名称和分类数量上限。",
+    "This drop contains too many items. Choose a smaller folder or fewer files.": "拖入的项目过多。请选择较小的文件夹或减少文件数量。",
     "Check the selected files and try again.": "请检查所选文件后重试。",
     "Skipped {{name}} because it is already attached.": "已跳过 {{name}}，此资源已添加到附件。",
     "This file does not meet the Skill format requirements. Choose another file and try again.": "该文件不符合技能格式要求，请更换文件后重试。",

@@ -72,6 +72,7 @@ const GENERATED_SOURCE_OMISSIONS = [
   'artifacts.startReproducibilityCheck',
   'artifacts.sessionReproducibility',
   'packageAttachments.expandDroppedPaths',
+  'packageAttachments.cancelDroppedPaths',
   'packagePresentation.getState',
   'packagePresentation.onStateChanged',
   'packagePresentation.cancelTransfer',

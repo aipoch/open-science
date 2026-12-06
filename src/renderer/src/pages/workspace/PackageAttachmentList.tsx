@@ -29,7 +29,7 @@ export function PackageAttachmentList({
 }): React.JSX.Element {
   const { t } = useTranslation()
   const [failure, setFailure] = useState('')
-  const [removal, setRemoval] = useState<PackageAttachmentReference>()
+  const [removal, setRemoval] = useState<PackageAttachmentReference & { expectedSha256: string }>()
   return (
     <ActionMenuProvider onActionError={(e) => setFailure(String(e))}>
       <div className="min-h-0 flex-1 overflow-auto px-4">
@@ -55,6 +55,10 @@ export function PackageAttachmentList({
                     {c.label && <h4 className="text-xs text-muted-foreground">{c.label}</h4>}
                     {c.files.map((f) => {
                       const ref = { projectId, sessionId, attachmentId: f.id }
+                      const confirmRemoval = (): void => {
+                        setFailure('')
+                        setRemoval({ ...ref, expectedSha256: f.sha256 })
+                      }
                       const preview = (): void => openPackageAttachment(group, f)
                       const chat = async (): Promise<void> => {
                         if (!(await addPackageAttachmentToChat(ref)))
@@ -78,7 +82,7 @@ export function PackageAttachmentList({
                           bindings={{
                             preview: { execute: preview },
                             chat: { execute: chat },
-                            delete: { execute: () => setRemoval(ref) }
+                            delete: { execute: confirmRemoval }
                           }}
                         >
                           <div
@@ -99,7 +103,7 @@ export function PackageAttachmentList({
                               {t('Add to chat')}
                             </Button>
                             {!group.readOnly && (
-                              <Button size="sm" variant="ghost" onClick={() => setRemoval(ref)}>
+                              <Button size="sm" variant="ghost" onClick={confirmRemoval}>
                                 {t('Delete')}
                               </Button>
                             )}
@@ -121,7 +125,11 @@ export function PackageAttachmentList({
                     setRemoval(undefined)
                     refresh()
                   },
-                  (e) => setFailure(String(e))
+                  (e) => {
+                    setFailure(String(e))
+                    setRemoval(undefined)
+                    refresh()
+                  }
                 )
               }
             >

@@ -162,6 +162,7 @@ export const PackageFileSelection = ({
 }): React.JSX.Element => {
   const { t } = useTranslation()
   const [attachmentBusy, setAttachmentBusy] = useState(false)
+  const attachmentSave = useRef<{ flush: () => Promise<boolean> }>(null)
   const thresholdId = useId()
   const fileFiltersId = useId()
   const optionalFilesId = useId()
@@ -375,6 +376,12 @@ export const PackageFileSelection = ({
     setUploadValidationError(undefined)
     return parsed.data
   }
+  const submitSelection = async (metadata?: TeamCaseUploadMetadata): Promise<void> => {
+    if (attachmentBusy) return
+    if (attachmentSave.current && !(await attachmentSave.current.flush())) return
+    if (metadata) onSelect([...excluded], includePdfNotes, includeResearchFilms, metadata)
+    else onSelect([...excluded], includePdfNotes, includeResearchFilms)
+  }
   const handleTeamUploadClick = (): void => {
     if (requiredOversized || !canUploadToTeam) return
     if (!teamCaseOpen) {
@@ -395,7 +402,7 @@ export const PackageFileSelection = ({
       caseNameInputRef.current?.focus()
       return
     }
-    onSelect([...excluded], includePdfNotes, includeResearchFilms, metadata)
+    void submitSelection(metadata)
   }
 
   return (
@@ -935,6 +942,7 @@ export const PackageFileSelection = ({
               onSize={onAttachmentSizeChange}
               saved={attachmentDraft}
               onBusy={setAttachmentBusy}
+              saveRef={attachmentSave}
             />
           )}
           {summary?.researchFilms ? (
@@ -1077,7 +1085,7 @@ export const PackageFileSelection = ({
         <Button
           variant={canUploadToTeam && teamCaseOpen ? 'outline' : 'default'}
           disabled={requiredOversized || attachmentBusy}
-          onClick={() => onSelect([...excluded], includePdfNotes, includeResearchFilms)}
+          onClick={() => void submitSelection()}
         >
           {t('Choose save location…')}
         </Button>

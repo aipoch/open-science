@@ -305,7 +305,7 @@ export const validateSpecialistZip = (
   archiveBytes: Uint8Array,
   catalog: SpecialistPackageCatalogSnapshot,
   parseSkillDocument: SkillDocumentParser = missingSkillDocumentParser
-): SpecialistPackageValidationResult => {
+): SpecialistPackageValidationResult & { archiveFiles?: readonly SpecialistPackageFile[] } => {
   const scanned = scanSpecialistArchive(archiveBytes)
   if (!scanned.files) {
     return {
@@ -333,6 +333,7 @@ export const validateSpecialistZip = (
   const diagnostics = [...scanned.diagnostics, ...result.preview.diagnostics]
   return {
     ...result,
+    archiveFiles: files,
     preview: {
       ...result.preview,
       diagnostics,

@@ -1,8 +1,17 @@
 import { expect, it, vi } from 'vitest'
+import { randomUUID } from 'node:crypto'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import type { PackageAttachmentIndex } from '../../shared/package-attachment'
 import type { ConnectorsSnapshot, ConnectorView } from '../../shared/settings'
 import { SessionPackageResources } from './package-resources'
+import {
+  beginPackageAttachmentTransfers,
+  discardPackageAttachmentTransfers,
+  recordPackageAttachmentTransfer
+} from '../uploads/package-attachment-pending'
 
 it('marks reference-only session resources without writing selection metadata into the package', async () => {
   const connector = (name: string): ConnectorView => ({
@@ -199,4 +208,74 @@ it('exports all selectable Specialist skills independently and replaces legacy c
     [{ specialistId: 'analyst', expectedRevision: 1, includedSkillIds: ['owned', 'referenced'] }],
     [{ specialistId: 'analyst', expectedRevision: 1, includedSkillIds: ['owned', 'referenced'] }]
   ])
+})
+
+it('uses the validated Specialist digest and rechecks pending bytes at export', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'package-specialist-validation-'))
+  const operationId = randomUUID()
+  const id = randomUUID()
+  const name = 'analyst.zip'
+  const path = join(root, name)
+  const bytes = Buffer.from('original staged bytes')
+  const contentSha256 = 'c'.repeat(64)
+  const validateAttachment = vi.fn(async () => ({
+    installable: true,
+    diagnostics: [],
+    summary: {
+      name: 'Analyst',
+      id: 'analyst',
+      description: 'Reviews results.',
+      version: '1.0.0',
+      source: 'zip' as const,
+      bundledSkillIds: [],
+      requiredSkillIds: [],
+      builtinSkillIds: [],
+      connectorIds: [],
+      skills: []
+    },
+    contentSha256
+  }))
+  const resources = new SessionPackageResources(
+    {
+      listSkills: vi.fn(),
+      listConnectors: vi.fn(),
+      buildSkillExport: vi.fn(),
+      buildCustomServerTemplateExport: vi.fn(),
+      previewSkillArchive: vi.fn()
+    },
+    vi.fn(),
+    () => ({ validateAttachment, previewExport: vi.fn(), export: vi.fn() })
+  )
+  beginPackageAttachmentTransfers(operationId)
+  try {
+    await writeFile(path, bytes)
+    await recordPackageAttachmentTransfer(`pkg-${operationId}-${randomUUID()}`, {
+      id,
+      path,
+      name,
+      originalName: name,
+      size: bytes.byteLength,
+      sessionId: '.pending'
+    })
+    const upload = await resources.inspect(operationId, 'specialist', id)
+    expect(upload).toMatchObject({ contentSha256, pendingId: id })
+    if (!('pendingId' in upload)) throw Error('Specialist validation did not produce an upload')
+    expect(validateAttachment).toHaveBeenCalledOnce()
+    const draft = { baseRevision: 0, categories: [], files: [], resourceUploads: [upload] }
+    const signal = new AbortController().signal
+    await expect(
+      resources.prepare(operationId, [], null, draft, signal).next()
+    ).resolves.toMatchObject({
+      value: { archive: { bytes, contentSha256 } }
+    })
+    expect(validateAttachment).toHaveBeenCalledTimes(2)
+    await writeFile(path, Buffer.alloc(bytes.byteLength))
+    await expect(resources.prepare(operationId, [], null, draft, signal).next()).rejects.toThrow(
+      'Pending package attachment changed.'
+    )
+    expect(validateAttachment).toHaveBeenCalledTimes(2)
+  } finally {
+    await discardPackageAttachmentTransfers(operationId)
+    await rm(root, { recursive: true, force: true })
+  }
 })

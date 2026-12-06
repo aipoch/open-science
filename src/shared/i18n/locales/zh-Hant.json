@@ -274,6 +274,8 @@
     "Could not remove the attachment. Try again.": "無法刪除附件。請再試一次。",
     "Upload files": "上傳檔案",
     "Upload local file": "上傳本機檔案",
+    "Some folders were skipped. Check their names and the category limit.": "已略過部分資料夾。請檢查資料夾名稱及分類數量上限。",
+    "This drop contains too many items. Choose a smaller folder or fewer files.": "拖放的項目過多。請選擇較小的資料夾，或減少檔案數量。",
     "Check the selected files and try again.": "請檢查選取的檔案後再試一次。",
     "Skipped {{name}} because it is already attached.": "已略過 {{name}}，因為這項資源已附加。",
     "This file does not meet the Skill format requirements. Choose another file and try again.": "這個檔案不符合技能的格式要求，請選取其他檔案後再試一次。",

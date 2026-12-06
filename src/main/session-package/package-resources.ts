@@ -3,11 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { redactSensitiveText } from '@aipoch/diagnostics'
 import { parseSkillDocument } from '@aipoch/skills/document'
 import { InvalidSkillZipError } from '@aipoch/skills/sources'
-import {
-  normalizeSpecialistArchiveFiles,
-  scanSpecialistArchive,
-  type SpecialistPackageService
-} from '@aipoch/specialists/node'
+import type { SpecialistPackageService } from '@aipoch/specialists/node'
 import {
   PACKAGE_ATTACHMENT_LIMIT,
   isLocalPackageResourceId,
@@ -56,17 +52,6 @@ const resourceFromCatalog = ({ kind, id, name }: CatalogResource): PackageResour
   id,
   name: (name.trim() || id).slice(0, 512)
 })
-
-function specialistArchiveContentSha256(bytes: Uint8Array): string | undefined {
-  const archive = scanSpecialistArchive(bytes)
-  const files = archive.files && normalizeSpecialistArchiveFiles(archive.files)
-  if (!files) return undefined
-  const entries = files.map(({ path, bytes }) => [
-    path,
-    createHash('sha256').update(bytes).digest('hex')
-  ])
-  return createHash('sha256').update(JSON.stringify(entries)).digest('hex')
-}
 
 export function legacySpecialistResources(index: PackageAttachmentIndex | null): PackageResource[] {
   return (index?.files ?? []).flatMap(({ resource, wholeSpecialistPackage }) =>
@@ -349,7 +334,7 @@ export class SessionPackageResources {
       return {
         ...item,
         name: preview.summary.name.slice(0, 512),
-        contentSha256: specialistArchiveContentSha256(bytes)
+        contentSha256: preview.contentSha256
       }
     }
     if (markdown) {

@@ -124,7 +124,7 @@ const encodeRequestArguments = (
       return [args[0], sourcePath]
     }
     case 'package-attachment-drop-files':
-      return [(args[0] as unknown[]).map((file) => getPathForFile(file))]
+      return [(args[0] as unknown[]).map((file) => getPathForFile(file)), args[1]]
     case 'native-file-upload-request': {
       const sourcePath = getPathForFile(args[0])
       return sourcePath ? [{ ...(args[1] as object), sourcePath }] : null

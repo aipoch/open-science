@@ -170,10 +170,18 @@ export const platformContracts = {
 
 export const projectFilesGetOverviewContracts = {
   'packageAttachments.expandDroppedPaths': callable<
-    (files: File[]) => Promise<import('../package-attachment').PackageAttachmentDropResult>
+    (
+      files: File[],
+      id: string
+    ) => Promise<import('../package-attachment').PackageAttachmentDropResult>
   >()(
     'project-files',
     ['packageAttachments:expand-dropped-paths', ELECTRON, 'package-attachment-drop-files'],
+    { optionalMember: true }
+  ),
+  'packageAttachments.cancelDroppedPaths': callable<(id: string) => Promise<void>>()(
+    'project-files',
+    ['packageAttachments:cancel-dropped-paths', ELECTRON],
     { optionalMember: true }
   ),
   'packageAttachments.list': callable<PackageAttachmentApi['list']>()('project-files', [

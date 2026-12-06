@@ -1,4 +1,4 @@
-import { expandPackageAttachmentDrop } from './session-package/package-attachment-drop'
+import { createPackageAttachmentDropControl } from './session-package/package-attachment-drop'
 import type { PackageAttachmentApi } from '../shared/package-attachment'
 import { caseAttachmentCommandContracts, type CaseAttachmentApi } from '../shared/case-attachments'
 import type { CaseAttachmentPreviews } from './session-package/case-attachments'
@@ -609,9 +609,14 @@ const dataContentApplicationCommands = Object.freeze({
   >('preview-resources:release'),
   packageAttachmentExpand: defineApplicationCommand<
     'packageAttachments:expand-dropped-paths',
-    readonly [string[]],
+    readonly [string[], string],
     import('../shared/package-attachment').PackageAttachmentDropResult
   >('packageAttachments:expand-dropped-paths'),
+  packageAttachmentCancelDrop: defineApplicationCommand<
+    'packageAttachments:cancel-dropped-paths',
+    readonly [string],
+    void
+  >('packageAttachments:cancel-dropped-paths'),
   packageAttachmentList: commandFor<PackageAttachmentApi>()('packageAttachments:list', 'list'),
   packageAttachmentRead: commandFor<PackageAttachmentApi>()('packageAttachments:read', 'read'),
   packageAttachmentDelete: commandFor<PackageAttachmentApi>()(
@@ -919,6 +924,7 @@ const dataContentApplicationCommandGroups = Object.freeze([
   ] as const),
   defineApplicationCommandGroup('project-files', [
     dataContentApplicationCommands.packageAttachmentExpand,
+    dataContentApplicationCommands.packageAttachmentCancelDrop,
     dataContentApplicationCommands.packageAttachmentList,
     dataContentApplicationCommands.packageAttachmentRead,
     dataContentApplicationCommands.packageAttachmentDelete,
@@ -1182,6 +1188,7 @@ const registerDataContentApplicationCommands = (
     dependencies.researchVideoPresentation?.isSceneVideoFile
   )
   const scope = registrar.createScope()
+  const attachmentDrops = createPackageAttachmentDropControl()
   const runtimeWriter = dependencies.runtimeWriter ?? new RuntimeWriterOwner()
   const caseAttachmentsFor = (
     invocation: ApplicationInvocation<readonly unknown[]>,
@@ -1397,7 +1404,11 @@ const registerDataContentApplicationCommands = (
     scope.registerGroup(dataContentApplicationCommandGroups[4], {
       'packageAttachments:expand-dropped-paths': (invocation) => {
         assertElectronCaller(invocation, 'packageAttachments:expand-dropped-paths')
-        return expandPackageAttachmentDrop(invocation.args[0])
+        return attachmentDrops.expand(invocation.callerLease, ...invocation.args)
+      },
+      'packageAttachments:cancel-dropped-paths': (invocation) => {
+        assertElectronCaller(invocation, 'packageAttachments:cancel-dropped-paths')
+        attachmentDrops.cancel(invocation.callerLease, invocation.args[0])
       },
       'packageAttachments:list': (invocation) =>
         withPackageAttachments(invocation, (owner) => owner.list(invocation.args[0])),
@@ -2068,6 +2079,7 @@ const registerDataContentApplicationCommands = (
       'pptx-draft:reject': (invocation) => dependencies.pptxDraftCommands.reject(invocation)
     })
     return scope.complete(() => {
+      attachmentDrops.close()
       return Promise.all([videoExports.close(), dependencies.reproducibility?.dispose()]).then(
         () => undefined
       )

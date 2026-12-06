@@ -19,6 +19,11 @@ import {
   discardPackageAttachmentTransfers,
   recordPackageAttachmentTransfer
 } from '../uploads/package-attachment-pending'
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  return { ...fs, rm: vi.fn(fs.rm) }
+})
 const roots: string[] = []
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
@@ -152,6 +157,43 @@ it('keeps opaque Markdown bytes and clears only the independent pending link', a
   await expect(
     store.commit(identity, operation, { baseRevision: 1, categories: [], files: [] })
   ).rejects.toThrow(/changed/)
+})
+
+it('publishes a committed deletion even when byte cleanup must be retried', async () => {
+  const { root, dir, store } = await fixture()
+  const bytes = 'Attachment copied into a chat'
+  await store.commit(identity, 'export', {
+    baseRevision: 0,
+    categories: [],
+    files: [],
+    markdown: bytes
+  })
+  const before = (await store.read(identity))!
+  const original = join(dir, 'attachment.md')
+  const copy = join(root, 'chat-copy.md')
+  await writeFile(copy, await readFile(original))
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+  let busy = true
+  vi.mocked(rm).mockImplementation(async (path, options) => {
+    if (path === original && busy) throw Object.assign(new Error('File is busy'), { code: 'EBUSY' })
+    return fs.rm(path, options)
+  })
+  try {
+    await expect(
+      store.remove(identity, before.files[0].id, before.revision)
+    ).resolves.toMatchObject({
+      revision: before.revision + 1,
+      files: []
+    })
+    await expect(store.read(identity)).resolves.toMatchObject({ files: [] })
+    expect(await readFile(original, 'utf8')).toBe(bytes)
+    busy = false
+    await expect(store.read(identity)).resolves.toMatchObject({ files: [] })
+    await expect(readFile(original)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(copy, 'utf8')).toBe(bytes)
+  } finally {
+    vi.mocked(rm).mockImplementation(fs.rm)
+  }
 })
 
 it('exports a pending file under the same disambiguated name that the note used', async () => {
@@ -310,9 +352,15 @@ it('binds all preview pages to the attachment version opened before a same-name 
   await expect(commands.read({ ...version, offset: first.nextOffset })).rejects.toThrow(/reopen/i)
   const replacement = (await store.read(identity))!.files[0]
   expect(replacement.id).toBe(note.id)
+  const removal = { ...identity, attachmentId: note.id, expectedSha256: note.sha256 }
+  await expect(commands.delete(removal)).rejects.toThrow(/changed/i)
   await expect(
     commands.read({ ...version, expectedSha256: replacement.sha256, offset: 0 })
   ).resolves.toMatchObject({ content: 'new-' })
+  await expect(
+    commands.delete({ ...removal, expectedSha256: replacement.sha256 })
+  ).resolves.toBeUndefined()
+  await expect(store.read(identity)).resolves.toMatchObject({ files: [] })
 })
 
 it('replaces a legacy Specialist cache as one indexed package and retires its old bytes', async () => {

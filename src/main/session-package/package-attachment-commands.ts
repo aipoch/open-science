@@ -3,9 +3,9 @@ import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createLogger, errorLogFields } from '@aipoch/diagnostics/node'
 import {
+  packageAttachmentDeleteSchema,
   packageAttachmentProjectSchema,
   packageAttachmentReadSchema,
-  packageAttachmentReferenceSchema,
   packageAttachmentStageSchema,
   type PackageAttachmentApi,
   type PackageAttachmentGroup
@@ -95,11 +95,17 @@ export function createPackageAttachmentCommands(
       )
     },
     async delete(raw) {
-      const { projectId, sessionId, attachmentId } = packageAttachmentReferenceSchema.parse(raw)
+      const { projectId, sessionId, attachmentId, expectedSha256 } =
+        packageAttachmentDeleteSchema.parse(raw)
       const source = await session(projectId, sessionId)
       if (source.packageOrigin) throw new Error('Imported Session is read-only.')
       const identity = { projectId, sessionId }
-      await surfaces.sessionPackageService.packageAttachments.remove(identity, attachmentId)
+      await surfaces.sessionPackageService.packageAttachments.remove(
+        identity,
+        attachmentId,
+        undefined,
+        expectedSha256
+      )
       onDeleted(projectId)
     },
     async stageForChat(raw) {

@@ -18,7 +18,10 @@ import { PackageNoteMarkdown } from './PackageNoteMarkdown'
 import { sessionExportLocked, usePackageOperationStore } from '@/stores/package-operation-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { useTeamCaseStore } from '@/stores/team-cases-store'
-import type { PackageOperationSnapshot } from '../../../shared/session-package'
+import type {
+  PackageOperationRequest,
+  PackageOperationSnapshot
+} from '../../../shared/session-package'
 
 vi.mock('@/lib/acp/useWorkspaceAgentRuntime', () => ({
   drainWorkspaceRuntimeEventsForPersistence: vi.fn(async () => undefined)
@@ -459,6 +462,44 @@ it('keeps the attachment editor independent of file customization and preserves 
     operationId: operation.id,
     draft: expect.objectContaining({ markdown: '**Methods**' })
   })
+})
+
+it('keeps export unavailable until the latest attachment note has been saved', async () => {
+  const operation: PackageOperationSnapshot = {
+    ...snapshot,
+    summary: {
+      metadataBytes: 0,
+      retainedFiles: [],
+      packageAttachments: { index: null, readOnly: false }
+    }
+  }
+  const saving = Promise.withResolvers<PackageOperationSnapshot>()
+  const packageOperation = vi.fn(async (request: PackageOperationRequest) =>
+    request.action === 'update-attachment-draft' ? saving.promise : operation
+  )
+  vi.stubGlobal('api', {
+    sessions: { packageOperation, onPackageOperation: () => () => undefined }
+  })
+  usePackageOperationStore.getState().receive(operation)
+  await act(async () => root.render(<SessionPackageOperation />))
+  await act(async () => button('Attachments').click())
+  const editor = getByRole(document.body, 'textbox', { name: 'attachment.md' })
+  await act(async () => fireEvent.change(editor, { target: { value: 'Final text to export' } }))
+  const submit = button('Choose save location…')
+  expect(submit.disabled).toBe(true)
+  await act(async () => submit.click())
+  expect(packageOperation.mock.calls).not.toContainEqual([
+    expect.objectContaining({ action: 'select' })
+  ])
+  expect(packageOperation).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      draft: expect.objectContaining({ markdown: 'Final text to export' })
+    })
+  )
+  await act(async () => saving.resolve(operation))
+  expect(submit.disabled).toBe(false)
+  await act(async () => submit.click())
+  expect(packageOperation).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'select' }))
 })
 
 it('keeps punctuation in clickable note mentions and honors an escaped @', async () => {

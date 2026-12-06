@@ -274,6 +274,8 @@
     "Could not remove the attachment. Try again.": "添付ファイルを削除できませんでした。もう一度お試しください。",
     "Upload files": "ファイルをアップロード",
     "Upload local file": "ローカルファイルをアップロード",
+    "Some folders were skipped. Check their names and the category limit.": "一部のフォルダーをスキップしました。フォルダー名とカテゴリ数の上限を確認してください。",
+    "This drop contains too many items. Choose a smaller folder or fewer files.": "ドロップした項目が多すぎます。より小さいフォルダーを選ぶか、ファイル数を減らしてください。",
     "Check the selected files and try again.": "選択したファイルを確認して、もう一度お試しください。",
     "Skipped {{name}} because it is already attached.": "{{name}} は添付済みのため、スキップしました。",
     "This file does not meet the Skill format requirements. Choose another file and try again.": "このファイルはスキルの形式要件を満たしていません。別のファイルを選んで再試行してください。",

@@ -422,6 +422,7 @@ const createDependencies = () => {
 type DataContentCommandKey = keyof typeof dataContentApplicationCommands
 const WRAPPED_COMMAND_KEYS = [
   'packageAttachmentExpand',
+  'packageAttachmentCancelDrop',
   'packageAttachmentList',
   'packageAttachmentRead',
   'packageAttachmentDelete',
@@ -609,6 +610,7 @@ describe('Data and content application commands', () => {
     })
     const project = { projectId: 'project-1' }
     const file = { ...project, sessionId: 'session-1', attachmentId: 'att_1' }
+    const removal = { ...file, expectedSha256: 'a'.repeat(64) }
     const stage = { ...file, targetSessionId: 'session-2' }
     const invokeAll = (
       caller: CallerContext,
@@ -622,7 +624,7 @@ describe('Data and content application commands', () => {
       return Promise.allSettled([
         dispatcher.invoke(dataContentApplicationCommands.packageAttachmentList, input(project)),
         dispatcher.invoke(dataContentApplicationCommands.packageAttachmentRead, input(file)),
-        dispatcher.invoke(dataContentApplicationCommands.packageAttachmentDelete, input(file)),
+        dispatcher.invoke(dataContentApplicationCommands.packageAttachmentDelete, input(removal)),
         dispatcher.invoke(
           dataContentApplicationCommands.packageAttachmentStageForChat,
           input(stage)
@@ -664,7 +666,7 @@ describe('Data and content application commands', () => {
     expect(deps.withDataRootWrite).toHaveBeenCalledTimes(8)
     expect(owner.list).toHaveBeenCalledWith(project)
     expect(owner.read).toHaveBeenCalledWith(file)
-    expect(owner.delete).toHaveBeenCalledWith(file)
+    expect(owner.delete).toHaveBeenCalledWith(removal)
     expect(owner.stageForChat).toHaveBeenCalledWith(stage)
   })
   it('publishes a path-free Film card and acquires only the matching scoped player for paired callers', async () => {
@@ -957,6 +959,7 @@ describe('Data and content application commands', () => {
         'research-video:cancel',
         'preview-resources:research-video-progress',
         'packageAttachments:expand-dropped-paths',
+        'packageAttachments:cancel-dropped-paths',
         'packageAttachments:list',
         'packageAttachments:read',
         'packageAttachments:delete',

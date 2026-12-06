@@ -277,6 +277,8 @@
     "Could not remove the attachment. Try again.": "Не удалось удалить вложение. Попробуйте снова.",
     "Upload files": "Загрузить файлы",
     "Upload local file": "Загрузить локальный файл",
+    "Some folders were skipped. Check their names and the category limit.": "Некоторые папки пропущены. Проверьте их названия и допустимое количество категорий.",
+    "This drop contains too many items. Choose a smaller folder or fewer files.": "Вы перетащили слишком много элементов. Выберите папку меньшего размера или меньше файлов.",
     "Check the selected files and try again.": "Проверьте выбранные файлы и повторите попытку.",
     "Skipped {{name}} because it is already attached.": "Ресурс {{name}} пропущен, так как он уже прикреплён.",
     "This file does not meet the Skill format requirements. Choose another file and try again.": "Файл не соответствует требованиям к формату навыка. Выберите другой файл и попробуйте снова.",

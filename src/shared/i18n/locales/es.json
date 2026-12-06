@@ -276,6 +276,8 @@
     "Could not remove the attachment. Try again.": "No se pudo eliminar el archivo adjunto. Vuelva a intentarlo.",
     "Upload files": "Subir archivos",
     "Upload local file": "Subir un archivo local",
+    "Some folders were skipped. Check their names and the category limit.": "Se omitieron algunas carpetas. Revise sus nombres y el límite de categorías.",
+    "This drop contains too many items. Choose a smaller folder or fewer files.": "La selección contiene demasiados elementos. Elija una carpeta más pequeña o menos archivos.",
     "Check the selected files and try again.": "Comprueba los archivos seleccionados y vuelve a intentarlo.",
     "Skipped {{name}} because it is already attached.": "Se omitió {{name}} porque ya está adjunto.",
     "This file does not meet the Skill format requirements. Choose another file and try again.": "Este archivo no cumple los requisitos de formato de las habilidades. Seleccione otro archivo y vuelva a intentarlo.",

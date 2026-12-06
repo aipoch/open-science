@@ -276,6 +276,8 @@
     "Could not remove the attachment. Try again.": "La pièce jointe n’a pas pu être supprimée. Réessayez.",
     "Upload files": "Téléverser des fichiers",
     "Upload local file": "Téléverser un fichier local",
+    "Some folders were skipped. Check their names and the category limit.": "Certains dossiers ont été ignorés. Vérifiez leurs noms et le nombre maximal de catégories.",
+    "This drop contains too many items. Choose a smaller folder or fewer files.": "La sélection contient trop d’éléments. Choisissez un dossier plus petit ou moins de fichiers.",
     "Check the selected files and try again.": "Vérifiez les fichiers sélectionnés et réessayez.",
     "Skipped {{name}} because it is already attached.": "{{name}} a été ignoré, car cette ressource est déjà jointe.",
     "This file does not meet the Skill format requirements. Choose another file and try again.": "Ce fichier ne respecte pas le format requis pour une compétence. Choisissez un autre fichier et réessayez.",

@@ -1,3 +1,4 @@
+import { PackageAttachmentResizeHandle } from '@/components/PackageAttachmentResizeHandle'
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, Files, Folder, Link2, Paperclip, Plug, ScrollText, Users } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -130,7 +131,6 @@ export function PackageAttachmentBanner({
   const listRef = useRef<HTMLDivElement>(null)
   const openRequest = useRef(0)
   const [unavailableReference, setUnavailableReference] = useState<string>()
-  const resizeDrag = useRef<{ pointerId: number; y: number; height: number }>(null)
   const sessionKey = JSON.stringify([projectId, sessionId])
   const [sizing, setSizing] = useState<ListSizing | undefined>(() => {
     const rememberedHeight = rememberedListHeights.get(sessionKey)
@@ -247,48 +247,15 @@ export function PackageAttachmentBanner({
       }
       listFooter={
         listSize.max > MIN_LIST_HEIGHT ? (
-          <div
-            role="separator"
-            tabIndex={0}
-            aria-label={t('Resize attachments panel')}
-            aria-orientation="horizontal"
-            aria-controls={listId}
-            aria-valuemin={Math.min(MIN_LIST_HEIGHT, listSize.height)}
-            aria-valuemax={listSize.max}
-            aria-valuenow={listSize.height}
-            className="group mx-auto grid h-5 w-24 cursor-ns-resize touch-none select-none place-items-center rounded-full focus-visible:keyboard-focus [@media(pointer:coarse)]:h-11"
-            onPointerDown={(event) => {
-              if (!event.isPrimary || event.button !== 0 || !listRef.current) return
-              event.currentTarget.setPointerCapture(event.pointerId)
-              resizeDrag.current = {
-                pointerId: event.pointerId,
-                y: event.clientY,
-                height: listRef.current.clientHeight
-              }
-            }}
-            onPointerMove={(event) => {
-              const drag = resizeDrag.current
-              if (drag?.pointerId === event.pointerId) {
-                resizeList(drag.height + event.clientY - drag.y)
-              }
-            }}
-            onLostPointerCapture={(event) => {
-              if (resizeDrag.current?.pointerId === event.pointerId) resizeDrag.current = null
-            }}
-            onKeyDown={(event) => {
-              if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
-              event.preventDefault()
-              resizeList(
-                (listRef.current?.clientHeight ?? listSize.height) +
-                  (event.key === 'ArrowDown' ? LIST_RESIZE_STEP : -LIST_RESIZE_STEP)
-              )
-            }}
-          >
-            <span
-              aria-hidden="true"
-              className="h-1 w-12 rounded-full bg-muted-foreground/40 group-hover:bg-muted-foreground group-focus-visible:bg-muted-foreground group-active:bg-foreground"
-            />
-          </div>
+          <PackageAttachmentResizeHandle
+            controls={listId}
+            min={Math.min(MIN_LIST_HEIGHT, listSize.height)}
+            max={listSize.max}
+            height={listSize.height}
+            step={LIST_RESIZE_STEP}
+            getHeight={() => listRef.current?.clientHeight ?? listSize.height}
+            onResize={resizeList}
+          />
         ) : undefined
       }
     />

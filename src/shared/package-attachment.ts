@@ -12,6 +12,7 @@ export const packageNotePageSchema = z
   .refine((page) => page.end > page.offset)
 export type PackageNotePage = z.infer<typeof packageNotePageSchema>
 export const PACKAGE_ATTACHMENT_LIMIT = 50
+export const PACKAGE_ATTACHMENT_CATEGORY_LIMIT = 50
 export const packageResourceKindSchema = z.enum(['skill', 'connector', 'specialist'])
 export const packageResourceSchema = z.strictObject({
   kind: packageResourceKindSchema,
@@ -96,16 +97,21 @@ export const isPackageAttachmentName = (name: string): boolean =>
   (packageAttachmentKey(name) !== 'attachment.md' || name === 'attachment.md')
 
 const categoryId = z.string().regex(/^cat_[a-zA-Z0-9-]+$/)
+const categoryName = z.string().refine(
+  (name) =>
+    name === name.trim() &&
+    [...name].length > 0 &&
+    [...name].length <= 64 &&
+    // eslint-disable-next-line no-control-regex
+    !/[\u0000-\u001f\u007f-\u009f]/u.test(name)
+)
+export const normalizePackageAttachmentCategoryName = (value: string): string | undefined => {
+  const result = categoryName.safeParse(value.trim())
+  return result.success ? result.data : undefined
+}
 const category = z.object({
   id: categoryId,
-  name: z.string().refine(
-    (name) =>
-      name === name.trim() &&
-      [...name].length > 0 &&
-      [...name].length <= 64 &&
-      // eslint-disable-next-line no-control-regex
-      !/[\u0000-\u001f\u007f-\u009f]/u.test(name)
-  ),
+  name: categoryName,
   createdAt: z.string().datetime({ offset: true })
 })
 const file = z.object({
@@ -131,7 +137,7 @@ export const packageAttachmentIndexSchema = z
     projectId: z.string().min(1),
     sessionId: z.string().min(1),
     revision: z.number().int().positive(),
-    categories: z.array(category).max(50),
+    categories: z.array(category).max(PACKAGE_ATTACHMENT_CATEGORY_LIMIT),
     files: z.array(file).max(2 * PACKAGE_ATTACHMENT_LIMIT),
     resourceReferences: z.array(packageResourceSchema).max(PACKAGE_ATTACHMENT_LIMIT).optional()
   })
@@ -166,7 +172,9 @@ export const hasPackageResources = (index: PackageAttachmentIndex): boolean =>
 // A file with both identifiers is an explicitly confirmed replacement.
 export const packageAttachmentDraftSchema = z.strictObject({
   baseRevision: z.number().int().nonnegative(),
-  categories: z.array(z.strictObject({ id: categoryId, name: category.shape.name })).max(50),
+  categories: z
+    .array(z.strictObject({ id: categoryId, name: categoryName }))
+    .max(PACKAGE_ATTACHMENT_CATEGORY_LIMIT),
   files: z
     .array(
       z
@@ -196,6 +204,20 @@ export const packageAttachmentDraftSchema = z.strictObject({
     .optional()
 })
 export type PackageAttachmentDraft = z.infer<typeof packageAttachmentDraftSchema>
+
+export const packageAttachmentDraftFromIndex = (
+  index: PackageAttachmentIndex | null | undefined
+): PackageAttachmentDraft => ({
+  baseRevision: index?.revision ?? 0,
+  categories: index?.categories.map(({ id, name }) => ({ id, name })) ?? [],
+  files:
+    index?.files.map(({ id, originalName, size, categoryId }) => ({
+      id,
+      originalName,
+      size,
+      categoryId
+    })) ?? []
+})
 
 function availablePackageAttachmentName(
   name: string,
@@ -358,6 +380,9 @@ export const packageAttachmentReadSchema = packageAttachmentReferenceSchema.exte
   offset: z.number().int().nonnegative().optional(),
   maxBytes: z.number().int().positive().optional()
 })
+export const packageAttachmentDeleteSchema = packageAttachmentReferenceSchema.extend({
+  expectedSha256: file.shape.sha256
+})
 export const packageAttachmentPreviewPath = (id: string, sha256: string): string =>
   `${id}:${sha256}`
 export function parsePackageAttachmentPreviewPath(path: string): {
@@ -381,7 +406,7 @@ export interface PackageAttachmentApi {
   read(
     request: z.infer<typeof packageAttachmentReadSchema>
   ): Promise<import('./artifacts').ArtifactPreviewResult>
-  delete(request: PackageAttachmentReference): Promise<void>
+  delete(request: z.infer<typeof packageAttachmentDeleteSchema>): Promise<void>
   stageForChat(
     request: z.infer<typeof packageAttachmentStageSchema>
   ): Promise<import('./uploads').UploadedAttachment>
@@ -389,4 +414,7 @@ export interface PackageAttachmentApi {
 export type PackageAttachmentDropResult = {
   files: { root: number; relative: string }[]
   skipped: number
+  limitReached?: true
 }
+export const PACKAGE_ATTACHMENT_DROP_VISIT_LIMIT = 2048
+export const PACKAGE_ATTACHMENT_DROP_DEPTH_LIMIT = 32

@@ -10,6 +10,7 @@ import {
   readFileWithinLimit,
   writeDurableJsonFile
 } from '@aipoch/durable-files'
+import { createLogger, errorLogFields } from '@aipoch/diagnostics/node'
 import {
   PACKAGE_ATTACHMENT_LIMIT,
   PACKAGE_NOTE_INLINE_BYTES,
@@ -126,16 +127,32 @@ export class PackageAttachmentStore {
     const index = await optional(readIndex(dir, 'attachment.json'))
     if (index && (index.projectId !== identity.projectId || index.sessionId !== identity.sessionId))
       throw new Error('Invalid package attachment owner.')
+    await this.pruneUnindexed(identity, dir, index)
+  }
+  private async pruneUnindexed(
+    identity: SessionPackageRequest,
+    dir: string,
+    index: PackageAttachmentIndex | undefined
+  ): Promise<void> {
     const keep = new Set([
       'attachment.json',
       '.session-package-owner',
       ...(index?.files.map((f) => packageAttachmentKey(f.name)) ?? [])
     ])
-    for (const name of await readdir(dir))
-      if (!keep.has(packageAttachmentKey(name)))
-        await rm(join(dir, name), { recursive: true, force: true })
-    await defaultFileDurability.syncDirectory(dir)
-    this.recovered.add(dir)
+    try {
+      for (const name of await readdir(dir))
+        if (!keep.has(packageAttachmentKey(name)))
+          await rm(join(dir, name), { recursive: true, force: true })
+      await defaultFileDurability.syncDirectory(dir)
+      this.recovered.add(dir)
+    } catch (error) {
+      // The index is authoritative. Recovery retries unindexed byte cleanup on the next access.
+      createLogger('session-package').warn('Package attachment cleanup deferred', {
+        projectId: identity.projectId,
+        sessionId: identity.sessionId,
+        ...errorLogFields(error)
+      })
+    }
   }
   async read(identity: SessionPackageRequest): Promise<PackageAttachmentIndex | null> {
     const dir = this.directory(identity)
@@ -183,7 +200,8 @@ export class PackageAttachmentStore {
   async remove(
     identity: SessionPackageRequest,
     id: string,
-    expectedRevision?: number
+    expectedRevision?: number,
+    expectedSha256?: string
   ): Promise<PackageAttachmentIndex> {
     const dir = this.directory(identity)
     return this.serial(dir, async () => {
@@ -192,8 +210,10 @@ export class PackageAttachmentStore {
       const index = await this.readCurrentIndex(identity, dir)
       if (expectedRevision !== undefined && expectedRevision !== index?.revision)
         throw new Error('Package attachments changed. Review the updated selection.')
-      if (!index?.files.some((file) => file.id === id))
-        throw new Error('Unknown package attachment.')
+      const file = index?.files.find((row) => row.id === id)
+      if (!index || !file) throw new Error('Unknown package attachment.')
+      if (expectedSha256 !== undefined && expectedSha256 !== file.sha256)
+        throw new Error('Package attachment changed. Select it again to review the latest version.')
       const next = {
         ...index,
         revision: index.revision + 1,
@@ -201,7 +221,7 @@ export class PackageAttachmentStore {
       }
       await writeDurableJsonFile(join(dir, 'attachment.json'), JSON.stringify(next))
       this.recovered.delete(dir)
-      await this.recover(identity, dir)
+      await this.pruneUnindexed(identity, dir, next)
       return next
     })
   }
