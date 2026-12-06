@@ -17,7 +17,7 @@ import { wsl2BuildDefines } from './scripts/wsl2-build-flags.mjs'
 // renderer visibility and the main-process runtime gate.
 export { resolveWsl2BashPreviewBuildEnabled } from './scripts/wsl2-build-flags.mjs'
 
-export default defineConfig(({ command }) => ({
+export default defineConfig(({ command, mode }) => ({
   main: {
     plugins: [
       nativeLocaleAssets(),
@@ -136,6 +136,10 @@ export default defineConfig(({ command }) => ({
       tailwindcss()
     ],
     build: {
+      minify:
+        mode === 'production' && process.platform === 'win32' && process.arch === 'x64'
+          ? true
+          : undefined,
       // Local npm packages resolve outside node_modules through their file: links.
       commonjsOptions: {
         include: [
