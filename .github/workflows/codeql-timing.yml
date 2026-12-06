@@ -25,7 +25,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
           persist-credentials: false
-      - uses: github/codeql-action/setup-codeql@33d7b85da1a04171e211befe2c739303b9a4c066 # v4
+      - uses: github/codeql-action/setup-codeql@915412ff23e8b7659517e607487dbeae018f2934 # v4
         id: setup
         with:
           tools: https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.4/codeql-bundle-linux64.tar.zst
