@@ -1540,6 +1540,7 @@
     "Download failed": "ダウンロードに失敗しました",
     "Download failed for {{name}}": "{{name}} のダウンロードに失敗しました",
     "Download failed. Try again": "ダウンロードに失敗しました。もう一度試してください",
+    "The selected files are too large to download as one archive.": "選択したファイルは、1 つのアーカイブとしてダウンロードするには大きすぎます。",
     "Download file to OS Downloads folder": "ファイルを OS のダウンロードフォルダーにダウンロードする",
     "Download manually": "手動でダウンロードする",
     "Download notebook": "Notebook をダウンロード",

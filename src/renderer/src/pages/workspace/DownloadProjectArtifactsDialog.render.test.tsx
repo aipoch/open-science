@@ -157,6 +157,36 @@ describe('DownloadProjectArtifactsDialog', () => {
     expect(Array.from(zip['uploads/dataset.csv'])).toEqual([42])
   })
 
+  it('explains a batch size limit instead of reporting every file as failed', async () => {
+    document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
+    document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'local')
+    vi.stubGlobal('showSaveFilePicker', async () => ({
+      createWritable: async () => new WritableStream({ abort: vi.fn() })
+    }))
+    Object.assign(window.api, {
+      previewResources: {
+        acquire: async ({ fileId }: { fileId: string }) => ({
+          id: fileId,
+          url: '/preview/' + fileId,
+          size: 1024 ** 3 + 1
+        }),
+        release: vi.fn().mockResolvedValue(undefined)
+      }
+    })
+    const onClose = vi.fn()
+    await renderDialog({ onClose })
+    await act(async () => {
+      confirmButton()?.click()
+    })
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain(
+        'The selected files are too large to download as one archive.'
+      )
+    )
+    expect(onClose).not.toHaveBeenCalled()
+    expect(saveProjectArtifacts).not.toHaveBeenCalled()
+  })
+
   it.each(['cancel', 'truncated'] as const)(
     'aborts the ZIP destination on %s and releases the lease',
     async (failure) => {

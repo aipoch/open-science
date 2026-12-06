@@ -1594,6 +1594,7 @@
     "Download failed": "Falló la descarga",
     "Download failed for {{name}}": "Error de descarga para {{name}}",
     "Download failed. Try again": "Falló la descarga. Inténtelo de nuevo",
+    "The selected files are too large to download as one archive.": "Los archivos seleccionados son demasiado grandes para descargarlos juntos como un archivo.",
     "Download file to OS Downloads folder": "Descargar archivo a la carpeta de descargas del sistema operativo",
     "Download manually": "Descargar manualmente",
     "Download notebook": "Descargar Notebook",

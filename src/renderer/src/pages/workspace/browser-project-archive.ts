@@ -1,10 +1,23 @@
 import type { ProjectFileItem } from '../../../../shared/project-files'
+import { WEB_MANAGED_FILE_SIZE_LIMIT_ERROR_NAME } from '../../../../shared/file-save'
 import {
   chooseDownloadStream,
   downloadBlob,
   WEB_BLOB_DOWNLOAD_MAX_BYTES,
   webManagedFileSizeLimitError
 } from '../../../web/download-destination'
+
+// A batch limit is not a per-file failure: reporting it as one would replace the real reason with
+// "N files failed" and still produce a misleading partial archive.
+export const PROJECT_EXPORT_LIMIT_ERROR_NAME = 'ProjectExportLimitError'
+const projectExportLimitError = (): Error =>
+  Object.assign(new Error('Project export limit exceeded.'), {
+    name: PROJECT_EXPORT_LIMIT_ERROR_NAME
+  })
+const isBatchLimitError = (error: unknown): boolean =>
+  error instanceof Error &&
+  (error.name === PROJECT_EXPORT_LIMIT_ERROR_NAME ||
+    error.name === WEB_MANAGED_FILE_SIZE_LIMIT_ERROR_NAME)
 
 // Match the generated/ and uploads/ directory layout of the desktop export.
 const claimEntry = (file: ProjectFileItem, names: Set<string>): string => {
@@ -75,7 +88,7 @@ export const downloadProjectArchive = async (
           totalBytes + resource.size > 2 * 1024 ** 3 ||
           names.size >= 5000
         )
-          throw new Error('Project export limit exceeded.')
+          throw projectExportLimitError()
         if (!writer && outputBytes + resource.size > WEB_BLOB_DOWNLOAD_MAX_BYTES)
           throw webManagedFileSizeLimitError()
         const readSignal = AbortSignal.any([signal, AbortSignal.timeout(300_000)])
@@ -101,8 +114,9 @@ export const downloadProjectArchive = async (
         await pending
         totalBytes += bytes
       } catch (error) {
-        // After a ZIP header is written a partial entry cannot be removed safely.
-        if (started || signal.aborted) throw error
+        // After a ZIP header is written a partial entry cannot be removed safely. Batch limits stop
+        // the transfer for the same reason: they apply to the whole archive, not to one file.
+        if (started || signal.aborted || isBatchLimitError(error)) throw error
         failed++
       } finally {
         if (resourceId)

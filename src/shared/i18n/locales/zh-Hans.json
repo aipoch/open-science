@@ -1632,6 +1632,7 @@
     "Download failed": "下载失败",
     "Download failed for {{name}}": "{{name}} 下载失败",
     "Download failed. Try again": "下载失败，请重试",
+    "The selected files are too large to download as one archive.": "所选文件过大，无法作为一个压缩包下载。",
     "Download file to OS Downloads folder": "将文件下载到系统下载文件夹",
     "Download manually": "手动下载",
     "Download notebook": "下载 Notebook",

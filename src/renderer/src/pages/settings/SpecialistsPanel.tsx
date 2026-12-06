@@ -1,4 +1,4 @@
-import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../shared/web-caller-location'
+import { isLocalWebSurface } from '@/lib/session-package-capabilities'
 import { useStickyResourceFilters } from './use-resource-selection'
 import { ResourceGroupHeader } from '../marketplace/ResourceCenterModeTabs'
 import { ResourceDetailHeader } from '../marketplace/ResourceDetailLayout'
@@ -337,8 +337,7 @@ const SpecialistsPanel = ({
   const [deletePreviewBusy, setDeletePreviewBusy] = useState(false)
   const deletePreviewInFlight = useRef(false)
   const [deleteError, setDeleteError] = useState<string | undefined>()
-  const isLocalWeb =
-    document.documentElement.getAttribute(WEB_CALLER_LOCATION_ATTRIBUTE) === 'local'
+  const isLocalWeb = isLocalWebSurface()
   const [templateSaving, setTemplateSaving] = useState(false)
   const [templateSaved, setTemplateSaved] = useState(false)
   const [templateSaveError, setTemplateSaveError] = useState<string | undefined>()

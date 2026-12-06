@@ -234,6 +234,7 @@ const ApplicationPresentationContent = ({
         </div>
         {isLocalWebSurface() && sessions.isHydrated && (
           <WebEventRecoveryDialog
+            deferInitialConnection
             active={events.webEventConnectionPhase !== 'live'}
             phase={events.webEventConnectionPhase}
           />

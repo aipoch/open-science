@@ -1560,6 +1560,7 @@
     "Download failed": "다운로드 실패",
     "Download failed for {{name}}": "{{name}} 다운로드 실패",
     "Download failed. Try again": "다운로드에 실패했습니다. 다시 시도하세요",
+    "The selected files are too large to download as one archive.": "선택한 파일이 하나의 압축 파일로 다운로드하기에는 너무 큽니다.",
     "Download file to OS Downloads folder": "파일을 OS 다운로드 폴더로 다운로드하세요.",
     "Download manually": "수동으로 다운로드",
     "Download notebook": "Notebook 다운로드",

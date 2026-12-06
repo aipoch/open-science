@@ -427,7 +427,6 @@ const ELECTRON_ONLY_CALLABLE_PATHS = [
   'sessions.cancelDiagnostics',
   'sessions.exportDiagnostics',
   'sessions.inspectDiagnostics',
-  'sessions.exportConversation',
   'sessions.openRecoveryFolder',
   'uploads.stageLocalFile'
 ] as const

@@ -1593,6 +1593,7 @@
     "Download failed": "Le téléchargement a échoué",
     "Download failed for {{name}}": "Échec du téléchargement pour {{name}}",
     "Download failed. Try again": "Le téléchargement a échoué. Réessayez",
+    "The selected files are too large to download as one archive.": "Les fichiers sélectionnés sont trop volumineux pour être téléchargés ensemble dans une archive.",
     "Download file to OS Downloads folder": "Télécharger le fichier dans le dossier Téléchargements du système d'exploitation",
     "Download manually": "Télécharger manuellement",
     "Download notebook": "Télécharger Notebook",

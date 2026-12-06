@@ -1591,6 +1591,7 @@
     "Download failed": "Скачать не удалось",
     "Download failed for {{name}}": "Скачать не удалось для {{name}}",
     "Download failed. Try again": "Скачать не удалось. Попробуйте снова",
+    "The selected files are too large to download as one archive.": "Выбранные файлы слишком велики для загрузки одним архивом.",
     "Download file to OS Downloads folder": "Скачать файл в папку Downloads операционной системы",
     "Download manually": "Скачать вручную",
     "Download notebook": "Скачать Notebook",

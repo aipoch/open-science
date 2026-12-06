@@ -20,7 +20,7 @@ import { formatBytes } from '../../../../shared/update'
 import type { ProjectFileItem } from '../../../../shared/project-files'
 import { listAllProjectFiles } from './project-artifact-download-data'
 import { WEB_MANAGED_FILE_SIZE_LIMIT_ERROR_NAME } from '../../../../shared/file-save'
-import { downloadProjectArchive } from './browser-project-archive'
+import { downloadProjectArchive, PROJECT_EXPORT_LIMIT_ERROR_NAME } from './browser-project-archive'
 import { isLocalWebArtifactDownload } from './browser-artifact-download'
 
 type DownloadProjectArtifactsDialogProps = {
@@ -234,7 +234,9 @@ const DownloadProjectArtifactsDialog = ({
         message: browserSignal
           ? error instanceof Error && error.name === WEB_MANAGED_FILE_SIZE_LIMIT_ERROR_NAME
             ? t('File too large')
-            : t('Download failed. Try again')
+            : error instanceof Error && error.name === PROJECT_EXPORT_LIMIT_ERROR_NAME
+              ? t('The selected files are too large to download as one archive.')
+              : t('Download failed. Try again')
           : getErrorMessage(error)
       })
     } finally {

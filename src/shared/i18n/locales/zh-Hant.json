@@ -1632,6 +1632,7 @@
     "Download failed": "下載失敗",
     "Download failed for {{name}}": "{{name}} 下載失敗",
     "Download failed. Try again": "下載失敗，請重試",
+    "The selected files are too large to download as one archive.": "所選檔案過大，無法作為一個壓縮檔下載。",
     "Download file to OS Downloads folder": "將檔案下載到系統下載資料夾",
     "Download manually": "手動下載",
     "Download notebook": "下載 Notebook",

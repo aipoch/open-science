@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { strFromU8, unzipSync } from 'fflate'
 import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../shared/web-caller-location'
+import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../../shared/web-event-connection'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { fireEvent } from '@testing-library/react'
@@ -841,6 +842,7 @@ describe('SpecialistsPanel', () => {
   })
 
   it('downloads a local Web contribution template with the host version and portable instructions', async () => {
+    document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
     document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'local')
     const saveBlobFile = vi.fn().mockResolvedValue({ saved: true })
     Object.assign(window.api, {
@@ -864,6 +866,7 @@ describe('SpecialistsPanel', () => {
       expect(JSON.parse(strFromU8(zip['specialist.json'])).name).toBe('')
       expect(zip['README.txt'].byteLength).toBeGreaterThan(0)
     } finally {
+      document.documentElement.removeAttribute(WEB_EVENT_SURFACE_ATTRIBUTE)
       document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE)
       vi.unstubAllGlobals()
     }

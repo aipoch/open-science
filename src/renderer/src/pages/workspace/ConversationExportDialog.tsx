@@ -13,6 +13,7 @@ import {
 } from '@/components/ui/dialog-chrome'
 import { useRetainedDialogValue } from '@/components/ui/use-retained-dialog-value'
 import { isDesktopRenderer } from '@/lib/interface-scale'
+import { downloadBlob } from '../../../web/download-destination'
 import { useDateTimeFormat } from '@/hooks/useDateTimeFormat'
 import { cn } from '@/lib/utils'
 import { flushSessionPersistence } from '@/lib/session-persistence/session-persistence'
@@ -139,12 +140,7 @@ const ConversationExportDialogContent = ({
       })
       if (result.saved && result.download) {
         if (result.format === 'markdown') {
-          const url = URL.createObjectURL(new Blob([result.content], { type: 'text/markdown' }))
-          const anchor = document.createElement('a')
-          anchor.href = url
-          anchor.download = result.fileName
-          anchor.click()
-          window.setTimeout(() => URL.revokeObjectURL(url), 0)
+          downloadBlob(new Blob([result.content], { type: 'text/markdown' }), result.fileName)
         } else if (printWindow && !printWindow.closed) {
           printWindow.document.open()
           printWindow.addEventListener('load', () => printWindow.print(), { once: true })
