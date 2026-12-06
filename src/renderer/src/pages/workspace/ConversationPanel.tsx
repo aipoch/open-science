@@ -189,8 +189,8 @@ import { isDesktopRenderer } from '@/lib/interface-scale'
 import { ComposerDictation } from './dictation/ComposerDictation'
 import type { DictationTarget } from './dictation/draft-delivery'
 import { isComposerDraftDeleted } from './composer-draft-storage'
-import { ComposerEditor, type DictationInsertion } from './composer/ComposerEditor'
-import type { ComposerEditorHandle } from './composer/ComposerEditor'
+import { ComposerEditor } from './composer/ComposerEditor'
+import type { ComposerEditorHandle, DictationInsertion } from './composer/ComposerEditor'
 import {
   appendArtifactMention,
   docFromTemplate,
