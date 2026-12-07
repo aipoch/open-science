@@ -41,3 +41,39 @@ test('storage rejection preserves input and adoption can retry at a narrow viewp
     true
   )
 })
+
+test('clearing Notebook caches refreshes disk usage even with a scan in progress', async ({
+  page
+}) => {
+  await page.goto('/storage-recovery.html?notebook-cache')
+  await expect(page.getByText('5.1 KB on disk', { exact: true })).toBeVisible()
+  await page.evaluate(async () => {
+    const before = await window.api.storage.getInfo()
+    const after = {
+      ...before,
+      usage: {
+        ...before.usage,
+        totalBytes: 1000,
+        categories: before.usage.categories.filter((c) => c.key !== 'runtime')
+      }
+    }
+    window.api.storage.getInfo = () => {
+      window.api.storage.getInfo = async () => after
+      return new Promise((resolve) => {
+        window.addEventListener('finish-storage-scan', () => resolve(before), { once: true })
+      })
+    }
+    window.api.storage.clearNotebookCache = async () => ({
+      ok: true,
+      removedBytes: 4096,
+      retainedEntries: 0
+    })
+  })
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await page.getByRole('button', { name: 'Clear Notebook caches', exact: true }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Clear', exact: true }).click()
+  await expect(page.getByText('Notebook caches cleared. 4.1 KB freed.')).toBeVisible()
+  await expect(page.locator('[role="alertdialog"]')).toHaveCount(0)
+  await page.evaluate(() => window.dispatchEvent(new Event('finish-storage-scan')))
+  await expect(page.getByText('1.0 KB on disk', { exact: true })).toBeVisible()
+})

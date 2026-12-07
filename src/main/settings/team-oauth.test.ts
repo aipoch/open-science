@@ -109,39 +109,43 @@ describe('Team loopback callback host', () => {
 })
 
 describe('Team OAuth controller', () => {
-  it('opens the system browser and exchanges the callback code with the PKCE verifier', async () => {
-    const { api, registered } = createApi()
-    const credentials = createCredentials()
-    const openExternal = vi.fn(async () => undefined)
-    const controller = new TeamOAuthController({
-      api: api as unknown as TeamApi,
-      credentials: credentials as unknown as TeamCredentialStore,
-      openExternal
-    })
+  it.each([true, false])(
+    'exchanges the callback code with PKCE (open system browser: %s)',
+    async (openBrowser) => {
+      const { api, registered } = createApi()
+      const credentials = createCredentials()
+      const openExternal = vi.fn(async () => undefined)
+      const controller = new TeamOAuthController({
+        api: api as unknown as TeamApi,
+        credentials: credentials as unknown as TeamCredentialStore,
+        openExternal
+      })
 
-    const challenge = await controller.beginLogin(SERVER)
-    expect(challenge.authorizationUrl).toBe(`${SERVER}/oauth/authorize?request_id=req_1`)
-    expect(openExternal).toHaveBeenCalledWith(`${SERVER}/oauth/authorize?request_id=req_1`)
+      const challenge = await controller.beginLogin(SERVER, openBrowser)
+      expect(challenge.authorizationUrl).toBe(`${SERVER}/oauth/authorize?request_id=req_1`)
+      if (openBrowser) expect(openExternal).toHaveBeenCalledWith(challenge.authorizationUrl)
+      else expect(openExternal).not.toHaveBeenCalled()
 
-    const attempt = registered()!
-    const redirectUri = String(attempt.redirectUri)
-    const state = String(attempt.state)
-    const waiting = controller.waitForLogin()
-    await fetch(`${redirectUri}?code=code_1&state=${state}`)
-    const session = await waiting
+      const attempt = registered()!
+      const redirectUri = String(attempt.redirectUri)
+      const state = String(attempt.state)
+      const waiting = controller.waitForLogin()
+      await fetch(`${redirectUri}?code=code_1&state=${state}`)
+      const session = await waiting
 
-    expect(session).toMatchObject({ accessToken: 'at_1', refreshToken: 'rt_1' })
-    expect(credentials.saveSession).toHaveBeenCalledTimes(1)
-    const exchange = api.exchangeCode.mock.calls[0]![0] as unknown as {
-      codeVerifier: string
-      redirectUri: string
+      expect(session).toMatchObject({ accessToken: 'at_1', refreshToken: 'rt_1' })
+      expect(credentials.saveSession).toHaveBeenCalledTimes(1)
+      const exchange = api.exchangeCode.mock.calls[0]![0] as unknown as {
+        codeVerifier: string
+        redirectUri: string
+      }
+      expect(exchange.redirectUri).toBe(redirectUri)
+      const challengeFromVerifier = createHash('sha256')
+        .update(exchange.codeVerifier)
+        .digest('base64url')
+      expect(attempt.codeChallenge).toBe(challengeFromVerifier)
     }
-    expect(exchange.redirectUri).toBe(redirectUri)
-    const challengeFromVerifier = createHash('sha256')
-      .update(exchange.codeVerifier)
-      .digest('base64url')
-    expect(attempt.codeChallenge).toBe(challengeFromVerifier)
-  })
+  )
 
   it('accepts a browser callback that arrives before openExternal returns', async () => {
     const { api, registered } = createApi()

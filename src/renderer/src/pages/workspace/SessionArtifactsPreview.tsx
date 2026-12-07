@@ -1,3 +1,4 @@
+import { canDownloadArtifacts } from './browser-artifact-download'
 import {
   Download,
   LayoutGrid,
@@ -120,8 +121,7 @@ const SessionArtifactsPreview = ({
     workbench.openPanel()
   }
 
-  const canDownloadAll =
-    typeof window.api?.saveSessionArtifacts === 'function' && Boolean(session) && files.length > 0
+  const canDownloadAll = canDownloadArtifacts('session') && Boolean(session) && files.length > 0
   const canBrowse = Boolean(projectId)
 
   if (!canBrowse) {

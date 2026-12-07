@@ -45,6 +45,7 @@
     "src/main/literature/pdf-structure/reader.ts",
     "src/main/literature/pdf-structure/source-metadata.test.ts",
     "src/main/literature/pdf-structure/source.ts",
+    "src/main/literature/pdf-structure/staging.ts",
     "src/main/literature/pdf-structure/worker-result.test.ts",
     "src/main/literature/response-page.ts",
     "src/main/literature/scale-regressions.test.ts",

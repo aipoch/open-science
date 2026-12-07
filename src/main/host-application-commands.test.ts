@@ -214,6 +214,11 @@ const createDependencies = (): HostApplicationCommandDependencies => ({
     migrate: vi.fn(async () => ({ ok: true as const, cleanupPending: false })),
     setDataRootAndRelaunch: vi.fn(async () => ({ ok: true as const })),
     cancelMigrate: vi.fn(() => undefined),
+    clearNotebookCache: vi.fn(async () => ({
+      ok: true as const,
+      removedBytes: 0,
+      retainedEntries: 0
+    })),
     commitAndRelaunch: vi.fn(async () => ({ ok: true as const, cleanupPending: false })),
     discardMigratedCopy: vi.fn(async () => ({ ok: true as const })),
     dismissLegacyMovePrompt: vi.fn(async () => undefined)
@@ -305,7 +310,7 @@ describe('Host application commands', () => {
       .find(({ capability }) => capability === 'notifications')!
       .channels.push('notifications:get-desktop-availability', 'notifications:send-test')
     for (const group of expected) group.channels.sort()
-    expect(expected.flatMap(({ channels }) => channels)).toHaveLength(91)
+    expect(expected.flatMap(({ channels }) => channels)).toHaveLength(92)
     expect(
       hostApplicationCommandGroups.map(({ name, commands }) => ({
         capability: name,
@@ -321,7 +326,7 @@ describe('Host application commands', () => {
       {} as HostApplicationCommandDependencies
     )
 
-    expect(router.dispatcher.commandNames()).toHaveLength(91)
+    expect(router.dispatcher.commandNames()).toHaveLength(92)
     installation.uninstall()
     expect(router.dispatcher.commandNames()).toEqual([])
   })
@@ -467,6 +472,10 @@ describe('Host application commands', () => {
       invocation([flushResponse])
     )
     await router.dispatcher.invoke(hostApplicationCommands.storage.cancelMigrate, invocation([]))
+    await router.dispatcher.invoke(
+      hostApplicationCommands.storage.clearNotebookCache,
+      invocation([])
+    )
     await router.dispatcher.invoke(
       hostApplicationCommands.storage.commitAndRelaunch,
       invocation([parent])
@@ -725,7 +734,7 @@ describe('Host application commands', () => {
         .filter((channel): channel is string => channel !== null)
     )
 
-    expect(localOnlyChannels).toHaveLength(35)
+    expect(localOnlyChannels).toHaveLength(36)
     for (const channel of localOnlyChannels) {
       await expect(
         router.dispatcher.invoke(
@@ -739,6 +748,35 @@ describe('Host application commands', () => {
     expect(
       ownerMethods.filter(vi.isMockFunction).every((method) => method.mock.calls.length === 0)
     ).toBe(true)
+  })
+
+  it('validates Notebook cache clearing arguments and typed refusals at the command boundary', async () => {
+    const dependencies = createDependencies()
+    vi.mocked(dependencies.storage.clearNotebookCache).mockResolvedValueOnce({
+      ok: false,
+      reason: 'notebook-active'
+    } as never)
+    const router = createApplicationCommandRouter()
+    registerHostApplicationCommands(router.registrar, dependencies)
+
+    await expect(
+      router.dispatcher.invoke(hostApplicationCommands.storage.clearNotebookCache, invocation([]))
+    ).resolves.toEqual({ ok: false, reason: 'notebook-active' })
+    await expect(
+      router.dispatcher.invoke(
+        hostApplicationCommands.storage.clearNotebookCache,
+        invocation(['/outside'] as never)
+      )
+    ).rejects.toThrow()
+    vi.mocked(dependencies.storage.clearNotebookCache).mockResolvedValueOnce({
+      ok: true,
+      removedBytes: -1,
+      retainedEntries: 0
+    } as never)
+    await expect(
+      router.dispatcher.invoke(hostApplicationCommands.storage.clearNotebookCache, invocation([]))
+    ).rejects.toThrow()
+    expect(dependencies.storage.clearNotebookCache).toHaveBeenCalledTimes(2)
   })
 
   it('rejects every logs command from a remote Web caller before entering the owner', async () => {
@@ -1052,21 +1090,36 @@ describe('Host application commands', () => {
   })
 })
 
-it('requires desktop authority for completion handoff and forwards the unchanged scoped request', async () => {
+it('limits session handoff history and actions to local humans and keeps retry internals off Web', async () => {
   const dependencies = createDependencies()
+  const record = { envelope: { value: 'private tool output' } }
+  dependencies.completionHandoff.retry = vi.fn(async () => record)
   const router = createApplicationCommandRouter()
   registerHostApplicationCommands(router.registrar, dependencies)
+  const { retry, cancel, getEvents } = hostApplicationCommands.completionHandoff
   const request = { id: 'handoff', sessionId: 'session' }
-  const channels = hostApplicationCommands.completionHandoff
-  for (const command of [channels.retry, channels.cancel]) {
+  for (const context of [
+    createWebCallerContext('remote', { location: 'remote' }),
+    createWebCallerContext('automated', { actionOrigin: 'automation' })
+  ]) {
     await expect(
-      router.dispatcher.invoke(command, invocation([request], createWebCallerContext('web')))
-    ).rejects.toThrow('desktop app')
-    await router.dispatcher.invoke(command, invocation([request]))
+      router.dispatcher.invoke(getEvents, invocation(['session'], context))
+    ).rejects.toThrow('local human')
+    for (const command of [retry, cancel]) {
+      await expect(
+        router.dispatcher.invoke(command, invocation([request], context))
+      ).rejects.toThrow('local human')
+    }
   }
+  const local = createWebCallerContext('local')
+  await expect(
+    router.dispatcher.invoke(retry, invocation([request], local))
+  ).resolves.toBeUndefined()
+  await router.dispatcher.invoke(cancel, invocation([request], local))
+  await router.dispatcher.invoke(getEvents, invocation(['session'], local))
   expect(dependencies.completionHandoff.retry).toHaveBeenCalledExactlyOnceWith(request)
   expect(dependencies.completionHandoff.cancel).toHaveBeenCalledExactlyOnceWith(request)
-  await router.dispatcher.invoke(channels.getEvents, invocation(['session']))
   expect(dependencies.completionHandoff.getEvents).toHaveBeenCalledExactlyOnceWith('session')
+  await expect(router.dispatcher.invoke(retry, invocation([request]))).resolves.toBe(record)
   router.dispose()
 })

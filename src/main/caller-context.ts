@@ -96,6 +96,21 @@ const canSatisfyHumanApproval = (context: CallerContext): boolean =>
   context.principalKind === 'human' &&
   context.actionOrigin === 'human'
 
+export const requireLocalCaller = (context: CallerContext, channel: string): void => {
+  if (context.location !== 'local') {
+    throw new Error(`Channel only available from the local app: ${channel}`)
+  }
+}
+
+export const requireLocalHumanCaller = (callerContext: CallerContext): void => {
+  if (
+    (callerContext.surface !== 'web' && callerContext.surface !== 'electron') ||
+    callerContext.location !== 'local' ||
+    !canSatisfyHumanApproval(callerContext)
+  )
+    throw new Error('This action requires a local human caller.')
+}
+
 const canRelayTaskInteraction = (context: CallerContext): boolean =>
   context.surface === 'task' &&
   context.location === 'local' &&

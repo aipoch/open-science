@@ -2931,11 +2931,12 @@ describe('Data and content application commands', () => {
     await expect(
       router.dispatcher.invoke(
         dataContentApplicationCommands.sessionExportConversation,
-        invocation([
-          { projectId: 'project-1', sessionId: 'session-1', format: 'markdown' }
-        ] as const)
+        invocation(
+          [{ projectId: 'project-1', sessionId: 'session-1', format: 'markdown' }] as const,
+          remoteCaller
+        )
       )
-    ).rejects.toThrow('Channel only available from the Electron app: sessions:export-conversation')
+    ).rejects.toThrow('Channel only available from the local app: sessions:export-conversation')
     await expect(
       router.dispatcher.invoke(
         dataContentApplicationCommands.uploadStageLocalPath,

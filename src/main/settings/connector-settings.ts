@@ -8,7 +8,6 @@ import type {
   CreateDeviceCredentialRequest,
   CreateDeviceCredentialResult,
   DeviceCredentialsSnapshot,
-  ConnectorTemplateExportPreview,
   ConnectorTemplatePreview,
   ConnectorsSnapshot,
   ConnectorView,
@@ -68,6 +67,7 @@ import {
 } from './device-credentials'
 import {
   buildConnectorTemplateExport,
+  type ConnectorTemplateExport,
   hasEmbeddedConnectorCredentials,
   parseConnectorTemplate
 } from './connector-template'
@@ -492,10 +492,7 @@ class ConnectorSettingsModule {
     return this.listDeviceCredentials()
   }
 
-  async buildCustomServerTemplateExport(id: string): Promise<{
-    preview: ConnectorTemplateExportPreview
-    contents?: string
-  }> {
+  async buildCustomServerTemplateExport(id: string): Promise<ConnectorTemplateExport> {
     const server = (await this.repository.getSettings()).connectors?.customMcpServers?.find(
       (candidate) => candidate.id === id
     )

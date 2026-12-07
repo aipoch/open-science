@@ -111,7 +111,9 @@
     "src/main/database/migrations/0059-session-history.ts",
     "src/main/database/image-generation-usage.test.ts",
     "src/main/database/migrations/0060-image-models.ts",
-    "src/main/database/image-task-provenance.test.ts"
+    "src/main/database/image-task-provenance.test.ts",
+    "src/main/database/storage-maintenance.ts",
+    "src/main/database/storage-maintenance.test.ts"
   ],
   "interfacePaths": [
     "src/main/database/database-startup-ipc.ts",
@@ -121,7 +123,8 @@
     "src/main/database/migration-sql-executor.ts",
     "src/main/database/migrations/0047-session-replay.ts",
     "test/fixtures/application-database.ts",
-    "src/main/database/migrated-database.test-support.ts"
+    "src/main/database/migrated-database.test-support.ts",
+    "src/main/database/storage-maintenance.ts"
   ],
   "consumerModules": [],
   "testFiles": {
@@ -165,7 +168,8 @@
       "src/main/database/slurm-job-reliability-migration.test.ts",
       "src/main/database/session-history-migration.test.ts",
       "src/main/database/image-generation-usage.test.ts",
-      "src/main/database/image-task-provenance.test.ts"
+      "src/main/database/image-task-provenance.test.ts",
+      "src/main/database/storage-maintenance.test.ts"
     ],
     "contract": [
       "src/preload/index.test.ts",

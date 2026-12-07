@@ -372,12 +372,16 @@ describe('Notebook application commands', () => {
     ] as const
 
     for (const [command, args, method] of cases) {
+      const request =
+        method === 'exportIpynb' || method === 'exportIpynbAll'
+          ? { ...args[0], browserDownload: true }
+          : args[0]
       await expect(
         router.dispatcher.invoke(command as never, invocation(args) as never)
-      ).resolves.toEqual({ method, request: args[0] })
+      ).resolves.toEqual({ method, request })
       expect(
         (workflows as unknown as Record<string, ReturnType<typeof vi.fn>>)[method]
-      ).toHaveBeenCalledWith(args[0])
+      ).toHaveBeenCalledWith(request)
     }
 
     const previewRequest = { path: 'notebook-input:key', maxBytes: 1024 }

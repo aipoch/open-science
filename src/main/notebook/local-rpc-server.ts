@@ -2244,7 +2244,7 @@ class NotebookLocalRpcServer {
   async prepareNotebookTurnInputs(
     request: RegisterNotebookTurnInputsRequest
   ): Promise<PreparedNotebookTurnInputs> {
-    if (!this.inputRegistry) return { inputs: [], commit: () => {} }
+    if (!this.inputRegistry) return { inputs: [], commit: () => {}, discard: async () => {} }
     if (!this.inputRegistry.prepareTurn) {
       throw new Error('Notebook input preparation is unavailable.')
     }

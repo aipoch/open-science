@@ -159,18 +159,24 @@ describe('artifact reproducibility IPC', () => {
         { ...request, receiptChecksum: 'a'.repeat(64), suggestedName: 'result.csv' } as never
       )
     ).resolves.toEqual({ saved: true })
-    expect(exportReceipt).toHaveBeenCalledWith('17', {
-      ...request,
-      receiptChecksum: 'a'.repeat(64),
-      suggestedName: 'result.csv'
-    })
+    expect(exportReceipt).toHaveBeenCalledWith(
+      '17',
+      {
+        ...request,
+        receiptChecksum: 'a'.repeat(64),
+        suggestedName: 'result.csv'
+      },
+      { browserDownload: false }
+    )
     await expect(
       handlers.get('artifacts:export-environment-lock')?.(
         { sender } as never,
         environmentLockRequest as never
       )
     ).resolves.toEqual({ saved: true })
-    expect(exportEnvironmentLock).toHaveBeenCalledWith('17', environmentLockRequest)
+    expect(exportEnvironmentLock).toHaveBeenCalledWith('17', environmentLockRequest, {
+      browserDownload: false
+    })
     await handlers.get('artifacts:describe-environment-lock')?.(
       { sender } as never,
       environmentLockRequest as never
@@ -185,7 +191,13 @@ describe('artifact reproducibility IPC', () => {
       { sender } as never,
       { projectId: 'project-1' } as never
     )
-    expect(importEnvironmentLock).toHaveBeenCalledWith('17', { projectId: 'project-1' })
+    expect(importEnvironmentLock).toHaveBeenCalledWith(
+      '17',
+      { projectId: 'project-1' },
+      {
+        browserUpload: false
+      }
+    )
     await expect(
       handlers.get('artifacts:get-reproducibility-check-log')?.(
         { sender } as never,

@@ -64,11 +64,32 @@ beforeEach(async () => {
 afterEach(() => {
   act(() => root.unmount())
   container.remove()
+  document.documentElement.removeAttribute('data-open-science-web-events')
+  document.documentElement.removeAttribute('data-open-science-web-caller-location')
   delete (window as unknown as { api?: unknown }).api
   vi.unstubAllGlobals()
 })
 
 describe('Team settings panel', () => {
+  it.each(['local', 'remote'])(
+    'limits team actions to local callers on %s Web',
+    async (location) => {
+      document.documentElement.setAttribute('data-open-science-web-events', 'true')
+      document.documentElement.setAttribute('data-open-science-web-caller-location', location)
+      await renderPanel({ state: 'signedOut', serverUrl: 'https://lab.example.com' })
+      if (location === 'remote') {
+        expect(container.querySelector('input')).toBeNull()
+        expect(container.querySelector('button')).toBeNull()
+      } else {
+        expect(container.querySelector('input')?.value).toBe('https://lab.example.com')
+        expect(buttonWithText('Sign in with browser')?.disabled).toBe(false)
+        await click('Test connection')
+        expect(settingsApi.labCheck).toHaveBeenCalledWith({ serverUrl: 'https://lab.example.com' })
+      }
+      expect(settingsApi.labBeginLogin).not.toHaveBeenCalled()
+    }
+  )
+
   it('renders the unconfigured state without calling the API', async () => {
     await renderPanel({ state: 'unconfigured' })
 
@@ -78,30 +99,39 @@ describe('Team settings panel', () => {
     for (const method of Object.values(settingsApi)) expect(method).not.toHaveBeenCalled()
   })
 
-  it('starts sign-in and waits for the browser callback', async () => {
-    let resolveWait: ((view: TeamView) => void) | undefined
-    settingsApi.labWaitLogin.mockImplementation(
-      () =>
-        new Promise<TeamView>((resolve) => {
-          resolveWait = resolve
-        })
-    )
-    await renderPanel({ state: 'signedOut', serverUrl: 'https://lab.example.com' })
+  it.each(['desktop', 'web'])(
+    'starts sign-in on %s and waits for the browser callback',
+    async (surface) => {
+      if (surface === 'web') {
+        document.documentElement.setAttribute('data-open-science-web-events', 'true')
+        document.documentElement.setAttribute('data-open-science-web-caller-location', 'local')
+      }
+      let resolveWait: ((view: TeamView) => void) | undefined
+      settingsApi.labWaitLogin.mockImplementation(
+        () =>
+          new Promise<TeamView>((resolve) => {
+            resolveWait = resolve
+          })
+      )
+      await renderPanel({ state: 'signedOut', serverUrl: 'https://lab.example.com' })
 
-    expect(container.textContent).toContain('Not signed in')
-    await click('Sign in with browser')
+      expect(container.textContent).toContain('Not signed in')
+      await click('Sign in with browser')
 
-    expect(settingsApi.labBeginLogin).toHaveBeenCalledTimes(1)
-    expect(settingsApi.labWaitLogin).toHaveBeenCalledTimes(1)
-    expect(container.textContent).toContain('Waiting for browser confirmation…')
-    expect(container.textContent).toContain('Open the sign-in page again')
-    const link = container.querySelector('a')
-    expect(link?.getAttribute('href')).toBe('https://lab.example.com/sign-in')
-    expect(link?.getAttribute('target')).toBe('_blank')
-    expect(link?.getAttribute('rel')).toBe('noreferrer')
+      expect(settingsApi.labBeginLogin).toHaveBeenCalledTimes(1)
+      expect(settingsApi.labWaitLogin).toHaveBeenCalledTimes(1)
+      expect(container.textContent).toContain('Waiting for browser confirmation…')
+      expect(container.querySelector('a')?.textContent).toBe(
+        surface === 'web' ? 'Open the sign-in page' : 'Open the sign-in page again'
+      )
+      const link = container.querySelector('a')
+      expect(link?.getAttribute('href')).toBe('https://lab.example.com/sign-in')
+      expect(link?.getAttribute('target')).toBe('_blank')
+      expect(link?.getAttribute('rel')).toBe('noreferrer')
 
-    await act(async () => resolveWait?.({ state: 'authenticated' }))
-  })
+      await act(async () => resolveWait?.({ state: 'authenticated' }))
+    }
+  )
 
   it('shows the signed-in account, device, and models', async () => {
     await renderPanel({
@@ -324,6 +354,12 @@ describe('Team settings panel', () => {
     await click('Cancel sign-in')
     expect(settingsApi.labCancelLogin).toHaveBeenCalledTimes(1)
     expect(document.activeElement).toBe(buttonWithText('Sign in with browser'))
+  })
+
+  it('keeps another tab’s pending sign-in when the observing panel closes', async () => {
+    await renderPanel({ state: 'signingIn', serverUrl: 'https://lab.example.com' })
+    await act(async () => root.render(null))
+    expect(settingsApi.labCancelLogin).not.toHaveBeenCalled()
   })
 
   it('never opens a blocking alert or dialog', async () => {

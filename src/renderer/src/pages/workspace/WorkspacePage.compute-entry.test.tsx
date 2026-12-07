@@ -261,7 +261,10 @@ describe('WorkspacePage Compute entry with Web capabilities', () => {
     if (surface === 'Electron') {
       window.api.backgroundResultDelivery = { getProjectActivity: vi.fn() } as never
     }
-    if (surface === 'Web') expect(window.api.backgroundResultDelivery).toBeUndefined()
+    if (surface === 'Web') {
+      expect(window.api.backgroundResultDelivery?.getProjectActivity).toBeUndefined()
+      expect(typeof window.api.backgroundResultDelivery?.onChanged).toBe('function')
+    }
     expect(typeof window.api.notebook.getProjectActivity).toBe('function')
     expect(typeof window.api.notebook.onChanged).toBe('function')
     expect(typeof window.api.compute.jobsList).toBe('function')

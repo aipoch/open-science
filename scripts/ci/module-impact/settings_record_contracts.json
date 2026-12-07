@@ -9,7 +9,8 @@
     "src/main/settings/document-shape.ts",
     "src/main/settings/provider-validation-state.ts",
     "src/main/settings/types.ts",
-    "src/shared/model-protocol-storage.ts"
+    "src/shared/model-protocol-storage.ts",
+    "src/shared/connector-template.ts"
   ],
   "interfacePaths": [
     "src/main/settings/connector-template.ts",
@@ -20,7 +21,8 @@
     "src/main/settings/document-shape.ts",
     "src/main/settings/provider-validation-state.ts",
     "src/main/settings/types.ts",
-    "src/shared/model-protocol-storage.ts"
+    "src/shared/model-protocol-storage.ts",
+    "src/shared/connector-template.ts"
   ],
   "testFiles": {
     "owner": ["src/main/settings/connector-template.test.ts"],
@@ -796,7 +798,8 @@
       "src/shared/renderer-surface-matrix.test.ts",
       "src/main/desktop-startup-recovery.integration.test.ts",
       "src/main/desktop-runtime-launcher.integration.test.ts",
-      "src/main/desktop-runtime-launcher.test.ts"
+      "src/main/desktop-runtime-launcher.test.ts",
+      "src/renderer/src/pages/settings/ConnectorTemplateViews.render.test.tsx"
     ]
   },
   "consumerModules": [

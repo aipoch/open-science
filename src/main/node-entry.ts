@@ -930,7 +930,11 @@ async function main(): Promise<void> {
               )
             )
       },
-      canRequestDesktopCredential: () => desktop?.hasActiveDocuments() ?? false,
+      canRequestCredential: () =>
+        Boolean(
+          desktop?.hasActiveDocuments() ||
+          runtime?.permissionApprovalPresence.hasLocalCredentialClient()
+        ),
       mainEntryPath,
       settingsStore,
       localeOwner,

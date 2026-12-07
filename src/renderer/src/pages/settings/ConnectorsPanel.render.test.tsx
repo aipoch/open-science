@@ -196,6 +196,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  document.documentElement.removeAttribute('data-open-science-web-events')
+  document.documentElement.removeAttribute('data-open-science-web-caller-location')
   act(() => root.unmount())
   container.remove()
   document.body.innerHTML = ''
@@ -665,18 +667,36 @@ describe('ConnectorsPanel (groups)', () => {
     expect(document.body.querySelector('[role="alertdialog"]')).toBeNull()
   })
 
-  it('offers validated configuration import from the Add connector menu', () => {
-    const onNavigate = vi.fn()
-    act(() => {
-      root.render(<ConnectorsPanel onNavigate={onNavigate} />)
-    })
+  it.each(['desktop', 'local Web', 'remote Web'])(
+    'offers configuration import when supported on %s',
+    (surface) => {
+      if (surface !== 'desktop') {
+        document.documentElement.setAttribute('data-open-science-web-events', 'true')
+        document.documentElement.setAttribute(
+          'data-open-science-web-caller-location',
+          surface === 'local Web' ? 'local' : 'remote'
+        )
+        window.api = { settings: { addCustomServer: vi.fn() } } as unknown as Window['api']
+      }
+      const onNavigate = vi.fn()
+      act(() => {
+        root.render(<ConnectorsPanel onNavigate={onNavigate} />)
+      })
 
-    openDropdownByText('Add connector')
-    expect(document.body.textContent).toContain('Import a Connector or MCP client configuration')
-    clickItemByText('menuitem', 'Import configuration')
+      openDropdownByText('Add connector')
+      expect(document.body.textContent).toContain('Import a Connector or MCP client configuration')
+      if (surface === 'remote Web') {
+        const item = [...document.querySelectorAll('[role=menuitem]')].find((el) =>
+          el.textContent?.includes('Import configuration')
+        )
+        expect(item?.getAttribute('aria-disabled')).toBe('true')
+        return
+      }
+      clickItemByText('menuitem', 'Import configuration')
 
-    expect(onNavigate).toHaveBeenCalledWith({ kind: 'import' })
-  })
+      expect(onNavigate).toHaveBeenCalledWith({ kind: 'import' })
+    }
+  )
 
   it('starts OAuth sign-in and displays the connected state', async () => {
     useSettingsStore.setState({

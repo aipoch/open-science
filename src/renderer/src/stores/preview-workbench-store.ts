@@ -99,6 +99,10 @@ type PreviewWorkbenchStoreData = PreviewSlice & {
   // link affordances for any other staged upload (e.g. a preview tab whose attachment was removed
   // from the draft) must refuse instead of creating a selection nothing can honor.
   draftStagedUploadIds: string[]
+  // Staged upload ids owned by an in-flight send. Finalization creates the managed file after agent
+  // preparation, so a preview opened from the draft or its optimistic message must wait for this
+  // set to clear instead of reporting the file as missing.
+  publishingUploadIds: string[]
   // Ephemeral viewport state. Only captureSend copies the active value into a durable Message.
   pdfReadingPositionByBindingId: Record<string, PdfReadingPosition>
   // An empty array explicitly requests native order for the next message; absent means unconfigured.
@@ -122,6 +126,8 @@ type PreviewWorkbenchStore = PreviewWorkbenchStoreData & {
   setPendingPdfContext: (projectId: string, selection: PendingPdfContext | undefined) => void
   clearPendingPdfContext: (projectId: string, selection: PendingPdfContextSelection) => void
   setDraftStagedUploadIds: (ids: string[]) => void
+  markUploadsPublishing: (ids: readonly string[]) => void
+  settleUploadsPublishing: (ids: readonly string[]) => void
   setPdfReadingPosition: (bindingId: string, position: PdfReadingPosition) => void
   clearPdfReadingPosition: (bindingId: string) => void
   setPdfProseRegions: (bindingId: string, regions: readonly PdfProseRegion[]) => void
@@ -158,6 +164,7 @@ export const createInitialPreviewWorkbenchState = (): PreviewWorkbenchStoreData 
   byProject: {},
   pendingPdfContextByProject: {},
   draftStagedUploadIds: [],
+  publishingUploadIds: [],
   pdfReadingPositionByBindingId: {},
   pdfProseRegionsByBindingId: {},
   pdfProseRegionsScope: undefined,
@@ -720,6 +727,28 @@ export const usePreviewWorkbenchStore = create<PreviewWorkbenchStore>((set, get)
         return state
       }
       return { draftStagedUploadIds: ids }
+    })
+  },
+
+  markUploadsPublishing: (ids) => {
+    if (ids.length === 0) return
+    set((state) => {
+      const next = new Set(state.publishingUploadIds)
+      for (const id of ids) next.add(id)
+      return next.size === state.publishingUploadIds.length
+        ? state
+        : { publishingUploadIds: [...next] }
+    })
+  },
+
+  settleUploadsPublishing: (ids) => {
+    if (ids.length === 0) return
+    set((state) => {
+      const settled = new Set(ids)
+      const publishingUploadIds = state.publishingUploadIds.filter((id) => !settled.has(id))
+      return publishingUploadIds.length === state.publishingUploadIds.length
+        ? state
+        : { publishingUploadIds }
     })
   },
 

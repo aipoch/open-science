@@ -66,7 +66,11 @@ test('drops native packages into Workspace and Home and restores a child discuss
   await expect(page.getByRole('button', { name: 'Remove attachment dropped.science' })).toHaveCount(
     0
   )
+  const confirmDrop = importing.getByRole('button', { name: 'Import', exact: true })
+  await expect(confirmDrop).toBeVisible()
+  await expect(importing.locator('dd').filter({ hasText: /^Research exchange$/ })).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('project-package-drop-confirm.png') })
+  await confirmDrop.click()
   await expect(
     importing.getByRole('status').filter({ hasText: /^Session imported$/ })
   ).toBeVisible()
@@ -95,24 +99,44 @@ test('drops native packages into Workspace and Home and restores a child discuss
   const homeBox = await home.boundingBox()
   expect(homeBox).not.toBeNull()
   const homePoint = { x: homeBox!.x + homeBox!.width / 2, y: homeBox!.y + homeBox!.height / 2 }
-  await homeCdp.send('Input.dispatchDragEvent', {
-    type: 'dragEnter',
-    ...homePoint,
-    data: homeData
-  })
-  await homeCdp.send('Input.dispatchDragEvent', {
-    type: 'dragOver',
-    ...homePoint,
-    data: homeData
-  })
-  await expect(homeHint).toBeVisible()
-  const overlayBox = await homeHint.locator('..').locator('..').boundingBox()
-  expect(overlayBox).toEqual(homeBox)
-  await page.screenshot({ path: testInfo.outputPath('home-package-drop.png') })
-  await homeCdp.send('Input.dispatchDragEvent', { type: 'drop', ...homePoint, data: homeData })
-  await expect(homeHint).toHaveCount(0)
+  for (const cancel of [true, false]) {
+    await homeCdp.send('Input.dispatchDragEvent', {
+      type: 'dragEnter',
+      ...homePoint,
+      data: homeData
+    })
+    await homeCdp.send('Input.dispatchDragEvent', {
+      type: 'dragOver',
+      ...homePoint,
+      data: homeData
+    })
+    await expect(homeHint).toBeVisible()
+    const overlayBox = await homeHint.locator('..').locator('..').boundingBox()
+    expect(overlayBox).toEqual(homeBox)
+    await page.screenshot({ path: testInfo.outputPath('home-package-drop.png') })
+    await homeCdp.send('Input.dispatchDragEvent', { type: 'drop', ...homePoint, data: homeData })
+    await expect(homeHint).toHaveCount(0)
+    await expect(
+      importing.getByRole('radio', { name: 'Research exchange', exact: true })
+    ).toBeVisible()
+    await expect(importing.getByRole('button', { name: 'Continue', exact: true })).toBeDisabled()
+    await expect(importing.getByRole('button', { name: 'Import', exact: true })).toHaveCount(0)
+    if (cancel) {
+      await importing.getByRole('button', { name: 'Cancel', exact: true }).click()
+      await expect(
+        importing.getByText('Package operation cancelled', { exact: true })
+      ).toBeVisible()
+      await importing.getByRole('button', { name: 'Close', exact: true }).click()
+      await expect(home).toBeVisible()
+    }
+  }
   await homeCdp.detach()
   await app.setMainWindowSizeAndViewport(1280, 900)
+  await page.screenshot({ path: testInfo.outputPath('home-package-project-selection.png') })
+  await importing.getByRole('radio', { name: 'Research exchange', exact: true }).check()
+  await importing.getByRole('button', { name: 'Continue', exact: true }).click()
+  await expect(importing.getByRole('button', { name: 'Import', exact: true })).toBeVisible()
+  await importing.getByRole('button', { name: 'Import', exact: true }).click()
   await expect(
     importing.getByRole('status').filter({ hasText: /^Session imported$/ })
   ).toBeVisible()
@@ -142,20 +166,10 @@ test('drops native packages into Workspace and Home and restores a child discuss
   await expect(child).toBeVisible()
   const childId = await child.getAttribute('data-session-id')
 
-  // Home imports automatically create a new project even when a project of the same name exists.
-  await page.evaluate(async (id) => {
-    const session = (await window.api.sessions.loadAll()).sessions.find((entry) => entry.id === id)!
-    const project = (await window.api.projects.get(session.projectId))!
-    await window.api.projects.update({
-      id: project.id,
-      expectedUpdatedAt: project.updatedAt,
-      name: 'Imported exchange'
-    })
-  }, childId)
   const restored = await app.restart()
   await restored
     .getByRole('region', { name: 'Projects', exact: true })
-    .getByRole('button', { name: 'Imported exchange', exact: true })
+    .getByRole('button', { name: 'Research exchange', exact: true })
     .click()
   const restoredGroup = restored
     .getByRole('group')
@@ -227,7 +241,7 @@ test('drops native packages into Workspace and Home and restores a child discuss
   const reopened = await app.restart()
   await reopened
     .getByRole('region', { name: 'Projects', exact: true })
-    .getByRole('button', { name: 'Imported exchange', exact: true })
+    .getByRole('button', { name: 'Research exchange', exact: true })
     .click()
   await reopened.locator(`[data-session-id="${childId}"] [data-slot="session-open-button"]`).click()
   const detached = await reopened.evaluate((request) => window.api.sessions.loadOne(request), {

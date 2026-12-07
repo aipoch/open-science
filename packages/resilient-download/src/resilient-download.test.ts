@@ -7,7 +7,10 @@ import { PassThrough, Readable, Writable } from 'node:stream'
 import { describe, expect, it, vi, type MockedFunction } from 'vitest'
 
 import { DownloadChecksumError } from './index'
-import { downloadWithDependencies as resilientDownload } from './resilient-download'
+import {
+  downloadWithDependencies as resilientDownload,
+  isResumeMetadataTempPath
+} from './resilient-download'
 
 // Build the destPath with the host's own join/sep (the plan's Windows-safe path rule) rather than a
 // hardcoded literal. The memFs doubles key files by this exact string and never touch the real
@@ -309,6 +312,44 @@ describe('resilientDownload', () => {
     ).rejects.toThrow(/short read/i)
 
     expect(fs.files.get(symlinkTarget)?.toString()).toBe('keep-me')
+  })
+
+  it('recognizes exactly the metadata temp paths that the downloader writes', async () => {
+    const body = Buffer.from('abcdefghijklmnopqrstuvwxyz')
+    const fs = memFs()
+    const written: string[] = []
+    const writeTextImpl = async (path: string, text: string): Promise<void> => {
+      written.push(path)
+      await fs.writeTextImpl(path, text)
+    }
+    await expect(
+      resilientDownload('https://cdn/file', OUT_PATH, {
+        expectedSize: body.length,
+        maxRetries: 0,
+        deps: {
+          fetchImpl: fakeFetch(body, { cutAfter: 8 }) as unknown as typeof fetch,
+          ...fs,
+          writeTextImpl,
+          sleep: async () => {},
+          now: () => 0
+        }
+      })
+    ).rejects.toThrow(/short read/i)
+
+    expect(written.length).toBeGreaterThan(0)
+    for (const path of written) expect(isResumeMetadataTempPath(OUT_PATH, path)).toBe(true)
+    const uuid = '0f8fad5b-d9cb-469f-a165-70867728950e'
+    for (const path of [
+      `${OUT_PATH}.part.meta`,
+      `${OUT_PATH}.part`,
+      `${OUT_PATH}.part.meta.${uuid}`,
+      `${OUT_PATH}.part.meta.${uuid}.tmp.bak`,
+      `${OUT_PATH}.part.meta.${uuid.toUpperCase()}.tmp`,
+      `${OUT_PATH}.part.meta.not-a-uuid.tmp`,
+      `${OUT_PATH}x.part.meta.${uuid}.tmp`,
+      join('downloads', `other.bin.part.meta.${uuid}.tmp`)
+    ])
+      expect(isResumeMetadataTempPath(OUT_PATH, path)).toBe(false)
   })
 
   it('discards a historical partial that has no validator metadata', async () => {

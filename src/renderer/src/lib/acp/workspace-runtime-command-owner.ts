@@ -72,6 +72,7 @@ import {
   type HistoryReplayDescriptor
 } from './history-preamble'
 import type { useAcpRuntime } from './useAcpRuntime'
+import { usePreviewWorkbenchStore } from '../../stores/preview-workbench-store'
 import {
   clearWorkspaceOperationError,
   reportWorkspaceOperationError,
@@ -2370,6 +2371,14 @@ const sendWorkspaceMessage = async (
     stop
   }
   if (sessionId) trackWorkspaceSendPreparation(attempt, sessionId)
+  // The attachment preview can be opened from the composer draft before finalization creates the
+  // managed upload. Publish the staging window as soon as the send owns these bytes, including the
+  // agent-preparation period before the uploaded Message is appended.
+  const stagedAttachmentIds = attempt.attachments
+    .filter(({ versionId }) => !versionId)
+    .map(({ id }) => id)
+  if (stagedAttachmentIds.length > 0)
+    usePreviewWorkbenchStore.getState().markUploadsPublishing(stagedAttachmentIds)
   onPreparationStarted?.()
   const unsubscribeSelection = useSessionStore.subscribe((state, previous) => {
     if (state.selectedSessionId !== previous.selectedSessionId) attempt.selectionChanged = true
@@ -2427,6 +2436,8 @@ const sendWorkspaceMessage = async (
       error = failure
       throw failure
     } finally {
+      if (stagedAttachmentIds.length > 0)
+        usePreviewWorkbenchStore.getState().settleUploadsPublishing(stagedAttachmentIds)
       finishSend(
         attempt.cancelled
           ? 'cancelled'

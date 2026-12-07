@@ -110,7 +110,8 @@ describe('Artifact save durability across process termination', () => {
           const pending = await readdir(
             join(root, 'artifacts/project-1/artifact-session-1/.pending/artifact-run-1')
           )
-          expect(pending.some((name) => name.endsWith('.tmp'))).toBe(true)
+          // Startup recovery owns no live write, so the crashed copy is removed, not published.
+          expect(pending.filter((name) => name !== '.metadata')).toEqual([])
         } else if (phase === 'before-version') {
           expect(result.versions).toEqual([])
           expect(result.recovered.recoveredMessageArtifacts).toEqual([])

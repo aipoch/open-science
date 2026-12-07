@@ -2350,3 +2350,36 @@ console.log('ok');\n`
     )
   })
 })
+
+describe('sweepAbandonedClaudeAcpInstalls', () => {
+  it('reaps quiet staging of exited hosts and keeps live, recent or unrelated staging', async () => {
+    const { sweepAbandonedClaudeAcpInstalls } = await import('./agent-runtime-manager')
+    const { spawnSync } = await import('node:child_process')
+    const { utimes } = await import('node:fs/promises')
+    const configRoot = await mkdtemp(join(tmpdir(), 'claude-acp-install-sweep-'))
+    try {
+      const exited = spawnSync(process.execPath, ['-e', ''])
+      const now = Date.now()
+      const twoHoursAgo = new Date(now - 2 * 60 * 60 * 1000)
+      const names = {
+        deadQuiet: `.claude-acp-install-${exited.pid}-abc123`,
+        // A detached npm tree of the crashed host may still be writing here.
+        deadRecent: `.claude-acp-install-${exited.pid}-def456`,
+        own: `.claude-acp-install-${process.pid}-abc123`,
+        legacyRecent: '.claude-acp-install-Leg001',
+        installed: 'claude-agent-acp'
+      }
+      for (const name of Object.values(names)) {
+        await mkdir(join(configRoot, name, 'node_modules'), { recursive: true })
+        await utimes(join(configRoot, name), twoHoursAgo, twoHoursAgo)
+      }
+      await utimes(join(configRoot, names.deadRecent), new Date(now), new Date(now))
+      await sweepAbandonedClaudeAcpInstalls(configRoot, now)
+      expect((await readdir(configRoot)).sort()).toEqual(
+        [names.deadRecent, names.own, names.legacyRecent, names.installed].sort()
+      )
+    } finally {
+      await rm(configRoot, { recursive: true, force: true })
+    }
+  })
+})

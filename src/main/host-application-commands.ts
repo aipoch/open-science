@@ -77,10 +77,12 @@ import type {
   DataRootValidationResult,
   DiscardMigratedCopyResult,
   MigrationOutcome,
+  NotebookCacheClearResult,
   RevealAppStorageResult,
   StorageInfo,
   StorageStatus
 } from '../shared/storage'
+import { clearNotebookCacheCommandContract } from '../shared/storage-commands'
 import type {
   AppInfo,
   UpdateApplyOptions,
@@ -95,7 +97,7 @@ import {
   type ApplicationCommandRegistrar
 } from './application-command-router'
 import type { BackgroundResultActivityOwner } from './background-result-delivery/ipc'
-import type { CallerContext } from './caller-context'
+import { requireLocalHumanCaller, type CallerContext } from './caller-context'
 import type { CliCommandOwner } from './cli-install/ipc'
 import type { GithubCommandOwner } from './github-ipc'
 import type { PdfStructureReader } from './literature/pdf-structure/reader'
@@ -348,6 +350,11 @@ const storageCommands = Object.freeze({
   cancelMigrate: defineApplicationCommand<'storage:cancel-migrate', readonly [], void>(
     'storage:cancel-migrate'
   ),
+  clearNotebookCache: defineApplicationCommand<
+    'storage:clear-notebook-cache',
+    readonly [],
+    NotebookCacheClearResult
+  >('storage:clear-notebook-cache', clearNotebookCacheCommandContract),
   commitAndRelaunch: defineApplicationCommand<
     'storage:commit-and-relaunch',
     readonly [request: StorageParentRequest],
@@ -679,6 +686,7 @@ type HostApplicationCommandDependencies = Readonly<{
       target?: RendererSessionPersistenceTarget
     ) => Promise<DataRootValidationResult>
     cancelMigrate: () => void
+    clearNotebookCache: () => Promise<NotebookCacheClearResult>
     commitAndRelaunch: (
       request: StorageParentRequest,
       target?: RendererSessionPersistenceTarget
@@ -899,6 +907,10 @@ const registerHostApplicationCommands = (
         localCommand(callerContext, 'storage:cancel-migrate', () =>
           dependencies.storage.cancelMigrate()
         ),
+      'storage:clear-notebook-cache': ({ callerContext }) =>
+        localCommand(callerContext, 'storage:clear-notebook-cache', () =>
+          dependencies.storage.clearNotebookCache()
+        ),
       'storage:commit-and-relaunch': ({ args, callerContext }) =>
         localCommand(callerContext, 'storage:commit-and-relaunch', () =>
           dependencies.storage.commitAndRelaunch(args[0], dataRootHandoffTarget(callerContext))
@@ -1032,15 +1044,16 @@ const registerHostApplicationCommands = (
     })
     scope.registerGroup(hostApplicationCommandGroups[14], {
       'specialist:get-handoff-events': ({ callerContext, args }) => {
-        requireDesktopCaller(callerContext)
+        requireLocalHumanCaller(callerContext)
         return dependencies.completionHandoff.getEvents(args[0])
       },
-      'specialist:retry-handoff': ({ callerContext, args }) => {
-        requireDesktopCaller(callerContext)
-        return dependencies.completionHandoff.retry(args[0])
+      'specialist:retry-handoff': async ({ callerContext, args }) => {
+        requireLocalHumanCaller(callerContext)
+        const handoff = await dependencies.completionHandoff.retry(args[0])
+        return callerContext.surface === 'electron' ? handoff : undefined
       },
       'specialist:cancel-handoff': ({ callerContext, args }) => {
-        requireDesktopCaller(callerContext)
+        requireLocalHumanCaller(callerContext)
         return dependencies.completionHandoff.cancel(args[0])
       }
     })

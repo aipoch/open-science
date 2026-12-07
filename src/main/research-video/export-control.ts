@@ -12,7 +12,7 @@ import {
 import type { LocalModelSnapshot } from '../../shared/local-models'
 import type { createVideoExportTools } from '@aipoch/research-film'
 import { createWriteStream } from 'node:fs'
-import { mkdtemp, rm, copyFile } from 'node:fs/promises'
+import { rm, copyFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
@@ -24,6 +24,7 @@ import { callerLeaseOwnershipKey } from '../caller-lifecycle'
 import { desktopFileInteraction } from '../desktop-interaction'
 import { currentDesktopCaller, withDesktopCaller } from '../desktop-native-contract'
 import { publishUserFile } from '../user-file-publisher'
+import { OS_TEMPORARY_PREFIXES, createOwnedTemporaryDirectory } from '../owned-temporary-directory'
 import { waitForFilmStep } from './wait'
 
 const requestSchema = z.object({ resourceId: z.string().min(1).max(200) })
@@ -147,7 +148,10 @@ export function createResearchVideoExportControl(
         )
         signal.throwIfAborted()
         if (!web && (selected?.canceled || !selected?.filePath)) return { canceled: true }
-        directory = await mkdtemp(join(tmpdir(), 'research-video-export-'))
+        directory = await createOwnedTemporaryDirectory(
+          tmpdir(),
+          OS_TEMPORARY_PREFIXES.researchVideoExport
+        )
         const htmlPath = join(directory, 'player.html')
         async function* playerBytes(): AsyncGenerator<Uint8Array> {
           yield prefix
