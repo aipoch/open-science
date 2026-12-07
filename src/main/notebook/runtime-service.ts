@@ -214,6 +214,10 @@ import type { NotebookShellProcess } from './shell-process'
 import { NotebookShellProcessAdapter } from './shell-process'
 import type { NotebookShellResult } from './shell-process-contract'
 import { ShellProcessOwnershipRegistry } from './shell-process-ownership.windows-posix'
+import type {
+  ShellFolderAccessOutcome,
+  ShellFolderAccessRequest
+} from './shell-folder-access-approval'
 import { defaultShellRuntimeBinding, shellRuntimePlatform } from './shell-runtime'
 import {
   completeWorkingFileEvidence,
@@ -252,6 +256,9 @@ const EMPTY_NOTEBOOK_RUNTIME_SETTINGS: Pick<NotebookRuntimeSettings, 'getSnapsho
     packageMirror: {}
   })
 }
+
+const appendDiagnosticLine = (stderr: string, line: string): string =>
+  `${stderr}${stderr && !stderr.endsWith('\n') ? '\n' : ''}${line}\n`
 
 // Composite routing key for a data run, matching the executor's resolveProcessKey: `${kind}:${env}`
 // where kind is the language and env is the resolved env name. python:default-python and
@@ -363,6 +370,9 @@ type NotebookRuntimeServiceOptions = ProjectIdScope & {
   // Callback to fetch currently granted external folder roots. Production wires the
   // GrantedLocalRootsRepository; tests can inject an in-memory list or omit for empty-list default.
   getGrantedLocalRoots?: () => Promise<readonly GrantedLocalRoot[]>
+  requestShellFolderAccess?: (
+    request: ShellFolderAccessRequest
+  ) => Promise<ShellFolderAccessOutcome>
   // Immutable shell capability selected before execution. Later switching creates a fresh service /
   // capability; an in-flight Run never re-reads Settings.
   shellRuntimeBinding?: ShellRuntimeBinding
@@ -2938,15 +2948,56 @@ class NotebookRuntimeService {
       )
     }
     request = await this.admitExecutionRequest(request, signal, this.shellMemoryScope(request))
-    return this.sessionLifecycle.runProjectOperation(request, async (deletionSignal) => {
-      assertNotebookCodeWithinLimit(request.command)
-      const session = await this.sessionLifecycle.ensure(request)
-      return this.executionOwner.executeShell(
-        session,
-        request,
-        signal ? AbortSignal.any([signal, deletionSignal]) : deletionSignal
-      )
+    const executed = await this.sessionLifecycle.runProjectOperation(
+      request,
+      async (deletionSignal) => {
+        assertNotebookCodeWithinLimit(request.command)
+        const session = await this.sessionLifecycle.ensure(request)
+        const result = await this.executionOwner.executeShell(
+          session,
+          request,
+          signal ? AbortSignal.any([signal, deletionSignal]) : deletionSignal
+        )
+        return {
+          projectId: session.projectId,
+          sessionId: session.sessionId,
+          cwd: session.cwd,
+          result
+        }
+      }
+    )
+    if (!this.options.requestShellFolderAccess || signal?.aborted) {
+      return executed.result
+    }
+    const outcome = await this.options.requestShellFolderAccess({
+      projectId: executed.projectId,
+      sessionId: executed.sessionId,
+      runId: executed.result.runId,
+      promptMessageId: request.provenanceContext?.promptMessageId,
+      cwd: executed.cwd,
+      shellRuntimeKind: request.shellRuntime?.kind ?? this.options.shellRuntimeBinding?.kind,
+      result: executed.result,
+      signal
     })
+    if (outcome.status === 'granted') {
+      return {
+        ...executed.result,
+        stderr: appendDiagnosticLine(
+          executed.result.stderr,
+          `FOLDER_ACCESS_GRANTED_RETRY_REQUIRED: After this command failed, the user interactively approved ${outcome.access} access for ${outcome.path} via a permission prompt (any earlier list_authorized_directories output is now outdated). The sandbox now allows ${outcome.access} access to ${outcome.path}. The failed command was not replayed automatically; check for partial side effects and retry explicitly.`
+        )
+      }
+    }
+    if (outcome.status === 'denied') {
+      return {
+        ...executed.result,
+        stderr: appendDiagnosticLine(
+          executed.result.stderr,
+          `FOLDER_ACCESS_DENIED_BY_USER: After this command failed, the user denied the interactive folder access prompt for ${outcome.path}. Do not retry accessing this folder unless the user explicitly grants it.`
+        )
+      }
+    }
+    return executed.result
   }
 
   async executeShellBackground(

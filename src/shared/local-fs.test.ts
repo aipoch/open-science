@@ -3,13 +3,16 @@ import { describe, expect, it } from 'vitest'
 import {
   describeInvalidLocalPath,
   describeLocalListingError,
+  isLocalPathCoveredByRoot,
   isLocalPathRoot,
   isSensitiveLocalPath,
   localDriveRootFor,
+  localPathLookupKey,
   parentLocalPath,
   resolveLocalPath,
   sameLocalDirectory,
   sortLocalEntries,
+  splitLocalPathPrefixes,
   validateGrantCandidate,
   validateLocalPath,
   type LocalDirEntry,
@@ -328,4 +331,40 @@ it('preserves POSIX backslashes when comparing a grant with Home', () => {
   expect(validateGrantCandidate('/Users/research\\home', '/Users/research/home', 'darwin')).toEqual(
     { ok: true }
   )
+})
+
+describe('isLocalPathCoveredByRoot', () => {
+  it('matches exact and descendant paths without matching sibling prefixes', () => {
+    expect(isLocalPathCoveredByRoot('/Users/a/.config', '/Users/a/.config', 'darwin')).toBe(true)
+    expect(
+      isLocalPathCoveredByRoot('/Users/a/.config/helixlife/token.txt', '/Users/a/.config/', 'linux')
+    ).toBe(true)
+    expect(isLocalPathCoveredByRoot('/Users/a/.config-other', '/Users/a/.config', 'linux')).toBe(
+      false
+    )
+    expect(
+      isLocalPathCoveredByRoot('c:/Users/A/.config/helixlife', 'C:\\Users\\a\\.config\\', 'win32')
+    ).toBe(true)
+    expect(isLocalPathCoveredByRoot('relative/path', '/Users/a', 'linux')).toBe(false)
+  })
+})
+
+describe('localPathLookupKey and splitLocalPathPrefixes', () => {
+  it('normalizes lookup keys and splits path prefixes per platform', () => {
+    expect(localPathLookupKey('/Users/a/.ssh/id_ed25519', 'darwin')).toBe(
+      '/Users/a/.ssh/id_ed25519'
+    )
+    expect(localPathLookupKey('C:/Users/A/.ssh', 'win32')).toBe('c:\\users\\a\\.ssh')
+    expect(splitLocalPathPrefixes('/Users/a/.ssh/config', 'darwin')).toEqual([
+      '/Users',
+      '/Users/a',
+      '/Users/a/.ssh',
+      '/Users/a/.ssh/config'
+    ])
+    expect(splitLocalPathPrefixes('C:\\Users\\a\\.ssh', 'win32')).toEqual([
+      'C:\\Users',
+      'C:\\Users\\a',
+      'C:\\Users\\a\\.ssh'
+    ])
+  })
 })

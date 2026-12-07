@@ -19144,4 +19144,84 @@ it('AUDIT: removal cannot overtake a managed binding whose durable commit is in 
   }
 })
 
+describe('executeShell folder access approval', () => {
+  it('invokes requestShellFolderAccess after runProjectOperation finishes so shutdownAll does not deadlock and appends retry/deny markers', async () => {
+    const root = await createStorageRoot()
+    const events: string[] = []
+    const serviceRef: { current?: NotebookRuntimeService } = {}
+    const requestShellFolderAccess = vi.fn(async (req) => {
+      events.push(`approval:${req.runId}:${req.promptMessageId}`)
+      // Calling shutdownAll() inside requestShellFolderAccess must not deadlock on pending runProjectOperation.
+      await serviceRef.current!.shutdownAll()
+      events.push('shutdown-complete')
+      return { status: 'granted' as const, path: '/external/config', access: 'rw' as const }
+    })
+
+    const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
+      configRoot: root,
+      dataRoot: root,
+      projectId: 'default-project',
+      repository: new NotebookRunRepository(root),
+      requestShellFolderAccess,
+      shellProcess: {
+        execute: async () => {
+          events.push('shell-executed')
+          return {
+            stdout: '',
+            stderr:
+              '<sandbox_violations>\nOPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: /external/config Filesystem access failed; native permissions, read-only mounts, or the sandbox may be responsible.\n</sandbox_violations>\n',
+            exitCode: 1
+          }
+        },
+        shutdown: async () => ({ reaped: true })
+      }
+    })
+    serviceRef.current = service
+
+    const grantedResult = await service.executeShell({
+      sessionId: 'folder-approval-session',
+      workspaceCwd: root,
+      command: 'xt auth login',
+      provenanceContext: {
+        promptMessageId: 'prompt-1',
+        agentFrameId: 'frame-1',
+        rootFrameId: 'frame-1',
+        messageBranchId: 'branch-1',
+        runtimeSegmentId: 'seg-1'
+      }
+    })
+
+    expect(events).toEqual([
+      'shell-executed',
+      `approval:${grantedResult.runId}:prompt-1`,
+      'shutdown-complete'
+    ])
+    expect(grantedResult.stderr).toContain(
+      'FOLDER_ACCESS_GRANTED_RETRY_REQUIRED: After this command failed, the user interactively approved rw access for /external/config via a permission prompt (any earlier list_authorized_directories output is now outdated).'
+    )
+
+    requestShellFolderAccess.mockResolvedValueOnce({
+      status: 'denied',
+      path: '/external/config'
+    } as never)
+    const deniedResult = await service.executeShell({
+      sessionId: 'folder-approval-session',
+      workspaceCwd: root,
+      command: 'xt auth login'
+    })
+    expect(deniedResult.stderr).toContain(
+      'FOLDER_ACCESS_DENIED_BY_USER: After this command failed, the user denied the interactive folder access prompt for /external/config.'
+    )
+
+    requestShellFolderAccess.mockResolvedValueOnce({ status: 'skipped' } as never)
+    const skippedResult = await service.executeShell({
+      sessionId: 'folder-approval-session',
+      workspaceCwd: root,
+      command: 'xt auth login'
+    })
+    expect(skippedResult.stderr).not.toContain('FOLDER_ACCESS_')
+  })
+})
+
 configureTestRuntimeMetadata()

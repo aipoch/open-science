@@ -619,6 +619,51 @@ describe('LocalFsService granted roots', () => {
   it('fails loudly when no granted-roots store is wired', async () => {
     await expect(new LocalFsService().listGrantedRoots()).rejects.toThrow(/not configured/i)
   })
+
+  it('creates missing directories up to depth 3 only when createIfMissing is enabled', async () => {
+    const missingOneLevel = join(home, 'Documents', 'new-tool')
+    const missingTwoLevels = join(home, '.config', 'helixlife')
+    await expect(grantService.grantRoot({ path: missingOneLevel, access: 'rw' })).rejects.toThrow(
+      /ENOENT/
+    )
+
+    const first = await grantService.grantRoot(
+      { path: missingOneLevel, access: 'rw' },
+      { createIfMissing: true }
+    )
+    expect(first).toHaveLength(1)
+    expect(first[0]).toMatchObject({ path: missingOneLevel, access: 'rw' })
+
+    const second = await grantService.grantRoot(
+      { path: missingTwoLevels, access: 'rw' },
+      { createIfMissing: true }
+    )
+    expect(second).toHaveLength(2)
+    expect(second[1]).toMatchObject({ path: missingTwoLevels, access: 'rw' })
+  })
+
+  it('rejects createIfMissing for dangling symlinks, excessive depth, and non-directory ancestors', async () => {
+    const dangling = join(home, 'dangling-link')
+    await symlink(join(home, 'does-not-exist'), dangling)
+    await expect(
+      grantService.grantRoot({ path: dangling, access: 'rw' }, { createIfMissing: true })
+    ).rejects.toThrow(/dangling symbolic link/i)
+
+    const tooDeep = join(home, 'a', 'b', 'c', 'd')
+    await expect(
+      grantService.grantRoot({ path: tooDeep, access: 'rw' }, { createIfMissing: true })
+    ).rejects.toThrow(/too many parent directories/i)
+
+    const filePath = join(home, 'Documents', 'existing-file.txt')
+    await writeFile(filePath, 'hello', 'utf8')
+    await expect(
+      grantService.grantRoot(
+        { path: join(filePath, 'child'), access: 'rw' },
+        { createIfMissing: true }
+      )
+    ).rejects.toThrow(/not a directory/i)
+    expect(store).toEqual([])
+  })
 })
 
 await (

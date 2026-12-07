@@ -9218,6 +9218,26 @@
     "If access is already enabled, quit and reopen the app.": "若已允許存取，請結束並重新打開應用程式。",
     "Open System Settings → Privacy & Security → Microphone.": "請打開「系統設定 → 隱私權與安全性 → 麥克風」。",
     "Start dictation": "開始聽寫",
-    "Insert dictation": "插入聽寫文字"
+    "Insert dictation": "插入聽寫文字",
+    "Folder access required": "需要資料夾存取權限",
+    "Folder access": "資料夾存取",
+    "Shell needs access to a folder outside this workspace. Approval does not replay the command; the agent must retry explicitly.": "命令列需要存取此工作區之外的資料夾。核准不會自動重放指令；智能體必須明確重試。",
+    "Requested folder": "請求的資料夾",
+    "Blocked path": "被攔截的路徑",
+    "Current access": "目前權限",
+    "This folder does not exist yet. Approving will create it.": "此資料夾尚未存在。核准後將會建立。",
+    "Sensitive folder: this may contain credentials, keys, or private configuration. Approve only if you trust this access.": "敏感資料夾：其中可能包含憑證、金鑰或私密設定。僅在您信任此存取時才核准。",
+    "Access applies across Sessions and can be changed or revoked anytime in the Files view.": "權限跨會話生效，且可隨時在「檔案」檢視中修改或撤銷。",
+    "Read, create, and modify files in this folder": "讀取、建立並修改此資料夾中的檔案",
+    "Read files in this folder without modifying them": "僅讀取此資料夾中的檔案，不進行修改",
+    "Folder access mode": "資料夾存取模式",
+    "Upgrade to read & write": "升級為讀寫",
+    "Create & allow read & write": "建立並允許讀寫",
+    "Allow read & write": "允許讀寫",
+    "Create & allow read-only": "建立並允許唯讀",
+    "Allow read-only": "允許唯讀",
+    "Choose folder access mode": "選擇資料夾存取模式",
+    "Allow access to sensitive folder?": "允許存取敏感資料夾？",
+    "This folder ({{path}}) may contain credentials, keys, or private configuration. Only grant access if you trust this tool to read or modify it.": "此資料夾（{{path}}）可能包含憑證、金鑰或私密設定。僅在您信任此工具進行讀取或修改時才授予權限。"
   }
 }

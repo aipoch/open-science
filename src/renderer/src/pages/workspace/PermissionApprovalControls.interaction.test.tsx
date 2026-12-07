@@ -1386,4 +1386,128 @@ describe('PermissionApprovalControls interactions', () => {
       delete (window as { api?: unknown }).api
     }
   })
+
+  it('renders folder access approval details, switches rw/ro via split button, and submits allow/deny', () => {
+    const onRespond = vi.fn()
+    const folderRequest: AcpPermissionRequest = {
+      requestId: 'folder-1',
+      sessionId: 'session-1',
+      toolCallId: 'app-approval:folder-1',
+      title: 'Allow folder access to helixlife?',
+      appOwned: true,
+      providerToolName: 'Open-Science',
+      rawInput: {
+        notebookFolderAccess: {
+          requestedPath: '/Users/test/.config/helixlife/user-access-token.txt',
+          targetFolder: '/Users/test/.config/helixlife',
+          missingFolder: true,
+          recommendedAccess: 'rw',
+          sensitive: false,
+          runtime: 'bash',
+          runId: 'run-1'
+        }
+      },
+      options: [
+        { optionId: 'allow-rw', name: 'Allow read & write', kind: 'allow_always' },
+        { optionId: 'allow-ro', name: 'Allow read-only', kind: 'allow_once' },
+        { optionId: 'deny', name: 'Deny', kind: 'reject_once' }
+      ]
+    }
+
+    act(() => {
+      root.render(<PermissionApprovalControls requests={[folderRequest]} onRespond={onRespond} />)
+    })
+
+    expect(container.textContent).toContain('Folder access required')
+    expect(container.textContent).toContain('/Users/test/.config/helixlife')
+    expect(container.textContent).toContain('/Users/test/.config/helixlife/user-access-token.txt')
+    expect(container.textContent).toContain(
+      'This folder does not exist yet. Approving will create it.'
+    )
+    expect(container.querySelectorAll('[data-testid="extra-option"]')).toHaveLength(0)
+
+    const primary = container.querySelector<HTMLButtonElement>('[data-testid="allow-primary"]')!
+    expect(primary.textContent).toBe('Create & allow read & write')
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="scope-chevron"]')!.click()
+    })
+    const roItem = Array.from(
+      document.body.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')
+    ).find((item) => item.textContent?.includes('Read-only'))
+    expect(roItem).toBeDefined()
+    act(() => {
+      roItem!.click()
+    })
+    expect(primary.textContent).toBe('Create & allow read-only')
+
+    act(() => {
+      primary.click()
+    })
+    expect(onRespond).toHaveBeenCalledWith('folder-1', 'allow-ro')
+  })
+
+  it('hides mode picker when upgrading existing ro folder and confirms sensitive folders before submitting', () => {
+    const onRespond = vi.fn()
+    const upgradeRequest: AcpPermissionRequest = {
+      requestId: 'folder-2',
+      sessionId: 'session-1',
+      toolCallId: 'app-approval:folder-2',
+      title: 'Allow folder access to .ssh?',
+      appOwned: true,
+      providerToolName: 'Open-Science',
+      rawInput: {
+        notebookFolderAccess: {
+          requestedPath: '/Users/test/.ssh/config',
+          targetFolder: '/Users/test/.ssh',
+          missingFolder: false,
+          existingAccess: 'ro',
+          recommendedAccess: 'rw',
+          sensitive: true,
+          runtime: 'bash'
+        }
+      },
+      options: [
+        { optionId: 'allow-rw', name: 'Allow read & write', kind: 'allow_always' },
+        { optionId: 'deny', name: 'Deny', kind: 'reject_once' }
+      ]
+    }
+
+    act(() => {
+      root.render(<PermissionApprovalControls requests={[upgradeRequest]} onRespond={onRespond} />)
+    })
+
+    expect(container.querySelector('[data-testid="scope-chevron"]')).toBeNull()
+    expect(container.textContent).toContain('Sensitive folder:')
+    const primary = container.querySelector<HTMLButtonElement>('[data-testid="allow-primary"]')!
+    expect(primary.textContent).toBe('Upgrade to read & write')
+
+    act(() => {
+      primary.click()
+    })
+    expect(onRespond).not.toHaveBeenCalled()
+    const dialog = document.body.querySelector(
+      '[data-testid="folder-access-sensitive-confirmation"]'
+    )
+    expect(dialog).not.toBeNull()
+    const confirmBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>('button')).at(-1)!
+    act(() => {
+      confirmBtn.click()
+    })
+    expect(onRespond).toHaveBeenCalledWith('folder-2', 'allow-rw')
+
+    const onDeny = vi.fn()
+    act(() => {
+      root.render(
+        <PermissionApprovalControls
+          requests={[{ ...upgradeRequest, requestId: 'folder-3' }]}
+          onRespond={onDeny}
+        />
+      )
+    })
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-testid="deny-button"]')!.click()
+    })
+    expect(onDeny).toHaveBeenCalledWith('folder-3', 'deny')
+  })
 })

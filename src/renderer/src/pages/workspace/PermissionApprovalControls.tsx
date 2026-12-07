@@ -9,15 +9,17 @@ import { WorkspaceImageToolCard } from './WorkspaceImageToolCard'
 import { formatNetworkHostname } from '../../../../shared/notebook-network-settings'
 import {
   SplitButton,
+  SplitButtonContent,
   SplitButtonGroup,
   SplitButtonPrimary,
   SplitButtonTrigger
 } from '@/components/ui/split-button'
+import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { ScopeDropdown, type PermissionScope } from './PermissionScopeButton'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 */
 
 import type { TFunction } from 'i18next'
-import { ChevronDown, ChevronRight, Info, Search, TriangleAlert } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, Info, Search, TriangleAlert } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -27,6 +29,7 @@ import { dialogTitleClassName } from '@/components/ui/dialog-chrome'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import type { AcpPermissionRequest } from '../../../../shared/acp-permission-contract'
+import type { GrantedLocalRootAccess } from '../../../../shared/local-fs'
 import type { NotebookSessionRequest } from '../../../../shared/notebook'
 import { isEnvEnabled } from '../../../../shared/notebook-runtime'
 import { resolveProjectId } from '../../../../shared/project-scope'
@@ -45,10 +48,12 @@ import {
 import {
   describePermissionRequest,
   getLiteratureLibraryRequestAction,
+  getNotebookFolderAccessApproval,
   getNotebookNetworkApproval,
   isArtifactWriteRequest,
   isLiteratureReadRequest,
   isMcpPermissionRequest,
+  isNotebookFolderAccessRequest,
   isNotebookNetworkApprovalRequest,
   isSpecialistDeleteRequest,
   isSpecialistSwitchRequest,
@@ -243,7 +248,8 @@ const resolveNotebookToolName = (request: AcpPermissionRequest): string | undefi
 
 // Derives displayable code and language from the tool's raw input.
 const extractPermissionCode = (request: AcpPermissionRequest): PermissionCode | undefined => {
-  if (isNotebookNetworkApprovalRequest(request)) return undefined
+  if (isNotebookNetworkApprovalRequest(request) || isNotebookFolderAccessRequest(request))
+    return undefined
   const raw = request.rawInput
   const rawInput =
     raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
@@ -475,6 +481,155 @@ const PermissionSkillSection = ({
         </div>
       )}
     </div>
+  )
+}
+
+const NotebookFolderAccessApprovalDetail = ({
+  request
+}: {
+  request: AcpPermissionRequest
+}): React.JSX.Element | null => {
+  const { t } = useTranslation()
+  const approval = getNotebookFolderAccessApproval(request)
+  if (!approval) return null
+
+  return (
+    <div className="space-y-2 text-xs leading-5 text-muted-foreground">
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
+        <dt>{t('Requested folder')}</dt>
+        <dd className="break-all font-mono text-foreground">{approval.targetFolder}</dd>
+        {approval.requestedPath !== approval.targetFolder ? (
+          <>
+            <dt>{t('Blocked path')}</dt>
+            <dd className="break-all font-mono text-foreground">{approval.requestedPath}</dd>
+          </>
+        ) : null}
+        {approval.existingAccess === 'ro' ? (
+          <>
+            <dt>{t('Current access')}</dt>
+            <dd className="font-mono text-foreground">{t('Read-only')}</dd>
+          </>
+        ) : null}
+      </dl>
+      {approval.missingFolder ? (
+        <div className="flex items-start gap-2 rounded-md bg-status-warning-surface/60 p-3 text-status-warning-foreground dark:bg-status-warning-dark-surface/60 dark:text-status-warning-dark-foreground">
+          <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <p>{t('This folder does not exist yet. Approving will create it.')}</p>
+        </div>
+      ) : null}
+      {approval.sensitive ? (
+        <div className="flex items-start gap-2 rounded-md bg-status-warning-surface/60 p-3 text-status-warning-foreground dark:bg-status-warning-dark-surface/60 dark:text-status-warning-dark-foreground">
+          <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <p>
+            {t(
+              'Sensitive folder: this may contain credentials, keys, or private configuration. Approve only if you trust this access.'
+            )}
+          </p>
+        </div>
+      ) : null}
+      <p>
+        {t(
+          'Access applies across Sessions and can be changed or revoked anytime in the Files view.'
+        )}
+      </p>
+      <p>
+        {t(
+          'Approval does not replay the command. The agent must check side effects and retry explicitly.'
+        )}
+      </p>
+    </div>
+  )
+}
+
+const FolderAccessDropdown = ({
+  selected,
+  onSelect,
+  onClose
+}: {
+  selected: GrantedLocalRootAccess
+  onSelect: (access: GrantedLocalRootAccess) => void
+  onClose: (restoreTriggerFocus?: boolean) => void
+}): React.JSX.Element => {
+  const { t } = useTranslation()
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([])
+  const options: ReadonlyArray<{
+    access: GrantedLocalRootAccess
+    label: string
+    subtitle: string
+  }> = [
+    {
+      access: 'rw',
+      label: t('Read & write'),
+      subtitle: t('Read, create, and modify files in this folder')
+    },
+    {
+      access: 'ro',
+      label: t('Read-only'),
+      subtitle: t('Read files in this folder without modifying them')
+    }
+  ]
+  const selectedIndex = options.findIndex((item) => item.access === selected)
+
+  return (
+    <SplitButtonContent
+      role="menu"
+      aria-label={t('Folder access mode')}
+      side="top"
+      align="end"
+      onOpenAutoFocus={(event) => {
+        event.preventDefault()
+        itemRefs.current[selectedIndex]?.focus()
+      }}
+      onCloseAutoFocus={(event) => event.preventDefault()}
+      onEscapeKeyDown={() => onClose(true)}
+      className="min-w-52 p-1.5"
+    >
+      {options.map(({ access, label, subtitle }, index) => (
+        <button
+          key={access}
+          ref={(item) => {
+            itemRefs.current[index] = item
+          }}
+          type="button"
+          role="menuitemradio"
+          aria-checked={selected === access}
+          className={cn(
+            'flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left transition-colors hover:bg-muted',
+            selected === access && 'bg-muted'
+          )}
+          onClick={() => {
+            onSelect(access)
+            onClose(true)
+          }}
+          onKeyDown={(event) => {
+            const lastIndex = options.length - 1
+            let nextIndex: number | undefined
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              onSelect(access)
+              onClose(true)
+              return
+            }
+            if (event.key === 'ArrowDown') nextIndex = index === lastIndex ? 0 : index + 1
+            if (event.key === 'ArrowUp') nextIndex = index === 0 ? lastIndex : index - 1
+            if (event.key === 'Home') nextIndex = 0
+            if (event.key === 'End') nextIndex = lastIndex
+            if (nextIndex !== undefined) {
+              event.preventDefault()
+              itemRefs.current[nextIndex]?.focus()
+            }
+          }}
+        >
+          <div className="flex min-w-0 flex-1 flex-col">
+            <span className="text-xs font-medium text-foreground">{label}</span>
+            <span className="text-[11px] leading-tight text-muted-foreground">{subtitle}</span>
+          </div>
+          <span className="flex w-3.5 shrink-0 justify-center text-primary">
+            {selected === access ? <Check className="size-3.5" strokeWidth={2.5} /> : null}
+          </span>
+        </button>
+      ))}
+    </SplitButtonContent>
   )
 }
 
@@ -740,8 +895,15 @@ const PermissionApprovalCard = ({
 }: PermissionApprovalCardProps): React.JSX.Element => {
   const { t } = useTranslation()
   const networkRuntime = getNotebookNetworkApproval(request)?.runtime
+  const folderApproval = getNotebookFolderAccessApproval(request)
   const [scope, setScope] = useState<PermissionScope>('session')
   const [scopeOpen, setScopeOpen] = useState(false)
+  const [folderAccessSelection, setFolderAccessSelection] = useState<
+    { requestId: string; access: GrantedLocalRootAccess } | undefined
+  >(undefined)
+  const [sensitiveFolderConfirmOptionId, setSensitiveFolderConfirmOptionId] = useState<
+    { requestId: string; optionId: string } | undefined
+  >(undefined)
   const [scopeConfirmation, setScopeConfirmation] = useState<PendingScopeConfirmation | undefined>(
     undefined
   )
@@ -934,21 +1096,49 @@ const PermissionApprovalCard = ({
     js: t('JavaScript REPL'),
     bash: t('notebook shell')
   }
-  const scopeDescription = !allowOptionId
-    ? t('No approval scope is available for this request.')
-    : effectiveScope === 'once'
-      ? t('Approval applies to this call only.')
-      : effectiveScope === 'project'
-        ? t('Approval applies to matching calls in this project.')
-        : effectiveScope === 'global'
-          ? t('Approval applies to matching calls in every project.')
-          : presentation.notebookRuntime
-            ? t(
-                'Approval covers later {{runtime}} calls in this conversation, including across restarts.',
-                { runtime: notebookRuntimeLabel[presentation.notebookRuntime] }
-              )
-            : t('Approval remains attached to this conversation across restarts.')
-  const hasScopePicker = availableScopes.size > 1
+  const folderHasRwOption = request.options.some((option) => option.optionId === 'allow-rw')
+  const folderHasRoOption = request.options.some((option) => option.optionId === 'allow-ro')
+  const effectiveFolderAccess: GrantedLocalRootAccess =
+    folderApproval?.existingAccess === 'ro' || !folderHasRoOption
+      ? 'rw'
+      : folderAccessSelection?.requestId === requestId
+        ? folderAccessSelection.access
+        : (folderApproval?.recommendedAccess ?? 'rw')
+  const folderAllowOptionId = folderApproval
+    ? effectiveFolderAccess === 'rw'
+      ? folderHasRwOption
+        ? 'allow-rw'
+        : undefined
+      : folderHasRoOption
+        ? 'allow-ro'
+        : folderHasRwOption
+          ? 'allow-rw'
+          : undefined
+    : undefined
+  const folderHasPicker = Boolean(
+    folderApproval &&
+    folderHasRwOption &&
+    folderHasRoOption &&
+    folderApproval.existingAccess !== 'ro'
+  )
+  const effectiveAllowOptionId = folderApproval ? folderAllowOptionId : allowOptionId
+  const scopeDescription = folderApproval
+    ? t('Access applies across Sessions and can be changed or revoked anytime in the Files view.')
+    : !allowOptionId
+      ? t('No approval scope is available for this request.')
+      : effectiveScope === 'once'
+        ? t('Approval applies to this call only.')
+        : effectiveScope === 'project'
+          ? t('Approval applies to matching calls in this project.')
+          : effectiveScope === 'global'
+            ? t('Approval applies to matching calls in every project.')
+            : presentation.notebookRuntime
+              ? t(
+                  'Approval covers later {{runtime}} calls in this conversation, including across restarts.',
+                  { runtime: notebookRuntimeLabel[presentation.notebookRuntime] }
+                )
+              : t('Approval remains attached to this conversation across restarts.')
+  const hasScopePicker = folderApproval ? folderHasPicker : availableScopes.size > 1
   const isFixedOnce = availableScopes.size === 1 && availableScopes.has('once')
   const isSubmitting = submittingRequestId === request.requestId
   const respondOnce = (optionId?: string, broadScopeConfirmed = false): void => {
@@ -988,7 +1178,7 @@ const PermissionApprovalCard = ({
   // protocol-offered choice is never silently discarded. See getExtraOptions.
   const extraOptions = getExtraOptions(
     request.options,
-    allowOptionIds(request.options),
+    folderApproval ? ['allow-rw', 'allow-ro'] : allowOptionIds(request.options),
     denyOptionId
   )
 
@@ -1238,6 +1428,8 @@ const PermissionApprovalCard = ({
         <WorkspaceLiteratureToolCard summary={literatureSummary} isApproval />
       ) : isNotebookNetworkApprovalRequest(request) ? (
         <NotebookNetworkApprovalDetail request={request} />
+      ) : isNotebookFolderAccessRequest(request) ? (
+        <NotebookFolderAccessApprovalDetail request={request} />
       ) : isSpecialistSwitchRequest(request) ? (
         <SpecialistSwitchDetail request={request} />
       ) : isSpecialistDeleteRequest(request) ? (
@@ -1293,13 +1485,36 @@ const PermissionApprovalCard = ({
                   ? 'bg-destructive text-destructive-foreground hover:bg-destructive/90'
                   : 'bg-primary text-primary-foreground hover:bg-primary/90'
               )}
-              disabled={disabled || !allowOptionId || isSubmitting}
+              disabled={disabled || !effectiveAllowOptionId || isSubmitting}
               onClick={() => {
-                if (!allowOptionId) return
-                respondOnce(allowOptionId)
+                if (!effectiveAllowOptionId) return
+                if (folderApproval) {
+                  if (folderApproval.sensitive) {
+                    setSensitiveFolderConfirmOptionId({
+                      requestId: request.requestId,
+                      optionId: effectiveAllowOptionId
+                    })
+                    return
+                  }
+                  respondOnce(effectiveAllowOptionId, true)
+                  return
+                }
+                respondOnce(effectiveAllowOptionId)
               }}
             >
-              {isFixedOnce ? (
+              {folderApproval ? (
+                <span className="font-semibold">
+                  {folderApproval.existingAccess === 'ro'
+                    ? t('Upgrade to read & write')
+                    : effectiveFolderAccess === 'rw'
+                      ? folderApproval.missingFolder
+                        ? t('Create & allow read & write')
+                        : t('Allow read & write')
+                      : folderApproval.missingFolder
+                        ? t('Create & allow read-only')
+                        : t('Allow read-only')}
+                </span>
+              ) : isFixedOnce ? (
                 <span className="font-semibold">{t('Allow')}</span>
               ) : isDeleteRequest ? (
                 <span className="font-semibold">{t('Delete')}</span>
@@ -1313,7 +1528,11 @@ const PermissionApprovalCard = ({
                   ref={scopeTriggerRef}
                   type="button"
                   data-testid="scope-chevron"
-                  aria-label={t('Choose authorization scope')}
+                  aria-label={
+                    folderApproval
+                      ? t('Choose folder access mode')
+                      : t('Choose authorization scope')
+                  }
                   aria-expanded={scopeOpen}
                   aria-haspopup="menu"
                   className={cn(
@@ -1329,20 +1548,27 @@ const PermissionApprovalCard = ({
               </>
             ) : null}
           </SplitButtonGroup>
-          {hasScopePicker && (
-            <ScopeDropdown
-              selected={effectiveScope}
-              available={availableScopes}
-              onSelect={setScope}
-              onClose={closeScopeMenu}
-              portaled={embedded}
-              onceDescription={
-                networkRuntime && networkRuntime !== 'bash'
-                  ? t('Next matching execution')
-                  : undefined
-              }
-            />
-          )}
+          {hasScopePicker &&
+            (folderApproval ? (
+              <FolderAccessDropdown
+                selected={effectiveFolderAccess}
+                onSelect={(access) => setFolderAccessSelection({ requestId, access })}
+                onClose={closeScopeMenu}
+              />
+            ) : (
+              <ScopeDropdown
+                selected={effectiveScope}
+                available={availableScopes}
+                onSelect={setScope}
+                onClose={closeScopeMenu}
+                portaled={embedded}
+                onceDescription={
+                  networkRuntime && networkRuntime !== 'bash'
+                    ? t('Next matching execution')
+                    : undefined
+                }
+              />
+            ))}
         </SplitButton>
         {/* Fallback buttons for any protocol option the Allow/Deny controls can't reach, so an
             unrecognized or ambiguous same-kind option stays selectable rather than disappearing.
@@ -1376,6 +1602,30 @@ const PermissionApprovalCard = ({
         confirmation={scopeConfirmation}
         onCancel={closeScopeConfirmation}
         onConfirm={confirmBroadScope}
+      />
+      <ConfirmActionDialog
+        open={sensitiveFolderConfirmOptionId?.requestId === request.requestId}
+        title={t('Allow access to sensitive folder?')}
+        description={t(
+          'This folder ({{path}}) may contain credentials, keys, or private configuration. Only grant access if you trust this tool to read or modify it.',
+          { path: folderApproval?.targetFolder ?? '' }
+        )}
+        cancelLabel={t('Cancel')}
+        confirmLabel={
+          effectiveFolderAccess === 'rw' ? t('Allow read & write') : t('Allow read-only')
+        }
+        destructive
+        testId="folder-access-sensitive-confirmation"
+        onCancel={() => {
+          setSensitiveFolderConfirmOptionId(undefined)
+          queueMicrotask(() => allowPrimaryRef.current?.focus())
+        }}
+        onConfirm={() => {
+          const pending = sensitiveFolderConfirmOptionId
+          setSensitiveFolderConfirmOptionId(undefined)
+          if (!pending || pending.requestId !== request.requestId) return
+          respondOnce(pending.optionId, true)
+        }}
       />
     </div>
   )

@@ -9584,6 +9584,26 @@
     "If access is already enabled, quit and reopen the app.": "Si l’accès est déjà autorisé, quittez puis rouvrez l’application.",
     "Open System Settings → Privacy & Security → Microphone.": "Ouvrez Réglages Système → Confidentialité et sécurité → Microphone.",
     "Start dictation": "Commencer la dictée",
-    "Insert dictation": "Insérer la dictée"
+    "Insert dictation": "Insérer la dictée",
+    "Folder access required": "Accès au dossier requis",
+    "Folder access": "Accès au dossier",
+    "Shell needs access to a folder outside this workspace. Approval does not replay the command; the agent must retry explicitly.": "Le terminal doit accéder à un dossier en dehors de cet espace de travail. L’autorisation ne relance pas la commande; l’agent doit réessayer explicitement.",
+    "Requested folder": "Dossier demandé",
+    "Blocked path": "Chemin bloqué",
+    "Current access": "Accès actuel",
+    "This folder does not exist yet. Approving will create it.": "Ce dossier n’existe pas encore. L’autorisation le créera.",
+    "Sensitive folder: this may contain credentials, keys, or private configuration. Approve only if you trust this access.": "Dossier sensible: il peut contenir des identifiants, des clés ou une configuration privée. N’autorisez cet accès que si vous lui faites confiance.",
+    "Access applies across Sessions and can be changed or revoked anytime in the Files view.": "L’accès s’applique à toutes les sessions et peut être modifié ou révoqué à tout moment dans la vue Fichiers.",
+    "Read, create, and modify files in this folder": "Lire, créer et modifier des fichiers dans ce dossier",
+    "Read files in this folder without modifying them": "Lire les fichiers de ce dossier sans les modifier",
+    "Folder access mode": "Mode d’accès au dossier",
+    "Upgrade to read & write": "Passer en lecture et écriture",
+    "Create & allow read & write": "Créer et autoriser la lecture et l’écriture",
+    "Allow read & write": "Autoriser la lecture et l’écriture",
+    "Create & allow read-only": "Créer et autoriser en lecture seule",
+    "Allow read-only": "Autoriser en lecture seule",
+    "Choose folder access mode": "Choisir le mode d’accès au dossier",
+    "Allow access to sensitive folder?": "Autoriser l’accès au dossier sensible?",
+    "This folder ({{path}}) may contain credentials, keys, or private configuration. Only grant access if you trust this tool to read or modify it.": "Ce dossier ({{path}}) peut contenir des identifiants, des clés ou une configuration privée. N’accordez l’accès que si vous faites confiance à cet outil pour le lire ou le modifier."
   }
 }

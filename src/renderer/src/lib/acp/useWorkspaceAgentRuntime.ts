@@ -34,7 +34,9 @@ import {
   type MessagePdfContextSnapshot
 } from '../../../../shared/session-persistence'
 import type { AgentFrameworkId, SessionAgentConfiguration } from '../../../../shared/settings'
+import { parseNotebookFolderAccessApproval } from '../../../../shared/sandbox-folder-approval'
 import { createPreviewFileItemFromPdfContext } from '../../pages/workspace/preview-file-item'
+import { useGrantedFoldersStore } from '../../stores/granted-folders-store'
 import {
   pendingPdfContextSelections,
   usePreviewWorkbenchStore
@@ -617,6 +619,16 @@ const useOwnedWorkspaceAgentRuntime = (
             }
           }
           await runtime.respondToPermission(requestId, optionId, restored)
+          if (
+            request?.appOwned === true &&
+            parseNotebookFolderAccessApproval(request.rawInput) !== undefined &&
+            (optionId === 'allow-rw' || optionId === 'allow-ro')
+          ) {
+            void useGrantedFoldersStore
+              .getState()
+              .refresh()
+              .catch(() => undefined)
+          }
           permissionResponseAttemptOwner.accept(requestId, attempt)
           if (attempt.rearmed || attempt.settled) return
           const currentSession = request

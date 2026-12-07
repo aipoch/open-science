@@ -9584,6 +9584,26 @@
     "If access is already enabled, quit and reopen the app.": "Si ya ha permitido el acceso, cierre la aplicación y vuelva a abrirla.",
     "Open System Settings → Privacy & Security → Microphone.": "Abra Ajustes del Sistema → Privacidad y seguridad → Micrófono.",
     "Start dictation": "Iniciar dictado",
-    "Insert dictation": "Insertar dictado"
+    "Insert dictation": "Insertar dictado",
+    "Folder access required": "Acceso a la carpeta requerido",
+    "Folder access": "Acceso a carpetas",
+    "Shell needs access to a folder outside this workspace. Approval does not replay the command; the agent must retry explicitly.": "La línea de comandos necesita acceso a una carpeta fuera de este espacio de trabajo. La aprobación no vuelve a ejecutar el comando automáticamente; el agente debe reintentarlo explícitamente.",
+    "Requested folder": "Carpeta solicitada",
+    "Blocked path": "Ruta bloqueada",
+    "Current access": "Acceso actual",
+    "This folder does not exist yet. Approving will create it.": "Esta carpeta aún no existe. Al aprobarla se creará.",
+    "Sensitive folder: this may contain credentials, keys, or private configuration. Approve only if you trust this access.": "Carpeta confidencial: puede contener credenciales, claves o configuración privada. Aprueba solo si confías en este acceso.",
+    "Access applies across Sessions and can be changed or revoked anytime in the Files view.": "El acceso se aplica entre sesiones y puede modificarse o revocarse en cualquier momento desde la vista Archivos.",
+    "Read, create, and modify files in this folder": "Leer, crear y modificar archivos en esta carpeta",
+    "Read files in this folder without modifying them": "Leer archivos de esta carpeta sin modificarlos",
+    "Folder access mode": "Modo de acceso a la carpeta",
+    "Upgrade to read & write": "Actualizar a lectura y escritura",
+    "Create & allow read & write": "Crear y permitir lectura y escritura",
+    "Allow read & write": "Permitir lectura y escritura",
+    "Create & allow read-only": "Crear y permitir solo lectura",
+    "Allow read-only": "Permitir solo lectura",
+    "Choose folder access mode": "Elegir modo de acceso a la carpeta",
+    "Allow access to sensitive folder?": "¿Permitir el acceso a una carpeta confidencial?",
+    "This folder ({{path}}) may contain credentials, keys, or private configuration. Only grant access if you trust this tool to read or modify it.": "Esta carpeta ({{path}}) puede contener credenciales, claves o configuración privada. Concede acceso solo si confías en que esta herramienta la lea o modifique."
   }
 }

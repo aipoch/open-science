@@ -37,6 +37,7 @@ type NotebookApplicationDeps = Pick<
   | 'onBackgroundRunObserved'
   | 'dependencyAnalyzer'
   | 'getGrantedLocalRoots'
+  | 'requestShellFolderAccess'
 > &
   ProjectIdScope & {
     events: ApplicationEventPublisher

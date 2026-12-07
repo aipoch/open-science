@@ -9218,6 +9218,26 @@
     "If access is already enabled, quit and reopen the app.": "如果已允许访问，请退出并重新打开应用。",
     "Open System Settings → Privacy & Security → Microphone.": "请打开“系统设置 → 隐私与安全性 → 麦克风”。",
     "Start dictation": "开始听写",
-    "Insert dictation": "插入听写文字"
+    "Insert dictation": "插入听写文字",
+    "Folder access required": "需要文件夹访问权限",
+    "Folder access": "文件夹访问",
+    "Shell needs access to a folder outside this workspace. Approval does not replay the command; the agent must retry explicitly.": "命令行需要访问此工作区之外的文件夹。批准不会自动重放命令；智能体必须显式重试。",
+    "Requested folder": "请求的文件夹",
+    "Blocked path": "被拦截的路径",
+    "Current access": "当前权限",
+    "This folder does not exist yet. Approving will create it.": "此文件夹尚不存在。批准后将自动创建。",
+    "Sensitive folder: this may contain credentials, keys, or private configuration. Approve only if you trust this access.": "敏感文件夹：其中可能包含凭据、密钥或隐私配置。仅在您信任此访问时才批准。",
+    "Access applies across Sessions and can be changed or revoked anytime in the Files view.": "权限跨会话生效，且可随时在“文件”视图中修改或撤销。",
+    "Read, create, and modify files in this folder": "读取、创建和修改此文件夹中的文件",
+    "Read files in this folder without modifying them": "仅读取此文件夹中的文件，不进行修改",
+    "Folder access mode": "文件夹访问模式",
+    "Upgrade to read & write": "升级为读写",
+    "Create & allow read & write": "创建并允许读写",
+    "Allow read & write": "允许读写",
+    "Create & allow read-only": "创建并允许只读",
+    "Allow read-only": "允许只读",
+    "Choose folder access mode": "选择文件夹访问模式",
+    "Allow access to sensitive folder?": "允许访问敏感文件夹？",
+    "This folder ({{path}}) may contain credentials, keys, or private configuration. Only grant access if you trust this tool to read or modify it.": "此文件夹（{{path}}）可能包含凭据、密钥或隐私配置。仅在您信任此工具对其进行读取或修改时才授予权限。"
   }
 }

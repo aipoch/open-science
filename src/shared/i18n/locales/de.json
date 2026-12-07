@@ -9397,6 +9397,26 @@
     "If access is already enabled, quit and reopen the app.": "Wenn der Zugriff bereits erlaubt ist, beende die App und öffne sie erneut.",
     "Open System Settings → Privacy & Security → Microphone.": "Öffne Systemeinstellungen → Datenschutz & Sicherheit → Mikrofon.",
     "Start dictation": "Diktat starten",
-    "Insert dictation": "Diktat einfügen"
+    "Insert dictation": "Diktat einfügen",
+    "Folder access required": "Ordnerzugriff erforderlich",
+    "Folder access": "Ordnerzugriff",
+    "Shell needs access to a folder outside this workspace. Approval does not replay the command; the agent must retry explicitly.": "Die Befehlszeile benötigt Zugriff auf einen Ordner außerhalb dieses Arbeitsbereichs. Durch die Freigabe wird der Befehl nicht erneut ausgeführt; der Agent muss ihn ausdrücklich wiederholen.",
+    "Requested folder": "Angeforderter Ordner",
+    "Blocked path": "Blockierter Pfad",
+    "Current access": "Aktueller Zugriff",
+    "This folder does not exist yet. Approving will create it.": "Dieser Ordner existiert noch nicht. Durch die Freigabe wird er erstellt.",
+    "Sensitive folder: this may contain credentials, keys, or private configuration. Approve only if you trust this access.": "Sensibler Ordner: Dieser kann Anmeldedaten, Schlüssel oder private Konfigurationen enthalten. Geben Sie diesen Zugriff nur frei, wenn Sie ihm vertrauen.",
+    "Access applies across Sessions and can be changed or revoked anytime in the Files view.": "Der Zugriff gilt sitzungsübergreifend und kann jederzeit in der Ansicht „Dateien“ geändert oder widerrufen werden.",
+    "Read, create, and modify files in this folder": "Dateien in diesem Ordner lesen, erstellen und ändern",
+    "Read files in this folder without modifying them": "Dateien in diesem Ordner nur lesen, ohne sie zu ändern",
+    "Folder access mode": "Ordnerzugriffsmodus",
+    "Upgrade to read & write": "Auf Lesen und schreiben hochstufen",
+    "Create & allow read & write": "Erstellen & Lesen und schreiben erlauben",
+    "Allow read & write": "Lesen und schreiben erlauben",
+    "Create & allow read-only": "Erstellen & Lesezugriff erlauben",
+    "Allow read-only": "Lesezugriff erlauben",
+    "Choose folder access mode": "Ordnerzugriffsmodus wählen",
+    "Allow access to sensitive folder?": "Zugriff auf sensiblen Ordner erlauben?",
+    "This folder ({{path}}) may contain credentials, keys, or private configuration. Only grant access if you trust this tool to read or modify it.": "Dieser Ordner ({{path}}) kann Anmeldedaten, Schlüssel oder private Konfigurationen enthalten. Gewähren Sie den Zugriff nur, wenn Sie diesem Tool beim Lesen oder Ändern vertrauen."
   }
 }

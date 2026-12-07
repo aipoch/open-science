@@ -251,6 +251,52 @@ export const sameLocalDirectory = (a: string, b: string, platform: string): bool
   return left.replace(/\//g, '\\').toLowerCase() === right.replace(/\//g, '\\').toLowerCase()
 }
 
+export const isLocalPathCoveredByRoot = (
+  candidatePath: string,
+  rootPath: string,
+  platform: string
+): boolean => {
+  if (
+    validateLocalPath(candidatePath, platform) !== undefined ||
+    validateLocalPath(rootPath, platform) !== undefined
+  )
+    return false
+  const normalizedCandidate = withoutTrailingSeparators(
+    normalizeLocalPathSegments(candidatePath, platform),
+    platform
+  )
+  const normalizedRoot = withoutTrailingSeparators(
+    normalizeLocalPathSegments(rootPath, platform),
+    platform
+  )
+  if (sameLocalDirectory(normalizedCandidate, normalizedRoot, platform)) return true
+  const windows = platform === 'win32'
+  const canonicalCandidate = windows
+    ? normalizedCandidate.replace(/\//g, '\\').toLowerCase()
+    : normalizedCandidate
+  const canonicalRoot = windows ? normalizedRoot.replace(/\//g, '\\').toLowerCase() : normalizedRoot
+  const separator = windows ? '\\' : '/'
+  const prefix = canonicalRoot.endsWith(separator) ? canonicalRoot : `${canonicalRoot}${separator}`
+  return canonicalCandidate.startsWith(prefix)
+}
+
+export const localPathLookupKey = (targetPath: string, platform: string): string =>
+  platform === 'win32' ? targetPath.replace(/\//g, '\\').toLowerCase() : targetPath
+
+export const splitLocalPathPrefixes = (targetPath: string, platform: string): string[] => {
+  const windows = platform === 'win32'
+  const parts = targetPath.split(windows ? /[\\/]/ : '/').filter(Boolean)
+  const hasDrivePrefix = windows && /^[A-Za-z]:/.test(targetPath)
+  let current = hasDrivePrefix ? parts[0] : ''
+  const startIndex = hasDrivePrefix ? 1 : 0
+  const prefixes: string[] = []
+  for (let i = startIndex; i < parts.length; i += 1) {
+    current = current ? `${current}${windows ? '\\' : '/'}${parts[i]}` : `/${parts[i]}`
+    prefixes.push(current)
+  }
+  return prefixes
+}
+
 export const parentLocalPath = (path: string, platform: string): string => {
   const root = localPathRoot(path, platform)
   const normalized = withoutTrailingSeparators(path, platform)

@@ -9218,6 +9218,26 @@
     "If access is already enabled, quit and reopen the app.": "すでに許可している場合は、アプリを終了して開き直してください。",
     "Open System Settings → Privacy & Security → Microphone.": "「システム設定」→「プライバシーとセキュリティ」→「マイク」を開いてください。",
     "Start dictation": "音声入力を開始",
-    "Insert dictation": "音声入力のテキストを挿入"
+    "Insert dictation": "音声入力のテキストを挿入",
+    "Folder access required": "フォルダーへのアクセスが必要です",
+    "Folder access": "フォルダーアクセス",
+    "Shell needs access to a folder outside this workspace. Approval does not replay the command; the agent must retry explicitly.": "シェルはワークスペース外のフォルダーへのアクセスを必要としています。許可してもコマンドは自動再実行されません。エージェントが明示的に再試行する必要があります。",
+    "Requested folder": "要求されたフォルダー",
+    "Blocked path": "ブロックされたパス",
+    "Current access": "現在のアクセス権",
+    "This folder does not exist yet. Approving will create it.": "このフォルダーはまだ存在しません。許可すると作成されます。",
+    "Sensitive folder: this may contain credentials, keys, or private configuration. Approve only if you trust this access.": "機密フォルダー：認証情報、鍵、またはプライベート設定が含まれている可能性があります。信頼できる場合のみ許可してください。",
+    "Access applies across Sessions and can be changed or revoked anytime in the Files view.": "アクセス権はセッションをまたいで適用され、ファイルビューからいつでも変更または取り消せます。",
+    "Read, create, and modify files in this folder": "このフォルダー内のファイルを読み取り、作成、変更する",
+    "Read files in this folder without modifying them": "このフォルダー内のファイルを変更せずに読み取る",
+    "Folder access mode": "フォルダーのアクセスモード",
+    "Upgrade to read & write": "読み取りと書き込みにアップグレード",
+    "Create & allow read & write": "作成して読み取りと書き込みを許可",
+    "Allow read & write": "読み取りと書き込みを許可",
+    "Create & allow read-only": "作成して読み取り専用で許可",
+    "Allow read-only": "読み取り専用で許可",
+    "Choose folder access mode": "フォルダーのアクセスモードを選択",
+    "Allow access to sensitive folder?": "機密フォルダーへのアクセスを許可しますか？",
+    "This folder ({{path}}) may contain credentials, keys, or private configuration. Only grant access if you trust this tool to read or modify it.": "このフォルダー（{{path}}）には認証情報、鍵、またはプライベート設定が含まれている可能性があります。このツールによる読み取りや変更を信頼できる場合のみアクセスを許可してください。"
   }
 }

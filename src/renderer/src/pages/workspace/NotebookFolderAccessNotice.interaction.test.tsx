@@ -295,4 +295,41 @@ describe('Notebook folder access recovery', () => {
       ).toHaveLength(allowFolderAccess ? 2 : 0)
     }
   })
+
+  it('transitions automatically to updated when an external folder grant covers the path', async () => {
+    await act(async () => root.render(<NotebookFolderAccessNotice run={record} />))
+    await flush()
+    expect(document.body.textContent).toContain('Grant folder access')
+
+    await act(async () => {
+      useGrantedFoldersStore.setState({
+        roots: [{ id: 'ext-1', name: 'config', path: folder, access: 'rw' }],
+        loaded: true
+      })
+    })
+    await flush()
+    expect(document.body.textContent).toContain(
+      'Folder access was updated. Run the command again when you are ready.'
+    )
+    expect(document.body.textContent).not.toContain('Grant folder access')
+  })
+
+  it('keeps an initially ro-covered path actionable until upgraded to rw', async () => {
+    roots = [{ id: 'ro-1', name: 'config', path: folder, access: 'ro' }]
+    useGrantedFoldersStore.setState({ roots, loaded: true })
+    await act(async () => root.render(<NotebookFolderAccessNotice run={record} />))
+    await flush()
+    expect(document.body.textContent).toContain('Grant folder access')
+
+    await act(async () => {
+      useGrantedFoldersStore.setState({
+        roots: [{ id: 'ro-1', name: 'config', path: folder, access: 'rw' }],
+        loaded: true
+      })
+    })
+    await flush()
+    expect(document.body.textContent).toContain(
+      'Folder access was updated. Run the command again when you are ready.'
+    )
+  })
 })

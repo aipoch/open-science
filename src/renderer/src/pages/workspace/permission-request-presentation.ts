@@ -1,4 +1,8 @@
 import type { AcpPermissionRequest } from '../../../../shared/acp-permission-contract'
+import {
+  parseNotebookFolderAccessApproval,
+  type NotebookFolderAccessApproval
+} from '../../../../shared/sandbox-folder-approval'
 
 import {
   buildLiteratureToolSummary,
@@ -213,6 +217,16 @@ const getNotebookNetworkApproval = (
 const isNotebookNetworkApprovalRequest = (request: AcpPermissionRequest): boolean =>
   getNotebookNetworkApproval(request) !== undefined
 
+const getNotebookFolderAccessApproval = (
+  request: AcpPermissionRequest
+): NotebookFolderAccessApproval | undefined => {
+  if (request.appOwned !== true) return undefined
+  return parseNotebookFolderAccessApproval(getRequestInput(request))
+}
+
+const isNotebookFolderAccessRequest = (request: AcpPermissionRequest): boolean =>
+  getNotebookFolderAccessApproval(request) !== undefined
+
 // MCP origin is broker-classified. Do not infer it from provider titles here: dotted and sanitized
 // spellings are ambiguous without the configured-server context available to the broker.
 const isMcpPermissionRequest = (request: AcpPermissionRequest): boolean => request.isMcp === true
@@ -420,6 +434,17 @@ const describePermissionRequest = (request: AcpPermissionRequest): PermissionPre
       ...(networkApproval.runtime ? { notebookRuntime: networkApproval.runtime } : {})
     }
   }
+  const folderApproval = getNotebookFolderAccessApproval(request)
+  if (folderApproval) {
+    return {
+      actionTitle: 'Folder access required',
+      categoryLabel: 'Folder access',
+      description:
+        'Shell needs access to a folder outside this workspace. Approval does not replay the command; the agent must retry explicitly.',
+      hideToolIdentity: true,
+      notebookRuntime: 'bash'
+    }
+  }
   const deletePresentation = specialistDeletePresentation(request)
   if (deletePresentation) return deletePresentation
   const specialistPresentation = specialistHandoffPresentation(request)
@@ -587,12 +612,19 @@ const describePermissionRequest = (request: AcpPermissionRequest): PermissionPre
 export {
   describePermissionRequest,
   getLiteratureLibraryRequestAction,
+  getNotebookFolderAccessApproval,
   getNotebookNetworkApproval,
   isArtifactWriteRequest,
   isLiteratureReadRequest,
   isMcpPermissionRequest,
+  isNotebookFolderAccessRequest,
   isNotebookNetworkApprovalRequest,
   isSpecialistDeleteRequest,
   isSpecialistSwitchRequest
 }
-export type { NotebookNetworkApproval, NotebookRuntime, PermissionPresentation }
+export type {
+  NotebookFolderAccessApproval,
+  NotebookNetworkApproval,
+  NotebookRuntime,
+  PermissionPresentation
+}

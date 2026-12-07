@@ -2,8 +2,8 @@ import { desktopShellInteraction } from '../desktop-interaction'
 import { runtimeMetadata } from '../runtime-metadata'
 import { hostname, userInfo } from 'node:os'
 import { randomUUID } from 'node:crypto'
-import { readdir, realpath, stat } from 'node:fs/promises'
-import { basename, join, posix } from 'node:path'
+import { lstat, mkdir, readdir, realpath, stat } from 'node:fs/promises'
+import { basename, dirname, join, posix, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import type { ArtifactPreviewResult, ReadArtifactPreviewRequest } from '../../shared/artifacts'
@@ -28,6 +28,82 @@ import { readBoundedManagedFilePreview } from '../managed-file-preview'
 import { isWindowsPlatform, listWindowsDrives } from './windows-drive-listing'
 
 const LOCAL_DIR_STAT_CONCURRENCY = 16
+const MAX_MISSING_GRANT_DEPTH = 3
+
+const assertGrantCandidateValid = (
+  resolvedPath: string,
+  resolvedHome: string,
+  platform: NodeJS.Platform
+): void => {
+  const verdict = validateGrantCandidate(resolvedPath, resolvedHome, platform)
+  if (!verdict.ok) {
+    if (verdict.reason === 'is-home')
+      throw new Error('The home folder is already browsable; it cannot be granted.')
+    if (verdict.reason === 'is-root')
+      throw new Error('A filesystem root cannot be granted as a folder.')
+    throw new Error('Local path must be absolute.')
+  }
+}
+
+const resolveOrCreateGrantPath = async (
+  requestedPath: string,
+  getResolvedHome: () => Promise<string>,
+  createIfMissing: boolean,
+  platform: NodeJS.Platform
+): Promise<string> => {
+  try {
+    return await realpath(requestedPath)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !createIfMissing) throw error
+  }
+
+  let current = resolve(requestedPath)
+  const missingSegments: string[] = []
+  while (true) {
+    let entryStats: Awaited<ReturnType<typeof lstat>> | undefined
+    try {
+      entryStats = await lstat(current)
+    } catch (lstatError) {
+      if ((lstatError as NodeJS.ErrnoException).code !== 'ENOENT') throw lstatError
+    }
+
+    if (entryStats) {
+      if (entryStats.isSymbolicLink()) {
+        try {
+          await realpath(current)
+        } catch (linkError) {
+          if ((linkError as NodeJS.ErrnoException).code === 'ENOENT') {
+            throw new Error('Cannot grant a dangling symbolic link.')
+          }
+          throw linkError
+        }
+      }
+      const canonicalAncestor = await realpath(current)
+      if (!(await stat(canonicalAncestor)).isDirectory()) {
+        throw new Error('Grant path ancestor is not a directory.')
+      }
+      if (missingSegments.length === 0) return canonicalAncestor
+      const candidate = join(canonicalAncestor, ...missingSegments)
+      assertGrantCandidateValid(candidate, await getResolvedHome(), platform)
+      await mkdir(candidate, { recursive: true })
+      return await realpath(candidate)
+    }
+
+    if (missingSegments.length >= MAX_MISSING_GRANT_DEPTH) {
+      throw new Error('Cannot create folder because too many parent directories are missing.')
+    }
+    const parent = dirname(current)
+    if (parent === current) {
+      throw new Error('Cannot resolve an existing ancestor for folder grant.')
+    }
+    const segment = basename(current)
+    if (!segment || segment === '.' || segment === '..') {
+      throw new Error('Local path contains invalid directory segments.')
+    }
+    missingSegments.unshift(segment)
+    current = parent
+  }
+}
 
 // The slice of the granted-roots repository the feature persists through. Structural so tests can
 // inject an in-memory store; production wires the SQLite-backed GrantedLocalRootsRepository.
@@ -178,23 +254,29 @@ export class LocalFsService {
   // Grants a folder (or updates its access when already granted) and returns the updated list.
   // The candidate is canonicalized with realpath before validation and storage, so the recorded
   // path is the same form the linked-folder resolver later confines against.
-  async grantRoot(request: GrantLocalRootRequest): Promise<GrantedLocalRoot[]> {
+  async grantRoot(
+    request: GrantLocalRootRequest,
+    options?: { createIfMissing?: boolean }
+  ): Promise<GrantedLocalRoot[]> {
     const store = this.requireGrantedRootsStore()
     assertValidAccess(request.access)
     assertValidLocalPath(request.path)
-    const resolvedPath = await realpath(request.path)
+    let resolvedHomePromise: Promise<string> | undefined
+    const getResolvedHome = (): Promise<string> => {
+      resolvedHomePromise ??= realpath(this.getRoots().home)
+      return resolvedHomePromise
+    }
+    const resolvedPath = await resolveOrCreateGrantPath(
+      request.path,
+      getResolvedHome,
+      options?.createIfMissing === true,
+      process.platform
+    )
     // Home must be canonicalized too: runtimeMetadata().homePath may sit behind a symlink (/var on
     // macOS, /home mounts on some Linux setups), and comparing the realpath'd candidate against
     // the verbatim string would fail the is-home check.
-    const resolvedHome = await realpath(this.getRoots().home)
-    const verdict = validateGrantCandidate(resolvedPath, resolvedHome, process.platform)
-    if (!verdict.ok) {
-      if (verdict.reason === 'is-home')
-        throw new Error('The home folder is already browsable; it cannot be granted.')
-      if (verdict.reason === 'is-root')
-        throw new Error('A filesystem root cannot be granted as a folder.')
-      throw new Error('Local path must be absolute.')
-    }
+    const resolvedHome = await getResolvedHome()
+    assertGrantCandidateValid(resolvedPath, resolvedHome, process.platform)
     if (!(await stat(resolvedPath)).isDirectory()) throw new Error('Grant path is not a directory.')
     await this.preflightGrantedRoot(resolvedPath, request.access, request.path)
     return this.changeGrantedRoots(async () => {
