@@ -4130,7 +4130,23 @@ it('exports duplicate Artifact Version bytes as one self-contained object', asyn
   changed[changed.length - 1] ^= 1
   await writeFile(duplicate, changed)
   try {
-    await expect(exporter.exportTo(request, archive)).rejects.toThrow('content metadata mismatch')
+    await exporter.exportTo(request, archive)
+    const recovered = await readPackageArchive(archive, join(source.storageRoot, 'recovered'))
+    expect(recovered.excludedFiles).toEqual([])
+    expect(
+      recovered.inventory.filter((entry) => contentStorageKeys.has(entry.storageKey!))
+    ).toHaveLength(2)
+    expect(await readFile(duplicate)).toEqual(changed)
+    await writeFile(join(source.storageRoot, entries[0].storageKey!), 'unavailable')
+    const partial = join(source.storageRoot, 'partial.science')
+    await exporter.exportTo(request, partial)
+    const remaining = await readPackageArchive(partial, join(source.storageRoot, 'partial'))
+    expect(new Set(remaining.excludedFiles.map((file) => file.storageKey))).toEqual(
+      contentStorageKeys
+    )
+    expect(remaining.inventory.some((entry) => contentStorageKeys.has(entry.storageKey!))).toBe(
+      false
+    )
   } finally {
     await exporter.close()
   }

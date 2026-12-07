@@ -34,11 +34,7 @@ import { sanitizeExportFilename } from '../../shared/conversation-export'
 import type { NativeTranslator } from '../locale/main-process-messages'
 import { publishUserFile } from '../user-file-publisher'
 import { PACKAGE_MAX_BYTES } from '../../shared/session-package'
-import {
-  PackageFileVersionMismatchError,
-  PackageImportRecoveryRequiredError,
-  type SessionPackageService
-} from './service'
+import { PackageImportRecoveryRequiredError, type SessionPackageService } from './service'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import { copyFileWithinBudget, digestFileWithinBudget } from '../bounded-file-io'
 import { PackageExportBlockedError, SessionPackageOperation } from './operation'
@@ -1075,13 +1071,6 @@ export class SessionPackageDesktop {
               'A historical file reference in this session has no immutable version. Use Export conversation to save the messages.'
             )
           )
-        case 'Session package references a missing immutable Version.':
-        case 'Session or Notebook references missing file evidence.':
-          throw blocked(
-            translate(
-              'This session refers to a file version that is unavailable. Restore the original file version from a backup, or export the conversation to save the messages.'
-            )
-          )
         case 'Wait for the scheduled task to finish before exporting.':
           throw blocked(translate('A scheduled task is running. Export again after it finishes.'))
         case 'Wait for the compute job to finish before exporting.':
@@ -1111,17 +1100,16 @@ export class SessionPackageDesktop {
               'This session exceeds the 10,000-file package limit. Use Export conversation to save a copy of the messages.'
             )
           )
+        case 'Session package references a missing immutable Version.':
+        case 'Session or Notebook references missing file evidence.':
+        case 'Required Session package evidence is unavailable.':
         case 'Session package content metadata mismatch.':
-        case 'RO-Crate content metadata mismatch.': {
-          const recovery = translate(
-            'A file differs from its saved version. Restore that version from a backup, then export again.'
-          )
+        case 'RO-Crate content metadata mismatch.':
           throw blocked(
-            error instanceof PackageFileVersionMismatchError
-              ? [recovery, error.filename].join('\n')
-              : recovery
+            translate(
+              'This session could not be packaged. Open the session menu and choose Export conversation to save the messages.'
+            )
           )
-        }
         case 'The Session changed during export. Try again.':
         case 'Research film changed during export.':
           message = translate(

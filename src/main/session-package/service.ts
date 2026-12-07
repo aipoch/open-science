@@ -13,6 +13,7 @@ import {
   packageFilms,
   type PackageModeFilms as PackageResearchFilms
 } from './research-films-contract'
+import { createPackageContentVerifier } from './materialize'
 import { readStoredOrigin } from './stored-origin'
 import {
   withWorkingFileEvidenceRead,
@@ -66,6 +67,7 @@ import type {
 import {
   PACKAGE_MAX_BYTES,
   PACKAGE_MAX_FILE_BYTES,
+  packageContentIdentity,
   PACKAGE_RO_CRATE_METADATA,
   sessionPackageImportRequestSchema,
   sessionPackageManifestSchema,
@@ -231,12 +233,6 @@ const importJournalSchema = sessionPackageRequestSchema
 type ImportJournal = z.infer<typeof importJournalSchema>
 
 // A native commit may already exist. Desktop retries this handle instead of importing new bytes.
-export class PackageFileVersionMismatchError extends Error {
-  constructor(readonly filename: string) {
-    super('Session package content metadata mismatch.')
-  }
-}
-
 export class PackageImportRecoveryRequiredError extends Error {
   constructor(
     readonly identity: SessionPackageRequest,
@@ -1577,8 +1573,12 @@ export class SessionPackageService {
       records,
       bookmarkLiteratureIds
     )
+    const recoveredSources = new Map<string, string>()
     const sourceKey = (key: string): string =>
-      capturedFilms.files.get(key)?.sourceKey ?? literatureSources.get(key) ?? key
+      recoveredSources.get(key) ??
+      capturedFilms.files.get(key)?.sourceKey ??
+      literatureSources.get(key) ??
+      key
     diagnostic.phase('collect-history')
     const history = await this.captureHistory(session)
     records.history = history
@@ -1602,12 +1602,6 @@ export class SessionPackageService {
     ]
     const selectable = selectablePackageFiles(records, notebooks)
     const selectableByKey = new Map(selectable.map((file) => [file.storageKey, file]))
-    const integrityMismatch = (key: string): Error => {
-      const file = selectableByKey.get(key)
-      return file
-        ? new PackageFileVersionMismatchError(file.filename)
-        : new Error('The Session changed during export. Try again.')
-    }
     diagnostic.phase('collect-execution-evidence')
     const logEvidence = await collectPackageLogEvidence(
       this.options.storageRoot,
@@ -1698,8 +1692,48 @@ export class SessionPackageService {
         checksum: sha256(content)
       }))
     ])
+    const unavailableKeys = new Set(inheritedExclusions.map((file) => file.storageKey))
+    if (!options.consumeSnapshot) {
+      // Only bytes already belonging to this Session can stand in for a saved Version.
+      const verifiedSources = new Map<string, string>()
+      for (const [key, file] of measuredSources)
+        verifiedSources.set(packageContentIdentity({ storageKey: key, ...file }), sourceKey(key))
+      const verify = createPackageContentVerifier()
+      const unavailable: PackageSelectableFile[] = []
+      for (const file of plannedFiles) {
+        if (unavailableKeys.has(file.storageKey) || !file.checksum) continue
+        this.signal.throwIfAborted()
+        const key = sourceKey(file.storageKey)
+        try {
+          await assertPackageSourcePath(this.options.storageRoot, key)
+          const path = resolveStorageKey(this.options.storageRoot, key)
+          const info = await lstat(path)
+          if (
+            info.isFile() &&
+            info.size === file.sizeBytes &&
+            info.size <= PACKAGE_MAX_FILE_BYTES &&
+            (await verify(path, file.sizeBytes, this.signal)).checksum === file.checksum
+          ) {
+            verifiedSources.set(packageContentIdentity(file), key)
+            continue
+          }
+          if (!info.isFile() || info.size > PACKAGE_MAX_FILE_BYTES)
+            throw new Error('Invalid or oversized package source file.')
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        }
+        unavailable.push(file)
+      }
+      for (const file of unavailable) {
+        const replacement = verifiedSources.get(packageContentIdentity(file))
+        if (replacement) recoveredSources.set(file.storageKey, replacement)
+        else if (file.requiredForEvidence)
+          throw new Error('Required Session package evidence is unavailable.')
+        else unavailableKeys.add(file.storageKey)
+      }
+    }
     const policyExcluded = await webPolicyExcludedFiles(
-      plannedFiles,
+      plannedFiles.filter((file) => !unavailableKeys.has(file.storageKey)),
       async (file) => {
         await assertPackageSourcePath(this.options.storageRoot, sourceKey(file.storageKey))
         return resolveStorageKey(this.options.storageRoot, sourceKey(file.storageKey))
@@ -1711,7 +1745,9 @@ export class SessionPackageService {
     let metadataBytes = fixedMetadataBytes + Buffer.byteLength(recordsJson)
     const selection = await this.chooseFiles(
       options,
-      plannedFiles.filter((file) => !policyExcluded.has(file.storageKey)),
+      plannedFiles.filter(
+        (file) => !unavailableKeys.has(file.storageKey) && !policyExcluded.has(file.storageKey)
+      ),
       {
         retainedFiles,
         metadataBytes,
@@ -1724,7 +1760,7 @@ export class SessionPackageService {
     const excludedKeys = new Set([
       ...selection.excludedStorageKeys,
       ...policyExcluded,
-      ...inheritedExclusions.map((file) => file.storageKey)
+      ...unavailableKeys
     ])
     diagnostic.phase('prepare-content')
     if (selection.includePdfNotes) {
@@ -1824,7 +1860,8 @@ export class SessionPackageService {
             : measured?.sizeBytes === size
               ? measured
               : await digestFileWithinBudget(original, size, this.signal)
-          if (integrity.sizeBytes !== size) throw integrityMismatch(key)
+          if (integrity.sizeBytes !== size)
+            throw new Error('The Session changed during export. Try again.')
           if (
             !observed &&
             !sameFileObservation(observation, observeFile(await lstat(original, { bigint: true })))
@@ -1900,7 +1937,7 @@ export class SessionPackageService {
               (observed ? measuredSources.get(storageKey) : undefined) ??
               (await digestFileWithinBudget(original, size, this.signal))
             if (current.checksum !== measured.checksum || current.sizeBytes !== size)
-              throw integrityMismatch(storageKey)
+              throw new Error('The Session changed during export. Try again.')
             copied = existing.integrity
             objectPathForEntry = existing.objectPath
             deduplicated = true
@@ -1947,7 +1984,7 @@ export class SessionPackageService {
               if (!options.consumeSnapshot) await checkSensitive(async () => scanner.finish())
             }
             if (copied.sizeBytes !== size || copied.checksum !== measured.checksum)
-              throw integrityMismatch(storageKey)
+              throw new Error('The Session changed during export. Try again.')
             copiedContent.set(contentIdentity, { objectPath, integrity: copied })
             completedBytes += copied.sizeBytes
           }
