@@ -1,4 +1,4 @@
-import { link, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { stat, link, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -21,7 +21,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     }
   ) as unknown as typeof actual.readdir
 
-  return { ...actual, readdir }
+  return { ...actual, stat: vi.fn(actual.stat), readdir }
 })
 
 import { availableBytes, computeStorageUsage } from './usage'
@@ -39,6 +39,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.mocked(stat).mockReset()
   directoryReadFailure.path = undefined
   await rm(dataRoot, { recursive: true, force: true })
 })
@@ -342,6 +343,12 @@ describe('computeStorageUsage', () => {
   })
 
   it('shows artifact recovery quarantine as an Artifacts child only when it holds bytes', async () => {
+    const realStat = (await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises'))
+      .stat
+    vi.mocked(stat).mockImplementation(async (path, options) => {
+      const info = await realStat(path, options)
+      return Object.assign(info, { ino: options?.bigint ? 0n : 0 })
+    })
     const session = join(dataRoot, 'artifacts', 'project-1', 'session-1')
     await writeSized(join(session, 'figure.png'), 300)
     await writeSized(join(session, '.provenance', 'versions', 'v1', 'figure.png'), 200)

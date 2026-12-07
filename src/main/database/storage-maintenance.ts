@@ -101,14 +101,16 @@ const sameDevice = async (left: string, right: string): Promise<boolean> => {
 }
 
 // `VACUUM` in rollback-journal mode writes a full temporary copy (temp directory) and journals
-// every original page beside the database before copying back, so each needs ≈ the database size.
+// original pages beside the database. Budget live pages for the compact copy and the full
+// original file for the rollback journal.
 const checkConversionSpace = async (
   databaseBytes: number,
+  liveBytes: number,
   options: DatabaseStorageMaintenanceOptions
 ): Promise<SkippedConversion | undefined> => {
   const maxDatabaseBytes =
     options.maxConversionDatabaseBytes ?? MAX_INCREMENTAL_CONVERSION_DATABASE_BYTES
-  if (databaseBytes > maxDatabaseBytes) {
+  if (liveBytes > maxDatabaseBytes) {
     return { status: 'skipped', reason: 'database-too-large' }
   }
   const readAvailable = options.readAvailableBytes ?? readAvailableBytesFromVolume
@@ -116,10 +118,10 @@ const checkConversionSpace = async (
   const temporaryDirectory = options.temporaryDirectory ?? tmpdir()
   const reserve = INCREMENTAL_CONVERSION_FREE_SPACE_RESERVE_BYTES
   const requirements = (await sameDevice(databaseDirectory, temporaryDirectory))
-    ? [{ directory: databaseDirectory, bytes: 2 * databaseBytes + reserve }]
+    ? [{ directory: databaseDirectory, bytes: databaseBytes + liveBytes + reserve }]
     : [
         { directory: databaseDirectory, bytes: databaseBytes + reserve },
-        { directory: temporaryDirectory, bytes: databaseBytes + reserve }
+        { directory: temporaryDirectory, bytes: liveBytes + reserve }
       ]
   for (const requirement of requirements) {
     let availableBytes: number
@@ -179,7 +181,8 @@ const maintainApplicationDatabaseStorage = async (
   let conversion: DatabaseStorageMaintenanceReport['conversion'] = { status: 'not-needed' }
 
   if (storage.autoVacuum === AUTO_VACUUM_NONE) {
-    const skipped = await checkConversionSpace(databaseBytes, options)
+    const liveBytes = databaseBytes - storage.pageSize * storage.freePages
+    const skipped = await checkConversionSpace(databaseBytes, liveBytes, options)
     if (skipped) {
       conversion = skipped
     } else {

@@ -1,5 +1,5 @@
 import type { Dirent } from 'node:fs'
-import { readdir, stat, statfs } from 'node:fs/promises'
+import { lstat, readdir, stat, statfs } from 'node:fs/promises'
 import { join, sep } from 'node:path'
 
 import {
@@ -70,7 +70,12 @@ const isMigratablePath = (path: string, roots: readonly string[]): boolean =>
 // conda+envs so the shared inodes are attributed to conda (counted first) and not re-counted per env.
 // Every file is also offered to the scan-wide `unique` tracker that produces the overall total.
 // Missing dirs contribute 0; symlinks are skipped (not followed) to avoid cycles and double-counting.
-const dirSize = async (dir: string, seen: Set<string>, unique: UsageTotals): Promise<number> => {
+const dirSize = async (
+  dir: string,
+  seen: Set<string>,
+  unique: UsageTotals,
+  excludedDirectories?: ReadonlySet<string>
+): Promise<number> => {
   let entries
   try {
     entries = await readdir(dir, { withFileTypes: true })
@@ -83,7 +88,8 @@ const dirSize = async (dir: string, seen: Set<string>, unique: UsageTotals): Pro
     if (entry.isSymbolicLink()) continue
     const path = join(dir, entry.name)
     if (entry.isDirectory()) {
-      total += await dirSize(path, seen, unique)
+      if (!excludedDirectories?.has(path))
+        total += await dirSize(path, seen, unique, excludedDirectories)
     } else if (entry.isFile()) {
       total += await fileSize(path, seen, unique)
     }
@@ -263,17 +269,24 @@ const artifactsUsage = async (
   unique: UsageTotals
 ): Promise<{ bytes: number; children?: UsageChild[] }> => {
   const seen = new Set<string>()
+  const quarantineDirectories = new Set<string>()
   let quarantineBytes = 0
   for (const project of await subdirectories(dir)) {
     for (const session of await subdirectories(join(dir, project))) {
-      quarantineBytes += await dirSize(
-        join(dir, project, session, '.provenance', '.quarantine'),
-        seen,
-        unique
-      )
+      const provenance = join(dir, project, session, '.provenance')
+      const quarantine = join(provenance, '.quarantine')
+      try {
+        if (!(await lstat(provenance)).isDirectory() || !(await lstat(quarantine)).isDirectory())
+          continue
+      } catch (error) {
+        if (isMissingPathError(error)) continue
+        throw error
+      }
+      quarantineDirectories.add(quarantine)
+      quarantineBytes += await dirSize(quarantine, seen, unique)
     }
   }
-  const remainingBytes = await dirSize(dir, seen, unique)
+  const remainingBytes = await dirSize(dir, seen, unique, quarantineDirectories)
   const bytes = quarantineBytes + remainingBytes
   if (quarantineBytes === 0) return { bytes }
   return {

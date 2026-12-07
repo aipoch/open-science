@@ -521,7 +521,7 @@ class ArtifactPublicationOwner {
           const runDirectory = join(pendingDirectory, runId)
           // Drop dead temporary copies so crashed writes do not leak disk. Backups are left for
           // finalization: this scan can run while the caller holds a pending-file write lock.
-          await sweepPendingStagingDebris({
+          const debris = await sweepPendingStagingDebris({
             directory: runDirectory,
             metadataDirectory: join(runDirectory, METADATA_DIR),
             getArtifactMetadataPath: this.storage.getArtifactMetadataPath
@@ -531,7 +531,12 @@ class ArtifactPublicationOwner {
             files.length === 0
               ? await this.storage.readFileEntries(join(runDirectory, METADATA_DIR))
               : []
-          if (files.length === 0 && metadataFiles.length === 0) continue
+          if (
+            files.length === 0 &&
+            metadataFiles.length === 0 &&
+            !debris.retainedMetadataFiles.some((name) => name.endsWith('.journal'))
+          )
+            continue
           if (observedRunIds.has(runId)) {
             throw new Error(
               `Artifact pending publication run is ambiguous across compatibility storage: ${runId}`

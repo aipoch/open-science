@@ -58,7 +58,7 @@ const getProjectDbClient = (
         throw migrationService?.classifyDatabaseFailure(error, 'open') ?? error
       }
 
-      // Reclamation never blocks startup; a skipped or failed pass retries on the next launch.
+      // Startup awaits this pass. Maintenance failures are non-fatal and retried on later opens.
       try {
         const { maintainApplicationDatabaseStorage } = await loadStorageMaintenance()
         const report = await maintainApplicationDatabaseStorage(client, {

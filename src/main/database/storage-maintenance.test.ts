@@ -192,10 +192,14 @@ describe('application database storage maintenance', () => {
       reclaimedPages: 0
     })
 
-    await maintainApplicationDatabaseStorage(legacy, {
+    const physicalBytes = (await stat(databasePath)).size
+    const converted = await maintainApplicationDatabaseStorage(legacy, {
       databasePath,
+      maxConversionDatabaseBytes: physicalBytes - 1,
       readAvailableBytes: plentyOfSpace
     })
+    expect(converted.conversion.status).toBe('converted')
+    expect((await stat(databasePath)).size).toBeLessThan(physicalBytes)
     await insertProjects(legacy, 4, 64 * 1024)
     await legacy.project.deleteMany({ where: { name: 'Bulk' } })
     const smallFreelist = Number(await readPragma(legacy, 'freelist_count'))

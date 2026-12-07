@@ -535,7 +535,7 @@ describe('DefaultRuntimeProvisioner.provisionPython', () => {
     expect(argvs[0]).toContain(lockPath)
   })
 
-  it('seeds verified pack tarballs into the selected Windows cache before offline create', async () => {
+  it('combines verified relocation and pack archives in the selected Windows cache before offline create', async () => {
     const root = makeRoot()
     const packDir = join(root, 'packs', '1', 'win-64', 'python-3.12')
     const lockPath = join(packDir, 'python-3.12.lock')
@@ -549,6 +549,14 @@ describe('DefaultRuntimeProvisioner.provisionPython', () => {
       )
       writeFileSync(join(packDir, packageFile), 'a')
       await validateAndSeedPack(root, packDir, lockPath)
+      rmSync(join(packDir, packageFile))
+      writeFileSync(join(packDir, 'second.conda'), 'b')
+      writeFileSync(join(pkgsCache(root), 'second.conda'), 'corrupt')
+      writeFileSync(
+        lockPath,
+        'https://host/win-64/second.conda#92eb5ffee6ae2fec3ad71c777531578f\n',
+        { flag: 'a' }
+      )
       return {
         lockPath,
         pathBudget: { maxCacheRelativePath: 1, maxEnvRelativePath: 1 },
@@ -564,6 +572,7 @@ describe('DefaultRuntimeProvisioner.provisionPython', () => {
     ) => {
       expect(argv).toContain('--offline')
       expect(cache?.path).toBe(selectedCache)
+      expect(readFileSync(join(selectedCache, 'second.conda'), 'utf8')).toBe('b')
       if (!existsSync(join(selectedCache, packageFile))) {
         throw new Error(
           `critical libmamba Download error (28) Timeout was reached ` +

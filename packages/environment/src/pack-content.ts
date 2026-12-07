@@ -12,7 +12,7 @@ import {
 } from './runtime-paths'
 import { md5File } from './provisioner-runtime'
 import { micromambaCacheLockKey, type MicromambaCache } from './micromamba-cache'
-import { withExclusiveCacheLock } from './pkgs-cache-lock'
+import { withExclusiveCacheLock, withExclusiveCacheLocks } from './pkgs-cache-lock'
 
 export type LockPackage = { file: string; md5: string }
 
@@ -59,42 +59,59 @@ const seedArchive = async (source: string, cachePath: string, file: string): Pro
   }
 }
 
+const matchesLock = async (path: string, entry: LockPackage): Promise<boolean> => {
+  try {
+    return (
+      (await stat(path)).isFile() && (await md5File(path)).toLowerCase() === entry.md5.toLowerCase()
+    )
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+}
+
 export const validateAndSeedPackIntoCache = async (
   packDir: string,
   lockPath: string,
   cache: MicromambaCache,
-  onProgress?: (completed: number, total: number) => void
+  onProgress?: (completed: number, total: number) => void,
+  relocationCache?: MicromambaCache
 ): Promise<LockPackage[]> => {
   const entries = lockPackages(await readFile(lockPath, 'utf8'))
-  const present = new Set(await readdir(packDir))
   await mkdir(cache.path, { recursive: true })
 
-  await withExclusiveCacheLock(cache.lockKey, async () => {
+  const keys = relocationCache ? [cache.lockKey, relocationCache.lockKey] : [cache.lockKey]
+  await withExclusiveCacheLocks(keys, async () => {
     await removeInterruptedSeedCopies(cache.path)
-    for (const [index, entry] of entries.entries()) {
-      if (!present.has(entry.file)) {
-        throw new Error(`runtime pack is missing lock tarball ${entry.file}`)
-      }
-      const source = join(packDir, entry.file)
-      const sourceStat = await stat(source)
-      if (
-        !sourceStat.isFile() ||
-        (await md5File(source)).toLowerCase() !== entry.md5.toLowerCase()
-      ) {
-        throw new Error(`runtime pack tarball failed md5 verification: ${entry.file}`)
-      }
-
-      const destination = join(cache.path, entry.file)
-      let destinationValid = false
+    // Match exact directory entries before joining a lock filename to either source.
+    const readNames = async (directory: string): Promise<Set<string>> => {
       try {
-        const destinationStat = await stat(destination)
-        destinationValid =
-          destinationStat.isFile() &&
-          (await md5File(destination)).toLowerCase() === entry.md5.toLowerCase()
-      } catch {
-        destinationValid = false
+        return new Set(await readdir(directory))
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return new Set()
+        throw error
       }
-      if (!destinationValid) await seedArchive(source, cache.path, entry.file)
+    }
+    const relocatedNames = relocationCache && (await readNames(relocationCache.path))
+    let packNames: Set<string> | undefined
+    for (const [index, entry] of entries.entries()) {
+      const destination = join(cache.path, entry.file)
+      const relocated = relocationCache && join(relocationCache.path, entry.file)
+      let source: string
+      if (relocated && relocatedNames?.has(entry.file) && (await matchesLock(relocated, entry))) {
+        source = relocated
+      } else {
+        source = join(packDir, entry.file)
+        packNames ??= await readNames(packDir)
+        if (!packNames.has(entry.file) || !(await matchesLock(source, entry))) {
+          throw new Error(
+            `runtime pack tarball is missing or failed md5 verification: ${entry.file}`
+          )
+        }
+      }
+      if (source !== destination && !(await matchesLock(destination, entry))) {
+        await seedArchive(source, cache.path, entry.file)
+      }
       onProgress?.(index + 1, entries.length)
     }
   })

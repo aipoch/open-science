@@ -298,7 +298,6 @@ async function reclaimStaging(
   entry: PostUpdateReclaimEntry,
   marker: string,
   running: string[],
-  platform: NodeJS.Platform,
   deps: PostUpdateReclaimDeps
 ): Promise<PostUpdateReclaimOutcome> {
   const fs = deps.fs ?? installationFs.promises
@@ -349,7 +348,6 @@ async function reclaimStaging(
         name,
         parent,
         ownsDirectory,
-        platform,
         deps
       )
       if (result === 'retained' || outcome === 'reclaimed') outcome = result
@@ -394,7 +392,6 @@ async function reclaimRollbackCandidate(
   name: string,
   parent: BigIntStats,
   ownsDirectory: () => Promise<boolean>,
-  platform: NodeJS.Platform,
   deps: PostUpdateReclaimDeps
 ): Promise<PostUpdateReclaimOutcome> {
   const fs = deps.fs ?? installationFs.promises
@@ -406,7 +403,7 @@ async function reclaimRollbackCandidate(
   // between the asynchronous bundle/occupancy checks and the final identity-bound deletion.
   const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = installationFs.constants
   const image = bundle ? undefined : await fs.open(candidate, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
-  const pin = image ?? (platform === 'win32' ? undefined : await fs.opendir(candidate))
+  const pin = image ?? (await fs.opendir(candidate))
   try {
     const current = await fs.lstat(candidate, { bigint: true })
     if (current.dev !== stats.dev || current.ino !== stats.ino || !(await ownsDirectory()))
@@ -419,17 +416,7 @@ async function reclaimRollbackCandidate(
     if ((await (deps.inspectProcesses ?? defaultInspectProcesses)(candidate)).length)
       return 'retained'
     if (!(await ownsDirectory())) return 'abandoned'
-    if (bundle && platform === 'win32') {
-      const native = await import('@aipoch/safe-file-publisher-native')
-      const lease = native.default.openDirectoryLease(staging, parent.dev, parent.ino)
-      try {
-        const current = await fs.lstat(candidate, { bigint: true })
-        if (current.dev !== stats.dev || current.ino !== stats.ino) return 'abandoned'
-        await fs.rm(candidate, { recursive: true })
-      } finally {
-        native.default.closeDirectoryLease(lease)
-      }
-    } else if (bundle) {
+    if (bundle) {
       const clear =
         deps.clearBundleContents ??
         (
@@ -459,7 +446,7 @@ async function reclaimRollbackCandidate(
     }
     return 'reclaimed'
   } finally {
-    await pin?.close()
+    await pin.close()
   }
 }
 
@@ -502,7 +489,7 @@ export async function reclaimPostUpdateEntry(
 
   // 1. Staging directory beside the installation.
   try {
-    downgrade(await reclaimStaging(entry, markerName(entry.stagingOwner), running, platform, deps))
+    downgrade(await reclaimStaging(entry, markerName(entry.stagingOwner), running, deps))
   } catch (error) {
     if (code(error) !== 'ENOENT') downgrade('retained')
   }

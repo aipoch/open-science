@@ -1086,7 +1086,7 @@ describe('AcpNativeFollowUpWorkflow', () => {
     const discard = vi.fn()
     const prepareTurnInputs = vi.fn(async () => ({ inputs: [], commit, discard }))
     const { workflow } = createWorkflow({
-      request: vi.fn(async () => ({})),
+      request: vi.fn(async () => ({ outcome: 'promptRequired' })),
       prepareTurnInputs,
       prepareFollowUp: async () => ({
         prompt: [{ type: 'text' as const, text: 'see file' }],
@@ -1100,7 +1100,7 @@ describe('AcpNativeFollowUpWorkflow', () => {
       })
     })
     await expect(workflow.steerFollowUp({ sessionId: 'app-1', text: 'see file' })).resolves.toEqual(
-      { injected: false, reason: 'unrecognized-success' }
+      { injected: false, reason: 'prompt-required' }
     )
     expect(prepareTurnInputs).toHaveBeenCalledOnce()
     expect(commit).not.toHaveBeenCalled()
@@ -1139,6 +1139,11 @@ describe('AcpNativeFollowUpWorkflow', () => {
 
   it.each([
     {
+      name: 'unknown ACP outcome',
+      reason: 'unknown-outcome',
+      overrides: () => ({ request: vi.fn(async () => ({ outcome: 'queued' })) })
+    },
+    {
       name: 'dispatch failure',
       overrides: () => ({ request: vi.fn(async () => Promise.reject(new Error('closed'))) })
     },
@@ -1151,21 +1156,24 @@ describe('AcpNativeFollowUpWorkflow', () => {
         fetchImpl: vi.fn<FetchImpl>(async () => new Response('', { status: 500 }))
       })
     }
-  ])('keeps prepared notebook inputs after an uncertain $name', async ({ overrides }) => {
-    const commit = vi.fn()
-    const discard = vi.fn(async () => undefined)
-    const { workflow } = createWorkflow({
-      ...overrides(),
-      prepareTurnInputs: async () => ({ inputs: [], commit, discard }),
-      prepareFollowUp: notebookFollowUp
-    })
-    await expect(workflow.steerFollowUp({ sessionId: 'app-1', text: 'see file' })).resolves.toEqual(
-      { injected: false, reason: 'dispatch-failed' }
-    )
-    expect(discard).not.toHaveBeenCalled()
-    expect(commit).not.toHaveBeenCalled()
-    expect(published).toEqual([])
-  })
+  ])(
+    'keeps prepared notebook inputs after an uncertain $name',
+    async ({ overrides, reason = 'dispatch-failed' }) => {
+      const commit = vi.fn()
+      const discard = vi.fn(async () => undefined)
+      const { workflow } = createWorkflow({
+        ...overrides(),
+        prepareTurnInputs: async () => ({ inputs: [], commit, discard }),
+        prepareFollowUp: notebookFollowUp
+      })
+      await expect(
+        workflow.steerFollowUp({ sessionId: 'app-1', text: 'see file' })
+      ).resolves.toEqual({ injected: false, reason })
+      expect(discard).not.toHaveBeenCalled()
+      expect(commit).not.toHaveBeenCalled()
+      expect(published).toEqual([])
+    }
+  )
 
   it('discards prepared notebook inputs when the live prompt changes during preparation', async () => {
     let liveTurnToken = 'turn-1'
@@ -1194,13 +1202,13 @@ describe('AcpNativeFollowUpWorkflow', () => {
     })
     for (const failing of [discard, syncDiscard]) {
       const { workflow } = createWorkflow({
-        request: vi.fn(async () => ({})),
+        request: vi.fn(async () => ({ outcome: 'promptRequired' })),
         prepareTurnInputs: async () => ({ inputs: [], commit: vi.fn(), discard: failing }),
         prepareFollowUp: notebookFollowUp
       })
       await expect(
         workflow.steerFollowUp({ sessionId: 'app-1', text: 'see file' })
-      ).resolves.toEqual({ injected: false, reason: 'unrecognized-success' })
+      ).resolves.toEqual({ injected: false, reason: 'prompt-required' })
       expect(failing).toHaveBeenCalledOnce()
     }
   })

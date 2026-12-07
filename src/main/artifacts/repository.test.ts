@@ -1962,6 +1962,17 @@ describe('artifact pending staging debris', () => {
     )
     await writeFile(join(directory, '.metadata', `.${suffix(1)}.tmp`), 'partial replacement')
 
+    await expect(repository.listPendingRunPublications(projectId)).resolves.toEqual([
+      { sourceSessionId: sessionId, runId }
+    ])
+
+    // A blocked sidecar must not publish the body or move its journal out of the pending run.
+    const sidecar = join(directory, '.metadata', metadataName)
+    await mkdir(sidecar)
+    await expect(finalize(repository)).rejects.toThrow()
+    await expect(stat(join(directory, 'result.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await rm(sidecar, { recursive: true })
+
     await expect(finalize(repository)).resolves.toMatchObject([
       { name: 'result.txt', mimeType: 'text/plain' }
     ])

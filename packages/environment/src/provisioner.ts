@@ -456,18 +456,11 @@ export class DefaultRuntimeProvisioner<Context = unknown> implements RuntimeProv
     const legacyLockKey = micromambaCacheLockKey(legacyCache, {
       platform: this.platform
     })
-    const selectedLockKey = micromambaCacheLockKey(cache.path, {
-      platform: this.platform
+    // Pruning may split a single lock across both locations.
+    await validateAndSeedPackIntoCache(bundle.packageSourceDir, bundle.lockPath, cache, undefined, {
+      path: legacyCache,
+      lockKey: legacyLockKey
     })
-    if (legacyLockKey === selectedLockKey) return
-    // Prefer the relocation copy: a pack's archives are pruned once pkgs has verified copies, so the
-    // pack directory is not a durable source for the short Windows working cache.
-    try {
-      await validateAndSeedPackIntoCache(legacyCache, bundle.lockPath, cache)
-      return
-    } catch {
-      await validateAndSeedPackIntoCache(bundle.packageSourceDir, bundle.lockPath, cache)
-    }
   }
 
   // Best-effort: a successful install already has verified archives in pkgs, so the pack copies only

@@ -196,19 +196,15 @@ const sweepPendingStagingDebris = async (
         for (const candidate of [directory, ...(restore.conflictDirectories ?? [])]) {
           if (await entryExists(join(candidate, filename))) return
         }
-        try {
-          if (kinds.has('content.backup')) {
-            await rename(backupPath, join(directory, filename))
-            kinds.delete('content.backup')
-          }
-          if (kinds.has('backup')) {
-            const metadataPath = options.getArtifactMetadataPath(directory, filename)
-            await rename(metadataBackupPath, metadataPath)
-            kinds.delete('backup')
-          }
-        } catch {
-          // Whatever is still staged stays retained; a later sweep retries or carries it along.
-          return
+        // A visible payload ends recovery. Publish it last and leave the run pending
+        // on a sharing violation so the next finalization can resume the same journal.
+        if (kinds.has('backup')) {
+          await rename(metadataBackupPath, options.getArtifactMetadataPath(directory, filename))
+          kinds.delete('backup')
+        }
+        if (kinds.has('content.backup')) {
+          await rename(backupPath, join(directory, filename))
+          kinds.delete('content.backup')
         }
         await rm(journalPath, { force: true }).then(
           () => kinds.delete('journal'),
@@ -378,11 +374,6 @@ const runPendingFileTransaction = async <Result, Routing>(options: {
       fileDigest,
       reservation
     )
-    await Promise.all([
-      rm(backupPath, { force: true }).catch(() => undefined),
-      rm(metadataBackupPath, { force: true }).catch(() => undefined)
-    ])
-    await rm(journalPath, { force: true }).catch(() => undefined)
     return result
   } catch (error) {
     const recoveryErrors: unknown[] = []
@@ -417,20 +408,21 @@ const runPendingFileTransaction = async <Result, Routing>(options: {
         rm(metadataPath, { force: true }).catch(() => undefined)
       ])
     }
-    if (fileBackedUp && !preserveReplacement) {
-      try {
-        await rename(backupPath, filePath)
-      } catch (recoveryError) {
-        preserveFileBackup = true
-        recoveryErrors.push(recoveryError)
-      }
-    }
     if (metadataBackedUp && !preserveReplacement) {
       try {
         await mkdir(dirname(metadataPath), { recursive: true })
         await rename(metadataBackupPath, metadataPath)
       } catch (recoveryError) {
         preserveMetadataBackup = true
+        preserveFileBackup = fileBackedUp
+        recoveryErrors.push(recoveryError)
+      }
+    }
+    if (fileBackedUp && !preserveReplacement && !preserveMetadataBackup) {
+      try {
+        await rename(backupPath, filePath)
+      } catch (recoveryError) {
+        preserveFileBackup = true
         recoveryErrors.push(recoveryError)
       }
     }
@@ -453,17 +445,17 @@ const runPendingFileTransaction = async <Result, Routing>(options: {
     }
     throw error
   } finally {
-    await Promise.all([
-      rm(temporaryPath, { force: true }).catch(() => undefined),
-      preserveFileBackup
-        ? Promise.resolve()
-        : rm(backupPath, { force: true }).catch(() => undefined),
-      preserveMetadataBackup
-        ? Promise.resolve()
-        : rm(metadataBackupPath, { force: true }).catch(() => undefined)
+    await rm(temporaryPath, { force: true }).catch(() => undefined)
+    const removed = await Promise.allSettled([
+      preserveFileBackup ? undefined : rm(backupPath, { force: true }),
+      preserveMetadataBackup ? undefined : rm(metadataBackupPath, { force: true })
     ])
-    // A retained backup keeps its journal, so a later sweep can restore it under its own name.
-    if (!preserveFileBackup && !preserveMetadataBackup) {
+    // Keep attribution when a locked backup survives even a successful transaction.
+    if (
+      !preserveFileBackup &&
+      !preserveMetadataBackup &&
+      removed.every((r) => r.status === 'fulfilled')
+    ) {
       await rm(journalPath, { force: true }).catch(() => undefined)
     }
     staging.release()

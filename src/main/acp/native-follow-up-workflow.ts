@@ -639,7 +639,9 @@ class AcpNativeFollowUpWorkflow {
           reason: dispatched.reason,
           transport: route.transport
         })
-        return refusePrepared(dispatched.reason)
+        return outcome.kind === 'prompt-required'
+          ? refusePrepared(dispatched.reason)
+          : refuseAfterUncertainDispatch(dispatched.reason)
       }
     } else if (route.transport === 'codebuddy-acp-steer') {
       try {
