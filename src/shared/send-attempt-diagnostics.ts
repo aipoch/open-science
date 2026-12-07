@@ -29,6 +29,18 @@ export const SEND_ATTEMPT_PHASES = [
   'save-session',
   'wait-terminal-write',
   'retry-terminal-write',
+  'save-payload',
+  'renderer-write-queue',
+  'save-round-trip',
+  'receive-save',
+  'load-attribution',
+  'check-existing-session',
+  'read-rollback-receipt',
+  'rollback-prompt',
+  'resolve-agent-backend',
+  'acquire-opencode-store',
+  'spawn-agent-process',
+  'retry-resume-after-skills-refresh',
   'wait-save-lane',
   'wait-session-export',
   'persist-session',
@@ -43,7 +55,7 @@ export const SEND_ATTEMPT_PHASES = [
 
 export type SendAttemptPhase = (typeof SEND_ATTEMPT_PHASES)[number]
 export type SendAttemptResult =
-  'started' | 'completed' | 'failed' | 'timed-out' | 'cancelled' | 'late-result'
+  'started' | 'completed' | 'failed' | 'timed-out' | 'cancelled' | 'late-result' | 'slow'
 export type SendAttemptMode = 'new-session' | 'existing-session' | 'branch-to-new-session'
 export type SendAttemptDetail =
   | 'reuse-live'
@@ -70,6 +82,7 @@ export type SendAttemptEvent = SendAttemptScope & {
   mode?: SendAttemptMode
   detail?: SendAttemptDetail
   operationId?: string
+  byteLength?: number
   durationMs?: number
   timeoutMs?: number
 }
@@ -103,6 +116,7 @@ export const readSendAttemptEvent = (value: unknown): SendAttemptEvent | undefin
           'mode',
           'detail',
           'operationId',
+          'byteLength',
           'durationMs',
           'timeoutMs'
         ].includes(key)
@@ -114,7 +128,7 @@ export const readSendAttemptEvent = (value: unknown): SendAttemptEvent | undefin
     (event.sessionId !== undefined && !isSendDiagnosticId(event.sessionId)) ||
     (event.operationId !== undefined && !isSendDiagnosticId(event.operationId)) ||
     !SEND_ATTEMPT_PHASES.includes(event.phase) ||
-    !['started', 'completed', 'failed', 'timed-out', 'cancelled', 'late-result'].includes(
+    !['started', 'completed', 'failed', 'timed-out', 'cancelled', 'late-result', 'slow'].includes(
       event.result
     ) ||
     (event.mode !== undefined &&
@@ -137,7 +151,7 @@ export const readSendAttemptEvent = (value: unknown): SendAttemptEvent | undefin
         'error-reported',
         'no-output'
       ].includes(event.detail)) ||
-    [event.durationMs, event.timeoutMs].some(
+    [event.durationMs, event.timeoutMs, event.byteLength].some(
       (ms) => ms !== undefined && (!Number.isSafeInteger(ms) || ms < 0)
     )
   )

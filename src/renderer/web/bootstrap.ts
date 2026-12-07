@@ -350,6 +350,13 @@ const invokeRaw = async (
 
 let supportsPayload = false
 const payloadClient = createRuntimePayloadClient({
+  onSavePayload: (identity, byteLength) =>
+    window.api?.diagnostics?.reportRendererFailure({
+      source: 'handled-error',
+      surface: 'workspace',
+      errorCategory: 'unknown',
+      sendAttempt: { ...identity, phase: 'save-payload', result: 'completed', byteLength }
+    }),
   invoke: invokeRaw,
   encode: (value) => JSON.stringify(value, encodeBinary),
   decode: (value) => JSON.parse(value, reviveBinary),

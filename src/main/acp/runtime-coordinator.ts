@@ -1100,12 +1100,14 @@ class AcpRuntimeCoordinator {
             this.sessionResumeOperations.get(request.sessionId)?.invalidated
           )
             throw new Error('ACP session resume was superseded.')
-          return this.performSessionResume(
-            request,
-            undefined,
-            admissionCurrent,
-            verifyAttachment,
-            remainingSkillReloads - 1
+          return traceMainSendWait('retry-resume-after-skills-refresh', () =>
+            this.performSessionResume(
+              request,
+              undefined,
+              admissionCurrent,
+              verifyAttachment,
+              remainingSkillReloads - 1
+            )
           )
         }
       } else if (this.pendingSessionAdoptions.get(request.sessionId) === pendingAdoption) {
