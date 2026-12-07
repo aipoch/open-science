@@ -43,10 +43,10 @@ type StorageProbe = {
   sendTrace: SendAttemptEvent[]
 }
 
-for (const phase of ['earlier-save', 'prepare-prompt', 'append-user'] as const) {
+for (const phase of ['earlier-save', 'prepare-prompt', 'append-user', 'stop-and-resend'] as const) {
   test(`recovers a slow ${phase} acknowledgement across projects without submitting twice`, async ({
     app
-  }) => {
+  }, testInfo) => {
     const requests: string[] = []
     const server = createServer(async (request, response) => {
       const chunks: Buffer[] = []
@@ -182,7 +182,9 @@ for (const phase of ['earlier-save', 'prepare-prompt', 'append-user'] as const) 
             if (
               !state.held &&
               request.id === sessionId &&
-              (commands.some((command) => command.kind === phase) ||
+              (commands.some(
+                (command) => command.kind === (phase === 'stop-and-resend' ? 'append-user' : phase)
+              ) ||
                 (phase === 'earlier-save' && options?.conflictRebaseFields?.includes('pinned')))
             )
               await delayAcknowledgement()
@@ -238,7 +240,9 @@ for (const phase of ['earlier-save', 'prepare-prompt', 'append-user'] as const) 
       }
       await submitPromptViaUi(page, promptA)
       await expect.poll(async () => (await probe()).held).toBe(true)
-      expect(await persisted()).toHaveLength(phase === 'append-user' ? 1 : 0)
+      expect(await persisted()).toHaveLength(
+        phase === 'append-user' || phase === 'stop-and-resend' ? 1 : 0
+      )
 
       await openProjectSession(page, projectB, b)
       await submitPromptViaUi(page, promptB)
@@ -249,7 +253,7 @@ for (const phase of ['earlier-save', 'prepare-prompt', 'append-user'] as const) 
       const operation =
         phase === 'earlier-save'
           ? 'flush-before-send'
-          : phase === 'append-user'
+          : phase === 'append-user' || phase === 'stop-and-resend'
             ? 'flush-before-dispatch'
             : phase
       await expect
@@ -265,6 +269,21 @@ for (const phase of ['earlier-save', 'prepare-prompt', 'append-user'] as const) 
       await expect(page.getByTestId('composer-running-control-slot')).toBeVisible()
       await expect(page.getByRole('heading', { name: 'Message not sent' })).toHaveCount(0)
       expect(requests.filter((marker) => marker === promptA)).toHaveLength(0)
+      if (phase === 'stop-and-resend') {
+        await page.getByRole('button', { name: 'Cancel run' }).click()
+        await expect(page.getByRole('textbox', { name: 'Ask anything' })).toHaveText(promptA)
+        await page.getByRole('button', { name: 'Send message', exact: true }).click()
+        await expect(reply(page, promptA)).toBeVisible()
+        expect((await probe()).released).toBe(false)
+        await page.screenshot({ path: testInfo.outputPath('resent-before-original-ack.png') })
+        await releaseWrite()
+        await expect.poll(async () => (await probe()).released).toBe(true)
+        expect(await persisted()).toEqual([
+          { id: expect.any(String), outcome: 'completed', attachments: [attachment] }
+        ])
+        expect(requests.filter((marker) => marker === promptA)).toHaveLength(1)
+        return
+      }
       await releaseWrite()
       await expect(reply(page, promptA)).toBeVisible()
       const { messageId, appendIds, sendTrace, cleanups } = await probe()

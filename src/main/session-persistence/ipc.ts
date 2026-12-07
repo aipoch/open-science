@@ -423,13 +423,17 @@ const registerSessionPersistenceIpcHandlers = (
         const persist = async (): Promise<PersistedChatSession> => {
           const rendererOptions = sanitizeRendererSaveSessionOptions(options, session)
           // A preparation receipt lives exactly as long as the renderer that issued it.
-          const preparesPrompt = rendererOptions?.conversationCommands?.some(
-            ({ kind }) => kind === 'prepare-prompt'
+          const needsPreparationLease = rendererOptions?.conversationCommands?.some(
+            (command) =>
+              command.kind === 'prepare-prompt' ||
+              (command.kind === 'rollback-prompt' && command.cancelUnconfirmed === true)
           )
-          const result = preparesPrompt
+          const caller = needsPreparationLease ? callerLeaseForEvent(event) : undefined
+          const result = caller
             ? await handlers.saveSession(session, rendererOptions, {
                 taskRunCommit: false,
-                callerSignal: callerLeaseForEvent(event).signal
+                callerSignal: caller.signal,
+                callerDocument: caller.owner ?? caller
               })
             : rendererOptions
               ? await handlers.saveSession(session, rendererOptions)

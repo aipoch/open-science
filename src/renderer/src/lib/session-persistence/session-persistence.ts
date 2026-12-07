@@ -1279,6 +1279,18 @@ const sendAttemptSaveOption = (
   return sendAttempt ? { sendAttempt } : {}
 }
 
+// A confirmed Stop can settle one missing IPC acknowledgement, without releasing any
+// unrelated Session writes queued before it or adopting a late reply after the next send.
+const pendingPreparationSaves = new Map<string, Set<(session: PersistedChatSession) => void>>()
+
+export const confirmStoppedPreparation = (
+  preparationId: string,
+  session: PersistedChatSession
+): void => {
+  const key = JSON.stringify([session.projectId, session.id, preparationId])
+  for (const settle of pendingPreparationSaves.get(key) ?? []) settle(session)
+}
+
 const saveSessionWithTrace = (
   api: Pick<SessionPersistenceApi, 'saveSession'>,
   session: PersistedChatSession,
@@ -1286,12 +1298,34 @@ const saveSessionWithTrace = (
 ): Promise<PersistedChatSession> => {
   const save = (): Promise<PersistedChatSession> =>
     options ? api.saveSession(session, options) : api.saveSession(session)
-  return options?.sendAttempt
+  const write = options?.sendAttempt
     ? observeSendAttemptWait(
         startWorkspaceStoragePhase(options.sendAttempt, session, 'save-round-trip'),
         save
       )
     : save()
+  const commands = options?.conversationCommands
+  const first = commands?.[0]
+  const id = first?.kind === 'prepare-prompt' ? first.id : first?.preparationId
+  if (
+    !id ||
+    !commands ||
+    options?.conflictRebaseFields?.length ||
+    options?.runtimeWriterToken ||
+    !commands.every((command) =>
+      command.kind === 'prepare-prompt' ? command.id === id : command.preparationId === id
+    )
+  )
+    return write
+  const key = JSON.stringify([session.projectId, session.id, id])
+  const pending = pendingPreparationSaves.get(key) ?? new Set()
+  const confirmed = Promise.withResolvers<PersistedChatSession>()
+  pending.add(confirmed.resolve)
+  pendingPreparationSaves.set(key, pending)
+  return Promise.race([write, confirmed.promise]).finally(() => {
+    pending.delete(confirmed.resolve)
+    if (!pending.size) pendingPreparationSaves.delete(key)
+  })
 }
 
 const withPendingConversationCommands = (

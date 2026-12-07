@@ -80,7 +80,8 @@ export async function waitForWorkspaceSendStorage<Result>(
 export async function observeInteractiveSendStorage<Result>(
   phase: SessionSendStorageOperation,
   work: Promise<Result>,
-  trace: WorkspaceSendAttemptTrace
+  trace: WorkspaceSendAttemptTrace,
+  stop?: AbortSignal
 ): Promise<Result> {
   const started = performance.now()
   const finish = trace.start(phase)
@@ -94,14 +95,19 @@ export async function observeInteractiveSendStorage<Result>(
       }),
     SEND_STORAGE_DEADLINE_MS
   )
+  const cancelled = Promise.withResolvers<never>()
+  const onStop = (): void => cancelled.reject(stop?.reason)
+  stop?.addEventListener('abort', onStop, { once: true })
+  if (stop?.aborted) onStop()
   try {
-    const result = await work
+    const result = await (stop ? Promise.race([work, cancelled.promise]) : work)
     finish('completed', 'acknowledged')
     return result
   } catch (error) {
     finish(classifySendAttemptError(error))
     throw error
   } finally {
+    stop?.removeEventListener('abort', onStop)
     clearTimeout(timer)
   }
 }

@@ -93,6 +93,7 @@ const mainBoundary = (
   read: (id?: string) => PersistedChatSession | undefined
 } => {
   const owner = new SessionPromptPreparationOwner()
+  const caller = new AbortController()
   const waiting = gate()
   const durable = new Map<string, PersistedChatSession>()
   const saveSession = vi.fn<SessionPersistenceApi['saveSession']>(async (candidate, options) => {
@@ -112,7 +113,11 @@ const mainBoundary = (
         expect(
           candidate.conversationGraph?.messages.some(({ id }) => id === command.message.id)
         ).toBe(true)
-    const applied = owner.apply(authority, sanitizeSessionConversationCommands(commands, candidate))
+    const applied = owner.apply(
+      authority,
+      sanitizeSessionConversationCommands(commands, candidate),
+      caller.signal
+    )
     const saved = {
       ...applied,
       revision: (authority.revision ?? 0) + 1,
@@ -750,6 +755,52 @@ describe('Stop before an existing Session prompt reaches Main', () => {
     expect(agent.sendPrompt).not.toHaveBeenCalled()
     expect(useWorkspaceOperationErrors.getState().errors).toEqual({})
   })
+
+  it.each(['before commit', 'after commit'])(
+    'sends again after Stop while the original prepare acknowledgement is missing %s',
+    async (timing) => {
+      const { main, agent } = await existing()
+      const entered = gate()
+      const release = gate()
+      const save = main.saveSession.getMockImplementation()!
+      let first = true
+      main.saveSession.mockImplementation(async (candidate, options) => {
+        if (!first || !options?.conversationCommands?.some(({ kind }) => kind === 'prepare-prompt'))
+          return save(candidate, options)
+        first = false
+        if (timing === 'after commit') {
+          const saved = await save(candidate, options)
+          entered.resolve()
+          await release.promise
+          return saved
+        }
+        entered.resolve()
+        await release.promise
+        return save(candidate, options)
+      })
+      try {
+        const sending = sendWorkspaceMessage(agent, input, { flushPersistence: saveCurrent })
+        await entered.promise
+        await cancelWorkspaceRun(agent, input.sessionId)
+        expect(await sending).toBeUndefined()
+        const next = await sendWorkspaceMessage(
+          agent,
+          { ...input, text: 'Later question' },
+          {
+            flushPersistence: saveCurrent
+          }
+        )
+        expect(next).toBeDefined()
+        release.resolve()
+        await settleCleanup()
+        expect(agent.sendPrompt).toHaveBeenCalledOnce()
+        expect(main.read()?.messages.map(({ content }) => content)).toEqual(['Later question'])
+      } finally {
+        release.resolve()
+        await settleCleanup()
+      }
+    }
+  )
 
   it('settles the old Stop before a later send and never cancels the later prompt', async () => {
     const { main, agent } = await existing()

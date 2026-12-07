@@ -46,7 +46,8 @@ const wireCommands = z
         ...commandBase,
         kind: z.literal('rollback-prompt'),
         preparationId: identity,
-        preserveSubmittedMessage: z.boolean().optional()
+        preserveSubmittedMessage: z.boolean().optional(),
+        cancelUnconfirmed: z.literal(true).optional()
       }),
       z.object({
         ...commandBase,
@@ -92,6 +93,16 @@ export const sanitizeSessionConversationCommands = (
 ): SessionConversationCommand[] => {
   if (value === undefined) return []
   const commands = wireCommands.parse(value)
+  if (
+    commands.some(
+      (command) =>
+        command.kind === 'rollback-prompt' &&
+        command.cancelUnconfirmed &&
+        (commands.length !== 1 || command.preserveSubmittedMessage)
+    )
+  ) {
+    throw new Error('Cancelling an unconfirmed preparation requires a standalone rollback.')
+  }
   return commands.map((command): SessionConversationCommand => {
     if (command.kind !== 'append-user') return command
     // Reuse the already-sanitized Session message; options cannot smuggle an unsanitized message,

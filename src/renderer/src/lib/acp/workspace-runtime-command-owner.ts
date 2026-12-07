@@ -81,6 +81,7 @@ import {
 } from './workspace-operation-error'
 import {
   attemptWorkspacePromptRollback,
+  confirmUnacknowledgedPromptStop,
   hasPendingWorkspacePromptRollback,
   ownsWorkspacePromptPreparation,
   prepareWorkspacePrompt,
@@ -1118,7 +1119,8 @@ const startPendingPrompt = (
       await observeInteractiveSendStorage(
         'flush-before-dispatch',
         saveSessionInOrder(toPersistedSession(ready)),
-        attempt.trace
+        attempt.trace,
+        attempt.stopStorage.signal
       )
     } catch (error) {
       if (attempt?.cancelled) return undefined
@@ -1596,7 +1598,12 @@ const performSendWorkspaceMessage = async (
     if (!stableMessageId || input.retryStorageTimeout) {
       const flush = (lifecycle.flushPersistence ?? flushSessionPersistence)(`session:${sessionId}`)
       try {
-        await observeInteractiveSendStorage('flush-before-send', flush, attempt.trace)
+        await observeInteractiveSendStorage(
+          'flush-before-send',
+          flush,
+          attempt.trace,
+          attempt.stopStorage.signal
+        )
       } catch (error) {
         if (lifecycle.isCurrent?.() === false) return undefined
         if (isSessionPersistenceDeferredError(error)) return undefined
@@ -1749,11 +1756,14 @@ const performSendWorkspaceMessage = async (
             : 'new',
           (check) => {
             attempt.sendCheck = check
-          }
+          },
+          { id: `prompt-preparation-${crypto.randomUUID()}`, signal: attempt.stopStorage.signal }
         ),
-        attempt.trace
+        attempt.trace,
+        attempt.stopStorage.signal
       )
     } catch (error) {
+      if (attempt.cancelled) return undefined
       if (isSessionSizeLimitError(error)) lifecycle.onSessionSizeLimit?.(sessionId)
       await rejectPreparedPrompt(
         sessionId,
@@ -1840,7 +1850,12 @@ const performSendWorkspaceMessage = async (
     }
     if (persistence) {
       try {
-        await observeInteractiveSendStorage('flush-before-dispatch', persistence, attempt.trace)
+        await observeInteractiveSendStorage(
+          'flush-before-dispatch',
+          persistence,
+          attempt.trace,
+          attempt.stopStorage.signal
+        )
       } catch (error) {
         if (attempt?.cancelled) return undefined
         if (isSessionPersistenceDeferredError(error)) return undefined
@@ -2005,6 +2020,8 @@ type WorkspaceSendAttempt = {
   lateStorage?: Promise<void>
   cleanup?: Promise<SessionDeletionResult>
   settlement?: Promise<void>
+  stopStorage: AbortController
+  confirmingStop?: Promise<void>
   bindForCancellation?: () => string | undefined
   attachments: UploadedAttachment[]
   draftReceipts: ReadonlyMap<string, string>
@@ -2109,6 +2126,7 @@ const cancelPreparingWorkspacePrompt = (sessionId: string): boolean => {
   }
   if (attempt.cancelled || attempt.failed) return true
   attempt.cancelled = true
+  if (!attempt.sendCheck) attempt.stopStorage.abort()
   attempt.endPresentation()
   // If uploads may already be owned by the created Session, reuse that identity for draft retry.
   attempt.bindForCancellation?.()
@@ -2138,6 +2156,36 @@ const sendWorkspaceMessage = async (
   const sessionId = input.sessionId
   const previousSession = useSessionStore.getState().sessions.find(({ id }) => id === sessionId)
   const existingAttempt = sessionId ? preparingSessionAttempts.get(sessionId) : undefined
+  if (
+    previousSession &&
+    !previousSession.isPending &&
+    existingAttempt?.cancelled &&
+    !existingAttempt.dispatched &&
+    !existingAttempt.storageTimeout
+  ) {
+    try {
+      if (existingAttempt.sendCheck && !existingAttempt.stopStorage.signal.aborted) {
+        existingAttempt.confirmingStop ??= confirmUnacknowledgedPromptStop(
+          existingAttempt.sendCheck,
+          previousSession
+        )
+          .then(() => existingAttempt.stopStorage.abort())
+          .finally(() => {
+            existingAttempt.confirmingStop = undefined
+          })
+        await Promise.race([existingAttempt.confirmingStop, existingAttempt.settlement])
+      }
+      await existingAttempt.settlement
+    } catch (error) {
+      reportWorkspaceOperationError(previousSession.id, errorMessage(error))
+      return undefined
+    }
+    return sendWorkspaceMessage(
+      runtime,
+      { ...input, composerSnapshot, onPreparationStarted, onMessagePersisted },
+      lifecycle
+    )
+  }
   if (sessionId && existingAttempt?.storageTimeout) {
     const timeout = existingAttempt.storageTimeout
     reportWorkspaceOperationError(sessionId, timeout.message, { sendStorageTimeout: true })
@@ -2196,6 +2244,7 @@ const sendWorkspaceMessage = async (
       : {}),
     onMessagePersisted,
     trace,
+    stopStorage: new AbortController(),
     selectionChanged: false,
     cancellationEligible:
       !input.allowCompactionRecovery &&
@@ -2277,7 +2326,12 @@ const sendWorkspaceMessage = async (
       if (attempt.lateStorage) await attempt.lateStorage
       if (attempt.promptAdmission && !(await attempt.promptAdmission)) result = undefined
       if (attempt.rollback) await attempt.rollback
-      if (attempt.cancelled && !attempt.dispatched && attempt.preparation)
+      if (
+        attempt.cancelled &&
+        !attempt.dispatched &&
+        attempt.preparation &&
+        !attempt.stopStorage.signal.aborted
+      )
         await attemptWorkspacePromptRollback(attempt.preparation)
       if (attempt.cleanup) await attempt.cleanup
     } catch (failure) {

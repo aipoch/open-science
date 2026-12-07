@@ -1654,8 +1654,10 @@ const registerDataContentApplicationCommands = (
                 invocation.callerContext.surface === 'task'
                   ? undefined
                   : sanitizeRendererSaveSessionOptions(invocation.args[1], invocation.args[0])
-              const preparesPrompt = rendererOptions?.conversationCommands?.some(
-                ({ kind }) => kind === 'prepare-prompt'
+              const needsPreparationLease = rendererOptions?.conversationCommands?.some(
+                (command) =>
+                  command.kind === 'prepare-prompt' ||
+                  (command.kind === 'rollback-prompt' && command.cancelUnconfirmed === true)
               )
               result =
                 invocation.callerContext.surface === 'task'
@@ -1666,10 +1668,11 @@ const registerDataContentApplicationCommands = (
                         taskRunCommit: true
                       }
                     )
-                  : preparesPrompt
+                  : needsPreparationLease
                     ? await dependencies.sessions.saveSession(invocation.args[0], rendererOptions, {
                         taskRunCommit: false,
-                        callerSignal: invocation.callerLease.signal
+                        callerSignal: invocation.callerLease.signal,
+                        callerDocument: invocation.callerLease.owner ?? invocation.callerLease
                       })
                     : await dependencies.sessions.saveSession(invocation.args[0], rendererOptions)
             } catch (error) {

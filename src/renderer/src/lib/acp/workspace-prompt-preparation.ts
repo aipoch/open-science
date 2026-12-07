@@ -12,6 +12,7 @@ import { useDesktopRuntimeRecoveryStore } from '../../stores/desktop-runtime-rec
 import { discardPreparedSessionConversationIntents } from '../../stores/session-conversation-intents'
 import { toPersistedSession, useSessionStore } from '../../stores/session-store'
 import {
+  confirmStoppedPreparation,
   loadPersistedSession,
   saveSessionInOrder
 } from '../session-persistence/session-persistence'
@@ -135,6 +136,49 @@ export const prepareWorkspacePrompt = async (
     throw recovered.error
   }
   return preparation
+}
+
+// A direct conditional rollback can reach Main while the ordered renderer queue is
+// waiting for the original reply. Main serializes the decision with the original write.
+export const confirmUnacknowledgedPromptStop = async (
+  check: WorkspaceSendCheck,
+  session: Pick<
+    PersistedChatSession,
+    'id' | 'projectId' | 'title' | 'cwd' | 'createdAt' | 'updatedAt'
+  >
+): Promise<void> => {
+  const { id, projectId, title, cwd, createdAt, updatedAt } = session
+  const authority = await window.api.sessions.saveSession(
+    {
+      id,
+      projectId,
+      title,
+      cwd,
+      createdAt,
+      updatedAt,
+      status: 'idle',
+      messages: []
+    },
+    {
+      conversationCommands: [
+        {
+          kind: 'rollback-prompt',
+          id: `prompt-rollback-${crypto.randomUUID()}`,
+          timestamp: Date.now(),
+          preparationId: check.id,
+          cancelUnconfirmed: true
+        }
+      ]
+    }
+  )
+  if (
+    authority.id !== check.sessionId ||
+    authority.projectId !== check.projectId ||
+    authority.promptPreparation?.id === check.id
+  )
+    throw new Error('Session storage did not confirm the stopped preparation.')
+  discardPreparedSessionConversationIntents(check.sessionId, check.id)
+  confirmStoppedPreparation(check.id, authority)
 }
 
 // Check the exact write receipt before releasing the preparation. Keep saved messages for retries with the same ID.
