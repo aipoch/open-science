@@ -11,7 +11,7 @@ import {
 import type { VideoEncoderPaths } from '@aipoch/research-film/export'
 import { app, BrowserWindow, nativeImage, screen, session } from 'electron'
 import { createRequire } from 'node:module'
-import { readFile, writeFile, rm, mkdtemp, link, rename } from 'node:fs/promises'
+import { readFile, writeFile, rm, link, rename } from 'node:fs/promises'
 import { dirname, join, relative } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
@@ -23,6 +23,7 @@ import {
 import { verifySceneOpeningBrand } from '@aipoch/research-film/opening-brand-review'
 import { scenePlayerPolicy } from '../managed-preview-policy'
 import { waitForFilmStep } from './wait'
+import { OS_TEMPORARY_PREFIXES, createOwnedTemporaryDirectory } from '../owned-temporary-directory'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 
 const log = createLogger('research-video')
@@ -387,7 +388,10 @@ export async function renderResearchVideoMp4(
         // The backend can remove its staging directory as soon as native RPC is cancelled.
         // Give the encoder its own audio, output, and any executables staged by that request.
         const staging = dirname(request.htmlPath)
-        const owned = (directory = await mkdtemp(join(dirname(staging), 'film-encode-')))
+        const owned = (directory = await createOwnedTemporaryDirectory(
+          dirname(staging),
+          OS_TEMPORARY_PREFIXES.filmEncode
+        ))
         const moveTool = async (source: string, name: string): Promise<string> => {
           if (relative(staging, dirname(source)) !== '') return source
           const path = join(owned, name)

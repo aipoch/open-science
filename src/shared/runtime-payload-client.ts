@@ -6,6 +6,7 @@ import {
   MAX_RUNTIME_PAYLOAD_BYTES,
   RUNTIME_PAYLOAD_READ_CHANNELS,
   RUNTIME_PAYLOAD_CHANNELS,
+  RUNTIME_PAYLOAD_CHANNEL_MAX_BYTES,
   RUNTIME_PAYLOAD_UPLOAD_CHANNELS,
   RUNTIME_PAYLOAD_INLINE_BYTES,
   RUNTIME_PAYLOAD_PAGE_BYTES,
@@ -56,7 +57,10 @@ export function createRuntimePayloadClient(options: {
         : undefined
       const bytes = encoded === undefined ? undefined : new TextEncoder().encode(encoded)
       if (bytes !== undefined && bytes.length > RUNTIME_PAYLOAD_INLINE_BYTES) {
-        if (bytes.length > MAX_RUNTIME_PAYLOAD_BYTES)
+        if (
+          bytes.length >
+          (RUNTIME_PAYLOAD_CHANNEL_MAX_BYTES.get(channel) ?? MAX_RUNTIME_PAYLOAD_BYTES)
+        )
           throw new Error('Payload upload exceeds the byte budget.')
         const descriptor = runtimePayloadDescriptorSchema.parse(
           await call([], { kind: 'upload', byteLength: bytes.length })

@@ -17,6 +17,16 @@ import {
 } from './installation-occupancy'
 import { UpdateLifecycleError, type UpdateRecoveryStatus } from '../../shared/update'
 import { runtimeStartupOptionsSchema, type RuntimeStartupOptions } from '../runtime-startup-options'
+import {
+  POST_UPDATE_RECLAIM_FILE,
+  capturePostUpdateReclaimEntry,
+  provePostUpdateReclaim,
+  readPostUpdateReclaimLedger,
+  reclaimPostUpdateEntry,
+  recordPostUpdateReclaim,
+  settlePostUpdateReclaim,
+  type PostUpdateReclaimDeps
+} from './post-update-reclamation'
 
 const {
   createReadStream,
@@ -129,6 +139,7 @@ export function completeInstallationStartup(
         'The verified startup installation has changed.'
       )
     rmSync(join(directory, 'verified-startup.json'))
+    provePostUpdateReclaim(directory, operationId)
   })
 }
 
@@ -776,6 +787,9 @@ export function finishInstallationRecovery(
       )
     if (intent === 'complete' && occupants(directory).length)
       throw new UpdateLifecycleError('installation-busy', 'Services still hold this installation.')
+    // Record the exact rollback/staging paths while the hash-bound executor request is still
+    // reachable from the update record; they are reclaimed only after this startup proves ready.
+    recordPostUpdateReclaim(directory, capturePostUpdateReclaimEntry(directory, record))
     // Write and fsync the successor before removing protection: any crash leaves either the
     // update record or this verified ticket carrying the same reviewed configuration.
     atomicWrite(join(directory, 'verified-startup.json'), {
@@ -961,7 +975,11 @@ export async function inspectInstallationStartupAsync(
   signal?: AbortSignal
 ): Promise<InstallationStartupTicket | undefined> {
   const ticket = coordinated(location, readStartupTicket)
-  if (!ticket) return undefined
+  if (!ticket) {
+    // A previous verified startup already proved the installed bundle; retry retained cleanup.
+    schedulePostUpdateReclamation(location)
+    return undefined
+  }
   // Match the writer's path spelling: native realpath expands Windows 8.3 names.
   if (
     ticket.installationRoot !== realpathSync(location.installationRoot) ||
@@ -985,7 +1003,63 @@ export async function completeInstallationStartupAsync(
   coordinated(location, (directory) => {
     unchangedSnapshot(readStartupTicket(directory), ticket)
     rmSync(join(directory, 'verified-startup.json'))
+    provePostUpdateReclaim(directory, operationId)
   })
+  // Runtime readiness for this operation is the proof the replacement launches. The rollback copy
+  // is now obsolete; reclaim it without delaying or failing the ready transition.
+  schedulePostUpdateReclamation(location)
+}
+
+const reclamationLog = createLogger('post-update-reclamation')
+const reclamations = new Map<string, Promise<void>>()
+/** Fire-and-forget, single-flight per installation. Failures only retain files. */
+export function schedulePostUpdateReclamation(
+  location: InstallationLocation,
+  deps?: PostUpdateReclaimDeps
+): Promise<void> {
+  let directory: string
+  try {
+    directory = installationStateDirectory(location)
+    if (!existsSync(join(directory, POST_UPDATE_RECLAIM_FILE))) return Promise.resolve()
+  } catch {
+    return Promise.resolve()
+  }
+  const active = reclamations.get(directory)
+  if (active) return active
+  const run = reclaimProvenInstallationArtifacts(location, deps)
+    .catch((error) => reclamationLog.warn('Post-update cleanup deferred', { error: String(error) }))
+    .finally(() => reclamations.delete(directory))
+  reclamations.set(directory, run)
+  return run
+}
+
+/** Removes only proven, recorded staging and executor paths. Never touches the active bundle. */
+export async function reclaimProvenInstallationArtifacts(
+  location: InstallationLocation,
+  deps?: PostUpdateReclaimDeps
+): Promise<void> {
+  const proven = coordinated(location, (directory) =>
+    // An update in progress may still need its rollback copy; wait until it settles.
+    readRecord(directory)
+      ? []
+      : readPostUpdateReclaimLedger(directory).filter((entry) => entry.proven)
+  )
+  if (!proven.length) return
+  const stateDirectory = installationStateDirectory(location)
+  const settled: string[] = []
+  for (const entry of proven) {
+    const outcome = await reclaimPostUpdateEntry(
+      entry,
+      { stateDirectory, installationRoot: location.installationRoot },
+      deps
+    )
+    if (outcome !== 'retained') settled.push(entry.operationId)
+    if (outcome === 'abandoned')
+      reclamationLog.warn('Post-update cleanup left unrecognised files in place', {
+        operationId: entry.operationId
+      })
+  }
+  coordinated(location, (directory) => settlePostUpdateReclaim(directory, settled))
 }
 export async function checkInstallationResultAsync(
   location: InstallationLocation,
@@ -1053,6 +1127,7 @@ export async function finishInstallationRecoveryAsync(
     unchangedSnapshot(readRecord(directory), record)
     if (intent === 'complete' && occupants(directory).length)
       throw new UpdateLifecycleError('installation-busy', 'Services still hold this installation.')
+    recordPostUpdateReclaim(directory, capturePostUpdateReclaimEntry(directory, record))
     atomicWrite(join(directory, 'verified-startup.json'), {
       schema: 1,
       intent,

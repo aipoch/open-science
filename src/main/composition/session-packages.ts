@@ -354,7 +354,7 @@ export function composeSessionPackageSurfaces({
   })
   const browserPackageImport = new BrowserPackageImport({
     root: join(resolveConfigRoot(), 'browser-package-imports'),
-    receive: (path, consumed) => sessionPackageDesktop.enqueueFile(path, consumed),
+    receive: (path, consumed) => sessionPackageDesktop.enqueueFile(path, consumed, true),
     onChanged: (transfers) => sessionPackageDesktop.operations.setBrowserTransfers(transfers),
     cancelReceived: (path) => sessionPackageDesktop.cancelReceivedFile(path)
   })

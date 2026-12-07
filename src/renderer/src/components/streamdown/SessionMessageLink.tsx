@@ -12,7 +12,7 @@ import { useTranslation } from 'react-i18next'
 import { ExternalLink, Globe2 } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { createSourcePreviewItem } from '@/lib/source-preview'
@@ -296,7 +296,8 @@ const SessionMessageLink = ({
             {children}
           </a>
         </PopoverTrigger>
-        <PopoverContent
+        <PopoverPanel
+          layout="custom"
           ref={sourcePreviewContentRef}
           side="bottom"
           align="start"
@@ -304,7 +305,7 @@ const SessionMessageLink = ({
           collisionPadding={8}
           data-source-preview-hover-card=""
           aria-labelledby={sourcePreviewTitleId}
-          className="hover-bubble w-80 max-w-[calc(100vw-1rem)] overflow-hidden border border-border-300 bg-bg-000 p-0 text-text-000 shadow-card"
+          className="hover-bubble w-80 max-w-[calc(100vw-1rem)] overflow-hidden p-0"
           onOpenAutoFocus={(event) => event.preventDefault()}
           onCloseAutoFocus={(event) => event.preventDefault()}
           onEscapeKeyDown={() => dismissSourcePreview(true)}
@@ -385,7 +386,7 @@ const SessionMessageLink = ({
               hostname={hostname}
             />
           )}
-        </PopoverContent>
+        </PopoverPanel>
         <LinkSafetyModal
           url={sourceItem.url}
           isOpen={isSafetyModalOpen}

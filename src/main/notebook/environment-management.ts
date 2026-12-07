@@ -29,7 +29,8 @@ type NotebookEnvironmentManager = {
     request?: Pick<EnvironmentInstallRequest<EnvironmentRequestContext>, 'context' | 'cwd'>
   ) => Promise<{ environment: EnvironmentInfo; reused: boolean }>
   listEnvironments: (signal?: AbortSignal) => EnvironmentInfo[] | Promise<EnvironmentInfo[]>
-  removeEnvironment: (name: string) => void
+  // May return a promise for best-effort post-removal cache cleanup; removal completes after it.
+  removeEnvironment: (name: string) => unknown
 }
 
 type EnvironmentManagementSession = {
@@ -139,7 +140,7 @@ class NotebookEnvironmentManagementOwner {
             this.assertUnused(name)
             if (this.options.hasUnreapedKernelProcesses(name))
               throw new Error('Notebook processes using this environment could not be stopped.')
-            manager.removeEnvironment(name)
+            await manager.removeEnvironment(name)
             this.options.runtimeRepair.completeRemovedManagedEnvironment(name)
             return { removed: { name } }
           },

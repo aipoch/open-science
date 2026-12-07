@@ -94,6 +94,8 @@ import {
   resolveArtifactVersionDescriptor
 } from './preview-file-item'
 import { PreviewFileContent } from './previews/PreviewFileContent'
+import { PreviewLoadingContent } from './previews/PreviewFallback'
+import { PreviewRuntimeBoundary } from './previews/preview-runtime'
 import { getFileExtension } from './preview-support'
 import type { PreviewDownloadVersionContext } from './previews/preview-runtime-context'
 import type {
@@ -2366,6 +2368,15 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                       target={pptxCompare.target}
                       onClose={() => setPptxCompare(undefined)}
                     />
+                  ) : renderContent &&
+                    managedWorkflow.uploadPublicationPending &&
+                    !managedInspect ? (
+                    // The bytes exist only as a staged draft until send finalizes the managed
+                    // upload. Keep the normal loading treatment instead of a missing-file error.
+                    // A half-published upload already answered inspection, so its content wins.
+                    <PreviewRuntimeBoundary item={contentItem}>
+                      <PreviewLoadingContent />
+                    </PreviewRuntimeBoundary>
                   ) : renderContent ? (
                     <PptxDraftFrame
                       item={previewItem}

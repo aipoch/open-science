@@ -42,7 +42,7 @@ import { canonicalJson, sha256, type CanonicalJson } from '../artifacts/provenan
 import { normalizeArtifactFilename } from '../artifacts/provenance-version-writer'
 import { LOCAL_RESOURCE_BUDGETS, assertWithinResourceBudget } from '../resource-budget'
 import { ManagedTextDiffTaskRunner } from './diff-task'
-import { ManagedFileVersionError } from './error'
+import { ManagedFileVersionError, UnsupportedLegacyArtifactIdError } from './error'
 import {
   NodeVersionFileOperator,
   VersionFileOperatorError,
@@ -231,7 +231,8 @@ class ManagedFileVersionService {
   async adoptLegacyArtifact(request: AdoptLegacyArtifactRequest): Promise<AdoptedLegacyArtifact> {
     assertSafeStorageSegment(request.projectId, 'project id')
     assertSafeStorageSegment(request.sessionId, 'session id')
-    assertSafeStorageSegment(request.sourceFileId, 'legacy artifact id')
+    if (!SAFE_STORAGE_SEGMENT.test(request.sourceFileId))
+      throw new UnsupportedLegacyArtifactIdError()
     if (
       await isImportedResearchSession(
         this.options.storageRoot,
@@ -924,6 +925,19 @@ class ManagedFileVersionService {
         kind: 'conflict',
         expectedHeadVersionId: request.expectedHeadVersionId,
         actualHead: toDescriptor('artifact', logicalFile.displayName, head)
+      }
+    }
+    // Same unchanged-content no-op as text and binary edits, after the head comparison above. A
+    // derived Version also carries its Literature manifest, so identical bytes are a no-op only
+    // when the base already records the same manifest; otherwise the formatting change publishes.
+    if (checksum === basedOn.checksum && bytes.byteLength === Number(basedOn.sizeBytes)) {
+      const requestedManifest = this.parseDerivedLiteratureManifest(operationMetadata)
+      const baseManifest = await client.artifactLiteratureManifest.findUnique({
+        where: { artifactVersionId: basedOn.id },
+        select: { checksum: true }
+      })
+      if (requestedManifest && baseManifest?.checksum === requestedManifest.checksum) {
+        return this.noOpResult(client, logicalFile, request, basedOn)
       }
     }
     const operation = await this.createOperation(

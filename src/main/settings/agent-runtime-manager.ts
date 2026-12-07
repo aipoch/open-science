@@ -8,19 +8,14 @@ import {
   VerificationProcessUnsettledError,
   verificationDirectoryIsSettled
 } from '../update/verification-process'
+import {
+  LEGACY_TEMPORARY_MAX_AGE_MS,
+  createOwnedTemporaryDirectory,
+  sweepOwnedTemporaryDirectories
+} from '../owned-temporary-directory'
 import { randomUUID } from 'node:crypto'
 import { constants, existsSync, realpathSync } from 'node:fs'
-import {
-  access,
-  copyFile,
-  mkdir,
-  mkdtemp,
-  readFile,
-  rename,
-  rm,
-  stat,
-  writeFile
-} from 'node:fs/promises'
+import { access, copyFile, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { applyPatch, parsePatch } from 'diff'
@@ -223,6 +218,25 @@ const applyAdapterPatch = async (root: string, patch: string): Promise<void> => 
   }
 }
 
+const CLAUDE_ACP_INSTALL_PREFIX = '.claude-acp-install-'
+// npm and the verification probe run with the staging folder as cwd. A crashed host cannot report
+// whether that tree stopped, so its staging is reclaimed only once the host PID in the name is gone
+// and the folder has been quiet well past every verification deadline (180 s npm, 15 s probe).
+const CLAUDE_ACP_ABANDONED_QUIET_MS = 60 * 60 * 1000
+
+// `<configRoot>/.claude-acp-install-<pid>-XXXXXX` is private to the installing host. Staging this
+// process still retains for an unsettled verification tree is never removed.
+export const sweepAbandonedClaudeAcpInstalls = (
+  configRoot: string,
+  now = Date.now()
+): Promise<string[]> =>
+  sweepOwnedTemporaryDirectories(configRoot, [CLAUDE_ACP_INSTALL_PREFIX], {
+    now,
+    ownedMinimumAgeMs: CLAUDE_ACP_ABANDONED_QUIET_MS,
+    legacyMaxAgeMs: LEGACY_TEMPORARY_MAX_AGE_MS,
+    retain: (path) => !verificationDirectoryIsSettled(path)
+  })
+
 const installManagedClaudeAcp = async ({
   configRoot,
   installId,
@@ -245,7 +259,7 @@ const installManagedClaudeAcp = async ({
   const patch = await readFile(stagedPatch, 'utf8')
   const env = { ...augmentedPathEnv(process.env), ...nodeRuntimeEnvironment() }
   const npm = resolveNpm(env)
-  const staging = await mkdtemp(join(configRoot, '.claude-acp-install-'))
+  const staging = await createOwnedTemporaryDirectory(configRoot, CLAUDE_ACP_INSTALL_PREFIX)
   const log = (chunk: string): void =>
     onEvent({ kind: 'log', installId, stream: 'system', chunk: chunk + '\n' })
   try {

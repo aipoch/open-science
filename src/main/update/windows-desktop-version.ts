@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
 import { basename, dirname, join } from 'node:path'
 import { installationFs } from './installation-filesystem'
+import { createOwnedUpdateDirectory, sweepOwnedUpdateDirectories } from './update-temporary'
 import { resolveWindowsPowerShellExecutable } from '../windows-powershell'
 import { isNewer, type UpdateStatus } from '../../shared/update'
 import { createLogger } from '@aipoch/diagnostics/node'
@@ -127,7 +128,8 @@ async function publishWindowsDesktopVersion(
   const destination = join(root, preparedWindowsUpdateId(receipt.executable, artifactSha512))
   if (!existsSync(destination)) {
     await fs.mkdir(root, { recursive: true })
-    const stage = await fs.mkdtemp(join(pending, 'prepare-'))
+    // PID-tagged so a crashed Desktop's unpublished extraction can be reclaimed later.
+    const stage = await createOwnedUpdateDirectory(pending, 'prepare-', fs)
     let published = false
     try {
       if (marker === 'ready.json')
@@ -437,6 +439,9 @@ export async function reclaimInstalledWindowsUpdates(
   executable: string,
   current: string
 ): Promise<void> {
+  // Unpublished extraction directories of a Desktop that exited before publishing or removing
+  // them. Only PID-tagged names whose owner process is gone are removed; legacy names stay.
+  await sweepOwnedUpdateDirectories(pending, ['prepare-'], { fs })
   const root = preparedRoot(pending)
   if (!existsSync(root) || !(await fs.lstat(root)).isDirectory()) return
   for (const entry of await fs.readdir(root, { withFileTypes: true })) {

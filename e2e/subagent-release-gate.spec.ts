@@ -13,6 +13,7 @@ import {
   sendPrompt
 } from './certification/helpers'
 import { test } from './fixtures/electron-app'
+import { submitPromptViaUi } from './fixtures/conversation'
 import { readRawOutcomeSession } from './fixtures/session-outcome-fault'
 import { retrySessionRevisionConflict } from './fixtures/session-revision-retry'
 
@@ -702,13 +703,21 @@ test('collects a bounded delegation across two Main turns', async ({ app }) => {
   )
   await expect(page.getByRole('button', { name: 'Send message' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Stop subagents' })).toBeVisible()
+  await submitPromptViaUi(page, BOUNDED_RECOLLECT_PROMPT)
+  // Release the child after Turn B reaches the provider so completion cannot race its admission.
+  await expect
+    .poll(async () =>
+      (await app.readFakeAgentPrompts()).some(({ prompt }) =>
+        prompt.includes(BOUNDED_RECOLLECT_PROMPT)
+      )
+    )
+    .toBe(true)
   await writeFile(releaseFile, '')
-  await sendPrompt(
-    page,
-    BOUNDED_RECOLLECT_PROMPT,
-    'Production bounded collect journey completed.',
-    120_000
-  )
+  await expect(
+    page.getByText('Production bounded collect journey completed.', { exact: true })
+  ).toBeVisible({
+    timeout: 120_000
+  })
   await expectDurableChildStatus(page, 'Complete the bounded fixture after a delay.', 'completed')
   await expectRenderedChildStatus(page, 'Complete the bounded fixture after a delay.', 'completed')
 })

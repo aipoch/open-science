@@ -481,6 +481,10 @@ describe('startWebHttpServer', () => {
       token: 'test-token',
       staticRoot: '/unused',
       permissionApprovalPresence,
+      externalAccess: {
+        authorizeHttp: async () => 'denied',
+        authorizeWebSocket: async () => accessOnlyExternalAccess('paired-browser')
+      },
       rpc: { channels: () => [], invoke: vi.fn() },
       bootstrap: {
         appName: 'Open-Science',
@@ -505,6 +509,34 @@ describe('startWebHttpServer', () => {
     await new Promise<void>((resolve) => interactive.once('close', () => resolve()))
     await vi.waitFor(() => expect(permissionApprovalPresence.isAvailable()).toBe(false))
 
+    const credentialUI = new WebSocket(
+      `ws://127.0.0.1:${server.port}/events?token=test-token&client=local-ui&liveness=1&credentials=1`
+    )
+    await new Promise<void>((resolve) => credentialUI.once('open', resolve))
+    expect(permissionApprovalPresence.hasLocalCredentialClient()).toBe(true)
+    expect(permissionApprovalPresence.isAvailable()).toBe(false)
+    credentialUI.close()
+    await vi.waitFor(() =>
+      expect(permissionApprovalPresence.hasLocalCredentialClient()).toBe(false)
+    )
+    const paired = new WebSocket(
+      `ws://127.0.0.1:${server.port}/events?client=remote-ui&liveness=1&credentials=1`
+    )
+    await new Promise<void>((resolve) => paired.once('open', resolve))
+    expect(permissionApprovalPresence.hasLocalCredentialClient()).toBe(false)
+    const next = new Promise<string>((resolve) =>
+      paired.once('message', (data) => resolve(data.toString()))
+    )
+    applicationEvents.publish('connectors:credential-request', {
+      id: 'private',
+      credentialId: 'openalex',
+      connector: 'literature',
+      method: 'search'
+    })
+    applicationEvents.publish('connectors:credential-settled', 'private')
+    applicationEvents.publish('settings:connector-runtime-changed', undefined)
+    expect(JSON.parse(await next).channel).toBe('settings:connector-runtime-changed')
+    paired.close()
     liveness.close()
   })
 
@@ -1555,7 +1587,12 @@ describe('startWebHttpServer', () => {
       configRoot: '/fake/root',
       rpcProtocolVersion: WEB_RPC_PROTOCOL_VERSION,
       rpcCapabilities: WEB_RPC_CAPABILITIES,
-      rpcChannels: ['projects:list'],
+      rpcChannels: [
+        'projects:list',
+        'sessions:export-conversation',
+        'settings:list-agent-home-skills',
+        'settings:import-agent-home-skills'
+      ],
       taskCapabilities: ['permission-prompts-none', 'task-artifacts']
     })
 
@@ -1620,10 +1657,7 @@ describe('startWebHttpServer', () => {
     for (const channel of [
       'file:save-session-artifacts',
       'window:close',
-      'sessions:export-conversation',
-      'uploads:stage-local-file',
-      'settings:list-agent-home-skills',
-      'settings:import-agent-home-skills'
+      'uploads:stage-local-file'
     ]) {
       const blockedResponse = await fetch(`${base}/rpc/${encodeURIComponent(channel)}`, {
         method: 'POST',
@@ -2109,6 +2143,15 @@ describe('startWebHttpServer', () => {
     const firstPrincipal = await bootstrapFor('principal-before-event')
     expect(firstPrincipal.eventStream.latestSequence).toBe(0)
 
+    applicationEvents.publish('specialist:handoff-lifecycle-changed', {
+      id: 'handoff',
+      sessionId: 'task-session',
+      sequence: 1,
+      observedAt: 1,
+      phase: 'switching',
+      target: null,
+      provenance: { originatingTurnId: 'turn', attachmentIds: [], artifactIds: [] }
+    })
     applicationEvents.publish('acp:event', [
       {
         id: 'event-before-second-principal',
@@ -3828,6 +3871,12 @@ describe('startWebHttpServer', () => {
       'specialist:package-cancel'
     ]
     const remoteDeniedComputeChannels = ['compute:download', 'compute:reveal-in-folder']
+    const handoffChannels = [
+      'specialist:resolve-session-specialist',
+      'specialist:get-handoff-events',
+      'specialist:cancel-handoff',
+      'specialist:retry-handoff'
+    ]
     const remoteAllowedChannels = [
       ...specialistChannels,
       ...acpChannels,
@@ -3836,6 +3885,7 @@ describe('startWebHttpServer', () => {
     ]
     const rpcChannels = [
       'specialist:package-select',
+      ...handoffChannels,
       ...specialistChannels,
       ...acpChannels,
       ...permissionChannels,
@@ -3888,13 +3938,16 @@ describe('startWebHttpServer', () => {
     }
     expect(remoteBootstrapBody.webCallerLocation).toBe('remote')
     expect(remoteBootstrapBody.rpcChannels).toEqual(remoteAllowedChannels)
-    expect(remoteBootstrapBody.restrictedRpcChannels).toEqual(remoteDeniedComputeChannels)
+    expect(remoteBootstrapBody.restrictedRpcChannels).toEqual([
+      ...handoffChannels,
+      ...remoteDeniedComputeChannels
+    ])
 
     for (const channel of remoteAllowedChannels) {
       const response = await invoke(channel)
       expect(response.status, channel).toBe(200)
     }
-    for (const channel of remoteDeniedComputeChannels) {
+    for (const channel of [...handoffChannels, ...remoteDeniedComputeChannels]) {
       const remoteResponse = await invoke(channel)
       expect(remoteResponse.status, channel).toBe(403)
 
@@ -3912,6 +3965,7 @@ describe('startWebHttpServer', () => {
     }
     expect(localBootstrapBody.webCallerLocation).toBe('local')
     expect(localBootstrapBody.rpcChannels).toEqual([
+      ...handoffChannels,
       ...specialistChannels,
       ...acpChannels,
       ...permissionChannels,
@@ -3923,6 +3977,7 @@ describe('startWebHttpServer', () => {
     expect((await invoke('specialist:package-select', true)).status).toBe(404)
     expect(rpc.invoke.mock.calls.map(([channel]) => channel)).toEqual([
       ...remoteAllowedChannels,
+      ...handoffChannels,
       ...remoteDeniedComputeChannels
     ])
   })

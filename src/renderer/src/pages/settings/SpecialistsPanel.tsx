@@ -1,3 +1,4 @@
+import { isLocalWebSurface } from '@/lib/session-package-capabilities'
 import { useStickyResourceFilters } from './use-resource-selection'
 import { ResourceGroupHeader } from '../marketplace/ResourceCenterModeTabs'
 import { ResourceDetailHeader } from '../marketplace/ResourceDetailLayout'
@@ -336,6 +337,7 @@ const SpecialistsPanel = ({
   const [deletePreviewBusy, setDeletePreviewBusy] = useState(false)
   const deletePreviewInFlight = useRef(false)
   const [deleteError, setDeleteError] = useState<string | undefined>()
+  const isLocalWeb = isLocalWebSurface()
   const [templateSaving, setTemplateSaving] = useState(false)
   const [templateSaved, setTemplateSaved] = useState(false)
   const [templateSaveError, setTemplateSaveError] = useState<string | undefined>()
@@ -621,14 +623,19 @@ const SpecialistsPanel = ({
       setTemplateSaving(true)
       setTemplateSaveError(undefined)
       try {
-        if (typeof window.api?.specialist?.exportContributionTemplate !== 'function') {
-          setTemplateSaveError('Contribution templates are only available in the desktop app.')
+        let result
+        if (typeof window.api?.specialist?.exportContributionTemplate === 'function') {
+          result = await window.api.specialist.exportContributionTemplate()
+        } else if (isLocalWeb) {
+          const { downloadSpecialistTemplate } = await import('@/lib/download-specialist-template')
+          result = await downloadSpecialistTemplate()
+        } else {
+          setTemplateSaveError(t('Contribution templates are only available in the desktop app.'))
           return
         }
-        const result = await window.api.specialist.exportContributionTemplate()
         if (result?.saved) setTemplateSaved(true)
       } catch {
-        setTemplateSaveError('Could not save contribution template. Try again.')
+        setTemplateSaveError(t('Could not save contribution template. Try again.'))
       } finally {
         setTemplateSaving(false)
       }
@@ -963,9 +970,13 @@ const SpecialistsPanel = ({
           <div className="mx-auto flex size-12 items-center justify-center rounded-full bg-success-000/10 text-success-000">
             ✓
           </div>
-          <h3 className="mt-4 text-lg font-semibold">{t('Template saved')}</h3>
+          <h3 className="mt-4 text-lg font-semibold">
+            {isLocalWeb ? t('Download started') : t('Template saved')}
+          </h3>
           <p className="mt-2 text-sm text-muted-foreground">
-            {t('open-science-specialist-template.zip is ready for contributor editing.')}
+            {isLocalWeb
+              ? 'open-science-specialist-template.zip'
+              : t('open-science-specialist-template.zip is ready for contributor editing.')}
           </p>
           <Button type="button" className="mt-5" onClick={() => setTemplateSaved(false)}>
             {t('Done')}
@@ -1000,11 +1011,15 @@ const SpecialistsPanel = ({
             <div className="mx-auto flex size-12 items-center justify-center rounded-full bg-success-000/10 text-success-000">
               ✓
             </div>
-            <h2 className="mt-4 text-lg font-semibold">{t('Export complete')}</h2>
+            <h2 className="mt-4 text-lg font-semibold">
+              {isLocalWeb ? t('Download started') : t('Export complete')}
+            </h2>
             <p className="mt-2 text-sm text-muted-foreground">
-              {t('{{fileName}} was saved. No location is shown here.', {
-                fileName: exportPreview.fileName
-              })}
+              {isLocalWeb
+                ? exportPreview.fileName
+                : t('{{fileName}} was saved. No location is shown here.', {
+                    fileName: exportPreview.fileName
+                  })}
             </p>
             <Button
               type="button"
@@ -1641,25 +1656,32 @@ const SpecialistsPanel = ({
                     size="sm"
                     variant="outline"
                     onClick={() => {
-                      const save =
+                      const nativeSave =
                         typeof window.api.specialist.savePackageReport === 'function'
-                          ? window.api.specialist.savePackageReport({
-                              candidateToken: packagePreview.candidateToken
-                            })
-                          : window.api.saveBlobFile({
-                              suggestedName: 'specialist-package-report.json',
-                              mimeType: 'application/json',
-                              data: new TextEncoder().encode(
-                                JSON.stringify(
-                                  specialistPackageReportFromPreview(packagePreview),
-                                  null,
-                                  2
-                                )
-                              ).buffer
-                            })
+                      const save = nativeSave
+                        ? window.api.specialist.savePackageReport({
+                            candidateToken: packagePreview.candidateToken
+                          })
+                        : window.api.saveBlobFile({
+                            suggestedName: 'specialist-package-report.json',
+                            mimeType: 'application/json',
+                            data: new TextEncoder().encode(
+                              JSON.stringify(
+                                specialistPackageReportFromPreview(packagePreview),
+                                null,
+                                2
+                              )
+                            ).buffer
+                          })
                       void save
                         .then((result) =>
-                          setReportStatus(result.saved ? t('Report saved') : undefined)
+                          setReportStatus(
+                            result.saved
+                              ? nativeSave
+                                ? t('Report saved')
+                                : t('Download started')
+                              : undefined
+                          )
                         )
                         .catch(() => setReportStatus(t('Could not save report')))
                     }}

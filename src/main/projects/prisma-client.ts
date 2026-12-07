@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { PrismaClient } from '@prisma/client'
 
 import type { SchemaMigrationOptions } from '../database/migration-service.js'
+import type { ApplicationDatabaseOpenOptions } from '../database/storage-maintenance.js'
 
 const PROJECT_DB_FILE = 'open-science.db'
 // SQLite PRAGMAs used by migrations are connection-scoped. Keeping a single connection also avoids
@@ -30,11 +31,14 @@ let clientPromise: Promise<PrismaClient> | undefined
 // The migration manifest is evaluated only when a client is opened, not when this module loads.
 const loadMigrationService = (): Promise<typeof import('../database/migration-service.js')> =>
   import('../database/migration-service.js')
+const loadStorageMaintenance = (): Promise<typeof import('../database/storage-maintenance.js')> =>
+  import('../database/storage-maintenance.js')
 
-// Production singleton: ensures the storage directory exists and resolves only after schema verification.
+// Production singleton: ensures the storage directory exists and resolves only after schema
+// verification and best-effort space reclamation, while no other runtime work holds the connection.
 const getProjectDbClient = (
   configRoot: string,
-  migrationOptions: SchemaMigrationOptions = {}
+  migrationOptions: ApplicationDatabaseOpenOptions = {}
 ): Promise<PrismaClient> => {
   if (!clientPromise) {
     const pending = (async () => {
@@ -52,6 +56,25 @@ const getProjectDbClient = (
       } catch (error) {
         await client?.$disconnect().catch(() => undefined)
         throw migrationService?.classifyDatabaseFailure(error, 'open') ?? error
+      }
+
+      // Startup awaits this pass. Maintenance failures are non-fatal and retried on later opens.
+      try {
+        const { maintainApplicationDatabaseStorage } = await loadStorageMaintenance()
+        const report = await maintainApplicationDatabaseStorage(client, {
+          databasePath: projectDatabasePath(configRoot)
+        })
+        try {
+          migrationOptions.onStorageMaintenance?.(report)
+        } catch {
+          // A diagnostic sink failure must not invalidate a verified database.
+        }
+      } catch (error) {
+        try {
+          migrationOptions.onStorageMaintenanceFailed?.(error)
+        } catch {
+          // A diagnostic sink failure must not invalidate a verified database.
+        }
       }
 
       return client

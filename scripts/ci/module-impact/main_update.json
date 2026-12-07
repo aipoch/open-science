@@ -77,7 +77,13 @@
     "src/main/update/current-installer.ts",
     "src/main/update/current-installer.test.ts",
     "src/main/update/installer-reveal.test.ts",
-    "scripts/windows-extraction-partitions.test.ts"
+    "scripts/windows-extraction-partitions.test.ts",
+    "src/main/update/partial-download-ledger.ts",
+    "src/main/update/partial-download-ledger.test.ts",
+    "src/main/update/post-update-reclamation.ts",
+    "src/main/update/post-update-reclamation.test.ts",
+    "src/main/update/update-temporary.ts",
+    "src/main/update/update-temporary.test.ts"
   ],
   "interfacePaths": [
     "src/main/update/windows-desktop-version.ts",
@@ -146,7 +152,10 @@
       "scripts/windows-installer-extractor.test.ts",
       "src/main/update/installation-file-occupancy.integration.test.ts",
       "src/main/update/current-installer.test.ts",
-      "scripts/windows-extraction-partitions.test.ts"
+      "scripts/windows-extraction-partitions.test.ts",
+      "src/main/update/partial-download-ledger.test.ts",
+      "src/main/update/post-update-reclamation.test.ts",
+      "src/main/update/update-temporary.test.ts"
     ],
     "contract": [
       "scripts/ci/self-update-acceptance.test.ts",

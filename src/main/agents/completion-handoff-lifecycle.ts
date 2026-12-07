@@ -20,7 +20,10 @@ export {
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { deserialize, serialize } from 'node:v8'
-import type { HandoffApprovalContext } from '../../shared/handoff-lifecycle'
+import {
+  compareHandoffEventOrder,
+  type HandoffApprovalContext
+} from '../../shared/handoff-lifecycle'
 import type { CompletionHandoffLifecycleEvent } from '../../shared/specialist'
 import { completionHandoffKey } from './completion-gate'
 import type {
@@ -41,6 +44,7 @@ export const toCompletionHandoffLifecycleEvent = (
   ...(handoff.commitOrder !== undefined ? { commitOrder: handoff.commitOrder } : {}),
   observedAt: handoff.observedAt,
   phase: handoff.stage,
+  ...(handoff.cancelled ? { cancelled: true } : {}),
   target: handoff.targetName,
   provenance: handoff.provenance,
   ...(handoff.continuation
@@ -370,10 +374,19 @@ export class CompletionHandoffLifecycle {
   // Cancellation is intentionally not a rollback. Once approved, the durable binding remains and
   // no old identity is eligible to receive a completion. A caller can later retry from the saved
   // safe stage if its product policy permits it.
-  async cancel(context: TrustedToolCompletionContext): Promise<void> {
-    this.reconfigurationAttempts.delete(completionHandoffKey(context))
+  async cancel(context: TrustedToolCompletionContext, activeGeneration?: number): Promise<void> {
     const cancelled = await this.repository.update(context, (current) => {
-      if (!current || current.stage === 'continued') return current
+      if (!current || current.stage === 'continued') return undefined
+      // A transcript command can race with approval, completion, or another tab's cancel.
+      if (
+        activeGeneration !== undefined &&
+        (current.generation !== activeGeneration ||
+          current.generation === 0 ||
+          current.stage === 'awaiting-approval' ||
+          current.stage === 'failed')
+      )
+        return undefined
+      this.reconfigurationAttempts.delete(completionHandoffKey(context))
       return this.observe({
         ...current,
         stage: 'failed',
@@ -444,7 +457,7 @@ export class CompletionHandoffLifecycle {
     context: TrustedToolCompletionContext
   ): Promise<DurableCompletionHandoff> {
     const handoff = await this.require(context)
-    if (handoff.stage !== 'failed' || !handoff.retryFrom) return handoff
+    if (!handoff.generation || handoff.stage !== 'failed' || !handoff.retryFrom) return handoff
     const resumed = await this.repository.update(context, (current) => {
       if (
         !current ||
@@ -654,12 +667,7 @@ export class CompletionHandoffLifecycle {
     return (await this.repository.list())
       .filter((handoff) => handoff.context.sessionId === sessionId)
       .map(toCompletionHandoffLifecycleEvent)
-      .sort(
-        (left, right) =>
-          compareCommitOrder(left, right) ||
-          left.sequence - right.sequence ||
-          left.id.localeCompare(right.id)
-      )
+      .sort(compareHandoffEventOrder)
   }
 
   async retryById(id: string, sessionId: string): Promise<DurableCompletionHandoff | undefined> {
@@ -669,7 +677,7 @@ export class CompletionHandoffLifecycle {
 
   async cancelById(id: string, sessionId: string): Promise<void> {
     const handoff = await this.findById(id, sessionId)
-    if (handoff) await this.cancel(handoff.context)
+    if (handoff) await this.cancel(handoff.context, handoff.generation)
   }
 
   async cancelSession(sessionId: string): Promise<void> {
@@ -700,7 +708,7 @@ export class CompletionHandoffLifecycle {
   async canStartUserPrompt(sessionId: string): Promise<boolean> {
     const latest = (await this.repository.list())
       .filter((handoff) => handoff.context.sessionId === sessionId)
-      .sort(compareHandoffs)
+      .sort(compareHandoffEventOrder)
       .at(-1)
     return (
       !latest ||
@@ -708,23 +716,6 @@ export class CompletionHandoffLifecycle {
       (latest.stage === 'failed' && latest.retryFrom === 'continuation-start')
     )
   }
-}
-
-const compareHandoffs = (left: DurableCompletionHandoff, right: DurableCompletionHandoff): number =>
-  compareCommitOrder(left, right) ||
-  left.sequence - right.sequence ||
-  left.id.localeCompare(right.id)
-
-const compareCommitOrder = (
-  left: Pick<DurableCompletionHandoff, 'commitOrder' | 'observedAt'>,
-  right: Pick<DurableCompletionHandoff, 'commitOrder' | 'observedAt'>
-): number => {
-  if (left.commitOrder !== undefined || right.commitOrder !== undefined) {
-    if (left.commitOrder === undefined) return -1
-    if (right.commitOrder === undefined) return 1
-    return left.commitOrder - right.commitOrder
-  }
-  return left.observedAt - right.observedAt
 }
 
 const stageFor = (handoff: DurableCompletionHandoff): CompletionHandoffRetryStage =>

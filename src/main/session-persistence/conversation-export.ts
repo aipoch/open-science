@@ -199,13 +199,34 @@ const createConversationExportService = (
       request.selectedPromptMessageIds
     )
     const extension = request.format === 'markdown' ? 'md' : 'pdf'
-    const defaultPath = join(
-      deps.getDownloadsPath(),
-      `${sanitizeExportFilename(document.title)}.${extension}`
-    )
+    const fileName = `${sanitizeExportFilename(document.title)}.${extension}`
+    if (request.browserDownload && request.format === 'markdown') {
+      return {
+        saved: true,
+        download: true,
+        format: request.format,
+        fileName,
+        content: renderConversationMarkdown(document)
+      }
+    }
+    const html = request.format === 'pdf' ? renderConversationHtml(document) : undefined
+    if (html && Buffer.byteLength(html, 'utf8') > deps.exportLimits.maxHtmlBytes) {
+      throw new Error(
+        deps.translate('Conversation export is too large. Select fewer conversation turns.')
+      )
+    }
+    if (request.browserDownload && html) {
+      return {
+        saved: true,
+        download: true,
+        format: request.format,
+        fileName,
+        content: html
+      }
+    }
     const dialogResult = await deps.showSaveDialog(callerId, {
       title: deps.translate('Export conversation'),
-      defaultPath,
+      defaultPath: join(deps.getDownloadsPath(), fileName),
       filters: [
         request.format === 'markdown'
           ? { name: deps.translate('Markdown'), extensions: ['md'] }
@@ -222,12 +243,7 @@ const createConversationExportService = (
       return { saved: true, filePath: dialogResult.filePath }
     }
 
-    const html = renderConversationHtml(document)
-    if (Buffer.byteLength(html, 'utf8') > deps.exportLimits.maxHtmlBytes) {
-      throw new Error(
-        deps.translate('Conversation export is too large. Select fewer conversation turns.')
-      )
-    }
+    if (!html) throw new Error('Conversation PDF export is unavailable.')
     const tempDirectory = await deps.createTempDirectory(
       join(deps.getTempPath(), 'open-science-conversation-export-')
     )

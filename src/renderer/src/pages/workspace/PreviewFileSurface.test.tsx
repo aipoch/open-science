@@ -464,6 +464,235 @@ describe('PreviewFileSurface file mentions', () => {
   })
 })
 
+describe('PreviewFileSurface staged upload publication', () => {
+  const stagedPath = '/managed/uploads/default-project/.pending/staged-file-1/notes.md'
+  const stagedItem: PreviewFileItem = {
+    id: 'upload:staged-file-1',
+    managedFileId: 'staged-file-1',
+    projectId: 'project-1',
+    sessionId: 'session-1',
+    type: 'file',
+    title: 'notes.md',
+    name: 'notes.md',
+    path: stagedPath,
+    format: 'markdown',
+    source: 'upload'
+  }
+  const stagedUpload = {
+    id: 'staged-file-1',
+    sessionId: '.pending',
+    name: 'notes.md',
+    originalName: 'notes.md',
+    mimeType: 'text/markdown',
+    size: 6,
+    path: stagedPath
+  }
+
+  const setSessionUpload = (upload: typeof stagedUpload | Record<string, unknown>): void => {
+    useSessionStore.setState({
+      sessions: [
+        {
+          id: 'session-1',
+          projectId: 'project-1',
+          title: 'Session',
+          cwd: '/workspace',
+          status: 'running',
+          messages: [
+            {
+              id: 'message-1',
+              role: 'user',
+              content: 'Review this file',
+              status: 'complete',
+              eventIds: [],
+              sortIndex: 0,
+              uploads: [upload as never],
+              createdAt: 1,
+              updatedAt: 1
+            }
+          ],
+          createdAt: 1,
+          updatedAt: 1
+        }
+      ],
+      selectedSessionId: 'session-1'
+    })
+  }
+
+  it('waits for send-time publication instead of reporting a missing upload', async () => {
+    setSessionUpload(stagedUpload)
+    const inspect = vi.mocked(window.api.managedFileVersions.inspect)
+    inspect.mockClear()
+    inspect.mockResolvedValue({
+      ok: false,
+      error: { code: 'FILE_NOT_FOUND', message: 'Managed Upload was not found.' }
+    })
+
+    await act(async () => {
+      root.render(<PreviewFileSurface item={stagedItem} onClose={vi.fn()} />)
+    })
+
+    // The probe runs, but its not-found result is the expected staging window.
+    expect(inspect).toHaveBeenCalledWith({
+      source: 'upload',
+      projectId: 'project-1',
+      fileId: 'staged-file-1'
+    })
+    expect(container.textContent).not.toContain('Version check failed.')
+    expect(container.textContent).not.toContain('Managed Upload was not found.')
+    expect(container.textContent).toContain('Preparing document')
+    expect(previewContentSpy).not.toHaveBeenCalled()
+
+    inspect.mockResolvedValue({ ok: true, value: managedInspect })
+    await act(async () => {
+      setSessionUpload({
+        ...stagedUpload,
+        sessionId: 'session-1',
+        versionId: 'upload-v2',
+        versionNumber: 2
+      })
+      await Promise.resolve()
+    })
+
+    expect(inspect).toHaveBeenLastCalledWith({
+      source: 'upload',
+      projectId: 'project-1',
+      fileId: 'staged-file-1'
+    })
+    expect(container.textContent).not.toContain('Preparing document')
+    expect(container.querySelector('[data-testid="preview-content"]')).not.toBeNull()
+  })
+
+  it('waits for a staged draft attachment that has not been sent', async () => {
+    usePreviewWorkbenchStore.setState({ draftStagedUploadIds: ['staged-file-1'] })
+    const inspect = vi.mocked(window.api.managedFileVersions.inspect)
+    inspect.mockClear()
+    inspect.mockResolvedValue({
+      ok: false,
+      error: { code: 'VERSION_NOT_FOUND', message: 'Managed file has no published version.' }
+    })
+
+    await act(async () => {
+      root.render(
+        <PreviewFileSurface item={{ ...stagedItem, sessionId: '.pending' }} onClose={vi.fn()} />
+      )
+    })
+
+    expect(container.textContent).not.toContain('Version check failed.')
+    expect(container.textContent).toContain('Preparing document')
+  })
+
+  it('waits when a draft-origin preview outlives its attachment into the optimistic send', async () => {
+    const inspect = vi.mocked(window.api.managedFileVersions.inspect)
+    inspect.mockClear()
+    inspect.mockResolvedValue({
+      ok: false,
+      error: { code: 'FILE_NOT_FOUND', message: 'Managed Upload was not found.' }
+    })
+    // The composer clears its draft ids as soon as the optimistic send owns the attachment, while
+    // the already-open tab still carries `.pending` as its session id.
+    useSessionStore.setState({
+      sessions: [
+        {
+          id: 'optimistic-session',
+          projectId: 'project-1',
+          title: 'Session',
+          cwd: '/workspace',
+          status: 'running',
+          isPending: true,
+          messages: [
+            {
+              id: 'message-1',
+              role: 'user',
+              content: 'Review this file',
+              status: 'complete',
+              eventIds: [],
+              sortIndex: 0,
+              uploads: [stagedUpload as never],
+              createdAt: 1,
+              updatedAt: 1
+            }
+          ],
+          createdAt: 1,
+          updatedAt: 1
+        }
+      ],
+      selectedSessionId: 'optimistic-session'
+    })
+    expect(usePreviewWorkbenchStore.getState().draftStagedUploadIds).toEqual([])
+
+    await act(async () => {
+      root.render(
+        <PreviewFileSurface item={{ ...stagedItem, sessionId: '.pending' }} onClose={vi.fn()} />
+      )
+    })
+
+    expect(inspect).toHaveBeenCalled()
+    expect(container.textContent).not.toContain('Version check failed.')
+    expect(container.textContent).toContain('Preparing document')
+
+    // Binding replaces the optimistic session with its durable id while the tab stays `.pending`.
+    await act(async () => {
+      useSessionStore.setState((state) => ({
+        sessions: state.sessions.map((session) => ({ ...session, id: 'durable-session' })),
+        selectedSessionId: 'durable-session'
+      }))
+      await Promise.resolve()
+    })
+    expect(container.textContent).not.toContain('Version check failed.')
+    expect(container.textContent).toContain('Preparing document')
+
+    inspect.mockResolvedValue({ ok: true, value: managedInspect })
+    await act(async () => {
+      useSessionStore.setState((state) => ({
+        sessions: state.sessions.map((session) => ({
+          ...session,
+          messages: session.messages.map((message) => ({
+            ...message,
+            uploads: [
+              {
+                ...stagedUpload,
+                sessionId: 'durable-session',
+                versionId: 'upload-v2',
+                versionNumber: 2
+              } as never
+            ]
+          }))
+        }))
+      }))
+      await Promise.resolve()
+    })
+
+    expect(container.textContent).not.toContain('Preparing document')
+    expect(container.querySelector('[data-testid="preview-content"]')).not.toBeNull()
+  })
+
+  it('waits for an existing-session send before its uploaded message is appended', async () => {
+    const inspect = vi.mocked(window.api.managedFileVersions.inspect)
+    inspect.mockClear()
+    inspect.mockResolvedValue({
+      ok: false,
+      error: { code: 'FILE_NOT_FOUND', message: 'Managed Upload was not found.' }
+    })
+    // Existing Sessions keep no composer draft ids, and the prompt is appended only after
+    // finalization. The send attempt itself owns the publication window.
+    usePreviewWorkbenchStore.getState().markUploadsPublishing(['staged-file-1'])
+
+    await act(async () => {
+      root.render(<PreviewFileSurface item={stagedItem} onClose={vi.fn()} />)
+    })
+    expect(container.textContent).not.toContain('Version check failed.')
+    expect(container.textContent).toContain('Preparing document')
+
+    inspect.mockResolvedValue({ ok: true, value: managedInspect })
+    await act(async () => {
+      usePreviewWorkbenchStore.getState().settleUploadsPublishing(['staged-file-1'])
+      await Promise.resolve()
+    })
+    expect(container.textContent).not.toContain('Preparing document')
+    expect(container.querySelector('[data-testid="preview-content"]')).not.toBeNull()
+  })
+})
+
 describe('PreviewFileSurface managed text versions', () => {
   beforeEach(() => {
     window.api.managedFileVersions.inspect = vi

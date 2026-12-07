@@ -271,7 +271,8 @@
     "src/main/composition/session-package-lifecycle.integration.test.ts",
     "src/main/composition/notebook-approvals.test.ts",
     "src/main/composition/image-model.ts",
-    "src/main/composition/image-tasks.ts"
+    "src/main/composition/image-tasks.ts",
+    "src/main/composition/storage-startup.test.ts"
   ],
   "interfacePaths": [
     "src/main/app-lifecycle.ts",
@@ -477,7 +478,8 @@
       "src/main/composition/research-film.test.ts",
       "src/main/composition/background-results.integration.test.ts",
       "src/main/composition/session-package-lifecycle.integration.test.ts",
-      "src/main/composition/notebook-approvals.test.ts"
+      "src/main/composition/notebook-approvals.test.ts",
+      "src/main/composition/storage-startup.test.ts"
     ],
     "contract": [
       "src/preload/index.test.ts",

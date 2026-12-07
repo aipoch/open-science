@@ -33,14 +33,17 @@ import { DataRootWarning } from '@/components/DataRootWarning'
 import { useSettingsStore } from '@/stores/settings-store'
 import { useStorageInfoStore } from '@/stores/storage-info-store'
 import { resolveLocalPath } from '../../../../shared/local-fs'
-import type {
-  DataRootKind,
-  DataRootInspection,
-  DataRootSelection,
-  DataRootRecoveryStatus,
-  UsageCategoryKey
+import {
+  ARTIFACT_QUARANTINE_USAGE_CHILD,
+  ARTIFACT_SAVED_USAGE_CHILD,
+  type DataRootKind,
+  type DataRootInspection,
+  type DataRootSelection,
+  type DataRootRecoveryStatus,
+  type UsageCategoryKey
 } from '../../../../shared/storage'
 import { PdfParsingCacheAction } from './PdfParsingCacheAction'
+import { NotebookCacheAction } from './NotebookCacheAction'
 import { SettingsSection } from './SettingsLayout'
 import { isAgentRepairCheck } from '@/lib/settings-navigation'
 import { StorageMigrationModal } from './StorageMigrationModal'
@@ -80,6 +83,12 @@ const CATEGORY_LABEL_KEYS = {
   'execution-file-evidence': 'Execution evidence',
   workspaces: 'Session workspaces'
 } as const satisfies Record<UsageCategoryKey, string>
+
+// Artifacts children are fixed buckets reported by main, not folder names, so they get labels.
+const ARTIFACT_CHILD_LABEL_KEYS: Readonly<Record<string, string>> = {
+  [ARTIFACT_SAVED_USAGE_CHILD]: 'Saved artifacts',
+  [ARTIFACT_QUARANTINE_USAGE_CHILD]: 'Recovery quarantine'
+}
 
 // Fixed swatch palette keyed by category so the stacked bar and legend always agree on color,
 // even though the bar only renders non-zero segments while the legend lists every category.
@@ -384,11 +393,14 @@ const StoragePanel = ({ onContinueToAgent }: StoragePanelProps): React.JSX.Eleme
 
   const categories = info?.usage.categories ?? []
   const totalBytes = info?.usage.totalBytes ?? 0
+  // The stacked bar apportions the category rows. totalBytes counts hard-linked files shared between
+  // categories once, so it can be smaller than the rows' sum; segments use the sum to fit the bar.
+  const categoryBytes = categories.reduce((sum, category) => sum + category.bytes, 0)
   const storageStatus = info ?? status
-  // What migration actually moves: everything except runtime/ (rebuilt on demand at the new root).
-  const migratableBytes = categories
-    .filter((category) => category.key !== 'runtime')
-    .reduce((sum, category) => sum + category.bytes, 0)
+  // Older Web hosts omit the copy-set size. Use their original non-runtime category estimate.
+  const migratableBytes =
+    info?.usage.migratableBytes ??
+    categories.reduce((sum, category) => sum + (category.key === 'runtime' ? 0 : category.bytes), 0)
   const scanTime = scannedAt === null ? undefined : formatDate(scannedAt, 'dateTime')
 
   return (
@@ -759,7 +771,7 @@ const StoragePanel = ({ onContinueToAgent }: StoragePanelProps): React.JSX.Eleme
               ) : null}
               <p className="mb-3 text-xs text-muted-foreground">
                 {t(
-                  'Sizes count hard-linked files once within each category. They are not estimates of space freed by deletion.'
+                  'Hard-linked files count once in each category and once in the total, so the total can be less than the sum of categories. Sizes are not estimates of space freed by deletion.'
                 )}
               </p>
               {totalBytes > 0 ? (
@@ -770,7 +782,7 @@ const StoragePanel = ({ onContinueToAgent }: StoragePanelProps): React.JSX.Eleme
                       <div
                         key={category.key}
                         className={cn('rounded', CATEGORY_COLORS[category.key])}
-                        style={{ width: `${(category.bytes / totalBytes) * 100}%` }}
+                        style={{ width: `${(category.bytes / categoryBytes) * 100}%` }}
                         title={t('{{label}}: {{size}}', {
                           label: t(CATEGORY_LABEL_KEYS[category.key]),
                           size: formatBytes(category.bytes)
@@ -830,9 +842,16 @@ const StoragePanel = ({ onContinueToAgent }: StoragePanelProps): React.JSX.Eleme
                               className="flex items-center justify-between gap-2 text-xs"
                             >
                               <div className="min-w-0 text-muted-foreground">
-                                <span className="block truncate" title={child.name}>
-                                  {child.name}
-                                </span>
+                                {category.key === 'artifacts' &&
+                                ARTIFACT_CHILD_LABEL_KEYS[child.name] ? (
+                                  <span className="block truncate">
+                                    {t(ARTIFACT_CHILD_LABEL_KEYS[child.name])}
+                                  </span>
+                                ) : (
+                                  <span className="block truncate" title={child.name}>
+                                    {child.name}
+                                  </span>
+                                )}
                                 {category.key === 'workspaces' && child.retainedAfterDelete ? (
                                   <span className="block">{t('Retained after deletion')}</span>
                                 ) : null}
@@ -994,7 +1013,10 @@ const StoragePanel = ({ onContinueToAgent }: StoragePanelProps): React.JSX.Eleme
           onClose={handleMigrationClose}
         />
       ) : null}
-      <PdfParsingCacheAction />
+      <div className="flex flex-col gap-3">
+        <PdfParsingCacheAction />
+        <NotebookCacheAction formatBytes={formatBytes} />
+      </div>
     </div>
   )
 }

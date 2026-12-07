@@ -11,7 +11,7 @@ import {
   stat,
   writeFile
 } from 'node:fs/promises'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -30,6 +30,7 @@ import {
   PENDING_DIR,
   SAFE_SEGMENT_PATTERN
 } from './storage-layout'
+import { claimPendingStagingSuffix, isPendingStagingName } from './pending-file-transaction'
 
 type ArtifactStorageAccessDurability = FileDurability & {
   readMarkerFile?: (path: string) => Promise<string>
@@ -300,8 +301,11 @@ class ArtifactStorageAccess {
   async readFileEntries(directory: string): Promise<Array<{ name: string }>> {
     try {
       const entries = await readdir(directory, { withFileTypes: true })
+      const isMetadataDirectory = basename(directory) === METADATA_DIR
       return entries
-        .filter((entry) => entry.isFile())
+        .filter(
+          (entry) => entry.isFile() && (!isMetadataDirectory || !isPendingStagingName(entry.name))
+        )
         .map((entry) => ({ name: entry.name }))
         .sort((left, right) => left.name.localeCompare(right.name))
     } catch (error) {
@@ -358,7 +362,8 @@ class ArtifactStorageAccess {
     await mkdir(metadataDirectory, { recursive: true })
     await this.durability.syncDirectory(directory)
     const path = getArtifactMetadataPath(directory, filename)
-    const temporaryPath = join(metadataDirectory, `.${randomUUID()}.tmp`)
+    const staging = claimPendingStagingSuffix()
+    const temporaryPath = join(metadataDirectory, staging.name('tmp'))
     try {
       await writeFile(temporaryPath, `${JSON.stringify(metadata, null, 2)}\n`, 'utf8')
       await this.durability.syncFile(temporaryPath)
@@ -366,6 +371,7 @@ class ArtifactStorageAccess {
       await this.durability.syncDirectory(metadataDirectory)
     } finally {
       await rm(temporaryPath, { force: true }).catch(() => undefined)
+      staging.release()
     }
   }
 
