@@ -8,6 +8,50 @@ import { selectDictationEngines } from './models'
 import { ApplicationCallerLeaseRegistry } from '../caller-lifecycle'
 import { createElectronCallerContext, createWebCallerContext } from '../caller-context'
 
+it('isolates local browser recordings even when tabs share a client lease and job id', async () => {
+  const context = createWebCallerContext('same-client', { dictationPage: 'a' })
+  const other = createWebCallerContext('same-client', { dictationPage: 'b' })
+  const registry = new ApplicationCallerLeaseRegistry()
+  const { lease } = registry.acquire(context)
+  const id = '0'.repeat(36)
+  const release = vi.fn()
+  const owner = createDictationOwner(
+    { acquireFiles: async () => ({ assets: [], revision: 'test', release }), close: vi.fn() },
+    undefined,
+    async () => ({ decode: async () => 'recognized', close: async () => {} })
+  )
+  try {
+    for (const options of [
+      { location: 'remote' },
+      { principalKind: 'automation' },
+      { actionOrigin: 'agent-session' }
+    ] as const) {
+      expect(() =>
+        owner.prepare(
+          id,
+          createWebCallerContext('same-client', { ...options, dictationPage: 'a' }),
+          lease,
+          'auto'
+        )
+      ).toThrow()
+    }
+    expect(() => owner.transcribe(id, 'AAA=', context, lease)).toThrow()
+    await owner.prepare(id, context, lease, 'auto')
+    owner.cancel(id, other, lease)
+    expect(() => owner.transcribe(id, 'AAA=', other, lease)).toThrow()
+    expect(() => owner.prepare(id, other, lease, 'auto')).toThrow()
+    expect(await owner.transcribe(id, 'AAA=', context, lease)).toBe('recognized')
+    expect(() => owner.transcribe(id, 'AAA=', context, lease)).toThrow()
+    expect(release).toHaveBeenCalledOnce()
+    await owner.prepare(id, context, lease, 'auto')
+    registry.dispose()
+    await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(2))
+  } finally {
+    await owner.close()
+    registry.dispose()
+  }
+})
+
 it('keeps the newest usable engine when the next release raises its macOS minimum', () => {
   const revisions = [
     ['v3', '15.0'],

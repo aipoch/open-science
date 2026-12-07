@@ -186,6 +186,7 @@ import { BookmarksPopover } from './bookmarks/BookmarksPopover'
 import { useBookmarks } from './bookmarks/bookmark-context'
 import { FOCUS_COMPOSER_EVENT } from './composer-focus-events'
 import { isDesktopRenderer } from '@/lib/interface-scale'
+import { supportsBrowserDictation } from './dictation/capture'
 import { ComposerDictation } from './dictation/ComposerDictation'
 import type { DictationTarget } from './dictation/draft-delivery'
 import { isComposerDraftDeleted } from './composer-draft-storage'
@@ -3785,7 +3786,7 @@ const ConversationPanel = ({
                             </div>
 
                             {canEditLocalDraft &&
-                              isDesktopRenderer() &&
+                              (isDesktopRenderer() || supportsBrowserDictation()) &&
                               window.api.localModels?.transcribe && (
                                 <ComposerDictation
                                   key={dictationScope}

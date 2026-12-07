@@ -14,7 +14,6 @@ import type { RuntimeEnablement, RuntimeUsage } from '../notebook-runtime'
 import {
   callable,
   EVENT,
-  ELECTRON,
   LOCAL,
   RUNTIME_ENABLEMENT,
   RUNTIME_INSTALL_AUTH,
@@ -91,7 +90,7 @@ export const runtimeDescribeUsageContracts = {
 export const localModelsGetSnapshotContracts = {
   'localModels.prepareTranscription': callable<
     (id: string, language: DictationLanguage) => Promise<void>
-  >()('local-models', ['local-models:prepare-transcription', ELECTRON], { optionalMember: true }),
+  >()('local-models', ['local-models:prepare-transcription', LOCAL], { optionalMember: true }),
   'localModels.transcribe': callable<
     (
       id: string,
@@ -99,10 +98,10 @@ export const localModelsGetSnapshotContracts = {
       language?: DictationLanguage,
       mode?: 'preview'
     ) => Promise<string>
-  >()('local-models', ['local-models:transcribe', ELECTRON], { optionalMember: true }),
+  >()('local-models', ['local-models:transcribe', LOCAL], { optionalMember: true }),
   'localModels.cancelTranscription': callable<(id: string) => Promise<void>>()(
     'local-models',
-    ['local-models:cancel-transcription', ELECTRON],
+    ['local-models:cancel-transcription', LOCAL],
     { optionalMember: true }
   ),
   'localModels.getSnapshot': callable<

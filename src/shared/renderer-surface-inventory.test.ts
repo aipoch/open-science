@@ -78,9 +78,6 @@ const GENERATED_SOURCE_OMISSIONS = [
   'handoff.list',
   'handoff.onChanged',
   'handoff.retry',
-  'localModels.cancelTranscription',
-  'localModels.prepareTranscription',
-  'localModels.transcribe',
   'locale.initialize',
   'locale.onChanged',
   'locale.setPreference',
@@ -198,6 +195,7 @@ const WEB_UNAVAILABLE_CHANNELS = [
 
 const REMOTE_LOCAL_ONLY_CHANNELS: GroupedInventory = {
   caseAttachments: ['close', 'open', 'progress', 'read'],
+  'local-models': ['prepare-transcription', 'transcribe', 'cancel-transcription'],
   connectors: ['credential-replay-pending', 'credential-respond'],
   specialist: [
     'cancel-handoff',

@@ -1,4 +1,6 @@
 import { join } from 'node:path'
+import { existsSync } from 'node:fs'
+import { dictationWorkerPath } from '../dictation/decoder'
 
 import { APP } from '../../shared/app-config'
 import { runtimeMetadata } from '../runtime-metadata'
@@ -218,6 +220,7 @@ const createWebServiceController = (
       port,
       token,
       staticRoot: join(info.appPath, 'out', 'web'),
+      dictationWorkerAvailable: existsSync(dictationWorkerPath(info.appPath)),
       applicationCommands: {
         localWeb: applicationCommands.localWeb,
         remoteWeb: applicationCommands.remoteWeb

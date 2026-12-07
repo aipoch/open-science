@@ -28,6 +28,7 @@ vi.mock('./capture', () => ({
 
 afterEach(() => {
   cleanup()
+  document.documentElement.removeAttribute('data-open-science-web-events')
   localStorage.removeItem('open-science-dictation-language')
   localStorage.removeItem('open-science-dictation-language-pending')
   vi.resetAllMocks()
@@ -67,6 +68,45 @@ beforeEach(() => {
       onBusyChange={vi.fn()}
     />
   )
+})
+
+it('uses site permissions, not macOS desktop permissions, when dictating from a browser', async () => {
+  document.documentElement.setAttribute('data-open-science-web-events', '')
+  vi.mocked(captureDictation).mockRejectedValue(new DOMException('blocked', 'NotAllowedError'))
+  fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+  await screen.findByText(
+    'Allow microphone access in your browser’s site settings, then try again.'
+  )
+  expect(microphoneAccess).not.toHaveBeenCalled()
+  expect(openMicrophoneSettings).not.toHaveBeenCalled()
+  expect(localModels.cancelTranscription).toHaveBeenCalledOnce()
+})
+
+it('expires a browser permission wait without committing a late recording', async () => {
+  document.documentElement.setAttribute('data-open-science-web-events', '')
+  const release = Promise.withResolvers<Int16Array>()
+  vi.mocked(captureDictation).mockReturnValue(release.promise)
+  const mic = await screen.findByRole('button', { name: 'Voice input' })
+  vi.useFakeTimers()
+  try {
+    await act(async () => {
+      fireEvent.click(mic)
+    })
+    const [signal] = vi.mocked(captureDictation).mock.calls[0]
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(signal.aborted).toBe(true)
+    expect(localModels.cancelTranscription).toHaveBeenCalledOnce()
+    expect(screen.getByText('Request timed out')).toBeTruthy()
+    await act(async () => {
+      release.resolve(new Int16Array([1]))
+    })
+    expect(commit).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: 'Stop dictation' })).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('waits for a fresh start after settings grant and distinguishes a capture failure from OS denial', async () => {

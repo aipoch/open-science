@@ -9293,6 +9293,7 @@
     "Another dictation is in progress.": "다른 음성 입력이 진행 중입니다.",
     "Transcription timed out. Try a shorter recording.": "받아쓰기 시간이 초과되었습니다. 더 짧게 녹음해 보세요.",
     "Microphone access was denied.": "마이크 접근이 거부되었습니다.",
+    "Allow microphone access in your browser’s site settings, then try again.": "브라우저의 사이트 설정에서 마이크 접근을 허용한 후 다시 시도하세요.",
     "Stop dictation": "받아쓰기 중지",
     "Voice input failed. Try again.": "음성 입력에 실패했습니다. 다시 시도하세요.",
     "Allow microphone access in System Settings.": "시스템 설정에서 마이크 접근을 허용하세요.",

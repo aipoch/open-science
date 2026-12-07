@@ -12,6 +12,13 @@ export const isEngineFile = (file: string): boolean =>
 
 export type DictationDecoder = { decode(pcm: Buffer): Promise<string>; close(): Promise<void> }
 
+export const dictationWorkerPath = (applicationPath: string): string =>
+  join(
+    basename(applicationPath) === 'app.asar' ? applicationPath + '.unpacked' : applicationPath,
+    'resources',
+    'dictation.cjs'
+  )
+
 export async function openDictationDecoder(
   model: LocalModelUse,
   signal: AbortSignal,
@@ -19,8 +26,6 @@ export async function openDictationDecoder(
   extension?: LocalModelUse
 ): Promise<DictationDecoder> {
   const { applicationPath } = runtimeMetadata()
-  const root =
-    basename(applicationPath) === 'app.asar' ? applicationPath + '.unpacked' : applicationPath
   const asset = (name: string): string => {
     const file = (extension ?? model).assets.find((a) => a.file === name)
     if (!file) throw new Error('Missing speech recognition asset.')
@@ -41,7 +46,7 @@ export async function openDictationDecoder(
       ? ['base-tokens.txt', 'base-encoder.int8.onnx', 'base-decoder.int8.onnx']
       : ['tokens.txt', 'model.int8.onnx']
     const child = fork(
-      join(root, 'resources', 'dictation.cjs'),
+      dictationWorkerPath(applicationPath),
       [join(directory, 'sherpa-onnx.node'), language, ...files.map(asset)],
       {
         cwd: directory,

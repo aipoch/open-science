@@ -9,6 +9,7 @@ import { useTranslation } from 'react-i18next'
 import { Loader2, Mic, Square, X } from 'lucide-react'
 import { localModelErrorDescription } from '@/lib/local-model-error'
 import { errorDetail } from '@/lib/error-detail'
+import { isDesktopRenderer } from '@/lib/interface-scale'
 import {
   observeDictationInstall,
   pendingDictationInstallId,
@@ -76,13 +77,15 @@ export function ComposerDictation({
   const leave = useRef<(() => boolean) | undefined>(undefined)
   const mic = useRef<HTMLButtonElement>(null)
   const api = window.api.localModels
+  const desktop = isDesktopRenderer()
   useEffect(() => {
     let mounted = true
     const refresh = (): void => {
       void api
         .getSnapshot(capability)
         .then((model) => {
-          if (mounted) setSupported(Boolean(model.recommendedRevision))
+          if (mounted)
+            setSupported(Boolean(model.recommendedRevision) && (desktop || isReady(model)))
         })
         .catch(() => undefined)
     }
@@ -92,9 +95,9 @@ export function ComposerDictation({
       window.removeEventListener('focus', refresh)
       mounted = false
     }
-  }, [api])
+  }, [api, desktop])
   const nativeWindow = window.api.window
-  const mac = window.api.platform === 'darwin'
+  const mac = desktop && window.api.platform === 'darwin'
   const permissionIssue = useCallback(
     (status: MicrophoneAccess): Feedback | undefined => {
       if (status === 'granted') return
@@ -189,9 +192,9 @@ export function ComposerDictation({
       event.preventDefault()
       cancel()
     }
-    window.addEventListener('keydown', escape)
-    return () => window.removeEventListener('keydown', escape)
-  }, [working, cancel])
+    window.addEventListener('keydown', escape, !desktop)
+    return () => window.removeEventListener('keydown', escape, !desktop)
+  }, [working, cancel, desktop])
 
   async function openSettings(): Promise<void> {
     let message: string
@@ -217,6 +220,14 @@ export function ComposerDictation({
     }
     let prepared = false
     let capturing = false
+    let startTimer: ReturnType<typeof setTimeout> | undefined
+    // Leave time for a full 60-second recording before the server reclaims an idle Web job.
+    const startDeadline = Date.now() + 60_000
+    const expireStart = (): void => {
+      if (active.current !== controller || signal.aborted) return
+      cancel()
+      setFeedback({ message: t('Request timed out'), action: 'retry' })
+    }
     let rolling: ReturnType<typeof createRollingPreview> | undefined
     let detached = false
     let finalizing = false
@@ -273,7 +284,7 @@ export function ComposerDictation({
       if (!signal.aborted) setShowStartCancel(true)
     }, startCancelDelayMs)
     try {
-      let selected = requestedDictationLanguage()
+      let selected = desktop ? requestedDictationLanguage() : ('auto' as const)
       if (selected !== 'auto') {
         const observedId = pendingDictationInstallId()
         const pack = await api.getSnapshot('speech-recognition-whisper')
@@ -292,6 +303,7 @@ export function ComposerDictation({
       signal.throwIfAborted()
       onBusyChange(true)
       signal.addEventListener('abort', interrupt, { once: true })
+      if (!desktop) startTimer = setTimeout(expireStart, Math.max(0, startDeadline - Date.now()))
       try {
         await api.prepareTranscription!(id, selected)
       } catch (error) {
@@ -299,6 +311,10 @@ export function ComposerDictation({
         const base = await api.getSnapshot(capability)
         signal.throwIfAborted()
         if (!isReady(base)) {
+          if (!desktop) {
+            setFeedback({ message: localModelErrorDescription(t, base.error) })
+            return
+          }
           setSnapshot(base)
           setPhase('install')
           return
@@ -334,8 +350,8 @@ export function ComposerDictation({
       setToolbar(mic.current?.closest<HTMLElement>('[data-composer-toolbar]') ?? null)
       const levels: number[] = []
       const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')
-      setMaskHost(selected === 'auto' ? null : form)
-      if (selected === 'auto')
+      setMaskHost(desktop && selected === 'auto' ? null : form)
+      if (desktop && selected === 'auto')
         rolling = createRollingPreview(
           (chunk) =>
             api.transcribe!(
@@ -357,6 +373,11 @@ export function ComposerDictation({
       const pcm = await captureDictation(signal, {
         onReady: (finish) => {
           clearTimeout(cancelHintTimer)
+          clearTimeout(startTimer)
+          if (!desktop && Date.now() >= startDeadline) {
+            expireStart()
+            return
+          }
           stop.current = () => {
             if (finalizing) return
             finalizing = true
@@ -422,7 +443,13 @@ export function ComposerDictation({
               message: t('Could not start recording.'),
               action: 'retry'
             }
-          } else issue = { message: t('Microphone access was denied.'), action: 'retry' }
+          } else
+            issue = {
+              message: desktop
+                ? t('Microphone access was denied.')
+                : t('Allow microphone access in your browser’s site settings, then try again.'),
+              action: 'retry'
+            }
         } else if (error instanceof MicrophoneDisconnected)
           issue = { message: t('Microphone disconnected.'), action: 'retry' }
         else if (error instanceof DOMException && error.name === 'NotFoundError')
@@ -450,6 +477,7 @@ export function ComposerDictation({
       }
     } finally {
       clearTimeout(cancelHintTimer)
+      clearTimeout(startTimer)
       rolling?.stop()
       insert.clear()
       signal.removeEventListener('abort', interrupt)
