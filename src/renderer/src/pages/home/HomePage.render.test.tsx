@@ -837,7 +837,7 @@ describe('HomePage activity overview', () => {
     ])
   })
 
-  it('bounds the Projects list height with internal scrolling so many projects do not stretch Home', async () => {
+  it('bounds the Projects list to five rows with visible scroll cues and non-wrapping timestamps', async () => {
     const projects: Project[] = Array.from({ length: 20 }, (_, index) => ({
       ...project,
       id: `project-${index + 1}`,
@@ -858,10 +858,44 @@ describe('HomePage activity overview', () => {
 
     const projectsList = container.querySelector<HTMLElement>('[data-projects-list]')
     expect(projectsList).not.toBeNull()
-    expect(projectsList?.classList.contains('max-h-[304px]')).toBe(true)
+    expect(projectsList?.classList.contains('max-h-[268px]')).toBe(true)
     expect(projectsList?.classList.contains('overflow-y-auto')).toBe(true)
-    expect(projectsList?.classList.contains('scrollbar-auto-hide')).toBe(true)
+    expect(projectsList?.classList.contains('scrollbar-thin-visible')).toBe(true)
     expect(projectsList?.querySelectorAll('[aria-label^="Open actions for "]')).toHaveLength(20)
+
+    // Relative time labels must not wrap in narrow widths (e.g. CJK "1 分钟前").
+    const firstRowTime = projectsList?.querySelector<HTMLElement>('span.whitespace-nowrap.min-w-8')
+    expect(firstRowTime).not.toBeNull()
+    expect(firstRowTime?.classList.contains('w-8')).toBe(false)
+
+    // Simulate overflow geometry and scrolling to verify top/bottom fade cues.
+    Object.defineProperty(projectsList!, 'clientHeight', { configurable: true, value: 268 })
+    Object.defineProperty(projectsList!, 'scrollHeight', { configurable: true, value: 972 })
+    Object.defineProperty(projectsList!, 'scrollTop', {
+      configurable: true,
+      writable: true,
+      value: 0
+    })
+
+    await act(async () => {
+      projectsList!.dispatchEvent(new Event('scroll'))
+    })
+    expect(container.querySelector('[data-projects-scroll-fade="bottom"]')).not.toBeNull()
+    expect(container.querySelector('[data-projects-scroll-fade="top"]')).toBeNull()
+
+    await act(async () => {
+      projectsList!.scrollTop = 120
+      projectsList!.dispatchEvent(new Event('scroll'))
+    })
+    expect(container.querySelector('[data-projects-scroll-fade="top"]')).not.toBeNull()
+    expect(container.querySelector('[data-projects-scroll-fade="bottom"]')).not.toBeNull()
+
+    await act(async () => {
+      projectsList!.scrollTop = 704
+      projectsList!.dispatchEvent(new Event('scroll'))
+    })
+    expect(container.querySelector('[data-projects-scroll-fade="top"]')).not.toBeNull()
+    expect(container.querySelector('[data-projects-scroll-fade="bottom"]')).toBeNull()
   })
 
   it('shows complete artifact counts only while the entire Recent sessions list is empty', async () => {
