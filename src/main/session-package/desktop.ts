@@ -4,6 +4,7 @@ import {
   sessionExportBlockerMessage
 } from '../archive/availability-error'
 import { downloadUseCase, UseCaseDownloadError } from './use-case-download'
+import { resolveSessionPackageWebPolicy } from './web-evidence'
 import type { UseCaseSource } from '../../shared/use-cases'
 import { desktopShellInteraction, desktopFileInteraction } from '../desktop-interaction'
 import { ApplicationCommandError } from '../../shared/application-command-contract'
@@ -1135,7 +1136,7 @@ export class SessionPackageDesktop {
       const code = (error as NodeJS.ErrnoException | null)?.code
       if (snapshot?.progress.phase === 'validating' && (code === 'ENOENT' || code === 'ENOTDIR'))
         message = translate(
-          'A file needed for verification is missing. Restart Open Science and export again. If it still fails, export diagnostics from the session menu.'
+          'A file needed for verification is missing. Restart Open-Science and export again. If it still fails, export diagnostics from the session menu.'
         )
       if (code === 'ENOSPC' || code === 'EDQUOT')
         message = translate(
@@ -1346,6 +1347,7 @@ export class SessionPackageDesktop {
               const { webOmissions, fileCount } = await this.options.withDataRootWrite(() =>
                 this.acceptCleanup(() =>
                   this.options.service.exportTo(request, archive, {
+                    resolveWebPolicy: resolveSessionPackageWebPolicy,
                     onArchiveDigest: (digest) => {
                       archivedDigest = digest
                     },

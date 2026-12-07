@@ -109,6 +109,7 @@ import {
   assertPackageSourcePath,
   fileChecksum,
   packageEntry,
+  PACKAGE_MAX_JSON_BYTES,
   readPackageJson,
   validatePackageDirectory,
   type ArchiveInput,
@@ -200,7 +201,7 @@ import {
   prepareWebEvidence,
   projectWebDerivedValue,
   remapWebEvidence,
-  type PrepareWebEvidenceOptions,
+  type WebPolicyResolver,
   type WebEvidenceProjection,
   type WebPackageActivity,
   type WebSnapshotInput
@@ -255,7 +256,7 @@ const PACKAGE_README =
 
 type PackageOptions = {
   filmFileAccess?: FilmFileAccess
-  webEvidence?: Pick<PrepareWebEvidenceOptions, 'resolvePolicy'> & {
+  webEvidence?: {
     loadSnapshot?: (
       session: PersistedChatSession,
       snapshotId: string,
@@ -284,6 +285,7 @@ type PackageOptions = {
 }
 
 type PackageExportOptions = {
+  resolveWebPolicy?: WebPolicyResolver
   archiveDestination?: () => string
   onArchiveDigest?: (digest: { sizeBytes: number; checksum: string }) => void
   // Internal fixture/consumer policy; no application command accepts it.
@@ -315,6 +317,36 @@ class WebPackagePolicyError extends Error {
       cause
     })
   }
+}
+
+// Receipts may be a JSON document or a stream containing one complete JSON record per line.
+const fileContainsWebRuntimeData = async (
+  path: string,
+  encoding: string,
+  signal: AbortSignal
+): Promise<boolean> => {
+  const decoder = new TextDecoder(encoding, { fatal: true })
+  const parts: string[] = []
+  let size = 0
+  for await (const chunk of createReadStream(path, { highWaterMark: 64 * 1024, signal })) {
+    size += chunk.length
+    if (size > PACKAGE_MAX_JSON_BYTES) throw new WebPackagePolicyError()
+    await paceFileIo(chunk.length, signal)
+    parts.push(decoder.decode(chunk, { stream: true }))
+  }
+  parts.push(decoder.decode())
+  const text = parts.join('')
+  let receipt: unknown
+  try {
+    receipt = JSON.parse(text)
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+    for (const [line] of text.matchAll(/[^\n]+/g)) {
+      if (line.trim() && containsWebRuntimeData(JSON.parse(line))) return true
+    }
+    return false
+  }
+  return containsWebRuntimeData(receipt)
 }
 
 // Execution IDs identify copies of short queries. A long exact restricted body/excerpt also
@@ -349,10 +381,11 @@ const assertWebShareableFile = async (
       /open-science\.web\.v[123]\b|(?:mcp__(?:open_science_web|open-science-web)__|open-science-web\/)web_(?:search|fetch)\b/.test(
         text
       )
-    seenRuntimeField ||= /"(?:next_cursor|cursor|model_service_id|handle)\\?"\s*:\s*\\?"/.test(text)
+    seenRuntimeField ||= /"(?:next_cursor|cursor|model_service_id|handle)\\*"\s*:\s*\\*"/.test(text)
     if (!checkedRuntimeFields && seenWebIdentity && seenRuntimeField) {
       try {
-        if (containsWebRuntimeData(await readPackageJson(path))) throw new WebPackagePolicyError()
+        if (await fileContainsWebRuntimeData(path, decoder.encoding, signal))
+          throw new WebPackagePolicyError()
       } catch (error) {
         throw new WebPackagePolicyError(error)
       }
@@ -1196,15 +1229,38 @@ export class SessionPackageService {
         '.session-package',
         'source'
       )
+      const unavailableObjects = new Set<string>()
+      const previousFilms = new Set(researchFilmStorageKeys(origin.researchFilms))
       const manifest = await validatePackageDirectory(
         source,
         this.signal,
         undefined,
         undefined,
-        new Set(researchFilmStorageKeys(origin.researchFilms))
+        previousFilms,
+        undefined,
+        undefined,
+        options.consumeSnapshot ? undefined : unavailableObjects
       )
-      if (manifest.source.projectId !== origin.sourceManifest.source.projectId)
+      if (!isDeepStrictEqual(manifest, origin.sourceManifest))
         throw new Error('Session package source identity mismatch.')
+      const replacements = await this.recoverRetainedObjects(
+        source,
+        origin,
+        unavailableObjects,
+        previousFilms
+      )
+      const contentSource = (
+        entry: SessionPackageManifest['inventory'][number]
+      ): { root: string; relativePath: string } => {
+        if (!unavailableObjects.has(entry.path)) return { root: source, relativePath: entry.path }
+        const replacement = replacements.get(entry.checksum)
+        if (!replacement) throw new Error('Required Session package evidence is unavailable.')
+        return replacement
+      }
+      const contentPath = (entry: SessionPackageManifest['inventory'][number]): string => {
+        const location = contentSource(entry)
+        return join(location.root, location.relativePath)
+      }
       await checkSensitive(() => assertShareable(manifest, this.signal, 'manifest.json'))
       const sourceSessionEnvelope = await readPackageJson(join(source, 'session.json'))
       const sourceSession = await readSession(source)
@@ -1256,10 +1312,7 @@ export class SessionPackageService {
       const notebooks = await Promise.all(
         manifest.inventory
           .filter((entry) => entry.storageKey && notebookDocumentIdentity(entry.storageKey))
-          .map(
-            async (entry) =>
-              (await readPackageJson(join(source, entry.path))) as NotebookRunDocument
-          )
+          .map(async (entry) => (await readPackageJson(contentPath(entry))) as NotebookRunDocument)
       )
       const inheritedExclusions = packageReproducibilityExclusions(records)
       diagnostic.phase('select-files')
@@ -1278,19 +1331,36 @@ export class SessionPackageService {
             !previousFilmKeys.has(entry.storageKey ?? '')
         )
       )
+      const missing = manifest.inventory.filter(
+        (entry) => unavailableObjects.has(entry.path) && !replacements.has(entry.checksum)
+      )
+      const missingKeys = new Set(missing.map((entry) => entry.storageKey))
+      const optional = plannedFiles.filter(
+        (file) => !file.requiredForEvidence && missingKeys.has(file.storageKey)
+      )
+      const unavailableKeys = new Set(optional.map((file) => file.storageKey))
+      if (
+        missing.some(
+          (entry) =>
+            !unavailableKeys.has(entry.storageKey!) &&
+            !excludedNotebookInputCopy(records, optional, entry)
+        )
+      )
+        throw new Error('Required Session package evidence is unavailable.')
+      const availableFiles = plannedFiles.filter((file) => !unavailableKeys.has(file.storageKey))
       const policyExcluded = await webPolicyExcludedFiles(
-        plannedFiles,
+        availableFiles,
         async (file) => {
           const entry = manifest.inventory.find((item) => item.storageKey === file.storageKey)
           if (!entry) throw new Error('Session package omits required content.')
-          return join(source, entry.path)
+          return contentPath(entry)
         },
         forwardedWeb,
         this.signal
       )
       const selection = await this.chooseFiles(
         options,
-        plannedFiles.filter((file) => !policyExcluded.has(file.storageKey)),
+        availableFiles.filter((file) => !policyExcluded.has(file.storageKey)),
         {
           researchFilms: filmSummary,
           webOmissions: forwardedWeb?.omissions,
@@ -1321,7 +1391,11 @@ export class SessionPackageService {
         },
         session.title
       )
-      const excluded = new Set([...selection.excludedStorageKeys, ...policyExcluded])
+      const excluded = new Set([
+        ...selection.excludedStorageKeys,
+        ...policyExcluded,
+        ...unavailableKeys
+      ])
       diagnostic.phase('forward-content')
       if (!selection.includePdfNotes && !options.consumeSnapshot) delete records.pdfNotes
       filterPackagePdfNotes(records, new Set([...excluded, ...alreadyExcluded]))
@@ -1414,25 +1488,24 @@ export class SessionPackageService {
               continue
             }
             if (!options.consumeSnapshot)
-              await assertWebShareableFile(join(source, entry.path), forwardedWeb, this.signal)
+              await assertWebShareableFile(contentPath(entry), forwardedWeb, this.signal)
             await checkSensitive(() =>
               assertShareableFile(
-                join(source, entry.path),
+                contentPath(entry),
                 this.signal,
                 entry.storageKey ?? entry.path,
                 entry.storageKey,
                 entry.storageKey
                   ? {
                       storageKey: entry.storageKey,
-                      root: source,
-                      relativePath: entry.path,
+                      ...contentSource(entry),
                       checksum: entry.checksum
                     }
                   : undefined
               )
             )
             await copyFileWithinBudget(
-              join(source, entry.path),
+              contentPath(entry),
               join(staging, entry.path),
               entry.sizeBytes,
               this.signal,
@@ -2212,6 +2285,59 @@ export class SessionPackageService {
     )
   }
 
+  private async recoverRetainedObjects(
+    source: string,
+    origin: Awaited<ReturnType<typeof readStoredOrigin>>,
+    unavailable: ReadonlySet<string>,
+    skippedFilmKeys: ReadonlySet<string>
+  ): Promise<Map<string, { root: string; relativePath: string }>> {
+    const replacements = new Map<string, { root: string; relativePath: string }>()
+    if (!unavailable.size) return replacements
+    const inventory = origin.sourceManifest.inventory
+    const needed = new Map(
+      inventory
+        .filter((entry) => unavailable.has(entry.path))
+        .map((entry) => [entry.checksum, entry.sizeBytes])
+    )
+    for (const entry of inventory) {
+      if (
+        entry.storageKey &&
+        !skippedFilmKeys.has(entry.storageKey) &&
+        !unavailable.has(entry.path) &&
+        needed.get(entry.checksum) === entry.sizeBytes
+      ) {
+        replacements.set(entry.checksum, { root: source, relativePath: entry.path })
+      }
+    }
+    const root = this.options.storageRoot
+    const verify = createPackageContentVerifier()
+    for (const entry of inventory) {
+      if (
+        !entry.storageKey ||
+        needed.get(entry.checksum) !== entry.sizeBytes ||
+        replacements.has(entry.checksum)
+      )
+        continue
+      const relativePath = remapStorageKey(entry.storageKey, origin.identities)
+      this.signal.throwIfAborted()
+      try {
+        await assertPackageSourcePath(root, relativePath)
+        const path = resolveStorageKey(root, relativePath)
+        const details = await lstat(path)
+        if (
+          details.isFile() &&
+          details.size === entry.sizeBytes &&
+          (await verify(path, entry.sizeBytes, this.signal)).checksum === entry.checksum
+        ) {
+          replacements.set(entry.checksum, { root, relativePath })
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+    }
+    return replacements
+  }
+
   private async prepareWebProjection(
     session: PersistedChatSession,
     options: PackageSnapshotOptions,
@@ -2219,7 +2345,7 @@ export class SessionPackageService {
   ): Promise<WebEvidenceProjection | undefined> {
     if (options.consumeSnapshot) return undefined
     const projection = await prepareWebEvidence(session, {
-      resolvePolicy: this.options.webEvidence?.resolvePolicy,
+      resolvePolicy: options.resolveWebPolicy,
       existingEvidence,
       loadSnapshot: this.options.webEvidence?.loadSnapshot
         ? (id, activity) => this.options.webEvidence!.loadSnapshot!(session, id, activity)

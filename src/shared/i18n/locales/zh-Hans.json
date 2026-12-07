@@ -149,7 +149,7 @@
     "A review is in progress. Export again after the review finishes.": "审查正在进行。请在审查结束后重新导出。",
     "This session exceeds the 10,000-file package limit. Use Export conversation to save a copy of the messages.": "会话包最多可包含 10,000 个文件，此会话已超出上限。可使用“导出对话”保存消息副本。",
     "This session could not be packaged. Open the session menu and choose Export conversation to save the messages.": "无法生成会话包。可从会话菜单选择“导出对话”保存消息。",
-    "A file needed for verification is missing. Restart Open Science and export again. If it still fails, export diagnostics from the session menu.": "验证所需的文件缺失。请重启 Open Science 后重新导出；若仍失败，请从会话菜单导出诊断包。",
+    "A file needed for verification is missing. Restart Open-Science and export again. If it still fails, export diagnostics from the session menu.": "找不到验证所需的文件。重启 Open-Science 后重新导出。如果仍然失败，可从会话菜单导出诊断包。",
     "The source files or session changed during export. Retry when edits have finished.": "导出期间源文件或会话发生了变化。请在编辑完成后重新导出。",
     "There is not enough space to write the package. Free up disk space and export again.": "磁盘空间不足，无法写入会话包。请释放空间后重新导出。",
     "The package could not be saved in this folder. Choose a writable folder and export again.": "无法将会话包保存到此文件夹。请选择可写入的文件夹后重新导出。",

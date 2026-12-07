@@ -149,7 +149,7 @@
     "A review is in progress. Export again after the review finishes.": "レビューが進行中です。終了後にもう一度エクスポートしてください。",
     "This session exceeds the 10,000-file package limit. Use Export conversation to save a copy of the messages.": "このセッションはパッケージの上限である 10,000 ファイルを超えています。「会話をエクスポート」でメッセージのコピーを保存できます。",
     "This session could not be packaged. Open the session menu and choose Export conversation to save the messages.": "このセッションのパッケージを作成できませんでした。メッセージを保存するには、セッションメニューで「会話をエクスポート」を選んでください。",
-    "A file needed for verification is missing. Restart Open Science and export again. If it still fails, export diagnostics from the session menu.": "検証に必要なファイルが見つかりません。Open Science を再起動して、もう一度エクスポートしてください。再び失敗する場合は、セッションメニューから診断情報をエクスポートしてください。",
+    "A file needed for verification is missing. Restart Open-Science and export again. If it still fails, export diagnostics from the session menu.": "検証に必要なファイルが見つかりません。Open-Science を再起動して、もう一度エクスポートしてください。再び失敗する場合は、セッションメニューから診断情報をエクスポートしてください。",
     "The source files or session changed during export. Retry when edits have finished.": "エクスポート中に元のファイルまたはセッションが変更されました。編集が終わってからやり直してください。",
     "There is not enough space to write the package. Free up disk space and export again.": "パッケージを書き込むための空き容量が不足しています。ディスクの空き容量を増やしてから、もう一度エクスポートしてください。",
     "The package could not be saved in this folder. Choose a writable folder and export again.": "このフォルダーにパッケージを保存できませんでした。書き込み可能なフォルダーを選んで、もう一度エクスポートしてください。",

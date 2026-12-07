@@ -42,9 +42,8 @@ export const UNKNOWN_WEB_SHARING_POLICY: HostWebDataPolicy = Object.freeze({
     fetch_body: 'unknown'
   })
 })
-export const resolveUnknownWebPolicy: WebPolicyResolver = () => UNKNOWN_WEB_SHARING_POLICY
-// Portable Session packages include the research content stored with the Session.
-const packageWebContentPolicy: HostWebDataPolicy = {
+// The local package and team-case export flow explicitly selects this policy.
+export const resolveSessionPackageWebPolicy: WebPolicyResolver = () => ({
   version: 'session-web-content-v1',
   components: {
     query_history: 'allow',
@@ -52,7 +51,7 @@ const packageWebContentPolicy: HostWebDataPolicy = {
     provider_excerpt: 'allow',
     fetch_body: 'allow'
   }
-}
+})
 
 export type WebSnapshotInput = {
   snapshotId: string
@@ -284,11 +283,8 @@ export async function prepareWebEvidence(
     const request = readWebRequest(activity.rawInput)
     const runtimeValues = [
       request.cursor,
-      result && 'cursor' in result.request ? result.request.cursor : undefined,
-      result?.document?.next_cursor,
-      result?.presentation?.handle,
+      ...(result ? resultRuntimeValues(result) : []),
       ...[
-        ...(result?.attempts ?? []),
         ...(activity.webInvocation?.searchDispatches ?? []),
         ...(activity.webInvocation?.searchAttempts ?? [])
       ].map((attempt) => attempt.model_service_id)
@@ -302,7 +298,7 @@ export async function prepareWebEvidence(
             origin: activity.providerToolName?.endsWith('web_search')
               ? 'provider-search'
               : 'independent-fetch'
-          }) ?? packageWebContentPolicy
+          }) ?? UNKNOWN_WEB_SHARING_POLICY
         const query =
           decision.components.query_history === 'allow' && request.query
             ? redactSensitiveText(request.query)
@@ -359,7 +355,7 @@ export async function prepareWebEvidence(
         providerAuthMode: lastDispatch.provider.auth_mode,
         recordedPolicyVersion: lastDispatch.provider.data_policy_version
       }
-    const policy = options.resolvePolicy?.(identity) ?? packageWebContentPolicy
+    const policy = options.resolvePolicy?.(identity) ?? UNKNOWN_WEB_SHARING_POLICY
     if (
       !policy.version ||
       policy.version.length > 128 ||
@@ -883,6 +879,15 @@ export function containsShortWebContent(
 
 // Attribute runtime fields to their owning activity or result. A sibling
 // Notebook activity may legitimately have a cursor or handle of its own.
+function resultRuntimeValues(result: WebResult): (string | undefined)[] {
+  return [
+    'cursor' in result.request ? result.request.cursor : undefined,
+    result.document?.next_cursor,
+    result.presentation?.handle,
+    ...(result.attempts ?? []).map((attempt) => attempt.model_service_id)
+  ]
+}
+
 export function containsWebRuntimeData(value: unknown, web = false, depth = 0): boolean {
   if (depth > 80) throw new WebEvidencePolicyError()
   if (typeof value === 'string') {
@@ -897,17 +902,23 @@ export function containsWebRuntimeData(value: unknown, web = false, depth = 0): 
   if (Array.isArray(value))
     return value.some((entry) => containsWebRuntimeData(entry, web, depth + 1))
   if (!record(value)) return false
-  const webRecord =
-    web ||
-    (typeof value.schema === 'string' && /^open-science\.web\.v[123]$/.test(value.schema)) ||
-    knownActivity(value as unknown as PersistedToolActivity)
+  const webResult =
+    typeof value.schema === 'string' && /^open-science\.web\.v[123]$/.test(value.schema)
+  if (webResult) {
+    // A fetched page or search excerpt may itself be JSON. Only the envelope owns runtime fields.
+    const parsed = parseWebResult(value)
+    if (parsed) return resultRuntimeValues(parsed).some(Boolean)
+  }
+  const webRecord = web || webResult || knownActivity(value as unknown as PersistedToolActivity)
   return Object.entries(value).some(
     ([key, entry]) =>
       (webRecord &&
         ['cursor', 'next_cursor', 'handle', 'model_service_id'].includes(key) &&
         typeof entry === 'string' &&
         entry.length > 0) ||
-      containsWebRuntimeData(entry, webRecord, depth + 1)
+      // A Web request can search for literal JSON syntax, including the names of runtime fields.
+      (!(webRecord && key === 'query' && typeof entry === 'string') &&
+        containsWebRuntimeData(entry, webRecord, depth + 1))
   )
 }
 
