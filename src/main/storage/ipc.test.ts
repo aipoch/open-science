@@ -223,13 +223,17 @@ describe('storage IPC handlers', () => {
       ok: false,
       reason: 'notebook-active'
     })
-    const idle = createStorageCommandOwner(fakeDeps({ hasNotebookWorkloadActivity: () => false }))
+    const idle = fakeDeps({ hasNotebookWorkloadActivity: () => false })
+    registerStorageIpcHandlers(idle, createStorageCommandOwner(idle))
     beginMigration()
-    expect(await idle.clearNotebookCache()).toEqual({ ok: false, reason: 'data-root-busy' })
+    expect(await invoke('storage:clear-notebook-cache')).toEqual({
+      ok: false,
+      reason: 'data-root-busy'
+    })
     clearMigrationPending()
     expect(existsSync(join(env.HF_HUB_CACHE!, 'weights.bin'))).toBe(true)
 
-    expect(await idle.clearNotebookCache()).toEqual({
+    expect(await invoke('storage:clear-notebook-cache')).toEqual({
       ok: true,
       removedBytes: 300,
       retainedEntries: 0
@@ -644,6 +648,7 @@ describe('storage IPC handlers', () => {
       'storage:pick-directory',
       'storage:migrate',
       'storage:cancel-migrate',
+      'storage:clear-notebook-cache',
       'storage:validate-data-root',
       'storage:inspect-data-root',
       'storage:set-data-root-and-relaunch',

@@ -1067,6 +1067,21 @@ describe('StoragePanel', () => {
     expect(container.textContent).not.toContain('Infinity')
   })
 
+  it.each([
+    [undefined, '31.0 MB'],
+    [0, '0 B']
+  ] as const)('shows the move estimate for migratableBytes=%s', async (migratableBytes, size) => {
+    vi.mocked(window.api.storage.getInfo).mockResolvedValue({
+      ...richInfo,
+      usage: { ...richInfo.usage, migratableBytes }
+    })
+    vi.mocked(window.api.storage.pickDirectory).mockResolvedValue('/mnt/data')
+    await act(async () => root.render(<StoragePanel />))
+    await openEditor()
+    await act(async () => clickButton((button) => button.textContent?.includes('Browse') ?? false))
+    expect(container.textContent).toContain(`Your existing data (~${size}) will be moved`)
+  })
+
   it('collects the target path via Browse and opens the migration flow on Change', async () => {
     ;(
       window as unknown as {

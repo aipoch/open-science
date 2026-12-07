@@ -36,8 +36,7 @@ export type UsageCategory = { key: UsageCategoryKey; bytes: number; children?: U
 // sum of category bytes when hard links cross category boundaries. migratableBytes is the size a
 // storage move copies: every relocatable directory plus the copied runtime subtrees (package cache,
 // npm tree, provenance), each file identity once, matching the move's own free-space precheck when
-// the destination supports hard links. computeStorageUsage always sets it; it is optional only so
-// usage-less fixtures and empty placeholders need not invent a value.
+// the destination supports hard links. computeStorageUsage sets it, but older Web hosts omit it.
 export type StorageUsage = {
   categories: UsageCategory[]
   totalBytes: number
