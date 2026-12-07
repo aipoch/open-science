@@ -73,8 +73,6 @@ const assertSafeFilename = (filename: string): string => {
     filename === '.' ||
     filename === '..' ||
     filename === METADATA_DIR ||
-    // Reserved for transaction staging entries, which enumeration deliberately skips.
-    isPendingStagingName(filename) ||
     filename.includes('/') ||
     filename.includes('\\') ||
     filename.includes(':') ||
@@ -303,13 +301,13 @@ class ArtifactStorageAccess {
   async readFileEntries(directory: string): Promise<Array<{ name: string }>> {
     try {
       const entries = await readdir(directory, { withFileTypes: true })
-      return (
-        entries
-          // Transaction staging entries are never artifacts, even after a crash leaves them behind.
-          .filter((entry) => entry.isFile() && !isPendingStagingName(entry.name))
-          .map((entry) => ({ name: entry.name }))
-          .sort((left, right) => left.name.localeCompare(right.name))
-      )
+      const isMetadataDirectory = basename(directory) === METADATA_DIR
+      return entries
+        .filter(
+          (entry) => entry.isFile() && (!isMetadataDirectory || !isPendingStagingName(entry.name))
+        )
+        .map((entry) => ({ name: entry.name }))
+        .sort((left, right) => left.name.localeCompare(right.name))
     } catch (error) {
       if (isMissingFileError(error)) return []
       throw error

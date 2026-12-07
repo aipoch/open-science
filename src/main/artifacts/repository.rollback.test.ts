@@ -76,8 +76,8 @@ describe('ArtifactRepository pending-file rollback', () => {
         expect(failure.message).toContain(fact)
       }
 
-      const directory = dirname(original.path)
-      const backup = (await readdir(directory)).find((entry) => entry.endsWith('.backup'))
+      const directory = join(dirname(original.path), '.metadata')
+      const backup = (await readdir(directory)).find((entry) => entry.endsWith('.content.backup'))
       expect(backup).toBeDefined()
       expect(failure.message).toContain(join(directory, backup!))
       if (long) {

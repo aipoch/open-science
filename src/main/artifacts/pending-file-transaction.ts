@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { basename, dirname, join } from 'node:path'
 
 import type { ArtifactFile, ArtifactSourceFileObservation } from '../../shared/artifacts'
+import { METADATA_DIR } from './storage-layout'
 import { validateArtifactContentType } from './content-type'
 import {
   assertDiskReserve,
@@ -29,13 +30,11 @@ export const artifactFailureDiagnostic = (error: unknown): string => {
     : `${text.slice(0, 800)}\n…[diagnostic truncated]…\n${text.slice(-800)}`
 }
 
-// Every staging entry written into a pending run, message or metadata directory uses this
-// reserved namespace. Artifact filenames matching it are rejected, so enumeration can exclude
-// staging entries without ever hiding a real artifact.
+// Only entries inside the reserved metadata directory can be transaction debris.
 const PENDING_STAGING_NAME_PATTERN =
-  /^\.([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(tmp|backup|journal)$/i
+  /^\.([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(tmp|content\.backup|backup|journal)$/i
 
-type PendingStagingKind = 'tmp' | 'backup' | 'journal'
+type PendingStagingKind = 'tmp' | 'content.backup' | 'backup' | 'journal'
 
 type PendingStagingClaim = {
   readonly suffix: string
@@ -92,7 +91,7 @@ const decodePendingStagingJournal = (raw: string): string | undefined => {
       filename !== basename(filename) ||
       filename.includes('/') ||
       filename.includes('\\') ||
-      isPendingStagingName(filename)
+      filename === METADATA_DIR
     ) {
       return undefined
     }
@@ -143,10 +142,9 @@ const readStagingNames = async (
 }
 
 type PendingStagingSweepResult = {
-  // Staging names still present in the swept directory and its metadata directory. They hold the
+  // Staging entries still present in the metadata directory. They hold the
   // only copy of original bytes whose authority could not be proven, so a caller that moves or
   // deletes the directory must carry them along.
-  retainedFiles: string[]
   retainedMetadataFiles: string[]
 }
 
@@ -172,57 +170,57 @@ const sweepPendingStagingDebris = async (
   options: PendingStagingSweepOptions
 ): Promise<PendingStagingSweepResult> => {
   const { directory, metadataDirectory } = options
-  const [files, metadataFiles] = await Promise.all([
-    readStagingNames(directory),
-    readStagingNames(metadataDirectory)
-  ])
-  const retainedFiles: string[] = []
+  const files = await readStagingNames(metadataDirectory)
   const retainedMetadataFiles: string[] = []
-  for (const suffix of new Set([...files.keys(), ...metadataFiles.keys()])) {
+  for (const [suffix, kinds] of files) {
     if (isPendingStagingSuffixLive(suffix)) continue
     const name = (kind: PendingStagingKind): string => `.${suffix}.${kind}`
-    const kinds = files.get(suffix) ?? new Set<PendingStagingKind>()
-    const metadataKinds = metadataFiles.get(suffix) ?? new Set<PendingStagingKind>()
-    const backupPath = join(directory, name('backup'))
-    const journalPath = join(directory, name('journal'))
+    const backupPath = join(metadataDirectory, name('content.backup'))
+    const journalPath = join(metadataDirectory, name('journal'))
     const metadataBackupPath = join(metadataDirectory, name('backup'))
     // Deleting dead debris is best effort: a locked file is retried by the next sweep.
     const discard = (path: string): Promise<void> =>
       rm(path, { force: true }).catch(() => undefined)
-    if (kinds.has('tmp')) await discard(join(directory, name('tmp')))
-    if (metadataKinds.has('tmp')) await discard(join(metadataDirectory, name('tmp')))
-    if (!kinds.has('backup') && !metadataKinds.has('backup')) {
+    if (kinds.has('tmp')) await discard(join(metadataDirectory, name('tmp')))
+    if (!kinds.has('content.backup') && !kinds.has('backup')) {
       if (kinds.has('journal')) await discard(journalPath)
       continue
     }
-    const filename = kinds.has('journal')
-      ? decodePendingStagingJournal(await readFile(journalPath, 'utf8').catch(() => ''))
-      : undefined
     const restore = options.restore
+    const filename =
+      restore && kinds.has('journal')
+        ? decodePendingStagingJournal(await readFile(journalPath, 'utf8').catch(() => ''))
+        : undefined
     if (filename && restore) {
       await restore.withFileLock(filename, async () => {
         for (const candidate of [directory, ...(restore.conflictDirectories ?? [])]) {
           if (await entryExists(join(candidate, filename))) return
         }
         try {
-          if (kinds.has('backup')) await rename(backupPath, join(directory, filename))
-          if (metadataKinds.has('backup')) {
+          if (kinds.has('content.backup')) {
+            await rename(backupPath, join(directory, filename))
+            kinds.delete('content.backup')
+          }
+          if (kinds.has('backup')) {
             const metadataPath = options.getArtifactMetadataPath(directory, filename)
-            await mkdir(dirname(metadataPath), { recursive: true })
             await rename(metadataBackupPath, metadataPath)
+            kinds.delete('backup')
           }
         } catch {
           // Whatever is still staged stays retained; a later sweep retries or carries it along.
           return
         }
-        await discard(journalPath)
+        await rm(journalPath, { force: true }).then(
+          () => kinds.delete('journal'),
+          () => undefined
+        )
       })
     }
-    if (await entryExists(backupPath)) retainedFiles.push(name('backup'))
-    if (await entryExists(journalPath)) retainedFiles.push(name('journal'))
-    if (await entryExists(metadataBackupPath)) retainedMetadataFiles.push(name('backup'))
+    for (const kind of ['content.backup', 'journal', 'backup'] as const) {
+      if (kinds.has(kind)) retainedMetadataFiles.push(name(kind))
+    }
   }
-  return { retainedFiles, retainedMetadataFiles }
+  return { retainedMetadataFiles }
 }
 
 type PendingFileBudgetReservation = {
@@ -254,11 +252,12 @@ const runPendingFileTransaction = async <Result, Routing>(options: {
   const filePath = join(directory, filename)
   // Staging names must not extend a caller's already-valid, potentially maximum-length name.
   const staging = claimPendingStagingSuffix()
-  const temporaryPath = join(directory, staging.name('tmp'))
-  const backupPath = join(directory, staging.name('backup'))
-  const journalPath = join(directory, staging.name('journal'))
   const metadataPath = storage.getArtifactMetadataPath(directory, filename)
-  const metadataBackupPath = join(dirname(metadataPath), staging.name('backup'))
+  const metadataDirectory = dirname(metadataPath)
+  const temporaryPath = join(metadataDirectory, staging.name('tmp'))
+  const backupPath = join(metadataDirectory, staging.name('content.backup'))
+  const journalPath = join(metadataDirectory, staging.name('journal'))
+  const metadataBackupPath = join(metadataDirectory, staging.name('backup'))
   let fileBackedUp = false
   let metadataBackedUp = false
   let preserveFileBackup = false
@@ -270,7 +269,7 @@ const runPendingFileTransaction = async <Result, Routing>(options: {
   let reservation: PendingFileBudgetReservation | undefined
 
   try {
-    await mkdir(directory, { recursive: true })
+    await mkdir(metadataDirectory, { recursive: true })
     if (request.source.kind === 'localPath') {
       const sourcePath = await storage.resolveAllowedImportFilePath(
         request.source.path,

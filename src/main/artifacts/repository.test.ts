@@ -1899,9 +1899,12 @@ describe('artifact pending staging debris', () => {
     const repository = new ArtifactRepository(root)
     await writeResult(repository, 'artifact')
     const directory = pendingDir(root)
-    await writeFile(join(directory, `.${suffix(1)}.tmp`), 'crashed copy')
+    await writeFile(join(directory, '.metadata', `.${suffix(1)}.tmp`), 'crashed copy')
     // An unjournaled backup cannot be attributed; it must stay hidden but never be deleted.
-    await writeFile(join(directory, `.${suffix(2)}.backup`), 'unattributed original')
+    await writeFile(
+      join(directory, '.metadata', `.${suffix(2)}.content.backup`),
+      'unattributed original'
+    )
     await writeFile(join(directory, '.metadata', `.${suffix(3)}.tmp`), '{}')
 
     await expect(
@@ -1911,9 +1914,7 @@ describe('artifact pending staging debris', () => {
       { sourceSessionId: sessionId, runId }
     ])
     // The publication scan drops dead temporary copies but leaves backups for finalization.
-    expect((await readdir(directory)).sort()).toEqual(
-      ['.metadata', `.${suffix(2)}.backup`, 'result.txt'].sort()
-    )
+    expect((await readdir(directory)).sort()).toEqual(['.metadata', 'result.txt'])
     await expect(readdir(join(directory, '.metadata'))).resolves.not.toContain(`.${suffix(3)}.tmp`)
 
     const files = await finalize(repository)
@@ -1921,9 +1922,9 @@ describe('artifact pending staging debris', () => {
     await expect(
       repository.listMessageFiles({ projectId, sessionId, messageId })
     ).resolves.toMatchObject([{ name: 'result.txt', mimeType: 'text/plain' }])
-    await expect(readFile(join(messageDir(root), `.${suffix(2)}.backup`), 'utf8')).resolves.toBe(
-      'unattributed original'
-    )
+    await expect(
+      readFile(join(messageDir(root), '.metadata', `.${suffix(2)}.content.backup`), 'utf8')
+    ).resolves.toBe('unattributed original')
     await expect(stat(directory)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
@@ -1932,7 +1933,7 @@ describe('artifact pending staging debris', () => {
     const repository = new ArtifactRepository(root)
     const directory = pendingDir(root)
     await mkdir(join(directory, '.metadata'), { recursive: true })
-    await writeFile(join(directory, `.${suffix(1)}.tmp`), 'crashed copy')
+    await writeFile(join(directory, '.metadata', `.${suffix(1)}.tmp`), 'crashed copy')
     await writeFile(join(directory, '.metadata', `.${suffix(2)}.tmp`), '{}')
 
     await expect(repository.listPendingRunPublications(projectId)).resolves.toEqual([])
@@ -1947,16 +1948,19 @@ describe('artifact pending staging debris', () => {
     const directory = pendingDir(root)
     const metadataName = (await readdir(join(directory, '.metadata')))[0]
     // Simulate a crash after both originals moved into backups and before the replacement landed.
-    await rename(join(directory, 'result.txt'), join(directory, `.${suffix(1)}.backup`))
+    await rename(
+      join(directory, 'result.txt'),
+      join(directory, '.metadata', `.${suffix(1)}.content.backup`)
+    )
     await rename(
       join(directory, '.metadata', metadataName),
       join(directory, '.metadata', `.${suffix(1)}.backup`)
     )
     await writeFile(
-      join(directory, `.${suffix(1)}.journal`),
+      join(directory, '.metadata', `.${suffix(1)}.journal`),
       JSON.stringify({ version: 1, filename: 'result.txt' })
     )
-    await writeFile(join(directory, `.${suffix(1)}.tmp`), 'partial replacement')
+    await writeFile(join(directory, '.metadata', `.${suffix(1)}.tmp`), 'partial replacement')
 
     await expect(finalize(repository)).resolves.toMatchObject([
       { name: 'result.txt', mimeType: 'text/plain' }
@@ -1971,9 +1975,9 @@ describe('artifact pending staging debris', () => {
     const repository = new ArtifactRepository(root)
     await writeResult(repository, 'replacement')
     const directory = pendingDir(root)
-    await writeFile(join(directory, `.${suffix(1)}.backup`), 'original')
+    await writeFile(join(directory, '.metadata', `.${suffix(1)}.content.backup`), 'original')
     await writeFile(
-      join(directory, `.${suffix(1)}.journal`),
+      join(directory, '.metadata', `.${suffix(1)}.journal`),
       JSON.stringify({ version: 1, filename: 'result.txt' })
     )
 
@@ -1981,10 +1985,12 @@ describe('artifact pending staging debris', () => {
     await expect(readFile(join(messageDir(root), 'result.txt'), 'utf8')).resolves.toBe(
       'replacement'
     )
-    await expect(readFile(join(messageDir(root), `.${suffix(1)}.backup`), 'utf8')).resolves.toBe(
-      'original'
+    await expect(
+      readFile(join(messageDir(root), '.metadata', `.${suffix(1)}.content.backup`), 'utf8')
+    ).resolves.toBe('original')
+    await expect(readdir(join(messageDir(root), '.metadata'))).resolves.toContain(
+      `.${suffix(1)}.journal`
     )
-    await expect(readdir(messageDir(root))).resolves.toContain(`.${suffix(1)}.journal`)
   })
 
   it('never sweeps staging entries owned by a live transaction', async () => {
@@ -1992,7 +1998,7 @@ describe('artifact pending staging debris', () => {
     const repository = new ArtifactRepository(root)
     await writeResult(repository, 'artifact')
     const staging = claimPendingStagingSuffix()
-    const livePath = join(pendingDir(root), staging.name('tmp'))
+    const livePath = join(pendingDir(root), '.metadata', staging.name('tmp'))
     await writeFile(livePath, 'in flight')
     try {
       await repository.listPendingRunPublications(projectId)
@@ -2004,30 +2010,23 @@ describe('artifact pending staging debris', () => {
     await expect(stat(livePath)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
-  it('reserves the staging namespace so no artifact can be hidden by it', async () => {
+  it('preserves legacy user filenames during scanning and finalization without sidecars', async () => {
     const root = await createStorageRoot()
     const repository = new ArtifactRepository(root)
-    for (const kind of ['tmp', 'backup', 'journal']) {
-      await expect(
-        repository.writePendingFile({
-          projectId,
-          sessionId,
-          runId,
-          filename: `.${suffix(1).toUpperCase()}.${kind}`,
-          source: createInlineSource('x')
-        })
-      ).rejects.toThrow('Invalid artifact filename')
-    }
-    // Names outside the exact reserved shape remain ordinary artifacts.
-    await expect(
-      repository.writePendingFile({
+    const names = ['tmp', 'backup', 'journal'].map((kind) => `.${suffix(1)}.${kind}`)
+    for (const filename of names) {
+      await repository.writePendingFile({
         projectId,
         sessionId,
         runId,
-        filename: '.notes.tmp',
-        source: createInlineSource('x')
+        filename,
+        source: createInlineSource(filename)
       })
-    ).resolves.toMatchObject({ name: '.notes.tmp' })
+    }
+    await repository.listPendingRunPublications(projectId)
+    const published = await finalize(repository)
+    expect(published.map((file) => file.name).sort()).toEqual(names.sort())
+    for (const file of published) expect(await readFile(file.path, 'utf8')).toBe(file.name)
   })
 
   it('leaves no staging entries after replacing an existing artifact', async () => {

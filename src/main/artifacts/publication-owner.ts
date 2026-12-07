@@ -102,7 +102,8 @@ class ArtifactPublicationOwner {
     const directory = this.storage.getPendingRunDir(projectId, sessionId, runId)
     const filename = await this.storage.resolveArtifactFilename(directory, request.filename)
     const filePath = join(directory, filename)
-    await mkdir(directory, { recursive: true })
+    const metadataDirectory = join(directory, METADATA_DIR)
+    await mkdir(metadataDirectory, { recursive: true })
     const existing = await this.storage.readArtifactMetadata(directory, filename)
     const existingRouting = this.storage.toPendingRouting(existing)
     if (
@@ -128,7 +129,7 @@ class ArtifactPublicationOwner {
     } catch (error) {
       if (!this.storage.isMissingFileError(error)) throw error
       const staging = claimPendingStagingSuffix()
-      const temporaryPath = join(directory, staging.name('tmp'))
+      const temporaryPath = join(metadataDirectory, staging.name('tmp'))
       try {
         const source = await stat(request.sourcePath)
         assertDiskReserve(
@@ -159,7 +160,7 @@ class ArtifactPublicationOwner {
         throw new Error('Artifact pending bytes conflict with Version routing.')
       }
       const staging = claimPendingStagingSuffix()
-      const replacementPath = join(directory, staging.name('tmp'))
+      const replacementPath = join(metadataDirectory, staging.name('tmp'))
       try {
         const source = await stat(request.sourcePath)
         assertDiskReserve(
@@ -410,12 +411,8 @@ class ArtifactPublicationOwner {
   private async carryRetainedStaging(
     pendingDir: string,
     messageDir: string,
-    debris: { retainedFiles: string[]; retainedMetadataFiles: string[] }
+    debris: { retainedMetadataFiles: string[] }
   ): Promise<void> {
-    if (debris.retainedFiles.length > 0) await mkdir(messageDir, { recursive: true })
-    for (const name of debris.retainedFiles) {
-      await rename(join(pendingDir, name), join(messageDir, name))
-    }
     if (debris.retainedMetadataFiles.length > 0) {
       await mkdir(join(messageDir, METADATA_DIR), { recursive: true })
     }
