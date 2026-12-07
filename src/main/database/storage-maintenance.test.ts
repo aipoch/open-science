@@ -58,9 +58,13 @@ describe('application database storage maintenance', () => {
     bytes: number
   ): Promise<void> => {
     const description = 'x'.repeat(bytes)
-    for (let index = 0; index < count; index += 1) {
-      await target.project.create({ data: { id: `bulk-${index}`, name: 'Bulk', description } })
-    }
+    await target.project.createMany({
+      data: Array.from({ length: count }, (_, index) => ({
+        id: `bulk-${index}`,
+        name: 'Bulk',
+        description
+      }))
+    })
   }
 
   it('opens a fresh production database in incremental auto_vacuum mode with the default journal', async () => {
