@@ -115,7 +115,14 @@ const isApiError = (error: unknown): boolean => {
 
   if (typeof data !== 'object' || data === null) return false
 
-  return (data as { errorName?: unknown }).errorName === 'APIError'
+  const detail = data as { service?: unknown; errorName?: unknown }
+  // OpenCode 2.4 reports terminal provider failures under the session service.
+  return (
+    detail.errorName === 'APIError' ||
+    (errorCode(error) === -32603 &&
+      detail.service === 'session' &&
+      detail.errorName === 'provider.internal')
+  )
 }
 
 // Strips the agent's `Internal error:` and HTTP `Not Found:` status prefixes so a text-only provider
@@ -420,7 +427,7 @@ export const isOpenCodeSessionServiceFailure = (error: unknown): boolean => {
   return (
     detail.service === 'session' &&
     detail.errorName !== 'ContextOverflowError' &&
-    detail.errorName !== 'APIError'
+    !isApiError(error)
   )
 }
 
@@ -645,8 +652,9 @@ export const collectPromptFailureFacts = (
     if (status === 502 && responseText === PROVIDER_RESPONSE_INTERRUPTED_MESSAGE)
       return { origin, ...identity, adapterCode: 'network', phase: 'stream', text: responseText }
     if (
-      (status === undefined && /^(?:fetch failed|failed to fetch)$/i.test(responseText)) ||
-      (status === 502 && responseText === PROVIDER_CONNECTION_FAILED_PREFIX)
+      ((status === undefined || status === 502) &&
+        responseText === PROVIDER_CONNECTION_FAILED_PREFIX) ||
+      (status === undefined && /^(?:fetch failed|failed to fetch)$/i.test(responseText))
     )
       return {
         origin,

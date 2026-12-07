@@ -253,6 +253,22 @@ describe('provider origin', () => {
 })
 
 describe('OpenCode session failure classification', () => {
+  it('preserves the OpenCode 2.4 provider connection failure', () => {
+    const error = RequestError.internalError(
+      { service: 'session', errorName: 'provider.internal' },
+      'Could not connect to the model provider'
+    )
+    const facts = collectPromptFailureFacts(error, { model: 'grok-4.7' })
+
+    expect(isOpenCodeSessionServiceFailure(error)).toBe(false)
+    expect(facts.origin).toBe('provider')
+    expect(classifyFailure(facts)).toMatchObject({
+      category: 'service',
+      reason: 'service/connection-failed',
+      diagnostics: { adapterCode: 'network', model: 'grok-4.7' }
+    })
+  })
+
   it('keeps context overflow on the compaction recovery path', () => {
     expect(
       isOpenCodeSessionServiceFailure(
