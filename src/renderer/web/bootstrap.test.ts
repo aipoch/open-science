@@ -123,6 +123,17 @@ const longRunningOperations = [
       })
   },
   {
+    channel: 'sessions:import-package',
+    result: { projectId: 'project-1', sessionId: 'imported-session' },
+    invoke: (api: WebApi) => api.sessions.importPackage({}, '/staged/package.science')
+  },
+  {
+    channel: 'sessions:package-operation',
+    result: null,
+    invoke: (api: WebApi) =>
+      api.sessions.packageOperation({ action: 'retry-import', operationId: 'import-operation' })
+  },
+  {
     channel: 'settings:test-image-model',
     result: { ok: true },
     invoke: (api: WebApi) =>
