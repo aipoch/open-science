@@ -99,6 +99,7 @@ const mainBoundary = (
   const owner = new SessionPromptPreparationOwner()
   const waiting = gate()
   const durable = new Map<string, PersistedChatSession>()
+  const pausedWrites = new Set<string>()
   const saveSession = vi.fn<SessionPersistenceApi['saveSession']>(async (candidate, options) => {
     const commands = options?.conversationCommands ?? []
     if (failPrepare && commands.some(({ kind }) => kind === 'prepare-prompt')) {
@@ -107,8 +108,11 @@ const mainBoundary = (
     if (
       (pause === 'seed' && !durable.has(candidate.id)) ||
       (pause === 'prepare' && commands.some(({ kind }) => kind === 'prepare-prompt'))
-    )
+    ) {
+      pausedWrites.add(candidate.id)
       await waiting.promise
+      pausedWrites.delete(candidate.id)
+    }
     const authority = durable.get(candidate.id) ?? materializeSessionConversationGraph(candidate)
     // The production sanitizer requires every append's exact Message in its submitted payload.
     for (const command of commands)
@@ -128,6 +132,8 @@ const mainBoundary = (
     return structuredClone(saved)
   })
   const deleteSession = vi.fn(async ({ sessionId }: { sessionId: string }) => {
+    // Main serializes terminal deletion behind writes already executing for this Session.
+    if (pausedWrites.has(sessionId)) await waiting.promise
     durable.delete(sessionId)
     return { status: 'deleted', runtimeDetached: true }
   })

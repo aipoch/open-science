@@ -283,54 +283,61 @@ describe('prompt admission across Main preparation and pending binding', () => {
     }
   )
 
-  it('resends a stopped first message while its preparation acknowledgement is missing', async () => {
-    const main = mainBoundary()
-    const agent = runtime()
-    agent.createSession.mockResolvedValueOnce({
-      sessionId: 'stopped-session',
-      cwd: '/workspace',
-      frameworkId: 'codex'
-    })
-    const release = gate()
-    const entered = gate()
-    const save = main.saveSession.getMockImplementation()!
-    main.saveSession.mockImplementation(async (session, options) => {
-      const saved = await save(session, options)
-      if (
-        session.id === 'stopped-session' &&
-        options?.conversationCommands?.some(({ kind }) => kind === 'prepare-prompt')
-      ) {
-        entered.resolve()
-        await release.promise
+  it.each(['seed', 'prepare-prompt'] as const)(
+    'resends a stopped first message while its %s acknowledgement is missing',
+    async (phase) => {
+      const main = mainBoundary()
+      const agent = runtime()
+      agent.createSession.mockResolvedValueOnce({
+        sessionId: 'stopped-session',
+        cwd: '/workspace',
+        frameworkId: 'codex'
+      })
+      const release = gate()
+      const entered = gate()
+      const save = main.saveSession.getMockImplementation()!
+      main.saveSession.mockImplementation(async (session, options) => {
+        const saved = await save(session, options)
+        if (
+          session.id === 'stopped-session' &&
+          (phase === 'seed' || options?.conversationCommands?.some(({ kind }) => kind === phase))
+        ) {
+          entered.resolve()
+          await release.promise
+        }
+        return saved
+      })
+      const input = { text: 'First question', projectId: 'project', cwd: '/workspace' }
+      const lifecycle = { awaitPendingPreparation: true }
+      try {
+        const sending = sendWorkspaceMessage(agent, input, lifecycle)
+        await entered.promise
+        const pendingId = useSessionStore.getState().sessions.find(({ isPending }) => isPending)!.id
+        await cancelWorkspaceRun(agent, pendingId)
+        expect(await sending).toBeUndefined()
+        await vi.waitFor(() =>
+          expect(
+            useSessionStore.getState().sessions.find(({ id }) => id === pendingId)
+          ).toMatchObject({
+            pendingRetryable: true,
+            pendingBindingSessionId: undefined
+          })
+        )
+        const retry = await sendWorkspaceMessage(
+          agent,
+          { ...input, sessionId: pendingId },
+          lifecycle
+        )
+        expect(retry?.sessionId).toBe('bound-session')
+        expect(main.read('stopped-session')).toBeUndefined()
+        expect(main.read()?.messages.map(({ content }) => content)).toEqual([input.text])
+        expect(agent.sendPrompt).toHaveBeenCalledOnce()
+      } finally {
+        release.resolve()
+        await settleCleanup()
       }
-      return saved
-    })
-    const input = { text: 'First question', projectId: 'project', cwd: '/workspace' }
-    const lifecycle = { awaitPendingPreparation: true }
-    try {
-      const sending = sendWorkspaceMessage(agent, input, lifecycle)
-      await entered.promise
-      const pendingId = useSessionStore.getState().sessions.find(({ isPending }) => isPending)!.id
-      await cancelWorkspaceRun(agent, pendingId)
-      expect(await sending).toBeUndefined()
-      await vi.waitFor(() =>
-        expect(
-          useSessionStore.getState().sessions.find(({ id }) => id === pendingId)
-        ).toMatchObject({
-          pendingRetryable: true,
-          pendingBindingSessionId: undefined
-        })
-      )
-      const retry = await sendWorkspaceMessage(agent, { ...input, sessionId: pendingId }, lifecycle)
-      expect(retry?.sessionId).toBe('bound-session')
-      expect(main.read('stopped-session')).toBeUndefined()
-      expect(main.read()?.messages.map(({ content }) => content)).toEqual([input.text])
-      expect(agent.sendPrompt).toHaveBeenCalledOnce()
-    } finally {
-      release.resolve()
-      await settleCleanup()
     }
-  })
+  )
 
   it('returns immutable finalized attachment identities when dispatch is rejected, reusable in another new Session', async () => {
     const main = mainBoundary()

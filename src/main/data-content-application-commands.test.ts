@@ -2453,7 +2453,8 @@ describe('Data and content application commands', () => {
       await router.dispatcher.invoke(dataContentApplicationCommands.sessionSave, request)
       expect(deps.sessions.saveSession).toHaveBeenCalledWith(expect.anything(), expect.anything(), {
         taskRunCommit: false,
-        callerSignal: request.callerLease.signal
+        callerSignal: request.callerLease.signal,
+        callerDocument: request.callerLease
       })
     }
   )

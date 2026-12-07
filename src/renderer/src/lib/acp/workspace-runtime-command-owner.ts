@@ -945,7 +945,8 @@ const startPendingPrompt = (
       const durableSeed = await observeInteractiveSendStorage(
         'save-session',
         saveSessionInOrder(seed, undefined, undefined, { sendAttempt: attempt.trace.identity }),
-        attempt.trace
+        attempt.trace,
+        attempt.stopStorage.signal
       )
       seedAcknowledged = true
       if (
@@ -1086,7 +1087,7 @@ const startPendingPrompt = (
       // write and fences late saves. Keep the exact identity if Runtime is still reconnecting.
       if (preparationUnconfirmed && !seedAcknowledged) discardCreated(true)
       if (attempt?.cancelled || !ownsPrompt(pending.sessionId, pending.messageId)) {
-        if (!preparationUnconfirmed) discardCreated()
+        if (!preparationUnconfirmed) discardCreated(!seedAcknowledged)
         return undefined
       }
       const sendError =
