@@ -176,7 +176,12 @@ import {
 import { NotebookExportReader } from './export-reader'
 import type { NotebookKernelExecutorOptions } from './kernel-executor'
 import { KernelProcessLifecycleOwner } from './kernel-process-lifecycle.windows-posix'
-import { createRootNotebookLane, notebookLaneKey, notebookLaneScope } from './lane-identity'
+import {
+  createRootNotebookLane,
+  notebookLaneKey,
+  notebookLaneScope,
+  type NotebookLaneIdentity
+} from './lane-identity'
 import type { ProbeDeps } from './mirror-probe'
 import {
   NotebookPackageOperations,
@@ -259,6 +264,16 @@ const EMPTY_NOTEBOOK_RUNTIME_SETTINGS: Pick<NotebookRuntimeSettings, 'getSnapsho
 
 const appendDiagnosticLine = (stderr: string, line: string): string =>
   `${stderr}${stderr && !stderr.endsWith('\n') ? '\n' : ''}${line}\n`
+
+const formatShellFolderAccessMarker = (outcome: ShellFolderAccessOutcome): string | undefined => {
+  if (outcome.status === 'granted') {
+    return `FOLDER_ACCESS_GRANTED_RETRY_REQUIRED: After this command failed, the user interactively approved ${outcome.access} access for ${outcome.path} via a permission prompt (any earlier list_authorized_directories output is now outdated). The sandbox now allows ${outcome.access} access to ${outcome.path}. The failed command was not replayed automatically; check for partial side effects and retry explicitly.`
+  }
+  if (outcome.status === 'denied') {
+    return `FOLDER_ACCESS_DENIED_BY_USER: After this command failed, the user denied the interactive folder access prompt for ${outcome.path}. Do not retry accessing this folder unless the user explicitly grants it.`
+  }
+  return undefined
+}
 
 // Composite routing key for a data run, matching the executor's resolveProcessKey: `${kind}:${env}`
 // where kind is the language and env is the resolved env name. python:default-python and
@@ -1225,6 +1240,8 @@ class NotebookRuntimeService {
       activity: NotebookProjectBackgroundRunActivity
     }
   >()
+  private readonly deferredBackgroundShellDeliveryRunIds = new Set<string>()
+  private readonly deferredBackgroundShellTerminals = new Map<string, BackgroundResultSourceRef>()
   private readonly pythonRBackgroundExecutionEnabled: boolean
   private readonly replBackgroundExecutionEnabled: boolean
   private readonly shellBackgroundExecutionEnabled: boolean
@@ -1496,15 +1513,21 @@ class NotebookRuntimeService {
           deliversNotebookResultToAgent(run) &&
           options.onBackgroundRunTerminal
         ) {
-          await options
-            .onBackgroundRunTerminal(notebookRunSourceRef(session, run))
-            .catch((error) => {
+          const source = notebookRunSourceRef(session, run)
+          if (
+            run.kernelKind === 'bash' &&
+            this.deferredBackgroundShellDeliveryRunIds.has(run.runId)
+          ) {
+            this.deferredBackgroundShellTerminals.set(run.runId, source)
+          } else {
+            await options.onBackgroundRunTerminal(source).catch((error) => {
               this.runtimeLogger.error('Background Run delivery fact settlement failed', {
                 ...errorLogFields(error),
                 runId: run.runId,
                 lane: notebookLaneKey(session.lane)
               })
             })
+          }
         }
       }
     })
@@ -2979,25 +3002,69 @@ class NotebookRuntimeService {
       result: executed.result,
       signal
     })
-    if (outcome.status === 'granted') {
-      return {
-        ...executed.result,
-        stderr: appendDiagnosticLine(
-          executed.result.stderr,
-          `FOLDER_ACCESS_GRANTED_RETRY_REQUIRED: After this command failed, the user interactively approved ${outcome.access} access for ${outcome.path} via a permission prompt (any earlier list_authorized_directories output is now outdated). The sandbox now allows ${outcome.access} access to ${outcome.path}. The failed command was not replayed automatically; check for partial side effects and retry explicitly.`
-        )
+    const marker = formatShellFolderAccessMarker(outcome)
+    return marker
+      ? { ...executed.result, stderr: appendDiagnosticLine(executed.result.stderr, marker) }
+      : executed.result
+  }
+
+  private async appendDiagnosticToPersistedRun(
+    projectId: string,
+    sessionId: string,
+    lane: NotebookLaneIdentity,
+    runId: string,
+    marker: string
+  ): Promise<void> {
+    try {
+      const found = await this.repository.findRun(projectId, sessionId, lane, { runId })
+      if (!found || found.run.text.stderr.includes(marker)) return
+      const nextStderr = appendDiagnosticLine(found.run.text.stderr, marker)
+      const nextOutputs = [...found.run.outputs]
+      let updatedStream = false
+      for (let index = nextOutputs.length - 1; index >= 0; index -= 1) {
+        const output = nextOutputs[index]
+        if (output?.type === 'stream' && output.name === 'stderr') {
+          nextOutputs[index] = { ...output, text: appendDiagnosticLine(output.text, marker) }
+          updatedStream = true
+          break
+        }
       }
-    }
-    if (outcome.status === 'denied') {
-      return {
-        ...executed.result,
-        stderr: appendDiagnosticLine(
-          executed.result.stderr,
-          `FOLDER_ACCESS_DENIED_BY_USER: After this command failed, the user denied the interactive folder access prompt for ${outcome.path}. Do not retry accessing this folder unless the user explicitly grants it.`
-        )
+      if (!updatedStream) {
+        nextOutputs.push({ type: 'stream', name: 'stderr', text: appendDiagnosticLine('', marker) })
       }
+      const nextPlain = [found.run.text.stdout, nextStderr].filter((text) => text.trim().length > 0)
+      await this.repository.updateRun({
+        projectId,
+        sessionId,
+        lane,
+        run: {
+          ...found.run,
+          text: { ...found.run.text, stderr: nextStderr, plain: nextPlain },
+          outputs: nextOutputs
+        }
+      })
+      const liveSession = this.sessions.get(lane)
+      if (liveSession) this.sessionLifecycle.notifyChanged(liveSession)
+    } catch (error) {
+      this.runtimeLogger.warn('Failed to append folder access marker to persisted background Run', {
+        runId,
+        ...errorLogFields(error)
+      })
     }
-    return executed.result
+  }
+
+  private async flushDeferredBackgroundShellTerminal(runId: string | undefined): Promise<void> {
+    if (!runId) return
+    this.deferredBackgroundShellDeliveryRunIds.delete(runId)
+    const deferredSource = this.deferredBackgroundShellTerminals.get(runId)
+    this.deferredBackgroundShellTerminals.delete(runId)
+    if (!deferredSource || !this.options.onBackgroundRunTerminal) return
+    await this.options.onBackgroundRunTerminal(deferredSource).catch((error) => {
+      this.runtimeLogger.error('Background Run delivery fact settlement failed', {
+        ...errorLogFields(error),
+        runId: deferredSource.sourceId
+      })
+    })
   }
 
   async executeShellBackground(
@@ -3040,15 +3107,21 @@ class NotebookRuntimeService {
     })
     const projectId = resolveProjectId(backgroundRequest, this.options.projectId)
     let admittedRunId: string | undefined
+    let ownsBackgroundRun = false
     const completion = this.sessionLifecycle
       .runProjectOperation(backgroundRequest, async (deletionSignal) => {
         const session = await this.sessionLifecycle.ensure(backgroundRequest)
-        return this.executionOwner.executeShell(
+        const result = await this.executionOwner.executeShell(
           session,
           backgroundRequest,
           AbortSignal.any([controller.signal, deletionSignal]),
           (admitted) => {
             admittedRunId = admitted.runId
+            ownsBackgroundRun =
+              !this.backgroundRuns.has(admitted.runId) && admitted.status === 'queued'
+            if (ownsBackgroundRun && this.options.requestShellFolderAccess) {
+              this.deferredBackgroundShellDeliveryRunIds.add(admitted.runId)
+            }
             this.observeBackgroundAdmission(projectId, backgroundRequest.sessionId, admitted)
             transportSignal?.removeEventListener('abort', cancelBeforeReceipt)
             if (!this.backgroundRuns.has(admitted.runId)) {
@@ -3065,8 +3138,52 @@ class NotebookRuntimeService {
             resolveReceipt(this.backgroundReceipt(projectId, backgroundRequest.sessionId, admitted))
           }
         )
+        return {
+          projectId: session.projectId,
+          sessionId: session.sessionId,
+          cwd: session.cwd,
+          lane: session.lane,
+          result
+        }
       })
-      .finally(() => transportSignal?.removeEventListener('abort', cancelBeforeReceipt))
+      .then(async (executed) => {
+        const runId = executed.result.runId ?? admittedRunId
+        if (
+          !ownsBackgroundRun ||
+          !this.options.requestShellFolderAccess ||
+          controller.signal.aborted
+        ) {
+          return executed.result
+        }
+        const outcome = await this.options.requestShellFolderAccess({
+          projectId: executed.projectId,
+          sessionId: executed.sessionId,
+          runId,
+          promptMessageId: backgroundRequest.provenanceContext?.promptMessageId,
+          cwd: executed.cwd,
+          shellRuntimeKind:
+            backgroundRequest.shellRuntime?.kind ?? this.options.shellRuntimeBinding?.kind,
+          result: executed.result,
+          signal: controller.signal
+        })
+        const marker = formatShellFolderAccessMarker(outcome)
+        if (marker && runId) {
+          await this.appendDiagnosticToPersistedRun(
+            executed.projectId,
+            executed.sessionId,
+            executed.lane,
+            runId,
+            marker
+          )
+        }
+        return marker
+          ? { ...executed.result, stderr: appendDiagnosticLine(executed.result.stderr, marker) }
+          : executed.result
+      })
+      .finally(async () => {
+        transportSignal?.removeEventListener('abort', cancelBeforeReceipt)
+        if (ownsBackgroundRun) await this.flushDeferredBackgroundShellTerminal(admittedRunId)
+      })
     completion.catch((error) => {
       if (!admittedRunId) {
         rejectReceipt(

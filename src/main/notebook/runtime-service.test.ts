@@ -19222,6 +19222,98 @@ describe('executeShell folder access approval', () => {
     })
     expect(skippedResult.stderr).not.toContain('FOLDER_ACCESS_')
   })
+
+  it('routes executeShellBackground failures through requestShellFolderAccess without deadlocking shutdownAll, persists retry/deny markers, and delivers after approval', async () => {
+    const root = await createStorageRoot()
+    const events: string[] = []
+    const serviceRef: { current?: NotebookRuntimeService } = {}
+    const requestShellFolderAccess = vi.fn(async (req) => {
+      events.push(`approval:${req.runId}:${req.promptMessageId}`)
+      // Calling shutdownAll() inside requestShellFolderAccess must not deadlock on pending runProjectOperation.
+      await serviceRef.current!.shutdownAll()
+      events.push('shutdown-complete')
+      return { status: 'granted' as const, path: '/external/config', access: 'rw' as const }
+    })
+    const onBackgroundRunTerminal = vi.fn(async (source: { sourceId: string }) => {
+      events.push(`background-terminal:${source.sourceId}`)
+    })
+
+    const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
+      configRoot: root,
+      dataRoot: root,
+      projectId: 'default-project',
+      repository: new NotebookRunRepository(root),
+      backgroundExecutionEnabled: true,
+      requestShellFolderAccess,
+      onBackgroundRunTerminal,
+      shellProcess: {
+        execute: async () => {
+          events.push('shell-executed')
+          return {
+            stdout: '',
+            stderr:
+              '<sandbox_violations>\nOPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: /external/config Filesystem access failed; native permissions, read-only mounts, or the sandbox may be responsible.\n</sandbox_violations>\n',
+            exitCode: 1
+          }
+        },
+        shutdown: async () => ({ reaped: true })
+      }
+    })
+    serviceRef.current = service
+
+    const grantedReceipt = await service.executeShellBackground({
+      sessionId: 'folder-approval-bg',
+      workspaceCwd: root,
+      command: 'xt auth login',
+      provenanceContext: {
+        promptMessageId: 'prompt-bg-1',
+        agentFrameId: 'frame-1',
+        rootFrameId: 'frame-1',
+        messageBranchId: 'branch-1',
+        runtimeSegmentId: 'seg-1'
+      }
+    })
+    await service.waitForBackgroundRun(grantedReceipt.runId)
+
+    expect(events).toEqual([
+      'shell-executed',
+      `approval:${grantedReceipt.runId}:prompt-bg-1`,
+      'shutdown-complete',
+      `background-terminal:${grantedReceipt.runId}`
+    ])
+    const grantedBg = await service.getBackgroundRun({
+      projectId: 'default-project',
+      sessionId: 'folder-approval-bg',
+      runId: grantedReceipt.runId
+    })
+    expect(grantedBg.run.text.stderr).toContain(
+      'FOLDER_ACCESS_GRANTED_RETRY_REQUIRED: After this command failed, the user interactively approved rw access for /external/config via a permission prompt (any earlier list_authorized_directories output is now outdated).'
+    )
+
+    requestShellFolderAccess.mockResolvedValueOnce({
+      status: 'denied',
+      path: '/external/config'
+    } as never)
+    const deniedReceipt = await service.executeShellBackground({
+      sessionId: 'folder-approval-bg',
+      workspaceCwd: root,
+      command: 'xt auth login'
+    })
+    await service.waitForBackgroundRun(deniedReceipt.runId)
+
+    const deniedBg = await service.getBackgroundRun({
+      projectId: 'default-project',
+      sessionId: 'folder-approval-bg',
+      runId: deniedReceipt.runId
+    })
+    expect(deniedBg.run.text.stderr).toContain(
+      'FOLDER_ACCESS_DENIED_BY_USER: After this command failed, the user denied the interactive folder access prompt for /external/config.'
+    )
+    expect(onBackgroundRunTerminal).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceId: deniedReceipt.runId })
+    )
+  })
 })
 
 configureTestRuntimeMetadata()
