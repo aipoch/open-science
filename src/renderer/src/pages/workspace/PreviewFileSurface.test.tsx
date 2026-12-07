@@ -630,6 +630,17 @@ describe('PreviewFileSurface staged upload publication', () => {
     expect(container.textContent).not.toContain('Version check failed.')
     expect(container.textContent).toContain('Preparing document')
 
+    // Binding replaces the optimistic session with its durable id while the tab stays `.pending`.
+    await act(async () => {
+      useSessionStore.setState((state) => ({
+        sessions: state.sessions.map((session) => ({ ...session, id: 'durable-session' })),
+        selectedSessionId: 'durable-session'
+      }))
+      await Promise.resolve()
+    })
+    expect(container.textContent).not.toContain('Version check failed.')
+    expect(container.textContent).toContain('Preparing document')
+
     inspect.mockResolvedValue({ ok: true, value: managedInspect })
     await act(async () => {
       useSessionStore.setState((state) => ({
@@ -640,7 +651,7 @@ describe('PreviewFileSurface staged upload publication', () => {
             uploads: [
               {
                 ...stagedUpload,
-                sessionId: 'optimistic-session',
+                sessionId: 'durable-session',
                 versionId: 'upload-v2',
                 versionNumber: 2
               } as never
