@@ -114,7 +114,11 @@ it('reopens an expired preview on retry and restores the selected attachment', a
     fireEvent.click(dialog.getByRole('button', { name: 'Science package attachments' }))
   )
   await act(async () => vi.dynamicImportSettled())
-  await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'data.txt' })))
+  const file = dialog.getByRole('button', { name: 'data.txt' })
+  expect(file.getAttribute('title')).toBe('data.txt')
+  expect(within(file).getByText('100 B')).toBeTruthy()
+  expect(within(file).getByTestId('file-name-extension').textContent).toBe('.txt')
+  await act(async () => fireEvent.click(file))
   await act(async () => fireEvent.click(await dialog.findByRole('button', { name: 'Retry' })))
   await vi.waitFor(() => expect(open).toHaveBeenCalledTimes(2))
   expect(read).toHaveBeenLastCalledWith(

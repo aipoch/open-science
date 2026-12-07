@@ -9,7 +9,7 @@ import type { UploadedAttachment } from '../../shared/uploads'
 import { pendingPackageAttachment } from '../uploads/package-attachment-pending'
 
 type DropFile = Pick<UploadedAttachment, 'originalName' | 'checksum'>
-type Candidate = { file: DropFile } | { resource: PackageResourceUpload }
+type Candidate = { file: DropFile; matchContentOnly?: true } | { resource: PackageResourceUpload }
 
 export async function findPackageAttachmentDuplicate(
   operationId: string,
@@ -31,7 +31,8 @@ export async function findPackageAttachmentDuplicate(
       const otherName = regularName(originalName)
       return (
         otherName !== 'attachment.md' &&
-        (otherName === name || (file.checksum !== undefined && file.checksum === checksum))
+        ((!candidate.matchContentOnly && otherName === name) ||
+          (file.checksum !== undefined && file.checksum === checksum))
       )
     }
     if (saved.some((row) => !row.resource && matches(row.originalName, row.sha256)))

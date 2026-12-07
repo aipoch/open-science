@@ -110,7 +110,7 @@ test('retains source cookies, cache and local storage while session storage ends
   }
   try {
     let page = await app.completeOnboarding()
-    await app.trustSourcePreviewCertificate(pem)
+    await app.trustLoopbackCertificate(pem)
     await app.setDefaultSessionCookie(`${origin}/page`)
     await page.context().route('https://pmc.ncbi.nlm.nih.gov/articles/PMC12345', async (route) => {
       await route.fulfill({
@@ -247,7 +247,7 @@ test('retains source cookies, cache and local storage while session storage ends
     expect(cacheRequests).toBe(2)
 
     page = await app.restart()
-    await app.trustSourcePreviewCertificate(pem)
+    await app.trustLoopbackCertificate(pem)
     await mountSource(page)
     const restored = await sourceFrame(page).evaluate(async () => ({
       local: localStorage.getItem('source-persistent'),

@@ -4,9 +4,10 @@ import { Eye, MessageSquarePlus, Trash2 } from 'lucide-react'
 import { ActionMenuProvider, ActionMenuTarget } from '@/components/action-menu'
 import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
-import type {
-  PackageAttachmentGroup,
-  PackageAttachmentReference
+import {
+  packageAttachmentCategoryPath,
+  type PackageAttachmentGroup,
+  type PackageAttachmentReference
 } from '../../../../shared/package-attachment'
 import { openPackageAttachment } from '@/lib/package-attachments/package-attachment-actions'
 import {
@@ -43,15 +44,20 @@ export function PackageAttachmentList({
               {[
                 ...files
                   .filter((f) => f.name === 'attachment.md')
-                  .map((f) => ({ label: '', files: [f] })),
-                ...[...group.index.categories, { id: null, name: t('Uncategorized') }].map((c) => ({
-                  label: c.name,
+                  .map((f) => ({ id: f.id, label: '', files: [f] })),
+                ...[...group.index.categories, { id: null }].map((c) => ({
+                  id: c.id ?? 'uncategorized',
+                  label: c.id
+                    ? packageAttachmentCategoryPath(group.index.categories, c.id)
+                        .map(({ name }) => name)
+                        .join(' / ')
+                    : t('Uncategorized'),
                   files: files.filter((f) => f.categoryId === c.id && f.name !== 'attachment.md')
                 }))
               ]
                 .filter((c) => c.files.length)
                 .map((c) => (
-                  <div key={c.label}>
+                  <div key={c.id}>
                     {c.label && <h4 className="text-xs text-muted-foreground">{c.label}</h4>}
                     {c.files.map((f) => {
                       const ref = { projectId, sessionId, attachmentId: f.id }

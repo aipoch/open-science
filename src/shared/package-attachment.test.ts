@@ -29,6 +29,40 @@ const index = {
 }
 
 describe('portable package attachments', () => {
+  it('accepts a nested folder index with repeated names under different parents', () => {
+    const createdAt = file.addedAt
+    const categories = [
+      { id: 'cat_a', name: 'A', createdAt },
+      { id: 'cat_b', name: 'B', createdAt },
+      { id: 'cat_a-data', name: 'Data', parentId: 'cat_a', createdAt },
+      { id: 'cat_b-data', name: 'Data', parentId: 'cat_b', createdAt }
+    ]
+    expect(packageAttachmentIndexSchema.parse({ ...index, categories }).categories).toEqual(
+      categories
+    )
+    expect(
+      packageAttachmentIndexSchema.safeParse({
+        ...index,
+        categories: [...categories, { ...categories[2], id: 'cat_duplicate' }]
+      }).success
+    ).toBe(false)
+    expect(
+      packageAttachmentIndexSchema.safeParse({
+        ...index,
+        categories: [{ ...categories[0], parentId: 'cat_a-data' }, ...categories.slice(1)]
+      }).success
+    ).toBe(false)
+    const tooDeep = Array.from({ length: 5 }, (_, depth) => ({
+      id: `cat_${depth}`,
+      name: `Level ${depth}`,
+      ...(depth ? { parentId: `cat_${depth - 1}` } : {}),
+      createdAt
+    }))
+    expect(packageAttachmentIndexSchema.safeParse({ ...index, categories: tooDeep }).success).toBe(
+      false
+    )
+  })
+
   it('escapes a literal label and encodes canonical filenames as a single path segment', () => {
     const destination = packageNoteFileDestination('测量 [A] (1)#%.csv')
     expect(destination).toBe('./%E6%B5%8B%E9%87%8F%20%5BA%5D%20%281%29%23%25.csv')

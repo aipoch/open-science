@@ -623,7 +623,13 @@ export class SessionPackageDesktop {
           throw new Error('Package attachment selection is unavailable.')
         }
         const candidate = file
-          ? { file }
+          ? {
+              file,
+              matchContentOnly:
+                request.action === 'inspect-attachment-upload'
+                  ? request.matchContentOnly
+                  : undefined
+            }
           : packageResourceUpload
             ? { resource: packageResourceUpload }
             : undefined

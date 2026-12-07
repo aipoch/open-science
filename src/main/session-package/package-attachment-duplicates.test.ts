@@ -87,3 +87,17 @@ it.each(['skill', 'connector', 'specialist'] as const)(
     )
   }
 )
+
+it('keeps different contents from same-named folder files while skipping identical bytes', async () => {
+  const file = { originalName: storedFile.originalName, checksum: 'b'.repeat(64) }
+  await expect(
+    findPackageAttachmentDuplicate('op', { file, matchContentOnly: true }, attachmentIndex)
+  ).resolves.toBeUndefined()
+  await expect(
+    findPackageAttachmentDuplicate(
+      'op',
+      { file: { ...file, checksum: storedFile.sha256 }, matchContentOnly: true },
+      attachmentIndex
+    )
+  ).resolves.toBe(storedFile.originalName)
+})

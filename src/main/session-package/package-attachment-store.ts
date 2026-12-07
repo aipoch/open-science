@@ -276,6 +276,7 @@ export class PackageAttachmentStore {
         const categories = draft.categories.map((c) => ({
           ...c,
           id: categoryIds.get(c.id)!,
+          ...(c.parentId ? { parentId: categoryIds.get(c.parentId) ?? c.parentId } : {}),
           createdAt: old?.categories.find((o) => o.id === c.id)?.createdAt ?? now
         }))
         const files: PackageAttachmentIndex['files'] = []

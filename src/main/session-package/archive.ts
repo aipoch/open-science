@@ -2,6 +2,7 @@ import { MAX_UPLOAD_FILE_BYTES } from '../../shared/uploads'
 import { createHash } from 'node:crypto'
 import {
   isPackageAttachmentName,
+  hasNestedPackageAttachmentFolders,
   hasPackageResources,
   PACKAGE_ATTACHMENT_LIMIT,
   packageAttachmentIndexSchema,
@@ -474,6 +475,11 @@ export const validatePackageDirectory = async (
       Boolean(manifest.requiredFeatures?.includes('attachment-resources-v1'))
     )
       throw new Error('Session package attachment resource declaration is invalid.')
+    if (
+      hasNestedPackageAttachmentFolders(index) !==
+      Boolean(manifest.requiredFeatures?.includes('attachment-folders-v1'))
+    )
+      throw new Error('Session package attachment folder declaration is invalid.')
     declared.add('attachment/')
     declared.add('attachment/attachment.json')
     for (const file of index.files) {
@@ -492,6 +498,8 @@ export const validatePackageDirectory = async (
   }
   if (!attachmentDir && manifest.requiredFeatures?.includes('attachment-resources-v1'))
     throw new Error('Session package attachment resource declaration is invalid.')
+  if (!attachmentDir && manifest.requiredFeatures?.includes('attachment-folders-v1'))
+    throw new Error('Session package attachment folder declaration is invalid.')
   // Duplicate inventory paths are valid only as content-dedupe aliases with identical bytes.
   const contentPaths = new Map<
     string,

@@ -8,7 +8,6 @@ import { ImagePreviewRenderer } from './renderers/ImagePreview'
 import { MarkdownPreviewRenderer } from './renderers/MarkdownPreview'
 import { PlanJsonPreview } from './renderers/PlanJsonPreview'
 import { TextPreviewRenderer } from './renderers/TextPreview'
-import { VideoPreviewRenderer } from './renderers/VideoPreview'
 import { getFileExtension } from '../preview-support'
 
 const OfficePreviewRenderer = lazy(() =>
@@ -39,6 +38,11 @@ const PdbPreviewRenderer = lazy(() =>
 const TiffPreviewRenderer = lazy(() =>
   import('./renderers/TiffPreview').then(({ TiffPreviewRenderer }) => ({
     default: TiffPreviewRenderer
+  }))
+)
+const VideoPreviewRenderer = lazy(() =>
+  import('./renderers/VideoPreview').then(({ VideoPreviewRenderer }) => ({
+    default: VideoPreviewRenderer
   }))
 )
 const NotebookFilePreview = lazy(() =>

@@ -3,9 +3,11 @@ import {
   CircleHelp,
   CodeXml,
   Eye,
+  FileUp,
   Folder,
   FolderInput,
   FolderPlus,
+  FolderUp,
   Paperclip,
   Pencil,
   Trash2,
@@ -21,9 +23,22 @@ import {
   dialogSectionClassName,
   dialogSectionTriggerClassName
 } from './ui/dialog-chrome'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger
+} from './ui/dropdown-menu'
 import { Input } from './ui/input'
 import { Popover, PopoverClose, PopoverPanel, PopoverTrigger } from './ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger } from './ui/select'
+import {
+  SplitButton,
+  SplitButtonContent,
+  SplitButtonGroup,
+  SplitButtonPrimary,
+  SplitButtonTrigger
+} from './ui/split-button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './ui/tooltip'
 import { FieldHelp } from './FieldHelp'
 import { ErrorNotice } from './error-notice'
@@ -36,7 +51,12 @@ import {
 } from './PackageAttachmentRow'
 import { PackageNoteEditor } from './PackageNoteEditor'
 import { createPackageAttachmentDraftSave } from './package-attachment-draft-save'
-import { capturePackageAttachmentDrop, readPackageAttachmentDrop } from './package-attachment-drop'
+import {
+  capturePackageAttachmentDrop,
+  readPackageAttachmentDrop,
+  readPackageAttachmentFolderSelection,
+  type PackageAttachmentFileInput
+} from './package-attachment-drop'
 import { PackageNoteMarkdown } from './PackageNoteMarkdown'
 import { InlineNotice } from './ui/inline-notice'
 import { packageAttachmentDescription } from '@/lib/package-attachment-description'
@@ -46,10 +66,12 @@ import { FileTypeIcon } from '@/pages/workspace/file-type-icon'
 import { getFileExtension } from '@/pages/workspace/preview-support'
 import {
   PACKAGE_ATTACHMENT_CATEGORY_LIMIT,
+  PACKAGE_ATTACHMENT_FOLDER_LEVELS,
   PACKAGE_ATTACHMENT_LIMIT,
   PACKAGE_NOTE_INLINE_BYTES,
   type PackageNotePage,
   normalizePackageAttachmentCategoryName,
+  packageAttachmentCategoryPath,
   packageAttachmentDraftFromIndex,
   packageAttachmentDraftNames,
   packageAttachmentKey,
@@ -60,6 +82,7 @@ import {
   type PackageResource,
   type PackageResourceKind,
   safePackageAttachmentName,
+  type PackageAttachmentCategory,
   type PackageAttachmentDraft
 } from '../../../shared/package-attachment'
 import {
@@ -76,7 +99,7 @@ import type { UploadedAttachment } from '../../../shared/uploads'
 
 type Selection = NonNullable<PackageSelectionSummary['packageAttachments']>
 type Row = PackageAttachmentDraft['files'][number]
-type Intake = { file: File; folder?: string; replaceNote?: boolean }
+type Intake = PackageAttachmentFileInput & { replaceNote?: boolean }
 type AttachmentTab = 'files' | PackageResourceKind
 type UploadNotice = {
   tab: AttachmentTab
@@ -103,6 +126,37 @@ const attachmentRowActionsClassName =
 
 const clampPaneHeight = (height: number): number =>
   Math.max(MIN_PANE_HEIGHT, Math.min(MAX_PANE_HEIGHT, height))
+
+function resolveUploadFolders(
+  categories: readonly PackageAttachmentCategory[],
+  folders: readonly string[],
+  target: string | null
+): { categoryId: string | null; added: PackageAttachmentCategory[] } | undefined {
+  if (target && !categories.some(({ id }) => id === target)) return undefined
+  const availableLevels =
+    PACKAGE_ATTACHMENT_FOLDER_LEVELS - packageAttachmentCategoryPath(categories, target).length
+  const path = folders.slice(0, availableLevels)
+  const added: PackageAttachmentCategory[] = []
+  let parentId = target ?? undefined
+  for (const entry of path) {
+    const name = normalizePackageAttachmentCategoryName(entry)
+    if (!name) return undefined
+    const folder = categories.find(
+      (category) =>
+        category.parentId === parentId &&
+        packageAttachmentKey(category.name) === packageAttachmentKey(name)
+    )
+    if (folder) {
+      parentId = folder.id
+      continue
+    }
+    if (categories.length + added.length >= PACKAGE_ATTACHMENT_CATEGORY_LIMIT) return undefined
+    const id = `cat_${crypto.randomUUID()}`
+    added.push({ id, name, ...(parentId ? { parentId } : {}) })
+    parentId = id
+  }
+  return { categoryId: parentId ?? null, added }
+}
 
 function AttachmentDeleteButton({
   label,
@@ -187,6 +241,8 @@ function AttachmentCategory({
   name,
   disabled,
   onRename,
+  uploadButton,
+  createButton,
   deleteButton,
   revealRequest,
   children
@@ -194,6 +250,8 @@ function AttachmentCategory({
   name: string
   disabled: boolean
   onRename: (name: string) => void
+  uploadButton: React.ReactNode
+  createButton?: React.ReactNode
   deleteButton: React.ReactNode
   revealRequest?: object
   children: React.ReactNode
@@ -277,6 +335,8 @@ function AttachmentCategory({
         )}
         <div data-slot="attachment-row-actions" className={attachmentRowActionsClassName}>
           <TooltipProvider>
+            {uploadButton}
+            {createButton}
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
@@ -368,7 +428,7 @@ export function PackageAttachmentSelection({
       handle.getBoundingClientRect().bottom - scrollBody.getBoundingClientRect().bottom
     if (overflow > 0) scrollBody.scrollTop += Math.ceil(overflow)
   }, [expanded, paneHeight])
-  const [creatingCategory, setCreatingCategory] = useState(false)
+  const [categoryEditor, setCategoryEditor] = useState<{ parentId: string | null }>()
   const [draft, setDraft] = useState(
     () => saved ?? packageAttachmentDraftFromIndex(selection.index)
   )
@@ -377,13 +437,13 @@ export function PackageAttachmentSelection({
   const [category, setCategory] = useState('')
   const [preview, setPreview] = useState(false)
   const [tab, setTab] = useState('files')
-  const [reveal, setReveal] = useState<{ destination: string; categoryId?: string | null }>()
+  const [reveal, setReveal] = useState<{ destination?: string; categoryId?: string | null }>()
   const tabListRef = useRef<HTMLDivElement>(null)
-  const newCategoryButton = useRef<HTMLButtonElement>(null)
+  const categoryEditorTrigger = useRef<HTMLButtonElement>(null)
   const newCategoryInput = useRef<HTMLInputElement>(null)
   useLayoutEffect(() => {
-    if (creatingCategory && tab === 'files') newCategoryInput.current?.focus()
-  }, [creatingCategory, tab])
+    if (categoryEditor && tab === 'files') newCategoryInput.current?.focus()
+  }, [categoryEditor, tab])
   const [uploadNotice, setUploadNotice] = useState<UploadNotice>()
   const [error, setError] = useState('')
   const [noteCapacityRejected, setNoteCapacityRejected] = useState(false)
@@ -394,6 +454,8 @@ export function PackageAttachmentSelection({
 
   const controller = useRef<AbortController | null>(null)
   const input = useRef<HTMLInputElement>(null)
+  const folderInput = useRef<HTMLInputElement>(null)
+  const uploadTarget = useRef<string | null>(null)
   const noteInput = useRef<HTMLInputElement>(null)
   const draftRef = useRef(draft)
   const deleting = useRef(false)
@@ -420,7 +482,7 @@ export function PackageAttachmentSelection({
   useImperativeHandle(saveRef, () => ({ flush: draftSave.flush }), [draftSave])
   useEffect(() => () => controller.current?.abort(), [])
   useLayoutEffect(() => {
-    if (!reveal) return
+    if (!reveal?.destination) return
     const frame = requestAnimationFrame(() => {
       const rows = panesRef.current?.querySelectorAll<HTMLElement>('[data-package-note-row]')
       const target =
@@ -648,7 +710,10 @@ export function PackageAttachmentSelection({
     input:
       Intake[] | ((signal: AbortSignal, report: (message: string) => void) => Promise<Intake[]>),
     target: string | null,
-    owner: 'files' | 'note' = 'files'
+    {
+      owner = 'files',
+      preserveFolderRoot = false
+    }: { owner?: 'files' | 'note'; preserveFolderRoot?: boolean } = {}
   ): Promise<void> =>
     runIntake(owner, async (signal, report) => {
       const items = typeof input === 'function' ? await input(signal, report) : input
@@ -664,44 +729,37 @@ export function PackageAttachmentSelection({
         return
       }
       const current = draftRef.current
-      const existing = new Set(current.files.filter((f) => !f.deleted && isRegularFile(f)).map(key))
+      const regularFiles = current.files.filter((f) => !f.deleted && isRegularFile(f))
+      const existing = new Set(regularFiles.map(key))
+      let usedSlots = regularFiles.filter((f) => key(f) !== 'attachment.md').length
       if (current.markdown === '') existing.delete('attachment.md')
       if (current.markdown) existing.add('attachment.md')
+      if (existing.has('attachment.md')) usedSlots++
       const duplicates = new Set<string>()
       let skippedFolder = false
       let atCapacity = false
       let next = current
-      for (const { file, folder, replaceNote, name } of named) {
+      for (const { file, folders = [], replaceNote, name } of named) {
         signal.throwIfAborted()
-        if (existing.has(name) && !replaceNote) {
+        const folderFile = folders.length > 0 && name !== 'attachment.md'
+        const replacingNote = name === 'attachment.md' && existing.has(name)
+        if (!folderFile && existing.has(name) && !replaceNote) {
           duplicates.add(file.name)
           continue
         }
-        if (
-          name === 'attachment.md' &&
-          !existing.has(name) &&
-          existing.size >= PACKAGE_ATTACHMENT_LIMIT
-        ) {
+        if (name === 'attachment.md' && !replacingNote && usedSlots >= PACKAGE_ATTACHMENT_LIMIT) {
           atCapacity = true
           continue
         }
-        let categoryId = target
-        let newCategory: PackageAttachmentDraft['categories'][number] | undefined
-        if (!target && folder !== undefined && name !== 'attachment.md') {
-          const categoryName = normalizePackageAttachmentCategoryName(folder)
-          const category =
-            categoryName &&
-            next.categories.find(
-              (c) => packageAttachmentKey(c.name) === packageAttachmentKey(categoryName)
-            )
-          if (category) categoryId = category.id
-          else if (categoryName && next.categories.length < PACKAGE_ATTACHMENT_CATEGORY_LIMIT) {
-            newCategory = { id: `cat_${crypto.randomUUID()}`, name: categoryName }
-            categoryId = newCategory.id
-          } else {
-            skippedFolder = true
-            continue
-          }
+        const relativeFolders = target && !preserveFolderRoot ? folders.slice(1) : folders
+        const destination = resolveUploadFolders(
+          next.categories,
+          folderFile ? relativeFolders : [],
+          name === 'attachment.md' ? null : target
+        )
+        if (!destination) {
+          skippedFolder = true
+          continue
         }
         if (!(await draftSave.flush())) return
         signal.throwIfAborted()
@@ -711,33 +769,35 @@ export function PackageAttachmentSelection({
             action: 'inspect-attachment-upload',
             operationId,
             kind: 'file',
-            pendingId: pending.id
+            pendingId: pending.id,
+            ...(folderFile ? { matchContentOnly: true } : {})
           })
           if (result?.packageAttachmentDuplicate) {
             duplicates.add(result.packageAttachmentDuplicate)
             continue
           }
         }
-        if (!existing.has(name) && existing.size >= PACKAGE_ATTACHMENT_LIMIT) {
+        if (!replacingNote && usedSlots >= PACKAGE_ATTACHMENT_LIMIT) {
           await window.api.uploads.deleteUpload({ path: pending.path })
           atCapacity = true
           continue
         }
         signal.throwIfAborted()
         existing.add(name)
+        if (!replacingNote) usedSlots++
         next = {
           ...next,
           files: [...next.files],
-          categories: newCategory ? [...next.categories, newCategory] : next.categories
+          categories: [...next.categories, ...destination.added]
         }
-        const old = next.files.find(
-          (f) => (f.id || !f.deleted) && isRegularFile(f) && key(f) === name
-        )
+        const old = !folderFile
+          ? next.files.find((f) => (f.id || !f.deleted) && isRegularFile(f) && key(f) === name)
+          : undefined
         if (old) next.files = next.files.filter((f) => f !== old)
         const row: Row = {
           id: old?.id,
           pendingId: pending.id,
-          categoryId: name === 'attachment.md' ? null : categoryId,
+          categoryId: destination.categoryId,
           originalName: pending.originalName,
           size: pending.size
         }
@@ -754,6 +814,7 @@ export function PackageAttachmentSelection({
         }
         update(next)
       }
+      if (target && next !== current) setReveal({ categoryId: target })
       const messages = [
         duplicates.size &&
           t('Skipped files already attached ({{names}}).', {
@@ -943,21 +1004,53 @@ export function PackageAttachmentSelection({
   const editingDisabled = selection.readOnly || progress !== null || deletionPending
   const activeUploadNotice = uploadNotice?.tab === tab ? uploadNotice : undefined
   const showUploadNotice = Boolean(activeUploadNotice && !activeUploadNotice.dismissed)
+  const rootCategoryEditorOpen = categoryEditor?.parentId === null
+  const categoryLimitReached = draft.categories.length >= PACKAGE_ATTACHMENT_CATEGORY_LIMIT
   const categoryName = normalizePackageAttachmentCategoryName(category)
   const canCreateCategory =
     categoryName &&
     !editingDisabled &&
-    draft.categories.length < PACKAGE_ATTACHMENT_CATEGORY_LIMIT &&
+    !categoryLimitReached &&
     !draft.categories.some(
-      (c) => packageAttachmentKey(c.name) === packageAttachmentKey(categoryName)
+      (c) =>
+        c.parentId === (categoryEditor?.parentId ?? undefined) &&
+        packageAttachmentKey(c.name) === packageAttachmentKey(categoryName)
     )
   const closeCategoryEditor = (): void => {
     setCategory('')
-    setCreatingCategory(false)
-    newCategoryButton.current?.focus({ preventScroll: true })
+    setCategoryEditor(undefined)
+    categoryEditorTrigger.current?.focus({ preventScroll: true })
+    categoryEditorTrigger.current = null
+  }
+  const toggleCategoryEditor = (parentId: string | null, trigger: HTMLButtonElement): void => {
+    if (categoryEditor?.parentId === parentId) {
+      closeCategoryEditor()
+      return
+    }
+    categoryEditorTrigger.current = trigger
+    setCategory('')
+    setCategoryEditor({ parentId })
   }
   const attachmentsLabel = t('Attachments')
-  const uploadLabel = t('Upload files')
+  const uploadFilesLabel = t('Upload files')
+  const createSubcategoryLabel = t('New subcategory')
+  const folderUploadTip = t(
+    'Upload or drop folders to keep up to four folder levels. Files in deeper folders appear directly in the fourth level.'
+  )
+  const openUploadPicker = (picker: HTMLInputElement | null, target: string | null): void => {
+    if (!picker || editingDisabled) return
+    uploadTarget.current = target
+    picker.click()
+  }
+  const folderUploadOption = (target: string | null, className?: string): React.JSX.Element => (
+    <DropdownMenuItem
+      className={cn('whitespace-nowrap', className)}
+      onSelect={() => openUploadPicker(folderInput.current, target)}
+    >
+      <FolderUp className="me-2 size-4 shrink-0" aria-hidden="true" />
+      {t('Upload folder')}
+    </DropdownMenuItem>
+  )
   const resourceTabs = [
     { kind: 'skill' as const, label: t('Skills') },
     { kind: 'connector' as const, label: t('Connectors') },
@@ -1002,6 +1095,284 @@ export function PackageAttachmentSelection({
   const resizePanes = (height: number): void => {
     setPaneHeight(clampPaneHeight(Math.round(height)))
   }
+
+  const revealedFolders = new Set(
+    packageAttachmentCategoryPath(draft.categories, reveal?.categoryId).map(({ id }) => id)
+  )
+  const categoryEditorForm = categoryEditor && (
+    <form
+      id={categoryEditorId}
+      className="mx-2 flex min-w-0 items-center gap-2 rounded-md bg-background p-2"
+      onSubmit={(event) => {
+        event.preventDefault()
+        if (!canCreateCategory) return
+        const current = draftRef.current
+        update({
+          ...current,
+          categories: [
+            {
+              id: `cat_${crypto.randomUUID()}`,
+              name: categoryName,
+              parentId: categoryEditor.parentId ?? undefined
+            },
+            ...current.categories
+          ]
+        })
+        closeCategoryEditor()
+      }}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+          event.preventDefault()
+          closeCategoryEditor()
+        }
+      }}
+    >
+      <Input
+        ref={newCategoryInput}
+        data-attachment-category-editor
+        aria-label={t('Category')}
+        placeholder={t('Category')}
+        value={category}
+        onChange={(event) => setCategory(event.currentTarget.value)}
+        className={categoryInputClassName}
+      />
+      <Button data-attachment-category-editor type="submit" size="sm" disabled={!canCreateCategory}>
+        {t('Confirm')}
+      </Button>
+    </form>
+  )
+  const renderCategories = (parentId?: string): React.JSX.Element[] =>
+    [
+      ...draft.categories.filter((category) => category.parentId === parentId),
+      ...(!parentId ? [{ id: null, name: '', parentId: undefined }] : [])
+    ].map((c) => {
+      const rows = draft.files
+        .filter(
+          (f) =>
+            !f.deleted &&
+            f.categoryId === c.id &&
+            key(f) !== 'attachment.md' &&
+            (!f.id || !storedResources.has(f.id))
+        )
+        .map((f) => (
+          <div
+            className={attachmentItemRowClassName}
+            key={f.id ?? f.pendingId}
+            tabIndex={-1}
+            data-package-note-row={fileDestinations.get(f)}
+            draggable={!editingDisabled}
+            onDragStart={(event) => startFileDrag(event, f)}
+          >
+            <div className={attachmentItemContentClassName}>
+              <FileTypeIcon
+                name={f.originalName}
+                className="size-3.5 border-0 bg-transparent p-0"
+              />
+              <PackageAttachmentRowText
+                name={f.originalName}
+                metadata={[
+                  formatPackageBytes(f.size),
+                  getFileExtension(f.originalName).toUpperCase() || t('File'),
+                  t('Ready')
+                ]}
+              />
+            </div>
+            <div data-slot="attachment-row-actions" className={attachmentRowActionsClassName}>
+              {draft.categories.length > 0 && (
+                <Select
+                  disabled={editingDisabled}
+                  value={f.categoryId ?? UNCATEGORIZED_VALUE}
+                  onValueChange={(value) => move(f, value === UNCATEGORIZED_VALUE ? null : value)}
+                >
+                  <TooltipProvider>
+                    <Tooltip>
+                      <TooltipTrigger
+                        asChild
+                        onFocus={(event) => {
+                          if (!event.currentTarget.matches(':focus-visible')) {
+                            event.preventDefault()
+                          }
+                        }}
+                      >
+                        <SelectTrigger
+                          aria-label={t('Move to category')}
+                          indicator={
+                            <FolderInput className="size-3.5 shrink-0" aria-hidden="true" />
+                          }
+                          className="size-7 shrink-0 justify-center rounded-md border-0 bg-transparent p-0 text-muted-foreground hover:bg-foreground/8 hover:text-foreground aria-expanded:bg-foreground/8 aria-expanded:text-foreground dark:hover:bg-foreground/12"
+                        />
+                      </TooltipTrigger>
+                      <TooltipContent>{t('Move to category')}</TooltipContent>
+                    </Tooltip>
+                  </TooltipProvider>
+                  <SelectContent align="end">
+                    <SelectItem value={UNCATEGORIZED_VALUE}>{t('Uncategorized')}</SelectItem>
+                    {draft.categories.map((category) => (
+                      <SelectItem key={category.id} value={category.id}>
+                        {packageAttachmentCategoryPath(draft.categories, category.id)
+                          .map(({ name }) => name)
+                          .join(' / ')}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+              <AttachmentDeleteButton
+                label={t('Remove attachment {{name}}', { name: f.originalName })}
+                prompt={
+                  f.id
+                    ? t('Permanently delete “{{filename}}”?', {
+                        filename: f.originalName
+                      })
+                    : t('Remove “{{name}}”?', { name: f.originalName })
+                }
+                confirmLabel={t('Remove')}
+                disabled={editingDisabled}
+                onConfirm={() => {
+                  if (f.id) {
+                    void deleteSavedAttachment(f.id, 'files')
+                    return
+                  }
+                  const current = draftRef.current
+                  update({
+                    ...current,
+                    files: current.files.filter((row) => row.pendingId !== f.pendingId)
+                  })
+                }}
+              />
+            </div>
+          </div>
+        ))
+
+      const childEditorOpen = categoryEditor?.parentId === c.id
+      const categoryUploadLabel = c.id ? t('Upload to {{name}}', { name: c.name }) : ''
+      return (
+        <div
+          key={c.id ?? ''}
+          data-attachment-category-id={c.id ?? undefined}
+          className={cn(
+            'space-y-1',
+            c.id ? 'mx-1 rounded-md px-1' : 'px-2',
+            !editingDisabled && c.id !== null && dropTarget === c.id && DROP_OUTLINE
+          )}
+          onDrop={(e) => drop(e, c.id)}
+        >
+          {c.id ? (
+            <AttachmentCategory
+              name={c.name}
+              disabled={editingDisabled}
+              revealRequest={
+                childEditorOpen ? categoryEditor : revealedFolders.has(c.id) ? reveal : undefined
+              }
+              uploadButton={
+                <DropdownMenu modal={false}>
+                  <Tooltip>
+                    <TooltipTrigger
+                      asChild
+                      onFocus={(event) => {
+                        if (!event.currentTarget.matches(':focus-visible')) event.preventDefault()
+                      }}
+                    >
+                      <DropdownMenuTrigger asChild disabled={editingDisabled}>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={categoryUploadLabel}
+                          className="rounded-md border-0 text-muted-foreground hover:bg-foreground/8 dark:hover:bg-foreground/12"
+                        >
+                          <Upload className="size-3.5" aria-hidden="true" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                    </TooltipTrigger>
+                    <TooltipContent>{categoryUploadLabel}</TooltipContent>
+                  </Tooltip>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem onSelect={() => openUploadPicker(input.current, c.id)}>
+                      <FileUp className="me-2 size-4 shrink-0" aria-hidden="true" />
+                      {uploadFilesLabel}
+                    </DropdownMenuItem>
+                    {folderUploadOption(c.id)}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              }
+              createButton={
+                packageAttachmentCategoryPath(draft.categories, c.id).length <
+                  PACKAGE_ATTACHMENT_FOLDER_LEVELS && (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={createSubcategoryLabel}
+                        aria-expanded={childEditorOpen}
+                        aria-controls={childEditorOpen ? categoryEditorId : undefined}
+                        disabled={editingDisabled || categoryLimitReached}
+                        className="rounded-md border-0 text-muted-foreground hover:bg-foreground/8 dark:hover:bg-foreground/12"
+                        onClick={(event) => toggleCategoryEditor(c.id, event.currentTarget)}
+                      >
+                        <FolderPlus className="size-3.5" aria-hidden="true" />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent>{createSubcategoryLabel}</TooltipContent>
+                  </Tooltip>
+                )
+              }
+              onRename={(value) => {
+                const name = normalizePackageAttachmentCategoryName(value)
+                if (
+                  !name ||
+                  name === c.name ||
+                  draft.categories.some(
+                    (other) =>
+                      other.id !== c.id &&
+                      other.parentId === c.parentId &&
+                      packageAttachmentKey(other.name) === packageAttachmentKey(name)
+                  )
+                ) {
+                  return
+                }
+                update({
+                  ...draft,
+                  categories: draft.categories.map((category) =>
+                    category.id === c.id ? { ...category, name } : category
+                  )
+                })
+              }}
+              deleteButton={
+                <AttachmentDeleteButton
+                  label={t('Delete category')}
+                  prompt={t('Delete “{{name}}”?', { name: c.name })}
+                  confirmLabel={t('Delete')}
+                  blockedReason={
+                    files.some((f) => f.categoryId === c.id)
+                      ? t('Move or delete the files in this category first.')
+                      : draft.categories.some((category) => category.parentId === c.id)
+                        ? t('Delete the subfolders first.')
+                        : undefined
+                  }
+                  disabled={editingDisabled}
+                  onConfirm={() => {
+                    if (childEditorOpen) closeCategoryEditor()
+                    update({
+                      ...draft,
+                      categories: draft.categories.filter((category) => category.id !== c.id)
+                    })
+                  }}
+                />
+              }
+            >
+              {childEditorOpen && categoryEditorForm}
+              {rows}
+              {renderCategories(c.id)}
+            </AttachmentCategory>
+          ) : (
+            rows
+          )}
+        </div>
+      )
+    })
 
   return (
     <section className={dialogSectionClassName}>
@@ -1132,7 +1503,7 @@ export function PackageAttachmentSelection({
                         setError(replaceNoteLabel)
                         return
                       }
-                      void accept([{ file, replaceNote: true }], null, 'note')
+                      void accept([{ file, replaceNote: true }], null, { owner: 'note' })
                     }}
                   />
                 </div>
@@ -1304,48 +1675,73 @@ export function PackageAttachmentSelection({
               onDrop={(e) => drop(e, null)}
             >
               <div className="flex shrink-0 flex-wrap items-start gap-3 p-2">
-                <TooltipProvider>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        type="button"
-                        size="sm"
-                        className="relative h-auto min-h-7 max-w-full border-0 whitespace-normal"
-                        disabled={editingDisabled}
-                        onClick={() => input.current?.click()}
-                      >
-                        <Upload aria-hidden="true" />
-                        {uploadLabel}
-                        <span
-                          aria-hidden="true"
-                          className="absolute -end-1.5 -top-1.5 grid size-4 place-items-center rounded-full bg-primary text-primary-foreground"
+                <SplitButton disabled={editingDisabled}>
+                  <SplitButtonGroup>
+                    <TooltipProvider>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <SplitButtonPrimary
+                            size="sm"
+                            className="h-auto min-h-7 shrink border-0 whitespace-normal"
+                            onClick={() => openUploadPicker(input.current, null)}
+                          >
+                            <Upload aria-hidden="true" />
+                            {uploadFilesLabel}
+                          </SplitButtonPrimary>
+                        </TooltipTrigger>
+                        <TooltipContent
+                          side="top"
+                          align="end"
+                          className="max-w-72 whitespace-normal"
                         >
-                          <CircleHelp className="size-3" />
-                        </span>
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent side="top" align="end" className="max-w-72 whitespace-normal">
-                      {t(
-                        'Add supporting files to the research package. Drag in folders to organize files by folder name.'
-                      )}
-                    </TooltipContent>
-                  </Tooltip>
-                </TooltipProvider>
+                          {folderUploadTip}
+                        </TooltipContent>
+                      </Tooltip>
+                      <Tooltip>
+                        <TooltipTrigger
+                          asChild
+                          onFocus={(event) => {
+                            if (!event.currentTarget.matches(':focus-visible'))
+                              event.preventDefault()
+                          }}
+                        >
+                          <SplitButtonTrigger
+                            size="icon-sm"
+                            className="h-auto min-h-7 border-0"
+                            aria-label={t('Upload options')}
+                          >
+                            <ChevronDown className="size-3.5" aria-hidden="true" />
+                            <span
+                              aria-hidden="true"
+                              className="pointer-events-none absolute -end-1.5 -top-1.5 grid size-4 place-items-center rounded-full bg-primary text-primary-foreground"
+                            >
+                              <CircleHelp className="size-3" />
+                            </span>
+                          </SplitButtonTrigger>
+                        </TooltipTrigger>
+                        <TooltipContent
+                          side="top"
+                          align="end"
+                          className="max-w-72 whitespace-normal"
+                        >
+                          {folderUploadTip}
+                        </TooltipContent>
+                      </Tooltip>
+                    </TooltipProvider>
+                  </SplitButtonGroup>
+                  <SplitButtonContent matchWidth className="w-max! px-1">
+                    {folderUploadOption(null, 'px-1.5')}
+                  </SplitButtonContent>
+                </SplitButton>
                 <Button
-                  ref={newCategoryButton}
                   type="button"
                   variant="secondary"
                   size="sm"
                   className="h-auto min-h-7 max-w-full border-0 whitespace-normal"
-                  aria-expanded={creatingCategory}
-                  aria-controls={creatingCategory ? categoryEditorId : undefined}
-                  disabled={
-                    editingDisabled || draft.categories.length >= PACKAGE_ATTACHMENT_CATEGORY_LIMIT
-                  }
-                  onClick={() => {
-                    if (creatingCategory) closeCategoryEditor()
-                    else setCreatingCategory(true)
-                  }}
+                  aria-expanded={rootCategoryEditorOpen}
+                  aria-controls={rootCategoryEditorOpen ? categoryEditorId : undefined}
+                  disabled={editingDisabled || categoryLimitReached}
+                  onClick={(event) => toggleCategoryEditor(null, event.currentTarget)}
                 >
                   <FolderPlus aria-hidden="true" />
                   {t('New category')}
@@ -1355,233 +1751,49 @@ export function PackageAttachmentSelection({
                 disabled={editingDisabled}
                 className="min-h-0 min-w-0 flex-1 space-y-1 overflow-y-auto overscroll-contain"
               >
-                {creatingCategory && (
-                  <form
-                    id={categoryEditorId}
-                    className="mx-2 flex min-w-0 items-center gap-2 rounded-md bg-background p-2"
-                    onSubmit={(event) => {
-                      event.preventDefault()
-                      if (!canCreateCategory) return
-                      const current = draftRef.current
-                      update({
-                        ...current,
-                        categories: [
-                          { id: `cat_${crypto.randomUUID()}`, name: categoryName },
-                          ...current.categories
-                        ]
-                      })
-                      closeCategoryEditor()
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
-                        event.preventDefault()
-                        closeCategoryEditor()
-                      }
-                    }}
-                  >
-                    <Input
-                      ref={newCategoryInput}
-                      data-attachment-category-editor
-                      aria-label={t('Category')}
-                      placeholder={t('Category')}
-                      value={category}
-                      onChange={(event) => setCategory(event.currentTarget.value)}
-                      className={categoryInputClassName}
-                    />
-                    <Button
-                      data-attachment-category-editor
-                      type="submit"
-                      size="sm"
-                      disabled={!canCreateCategory}
-                    >
-                      {t('Confirm')}
-                    </Button>
-                  </form>
-                )}
-                {[...draft.categories, { id: null, name: '' }].map((c) => {
-                  const rows = draft.files
-                    .filter(
-                      (f) =>
-                        !f.deleted &&
-                        f.categoryId === c.id &&
-                        key(f) !== 'attachment.md' &&
-                        (!f.id || !storedResources.has(f.id))
-                    )
-                    .map((f) => (
-                      <div
-                        className={attachmentItemRowClassName}
-                        key={f.id ?? f.pendingId}
-                        tabIndex={-1}
-                        data-package-note-row={fileDestinations.get(f)}
-                        draggable={!editingDisabled}
-                        onDragStart={(event) => startFileDrag(event, f)}
-                      >
-                        <div className={attachmentItemContentClassName}>
-                          <FileTypeIcon
-                            name={f.originalName}
-                            className="size-3.5 border-0 bg-transparent p-0"
-                          />
-                          <PackageAttachmentRowText
-                            name={f.originalName}
-                            metadata={[
-                              formatPackageBytes(f.size),
-                              getFileExtension(f.originalName).toUpperCase() || t('File'),
-                              t('Ready')
-                            ]}
-                          />
-                        </div>
-                        <div
-                          data-slot="attachment-row-actions"
-                          className={attachmentRowActionsClassName}
-                        >
-                          {draft.categories.length > 0 && (
-                            <Select
-                              disabled={editingDisabled}
-                              value={f.categoryId ?? UNCATEGORIZED_VALUE}
-                              onValueChange={(value) =>
-                                move(f, value === UNCATEGORIZED_VALUE ? null : value)
-                              }
-                            >
-                              <TooltipProvider>
-                                <Tooltip>
-                                  <TooltipTrigger
-                                    asChild
-                                    onFocus={(event) => {
-                                      if (!event.currentTarget.matches(':focus-visible')) {
-                                        event.preventDefault()
-                                      }
-                                    }}
-                                  >
-                                    <SelectTrigger
-                                      aria-label={t('Move to category')}
-                                      indicator={
-                                        <FolderInput
-                                          className="size-3.5 shrink-0"
-                                          aria-hidden="true"
-                                        />
-                                      }
-                                      className="size-7 shrink-0 justify-center rounded-md border-0 bg-transparent p-0 text-muted-foreground hover:bg-foreground/8 hover:text-foreground aria-expanded:bg-foreground/8 aria-expanded:text-foreground dark:hover:bg-foreground/12"
-                                    />
-                                  </TooltipTrigger>
-                                  <TooltipContent>{t('Move to category')}</TooltipContent>
-                                </Tooltip>
-                              </TooltipProvider>
-                              <SelectContent align="end">
-                                <SelectItem value={UNCATEGORIZED_VALUE}>
-                                  {t('Uncategorized')}
-                                </SelectItem>
-                                {draft.categories.map((category) => (
-                                  <SelectItem key={category.id} value={category.id}>
-                                    {category.name}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                          )}
-                          <AttachmentDeleteButton
-                            label={t('Remove attachment {{name}}', { name: f.originalName })}
-                            prompt={
-                              f.id
-                                ? t('Permanently delete “{{filename}}”?', {
-                                    filename: f.originalName
-                                  })
-                                : t('Remove “{{name}}”?', { name: f.originalName })
-                            }
-                            confirmLabel={t('Remove')}
-                            disabled={editingDisabled}
-                            onConfirm={() => {
-                              if (f.id) {
-                                void deleteSavedAttachment(f.id, 'files')
-                                return
-                              }
-                              const current = draftRef.current
-                              update({
-                                ...current,
-                                files: current.files.filter((row) => row.pendingId !== f.pendingId)
-                              })
-                            }}
-                          />
-                        </div>
-                      </div>
-                    ))
-
-                  return (
-                    <div
-                      key={c.id ?? ''}
-                      data-attachment-category-id={c.id ?? undefined}
-                      className={cn(
-                        'space-y-1',
-                        c.id ? 'mx-1 rounded-md px-1' : 'px-2',
-                        !editingDisabled && c.id !== null && dropTarget === c.id && DROP_OUTLINE
-                      )}
-                      onDrop={(e) => drop(e, c.id)}
-                    >
-                      {c.id ? (
-                        <AttachmentCategory
-                          name={c.name}
-                          disabled={editingDisabled}
-                          revealRequest={reveal?.categoryId === c.id ? reveal : undefined}
-                          onRename={(value) => {
-                            const name = normalizePackageAttachmentCategoryName(value)
-                            if (
-                              !name ||
-                              name === c.name ||
-                              draft.categories.some(
-                                (other) =>
-                                  other.id !== c.id &&
-                                  packageAttachmentKey(other.name) === packageAttachmentKey(name)
-                              )
-                            ) {
-                              return
-                            }
-                            update({
-                              ...draft,
-                              categories: draft.categories.map((category) =>
-                                category.id === c.id ? { ...category, name } : category
-                              )
-                            })
-                          }}
-                          deleteButton={
-                            <AttachmentDeleteButton
-                              label={t('Delete category')}
-                              prompt={t('Delete “{{name}}”?', { name: c.name })}
-                              confirmLabel={t('Delete')}
-                              blockedReason={
-                                files.some((f) => f.categoryId === c.id)
-                                  ? t('Move or delete the files in this category first.')
-                                  : undefined
-                              }
-                              disabled={editingDisabled}
-                              onConfirm={() =>
-                                update({
-                                  ...draft,
-                                  categories: draft.categories.filter(
-                                    (category) => category.id !== c.id
-                                  )
-                                })
-                              }
-                            />
-                          }
-                        >
-                          {rows}
-                        </AttachmentCategory>
-                      ) : (
-                        rows
-                      )}
-                    </div>
-                  )
-                })}
+                {rootCategoryEditorOpen && categoryEditorForm}
+                {renderCategories()}
                 <input
                   type="file"
                   multiple
                   hidden
                   ref={input}
-                  onChange={(e) => {
-                    void accept(
-                      Array.from(e.target.files ?? [], (file) => ({ file })),
-                      null
+                  onChange={(event) => {
+                    const target = uploadTarget.current
+                    uploadTarget.current = null
+                    const files = Array.from(event.currentTarget.files ?? [], (file) => ({ file }))
+                    event.currentTarget.value = ''
+                    if (files.length) void accept(files, target)
+                  }}
+                />
+                <input
+                  type="file"
+                  hidden
+                  ref={(element) => {
+                    folderInput.current = element
+                    element?.setAttribute('webkitdirectory', '')
+                  }}
+                  onChange={(event) => {
+                    const target = uploadTarget.current
+                    uploadTarget.current = null
+                    const { items, skipped, limitReached } = readPackageAttachmentFolderSelection(
+                      Array.from(event.currentTarget.files ?? [])
                     )
-                    e.target.value = ''
+                    event.currentTarget.value = ''
+                    void accept(
+                      (_signal, report) => {
+                        setSkipped(skipped)
+                        if (limitReached)
+                          report(
+                            t(
+                              'This drop contains too many items. Choose a smaller folder or fewer files.'
+                            )
+                          )
+                        return Promise.resolve(items)
+                      },
+                      target,
+                      { preserveFolderRoot: true }
+                    )
                   }}
                 />
               </fieldset>

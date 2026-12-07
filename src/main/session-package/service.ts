@@ -3,7 +3,11 @@ import {
   snapshotPackageAttachments,
   copyPackageAttachmentContents
 } from './package-attachment-snapshot'
-import { hasPackageResources, packageAttachmentIndexSchema } from '../../shared/package-attachment'
+import {
+  hasNestedPackageAttachmentFolders,
+  hasPackageResources,
+  packageAttachmentIndexSchema
+} from '../../shared/package-attachment'
 import { legacySpecialistResources, type SessionPackageResources } from './package-resources'
 import { pendingDirectoryIdentity } from '../notebook/pending-run-files'
 import { readStoredImageTasks, withImageTaskSnapshot } from '../image-model/stored-tasks'
@@ -1482,12 +1486,17 @@ export class SessionPackageService {
             selection.excludedAttachmentResourceKeys
           )
           forwarded.requiredFeatures = forwarded.requiredFeatures?.filter(
-            (feature) => feature !== 'attachment' && feature !== 'attachment-resources-v1'
+            (feature) =>
+              feature !== 'attachment' &&
+              feature !== 'attachment-resources-v1' &&
+              feature !== 'attachment-folders-v1'
           )
           if (attachmentIndex) {
             const features = (forwarded.requiredFeatures ??= [])
             features.push('attachment')
             if (hasPackageResources(attachmentIndex)) features.push('attachment-resources-v1')
+            if (hasNestedPackageAttachmentFolders(attachmentIndex))
+              features.push('attachment-folders-v1')
           }
           if (selection.includeResearchFilms || options.consumeSnapshot)
             await appendFilms(staging, records, forwarded, forwardedFilms, forwardedWeb)
@@ -2035,6 +2044,9 @@ export class SessionPackageService {
           ...(attachmentIndex ? (['attachment'] as const) : []),
           ...(attachmentIndex && hasPackageResources(attachmentIndex)
             ? (['attachment-resources-v1'] as const)
+            : []),
+          ...(attachmentIndex && hasNestedPackageAttachmentFolders(attachmentIndex)
+            ? (['attachment-folders-v1'] as const)
             : []),
           ...(publicRecords.logEvidence ? (['log-evidence'] as const) : []),
           ...(hasComputeLogEvidence(publicRecords.logEvidence)

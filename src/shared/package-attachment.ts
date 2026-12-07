@@ -13,6 +13,7 @@ export const packageNotePageSchema = z
 export type PackageNotePage = z.infer<typeof packageNotePageSchema>
 export const PACKAGE_ATTACHMENT_LIMIT = 50
 export const PACKAGE_ATTACHMENT_CATEGORY_LIMIT = 50
+export const PACKAGE_ATTACHMENT_FOLDER_LEVELS = 4
 export const packageResourceKindSchema = z.enum(['skill', 'connector', 'specialist'])
 export const packageResourceSchema = z.strictObject({
   kind: packageResourceKindSchema,
@@ -109,11 +110,38 @@ export const normalizePackageAttachmentCategoryName = (value: string): string | 
   const result = categoryName.safeParse(value.trim())
   return result.success ? result.data : undefined
 }
-const category = z.object({
+const draftCategory = z.strictObject({
   id: categoryId,
   name: categoryName,
+  parentId: categoryId.optional()
+})
+export type PackageAttachmentCategory = z.infer<typeof draftCategory>
+const category = z.object({
+  ...draftCategory.shape,
   createdAt: z.string().datetime({ offset: true })
 })
+
+export function packageAttachmentCategoryPath(
+  categories: readonly PackageAttachmentCategory[],
+  id: string | null | undefined
+): PackageAttachmentCategory[] {
+  const path: PackageAttachmentCategory[] = []
+  for (let current = id; current && path.length < PACKAGE_ATTACHMENT_FOLDER_LEVELS;) {
+    const folder = categories.find((category) => category.id === current)
+    if (!folder) break
+    path.unshift(folder)
+    current = folder.parentId
+  }
+  return path
+}
+
+const validAttachmentCategories = (categories: readonly PackageAttachmentCategory[]): boolean =>
+  new Set(categories.map(({ id }) => id)).size === categories.length &&
+  new Set(
+    categories.map(({ name, parentId }) => JSON.stringify([parentId, packageAttachmentKey(name)]))
+  ).size === categories.length &&
+  categories.every(({ id }) => !packageAttachmentCategoryPath(categories, id)[0]?.parentId)
+
 const file = z.object({
   id: z.string().regex(/^att_[a-zA-Z0-9-]+$/),
   name: z.string().refine(isPackageAttachmentName),
@@ -137,7 +165,10 @@ export const packageAttachmentIndexSchema = z
     projectId: z.string().min(1),
     sessionId: z.string().min(1),
     revision: z.number().int().positive(),
-    categories: z.array(category).max(PACKAGE_ATTACHMENT_CATEGORY_LIMIT),
+    categories: z
+      .array(category)
+      .max(PACKAGE_ATTACHMENT_CATEGORY_LIMIT)
+      .refine(validAttachmentCategories),
     files: z.array(file).max(2 * PACKAGE_ATTACHMENT_LIMIT),
     resourceReferences: z.array(packageResourceSchema).max(PACKAGE_ATTACHMENT_LIMIT).optional()
   })
@@ -152,9 +183,6 @@ export const packageAttachmentIndexSchema = z
       new Set(resourceKeys).size === resourceKeys.length &&
       resourceFiles <= PACKAGE_ATTACHMENT_LIMIT &&
       index.files.length - resourceFiles <= PACKAGE_ATTACHMENT_LIMIT &&
-      ids.size === index.categories.length &&
-      new Set(index.categories.map((c) => packageAttachmentKey(c.name))).size ===
-        index.categories.length &&
       new Set(index.files.map((f) => f.id)).size === index.files.length &&
       new Set(index.files.map((f) => packageAttachmentKey(f.name))).size === index.files.length &&
       index.files.every(
@@ -168,13 +196,16 @@ export const packageAttachmentIndexSchema = z
 export type PackageAttachmentIndex = z.infer<typeof packageAttachmentIndexSchema>
 export const hasPackageResources = (index: PackageAttachmentIndex): boolean =>
   Boolean(index.resourceReferences?.length || index.files.some((file) => file.resource))
+export const hasNestedPackageAttachmentFolders = (index: PackageAttachmentIndex): boolean =>
+  index.categories.some(({ parentId }) => Boolean(parentId))
 
 // A file with both identifiers is an explicitly confirmed replacement.
 export const packageAttachmentDraftSchema = z.strictObject({
   baseRevision: z.number().int().nonnegative(),
   categories: z
-    .array(z.strictObject({ id: categoryId, name: categoryName }))
-    .max(PACKAGE_ATTACHMENT_CATEGORY_LIMIT),
+    .array(draftCategory)
+    .max(PACKAGE_ATTACHMENT_CATEGORY_LIMIT)
+    .refine(validAttachmentCategories),
   files: z
     .array(
       z
@@ -209,7 +240,12 @@ export const packageAttachmentDraftFromIndex = (
   index: PackageAttachmentIndex | null | undefined
 ): PackageAttachmentDraft => ({
   baseRevision: index?.revision ?? 0,
-  categories: index?.categories.map(({ id, name }) => ({ id, name })) ?? [],
+  categories:
+    index?.categories.map(({ id, name, parentId }) => ({
+      id,
+      name,
+      ...(parentId ? { parentId } : {})
+    })) ?? [],
   files:
     index?.files.map(({ id, originalName, size, categoryId }) => ({
       id,

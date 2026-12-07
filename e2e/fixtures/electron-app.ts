@@ -533,7 +533,11 @@ type ElectronApp = {
   launchSecondInstance: () => Promise<Page>
   mainWindowState: () => Promise<{ minimized: boolean; visible: boolean }>
   observeMainWindowMenuPopup: (offset: number) => Promise<JSHandle<NativeMenuProbe>>
-  trustSourcePreviewCertificate: (certificate: string) => Promise<void>
+  serveVideoPreviewsFrom: (origin: string) => Promise<void>
+  trustLoopbackCertificate: (
+    certificate: string,
+    target?: 'source-preview' | 'main'
+  ) => Promise<void>
   setDefaultSessionCookie: (url: string) => Promise<void>
   readClipboardText: () => Promise<string>
   observeNativeFileReveal: () => Promise<JSHandle<{ revealed: string[]; opened: string[] }>>
@@ -1764,12 +1768,35 @@ class ElectronAppHarness implements ElectronApp {
     })
   }
 
+  async serveVideoPreviewsFrom(origin: string): Promise<void> {
+    await this.runningApplication.evaluate(({ ipcMain }, url) => {
+      const channel = 'preview-resources:acquire'
+      ipcMain.removeHandler(channel)
+      ipcMain.handle(channel, (_event, request: { path: string; mimeType: string }) => {
+        const filename = request.path.split(/[\\/]/).at(-1)!
+        return {
+          id: `video-fixture-${filename}`,
+          url: new URL(encodeURIComponent(filename), url).href,
+          mimeType: request.mimeType,
+          size: 0,
+          version: 1
+        }
+      })
+    }, origin)
+  }
+
   // Trust only the current test's loopback certificate; retain normal verification elsewhere.
-  async trustSourcePreviewCertificate(certificate: string): Promise<void> {
-    await this.runningApplication.evaluate(({ session }, certificate) => {
-      session
-        .fromPartition('persist:open-science-source-preview-v1')
-        .setCertificateVerifyProc((request, callback) => {
+  async trustLoopbackCertificate(
+    certificate: string,
+    target: 'source-preview' | 'main' = 'source-preview'
+  ): Promise<void> {
+    await this.runningApplication.evaluate(
+      ({ session }, { certificate, target }) => {
+        const fixtureSession =
+          target === 'main'
+            ? session.defaultSession
+            : session.fromPartition('persist:open-science-source-preview-v1')
+        fixtureSession.setCertificateVerifyProc((request, callback) => {
           callback(
             request.hostname === '127.0.0.1' &&
               request.certificate.data.trim() === certificate.trim()
@@ -1777,7 +1804,9 @@ class ElectronAppHarness implements ElectronApp {
               : -3
           )
         })
-    }, certificate)
+      },
+      { certificate, target }
+    )
   }
 
   async setDefaultSessionCookie(url: string): Promise<void> {

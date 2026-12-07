@@ -116,6 +116,9 @@
     "src/renderer/src/pages/workspace/previews/useManagedPreviewResource.ts",
     "src/renderer/src/pages/workspace/previews/usePreviewFileContent.test.tsx",
     "src/renderer/src/pages/workspace/previews/usePreviewFileContent.ts",
+    "src/renderer/src/pages/workspace/previews/use-video-controls-visibility.ts",
+    "src/renderer/src/pages/workspace/previews/use-video-controls-visibility.test.tsx",
+    "src/renderer/src/pages/workspace/previews/video-preview-presentation.ts",
     "src/renderer/src/pages/workspace/previews/usePreviewResourceGeneration.ts",
     "src/renderer/src/pages/workspace/previews/useUnavailablePreviewProbe.test.tsx",
     "src/renderer/src/pages/workspace/previews/useUnavailablePreviewProbe.ts",
@@ -344,6 +347,7 @@
     "src/renderer/src/pages/workspace/previews/tiff-test-fixtures.ts",
     "src/renderer/src/pages/workspace/previews/useCachedPreviewImage.ts",
     "src/renderer/src/pages/workspace/previews/useNearViewport.ts",
+    "src/renderer/src/pages/workspace/previews/video-preview-presentation.ts",
     "src/renderer/src/pages/workspace/previews/usePreviewResourceGeneration.ts",
     "src/renderer/src/pages/workspace/previews/useUnavailablePreviewProbe.ts",
     "src/renderer/src/pages/workspace/previews/library-reference-actions.ts",
@@ -352,6 +356,7 @@
   "consumerModules": [],
   "testFiles": {
     "owner": [
+      "src/renderer/src/pages/workspace/previews/use-video-controls-visibility.test.tsx",
       "src/renderer/src/pages/workspace/previews/PreviewFallback.test.tsx",
       "src/renderer/src/pages/workspace/previews/PreviewFileContent.test.tsx",
       "src/renderer/src/pages/workspace/previews/PreviewTextAnnotationSurface.test.tsx",

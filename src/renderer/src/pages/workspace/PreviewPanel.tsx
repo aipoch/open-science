@@ -47,6 +47,7 @@ import {
 } from './preview-tab-actions'
 import { PreviewFileContent } from './previews/PreviewFileContent'
 import { SourceWebPreview } from './previews/SourceWebPreview'
+import { VideoPreviewPresentation } from './previews/video-preview-presentation'
 import type { PreviewAnnotationPort, PreviewInteractionPort } from './previews/preview-types'
 import { PreviewToolContent } from './previews/PreviewToolContent'
 import type { RestoredPlanResponder } from './session-plan/SessionPlanSurfaces'
@@ -105,9 +106,7 @@ const PreviewActiveContent = ({
     )
   }
 
-  if (item.type === 'source') return <SourceWebPreview item={item} />
-
-  return <PreviewFileContent item={item} {...annotationPort} />
+  return item.type === 'file' ? <PreviewFileContent item={item} {...annotationPort} /> : null
 }
 
 const previewTabClassName =
@@ -613,64 +612,118 @@ const usePreviewModalSurface = ({
   onClose: () => void
   surfaceRef: React.RefObject<HTMLElement | null>
   itemId: string
-}): void => {
+}): React.KeyboardEventHandler<HTMLElement> | undefined => {
   useEffect(() => {
     if (!isOpen) return
-
-    const surface = surfaceRef.current
     const previousOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
-    surface?.focus()
-
-    const handleKeyDown = (event: KeyboardEvent): void => {
-      if (event.defaultPrevented || event.isComposing) return
-      // A portal may restore focus here while handling this same event. Its original target
-      // still belongs to the upper layer, so do not close or trap focus in the layer below.
-      if (
-        !surface ||
-        !(event.target instanceof Node) ||
-        !surface.contains(event.target) ||
-        !surface.contains(document.activeElement)
-      ) {
-        return
-      }
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        onClose()
-        return
-      }
-      if (event.key !== 'Tab') return
-
-      const focusable = Array.from(
-        surface.querySelectorAll<HTMLElement>(PREVIEW_MODAL_FOCUSABLE_SELECTOR)
-      )
-      if (focusable.length === 0) {
-        event.preventDefault()
-        surface.focus()
-        return
-      }
-
-      const first = focusable[0]
-      const last = focusable.at(-1)
-      if (
-        event.shiftKey &&
-        (document.activeElement === surface || document.activeElement === first)
-      ) {
-        event.preventDefault()
-        last?.focus()
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault()
-        first?.focus()
-      }
-    }
-
-    document.addEventListener('keydown', handleKeyDown)
+    surfaceRef.current?.focus()
     return () => {
-      document.removeEventListener('keydown', handleKeyDown)
       document.body.style.overflow = previousOverflow
       document.getElementById(getPreviewTabId(itemId))?.focus()
     }
-  }, [isOpen, onClose, surfaceRef, itemId])
+  }, [isOpen, surfaceRef, itemId])
+
+  if (!isOpen) return undefined
+
+  return (event): void => {
+    const surface = event.currentTarget
+    // Portaled menus handle their own keys before this surface or its mobile sheet.
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return
+    if (!surface.contains(event.target as Node)) {
+      if (event.key === 'Escape') event.stopPropagation()
+      return
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+      return
+    }
+    if (event.key !== 'Tab') return
+
+    const focusable = Array.from(
+      surface.querySelectorAll<HTMLElement>(PREVIEW_MODAL_FOCUSABLE_SELECTOR)
+    ).filter((element) => !element.closest('[inert], [hidden]'))
+    if (focusable.length === 0) {
+      event.preventDefault()
+      surface.focus()
+      return
+    }
+
+    const first = focusable[0]
+    const last = focusable.at(-1)
+    if (
+      event.shiftKey &&
+      (document.activeElement === surface || document.activeElement === first)
+    ) {
+      event.preventDefault()
+      last?.focus()
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault()
+      first?.focus()
+    }
+  }
+}
+
+const ExpandablePreviewPanel = ({
+  item,
+  expanded,
+  onRestore,
+  children
+}: {
+  item: PreviewFileItem
+  expanded: boolean
+  onRestore: () => void
+  children: React.ReactNode
+}): React.JSX.Element => {
+  const { t } = useTranslation()
+  const surfaceRef = useRef<HTMLElement | null>(null)
+  // Stack above the host surface (e.g. the z-60 mobile preview sheet) instead of resetting to 40.
+  const parentLayer = useOverlayLayer()
+
+  const onKeyDown = usePreviewModalSurface({
+    isOpen: expanded,
+    onClose: onRestore,
+    surfaceRef,
+    itemId: item.id
+  })
+
+  return (
+    <OverlayLayerProvider value={expanded ? parentLayer + 20 : parentLayer}>
+      {expanded ? (
+        <div
+          aria-hidden="true"
+          data-state="open"
+          className={`${dialogOverlayClassName} z-[55] cursor-default`}
+          onClick={onRestore}
+        />
+      ) : null}
+      <section
+        ref={surfaceRef}
+        onKeyDown={onKeyDown}
+        data-testid="preview-card"
+        role={expanded ? 'dialog' : 'tabpanel'}
+        aria-modal={expanded || undefined}
+        aria-label={expanded ? t('Preview {{title}}', { title: item.title }) : undefined}
+        id={expanded ? undefined : getPreviewPanelId(item.id)}
+        aria-labelledby={expanded ? undefined : getPreviewTabId(item.id)}
+        tabIndex={-1}
+        data-state={expanded ? 'open' : undefined}
+        className={
+          expanded
+            ? dialogPanelClassName(
+                'z-[56] box-border flex h-[90vh] w-[90vw] max-h-[calc(100svh-2rem)] max-w-[calc(100vw-2rem)] min-h-0 min-w-0 flex-col overflow-hidden overscroll-contain p-0'
+              )
+            : cn(
+                'flex h-full min-h-0 w-full flex-col overflow-hidden rounded-md bg-bg-000 shadow-card'
+              )
+        }
+      >
+        {children}
+      </section>
+    </OverlayLayerProvider>
+  )
 }
 
 // The same surface switches between panel and modal layout so stateful renderers never remount.
@@ -688,9 +741,7 @@ const PreviewFilePanel = ({
   onClose: (id: string) => boolean
   onPdfContextError?: (message: string | null) => void
 } & PreviewInteractionPort): React.JSX.Element => {
-  const { t } = useTranslation()
   const [isFullScreenOpen, setIsFullScreenOpen] = useState(false)
-  const surfaceRef = useRef<HTMLElement | null>(null)
   const previewSurfaceRef = useRef<PreviewFileSurfaceHandle | null>(null)
   const reportPdfPageCount = useCallback(
     (pageCount: number | undefined): void => onPdfPageCountChange(item, pageCount),
@@ -709,44 +760,17 @@ const PreviewFilePanel = ({
     setIsFullScreenOpen(true)
   }
 
-  // Stack above the host surface (e.g. the z-60 mobile preview sheet) instead of resetting to 40.
-  const parentLayer = useOverlayLayer()
-
-  usePreviewModalSurface({
-    isOpen: isFullScreenOpen,
-    onClose: closeFullScreen,
-    surfaceRef,
-    itemId: item.id
-  })
-
+  const video = item.format === 'video'
   return (
-    <OverlayLayerProvider value={isFullScreenOpen ? parentLayer + 20 : parentLayer}>
-      {isFullScreenOpen ? (
-        <div
-          aria-hidden="true"
-          data-state="open"
-          className={`${dialogOverlayClassName} z-[55] cursor-default`}
-          onClick={() => closeFullScreen(true)}
-        />
-      ) : null}
-      <section
-        ref={surfaceRef}
-        data-testid="preview-card"
-        role={isFullScreenOpen ? 'dialog' : 'tabpanel'}
-        aria-modal={isFullScreenOpen || undefined}
-        aria-label={isFullScreenOpen ? t('Preview {{title}}', { title: item.title }) : undefined}
-        id={isFullScreenOpen ? undefined : getPreviewPanelId(item.id)}
-        aria-labelledby={isFullScreenOpen ? undefined : getPreviewTabId(item.id)}
-        tabIndex={-1}
-        data-state={isFullScreenOpen ? 'open' : undefined}
-        className={
-          isFullScreenOpen
-            ? dialogPanelClassName(
-                'z-[56] box-border flex h-[90vh] w-[90vw] max-h-[calc(100svh-2rem)] max-w-[calc(100vw-2rem)] min-h-0 min-w-0 flex-col overflow-hidden overscroll-contain p-0'
-              )
-            : cn(
-                'flex h-full min-h-0 w-full flex-col overflow-hidden rounded-md bg-bg-000 shadow-card'
-              )
+    <ExpandablePreviewPanel item={item} expanded={isFullScreenOpen} onRestore={closeFullScreen}>
+      <VideoPreviewPresentation.Provider
+        value={
+          video
+            ? {
+                expanded: isFullScreenOpen,
+                toggle: isFullScreenOpen ? closeFullScreen : openFullScreen
+              }
+            : null
         }
       >
         <PreviewFileSurface
@@ -770,8 +794,8 @@ const PreviewFilePanel = ({
           workbenchConnected
           {...annotationPort}
         />
-      </section>
-    </OverlayLayerProvider>
+      </VideoPreviewPresentation.Provider>
+    </ExpandablePreviewPanel>
   )
 }
 
@@ -803,7 +827,7 @@ const PreviewToolPanel = ({
 
   const parentLayer = useOverlayLayer()
 
-  usePreviewModalSurface({
+  const onKeyDown = usePreviewModalSurface({
     isOpen: isExpanded,
     onClose: closeExpanded,
     surfaceRef,
@@ -822,6 +846,7 @@ const PreviewToolPanel = ({
       ) : null}
       <section
         ref={surfaceRef}
+        onKeyDown={onKeyDown}
         role={isExpanded ? 'dialog' : 'tabpanel'}
         aria-modal={isExpanded || undefined}
         aria-label={isExpanded ? item.title : undefined}
@@ -1081,7 +1106,7 @@ const PreviewPanelSurface = ({
               )
             }
 
-            return isActivePanel ? (
+            return isActivePanel && item.type === 'file' ? (
               <PreviewFilePanel
                 key={item.id}
                 item={item}

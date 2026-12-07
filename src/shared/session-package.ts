@@ -314,7 +314,8 @@ export const packageOperationRequestSchema = z
       action: z.literal('inspect-attachment-upload'),
       operationId: identity,
       kind: packageResourceKindSchema.or(z.literal('file')),
-      pendingId: z.uuid()
+      pendingId: z.uuid(),
+      matchContentOnly: z.literal(true).optional()
     }),
     z.strictObject({
       action: z.literal('read-attachment-note-page'),
@@ -457,6 +458,7 @@ export const packageInventoryEntrySchema = z
 const packageFeatureSchema = z.enum([
   'attachment',
   'attachment-resources-v1',
+  'attachment-folders-v1',
   'literature',
   'ro-crate',
   'content-dedupe',

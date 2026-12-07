@@ -1,4 +1,4 @@
-import { expect, type TestInfo } from '@playwright/test'
+import { expect, type Locator, type TestInfo } from '@playwright/test'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
@@ -10,7 +10,8 @@ import { readPackageArchive, writePackageArchive } from '../src/main/session-pac
 
 const title = 'Rainfall and river discharge'
 const noteHeading = 'Monitoring stations'
-const dataName = 'station-observations.txt'
+const dataName =
+  'station-observations-repeated-measurements-across-the-floodplain-and-all-downstream-stations.txt'
 const observations = 'Station A: 18 mm rain, 42 cubic metres per second.'
 const sha256 = (bytes: Buffer | string): string => createHash('sha256').update(bytes).digest('hex')
 
@@ -261,13 +262,58 @@ for (const source of ['official', 'team'] as const) {
         await expect(dialog).toHaveCSS('transition-duration', '0.18s')
         await expectTitleAboveBanner()
         const topBar = (await header.boundingBox())!
-        const preview = (await dialog
-          .getByRole('region', { name: 'attachment.md', exact: true })
-          .boundingBox())!
+        const previewPanel = dialog.getByRole('region', { name: 'attachment.md', exact: true })
+        const preview = (await previewPanel.boundingBox())!
         expect(preview.y).toBeGreaterThanOrEqual(topBar.y + topBar.height - 1)
         expect(preview.x + preview.width).toBeLessThanOrEqual(topBar.x + topBar.width + 1)
+        const listResize = dialog.getByRole('separator', { name: 'Resize attachments panel' })
+        await expect(listResize).toBeVisible({ timeout: 3000 })
+        expect(preview.width / topBar.width).toBeCloseTo(0.4, 2)
+        const resize = dialog.getByRole('separator', { name: 'Resize right panel' })
+        await expect(resize).toHaveAttribute('aria-orientation', 'vertical', { timeout: 3000 })
+        await expect(resize).toHaveCSS('cursor', 'grab')
         await shot('03-default-note')
-        await dialog.getByRole('button', { name: dataName, exact: true }).click()
+        const dragHandle = async (locator: Locator, dx: number, dy: number): Promise<void> => {
+          await locator.hover()
+          const handle = (await locator.boundingBox())!
+          const x = handle.x + handle.width / 2
+          const y = handle.y + handle.height / 2
+          await page.mouse.move(x, y)
+          await page.mouse.down()
+          await page.mouse.move(x + dx, y + dy, { steps: 6 })
+          await page.mouse.up()
+        }
+        const attachmentList = dialog.locator(
+          `[id="${await listResize.getAttribute('aria-controls')}"]`
+        )
+        const listHeight = async (): Promise<number> =>
+          attachmentList.evaluate((list) => list.clientHeight)
+        const initialListHeight = await listHeight()
+        await dragHandle(listResize, 0, -48)
+        await expect.poll(listHeight).toBeLessThan(initialListHeight)
+        const reducedListHeight = await listHeight()
+        await listResize.press('ArrowDown')
+        await expect.poll(listHeight).toBeGreaterThan(reducedListHeight)
+        await listResize.press('ArrowDown')
+        await dragHandle(resize, -280, 0)
+        const previewWidth = async (): Promise<number> => (await previewPanel.boundingBox())!.width
+        await expect.poll(previewWidth).toBeGreaterThan(preview.width + 200)
+        const draggedWidth = await previewWidth()
+        await resize.press('ArrowRight')
+        await expect.poll(previewWidth).toBeLessThan(draggedWidth)
+        await expect(note).toBeVisible()
+        const dataRow = dialog.getByRole('button', { name: dataName, exact: true })
+        await expect(dataRow).toHaveAttribute('title', dataName)
+        const dataSize = `${Buffer.byteLength(observations)} B`
+        await expect(dataRow).toHaveAccessibleDescription(dataSize)
+        const fileName = dataRow.getByTestId('file-name-root')
+        await expect(fileName.getByTestId('file-name-ellipsis')).toBeVisible()
+        await expect(fileName.getByTestId('file-name-tail')).toBeVisible()
+        await expect(fileName.getByTestId('file-name-extension')).toHaveText('.txt')
+        expect(
+          (await dataRow.getByText(dataSize, { exact: true }).boundingBox())!.y
+        ).toBeGreaterThan((await fileName.boundingBox())!.y)
+        await dataRow.click()
         await expect(dialog.getByText(observations, { exact: false }).last()).toBeVisible()
         await expect(note).toHaveCount(0)
         expect(await downloads()).toBe(1)
@@ -289,6 +335,17 @@ for (const source of ['official', 'team'] as const) {
         await banner.press('Enter')
         await expect(note).toBeVisible()
         await shot('07-reopened')
+        if (!team) {
+          await page.setViewportSize({ width: 900, height: 850 })
+          await expect(resize).toHaveCount(0)
+          await expect(listResize).toBeVisible()
+          await expect(previewPanel.locator('..')).toHaveCSS('touch-action', 'auto')
+          await expect
+            .poll(
+              async () => (await previewPanel.boundingBox())!.y - (await banner.boundingBox())!.y
+            )
+            .toBeGreaterThan(0)
+        }
         await dialog.getByRole('button', { name: 'Close', exact: true }).first().click()
         await expect(dialog).toHaveCount(0)
         await expect(opener).toBeFocused()

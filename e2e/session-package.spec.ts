@@ -1067,7 +1067,7 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(editor).toHaveValue('Supplemental methods')
   await upload.hover()
   await expect(page.getByRole('tooltip')).toHaveText(
-    'Add supporting files to the research package. Drag in folders to organize files by folder name.'
+    'Upload or drop folders to keep up to four folder levels. Files in deeper folders appear directly in the fourth level.'
   )
   const newCategory = dialog.getByRole('button', { name: 'New category', exact: true })
   const filesPanel = dialog.getByRole('tabpanel', { name: 'Files', exact: true })
@@ -1150,7 +1150,7 @@ test('commits supplemental files and Markdown only after confirming the package 
   await newCategoryInput.press('Escape')
   const category = dialog.getByRole('button', { name: 'Measurements', exact: true })
   await expect(category).toBeVisible()
-  const attachmentPane = upload.locator('../..')
+  const attachmentPane = filesPanel
   const categoryGroup = category.locator('../..')
   const droppedFile = join(dirname(archive), 'dropped.txt')
   await writeFile(droppedFile, 'Dropped attachment')
@@ -1636,7 +1636,7 @@ test('permanently removes a saved attachment as soon as removal is confirmed', a
   ])
 })
 
-test('waits for native folder enumeration and keeps nested files in the highlighted category', async ({
+test('waits for native folder enumeration and preserves four logical attachment folder levels', async ({
   app
 }, testInfo) => {
   const first = await app.completeOnboarding()
@@ -1654,7 +1654,7 @@ test('waits for native folder enumeration and keeps nested files in the highligh
     createdAt: 1,
     updatedAt: 1
   })
-  await app.configureSessionPackageDialogs()
+  const archive = await app.configureSessionPackageDialogs()
   await page.evaluate(
     (identity) => {
       void window.api.sessions.exportPackage(identity)
@@ -1663,22 +1663,68 @@ test('waits for native folder enumeration and keeps nested files in the highligh
   )
   const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
   await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
-  await dialog.locator('input[type=file][multiple]').setInputFiles({
-    name: 'notes.txt',
-    mimeType: 'text/plain',
-    buffer: Buffer.from('notes')
-  })
+  const filesPanel = dialog.getByRole('tabpanel', { name: 'Files', exact: true })
+  const uploadOptions = filesPanel.getByRole('button', { name: 'Upload options', exact: true })
+  const sampleFolder = testInfo.outputPath('sample-folder')
+  await mkdir(sampleFolder, { recursive: true })
+  await writeFile(join(sampleFolder, 'notes.txt'), 'notes')
+  await uploadOptions.press('ArrowDown')
+  const folderOption = page.getByRole('menuitem', { name: 'Upload folder', exact: true })
+  await expect(folderOption).toBeVisible()
+  await expect(folderOption).toHaveCSS('white-space', 'nowrap', { timeout: 3000 })
+  await expect
+    .poll(() => folderOption.evaluate((item) => item.scrollWidth - item.clientWidth))
+    .toBe(0)
+  await expect(page.getByRole('menuitem', { name: 'Upload files', exact: true })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(folderOption).toBeHidden()
+  await expect(uploadOptions).toBeFocused()
+  await uploadOptions.click()
+  const folderChooserPromise = page.waitForEvent('filechooser')
+  await folderOption.click()
+  const folderChooser = await folderChooserPromise
+  expect(await folderChooser.element().getAttribute('webkitdirectory')).toBe('')
+  await folderChooser.setFiles(sampleFolder)
   await expect(dialog.getByText('notes.txt', { exact: true })).toBeVisible()
   await dialog.getByRole('button', { name: 'New category', exact: true }).click()
   await page.getByRole('textbox', { name: 'Category', exact: true }).fill('Measurements')
   await dialog.getByRole('button', { name: 'Confirm', exact: true }).click()
   const category = dialog.getByRole('button', { name: 'Measurements', exact: true })
+  await category.click()
+  const createChild = category
+    .locator('..')
+    .getByRole('button', { name: 'New subcategory', exact: true })
+  await category.hover()
+  await createChild.click()
+  await expect(category).toHaveAttribute('aria-expanded', 'true')
+  const childInput = dialog.getByRole('textbox', { name: 'Category', exact: true })
+  await expect(childInput).toBeFocused()
+  await childInput.fill('nested')
+  await childInput.press('Enter')
+  await expect(dialog.getByRole('button', { name: 'nested', exact: true })).toBeVisible()
+  const childFolder = testInfo.outputPath('nested')
+  const childResults = join(childFolder, 'runs', 'results')
+  await mkdir(childResults, { recursive: true })
+  await writeFile(join(childResults, 'second.txt'), 'second')
+  await category.hover()
+  const categoryUpload = category
+    .locator('..')
+    .getByRole('button', { name: 'Upload to Measurements', exact: true })
+  await categoryUpload.click()
+  await expect(page.getByRole('menuitem', { name: 'Upload files', exact: true })).toBeVisible()
+  const categoryChooserPromise = page.waitForEvent('filechooser')
+  await folderOption.click()
+  await (await categoryChooserPromise).setFiles(childFolder)
+  const resultsRow = dialog.getByRole('button', { name: 'results', exact: true }).locator('../..')
+  await expect(resultsRow.getByText('second.txt', { exact: true })).toBeVisible()
   const save = dialog.getByRole('button', { name: 'Choose save location…' })
   await expect(save).toBeEnabled()
   const folder = testInfo.outputPath('Original folder')
-  await mkdir(join(folder, 'nested'), { recursive: true })
-  await writeFile(join(folder, 'first.txt'), 'first')
-  await writeFile(join(folder, 'nested', 'second.txt'), 'second')
+  const results = join(folder, 'nested', 'runs', 'results')
+  await mkdir(join(results, 'deeper'), { recursive: true })
+  const standalone = testInfo.outputPath('first.txt')
+  await writeFile(standalone, 'first')
+  await writeFile(join(results, 'deeper', 'second.txt'), 'same name, different contents')
   await page.evaluate(() => {
     document.addEventListener(
       'drop',
@@ -1707,7 +1753,7 @@ test('waits for native folder enumeration and keeps nested files in the highligh
   try {
     const box = (await category.boundingBox())!
     const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
-    const data = { items: [], files: [folder], dragOperationsMask: 1 }
+    const data = { items: [], files: [folder, standalone], dragOperationsMask: 1 }
     await cdp.send('Input.dispatchDragEvent', { type: 'dragEnter', ...point, data })
     await cdp.send('Input.dispatchDragEvent', { type: 'dragOver', ...point, data })
     await cdp.send('Input.dispatchDragEvent', { type: 'drop', ...point, data })
@@ -1715,21 +1761,48 @@ test('waits for native folder enumeration and keeps nested files in the highligh
     await expect(save).toBeDisabled()
     await page.evaluate(() => document.dispatchEvent(new Event('release-attachment-enumeration')))
     await expect(save).toBeEnabled()
+    await expect(
+      dialog
+        .getByRole('button', { name: 'results', exact: true })
+        .locator('..')
+        .getByRole('button', { name: 'New subcategory', exact: true })
+    ).toHaveCount(0)
     await save.click()
     await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
     const [group] = await page.evaluate(
       (projectId) => window.api.packageAttachments.list({ projectId }),
       projectId
     )
-    expect(group.index.categories.map(({ name }) => name)).toEqual(['Measurements'])
-    const categoryId = group.index.categories[0].id
+    const byName = new Map(group.index.categories.map((folder) => [folder.name, folder]))
+    expect([...byName.keys()].sort()).toEqual([
+      'Measurements',
+      'nested',
+      'results',
+      'runs',
+      'sample-folder'
+    ])
+    expect(byName.get('nested')?.parentId).toBe(byName.get('Measurements')?.id)
+    expect(byName.get('runs')?.parentId).toBe(byName.get('nested')?.id)
+    expect(byName.get('results')?.parentId).toBe(byName.get('runs')?.id)
     expect(
       group.index.files.map(({ originalName, categoryId }) => [originalName, categoryId]).sort()
     ).toEqual([
-      ['first.txt', categoryId],
-      ['notes.txt', null],
-      ['second.txt', categoryId]
+      ['first.txt', byName.get('Measurements')?.id],
+      ['notes.txt', byName.get('sample-folder')?.id],
+      ['second.txt', byName.get('results')?.id],
+      ['second.txt', byName.get('results')?.id]
     ])
+    const unpacked = testInfo.outputPath('folder-archive')
+    const manifest = await readPackageArchive(archive, unpacked)
+    expect(manifest.requiredFeatures).toContain('attachment-folders-v1')
+    const distinctNames = group.index.files.filter(
+      ({ originalName }) => originalName === 'second.txt'
+    )
+    expect(new Set(distinctNames.map(({ name }) => name)).size).toBe(2)
+    const contents = await Promise.all(
+      distinctNames.map(({ name }) => readFile(join(unpacked, 'attachment', name), 'utf8'))
+    )
+    expect(contents.sort()).toEqual(['same name, different contents', 'second'])
   } finally {
     await cdp.detach()
   }
@@ -1746,6 +1819,10 @@ test('waits for native folder enumeration and keeps nested files in the highligh
   const categoryHeading = banner.getByRole('button', { name: 'Measurements', exact: true })
   const file = banner.getByRole('button', { name: 'first.txt', exact: true })
   const resize = banner.getByRole('separator', { name: 'Resize attachments panel' })
+  const selectedFolder = banner.getByRole('button', { name: 'sample-folder', exact: true })
+  await expect(banner.getByRole('button', { name: 'notes.txt', exact: true })).toBeVisible()
+  await selectedFolder.click()
+  await expect(banner.getByRole('button', { name: 'notes.txt', exact: true })).toBeHidden()
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await expect(categoryHeading).toHaveCSS('font-size', '14px')
   await expect(file).toBeVisible()
@@ -1756,6 +1833,14 @@ test('waits for native folder enumeration and keeps nested files in the highligh
   const categoryPanel = banner.locator(
     `[id="${await categoryHeading.getAttribute('aria-controls')}"]`
   )
+  const fourthLevel = categoryPanel.getByRole('button', { name: 'results', exact: true })
+  const fourthLevelPanel = categoryPanel.locator(
+    `[id="${await fourthLevel.getAttribute('aria-controls')}"]`
+  )
+  await expect(
+    fourthLevelPanel.getByRole('button', { name: 'second.txt', exact: true })
+  ).toHaveCount(2)
+  await expect(categoryPanel.getByRole('button', { name: 'deeper', exact: true })).toHaveCount(0)
   await expect(categoryPanel).toHaveCSS('transition-property', 'grid-template-rows')
   await expect(categoryPanel).toHaveCSS('transition-duration', '0.15s')
   const listHeight = async (
@@ -1929,7 +2014,9 @@ test('keeps attachment tabs and rows visually consistent', async ({ app }) => {
   const skillsTab = tabs.getByRole('tab', { name: 'Skills', exact: true })
   const height = async (control: Locator): Promise<number> =>
     control.evaluate((element) => element.getBoundingClientRect().height)
-  const fileActionHeight = await height(dialog.getByRole('button', { name: 'Upload files' }))
+  const fileActionHeight = await height(
+    dialog.getByRole('button', { name: 'Upload files', exact: true })
+  )
   expect(await height(dialog.getByRole('button', { name: 'New category' }))).toBeCloseTo(
     fileActionHeight
   )
@@ -2800,10 +2887,15 @@ test('shows large export notes literally across link and fence boundaries while 
   await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
   const fileChooserPromise = page.waitForEvent('filechooser')
   await dialog.getByRole('button', { name: 'Upload files', exact: true }).click()
-  await (
-    await fileChooserPromise
-  ).setFiles({ name: 'results.csv', mimeType: 'text/csv', buffer: Buffer.from('value\n42\n') })
-  await expect(dialog.getByText('results.csv', { exact: true })).toBeVisible()
+  const fileChooser = await fileChooserPromise
+  expect(fileChooser.isMultiple()).toBe(true)
+  await fileChooser.setFiles([
+    { name: 'results.csv', mimeType: 'text/csv', buffer: Buffer.from('value\n42\n') },
+    { name: 'appendix.txt', mimeType: 'text/plain', buffer: Buffer.from('Appendix') }
+  ])
+  for (const name of ['results.csv', 'appendix.txt']) {
+    await expect(dialog.getByText(name, { exact: true })).toBeVisible()
+  }
 
   const editor = dialog.getByRole('textbox', { name: 'attachment.md', exact: true })
   const preview = dialog.getByRole('region', { name: 'Preview', exact: true })

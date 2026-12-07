@@ -5,10 +5,25 @@ import {
 } from '../../../shared/package-attachment'
 
 type DropInput = { roots: File[]; entries: (FileSystemEntry | null)[] }
+export type PackageAttachmentFileInput = { file: File; folders?: readonly string[] }
 type DropOutput = {
-  items: { file: File; folder?: string }[]
+  items: PackageAttachmentFileInput[]
   skipped: number
   limitReached?: true
+}
+
+const skipEntry = (name: string): boolean =>
+  name.startsWith('.') || name.toLowerCase() === 'thumbs.db'
+
+export function readPackageAttachmentFolderSelection(files: File[]): DropOutput {
+  if (files.length > PACKAGE_ATTACHMENT_DROP_VISIT_LIMIT)
+    return { items: [], skipped: 0, limitReached: true }
+  const items = files.flatMap((file) => {
+    const path = file.webkitRelativePath.split('/')
+    if (path.slice(1).some(skipEntry)) return []
+    return [{ file, folders: path.slice(0, -1) }]
+  })
+  return { items, skipped: files.length - items.length }
 }
 
 export function capturePackageAttachmentDrop(transfer: DataTransfer): DropInput {
@@ -68,15 +83,12 @@ export async function readPackageAttachmentDrop(
     root: number,
     relative: string,
     depth: number,
-    folder?: string
+    folders: readonly string[] = []
   ): Promise<boolean> => {
     signal.throwIfAborted()
     if (--remaining < 0 || depth > PACKAGE_ATTACHMENT_DROP_DEPTH_LIMIT) return false
     const index = allowedRoots?.get(root)
-    if (
-      folder !== undefined &&
-      (entry.name.startsWith('.') || entry.name.toLowerCase() === 'thumbs.db')
-    ) {
+    if (folders.length && skipEntry(entry.name)) {
       skipped++
     } else if (entry.isFile) {
       if (!allowedRoots || index?.files.has(relative))
@@ -84,7 +96,7 @@ export async function readPackageAttachmentDrop(
           file: await new Promise<File>((ok, fail) =>
             (entry as FileSystemFileEntry).file(ok, fail)
           ),
-          folder
+          ...(folders.length ? { folders } : {})
         })
     } else if (entry.isDirectory) {
       if (!allowedRoots || index?.directories.has(relative)) {
@@ -102,7 +114,7 @@ export async function readPackageAttachmentDrop(
                 root,
                 relative ? `${relative}/${child.name}` : child.name,
                 depth + 1,
-                folder ?? entry.name
+                [...folders, entry.name]
               ))
             )
               return false

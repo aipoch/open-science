@@ -13,6 +13,9 @@ import { useTranslation } from 'react-i18next'
 import { ErrorNotice } from '@/components/error-notice'
 import * as Dialog from '@/components/ui/dialog'
 import { dialogPanelClassName } from '@/components/ui/dialog-chrome'
+import { ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
+import { VerticalResizeHandle } from '@/components/ui/vertical-resize-handle'
+import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { cn } from '@/lib/utils'
 import {
@@ -69,6 +72,8 @@ export function CaseAttachmentDialogContent({
   const { t } = useTranslation()
   const listId = useId()
   const previewTitleId = useId()
+  const wide = useMediaQuery('(min-width: 1024px)')
+  const stackedTouchAction = wide ? undefined : 'touch-auto!'
   const previewRef = useRef<HTMLElement>(null)
   const source = isRemoteWebSurface() ? undefined : requestedSource
   const kind = source?.kind
@@ -188,15 +193,18 @@ export function CaseAttachmentDialogContent({
       >
         {header}
       </div>
-      <div
-        className={cn(
-          'min-h-0 flex-1',
-          expanded
-            ? 'grid grid-rows-[minmax(0,2fr)_minmax(0,3fr)] lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:grid-rows-1'
-            : 'flex'
-        )}
+      <ResizablePanelGroup
+        orientation={wide || !expanded ? 'horizontal' : 'vertical'}
+        disabled={!expanded || !wide}
+        resizeTargetMinimumSize={{ coarse: 20, fine: 20 }}
+        className={cn('min-h-0 flex-1', stackedTouchAction)}
+        style={{ height: 'auto' }}
       >
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
+        <ResizablePanel
+          defaultSize={wide ? '60%' : '40%'}
+          minSize={wide ? '25%' : undefined}
+          className={cn('flex min-h-0 flex-col', stackedTouchAction)}
+        >
           {source && (
             <PackageAttachmentBannerView
               index={index}
@@ -216,103 +224,117 @@ export function CaseAttachmentDialogContent({
             />
           )}
           {children}
-        </div>
+        </ResizablePanel>
+        {expanded && wide && <VerticalResizeHandle aria-label={t('Resize right panel')} />}
         {expanded && (
-          <section
-            ref={previewRef}
-            tabIndex={-1}
-            aria-labelledby={previewTitleId}
-            className="flex min-h-0 min-w-0 flex-col overflow-hidden border-t border-border focus-visible:keyboard-focus focus-visible:-outline-offset-2 lg:border-s lg:border-t-0"
+          <ResizablePanel
+            defaultSize={wide ? '40%' : '60%'}
+            minSize={wide ? '25%' : undefined}
+            className={stackedTouchAction}
+            style={{ overflow: 'hidden' }}
           >
-            <h3
-              id={previewTitleId}
-              className="shrink-0 truncate border-b border-border px-4 py-2.5 text-sm font-semibold"
-            >
-              {selectedResource?.name ??
-                selectedFile?.resource?.name ??
-                fileItem?.name ??
-                t('File preview')}
-            </h3>
-            <div className="min-h-0 flex-1 overflow-auto">
-              {load?.status === 'loading' ? (
-                <div className="space-y-2 p-4 text-sm text-muted-foreground">
-                  <div className="flex items-center gap-2" role="status">
-                    <LoaderCircle className="size-4 motion-safe:animate-spin" aria-hidden="true" />
-                    {t('Loading attachments…')}
-                  </div>
-                  {progress && (
-                    <progress
-                      aria-label={t('Loading attachments…')}
-                      className="w-full accent-primary"
-                      value={Math.min(progress.completedBytes, progress.totalBytes)}
-                      max={progress.totalBytes}
-                    />
-                  )}
-                </div>
-              ) : load?.status === 'error' ? (
-                <div className="p-4">
-                  <ErrorNotice
-                    inline
-                    description={t('Could not load case attachments.')}
-                    primaryButton={{
-                      label: t('Try again'),
-                      onClick: () => {
-                        previewRef.current?.focus({ preventScroll: true })
-                        start()
-                      }
-                    }}
-                  />
-                </div>
-              ) : fileItem ? (
-                <Suspense
-                  fallback={
-                    <div role="status" className="p-4 text-sm text-muted-foreground">
-                      {t('Preparing preview')}
-                    </div>
-                  }
-                >
-                  <PreviewFileContent
-                    item={fileItem}
-                    onOpenPackageNoteLink={openNoteLink}
-                    onRetry={async () => {
-                      if (!requestId) return
-                      const current = await window.api.caseAttachments
-                        .progress({ requestId })
-                        .catch(() => null)
-                      // A live lease can retry the file in place. An expired one needs a fresh package.
-                      if (!current) {
-                        const replacement = crypto.randomUUID()
-                        setRequest((state) =>
-                          state?.requestId === requestId &&
-                          state.load.status === 'ready' &&
-                          state.load.selection === selection
-                            ? {
-                                requestId: replacement,
-                                scope,
-                                restoreFileId: selectedFile?.id,
-                                load: { status: 'loading' }
-                              }
-                            : state
-                        )
-                      }
-                    }}
-                  />
-                </Suspense>
-              ) : (
-                <p className="p-4 text-sm text-muted-foreground">
-                  {selectedResource
-                    ? t(
-                        'This resource is referenced by the case and has no packaged file to preview.'
-                      )
-                    : index?.files.length || index?.resourceReferences?.length
-                      ? t('Select an attachment to preview.')
-                      : t('This case has no attachments.')}
-                </p>
+            <section
+              ref={previewRef}
+              tabIndex={-1}
+              aria-labelledby={previewTitleId}
+              className={cn(
+                'flex h-full min-h-0 min-w-0 flex-col overflow-hidden focus-visible:keyboard-focus focus-visible:-outline-offset-2',
+                !wide && 'border-t border-border'
               )}
-            </div>
-          </section>
+            >
+              <h3
+                id={previewTitleId}
+                className="shrink-0 truncate border-b border-border px-4 py-2.5 text-sm font-semibold"
+              >
+                {selectedResource?.name ??
+                  selectedFile?.resource?.name ??
+                  fileItem?.name ??
+                  t('File preview')}
+              </h3>
+              <div className="min-h-0 flex-1 overflow-auto">
+                {load?.status === 'loading' ? (
+                  <div className="space-y-2 p-4 text-sm text-muted-foreground">
+                    <div className="flex items-center gap-2" role="status">
+                      <LoaderCircle
+                        className="size-4 motion-safe:animate-spin"
+                        aria-hidden="true"
+                      />
+                      {t('Loading attachments…')}
+                    </div>
+                    {progress && (
+                      <progress
+                        aria-label={t('Loading attachments…')}
+                        className="w-full accent-primary"
+                        value={Math.min(progress.completedBytes, progress.totalBytes)}
+                        max={progress.totalBytes}
+                      />
+                    )}
+                  </div>
+                ) : load?.status === 'error' ? (
+                  <div className="p-4">
+                    <ErrorNotice
+                      inline
+                      description={t('Could not load case attachments.')}
+                      primaryButton={{
+                        label: t('Try again'),
+                        onClick: () => {
+                          previewRef.current?.focus({ preventScroll: true })
+                          start()
+                        }
+                      }}
+                    />
+                  </div>
+                ) : fileItem ? (
+                  <Suspense
+                    fallback={
+                      <div role="status" className="p-4 text-sm text-muted-foreground">
+                        {t('Preparing preview')}
+                      </div>
+                    }
+                  >
+                    <PreviewFileContent
+                      item={fileItem}
+                      onOpenPackageNoteLink={openNoteLink}
+                      onRetry={async () => {
+                        if (!requestId) return
+                        const current = await window.api.caseAttachments
+                          .progress({ requestId })
+                          .catch(() => null)
+                        // A live lease can retry the file in place. An expired one needs a fresh package.
+                        if (!current) {
+                          const replacement = crypto.randomUUID()
+                          setRequest((state) =>
+                            state?.requestId === requestId &&
+                            state.load.status === 'ready' &&
+                            state.load.selection === selection
+                              ? {
+                                  requestId: replacement,
+                                  scope,
+                                  restoreFileId: selectedFile?.id,
+                                  load: { status: 'loading' }
+                                }
+                              : state
+                          )
+                        }
+                      }}
+                    />
+                  </Suspense>
+                ) : (
+                  <p className="p-4 text-sm text-muted-foreground">
+                    {selectedResource
+                      ? t(
+                          'This resource is referenced by the case and has no packaged file to preview.'
+                        )
+                      : index?.files.length || index?.resourceReferences?.length
+                        ? t('Select an attachment to preview.')
+                        : t('This case has no attachments.')}
+                  </p>
+                )}
+              </div>
+            </section>
+          </ResizablePanel>
         )}
-      </div>
+      </ResizablePanelGroup>
       {footer}
     </Dialog.Content>
   )

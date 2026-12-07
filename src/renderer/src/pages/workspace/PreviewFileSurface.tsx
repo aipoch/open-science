@@ -1968,7 +1968,11 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
               <PreviewFileHeader
                 item={actionItem}
                 onClose={closePreview}
-                onOpenFullScreen={onOpenFullScreen}
+                onOpenFullScreen={
+                  workbenchConnected && contentItem.format === 'video'
+                    ? undefined
+                    : onOpenFullScreen
+                }
                 onReload={() => setReloadToken((token) => token + 1)}
                 pdfContextAction={visiblePdfContextAction}
                 saveAsArtifactState={saveAsArtifactState}
@@ -2233,7 +2237,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                 <div
                   data-testid="preview-file-content-surface"
                   data-preview-action-menu-content
-                  className={`${provenanceFocused ? 'hidden' : 'block'} h-full min-h-0 min-w-0 flex-1 overflow-y-auto bg-bg-000`}
+                  className={`${provenanceFocused ? 'hidden' : 'block'} h-full min-h-0 min-w-0 flex-1 bg-bg-000 ${contentItem.format === 'video' ? 'overflow-hidden' : 'overflow-y-auto'}`}
                 >
                   {mode === 'edit' ? (
                     <div className="flex size-full min-h-0 flex-col">

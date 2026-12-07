@@ -15,6 +15,8 @@ import {
   type PackageAttachmentIndex,
   type PackageResource
 } from '../../../../shared/package-attachment'
+import { formatPackageBytes } from '../../../../shared/session-package'
+import { ExtensionPreservingFileName } from './ExtensionPreservingFileName'
 import { FileTypeIcon } from './file-type-icon'
 import {
   openPackageAttachment,
@@ -55,7 +57,7 @@ function AttachmentGroup({
   const [expanded, setExpanded] = useState(true)
   const Heading = layout === 'directory' ? 'h4' : 'h3'
   return (
-    <li className={layout === 'directory' ? undefined : 'rounded-lg bg-primary/8'}>
+    <li className={layout === 'directory' ? 'col-span-full min-w-0' : 'rounded-lg bg-primary/8'}>
       <Heading>
         <button
           type="button"
@@ -93,26 +95,43 @@ function AttachmentGroup({
 
 function AttachmentRow({
   name,
+  size,
   icon,
   onOpen,
   selected
 }: {
   name: string
+  size?: number
   icon: React.ReactNode
   onOpen: () => void
   selected?: boolean
 }): React.JSX.Element {
+  const sizeId = useId()
   return (
     <li className="min-w-0">
       <button
         type="button"
         title={name}
+        aria-label={name}
+        aria-describedby={size === undefined ? undefined : sizeId}
         aria-current={selected || undefined}
-        className="flex min-h-9 w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2.5 text-start text-xs text-text-000 hover:bg-primary/10 aria-[current=true]:bg-primary/15 focus-visible:keyboard-focus focus-visible:-outline-offset-2 [@media(pointer:coarse)]:min-h-11"
+        className="flex min-h-9 w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1 text-start text-xs text-text-000 hover:bg-primary/10 aria-[current=true]:bg-primary/15 focus-visible:keyboard-focus focus-visible:-outline-offset-2 [@media(pointer:coarse)]:min-h-11"
         onClick={onOpen}
       >
         {icon}
-        <span className="min-w-0 truncate">{name}</span>
+        {size === undefined ? (
+          <span className="min-w-0 truncate">{name}</span>
+        ) : (
+          <span className="flex min-w-0 flex-1 flex-col">
+            <ExtensionPreservingFileName name={name} keepEnding className="leading-4" />
+            <span
+              id={sizeId}
+              className="truncate text-[11px] leading-tight text-text-300 tabular-nums"
+            >
+              {formatPackageBytes(size)}
+            </span>
+          </span>
+        )}
       </button>
     </li>
   )
@@ -131,14 +150,94 @@ export function PackageAttachmentBanner({
   const listRef = useRef<HTMLDivElement>(null)
   const openRequest = useRef(0)
   const [unavailableReference, setUnavailableReference] = useState<string>()
-  const sessionKey = JSON.stringify([projectId, sessionId])
+  const { groups } = usePackageAttachments(projectId)
+  const group = groups.find((candidate) => candidate.index.sessionId === sessionId)
+  if (!group || (!group.index.files.length && !group.index.resourceReferences?.length)) return null
+
+  const openReference = async (resource: PackageResource): Promise<void> => {
+    const request = ++openRequest.current
+    const list = listRef.current
+    setUnavailableReference(undefined)
+    const intent = await resolvePackageResourceIntent(resource)
+    if (listRef.current !== list || openRequest.current !== request) return
+    if (!intent) {
+      setUnavailableReference(resource.name)
+      return
+    }
+    usePreviewWorkbenchStore
+      .getState()
+      .upsertAndActivateItem(createProjectMarketplacePreviewItem(intent))
+  }
+
+  return (
+    <PackageAttachmentBannerView
+      index={group.index}
+      expanded={expanded}
+      listId={listId}
+      listRef={listRef}
+      rememberHeightFor={JSON.stringify([projectId, sessionId])}
+      onToggle={() => setExpanded((value) => !value)}
+      onOpenFile={(file) => {
+        openRequest.current += 1
+        setUnavailableReference(undefined)
+        openPackageAttachment(group, file)
+      }}
+      onOpenReference={(resource) => void openReference(resource)}
+      listNotice={
+        unavailableReference && (
+          <ErrorNotice
+            className="mb-2"
+            title={t('Unavailable')}
+            description={unavailableReference}
+            dismissButton={{
+              label: t('Dismiss error'),
+              onClick: () => setUnavailableReference(undefined)
+            }}
+          />
+        )
+      }
+    />
+  )
+}
+
+type AttachmentFile = PackageAttachmentIndex['files'][number]
+
+export function PackageAttachmentBannerView({
+  index,
+  expanded,
+  listId,
+  listRef: externalListRef,
+  rememberHeightFor,
+  onToggle,
+  onOpenFile,
+  onOpenReference,
+  selectedKey,
+  listNotice,
+  className
+}: {
+  index?: PackageAttachmentIndex | null
+  expanded: boolean
+  listId: string
+  listRef?: React.RefObject<HTMLDivElement | null>
+  rememberHeightFor?: string
+  onToggle: (event: React.MouseEvent<HTMLButtonElement>) => void
+  onOpenFile: (file: AttachmentFile) => void
+  onOpenReference: (resource: PackageResource) => void
+  selectedKey?: string
+  listNotice?: React.ReactNode
+  className?: string
+}): React.JSX.Element {
+  const { t } = useTranslation()
+  const countId = useId()
+  const internalListRef = useRef<HTMLDivElement>(null)
+  const listRef = externalListRef ?? internalListRef
   const [sizing, setSizing] = useState<ListSizing | undefined>(() => {
-    const rememberedHeight = rememberedListHeights.get(sessionKey)
+    if (rememberHeightFor === undefined) return undefined
+    const rememberedHeight = rememberedListHeights.get(rememberHeightFor)
     return typeof rememberedHeight === 'number' ? { height: rememberedHeight } : rememberedHeight
   })
   const [listSize, setListSize] = useState({ height: 0, contentHeight: 0, max: 0 })
-  const { groups } = usePackageAttachments(projectId)
-  const group = groups.find((candidate) => candidate.index.sessionId === sessionId)
+
   useLayoutEffect(() => {
     const list = listRef.current
     if (!list || !expanded) return
@@ -161,16 +260,15 @@ export function PackageAttachmentBanner({
       observer?.disconnect()
       window.removeEventListener('resize', measure)
     }
-  }, [expanded, group])
+  }, [expanded, index, listRef])
 
   useLayoutEffect(() => {
-    const list = listRef.current
-    if (!expanded || !sizing || !list || !listSize.height) return
+    if (!expanded || !sizing || !listSize.height || rememberHeightFor === undefined) return
     rememberedListHeights.set(
-      sessionKey,
-      sizing === 'fit' ? sizing : 'height' in sizing ? sizing.height : list.clientHeight
+      rememberHeightFor,
+      sizing === 'fit' ? sizing : 'height' in sizing ? sizing.height : listSize.height
     )
-  }, [expanded, listSize.height, sessionKey, sizing])
+  }, [expanded, listSize.height, rememberHeightFor, sizing])
 
   const resizeList = (height: number): void => {
     const list = listRef.current
@@ -198,101 +296,6 @@ export function PackageAttachmentBanner({
             Math.max(MIN_LIST_HEIGHT, listSize.contentHeight - sizing.clippedHeight)
           )
         : sizing?.height
-  if (!group || (!group.index.files.length && !group.index.resourceReferences?.length)) return null
-
-  const openReference = async (resource: PackageResource): Promise<void> => {
-    const request = ++openRequest.current
-    const list = listRef.current
-    setUnavailableReference(undefined)
-    const intent = await resolvePackageResourceIntent(resource)
-    if (listRef.current !== list || openRequest.current !== request) return
-    if (!intent) {
-      setUnavailableReference(resource.name)
-      return
-    }
-    usePreviewWorkbenchStore
-      .getState()
-      .upsertAndActivateItem(createProjectMarketplacePreviewItem(intent))
-  }
-
-  return (
-    <PackageAttachmentBannerView
-      index={group.index}
-      expanded={expanded}
-      listId={listId}
-      onToggle={() => setExpanded((value) => !value)}
-      onToggleGroup={syncClippedHeight}
-      onOpenFile={(file) => {
-        openRequest.current += 1
-        setUnavailableReference(undefined)
-        openPackageAttachment(group, file)
-      }}
-      onOpenReference={(resource) => void openReference(resource)}
-      listProps={{
-        ref: listRef,
-        style: heightLimit === undefined ? undefined : { maxHeight: `min(${heightLimit}px, 60dvh)` }
-      }}
-      listNotice={
-        unavailableReference && (
-          <ErrorNotice
-            className="mb-2"
-            title={t('Unavailable')}
-            description={unavailableReference}
-            dismissButton={{
-              label: t('Dismiss error'),
-              onClick: () => setUnavailableReference(undefined)
-            }}
-          />
-        )
-      }
-      listFooter={
-        listSize.max > MIN_LIST_HEIGHT ? (
-          <PackageAttachmentResizeHandle
-            controls={listId}
-            min={Math.min(MIN_LIST_HEIGHT, listSize.height)}
-            max={listSize.max}
-            height={listSize.height}
-            step={LIST_RESIZE_STEP}
-            getHeight={() => listRef.current?.clientHeight ?? listSize.height}
-            onResize={resizeList}
-          />
-        ) : undefined
-      }
-    />
-  )
-}
-
-type AttachmentFile = PackageAttachmentIndex['files'][number]
-
-export function PackageAttachmentBannerView({
-  index,
-  expanded,
-  listId,
-  onToggle,
-  onToggleGroup,
-  onOpenFile,
-  onOpenReference,
-  selectedKey,
-  listProps,
-  listNotice,
-  listFooter,
-  className
-}: {
-  index?: PackageAttachmentIndex | null
-  expanded: boolean
-  listId: string
-  onToggle: (event: React.MouseEvent<HTMLButtonElement>) => void
-  onToggleGroup?: () => void
-  onOpenFile: (file: AttachmentFile) => void
-  onOpenReference: (resource: PackageResource) => void
-  selectedKey?: string
-  listProps?: Pick<React.ComponentPropsWithRef<'div'>, 'ref' | 'style'>
-  listNotice?: React.ReactNode
-  listFooter?: React.ReactNode
-  className?: string
-}): React.JSX.Element {
-  const { t } = useTranslation()
-  const countId = useId()
   const files = index?.files.filter((file) => !file.resource) ?? []
   const note = files.find((file) => file.name === 'attachment.md')
   const resourceFiles = index?.files.filter((file) => file.resource) ?? []
@@ -310,6 +313,7 @@ export function PackageAttachmentBannerView({
     <AttachmentRow
       key={file.id}
       name={file.resource?.name ?? file.originalName}
+      size={file.size}
       icon={
         <FileTypeIcon
           name={file.name}
@@ -321,6 +325,25 @@ export function PackageAttachmentBannerView({
       onOpen={() => onOpenFile(file)}
     />
   )
+  const renderDirectories = (parentId?: string): React.JSX.Element[] =>
+    (index?.categories ?? []).flatMap((category) => {
+      if (category.parentId !== parentId) return []
+      const children = renderDirectories(category.id)
+      const categoryFiles = files.filter((file) => file !== note && file.categoryId === category.id)
+      if (!children.length && !categoryFiles.length) return []
+      return [
+        <AttachmentGroup
+          key={category.id}
+          name={category.name}
+          icon={<Folder className="size-4 shrink-0" aria-hidden="true" />}
+          layout="directory"
+          onToggle={syncClippedHeight}
+        >
+          {children}
+          {categoryFiles.map(renderFile)}
+        </AttachmentGroup>
+      ]
+    })
 
   return (
     <section
@@ -369,7 +392,10 @@ export function PackageAttachmentBannerView({
         <div
           id={listId}
           hidden={!expanded || (!files.length && !resourceCount)}
-          {...listProps}
+          ref={listRef}
+          style={
+            heightLimit === undefined ? undefined : { maxHeight: `min(${heightLimit}px, 60dvh)` }
+          }
           className="max-h-[min(12rem,30dvh)] overflow-y-auto overscroll-contain px-2 pb-2"
         >
           <p className="px-2.5 pb-2 text-xs leading-5 text-muted-foreground">
@@ -383,25 +409,9 @@ export function PackageAttachmentBannerView({
                 name={t('Files')}
                 icon={<Files className="size-4 shrink-0" aria-hidden="true" />}
                 layout="files"
-                onToggle={onToggleGroup}
+                onToggle={syncClippedHeight}
               >
-                {index?.categories.map(({ id, name }) => {
-                  const categoryFiles = files.filter(
-                    (file) => file !== note && file.categoryId === id
-                  )
-                  if (!categoryFiles.length) return null
-                  return (
-                    <AttachmentGroup
-                      key={id}
-                      name={name}
-                      icon={<Folder className="size-4 shrink-0" aria-hidden="true" />}
-                      layout="directory"
-                      onToggle={onToggleGroup}
-                    >
-                      {categoryFiles.map((file) => renderFile(file))}
-                    </AttachmentGroup>
-                  )
-                })}
+                {renderDirectories()}
                 {uncategorized.length > 0 && (
                   <li>
                     <ul className={attachmentGrid}>
@@ -420,7 +430,7 @@ export function PackageAttachmentBannerView({
                   key={kind}
                   name={name}
                   icon={<Icon className="size-4 shrink-0" aria-hidden="true" />}
-                  onToggle={onToggleGroup}
+                  onToggle={syncClippedHeight}
                 >
                   {packaged.map((file) => renderFile(file))}
                   {linked.map((resource) => (
@@ -442,7 +452,17 @@ export function PackageAttachmentBannerView({
             })}
           </ul>
         </div>
-        {expanded && listFooter}
+        {expanded && listSize.max > MIN_LIST_HEIGHT && (
+          <PackageAttachmentResizeHandle
+            controls={listId}
+            min={Math.min(MIN_LIST_HEIGHT, listSize.height)}
+            max={listSize.max}
+            height={listSize.height}
+            step={LIST_RESIZE_STEP}
+            getHeight={() => listRef.current?.clientHeight ?? listSize.height}
+            onResize={resizeList}
+          />
+        )}
       </div>
     </section>
   )
