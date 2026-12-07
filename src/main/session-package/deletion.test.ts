@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { createProjectDbClient } from '../projects/prisma-client'
 import * as fs from 'node:fs/promises'
 import { sha256 } from '../artifacts/provenance-canonical'
+import type { NotebookEnvironmentManifest } from '../../shared/notebook'
 import { createUploadVersionReference } from '../../shared/uploads'
 import {
   createLinearConversationGraph,
@@ -17,6 +18,8 @@ import {
   createArtifactVersionRequest
 } from '../artifacts/provenance-test-fixtures'
 import { createPngInlineSource } from '../artifacts/artifact-test-fixtures'
+import { createRootNotebookLane } from '../notebook/lane-identity'
+import { NotebookRunRepository } from '../notebook/repository'
 import { ReviewRepository } from '../reviewer/repository'
 import { SessionRepository } from '../session-persistence/repository'
 import {
@@ -45,6 +48,38 @@ afterEach(async () => {
   vi.restoreAllMocks()
   await Promise.all(fixtures.splice(0).map((fixture) => fixture.dispose()))
 })
+
+const createDeletionCoordinator = (
+  sessions: SessionRepository,
+  fixture: Awaited<ReturnType<typeof createProvenanceTestFixture>>,
+  service: SessionPackageService
+): SessionPersistenceCoordinator =>
+  new SessionPersistenceCoordinator(
+    sessions,
+    new ManagedFileIndexRepository(
+      async () => fixture.client,
+      fixture.storageRoot,
+      new ManagedFileVersionService({
+        storageRoot: fixture.storageRoot,
+        getClient: async () => fixture.client
+      }),
+      new UploadRepository(fixture.storageRoot, { getClient: async () => fixture.client })
+    ),
+    undefined,
+    new ProvenanceMessageSnapshotRepository({
+      storageRoot: fixture.storageRoot,
+      getClient: async () => fixture.client
+    }),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    (session) => service.prepareSessionDeletion(session)
+  )
 
 const importedFixture = async (
   withUpload = false,
@@ -197,32 +232,7 @@ const importedFixture = async (
     {},
     new SessionProjectionRepository(async () => target.client)
   )
-  const coordinator = new SessionPersistenceCoordinator(
-    sessions,
-    new ManagedFileIndexRepository(
-      async () => target.client,
-      target.storageRoot,
-      new ManagedFileVersionService({
-        storageRoot: target.storageRoot,
-        getClient: async () => target.client
-      }),
-      new UploadRepository(target.storageRoot, { getClient: async () => target.client })
-    ),
-    undefined,
-    new ProvenanceMessageSnapshotRepository({
-      storageRoot: target.storageRoot,
-      getClient: async () => target.client
-    }),
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    (session) => service.prepareSessionDeletion(session)
-  )
+  const coordinator = createDeletionCoordinator(sessions, target, service)
   const content = join(
     target.storageRoot,
     'notebooks',
@@ -865,4 +875,112 @@ it('keeps a fork usable after source deletion and preserves evidence when cleanu
   expect(await readFile(childContent, 'utf8')).toBe('Research result')
   expect(await target.client.project.findUnique({ where: { id: child.projectId } })).not.toBeNull()
   await service.close()
+})
+
+it('keeps the source Notebook environment manifest readable after deleting its fork and restarting', async () => {
+  const fixture = await createProvenanceTestFixture()
+  fixtures.push(fixture)
+  const { storageRoot, notebookRepository } = fixture
+  initDataRoot(storageRoot)
+  const getClient = async (): Promise<typeof fixture.client> => fixture.client
+  const source = { projectId: 'project', sessionId: 'source' }
+  await fixture.client.project.create({ data: { id: source.projectId, name: 'Research' } })
+  const sessions = new SessionRepository(
+    storageRoot,
+    {},
+    new SessionProjectionRepository(getClient)
+  )
+  await sessions.saveSession({
+    id: source.sessionId,
+    projectId: source.projectId,
+    title: 'Notebook evidence',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 2
+  })
+  const lane = createRootNotebookLane(source.projectId, source.sessionId, 'root-frame-source')
+  await notebookRepository.loadOrCreate({ ...source, lane, workspaceCwd: storageRoot })
+  const manifest: NotebookEnvironmentManifest = {
+    schemaVersion: 1,
+    captureKind: 'completed-run',
+    capturedAt: '2026-09-02T00:00:00.000Z',
+    installedInventory: {
+      capturedAt: '2026-09-02T00:00:00.000Z',
+      source: 'full-scan',
+      validation: 'full-scan'
+    },
+    kernelKind: 'python',
+    environmentName: 'default-python',
+    runtimeSource: 'managed',
+    inventorySources: ['kernel-native'],
+    packages: [],
+    complete: true,
+    captureStatus: 'complete'
+  }
+  const checksum = sha256(`${JSON.stringify(manifest, null, 2)}\n`)
+  const runId = 'environment-run'
+  await notebookRepository.appendRun({
+    ...source,
+    lane,
+    run: {
+      runId,
+      cellId: 'cell',
+      source: 'user',
+      kernelKind: 'python',
+      status: 'completed',
+      startedAt: 1,
+      endedAt: 2,
+      script: 'print(1)',
+      text: { stdout: '1', stderr: '', traceback: '', plain: [] },
+      outputs: [],
+      workingFiles: [],
+      environmentCapture: { state: 'available', manifestChecksum: checksum },
+      environmentManifestChecksum: checksum,
+      environmentManifest: manifest
+    }
+  })
+
+  const service = new SessionPackageService({ storageRoot, getClient })
+  try {
+    const fork = await service.fork(source)
+    const manifestKey = `runtime/provenance/environment-manifests/${checksum}.json`
+    expect((await service.readOrigin(fork)).files).toContainEqual(
+      expect.objectContaining({ sourceStorageKey: manifestKey, localStorageKey: manifestKey })
+    )
+    const coordinator = createDeletionCoordinator(sessions, fixture, service)
+    await expect(coordinator.deleteSession(fork.projectId, fork.sessionId)).resolves.toBeUndefined()
+    expect(await sessions.loadSession(fork.projectId, fork.sessionId)).toBeUndefined()
+    await service.close()
+
+    const restarted = new SessionPackageService({ storageRoot, getClient })
+    try {
+      await restarted.recover({ collectDeletedPackages: true })
+      const restartedSessions = new SessionRepository(
+        storageRoot,
+        {},
+        new SessionProjectionRepository(getClient)
+      )
+      expect(
+        await restartedSessions.loadSessionWithDiagnostics(fork.projectId, fork.sessionId)
+      ).toMatchObject({ status: 'missing' })
+      expect(await restartedSessions.loadSession(source.projectId, source.sessionId)).toMatchObject(
+        {
+          id: source.sessionId
+        }
+      )
+      const notebook = new NotebookRunRepository(storageRoot)
+      const runs = await notebook.readSessionRuns(source.projectId, source.sessionId, {
+        includeEnvironmentManifests: true
+      })
+      expect(runs).toMatchObject([
+        { runId, environmentManifestChecksum: checksum, environmentManifest: manifest }
+      ])
+    } finally {
+      await restarted.close()
+    }
+  } finally {
+    await service.close()
+  }
 })
