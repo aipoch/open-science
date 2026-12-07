@@ -888,19 +888,24 @@ function resultRuntimeValues(result: WebResult): (string | undefined)[] {
   ]
 }
 
-export function containsWebRuntimeData(value: unknown, web = false, depth = 0): boolean {
+export function containsWebRuntimeData(
+  value: unknown,
+  web = false,
+  depth = 0,
+  parentKey?: string
+): boolean {
   if (depth > 80) throw new WebEvidencePolicyError()
   if (typeof value === 'string') {
     if (!/^[\s]*[[{]/.test(value)) return false
     try {
-      return containsWebRuntimeData(JSON.parse(value), web, depth + 1)
+      return containsWebRuntimeData(JSON.parse(value), web, depth + 1, parentKey)
     } catch (error) {
       if (!(error instanceof SyntaxError)) throw error
       return web && /"(?:cursor|next_cursor|handle|model_service_id)"\s*:/.test(value)
     }
   }
   if (Array.isArray(value))
-    return value.some((entry) => containsWebRuntimeData(entry, web, depth + 1))
+    return value.some((entry) => containsWebRuntimeData(entry, web, depth + 1, parentKey))
   if (!record(value)) return false
   const webResult =
     typeof value.schema === 'string' && /^open-science\.web\.v[123]$/.test(value.schema)
@@ -910,16 +915,15 @@ export function containsWebRuntimeData(value: unknown, web = false, depth = 0): 
     if (parsed) return resultRuntimeValues(parsed).some(Boolean)
   }
   const webRecord = web || webResult || knownActivity(value as unknown as PersistedToolActivity)
-  return Object.entries(value).some(
-    ([key, entry]) =>
-      (webRecord &&
-        ['cursor', 'next_cursor', 'handle', 'model_service_id'].includes(key) &&
-        typeof entry === 'string' &&
-        entry.length > 0) ||
-      // A Web request can search for literal JSON syntax, including the names of runtime fields.
-      (!(webRecord && key === 'query' && typeof entry === 'string') &&
-        containsWebRuntimeData(entry, webRecord, depth + 1))
-  )
+  return Object.entries(value).some(([key, entry]) => {
+    if (webRecord && typeof entry === 'string') {
+      // Queries and fetched text are research content even in a partial or older receipt.
+      // Other text fields can wrap a serialized tool result and still need inspection.
+      if (key === 'query' || (parentKey === 'document' && key === 'text')) return false
+      if (['cursor', 'next_cursor', 'handle', 'model_service_id'].includes(key)) return !!entry
+    }
+    return containsWebRuntimeData(entry, webRecord, depth + 1, key)
+  })
 }
 
 export function assertWebDerivedTextSafe(value: string, plan: WebEvidenceProjectionPlan): void {

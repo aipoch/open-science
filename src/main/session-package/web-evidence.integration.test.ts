@@ -574,9 +574,32 @@ it('blocks required derived checkpoint bytes without weakening scientific hashes
   const directory = join(source.storageRoot, 'notebooks', 'project-1', 'session-1', 'data')
   await mkdir(directory, { recursive: true })
   const checkpoint = join(directory, 'checkpoint.json')
-  const bytes = JSON.stringify({ checkpoint: { receipt: result() } })
-  await writeFile(checkpoint, bytes)
   const exporter = service(source)
+  // Older activity snapshots can contain only the displayed part of a Web result.
+  const body = JSON.stringify({
+    cursor: 'cell',
+    handle: 'author',
+    model_service_id: 'paper-example'
+  })
+  const receipt = { schema: 'open-science.web.v1', document: { text: body } }
+  const publicBytes = JSON.stringify({ checkpoint: { receipt } })
+  await writeFile(checkpoint, publicBytes)
+  const archive = join(source.storageRoot, 'public-checkpoint.science')
+  await exporter.exportTo(
+    { projectId: 'project-1', sessionId: 'session-1' },
+    archive,
+    packageExport
+  )
+  const extracted = join(source.storageRoot, 'public-checkpoint')
+  const { manifest } = await unpack(archive, extracted)
+  const entry = manifest.inventory.find((item) => item.storageKey?.endsWith('/checkpoint.json'))!
+  expect(await readFile(join(extracted, entry.path), 'utf8')).toBe(publicBytes)
+  const bytes = JSON.stringify({
+    checkpoint: {
+      receipt: { ...receipt, document: { text: body, next_cursor: 'independent-runtime-token' } }
+    }
+  })
+  await writeFile(checkpoint, bytes)
   await expect(
     exporter.exportTo(
       { projectId: 'project-1', sessionId: 'session-1' },
