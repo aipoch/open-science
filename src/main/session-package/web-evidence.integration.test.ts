@@ -324,11 +324,13 @@ it('reapplies current policy when forwarding and cannot bypass unknown policy wi
   expect(bytes).not.toContain('sender-private-cursor')
 })
 
-it('keeps incomplete host Web records fail-closed while retaining legacy external details', async () => {
+it('retains the public request of an unlinked Web activity and preserves external tool details', async () => {
   const source = await fixture()
   const input = session()
-  for (const item of [...input.activities!, ...input.conversationGraph!.activities])
+  for (const item of [...input.activities!, ...input.conversationGraph!.activities]) {
     item.executionInvocationId = undefined
+    item.rawInput = { url: snapshot.originalUrl, cursor: 'sender-private-cursor' }
+  }
   const external: PersistedToolActivity = {
     ...activity(),
     id: 'external-tool',
@@ -353,7 +355,7 @@ it('keeps incomplete host Web records fail-closed while retaining legacy externa
   )
   const exported = await unpack(archive, join(source.storageRoot, 'incomplete'))
   const host = exported.session.conversationGraph!.activities.find((item) => item.appOwned)!
-  expect(host.rawInput).toBeUndefined()
+  expect(host.rawInput).toEqual({ url: snapshot.originalUrl })
   expect(host.rawOutput).toBeUndefined()
   expect(host.toolContent).toBeUndefined()
   expect(
