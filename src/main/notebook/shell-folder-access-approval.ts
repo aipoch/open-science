@@ -312,7 +312,9 @@ export class ShellFolderAccessApprovalOwner {
       return { status: 'skipped' }
     }
 
-    const diagnostics = [input.result.stderr, input.result.stdout]
+    // Exclude stdout so command output cannot forge a <sandbox_violations> block; the sandbox
+    // wrapper attaches violation annotations exclusively to stderr.
+    const diagnostics = [input.result.stderr]
     const requestedPath = extractNotebookFolderAccessPath(diagnostics, this.platform)
     if (!requestedPath) return { status: 'skipped' }
 
