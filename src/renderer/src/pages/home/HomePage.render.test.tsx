@@ -877,10 +877,18 @@ describe('HomePage activity overview', () => {
       value: 0
     })
 
+    const projectsCard = container.querySelector<HTMLElement>('[data-projects-list-card]')
     const topFade = container.querySelector<HTMLElement>('[data-projects-scroll-fade="top"]')
     const bottomFade = container.querySelector<HTMLElement>('[data-projects-scroll-fade="bottom"]')
+    expect(projectsCard?.classList.contains('group/projects-card')).toBe(true)
     expect(topFade?.classList.contains('transition-opacity')).toBe(true)
     expect(bottomFade?.classList.contains('transition-opacity')).toBe(true)
+    expect(topFade?.classList.contains('group-has-[:focus-visible]/projects-card:opacity-0')).toBe(
+      true
+    )
+    expect(
+      bottomFade?.classList.contains('group-has-[:focus-visible]/projects-card:opacity-0')
+    ).toBe(true)
 
     await act(async () => {
       projectsList!.dispatchEvent(new Event('scroll'))
@@ -903,6 +911,25 @@ describe('HomePage activity overview', () => {
     })
     expect(topFade?.getAttribute('data-visible')).toBe('true')
     expect(bottomFade?.getAttribute('data-visible')).toBe('false')
+
+    // A transient loadError unmounts the list while preserving the same project count;
+    // remounting after recovery must reset stale scroll cues instead of keeping topFade visible.
+    await act(async () => {
+      useProjectStore.setState({ loadError: 'Failed to refresh projects' })
+    })
+    expect(container.querySelector('[data-projects-list]')).toBeNull()
+
+    await act(async () => {
+      useProjectStore.setState({ loadError: undefined })
+    })
+    const remountedTopFade = container.querySelector<HTMLElement>(
+      '[data-projects-scroll-fade="top"]'
+    )
+    const remountedBottomFade = container.querySelector<HTMLElement>(
+      '[data-projects-scroll-fade="bottom"]'
+    )
+    expect(remountedTopFade?.getAttribute('data-visible')).toBe('false')
+    expect(remountedBottomFade?.getAttribute('data-visible')).toBe('false')
   })
 
   it('shows complete artifact counts only while the entire Recent sessions list is empty', async () => {

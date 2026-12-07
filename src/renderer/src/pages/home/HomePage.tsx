@@ -27,7 +27,7 @@ import {
   Trash2,
   X
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { isComputeJobTrackingStopped } from '@aipoch/compute'
 
@@ -268,14 +268,13 @@ const HomePage = ({
   const [markReadErrorSessionIds, setMarkReadErrorSessionIds] = useState<Set<string>>(
     () => new Set()
   )
-  const projectsListRef = useRef<HTMLDivElement>(null)
+  const [projectsListEl, setProjectsListEl] = useState<HTMLDivElement | null>(null)
   const [projectsScrollCue, setProjectsScrollCue] = useState<{
     canScrollUp: boolean
     canScrollDown: boolean
   }>({ canScrollUp: false, canScrollDown: false })
 
-  const updateProjectsScrollCue = useCallback((): void => {
-    const element = projectsListRef.current
+  const updateProjectsScrollCue = useCallback((element: HTMLDivElement | null): void => {
     if (!element) {
       setProjectsScrollCue((current) =>
         current.canScrollUp || current.canScrollDown
@@ -292,6 +291,14 @@ const HomePage = ({
         : { canScrollUp, canScrollDown }
     )
   }, [])
+
+  const handleProjectsListRef = useCallback(
+    (element: HTMLDivElement | null): void => {
+      setProjectsListEl(element)
+      updateProjectsScrollCue(element)
+    },
+    [updateProjectsScrollCue]
+  )
   const effectiveCatalogRecovery: SessionCatalogRecovery =
     catalogRecovery ??
     (hasCompleteSessionCatalog ? { kind: 'ready' } : { kind: 'repairable', reason: 'session-scan' })
@@ -506,17 +513,16 @@ const HomePage = ({
   )
 
   useEffect(() => {
-    const element = projectsListRef.current
-    if (!element) {
-      updateProjectsScrollCue()
-      return
+    if (!projectsListEl) return
+    const frame = requestAnimationFrame(() => updateProjectsScrollCue(projectsListEl))
+    if (typeof ResizeObserver === 'undefined') return () => cancelAnimationFrame(frame)
+    const observer = new ResizeObserver(() => updateProjectsScrollCue(projectsListEl))
+    observer.observe(projectsListEl)
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
     }
-    updateProjectsScrollCue()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(updateProjectsScrollCue)
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [projectSummaries.length, updateProjectsScrollCue])
+  }, [projectsListEl, projectSummaries.length, updateProjectsScrollCue])
 
   useEffect(() => {
     // Keep queued navigation intact while Home is the inactive onboarding backdrop.
@@ -1083,11 +1089,14 @@ const HomePage = ({
                     ) : (
                       // Show 5 full rows plus a subtle faded peek of the 6th when overflowing, paired
                       // with an always-visible thin scrollbar so users immediately see the list scrolls.
-                      <div className="relative overflow-hidden rounded-2xl bg-bg-000 shadow-card">
+                      <div
+                        data-projects-list-card
+                        className="group/projects-card relative overflow-hidden rounded-2xl bg-bg-000 shadow-card"
+                      >
                         <div
-                          ref={projectsListRef}
+                          ref={handleProjectsListRef}
                           data-projects-list
-                          onScroll={updateProjectsScrollCue}
+                          onScroll={(event) => updateProjectsScrollCue(event.currentTarget)}
                           className="scrollbar-thin-visible max-h-[268px] overflow-y-auto p-1.5"
                         >
                           {projectSummaries.map(
@@ -1281,12 +1290,13 @@ const HomePage = ({
                             )
                           )}
                         </div>
+                        {/* Suppress edge fades while keyboard focus is inside so outlines stay clear. */}
                         <div
                           data-projects-scroll-fade="top"
                           data-visible={projectsScrollCue.canScrollUp ? 'true' : 'false'}
                           aria-hidden="true"
                           className={cn(
-                            'scroll-edge-fade-top pointer-events-none absolute inset-x-0 top-0 z-10 h-8 transition-opacity duration-200 ease-out motion-reduce:transition-none',
+                            'scroll-edge-fade-top pointer-events-none absolute inset-x-0 top-0 z-10 h-8 transition-opacity duration-200 ease-out group-has-[:focus-visible]/projects-card:opacity-0 motion-reduce:transition-none',
                             projectsScrollCue.canScrollUp ? 'opacity-100' : 'opacity-0'
                           )}
                         />
@@ -1295,7 +1305,7 @@ const HomePage = ({
                           data-visible={projectsScrollCue.canScrollDown ? 'true' : 'false'}
                           aria-hidden="true"
                           className={cn(
-                            'scroll-edge-fade-bottom pointer-events-none absolute inset-x-0 bottom-0 z-10 h-10 transition-opacity duration-200 ease-out motion-reduce:transition-none',
+                            'scroll-edge-fade-bottom pointer-events-none absolute inset-x-0 bottom-0 z-10 h-10 transition-opacity duration-200 ease-out group-has-[:focus-visible]/projects-card:opacity-0 motion-reduce:transition-none',
                             projectsScrollCue.canScrollDown ? 'opacity-100' : 'opacity-0'
                           )}
                         />
