@@ -142,16 +142,13 @@ export const prepareWorkspacePrompt = async (
 // waiting for the original reply. Main serializes the decision with the original write.
 export const confirmUnacknowledgedPromptStop = async (
   check: WorkspaceSendCheck,
-  session: Pick<
-    PersistedChatSession,
-    'id' | 'projectId' | 'title' | 'cwd' | 'createdAt' | 'updatedAt'
-  >
+  session: Pick<PersistedChatSession, 'title' | 'cwd' | 'createdAt' | 'updatedAt'>
 ): Promise<void> => {
-  const { id, projectId, title, cwd, createdAt, updatedAt } = session
+  const { title, cwd, createdAt, updatedAt } = session
   const authority = await window.api.sessions.saveSession(
     {
-      id,
-      projectId,
+      id: check.sessionId,
+      projectId: check.projectId,
       title,
       cwd,
       createdAt,

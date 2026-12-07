@@ -255,6 +255,9 @@ describe('prompt admission across Main preparation and pending binding', () => {
       )
       const pending = useSessionStore.getState().sessions.find(({ isPending }) => isPending)!
       await cancelWorkspaceRun(agent, pending.id)
+      if (phase === 'prepare') {
+        await vi.waitFor(() => expect(main.deleteSession).toHaveBeenCalledOnce())
+      }
       main.waiting.resolve()
       expect(await sending).toBeUndefined()
       await settleCleanup()
@@ -783,6 +786,16 @@ describe('Stop before an existing Session prompt reaches Main', () => {
         await entered.promise
         await cancelWorkspaceRun(agent, input.sessionId)
         expect(await sending).toBeUndefined()
+        await vi.waitFor(() => {
+          expect(
+            main.saveSession.mock.calls.some(([, options]) =>
+              options?.conversationCommands?.some(
+                (command) => command.kind === 'rollback-prompt' && command.cancelUnconfirmed
+              )
+            )
+          ).toBe(true)
+          expect(main.read()?.promptPreparation).toBeUndefined()
+        })
         const next = await sendWorkspaceMessage(
           agent,
           { ...input, text: 'Later question' },

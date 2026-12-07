@@ -284,6 +284,8 @@ for (const [phase, stop] of [
       if (stop) {
         await page.getByRole('button', { name: 'Cancel run' }).click()
         await expect(page.getByRole('textbox', { name: 'Ask anything' })).toHaveText(promptA)
+        await expect.poll(async () => (await probe()).cleanups).toBeGreaterThan(0)
+        expect((await probe()).released).toBe(false)
         await page.getByRole('button', { name: 'Send message', exact: true }).click()
         await expect(reply(page, promptA)).toBeVisible()
         expect((await probe()).released).toBe(false)

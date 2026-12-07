@@ -57,7 +57,7 @@ import { validateImageAnnotationSourcesBeforeSend } from '../../pages/workspace/
 import type { ComposerSendSnapshot } from '../../pages/workspace/composer-contract'
 import { toPersistedSession, useSessionStore } from '../../stores/session-store'
 import { isSessionDeletionAllowed } from '../../stores/session-actionability'
-import type { ChatMessage } from '../../stores/session-store-contract'
+import type { ChatMessage, ChatSession } from '../../stores/session-store-contract'
 import { ensureSessionContentLoaded } from '../session-persistence/session-history'
 import {
   confirmPendingDelegationPolicyAuthority,
@@ -958,10 +958,17 @@ const startPendingPrompt = (
       }
       promptPreparation = await observeInteractiveSendStorage(
         'prepare-prompt',
-        prepareWorkspacePrompt(durableSeed, pending.messageId, 'new', (check) => {
-          if (attempt) attempt.sendCheck = check
-        }),
-        attempt.trace
+        prepareWorkspacePrompt(
+          durableSeed,
+          pending.messageId,
+          'new',
+          (check) => {
+            attempt.sendCheck = check
+          },
+          { id: `prompt-preparation-${crypto.randomUUID()}`, signal: attempt.stopStorage.signal }
+        ),
+        attempt.trace,
+        attempt.stopStorage.signal
       )
       if (promptPreparation.alreadyAdmitted) {
         const store = useSessionStore.getState()
@@ -2116,6 +2123,26 @@ const trackWorkspaceSendPreparation = (attempt: WorkspaceSendAttempt, sessionId:
     attempt.notifyPreparation?.(sessionId, true)
 }
 
+const confirmStoppedSend = (
+  attempt: WorkspaceSendAttempt,
+  session: ChatSession
+): Promise<void> | undefined => {
+  const check = attempt.sendCheck
+  if (
+    !check ||
+    attempt.stopStorage.signal.aborted ||
+    check.projectId !== session.projectId ||
+    (check.sessionId !== session.id && check.sessionId !== session.pendingBindingSessionId)
+  )
+    return
+  attempt.confirmingStop ??= confirmUnacknowledgedPromptStop(check, session)
+    .then(() => attempt.stopStorage.abort())
+    .finally(() => {
+      attempt.confirmingStop = undefined
+    })
+  return attempt.confirmingStop
+}
+
 // Stop is latched synchronously, before any asynchronous save or cancellation can advance dispatch.
 const cancelPreparingWorkspacePrompt = (sessionId: string): boolean => {
   const attempt = preparingSessionAttempts.get(sessionId)
@@ -2140,6 +2167,12 @@ const cancelPreparingWorkspacePrompt = (sessionId: string): boolean => {
   attempt.restore?.(attempt.message?.sessionId ?? sessionId, attachments)
   releaseWorkspaceSendPreview(attempt, false)
   attempt.stop()
+  const owner = useSessionStore.getState().sessions.find((session) => session.id === sessionId)
+  if (owner)
+    void confirmStoppedSend(attempt, owner)?.catch((error) => {
+      // The original save can still settle and roll back. Resend retries failed confirmation.
+      console.warn('Could not confirm stopped prompt preparation', error)
+    })
   return true
 }
 
@@ -2164,17 +2197,8 @@ const sendWorkspaceMessage = async (
     !existingAttempt.storageTimeout
   ) {
     try {
-      if (existingAttempt.sendCheck && !existingAttempt.stopStorage.signal.aborted) {
-        existingAttempt.confirmingStop ??= confirmUnacknowledgedPromptStop(
-          existingAttempt.sendCheck,
-          previousSession
-        )
-          .then(() => existingAttempt.stopStorage.abort())
-          .finally(() => {
-            existingAttempt.confirmingStop = undefined
-          })
-        await Promise.race([existingAttempt.confirmingStop, existingAttempt.settlement])
-      }
+      const confirmation = confirmStoppedSend(existingAttempt, previousSession)
+      if (confirmation) await Promise.race([confirmation, existingAttempt.settlement])
       await existingAttempt.settlement
     } catch (error) {
       reportWorkspaceOperationError(previousSession.id, errorMessage(error))
