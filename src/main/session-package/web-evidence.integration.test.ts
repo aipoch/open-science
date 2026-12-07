@@ -24,7 +24,7 @@ import { writePackageRoCrateMetadata } from './ro-crate'
 import type { PackageRecords } from './records-contract'
 import { readSession } from './inspection'
 import {
-  resolveReviewedWebPolicy,
+  resolveUnknownWebPolicy,
   type HostWebDataPolicy,
   type WebSnapshotInput
 } from './web-evidence'
@@ -241,7 +241,7 @@ it('round-trips allowed Web bodies with independent IDs, no live grants, and pre
     target = await fixture()
   const repository = await storeSession(source)
   const original = await repository.loadSession('project-1', 'session-1')
-  const exporter = service(source, true)
+  const exporter = service(source)
   const archive = join(source.storageRoot, 'allowed.science')
   await exporter.exportTo({ projectId: 'project-1', sessionId: 'session-1' }, archive)
   const exported = await unpack(archive, join(source.storageRoot, 'unpacked'))
@@ -298,9 +298,9 @@ it('reapplies current policy when forwarding and cannot bypass unknown policy wi
     target = await fixture()
   await storeSession(source)
   const allowed = join(source.storageRoot, 'allowed.science')
-  await service(source, true).exportTo({ projectId: 'project-1', sessionId: 'session-1' }, allowed)
+  await service(source).exportTo({ projectId: 'project-1', sessionId: 'session-1' }, allowed)
   initDataRoot(target.storageRoot)
-  const importer = service(target)
+  const importer = createService(target, { resolvePolicy: resolveUnknownWebPolicy })
   const imported = await importPackage(importer, allowed)
   const denied = join(target.storageRoot, 'unknown.science')
   let summary: PackageSelectionSummary | undefined
@@ -369,7 +369,7 @@ it.each([
   ['search', 'Quartz specimen Q7 was collected during the autumn field survey.'],
   ['fetch', 'Cobalt sample B4 was collected during the autumn field survey.']
 ] as const)(
-  'projects inline %s copies of %s in the serialized Session and excludes only attributable attachments',
+  'retains %s content in messages, Web evidence, and attachments: %s',
   async (operation, fragment) => {
     const source = await fixture()
     const input = session()
@@ -443,17 +443,15 @@ it.each([
       )
     }
     const versions = await source.client.artifactVersion.findMany()
-    const exporter = createService(source, { resolvePolicy: resolveReviewedWebPolicy })
+    const exporter = service(source)
     const archive = join(source.storageRoot, 'short.science'),
       directory = join(source.storageRoot, 'unpacked-short')
     await exporter.exportTo({ projectId: input.projectId, sessionId: input.id }, archive, {
       allowSensitiveContent: true
     })
     const exported = await unpack(archive, directory)
-    expect(JSON.stringify(exported.session)).not.toContain(fragment)
-    expect(exported.session.messages.find((m) => m.role === 'agent')?.content).toBe(
-      'Observed  during analysis.'
-    )
+    expect(JSON.stringify(exported.session)).toContain(fragment)
+    expect(exported.session.messages.find((m) => m.role === 'agent')?.content).toBe(answer)
     for (const activities of [
       exported.session.activities!,
       exported.session.conversationGraph!.activities
@@ -462,21 +460,19 @@ it.each([
         providerToolName: 'other/tool',
         rawInput: { query: 'keep me' },
         rawOutput: {
-          stdout: 'Observed  during analysis.',
+          stdout: answer,
           invocationId: snapshot.invocationId,
           label: 'independent output'
         },
-        toolContent: [
-          { type: 'content', content: { type: 'text', text: 'Observed  during analysis.' } }
-        ]
+        toolContent: [{ type: 'content', content: { type: 'text', text: answer } }]
       })
     }
     expect(exported.records.webEvidence!.activities[0].sources[0]).toMatchObject({
       title: articleTitle,
       url: snapshot.finalUrl
     })
-    expect(JSON.stringify(exported.records)).not.toContain(fragment)
-    expect(exported.manifest.excludedFiles.map((file) => file.filename)).toEqual(['copy.txt'])
+    expect(JSON.stringify(exported.records)).toContain(fragment)
+    expect(exported.manifest.excludedFiles).toEqual([])
     const retained = versions.find((v) => v.filename === 'unrelated.txt')!
     const entry = exported.manifest.inventory.find(
       (e) => e.storageKey === retained.contentStorageKey
@@ -527,12 +523,10 @@ it('automatically omits optional attachment copies of Web receipts even with sen
   )
   const exported = await unpack(archive, join(source.storageRoot, 'attachment'))
   expect(exported.manifest.excludedFiles.map((file) => file.filename).sort()).toEqual([
-    'escaped-title.png',
-    'large-request.png',
     'receipt.png'
   ])
   expect(exportedPreview.webOmissions).toEqual(
-    expect.arrayContaining([{ component: 'fetch_body', reason: 'redacted', count: 3 }])
+    expect.arrayContaining([{ component: 'fetch_body', reason: 'redacted', count: 1 }])
   )
   expect(
     exported.manifest.inventory.every((entry) => !entry.storageKey?.includes('receipt.png'))
@@ -563,7 +557,7 @@ it('blocks required derived checkpoint bytes without weakening scientific hashes
   expect(await readFile(checkpoint, 'utf8')).toBe(bytes)
 })
 
-it('omits a failed Web request copied far from its execution ID without fabricating successful evidence', async () => {
+it('retains a failed Web request without fabricating successful evidence', async () => {
   const source = await fixture()
   const input = session()
   for (const item of [...input.activities!, ...input.conversationGraph!.activities]) {
@@ -586,9 +580,7 @@ it('omits a failed Web request copied far from its execution ID without fabricat
     allowSensitiveContent: true
   })
   const exported = await unpack(archive, join(source.storageRoot, 'failed-request'))
-  expect(exported.manifest.excludedFiles.map((file) => file.filename)).toEqual([
-    'failed-request.png'
-  ])
+  expect(exported.manifest.excludedFiles).toEqual([])
   expect(exported.records.webEvidence?.activities[0].status).toBe('unavailable')
   expect(exported.records.webEvidence?.snapshots).toEqual([])
 })
@@ -715,7 +707,7 @@ it('round-trips Exa attribution through a package and read-only fork without exc
         url: 'https://example.org/article',
         title: 'Citation',
         published_at: '2026-11-17T08:00:00+08:00',
-        snippet: 'Provider excerpt excluded from portable research evidence.',
+        snippet: 'Portable provider excerpt.',
         evidence_kind: 'provider_excerpt',
         attempt_index: 1
       }
@@ -731,7 +723,7 @@ it('round-trips Exa attribution through a package and read-only fork without exc
       toolContent: [{ type: 'content', content: { type: 'text', text: JSON.stringify(search) } }]
     })
   await storeSession(source, input)
-  const exporter = createService(source, { resolvePolicy: resolveReviewedWebPolicy })
+  const exporter = service(source)
   const archive = join(source.storageRoot, 'exa.science')
   await exporter.exportTo({ projectId: 'project-1', sessionId: 'session-1' }, archive)
   initDataRoot(target.storageRoot)
@@ -769,7 +761,7 @@ it('round-trips Exa attribution through a package and read-only fork without exc
     publishedAt: '2026-11-17T08:00:00+08:00'
   })
   expect(packet.sources[0].sourceId).not.toBe('exa-source')
-  expect(packet.sources[0].snippet).toBeUndefined()
+  expect(packet.sources[0].snippet).toBe(search.sources[0].snippet)
   expect(packet.attempts![0]).toMatchObject({ provider, execution: 'direct_search' })
   expect(fork.forkOrigin).toBeDefined()
   await new SessionRepository(target.storageRoot).deleteSession(
@@ -782,5 +774,5 @@ it('round-trips Exa attribution through a package and read-only fork without exc
   )
   expect(offlineChild!.activities![0].packageWebEvidence).toEqual(packet)
   expect(fork.activities![0].webInvocation?.retryEligible).toBeUndefined()
-  expect(JSON.stringify(fork)).not.toContain('Provider excerpt excluded')
+  expect(JSON.stringify(fork)).toContain(search.sources[0].snippet!)
 })

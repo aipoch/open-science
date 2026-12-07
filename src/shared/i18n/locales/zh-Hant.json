@@ -148,6 +148,8 @@
     "A file is still being saved. Wait for the save to finish, then export again.": "檔案仍在儲存。請在儲存完成後重新匯出。",
     "A review is in progress. Export again after the review finishes.": "審查正在進行。請在審查結束後重新匯出。",
     "This session exceeds the 10,000-file package limit. Use Export conversation to save a copy of the messages.": "工作階段套件最多可包含 10,000 個檔案，此工作階段已超過上限。可使用「匯出對話」儲存訊息副本。",
+    "A file differs from its saved version. Restore that version from a backup, then export again.": "檔案內容與已儲存的版本不符。請從備份還原該版本，再重新匯出。",
+    "A file needed for verification is missing. Restart Open Science and export again. If it still fails, export diagnostics from the session menu.": "找不到驗證所需的檔案。請重新啟動 Open Science 後再匯出。若仍無法匯出，請從工作階段選單匯出診斷資料。",
     "The source files or session changed during export. Retry when edits have finished.": "匯出期間來源檔案或工作階段發生了變更。請在編輯完成後重新匯出。",
     "There is not enough space to write the package. Free up disk space and export again.": "磁碟空間不足，無法寫入工作階段套件。請釋放空間後重新匯出。",
     "The package could not be saved in this folder. Choose a writable folder and export again.": "無法將工作階段套件儲存到此資料夾。請選擇可寫入的資料夾後重新匯出。",

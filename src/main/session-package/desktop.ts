@@ -34,7 +34,11 @@ import { sanitizeExportFilename } from '../../shared/conversation-export'
 import type { NativeTranslator } from '../locale/main-process-messages'
 import { publishUserFile } from '../user-file-publisher'
 import { PACKAGE_MAX_BYTES } from '../../shared/session-package'
-import { PackageImportRecoveryRequiredError, type SessionPackageService } from './service'
+import {
+  PackageFileVersionMismatchError,
+  PackageImportRecoveryRequiredError,
+  type SessionPackageService
+} from './service'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import { copyFileWithinBudget, digestFileWithinBudget } from '../bounded-file-io'
 import { PackageExportBlockedError, SessionPackageOperation } from './operation'
@@ -1107,6 +1111,17 @@ export class SessionPackageDesktop {
               'This session exceeds the 10,000-file package limit. Use Export conversation to save a copy of the messages.'
             )
           )
+        case 'Session package content metadata mismatch.':
+        case 'RO-Crate content metadata mismatch.': {
+          const recovery = translate(
+            'A file differs from its saved version. Restore that version from a backup, then export again.'
+          )
+          throw blocked(
+            error instanceof PackageFileVersionMismatchError
+              ? [recovery, error.filename].join('\n')
+              : recovery
+          )
+        }
         case 'The Session changed during export. Try again.':
         case 'Research film changed during export.':
           message = translate(
@@ -1115,6 +1130,10 @@ export class SessionPackageDesktop {
           break
       }
       const code = (error as NodeJS.ErrnoException | null)?.code
+      if (snapshot?.progress.phase === 'validating' && (code === 'ENOENT' || code === 'ENOTDIR'))
+        message = translate(
+          'A file needed for verification is missing. Restart Open Science and export again. If it still fails, export diagnostics from the session menu.'
+        )
       if (code === 'ENOSPC' || code === 'EDQUOT')
         message = translate(
           'There is not enough space to write the package. Free up disk space and export again.'

@@ -1763,6 +1763,36 @@ it(
       status: 'idle',
       createdAt: 1,
       updatedAt: 2,
+      activities: [
+        {
+          id: 'cancelled-fetch',
+          rawInput: { url: 'https://example.org/study' },
+          kind: 'tool',
+          title: 'Web Fetch',
+          status: 'failed',
+          appOwned: true,
+          toolDisposition: 'cancelled',
+          providerToolName: 'mcp__open_science_web__web_fetch',
+          promptMessageId: 'prompt-1',
+          eventIds: [],
+          sortIndex: 1,
+          createdAt: 1,
+          updatedAt: 2
+        },
+        {
+          id: 'notebook',
+          kind: 'tool',
+          title: 'Notebook',
+          status: 'completed',
+          providerToolName: 'mcp__open_science_notebook__repl_execute',
+          promptMessageId: 'prompt-1',
+          eventIds: [],
+          sortIndex: 2,
+          createdAt: 1,
+          updatedAt: 2,
+          rawOutput: { cursor: 'notebook-plot-position', value: 4 }
+        }
+      ],
       messages: [
         {
           id: 'prompt-1',

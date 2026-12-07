@@ -151,6 +151,8 @@
     "A file is still being saved. Wait for the save to finish, then export again.": "Файл ещё сохраняется. Повторите экспорт после сохранения.",
     "A review is in progress. Export again after the review finishes.": "Идёт проверка. Повторите экспорт после её завершения.",
     "This session exceeds the 10,000-file package limit. Use Export conversation to save a copy of the messages.": "В этом сеансе превышен лимит пакета в 10 000 файлов. Используйте экспорт беседы, чтобы сохранить копию сообщений.",
+    "A file differs from its saved version. Restore that version from a backup, then export again.": "Содержимое файла отличается от сохранённой версии. Восстановите эту версию из резервной копии и повторите экспорт.",
+    "A file needed for verification is missing. Restart Open Science and export again. If it still fails, export diagnostics from the session menu.": "Не найден файл, необходимый для проверки. Перезапустите Open Science и повторите экспорт. Если ошибка повторится, экспортируйте диагностические данные из меню сеанса.",
     "The source files or session changed during export. Retry when edits have finished.": "Исходные файлы или сеанс изменились во время экспорта. Повторите попытку после завершения изменений.",
     "There is not enough space to write the package. Free up disk space and export again.": "Недостаточно места для записи пакета. Освободите место на диске и повторите экспорт.",
     "The package could not be saved in this folder. Choose a writable folder and export again.": "Не удалось сохранить пакет в этой папке. Выберите папку с правом записи и повторите экспорт.",

@@ -189,6 +189,7 @@ import { assertPortablePackageStorageKey, validatePackageRecords } from './valid
 import {
   assertWebDerivedTextSafe,
   containsShortWebContent,
+  containsWebRuntimeData,
   prepareWebEvidence,
   projectWebDerivedValue,
   remapWebEvidence,
@@ -230,6 +231,12 @@ const importJournalSchema = sessionPackageRequestSchema
 type ImportJournal = z.infer<typeof importJournalSchema>
 
 // A native commit may already exist. Desktop retries this handle instead of importing new bytes.
+export class PackageFileVersionMismatchError extends Error {
+  constructor(readonly filename: string) {
+    super('Session package content metadata mismatch.')
+  }
+}
+
 export class PackageImportRecoveryRequiredError extends Error {
   constructor(
     readonly identity: SessionPackageRequest,
@@ -321,10 +328,9 @@ const assertWebShareableFile = async (
   if (!projection) return
   let tail = ''
   let decoder: TextDecoder | undefined
-  let seenEnvelope = false
-  let seenHostFlag = false
-  let seenHostWebIdentity = false
-  let seenRawExecutionField = false
+  let seenWebIdentity = false
+  let seenRuntimeField = false
+  let checkedRuntimeFields = false
   const seenInvocations = new Set<string>()
   const seenRestricted = new Set<string>()
   const seenAttributableRestricted = new Set<string>()
@@ -339,16 +345,20 @@ const assertWebShareableFile = async (
           : 'utf-8'
     )
     const text = tail + decoder.decode(chunk, { stream: true })
-    seenEnvelope ||= /open-science\.web\.v[123]\b/.test(text)
-    seenHostFlag ||= /"appOwned"\s*:\s*true\b/.test(text)
-    seenRawExecutionField ||=
-      /"(?:rawInput|rawOutput|toolContent|terminalOutput|toolLocations)"\s*:/.test(text)
-    seenHostWebIdentity ||=
-      /"providerToolName"\s*:\s*"(?:mcp__open_science_web__web_(?:fetch|search)|mcp__open-science-web__web_(?:fetch|search)|open-science-web\/web_(?:fetch|search))"/.test(
+    // Web research is portable. Keep runtime-only fields out of opaque receipts.
+    seenWebIdentity ||=
+      /open-science\.web\.v[123]\b|(?:mcp__(?:open_science_web|open-science-web)__|open-science-web\/)web_(?:search|fetch)\b/.test(
         text
       )
-    if (seenHostFlag && seenHostWebIdentity && seenRawExecutionField)
-      throw new WebPackagePolicyError()
+    seenRuntimeField ||= /"(?:next_cursor|cursor|model_service_id|handle)\\?"\s*:\s*\\?"/.test(text)
+    if (!checkedRuntimeFields && seenWebIdentity && seenRuntimeField) {
+      try {
+        if (containsWebRuntimeData(await readPackageJson(path))) throw new WebPackagePolicyError()
+      } catch (error) {
+        throw new WebPackagePolicyError(error)
+      }
+      checkedRuntimeFields = true
+    }
     for (const id of new Set([
       ...projection.plan.packets.keys(),
       ...projection.plan.restrictedText.keys()
@@ -372,8 +382,6 @@ const assertWebShareableFile = async (
       )
         seenAttributableRestricted.add(id)
     }
-    if (seenEnvelope && seenInvocations.size)
-      throw new WebPackagePolicyError(undefined, [...seenInvocations])
     const paired = [...seenRestricted].filter(
       (id) => seenInvocations.has(id) || seenAttributableRestricted.has(id)
     )
@@ -462,6 +470,7 @@ const projectWebRecords = (
   ]) {
     if (!value) continue
     try {
+      if (containsWebRuntimeData(value)) throw new WebPackagePolicyError()
       assertWebDerivedTextSafe(JSON.stringify(value), projection.plan)
     } catch (error) {
       throw new WebPackagePolicyError(error)
@@ -469,6 +478,7 @@ const projectWebRecords = (
   }
   const logEvidence = records.logEvidence?.filter((lane) => {
     try {
+      if (containsWebRuntimeData(lane)) throw new WebPackagePolicyError()
       assertWebDerivedTextSafe(JSON.stringify(lane), projection.plan)
       return true
     } catch {
@@ -1592,12 +1602,12 @@ export class SessionPackageService {
     ]
     const selectable = selectablePackageFiles(records, notebooks)
     const selectableByKey = new Map(selectable.map((file) => [file.storageKey, file]))
-    const integrityMismatch = (key: string): Error =>
-      new Error(
-        selectableByKey.has(key)
-          ? 'Session package content metadata mismatch.'
-          : 'The Session changed during export. Try again.'
-      )
+    const integrityMismatch = (key: string): Error => {
+      const file = selectableByKey.get(key)
+      return file
+        ? new PackageFileVersionMismatchError(file.filename)
+        : new Error('The Session changed during export. Try again.')
+    }
     diagnostic.phase('collect-execution-evidence')
     const logEvidence = await collectPackageLogEvidence(
       this.options.storageRoot,
@@ -2161,7 +2171,10 @@ export class SessionPackageService {
         ? (id, activity) => this.options.webEvidence!.loadSnapshot!(session, id, activity)
         : undefined
     })
-    return projection.plan.packets.size || projection.omissions.length || existingEvidence
+    return projection.plan.packets.size ||
+      projection.plan.unlinkedRequests.size ||
+      projection.omissions.length ||
+      existingEvidence
       ? projection
       : undefined
   }

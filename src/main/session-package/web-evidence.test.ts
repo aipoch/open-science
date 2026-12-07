@@ -9,14 +9,16 @@ import {
   allocateWebEvidenceIdentities,
   assertWebDerivedTextSafe,
   parsePackageWebEvidence,
-  prepareWebEvidence,
+  prepareWebEvidence as preparePackageWebEvidence,
   projectWebDerivedValue,
   remapWebEvidence,
-  resolveReviewedWebPolicy,
+  resolveUnknownWebPolicy,
   validatePackageWebEvidence,
   type HostWebDataPolicy,
   type WebSnapshotInput
 } from './web-evidence'
+const prepareWithRestrictedPolicy: typeof preparePackageWebEvidence = (input, options) =>
+  preparePackageWebEvidence(input, { resolvePolicy: resolveUnknownWebPolicy, ...options })
 const hash = (text: string): string => createHash('sha256').update(text).digest('hex')
 const now = '2026-11-16T00:00:00.000Z'
 const body = 'Complete independent public research body.\nSecond line.'
@@ -146,18 +148,18 @@ const policy = (
   }
 })
 
-const prepareAllowedFetch = (): ReturnType<typeof prepareWebEvidence> =>
-  prepareWebEvidence(session(fetchResult()), {
+const prepareAllowedFetch = (): ReturnType<typeof preparePackageWebEvidence> =>
+  prepareWithRestrictedPolicy(session(fetchResult()), {
     resolvePolicy: () => policy(),
     loadSnapshot: async () => snapshot
   })
 
 describe('portable Web evidence policy and provenance', () => {
-  it('defaults actual services to unknown and excludes all restricted copies without changing private history', async () => {
+  it('honors an explicit unknown sharing policy without changing private history', async () => {
     const original = session(searchResult(), fetchResult())
     const before = structuredClone(original)
     const loadSnapshot = vi.fn(async () => snapshot)
-    const projected = await prepareWebEvidence(original, { loadSnapshot })
+    const projected = await prepareWithRestrictedPolicy(original, { loadSnapshot })
     const serialized = JSON.stringify(projected.session)
     expect(serialized).not.toContain('private research query')
     expect(serialized).not.toContain('Provider proprietary excerpt')
@@ -175,7 +177,7 @@ describe('portable Web evidence policy and provenance', () => {
     expect(original).toEqual(before)
   })
   it('shares body independently from URL/title manifest without inventing a v1 URL or retaining query', async () => {
-    const projected = await prepareWebEvidence(session(fetchResult()), {
+    const projected = await prepareWithRestrictedPolicy(session(fetchResult()), {
       resolvePolicy: () => policy({ source_manifest: 'deny', query_history: 'deny' }),
       loadSnapshot: async () => snapshot
     })
@@ -193,7 +195,7 @@ describe('portable Web evidence policy and provenance', () => {
     expect(validatePackageWebEvidence(projected.webEvidence)).toEqual(projected.webEvidence)
   })
   it('separates provider excerpts from manifest and query permissions', async () => {
-    const projected = await prepareWebEvidence(session(searchResult()), {
+    const projected = await prepareWithRestrictedPolicy(session(searchResult()), {
       resolvePolicy: () => policy({ query_history: 'deny', provider_excerpt: 'deny' })
     })
     const packet = projected.webEvidence!.activities[0]
@@ -220,7 +222,7 @@ describe('portable Web evidence policy and provenance', () => {
   })
   it('does not promote sender-reported allow decisions on forward export', async () => {
     const allowed = await prepareAllowedFetch()
-    const forwarded = await prepareWebEvidence(allowed.session, {
+    const forwarded = await prepareWithRestrictedPolicy(allowed.session, {
       existingEvidence: allowed.webEvidence
     })
     expect(forwarded.webEvidence!.snapshots).toEqual([])
@@ -231,7 +233,7 @@ describe('portable Web evidence policy and provenance', () => {
   })
   it('reprojects allowed imported bodies using current host policy and preserves immutable source hashes', async () => {
     const allowed = await prepareAllowedFetch()
-    const forwarded = await prepareWebEvidence(allowed.session, {
+    const forwarded = await prepareWithRestrictedPolicy(allowed.session, {
       existingEvidence: allowed.webEvidence,
       resolvePolicy: () => policy()
     })
@@ -243,7 +245,7 @@ describe('portable Web evidence policy and provenance', () => {
   })
   it('marks missing body unavailable without loading another source or fetching', async () => {
     const loadSnapshot = vi.fn(async () => undefined)
-    const projected = await prepareWebEvidence(session(fetchResult()), {
+    const projected = await prepareWithRestrictedPolicy(session(fetchResult()), {
       resolvePolicy: () => policy(),
       loadSnapshot
     })
@@ -276,7 +278,7 @@ describe('portable Web evidence policy and provenance', () => {
     const result = fetchResult()
     result.document!.sha256 = rawSnapshot.sha256
     result.document!.text = secretBody
-    const projected = await prepareWebEvidence(session(result), {
+    const projected = await prepareWithRestrictedPolicy(session(result), {
       resolvePolicy: () => policy(),
       loadSnapshot: async () => rawSnapshot
     })
@@ -288,7 +290,7 @@ describe('portable Web evidence policy and provenance', () => {
   })
   it('projects structured checkpoint/receipt copies and blocks opaque execution copies even with sensitive override', async () => {
     const result = searchResult()
-    const projected = await prepareWebEvidence(session(result))
+    const projected = await prepareWithRestrictedPolicy(session(result))
     const derived = {
       checkpoint: JSON.stringify({
         messages: [
@@ -309,7 +311,7 @@ describe('portable Web evidence policy and provenance', () => {
   })
   it('allocates durable distinct local identities before explicit JSON/activity remapping and never grants live execution', async () => {
     const original = session(fetchResult(), searchResult())
-    const projected = await prepareWebEvidence(original, {
+    const projected = await prepareWithRestrictedPolicy(original, {
       resolvePolicy: () => policy(),
       loadSnapshot: async () => snapshot
     })
@@ -338,12 +340,12 @@ describe('portable Web evidence policy and provenance', () => {
     external.providerToolName = 'mcp__other__web_search'
     const original = session()
     original.activities = [external]
-    const projected = await prepareWebEvidence(original)
+    const projected = await prepareWithRestrictedPolicy(original)
     expect(projected.session.activities).toEqual([external])
     expect(projected.webEvidence).toBeUndefined()
   })
   it('preserves unrelated formatted JSON strings inside immutable evidence', async () => {
-    const projected = await prepareWebEvidence(session(searchResult()))
+    const projected = await prepareWithRestrictedPolicy(session(searchResult()))
     const unrelated = JSON.stringify({ payload: '{ "unrelated": 1 }' }, null, 2)
     expect(projectWebDerivedValue(unrelated, projected.plan)).toBe(unrelated)
     expect(() => assertWebDerivedTextSafe(unrelated, projected.plan)).not.toThrow()
@@ -355,7 +357,7 @@ describe('portable Web evidence policy and provenance', () => {
       delete row.rawOutput
       delete row.toolContent
     }
-    const projected = await prepareWebEvidence(original)
+    const projected = await prepareWithRestrictedPolicy(original)
     expect(projected.webEvidence?.activities).toEqual([])
     expect(projected.omissions).toContainEqual({
       component: 'query_history',
@@ -381,7 +383,7 @@ describe('portable Web evidence policy and provenance', () => {
       delete row.toolContent
       row.status = 'failed'
     }
-    const projected = await prepareWebEvidence(original)
+    const projected = await prepareWithRestrictedPolicy(original)
     expect(projected.plan.restrictedText.get('search-original')).toContain('private research query')
     const journal = {
       tool_calls: [
@@ -406,7 +408,7 @@ describe('portable Web evidence policy and provenance', () => {
     const external = structuredClone(journal)
     external.tool_calls[0].function.name = 'mcp__external__web_search'
     expect(projectWebDerivedValue(external, projected.plan)).toEqual(external)
-    const allowed = await prepareWebEvidence(original, { resolvePolicy: () => policy() })
+    const allowed = await prepareWithRestrictedPolicy(original, { resolvePolicy: () => policy() })
     expect(projectWebDerivedValue(journal, allowed.plan)).toEqual(journal)
   })
   it('drops unvalidated inline packets when records are absent or do not match', async () => {
@@ -428,7 +430,9 @@ describe('portable Web evidence policy and provenance', () => {
   })
   it('drops stored orphan evidence on forward export even when no Web activity survives', async () => {
     const allowed = await prepareAllowedFetch()
-    const forwarded = await prepareWebEvidence(session(), { existingEvidence: allowed.webEvidence })
+    const forwarded = await prepareWithRestrictedPolicy(session(), {
+      existingEvidence: allowed.webEvidence
+    })
     expect(forwarded.webEvidence).toMatchObject({ activities: [], snapshots: [] })
     expect(forwarded.omissions).toContainEqual({
       component: 'fetch_body',
@@ -472,10 +476,10 @@ describe('portable Web evidence policy and provenance', () => {
     const original = session(searchResult())
     for (const activity of [...original.activities!, ...original.conversationGraph!.activities])
       activity.providerToolName = 'mcp__open-science-web__web_search'
-    expect((await prepareWebEvidence(original)).webEvidence?.activities).toHaveLength(1)
+    expect((await prepareWithRestrictedPolicy(original)).webEvidence?.activities).toHaveLength(1)
     for (const activity of [...original.activities!, ...original.conversationGraph!.activities])
       delete activity.providerToolName
-    expect((await prepareWebEvidence(original)).webEvidence).toBeUndefined()
+    expect((await prepareWithRestrictedPolicy(original)).webEvidence).toBeUndefined()
   })
 })
 
@@ -525,68 +529,10 @@ describe('v2 portable provider evidence', () => {
     ],
     synthesis: { text: 'Original model synthesis.', kind: 'model_synthesis', attempt_index: 1 }
   })
-  it('corroborates Exa attribution before forwarding v2 search metadata', async () => {
-    const provider = {
-      id: 'exa',
-      auth_mode: 'anonymous',
-      data_policy_version: 'exa-anonymous-reviewed-2026-11-17'
-    } as const
-    const result = searchResult()
-    const foreign = native().attempts![0]
-    const direct = {
-      index: 1,
-      provider,
-      execution: 'direct_search',
-      started_at: now
-    } as const
-    const settled = { ...direct, status: 'ok', search_executed: true, duration_ms: 3 } as const
-    result.provider = provider
-    const legacy = await prepareWebEvidence(session(result), {
-      resolvePolicy: resolveReviewedWebPolicy
-    })
-    result.schema = 'open-science.web.v2'
-    result.attempts = [settled]
-    result.sources[0].attempt_index = 1
-    const input = session(result)
-    const exported = (await prepareWebEvidence(input, { resolvePolicy: resolveReviewedWebPolicy }))
-      .webEvidence!
-    const forward = async (
-      evidence: typeof exported,
-      original = input
-    ): Promise<(typeof exported)['activities'][number]> =>
-      (
-        await prepareWebEvidence(original, {
-          existingEvidence: evidence,
-          resolvePolicy: resolveReviewedWebPolicy
-        })
-      ).webEvidence!.activities[0]
-
-    const attribution = {
-      query: 'private research query',
-      sources: [{ url: result.sources[0].url }]
-    }
-    expect(await forward(legacy.webEvidence!, legacy.session)).toMatchObject(attribution)
-    exported.activities[0].dispatches = [direct]
-    expect(await forward(exported)).toMatchObject(attribution)
-
-    const wrongDispatch = structuredClone(exported)
-    wrongDispatch.activities[0].dispatches![0].provider = foreign.provider
-    const wrongSource = structuredClone(exported)
-    delete wrongSource.activities[0].dispatches
-    wrongSource.activities[0].attempts = [foreign, { ...settled, index: 2 }]
-    for (const evidence of [wrongDispatch, wrongSource]) {
-      const forwarded = await forward(evidence)
-      expect(forwarded.query).toBeUndefined()
-      expect(forwarded.sources).toEqual([])
-      expect(forwarded.provenance.policyVersion).toBe('web-sharing-unconfirmed-v1')
-    }
-  })
   it('requires a distinct reader capability for new operation protocols', async () => {
     const result = native()
     result.attempts![0].protocol = 'conversations'
-    const projected = await prepareWebEvidence(session(result), {
-      resolvePolicy: resolveReviewedWebPolicy
-    })
+    const projected = await preparePackageWebEvidence(session(result))
     const evidence = projected.webEvidence!
     expect(evidence.requiredCapabilities).toContain('web-search-operations-v1')
     expect(evidence.activities[0].minReaderVersion).toBe(3)
@@ -608,9 +554,7 @@ describe('v2 portable provider evidence', () => {
     delete result.returned_count
     delete result.synthesis
     result.attempts![0].protocol = 'google-generate-content'
-    const projected = await prepareWebEvidence(session(result), {
-      resolvePolicy: resolveReviewedWebPolicy
-    })
+    const projected = await preparePackageWebEvidence(session(result))
     const evidence = projected.webEvidence!
     expect(evidence.requiredCapabilities).toEqual([
       'web-result-v2',
@@ -633,13 +577,13 @@ describe('v2 portable provider evidence', () => {
       })
     ).toThrow('metadata only')
   })
-  it('omits old native synthesis and excerpts without erasing private history', async () => {
+  it('exports source excerpts separately from model synthesis', async () => {
     const input = session(native())
     const before = structuredClone(input)
-    const projected = await prepareWebEvidence(input, { resolvePolicy: resolveReviewedWebPolicy })
+    const projected = await preparePackageWebEvidence(input)
     const packet = projected.webEvidence!.activities[0]
     expect(packet.synthesis).toBeUndefined()
-    expect(packet.sources).toEqual([])
+    expect(packet.sources[0].snippet).toBe('NATIVE QUOTE MUST NOT SHARE')
     expect(packet.attempts![0].model_service_id).toBeUndefined()
     expect(projected.omissions).toContainEqual({
       component: 'model_synthesis',
@@ -652,13 +596,13 @@ describe('v2 portable provider evidence', () => {
     )
     expect(() => assertWebDerivedTextSafe(echo, projected.plan)).toThrow()
     expect(JSON.stringify(projected.session)).not.toContain('Original model synthesis.')
-    expect(JSON.stringify(projected.session)).not.toContain('NATIVE QUOTE MUST NOT SHARE')
+    expect(JSON.stringify(projected.session)).toContain('NATIVE QUOTE MUST NOT SHARE')
     expect(input).toEqual(before)
   })
 })
 
 it('removes disallowed model echoes without an invocation marker and detects untagged attachments', async () => {
-  const projected = await prepareWebEvidence(session(searchResult()))
+  const projected = await prepareWithRestrictedPolicy(session(searchResult()))
   const echoed = 'The model echoed Provider proprietary excerpt content. in an ordinary answer.'
   const safe = projectWebDerivedValue(
     { content: echoed, checkpoint: JSON.stringify({ output: echoed }) },
@@ -672,7 +616,7 @@ it('never strips common queries from structural identities, roles or unrelated t
   const envelope = searchResult()
   envelope.request = { query: 'a' }
   envelope.sources = []
-  const projected = await prepareWebEvidence(session(envelope))
+  const projected = await prepareWithRestrictedPolicy(session(envelope))
   const unrelated = {
     id: 'session-a',
     title: 'Data analysis',
@@ -687,7 +631,7 @@ it('never strips common queries from structural identities, roles or unrelated t
 it('omits a complete short restricted echo from display text while keeping incidental substrings', async () => {
   const result = searchResult()
   result.sources[0].snippet = 'Unique excerpt 123456'
-  const projected = await prepareWebEvidence(session(result))
+  const projected = await prepareWithRestrictedPolicy(session(result))
   expect(
     projectWebDerivedValue(
       { messages: [{ role: 'agent', content: 'Unique excerpt 123456' }] },
@@ -721,7 +665,7 @@ it('exports cancelled dispatch identity as unavailable evidence without inventin
       ]
     }
   }
-  const packet = (await prepareWebEvidence(input)).webEvidence!.activities[0]
+  const packet = (await prepareWithRestrictedPolicy(input)).webEvidence!.activities[0]
   expect(packet).toMatchObject({
     sourceSchema: 'open-science.web.v2',
     status: 'unavailable',
@@ -730,34 +674,4 @@ it('exports cancelled dispatch identity as unavailable evidence without inventin
   })
   expect(packet.dispatches![0].model_service_id).toBeUndefined()
   expect(JSON.stringify(packet)).not.toContain('sender-service')
-})
-
-describe('first-release Web sharing policy', () => {
-  const exa = {
-    origin: 'provider-search' as const,
-    providerId: 'exa',
-    providerAuthMode: 'anonymous' as const,
-    recordedPolicyVersion: 'exa-anonymous-reviewed-2026-11-17'
-  }
-
-  it('allows attribution for exact Exa and independent fetch without allowing excerpts or bodies', () => {
-    const allowed = {
-      query_history: 'allow',
-      source_manifest: 'allow',
-      provider_excerpt: 'unknown',
-      fetch_body: 'unknown'
-    }
-    expect(resolveReviewedWebPolicy(exa).components).toEqual(allowed)
-    expect(resolveReviewedWebPolicy({ origin: 'independent-fetch' }).components).toEqual(allowed)
-  })
-
-  it.each([
-    { providerId: 'another-provider' },
-    { providerAuthMode: 'api_key' as const },
-    { recordedPolicyVersion: 'another-version' }
-  ])('does not inherit Exa sharing rights when identity differs by %j', (change) => {
-    expect(Object.values(resolveReviewedWebPolicy({ ...exa, ...change }).components)).not.toContain(
-      'allow'
-    )
-  })
 })
