@@ -8,8 +8,20 @@ import {
 } from './installation-protection'
 
 import { runVerificationProcess, verificationDirectoryIsSettled } from './verification-process'
+import {
+  UPDATE_VERIFICATION_PREFIXES,
+  createOwnedUpdateDirectory,
+  sweepOwnedUpdateDirectories
+} from './update-temporary'
 
-const { mkdtemp, readdir, rm } = installationFs.promises
+const { readdir, rm } = installationFs.promises
+
+// Reclaims scratch directories a crashed Desktop could not remove (for example while a
+// verification tree was unsettled), then creates this process's PID-tagged directory.
+async function createVerificationDirectory(prefix: string): Promise<string> {
+  await sweepOwnedUpdateDirectories(tmpdir(), UPDATE_VERIFICATION_PREFIXES)
+  return createOwnedUpdateDirectory(tmpdir(), prefix)
+}
 
 // The archive is electron-updater's checksum-verified macOS download. Validate its code signature
 // and version independently before persisting a target manifest outside the installation.
@@ -24,7 +36,7 @@ export async function inspectMacUpdateArtifact(
   const run = (command: string, args: string[]): ReturnType<typeof runVerificationProcess> =>
     runVerificationProcess(command, args, { signal })
   await validateZipArchivePaths(archive, signal)
-  const directory = await mkdtemp(join(tmpdir(), 'open-science-update-'))
+  const directory = await createVerificationDirectory('open-science-update-')
   try {
     await runVerificationProcess('/usr/bin/ditto', ['-x', '-k', archive, directory], {
       signal,
@@ -134,7 +146,7 @@ export async function inspectDebUpdateArtifact(
   signal?: AbortSignal
 ): Promise<InstallationManifest> {
   const { isAbsolute, relative } = await import('node:path')
-  const directory = await mkdtemp(join(tmpdir(), 'open-science-deb-'))
+  const directory = await createVerificationDirectory('open-science-deb-')
   try {
     const { stdout } = await runVerificationProcess('dpkg-deb', ['--field', archive, 'Version'], {
       signal
@@ -216,7 +228,7 @@ export async function inspectAppImageUpdateArtifact(
       'installation-busy',
       'The installed AppImage is not a regular file.'
     )
-  const directory = await mkdtemp(join(tmpdir(), 'open-science-appimage-'))
+  const directory = await createVerificationDirectory('open-science-appimage-')
   try {
     // This is the checksum-verified AppImage runtime extraction mode, not the application entry.
     await runVerificationProcess(archive, ['--appimage-extract'], { cwd: directory, signal })

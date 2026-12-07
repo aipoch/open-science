@@ -4,7 +4,11 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { PackageProgress, SessionPackagePreview } from '../../shared/session-package'
 import { PackageCapacityError } from './capacity'
-import { PackageCleanupPendingError, withPackageCleanup } from './cleanup'
+import {
+  createOwnedTemporaryDirectory,
+  PackageCleanupPendingError,
+  withPackageCleanup
+} from './cleanup'
 import { withPackageTransfer } from './transfer'
 import type { inspectSessionPackage } from './inspection'
 
@@ -36,9 +40,9 @@ export const createPackageInspector =
       await mkdir(directory, { recursive: true, mode: 0o700 })
       const inspectionParent = temporaryRoot ?? directory
       await mkdir(inspectionParent, { recursive: true, mode: 0o700 })
-      const inspectionRoot = await mkdtemp(
-        join(inspectionParent, temporaryRoot ? 'open-science-package-inspection-' : '.inspection-')
-      )
+      const inspectionRoot = temporaryRoot
+        ? await createOwnedTemporaryDirectory(inspectionParent, 'open-science-package-inspection-')
+        : await mkdtemp(join(inspectionParent, '.inspection-'))
       try {
         return await withPackageCleanup(
           async () => {

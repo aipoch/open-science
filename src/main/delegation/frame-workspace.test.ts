@@ -1,4 +1,14 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  symlink,
+  writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -53,6 +63,51 @@ describe('production delegated Frame workspace', () => {
     expect((await stat(join(first.cwd, 'inputs', '01-data.csv'))).mode & 0o222).toBe(0)
     expect((await stat(join(first.cwd, 'inputs', '02-report.md'))).mode & 0o222).toBe(0)
     await workspace.deleteSession(session)
+  })
+
+  it('reaps staging a crashed host left in the Session and keeps staging still in flight', async () => {
+    root = await mkdtemp(join(tmpdir(), 'delegated-frame-staging-'))
+    const input = join(root, 'input.csv')
+    await writeFile(input, 'value\n1\n')
+    const session = { projectId: 'project-1', sessionId: 'session-1' }
+    const staging = join(root, 'workspaces', 'project-1', 'session-1', '.staging')
+    const abandoned = join(staging, 'frame-0-6f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f')
+    await mkdir(join(abandoned, 'inputs'), { recursive: true })
+    await writeFile(join(abandoned, 'inputs', '01-input.csv'), 'partial')
+    await chmod(join(abandoned, 'inputs', '01-input.csv'), 0o444)
+    await mkdir(join(staging, 'notes'))
+    let release!: () => void
+    const blocked = new Promise<void>((resolve) => (release = resolve))
+    let entered!: () => void
+    const blockedEntered = new Promise<void>((resolve) => (entered = resolve))
+    const workspace = createProductionFrameWorkspace({
+      root: join(root, 'workspaces'),
+      resolveInput: async (identity) => {
+        if (identity === 'upload-version:slow') {
+          entered()
+          await blocked
+        }
+        return { path: input }
+      }
+    })
+    try {
+      const slow = workspace.prepare(session, 'frame-slow', ['upload-version:slow'])
+      await blockedEntered
+      const [inFlight] = (await readdir(staging)).filter((name) => name.startsWith('frame-slow-'))
+      expect(inFlight).toBeDefined()
+      const fast = await workspace.prepare(session, 'frame-fast', ['upload-version:fast'])
+      expect((await readdir(staging)).sort()).toEqual([inFlight, 'notes'].sort())
+      release()
+      const prepared = await slow
+      await expect(readFile(join(prepared.cwd, 'inputs', '01-input.csv'), 'utf8')).resolves.toBe(
+        'value\n1\n'
+      )
+      await expect(stat(join(fast.cwd, 'inputs'))).resolves.toBeDefined()
+      expect(await readdir(staging)).toEqual(['notes'])
+    } finally {
+      release()
+      await workspace.deleteSession(session)
+    }
   })
 
   it('deletes every Session workspace owned by one Project without touching another Project', async () => {

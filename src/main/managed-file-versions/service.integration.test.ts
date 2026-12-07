@@ -683,6 +683,47 @@ describe('ManagedFileVersionService (SQLite + filesystem)', () => {
     ).resolves.toEqual(nextLiterature)
     await expect(provenance.getVersionLiterature(locator)).resolves.toEqual(request.literature)
 
+    const unchanged = {
+      ...request,
+      basedOnVersionId: next.version.id,
+      expectedHeadVersionId: next.version.id,
+      content: Buffer.from('reformatted citation document'),
+      literature: nextLiterature
+    }
+    // The head comparison still wins over the unchanged-content no-op.
+    await expect(
+      service.saveDerivedArtifactEdit({
+        ...unchanged,
+        expectedHeadVersionId: result.version.id,
+        operationId: 'citation-format-stale-head'
+      })
+    ).resolves.toMatchObject({ kind: 'conflict', actualHead: { id: next.version.id } })
+    await expect(
+      service.saveDerivedArtifactEdit({ ...unchanged, operationId: 'citation-format-unchanged' })
+    ).resolves.toMatchObject({
+      kind: 'noop',
+      version: { id: next.version.id },
+      headVersionId: next.version.id
+    })
+    await expect(
+      client.managedFileVersionWriteOperation.count({
+        where: {
+          operationId: { in: ['citation-format-stale-head', 'citation-format-unchanged'] }
+        }
+      })
+    ).resolves.toBe(0)
+    // Identical bytes with a different Literature manifest are still a publishable formatting edit.
+    const restyled = await service.saveDerivedArtifactEdit({
+      ...unchanged,
+      operationId: 'citation-format-restyled',
+      literature: { ...nextLiterature, locale: 'en-GB' }
+    })
+    expect(restyled).toMatchObject({ kind: 'created' })
+    if (restyled.kind !== 'created') throw new Error('Expected a restyled version.')
+    await expect(
+      provenance.getVersionLiterature({ ...locator, versionId: restyled.version.id })
+    ).resolves.toMatchObject({ locale: 'en-GB' })
+
     await client.artifactLiteratureManifest.update({
       where: { artifactVersionId: next.version.id },
       data: { checksum: '0'.repeat(64) }

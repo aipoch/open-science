@@ -10,6 +10,7 @@ import {
 import { spawn } from 'node:child_process'
 import { randomUUID, createHash } from 'node:crypto'
 import { installationFs } from './installation-filesystem'
+import { createStagingOwnershipMarker } from './post-update-reclamation'
 import { DatabaseSync } from 'node:sqlite'
 import { dirname, join } from 'node:path'
 import { runVerificationProcess, verificationDirectoryIsSettled } from './verification-process'
@@ -134,6 +135,7 @@ export type PreparedMacInstallation = {
   launchPath?: string
   directory: string
   stagedBundle: string
+  stagingOwner?: string
   nodePath: string
   executorPath: string
   installationRoot: string
@@ -157,6 +159,7 @@ export async function prepareSupervisedMacInstallation(
   const stagedBundle = join(directory, 'replacement.app')
   let executorDirectory: string | undefined
   try {
+    const stagingOwner = createStagingOwnershipMarker(directory)
     if (options.sha512)
       await verifyArtifactChecksum(options.archive, options.sha512, options.signal)
     const manifest = await inspectMacUpdateArtifact(
@@ -199,6 +202,7 @@ export async function prepareSupervisedMacInstallation(
     return {
       directory: executorDirectory,
       stagedBundle,
+      stagingOwner,
       nodePath,
       executorPath,
       installationRoot,
@@ -243,6 +247,7 @@ export async function launchPreparedMacInstaller(
     recordPath: join(installationStateDirectory(location), 'update-in-progress.json'),
     installationRoot: prepared.installationRoot,
     stagedBundle: prepared.stagedBundle,
+    stagingOwner: prepared.stagingOwner,
     backup: join(dirname(prepared.stagedBundle), 'previous.app'),
     discard: join(dirname(prepared.stagedBundle), 'interrupted.app'),
     ...options
@@ -370,6 +375,7 @@ export async function prepareSupervisedAppImageInstallation(
   const staging = await mkdtemp(join(parent, '.open-science-install-'))
   let executorDirectory: string | undefined
   try {
+    const stagingOwner = createStagingOwnershipMarker(staging)
     const stagedBundle = join(staging, 'replacement.AppImage')
     await copyFile(options.archive, stagedBundle, constants.COPYFILE_EXCL)
     await chmod(stagedBundle, 0o755)
@@ -399,6 +405,7 @@ export async function prepareSupervisedAppImageInstallation(
       channel: 'supervised-appimage',
       directory: executorDirectory,
       stagedBundle,
+      stagingOwner,
       nodePath,
       executorPath,
       installationRoot,

@@ -1,6 +1,7 @@
 import { configureTestElectronHost } from '../../../test/runtime-host'
 import {
   chmod,
+  link,
   mkdir,
   mkdtemp,
   readFile,
@@ -997,7 +998,11 @@ describe('runDataRootMigration (copy phase)', () => {
     expect(MIGRATED_DIRS).toContain('execution-file-evidence')
     expect(MIGRATED_DIRS).toContain('notebook-file-evidence')
     expect(MIGRATED_DIRS).toContain('workspaces')
+    expect(MIGRATED_DIRS).toContain('notebook-inputs')
+    expect(MIGRATED_DIRS).toContain('execution-file-evidence-blobs')
     expect(DATA_ROOT_DIRS).toContain('runtime')
+    expect(DATA_ROOT_DIRS).toContain('notebook-inputs')
+    expect(DATA_ROOT_DIRS).toContain('execution-file-evidence-blobs')
     expect(DATA_ROOT_DIRS).toContain('delegation')
     expect(DATA_ROOT_DIRS).toContain('execution-file-evidence')
     expect(DATA_ROOT_DIRS).not.toContain('notebook-file-evidence')
@@ -1650,6 +1655,60 @@ describe('commitDataRootSwitch (commit phase)', () => {
     )
     expect(existsSync(sourceRegistry)).toBe(false)
     await expect(cleanupJournal.hasPending()).resolves.toBe(false)
+  })
+
+  it('moves Notebook input copies and the fallback evidence pool, keeping shared blobs linked', async () => {
+    const inputFile = join('notebook-inputs', 'project-1', 'session-1', 'input.csv')
+    const uploadFile = join('uploads', 'project-1', 'dataset.csv')
+    const blobFile = join('execution-file-evidence-blobs', 'ab', 'blob.bin')
+    await mkdir(dirname(join(currentDataRoot, inputFile)), { recursive: true })
+    await writeFile(join(currentDataRoot, inputFile), 'immutable input')
+    await mkdir(dirname(join(currentDataRoot, uploadFile)), { recursive: true })
+    await writeFile(join(currentDataRoot, uploadFile), 'shared evidence bytes')
+    await mkdir(dirname(join(currentDataRoot, blobFile)), { recursive: true })
+    await link(join(currentDataRoot, uploadFile), join(currentDataRoot, blobFile))
+
+    let token = ''
+    let scannedBytes: number | undefined
+    const copyResult = await runDataRootMigration(
+      { ...fakeDeps(), currentDataRoot, validateProvenanceState: async () => undefined },
+      emptyParent,
+      {
+        ...runOpts(),
+        onProgress: (progress) => {
+          if (progress.phase === 'scan') scannedBytes = progress.totalBytes
+        },
+        onVerified: (staged) => {
+          token = staged.token
+        }
+      }
+    )
+    expect(copyResult).toEqual({ ok: true })
+    // The shared blob is one file identity: the precheck sizes it once.
+    expect(scannedBytes).toBe(
+      Buffer.byteLength('immutable input') + Buffer.byteLength('shared evidence bytes')
+    )
+
+    const target = dataRootFor(emptyParent)
+    const result = await commitDataRootSwitch(
+      {
+        currentDataRoot,
+        setDataRoot: vi.fn(async () => undefined),
+        cleanupJournal: new DataRootCleanupJournal(join(emptyParent, 'config')),
+        expectedToken: token,
+        validateProvenanceState: async () => undefined
+      },
+      emptyParent
+    )
+
+    expect(result).toEqual({ ok: true, cleanupPending: false })
+    await expect(readFile(join(target, inputFile), 'utf8')).resolves.toBe('immutable input')
+    await expect(readFile(join(target, blobFile), 'utf8')).resolves.toBe('shared evidence bytes')
+    expect((await stat(join(target, blobFile))).ino).toBe(
+      (await stat(join(target, uploadFile))).ino
+    )
+    expect(existsSync(join(currentDataRoot, 'notebook-inputs'))).toBe(false)
+    expect(existsSync(join(currentDataRoot, 'execution-file-evidence-blobs'))).toBe(false)
   })
 
   it('preserves timestamps after target verification and the commit-time recheck', async () => {

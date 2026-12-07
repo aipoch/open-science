@@ -39,7 +39,11 @@ import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import { copyFileWithinBudget, digestFileWithinBudget } from '../bounded-file-io'
 import { PackageExportBlockedError, SessionPackageOperation } from './operation'
 import { readExportReceipt, saveExportReceipt } from './export-receipt'
-import { PackageCleanupPendingError, withPackageCleanup } from './cleanup'
+import {
+  createOwnedTemporaryDirectory,
+  PackageCleanupPendingError,
+  withPackageCleanup
+} from './cleanup'
 import { assertPackageCapacity, PackageCapacityError } from './capacity'
 import { withPackageTransfer } from './transfer'
 import type {
@@ -871,7 +875,10 @@ export class SessionPackageDesktop {
       if (temporaryRoot === this.options.service.packageTemporaryRoot)
         await this.options.service.ensurePackageTemporaryRoot()
       else await mkdir(temporaryRoot, { recursive: true, mode: 0o700 })
-      const directory = await mkdtemp(join(temporaryRoot, 'open-science-package-dialog-'))
+      const directory = await createOwnedTemporaryDirectory(
+        temporaryRoot,
+        'open-science-package-dialog-'
+      )
       return await this.acceptCleanup(() =>
         withPackageCleanup(
           async () => {

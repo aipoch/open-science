@@ -213,6 +213,11 @@ const createDependencies = (): HostApplicationCommandDependencies => ({
     migrate: vi.fn(async () => ({ ok: true as const, cleanupPending: false })),
     setDataRootAndRelaunch: vi.fn(async () => ({ ok: true as const })),
     cancelMigrate: vi.fn(() => undefined),
+    clearNotebookCache: vi.fn(async () => ({
+      ok: true as const,
+      removedBytes: 0,
+      retainedEntries: 0
+    })),
     commitAndRelaunch: vi.fn(async () => ({ ok: true as const, cleanupPending: false })),
     discardMigratedCopy: vi.fn(async () => ({ ok: true as const })),
     dismissLegacyMovePrompt: vi.fn(async () => undefined)
@@ -303,7 +308,7 @@ describe('Host application commands', () => {
       .find(({ capability }) => capability === 'notifications')!
       .channels.push('notifications:get-desktop-availability', 'notifications:send-test')
     for (const group of expected) group.channels.sort()
-    expect(expected.flatMap(({ channels }) => channels)).toHaveLength(88)
+    expect(expected.flatMap(({ channels }) => channels)).toHaveLength(89)
     expect(
       hostApplicationCommandGroups.map(({ name, commands }) => ({
         capability: name,
@@ -319,7 +324,7 @@ describe('Host application commands', () => {
       {} as HostApplicationCommandDependencies
     )
 
-    expect(router.dispatcher.commandNames()).toHaveLength(88)
+    expect(router.dispatcher.commandNames()).toHaveLength(89)
     installation.uninstall()
     expect(router.dispatcher.commandNames()).toEqual([])
   })
@@ -465,6 +470,10 @@ describe('Host application commands', () => {
       invocation([flushResponse])
     )
     await router.dispatcher.invoke(hostApplicationCommands.storage.cancelMigrate, invocation([]))
+    await router.dispatcher.invoke(
+      hostApplicationCommands.storage.clearNotebookCache,
+      invocation([])
+    )
     await router.dispatcher.invoke(
       hostApplicationCommands.storage.commitAndRelaunch,
       invocation([parent])
@@ -710,7 +719,7 @@ describe('Host application commands', () => {
         .filter((channel): channel is string => channel !== null)
     )
 
-    expect(localOnlyChannels).toHaveLength(35)
+    expect(localOnlyChannels).toHaveLength(36)
     for (const channel of localOnlyChannels) {
       await expect(
         router.dispatcher.invoke(
@@ -724,6 +733,35 @@ describe('Host application commands', () => {
     expect(
       ownerMethods.filter(vi.isMockFunction).every((method) => method.mock.calls.length === 0)
     ).toBe(true)
+  })
+
+  it('validates Notebook cache clearing arguments and typed refusals at the command boundary', async () => {
+    const dependencies = createDependencies()
+    vi.mocked(dependencies.storage.clearNotebookCache).mockResolvedValueOnce({
+      ok: false,
+      reason: 'notebook-active'
+    } as never)
+    const router = createApplicationCommandRouter()
+    registerHostApplicationCommands(router.registrar, dependencies)
+
+    await expect(
+      router.dispatcher.invoke(hostApplicationCommands.storage.clearNotebookCache, invocation([]))
+    ).resolves.toEqual({ ok: false, reason: 'notebook-active' })
+    await expect(
+      router.dispatcher.invoke(
+        hostApplicationCommands.storage.clearNotebookCache,
+        invocation(['/outside'] as never)
+      )
+    ).rejects.toThrow()
+    vi.mocked(dependencies.storage.clearNotebookCache).mockResolvedValueOnce({
+      ok: true,
+      removedBytes: -1,
+      retainedEntries: 0
+    } as never)
+    await expect(
+      router.dispatcher.invoke(hostApplicationCommands.storage.clearNotebookCache, invocation([]))
+    ).rejects.toThrow()
+    expect(dependencies.storage.clearNotebookCache).toHaveBeenCalledTimes(2)
   })
 
   it('rejects every logs command from a remote Web caller before entering the owner', async () => {

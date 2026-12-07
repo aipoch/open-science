@@ -23,6 +23,21 @@ export type ResilientDownloadDeps = {
 
 type InternalDownloadOptions = ResilientDownloadOpts & { deps?: ResilientDownloadDeps }
 
+// Resume metadata is committed through `<destination>.part.meta.<uuid>.tmp`. A crash between the
+// exclusive write and the rename leaves that temp file behind; owners of the destination directory
+// use this predicate to clean exactly those names and nothing else.
+const RESUME_METADATA_TEMP_SUFFIX =
+  /^\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/
+const resumeMetadataPath = (destination: string): string => `${destination}.part.meta`
+const resumeMetadataTempPath = (destination: string): string =>
+  `${resumeMetadataPath(destination)}.${randomUUID()}.tmp`
+export const isResumeMetadataTempPath = (destination: string, candidate: string): boolean => {
+  const prefix = resumeMetadataPath(destination)
+  return (
+    candidate.startsWith(prefix) && RESUME_METADATA_TEMP_SUFFIX.test(candidate.slice(prefix.length))
+  )
+}
+
 const DEFAULT_MAX_RETRIES = 5
 const DEFAULT_STALL_MS = 60_000
 const BASE_BACKOFF_MS = 1_000
@@ -166,7 +181,7 @@ export const downloadWithDependencies = async (
   const maxRetries = opts.maxRetries ?? DEFAULT_MAX_RETRIES
   const stallMs = opts.stallTimeoutMs ?? DEFAULT_STALL_MS
   const partPath = `${destPath}.part`
-  const metadataPath = `${partPath}.meta`
+  const metadataPath = resumeMetadataPath(destPath)
   const urlSha256 = createHash('sha256').update(url).digest('hex')
 
   const partSize = async (): Promise<number> => {
@@ -184,7 +199,7 @@ export const downloadWithDependencies = async (
     }
   }
   const writeMetadataAtomically = async (text: string): Promise<void> => {
-    const tempPath = `${metadataPath}.${randomUUID()}.tmp`
+    const tempPath = resumeMetadataTempPath(destPath)
     try {
       // `wx` refuses a pre-existing temp path (including a symlink). Renaming the completed regular
       // file over metadataPath replaces that directory entry instead of following a symlink there.

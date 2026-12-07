@@ -1385,6 +1385,56 @@ describe('UpdateService.download', () => {
     expect(existsSync(target)).toBe(false)
     expect(existsSync(`${target}.part`)).toBe(false)
   })
+
+  it('records a started target and reclaims superseded partials recorded by an earlier session', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'svc-partial-ledger-'))
+    const target = join(dir, 'installer.dmg')
+    const superseded = join(dir, 'installer-0.2.5.dmg')
+    await writeFile(`${superseded}.part`, 'stale fragment')
+    await writeFile(`${superseded}.part.meta`, '{}')
+    await writeFile(join(dir, 'unrelated.part'), 'user file')
+    const body = Buffer.from('installer-bytes')
+    const manifestForCheck = downloadManifest(
+      body.byteLength,
+      createHash('sha256').update(body).digest('hex')
+    )
+    let records = [{ targetPath: superseded, version: '0.2.5' }]
+    const writes: (typeof records)[] = []
+    const partialDownloadLedger = {
+      read: async () => [...records],
+      write: async (next: typeof records) => {
+        records = [...next]
+        writes.push(records)
+      }
+    }
+    const fetchImpl = ((input: unknown) =>
+      String(input).endsWith('version.json')
+        ? Promise.resolve(jsonResponse(manifestForCheck))
+        : Promise.resolve(installerResponse(body))) as unknown as typeof fetch
+    const service = new UpdateService({
+      fetchImpl,
+      platform: 'darwin',
+      arch: 'arm64',
+      currentVersion: '0.2.0',
+      manifestUrl: 'https://statics.aipoch.com/version.json',
+      broadcast: vi.fn(),
+      promptSavePath: () => Promise.resolve(target),
+      partialDownloadLedger
+    })
+
+    await service.check()
+    // 0.2.5 is superseded by the offered 0.3.0; only its recorded names are removed.
+    expect(existsSync(`${superseded}.part`)).toBe(false)
+    expect(existsSync(`${superseded}.part.meta`)).toBe(false)
+    expect(existsSync(join(dir, 'unrelated.part'))).toBe(true)
+    expect(records).toEqual([])
+
+    const status = await service.download()
+    expect(status.state).toBe('ready')
+    expect(writes).toContainEqual([{ targetPath: target, version: '0.3.0' }])
+    // A completed transfer has no partial left to reclaim.
+    expect(records).toEqual([])
+  })
 })
 
 describe('UpdateService.apply', () => {

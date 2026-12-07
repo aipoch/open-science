@@ -1,4 +1,4 @@
-import { mkdtemp, rm, stat } from 'node:fs/promises'
+import { rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -23,6 +23,7 @@ import {
   type TeamCasesPage
 } from '../../shared/team-cases'
 import { PACKAGE_MAX_BYTES } from '../../shared/session-package'
+import { createOwnedTemporaryDirectory, OS_TEMPORARY_PREFIXES } from '../owned-temporary-directory'
 import type { UploadTeamCaseInput } from '../settings/team-api'
 import { assertPackageCapacity, PackageCapacityError } from './capacity'
 
@@ -420,8 +421,9 @@ export class TeamCaseService {
         throw new TeamCaseFailure('capacity')
       }
 
-      const tempDir = await mkdtemp(
-        join(this.options.tempRootDir ?? tmpdir(), 'open-science-team-case-')
+      const tempDir = await createOwnedTemporaryDirectory(
+        this.options.tempRootDir ?? tmpdir(),
+        OS_TEMPORARY_PREFIXES.teamCase
       )
       run.tempDir = tempDir
       this.ensureDownloadStillCurrent(run)

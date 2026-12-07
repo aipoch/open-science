@@ -1682,7 +1682,8 @@
         "src/main/database/migrations/0049-pascalcase-table-names.ts",
         "test/fixtures/application-database.ts",
         "src/main/database/migrations/0050-literature-translation.ts",
-        "src/main/database/migrations/0059-session-history.ts"
+        "src/main/database/migrations/0059-session-history.ts",
+        "src/main/database/storage-maintenance.ts"
       ],
       "layer": "host-owner",
       "sourceLayers": {
@@ -1723,6 +1724,7 @@
         "src/main/database/pascalcase-table-names-migration.test.ts",
         "src/main/database/literature-translation-migration.test.ts",
         "src/main/database/workspace-pdf-translation-migration.test.ts",
+        "src/main/database/storage-maintenance.test.ts",
         "src/preload/index.test.ts",
         "src/renderer/web/api-installer.test.ts",
         "src/shared/renderer-contract-catalog.test.ts",
@@ -1732,7 +1734,9 @@
         "@aipoch/diagnostics/node",
         "@prisma/client",
         "node:crypto",
-        "node:fs/promises"
+        "node:fs/promises",
+        "node:os",
+        "node:path"
       ]
     },
     "main_delegation": {
@@ -1845,6 +1849,7 @@
         "src/main/literature/pdf-structure/owner.ts",
         "src/main/literature/pdf-structure/reader.ts",
         "src/main/literature/pdf-structure/source.ts",
+        "src/main/literature/pdf-structure/staging.ts",
         "src/main/literature/response-page.ts",
         "src/main/literature/session-pdf-source-resolver.ts",
         "src/main/literature/transact.ts",
@@ -2450,7 +2455,8 @@
         "src/main/storage/data-root-selection.ts",
         "src/main/storage/electron-profile.ts",
         "src/main/storage/initialize-location.ts",
-        "src/main/storage/prisma-content-references.ts"
+        "src/main/storage/prisma-content-references.ts",
+        "src/main/storage/notebook-cache-maintenance.ts"
       ],
       "layer": "host-owner",
       "sourceLayers": {},
@@ -2472,6 +2478,7 @@
         "src/main/storage/brand-location.test.ts",
         "src/main/storage/electron-profile.test.ts",
         "src/main/storage/migration-target-race.test.ts",
+        "src/main/storage/notebook-cache-maintenance.test.ts",
         "src/preload/index.test.ts",
         "src/renderer/web/api-installer.test.ts",
         "src/shared/renderer-contract-catalog.test.ts",
@@ -5920,7 +5927,8 @@
         "src/renderer/src/pages/settings/useWslSetupStatus.ts",
         "src/renderer/src/pages/settings/validation-message.ts",
         "src/renderer/src/pages/settings/ProviderTestResultCard.tsx",
-        "src/renderer/src/pages/settings/NotebookNetworkAccessEditor.tsx"
+        "src/renderer/src/pages/settings/NotebookNetworkAccessEditor.tsx",
+        "src/renderer/src/pages/settings/NotebookCacheAction.tsx"
       ],
       "layer": "presentation-runtime",
       "sourceLayers": {
@@ -5981,7 +5989,8 @@
         "src/renderer/src/pages/settings/useWslSetupStatus.ts": "presentation-adapter",
         "src/renderer/src/pages/settings/validation-message.ts": "presentation-adapter",
         "src/renderer/src/pages/settings/ProviderTestResultCard.tsx": "presentation-adapter",
-        "src/renderer/src/pages/settings/NotebookNetworkAccessEditor.tsx": "presentation-adapter"
+        "src/renderer/src/pages/settings/NotebookNetworkAccessEditor.tsx": "presentation-adapter",
+        "src/renderer/src/pages/settings/NotebookCacheAction.tsx": "presentation-adapter"
       },
       "consumerModules": [],
       "requiredTests": [
@@ -6005,6 +6014,7 @@
         "src/renderer/src/pages/settings/NetworkProxyForm.test.tsx",
         "src/renderer/src/pages/settings/NotebookNetworkDomainsForm.render.test.tsx",
         "src/renderer/src/pages/settings/NotebookNetworkProtectionBanner.render.test.tsx",
+        "src/renderer/src/pages/settings/NotebookCacheAction.render.test.tsx",
         "src/renderer/src/pages/settings/PdfParsingCacheAction.render.test.tsx",
         "src/renderer/src/pages/settings/PermissionsPanel.render.test.tsx",
         "src/renderer/src/pages/settings/ResourceTagControls.render.test.tsx",
@@ -10787,6 +10797,7 @@
         "src/main/host-layer-dependencies.architecture.test.ts"
       ],
       "externalImports": [
+        "@aipoch/safe-file-publisher-native",
         "node:async_hooks",
         "node:crypto",
         "node:fs",
@@ -10845,7 +10856,8 @@
         "src/main/runtime-shutdown-lifetime.ts",
         "src/main/runtime-stop-confirmation.ts",
         "src/main/system-boot-identity.ts",
-        "src/main/runtime-startup-options.ts"
+        "src/main/runtime-startup-options.ts",
+        "src/main/owned-temporary-directory.ts"
       ],
       "layer": "application-service",
       "sourceLayers": {
@@ -10854,7 +10866,8 @@
         "src/main/lifecycle-settlement.ts": "runtime-state",
         "src/main/runtime-shutdown-lifetime.ts": "runtime-state",
         "src/main/runtime-stop-confirmation.ts": "host-infrastructure",
-        "src/main/system-boot-identity.ts": "host-infrastructure"
+        "src/main/system-boot-identity.ts": "host-infrastructure",
+        "src/main/owned-temporary-directory.ts": "host-infrastructure"
       },
       "consumerModules": [],
       "requiredTests": [
@@ -10865,6 +10878,7 @@
         "src/main/runtime-stop-confirmation.integration.test.ts",
         "src/main/system-boot-identity.test.ts",
         "src/main/system-boot-identity.windows.test.ts",
+        "src/main/owned-temporary-directory.test.ts",
         "src/preload/index.test.ts",
         "src/renderer/web/api-installer.test.ts",
         "src/shared/renderer-contract-catalog.test.ts",

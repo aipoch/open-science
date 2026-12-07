@@ -1,6 +1,7 @@
 import { imageTaskEvidenceMatches } from '../../shared/image-task'
+import { createOwnedTemporaryDirectory, sweepOwnedTemporaryDirectories } from './cleanup'
 import { validateResearchFilms } from './research-films'
-import { copyFile, mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises'
+import { copyFile, mkdir, rm } from 'node:fs/promises'
 import { rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -43,26 +44,18 @@ process.once('exit', () => {
 const getValidationDatabaseSeed = (temporaryRoot: string): Promise<string> => {
   const existing = validationDatabaseSeeds.get(temporaryRoot)
   if (existing) return existing
-  const prune = async (): Promise<void> => {
-    const cutoff = Date.now() - 24 * 60 * 60 * 1000
-    const entries = await readdir(temporaryRoot, { withFileTypes: true }).catch(() => [])
-    for (const entry of entries) {
-      if (!entry.isDirectory() || !entry.name.startsWith('open-science-package-validation-seed-'))
-        continue
-      const root = join(temporaryRoot, entry.name)
-      if (validationDatabaseSeedRoots.has(root)) continue
-      try {
-        if ((await stat(root)).mtimeMs < cutoff)
-          await rm(root, { recursive: true, force: true, maxRetries: 2, retryDelay: 50 })
-      } catch {
-        // A racing process or unreadable entry must not block validation.
-      }
-    }
-  }
+  // Seeds live for the host's lifetime, so a live owner's seed is never reaped by age.
+  const prune = (): Promise<void> =>
+    sweepOwnedTemporaryDirectories(temporaryRoot, ['open-science-package-validation-seed-'], {
+      retain: (root) => validationDatabaseSeedRoots.has(root)
+    })
   const pending = (async () => {
     await mkdir(temporaryRoot, { recursive: true, mode: 0o700 })
     await prune()
-    const root = await mkdtemp(join(temporaryRoot, 'open-science-package-validation-seed-'))
+    const root = await createOwnedTemporaryDirectory(
+      temporaryRoot,
+      'open-science-package-validation-seed-'
+    )
     validationDatabaseSeedRoots.add(root)
     const client = createProjectDbClient(root)
     try {
@@ -254,7 +247,10 @@ export const validatePackageRecords = async (
   const totalBytes = materialized.reduce((sum, entry) => sum + entry.sizeBytes, 0)
   let completedBytes = 0
   onProgress?.({ phase: 'validating', importStage: materializeStage, completedBytes, totalBytes })
-  const root = await mkdtemp(join(temporaryRoot, 'open-science-package-validation-'))
+  const root = await createOwnedTemporaryDirectory(
+    temporaryRoot,
+    'open-science-package-validation-'
+  )
   let client: ReturnType<typeof createProjectDbClient> | undefined
   try {
     const materialize = await createPackageMaterializer(

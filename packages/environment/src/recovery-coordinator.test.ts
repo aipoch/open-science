@@ -1,7 +1,7 @@
 import { verifyExecutable } from './process-test-support'
 import * as filesystem from 'node:fs/promises'
 import * as runtimePaths from './runtime-paths'
-import { existsSync } from 'node:fs'
+import { existsSync, unlinkSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createHash } from 'node:crypto'
@@ -863,6 +863,29 @@ it.each(['download', 'materialize'] as const)(
   }
 )
 
+it('removes archives of retired pack versions at startup and keeps their metadata', async () => {
+  const runtimeRoot = await createRuntimeRoot()
+  const writePack = async (version: number, files: Record<string, string>): Promise<string> => {
+    const dir = join(runtimeRoot, 'packs', String(version), 'win-64', 'python-3.12')
+    await mkdir(dir, { recursive: true })
+    for (const [name, bytes] of Object.entries(files)) await writeFile(join(dir, name), bytes)
+    return dir
+  }
+  const retired = await writePack(1, {
+    'python-3.12.lock': 'lock',
+    'path-budget.json': '{"maxEnvRelativePath":225}',
+    'a-1.0-0.conda': 'retired archive'
+  })
+  const current = await writePack(2, { 'python-3.12.lock': 'lock', 'a-1.0-0.conda': 'current' })
+
+  await createRecoveryCoordinator(runtimeRoot).recover()
+
+  expect(existsSync(join(retired, 'a-1.0-0.conda'))).toBe(false)
+  expect(existsSync(join(retired, 'python-3.12.lock'))).toBe(true)
+  expect(existsSync(join(retired, 'path-budget.json'))).toBe(true)
+  expect(existsSync(join(current, 'a-1.0-0.conda'))).toBe(true)
+})
+
 it('rechecks only startup leftovers while preserving new operations and their cache', async () => {
   const runtimeRoot = await createRuntimeRoot()
   const prefix = envPrefix(runtimeRoot, DEFAULT_PY_ENV)
@@ -927,3 +950,131 @@ const createRecoveryCoordinator = (
   deps: Partial<import('./recovery-coordinator').NotebookRecoveryCoordinatorDeps> = {}
 ): NotebookRecoveryCoordinator =>
   new NotebookRecoveryCoordinator(root, policy, { verifyExecutable, ...deps })
+
+it('reclaims verified current pack archives only after clean startup recovery', async () => {
+  const root = await createRuntimeRoot()
+  const id = 'python-3.12'
+  const pack = runtimePaths.runtimePackDir(
+    root,
+    runtimePaths.DEFAULT_ENV_VERSION,
+    runtimePaths.runtimeSubdir(),
+    id
+  )
+  const pkgs = runtimePaths.pkgsCache(root)
+  const file = 'archive-1-0.conda'
+  const bytes = 'verified package'
+  const checksum = createHash('md5').update(bytes).digest('hex')
+  await mkdir(pack, { recursive: true })
+  await mkdir(pkgs, { recursive: true })
+  await writeFile(
+    join(pack, id + '.lock'),
+    `@EXPLICIT\nhttps://host/packages/${file}#${checksum}\n`
+  )
+  await writeFile(join(pack, file), bytes)
+  await writeFile(join(pkgs, file), bytes)
+  const removal = {
+    remove: vi.fn((root: string, parent: string, name: string) =>
+      unlinkSync(join(root, parent, name))
+    ),
+    recover: vi.fn()
+  }
+  const recover = (finalized = true): Promise<void> =>
+    createRecoveryCoordinator(root, undefined, {
+      packArchiveRemoval: removal,
+      finalizeWorkingCache: async () => finalized
+    }).recover()
+  const journal = operationJournalPath(root)
+  await mkdir(dirname(journal), { recursive: true })
+  await writeFile(journal, '{')
+  await recover()
+  expect(existsSync(join(pack, file))).toBe(true)
+  await rm(journal)
+  await recover(false)
+  expect(removal.remove).not.toHaveBeenCalled()
+  await recover()
+  expect(existsSync(join(pack, file))).toBe(false)
+  expect(await filesystem.readFile(join(pkgs, file), 'utf8')).toBe(bytes)
+  expect(existsSync(join(pack, id + '.lock'))).toBe(true)
+})
+
+describe('startup retry of Windows legacy default-prefix cleanup', () => {
+  const prepareCommittedShortPython = async (runtimeRoot: string): Promise<string> => {
+    const shortPrefix = runtimePaths.envPrefix(runtimeRoot, DEFAULT_PY_ENV, 'linux')
+    const short = join(dirname(shortPrefix), runtimePaths.envDirectoryName(DEFAULT_PY_ENV, 'win32'))
+    await mkdir(short, { recursive: true })
+    await writeFile(pythonBin(short, 'win32'), 'python')
+    runtimePaths.writeReadyMarker(
+      runtimeRoot,
+      runtimePaths.DEFAULT_ENV_VERSION,
+      't',
+      runtimePaths.envDirectoryName(DEFAULT_PY_ENV, 'win32')
+    )
+    const legacy = runtimePaths.legacyDefaultEnvPrefix(runtimeRoot, DEFAULT_PY_ENV)
+    await mkdir(join(legacy, 'Lib'), { recursive: true })
+    await writeFile(join(legacy, 'Lib', 'locked.pyd'), 'old')
+    return legacy
+  }
+
+  it('removes the legacy prefix once the short prefix is committed, ready and unused', async () => {
+    const runtimeRoot = await createRuntimeRoot()
+    const legacy = await prepareCommittedShortPython(runtimeRoot)
+    const hasUnreapedKernelProcesses = vi.fn(() => false)
+
+    await createRecoveryCoordinator(runtimeRoot, undefined, {
+      platform: 'win32',
+      hasUnreapedKernelProcesses
+    }).recover()
+
+    expect(existsSync(legacy)).toBe(false)
+    expect(hasUnreapedKernelProcesses).toHaveBeenCalledWith(DEFAULT_PY_ENV)
+    // R was never provisioned, so its legacy prefix is not considered.
+    expect(hasUnreapedKernelProcesses).not.toHaveBeenCalledWith(DEFAULT_R_ENV)
+  })
+
+  it('keeps the legacy prefix while a kernel receipt may still use it', async () => {
+    const runtimeRoot = await createRuntimeRoot()
+    const legacy = await prepareCommittedShortPython(runtimeRoot)
+
+    await createRecoveryCoordinator(runtimeRoot, undefined, {
+      platform: 'win32',
+      hasUnreapedKernelProcesses: (environment) => environment === DEFAULT_PY_ENV
+    }).recover()
+
+    expect(existsSync(join(legacy, 'Lib', 'locked.pyd'))).toBe(true)
+  })
+
+  it('keeps the legacy prefix without in-use evidence, off Windows, or before the short prefix is ready', async () => {
+    const runtimeRoot = await createRuntimeRoot()
+    const legacy = await prepareCommittedShortPython(runtimeRoot)
+
+    await createRecoveryCoordinator(runtimeRoot, undefined, { platform: 'win32' }).recover()
+    await createRecoveryCoordinator(runtimeRoot, undefined, {
+      platform: 'linux',
+      hasUnreapedKernelProcesses: () => false
+    }).recover()
+    // A legacy-layout marker still names the legacy prefix as the committed environment.
+    runtimePaths.writeReadyMarker(runtimeRoot, runtimePaths.DEFAULT_ENV_VERSION, 't')
+    await createRecoveryCoordinator(runtimeRoot, undefined, {
+      platform: 'win32',
+      hasUnreapedKernelProcesses: () => false
+    }).recover()
+
+    expect(existsSync(join(legacy, 'Lib', 'locked.pyd'))).toBe(true)
+  })
+
+  it('keeps a legacy prefix that recovery still blocks', async () => {
+    const runtimeRoot = await createRuntimeRoot()
+    const legacy = await prepareCommittedShortPython(runtimeRoot)
+    await beginInterruptedMaterialize(runtimeRoot, 'legacy-writer', legacy)
+    recordSpawnIntentSync(runtimeRoot, 'legacy-writer')
+
+    const coordinator = createRecoveryCoordinator(runtimeRoot, undefined, {
+      platform: 'win32',
+      hasUnreapedKernelProcesses: () => false
+    })
+    await coordinator.recover()
+
+    expect(coordinator.isPrefixBlocked(legacy)).toBe(true)
+    expect(existsSync(join(legacy, 'Lib', 'locked.pyd'))).toBe(true)
+  })
+})
