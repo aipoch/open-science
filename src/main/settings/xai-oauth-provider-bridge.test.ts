@@ -66,22 +66,29 @@ async function sendModelRequest(
 
 describe('xAI OAuth provider bridge', () => {
   it.each([
-    [502, 'server_error'],
-    [503, 'server_error'],
-    [524, 'request_timeout'],
-    [403, 'permission_denied'],
-    [429, 'rate_limit_exceeded']
+    [502, 'server_error', undefined],
+    [503, 'server_error', undefined],
+    [524, 'request_timeout', undefined],
+    [403, 'permission_denied', undefined],
+    [403, 'content_filtered', 'content_policy_violation'],
+    [429, 'rate_limit_exceeded', undefined],
+    [429, 'insufficient_quota', 'insufficient_quota']
   ] as const)(
-    'preserves a non-JSON gateway HTTP %i and its validated request ID',
-    async (status, reason) => {
+    'preserves upstream HTTP %i, %s and the validated request ID',
+    async (status, reason, code) => {
+      warn.mockClear()
       const gateway = createServer((_request, response) => {
         response.writeHead(status, {
-          'content-type': 'text/html',
+          'content-type': code ? 'application/json' : 'text/html',
           'request-id': 'invalid private value',
           'x-request-id': 'gw-request:1',
           'set-cookie': 'private-cookie'
         })
-        response.end('<html>private gateway page</html>')
+        response.end(
+          code
+            ? JSON.stringify({ error: { code, message: 'private provider message' } })
+            : '<html>private gateway page</html>'
+        )
       })
       await new Promise<void>((resolve) => gateway.listen(0, '127.0.0.1', resolve))
       try {
@@ -98,6 +105,18 @@ describe('xAI OAuth provider bridge', () => {
         const body = await response.json()
         expect(body.error).toMatchObject({ code: reason, status })
         expect(JSON.stringify(body)).not.toMatch(/private|SyntaxError|Unexpected token/)
+        expect(warn).toHaveBeenCalledExactlyOnceWith(
+          'loopback request failed',
+          expect.objectContaining({
+            phase: 'response',
+            status,
+            upstreamStatus: status,
+            requestId: 'gw-request:1',
+            connectionFailure: false,
+            reason
+          })
+        )
+        expect(JSON.stringify(warn.mock.calls)).not.toContain('private')
       } finally {
         await new Promise<void>((resolve) => gateway.close(() => resolve()))
       }

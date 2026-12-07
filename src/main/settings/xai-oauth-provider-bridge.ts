@@ -378,7 +378,7 @@ export class XaiOAuthProviderBridge {
           request.signal,
           providerErrorExcerpt
         )
-        logFailure(upstream.status, false)
+        logFailure(upstream.status, false, undefined, reason)
         return json(
           response,
           upstream.status,
