@@ -1285,7 +1285,7 @@ it.each([
 it('uses only declared owner tests to recover colocated implementation ownership', () => {
   const manifest = loadModuleImpactManifest(resolve('scripts/ci/module-impact.json'))
   const graph = { status: 'unavailable-manifest-only', testFiles: [] }
-  const module = manifest.modules.connector_core
+  const module = manifest.modules.connector_url_admission
   // Synthetic main-process path exercises owner inference independently of package routing.
   const source = 'src/main/connectors/descriptors/new-known-descriptor.ts'
   const test = source.replace('.ts', '.test.ts')
@@ -1296,7 +1296,7 @@ it('uses only declared owner tests to recover colocated implementation ownership
   module.testFiles.owner.push(test)
   const plan = createAffectedTestPlan(changes, graph, manifest)
   expect(plan.mode).toBe('selective')
-  expect(plan.modules).toContain('connector_core')
+  expect(plan.modules).toContain('connector_url_admission')
   expect(plan.testFiles).toContain(test)
   expect(
     createAffectedTestPlan(
@@ -1308,7 +1308,10 @@ it('uses only declared owner tests to recover colocated implementation ownership
 })
 
 it.each([
-  ['packages/connector-core/src/engine.ts', 'packages/connector-core/src/engine.test.ts'],
+  [
+    'packages/connector-core/src/url-admission.ts',
+    'packages/connector-core/src/url-admission.test.ts'
+  ],
   ['src/main/reviewer/correction.ts', 'src/main/reviewer/correction-owner.test.ts']
 ])('retains the direct owner/aggregate contract when %s changes', (path, testFile) => {
   const plan = createAffectedTestPlan([{ path, status: 'modified' }], {
@@ -1317,6 +1320,19 @@ it.each([
   })
   expect(plan.mode).toBe('selective')
   expect(plan.testFiles).toContain(testFile)
+})
+
+it('keeps connector engine changes on the registered full fallback', () => {
+  const manifest = loadModuleImpactManifest()
+  const plan = createAffectedTestPlan(
+    [{ path: 'packages/connector-core/src/engine.ts', status: 'modified' }],
+    { status: 'unavailable-manifest-only', testFiles: [] },
+    manifest
+  )
+  expect(plan.mode).toBe('full')
+  expect(plan.reasonChains).toContain(
+    `connector_core -> ${manifest.modules.connector_core.fullTestReason} -> full`
+  )
 })
 
 it.each(['genomes-ensembl', 'rxnorm', 'dailymed', 'biosamples', 'wikipathways'])(
