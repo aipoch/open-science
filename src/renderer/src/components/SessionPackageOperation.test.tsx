@@ -217,6 +217,18 @@ beforeEach(() => {
   useTeamCaseStore.getState().reset()
 })
 
+it.each(['export', 'import', 'fork'] as const)(
+  'enables modal sizing only for export (kind=%s)',
+  async (kind) => {
+    usePackageOperationStore.getState().receive({ ...snapshot, kind, state: 'running' })
+    await act(async () => root.render(<SessionPackageOperation />))
+    const panel = document.querySelector<HTMLElement>('[role="dialog"]')!
+    expect(panel.querySelectorAll('[data-dialog-resize-edge]')).toHaveLength(
+      kind === 'export' ? 4 : 0
+    )
+  }
+)
+
 it('releases measured layout when the dialog changes to a fork', async () => {
   const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(320)
   const disconnect = vi.fn()

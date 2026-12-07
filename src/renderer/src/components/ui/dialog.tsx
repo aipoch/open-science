@@ -1,9 +1,12 @@
 import * as React from 'react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
 
+import { DialogResizeHandles, type DialogSize } from './dialog-resize'
 import { useChildLayerDismissalGuard } from './use-child-layer-dismissal-guard'
 
 import { OverlayLayerProvider, useOverlayLayer } from './overlay-layer'
+
+const minimumSize = { width: 360, height: 240 }
 
 function Root({
   layer,
@@ -27,17 +30,74 @@ function Overlay({
 function Content({
   ref,
   style,
+  children,
+  asChild,
+  resizable = false,
   onInteractOutside,
   onEscapeKeyDown,
   ...props
-}: React.ComponentProps<typeof DialogPrimitive.Content>): React.JSX.Element {
+}: React.ComponentProps<typeof DialogPrimitive.Content> & {
+  resizable?: boolean
+}): React.JSX.Element {
   const layer = useOverlayLayer()
-  const { setContentRef, onInteractOutside: guardChildDismissal } = useChildLayerDismissalGuard(ref)
+  const {
+    contentRef,
+    setContentRef,
+    onInteractOutside: guardChildDismissal
+  } = useChildLayerDismissalGuard(ref)
+  const [size, setSize] = React.useState<DialogSize>({})
+  const [dragging, setDragging] = React.useState(false)
+  const { width, height } = resizable ? size : {}
+  const maxWidth = 'calc(100vw - 2rem)'
+  const maxHeight = 'var(--windows-content-max-height, calc(100svh - 2rem))'
+  const handles = resizable && (
+    <DialogResizeHandles
+      minimumSize={minimumSize}
+      panelRef={contentRef}
+      onResize={(axis, value) =>
+        setSize((current) => (current[axis] === value ? current : { ...current, [axis]: value }))
+      }
+      onDraggingChange={setDragging}
+    />
+  )
+  let content = children
+  if (resizable) {
+    if (asChild && React.isValidElement<{ children?: React.ReactNode }>(children)) {
+      content = React.cloneElement(
+        children,
+        undefined,
+        <>
+          {children.props.children}
+          {handles}
+        </>
+      )
+    } else {
+      content = (
+        <>
+          {children}
+          {handles}
+        </>
+      )
+    }
+  }
   return (
     <DialogPrimitive.Content
       {...props}
+      asChild={asChild}
       ref={setContentRef}
-      style={{ ...style, zIndex: layer }}
+      data-dialog-resizable={resizable ? '' : undefined}
+      data-dialog-manual-height={height === undefined ? undefined : ''}
+      style={{
+        ...style,
+        zIndex: layer,
+        ...(resizable && {
+          minWidth: `min(${minimumSize.width}px, ${maxWidth})`,
+          minHeight: `min(${minimumSize.height}px, ${maxHeight})`
+        }),
+        ...(width !== undefined && { width, maxWidth }),
+        ...(height !== undefined && { height, maxHeight }),
+        ...(resizable && (dragging || height !== undefined) && { transitionProperty: 'none' })
+      }}
       onEscapeKeyDown={(event) => {
         // Guard before caller effects as well as Radix's default dismissal.
         if (event.isComposing) {
@@ -50,7 +110,9 @@ function Content({
         guardChildDismissal(event)
         onInteractOutside?.(event)
       }}
-    />
+    >
+      {content}
+    </DialogPrimitive.Content>
   )
 }
 

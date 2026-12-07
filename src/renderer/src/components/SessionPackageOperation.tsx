@@ -1155,6 +1155,7 @@ export const SessionPackageOperation = ({
         <Dialog.Portal>
           <Dialog.Overlay className={dialogOverlayClassName} />
           <Dialog.Content
+            resizable={operation.kind === 'export'}
             onInteractOutside={(event) => {
               if (confirmingDiscard) event.preventDefault()
             }}
@@ -1181,7 +1182,9 @@ export const SessionPackageOperation = ({
               'flex flex-col overflow-hidden p-0',
               operation.kind === 'fork'
                 ? 'max-h-[min(85svh,800px,var(--windows-content-max-height))] w-[min(560px,calc(100vw-2rem))]'
-                : 'top-[calc(var(--windows-content-center-y)-var(--workflow-dialog-max-height)/2)] max-h-[var(--workflow-dialog-max-height)] -translate-y-0 transition-[height] duration-[220ms] ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none',
+                : 'max-h-[var(--workflow-dialog-max-height)] transition-[height] duration-[220ms] ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none',
+              operation.kind === 'import' &&
+                'top-[calc(var(--windows-content-center-y)-var(--workflow-dialog-max-height)/2)] -translate-y-0',
               editingAttachments
                 ? '[--workflow-dialog-max-height:min(88svh,800px,var(--windows-content-max-height))] w-[min(1000px,calc(100vw-2rem))]'
                 : operation.kind !== 'fork' &&

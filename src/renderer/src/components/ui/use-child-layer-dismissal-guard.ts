@@ -12,6 +12,7 @@ function forwardContentRef(
 // then hits the backdrop, and Radix can defer the parent's outside event until
 // after the child unmounts. Remember the gesture, not the child's later DOM state.
 export function useChildLayerDismissalGuard(forwardedRef: React.Ref<HTMLDivElement> | undefined): {
+  contentRef: React.RefObject<HTMLDivElement | null>
   setContentRef: React.RefCallback<HTMLDivElement>
   onInteractOutside: (event: {
     detail: { originalEvent: Event }
@@ -52,6 +53,7 @@ export function useChildLayerDismissalGuard(forwardedRef: React.Ref<HTMLDivEleme
   }, [])
 
   return {
+    contentRef,
     setContentRef,
     onInteractOutside: (event) => {
       if (childDismissals.current.has(event.detail.originalEvent)) event.preventDefault()

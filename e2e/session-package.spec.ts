@@ -904,6 +904,166 @@ for (const launch of ['cold', 'warm'] as const) {
   })
 }
 
+test('resizes the centered export dialog and retains the size while editing attachments', async ({
+  app
+}, testInfo) => {
+  const first = await app.completeOnboarding()
+  const projectId = await first.evaluate(
+    async () => (await window.api.projects.create({ name: 'Resizable package export' })).id
+  )
+  const sessionId = 'resizable-export'
+  const page = await app.restartWithSessionFixture({
+    id: sessionId,
+    projectId,
+    title: 'Resizable package export',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1
+  })
+  const archive = await app.configureSessionPackageDialogs()
+  await page.setViewportSize({ width: 1200, height: 860 })
+  await page.evaluate(
+    ({ projectId, sessionId }) => {
+      void window.api.sessions.exportPackage({ projectId, sessionId })
+    },
+    { projectId, sessionId }
+  )
+
+  const panel = page.getByRole('dialog', { name: 'Export Session package', exact: true })
+  const edge = (side: string): Locator => panel.locator(`[data-dialog-resize-edge="${side}"]`)
+  const attachments = panel.getByRole('button', { name: 'Attachments', exact: true })
+  await expect(attachments).toBeVisible()
+  await expect(panel.locator('[data-dialog-resize-edge]')).toHaveCount(4)
+  const bounds = async (): Promise<{ width: number; height: number; x: number; y: number }> =>
+    (await panel.boundingBox())!
+  const root = page.locator('html')
+  const readTitlebarHeight = (): Promise<number> =>
+    root.evaluate((html) =>
+      parseFloat(getComputedStyle(html).getPropertyValue('--windows-titlebar-height'))
+    )
+  const titlebarHeight = await readTitlebarHeight()
+  const expectCentered = async (
+    width: number,
+    height: number,
+    reservedHeight = titlebarHeight
+  ): Promise<void> => {
+    await expect
+      .poll(async () => {
+        const box = await bounds()
+        return Math.max(
+          Math.abs(box.x + box.width / 2 - width / 2),
+          Math.abs(box.y + box.height / 2 - (height + reservedHeight) / 2)
+        )
+      })
+      .toBeLessThanOrEqual(1)
+  }
+  const drag = async (side: string, dx: number, dy: number): Promise<void> => {
+    const handle = edge(side)
+    await handle.hover()
+    const hit = (await handle.boundingBox())!
+    const x = hit.x + hit.width / 2
+    const y = hit.y + hit.height / 2
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + dx, y + dy, { steps: 5 })
+    await page.mouse.up()
+  }
+
+  await expectCentered(1200, 860)
+  await expect(edge('right')).toHaveCSS('cursor', 'ew-resize')
+  await expect(edge('bottom')).toHaveCSS('cursor', 'ns-resize')
+  const stepper = page.getByRole('dialog', { name: 'Resize dialog from the bottom' })
+  const initialBounds = await bounds()
+  await drag('bottom', 60, 0)
+  expect(await bounds()).toEqual(initialBounds)
+  await expect(stepper).toHaveCount(0)
+  for (const [side, dx, dy, axis] of [
+    ['right', 36, 0, 'width'],
+    ['left', -28, 0, 'width'],
+    ['bottom', 0, 36, 'height'],
+    ['top', 24, -24, 'height']
+  ] as const) {
+    const before = (await bounds())[axis]
+    await drag(side, dx, dy)
+    await expect
+      .poll(async () => (await bounds())[axis])
+      .toBeCloseTo(before + 2 * Math.abs(axis === 'width' ? dx : dy), 0)
+    await expectCentered(1200, 860)
+  }
+
+  // Releasing in the backdrop ends capture without closing the dialog or opening the stepper.
+  await drag('right', -590, 0)
+  await expect.poll(async () => (await bounds()).width).toBe(360)
+  const dialogTitle = panel.getByRole('heading', { name: 'Export Session package' })
+  await dialogTitle.hover()
+  expect((await bounds()).width).toBe(360)
+  await expect(page.getByRole('dialog', { name: 'Resize dialog from the right' })).toHaveCount(0)
+  await edge('right').press('End')
+  await edge('bottom').press('End')
+  await expect.poll(async () => (await bounds()).width).toBe(1168)
+  await expect.poll(async () => (await bounds()).height).toBe(828 - titlebarHeight)
+  await page.setViewportSize({ width: 820, height: 640 })
+  await expect.poll(async () => (await bounds()).width).toBe(788)
+  await expect.poll(async () => (await bounds()).height).toBe(608 - titlebarHeight)
+  await expectCentered(820, 640)
+
+  // Exercise the Windows caption safe area even when Electron runs on a different host.
+  const titlebarMode = await root.getAttribute('data-windows-titlebar')
+  await root.evaluate((html) => html.setAttribute('data-windows-titlebar', 'visible'))
+  const captionHeight = await readTitlebarHeight()
+  expect(captionHeight).toBeGreaterThan(0)
+  await edge('bottom').press('End')
+  await expect.poll(async () => (await bounds()).height).toBe(608 - captionHeight)
+  await expectCentered(820, 640, captionHeight)
+  await root.evaluate((html, mode) => {
+    if (mode === null) html.removeAttribute('data-windows-titlebar')
+    else html.setAttribute('data-windows-titlebar', mode)
+  }, titlebarMode)
+
+  await edge('bottom').press('Home')
+  await expect.poll(async () => (await bounds()).height).toBe(240)
+  await page.setViewportSize({ width: 1200, height: 860 })
+
+  await edge('bottom').click()
+  await expect(stepper.getByRole('button', { name: 'Decrease dialog height' })).toBeFocused()
+  await page.mouse.move(4, 440, { steps: 12 })
+  await page.mouse.click(4, 440)
+  await expect(stepper).toHaveCount(0)
+  await expect(panel).toBeVisible()
+  await expect(edge('bottom')).toBeFocused()
+  await edge('bottom').click()
+  await stepper.getByRole('button', { name: 'Increase dialog height' }).click()
+  await page.keyboard.press('Escape')
+  await expect(stepper).toHaveCount(0)
+  await expect(panel).toBeVisible()
+  for (let step = 0; step < 7; step += 1) await edge('bottom').press('ArrowDown')
+  const manualHeight = (await bounds()).height
+  await attachments.click()
+  const editor = panel.getByRole('textbox', { name: 'attachment.md', exact: true })
+  await editor.fill('Notes edited after resizing.')
+  await expect.poll(async () => (await bounds()).height).toBeCloseTo(manualHeight, 0)
+  await expectCentered(1200, 860)
+  const body = panel.locator('[data-workflow-body]')
+  const right = (await edge('right').boundingBox())!
+  const bodyBounds = (await body.boundingBox())!
+  expect(bodyBounds.x + bodyBounds.width).toBeLessThanOrEqual(right.x)
+  await body.evaluate((element) => {
+    element.scrollTop = element.scrollHeight
+  })
+  await expect(dialogTitle).toBeInViewport()
+  await panel.getByRole('button', { name: 'Choose save location…', exact: true }).click()
+  await expect(panel.getByText('Session package exported', { exact: true })).toBeVisible()
+  await page.mouse.click(4, 440)
+  await expect(panel).toHaveCount(0)
+  const unpacked = testInfo.outputPath('resized-export')
+  await readPackageArchive(archive, unpacked)
+  expect(await readFile(join(unpacked, 'attachment', 'attachment.md'), 'utf8')).toBe(
+    'Notes edited after resizing.'
+  )
+})
+
 test('commits supplemental files and Markdown only after confirming the package selection', async ({
   app
 }) => {
