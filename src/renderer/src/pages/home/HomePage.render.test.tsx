@@ -877,25 +877,32 @@ describe('HomePage activity overview', () => {
       value: 0
     })
 
+    const topFade = container.querySelector<HTMLElement>('[data-projects-scroll-fade="top"]')
+    const bottomFade = container.querySelector<HTMLElement>('[data-projects-scroll-fade="bottom"]')
+    expect(topFade?.classList.contains('transition-opacity')).toBe(true)
+    expect(bottomFade?.classList.contains('transition-opacity')).toBe(true)
+
     await act(async () => {
       projectsList!.dispatchEvent(new Event('scroll'))
     })
-    expect(container.querySelector('[data-projects-scroll-fade="bottom"]')).not.toBeNull()
-    expect(container.querySelector('[data-projects-scroll-fade="top"]')).toBeNull()
+    expect(bottomFade?.getAttribute('data-visible')).toBe('true')
+    expect(bottomFade?.classList.contains('opacity-100')).toBe(true)
+    expect(topFade?.getAttribute('data-visible')).toBe('false')
+    expect(topFade?.classList.contains('opacity-0')).toBe(true)
 
     await act(async () => {
       projectsList!.scrollTop = 120
       projectsList!.dispatchEvent(new Event('scroll'))
     })
-    expect(container.querySelector('[data-projects-scroll-fade="top"]')).not.toBeNull()
-    expect(container.querySelector('[data-projects-scroll-fade="bottom"]')).not.toBeNull()
+    expect(topFade?.getAttribute('data-visible')).toBe('true')
+    expect(bottomFade?.getAttribute('data-visible')).toBe('true')
 
     await act(async () => {
       projectsList!.scrollTop = 704
       projectsList!.dispatchEvent(new Event('scroll'))
     })
-    expect(container.querySelector('[data-projects-scroll-fade="top"]')).not.toBeNull()
-    expect(container.querySelector('[data-projects-scroll-fade="bottom"]')).toBeNull()
+    expect(topFade?.getAttribute('data-visible')).toBe('true')
+    expect(bottomFade?.getAttribute('data-visible')).toBe('false')
   })
 
   it('shows complete artifact counts only while the entire Recent sessions list is empty', async () => {

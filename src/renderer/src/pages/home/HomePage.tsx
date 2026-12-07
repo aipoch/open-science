@@ -1281,20 +1281,24 @@ const HomePage = ({
                             )
                           )}
                         </div>
-                        {projectsScrollCue.canScrollUp ? (
-                          <div
-                            data-projects-scroll-fade="top"
-                            aria-hidden="true"
-                            className="scroll-edge-fade-top pointer-events-none absolute inset-x-0 top-0 z-10 h-8"
-                          />
-                        ) : null}
-                        {projectsScrollCue.canScrollDown ? (
-                          <div
-                            data-projects-scroll-fade="bottom"
-                            aria-hidden="true"
-                            className="scroll-edge-fade-bottom pointer-events-none absolute inset-x-0 bottom-0 z-10 h-10"
-                          />
-                        ) : null}
+                        <div
+                          data-projects-scroll-fade="top"
+                          data-visible={projectsScrollCue.canScrollUp ? 'true' : 'false'}
+                          aria-hidden="true"
+                          className={cn(
+                            'scroll-edge-fade-top pointer-events-none absolute inset-x-0 top-0 z-10 h-8 transition-opacity duration-200 ease-out motion-reduce:transition-none',
+                            projectsScrollCue.canScrollUp ? 'opacity-100' : 'opacity-0'
+                          )}
+                        />
+                        <div
+                          data-projects-scroll-fade="bottom"
+                          data-visible={projectsScrollCue.canScrollDown ? 'true' : 'false'}
+                          aria-hidden="true"
+                          className={cn(
+                            'scroll-edge-fade-bottom pointer-events-none absolute inset-x-0 bottom-0 z-10 h-10 transition-opacity duration-200 ease-out motion-reduce:transition-none',
+                            projectsScrollCue.canScrollDown ? 'opacity-100' : 'opacity-0'
+                          )}
+                        />
                       </div>
                     )}
                   </section>
