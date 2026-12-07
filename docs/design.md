@@ -307,6 +307,8 @@ roles remain explicit in the tables above.
 
 ## Component Guidelines
 
+Choose a shared renderer component in the [component guide](components.md).
+
 ### App Shell
 
 - Root node: `min-h-svh bg-background text-foreground`.
@@ -460,7 +462,7 @@ inside `SplitButton`. Labels arrive translated from the caller.
 
 - Use DropdownMenu for action menus, Popover for lightweight auxiliary layers, and Select for single-value selection.
 - `DropdownMenuContent`: `overscroll-contain rounded-[15px] border border-border bg-popover p-1.5 text-popover-foreground shadow-menu`; `shadow-menu` is `0 2px 8px rgb(0 0 0 / 0.08)`. Popovers may keep their domain-specific layout.
-- Shared `PopoverContent` uses `border border-border bg-popover text-popover-foreground shadow-menu`. Nested notices, forms and secondary copy use normal foreground and muted tokens; do not depend on inverse Tooltip colors. Compact Tooltips retain the shared theme-aware inverse treatment; callers must not replace it with fixed black/white colors.
+- Use the shared borderless `PopoverPanel` surface for anchored popovers. Nested notices, forms and secondary copy use normal foreground and muted tokens; do not depend on inverse Tooltip colors. Compact Tooltips retain the shared theme-aware inverse treatment; callers must not replace it with fixed black/white colors.
 - Shared menu label: `px-2 py-1 text-xs text-muted-foreground`.
 - Shared menu items have `min-h-8`, 8px horizontal padding and 6px vertical padding; labels may wrap without a forced 32px height.
 - Shared item hover / keyboard highlight: `bg-muted text-foreground`; disabled items are non-interactive at `opacity-50`.
@@ -472,6 +474,18 @@ inside `SplitButton`. Labels arrive translated from the caller.
 - Select trigger: `h-8 rounded-lg border border-border bg-card px-2.5`; hover and `data-state=open` use `bg-muted`, and keyboard focus uses the shared 3px ring.
 - Select content uses the same overscroll containment, surface, border, radius, and shadow as DropdownMenu. Options are `min-h-8 rounded-lg`; keyboard highlight uses `bg-muted text-foreground`.
 - Menus do not use a page scrim.
+
+#### PopoverPanel
+
+For composition and caller responsibilities, see [PopoverPanel in the component guide](components.md#popoverpanel).
+
+The panel uses borderless surfaces and a shadow in both themes. The arrow follows the final placement
+and matches the surface it touches, including the footer when a side panel shifts near a window edge.
+Group bottom actions in the full-width, subtly tinted footer and use
+`Button size="xs"` for commands. Keep row-specific controls beside the item they act on.
+When a scrollable list has an active editor, keep its save errors visible and let keyboard users move
+directly between that editor and its footer actions. Notebook network settings use this layout to
+confirm address removal and access revocation.
 
 ### Shared context menus
 
@@ -781,6 +795,7 @@ The upper-right pin toggles the current Session through the shared Session contr
   attachments, permission profile, Specialist, Session, Agent Frame, and Message Branch into a
   renderer-memory queue instead of overlapping the active runtime prompt. The queue drains one item
   at a time after the bound Session becomes sendable, including while another Session is selected.
+  An open or running Side chat allows both automatic dispatch and Send now in its parent Session.
 - Show the queue disclosure at the right edge of the Notebook chrome above the ordinary composer.
   Expanded rows render as a compact list at the top of the form using its existing surface with
   hairline separators rather than nested cards. Dragging over another row moves neighboring rows

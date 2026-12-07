@@ -219,19 +219,20 @@ export async function composeHandoff({
     return { ...result, blockedTasks: projectUpdateBlockedTasks(active, summaries, blockedBy) }
   }
   const prepareDesktopUpdate: import('../update/strategy').InstallGate = async (options) => {
-    packageHandoffHeld.current = true
-    if (sessionPackageDesktopLifecycle.isActive())
-      throw new Error('Wait for the Session package operation to finish before updating.')
-    releaseSettingsInstallAdmission ??= settingsService.holdInstallAdmission()
-    releaseUpdateAdmission ??= holdUpdateAdmission()
-    let gateResult: InstallReadiness
+    let gateResult: InstallReadiness | undefined
     try {
+      packageHandoffHeld.current = true
+      if (sessionPackageDesktopLifecycle.isActive())
+        throw new Error('Wait for the Session package operation to finish before updating.')
+      releaseSettingsInstallAdmission ??= settingsService.holdInstallAdmission()
+      releaseUpdateAdmission ??= holdUpdateAdmission()
       gateResult = await updateInstallGate(options)
-      if ((!gateResult.completed || !gateResult.reaped) && !gateResult.stopAuthorized)
+    } finally {
+      if (
+        !gateResult ||
+        ((!gateResult.completed || !gateResult.reaped) && !gateResult.stopAuthorized)
+      )
         abortUpdateHandoff()
-    } catch (error) {
-      abortUpdateHandoff()
-      throw error
     }
     const result = {
       ...gateResult,

@@ -4723,10 +4723,11 @@ describe('production delegated-work composition', () => {
       await mkdir(sibling, { recursive: true })
       await writeFile(join(home, 'config.json'), '{}')
       if (cleanup === 'unconfirmed') {
+        const sharedRuntimeId = 'shared-runtime-test'
         new DelegatedProcessOwnership(root).recordFailure({
           ...harness.caller.session,
-          frameId: receipt.children[0].frameId,
-          attemptId: receipt.children[0].attemptId,
+          frameId: hydrated ? sharedRuntimeId : receipt.children[0].frameId,
+          attemptId: hydrated ? sharedRuntimeId : receipt.children[0].attemptId,
           frameworkId: 'opencode'
         })
       }

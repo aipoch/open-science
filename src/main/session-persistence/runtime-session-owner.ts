@@ -1,3 +1,4 @@
+import { recoverableConversationPrompt } from '../../shared/conversation-recovery'
 import { classifyFailure } from '../../shared/failure/classify'
 import { hasPendingSandboxNetworkApproval } from '../../shared/sandbox-network-approval'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
@@ -19,6 +20,7 @@ import {
 } from '../../shared/runtime-session-projection'
 import {
   INTERRUPTED_TURN_ERROR,
+  latestTurnAnchor,
   materializeSessionConversationGraph,
   setTurnOutcome,
   type MessageAttribution,
@@ -349,9 +351,7 @@ const resolvePromptRuntimeSegmentId = (
     .filter(({ agentFrameId }) => agentFrameId === scope.agentFrameId)
     .at(-1)
   const originalSegment = graph?.runtimeSegments.find(({ id }) => id === prompt.runtimeSegmentId)
-  const hasRecovery =
-    session.resumeRecovery?.kind === 'resume-required' &&
-    session.resumeRecovery.promptMessageId === scope.promptMessageId
+  const hasRecovery = recoverableConversationPrompt(session, scope.promptMessageId) !== undefined
   const hasAdmission =
     graph &&
     hasDurableRuntimeSessionAdmission(
@@ -478,7 +478,7 @@ const delegationSettlementRunFor = (
     previous?.promptMessageId !== scope.promptMessageId
   )
     throw new DelegationSettlementAdmissionError()
-  const prompt = resolveActiveConversationMessages(graph).findLast(({ role }) => role === 'user')
+  const prompt = latestTurnAnchor(resolveActiveConversationMessages(graph))
   if (prompt?.id !== scope.promptMessageId) throw new DelegationSettlementAdmissionError()
   if (hasPendingSandboxNetworkApproval(session))
     throw new DelegationSettlementAdmissionError('network_approval_pending')
@@ -1393,6 +1393,7 @@ export class RuntimeSessionOwner {
         changes = reduced.changes
         if (consumeReplay) {
           delete next.pendingHistoryReplay
+          delete next.codexHistoryReplayDestination
           delete next.branchContextResetRequired
           // Only decisions from before this Attempt were delivered by its prompt. A new question
           // answered during this Attempt belongs to a later continuation and keeps its receipt.

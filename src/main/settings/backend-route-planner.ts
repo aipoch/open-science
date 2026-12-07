@@ -15,7 +15,7 @@ import {
   CODEX_ISOLATED_PROVIDER_ID,
   DEFAULT_REASONING_EFFORT,
   isCodexSubscriptionProvider,
-  isLabProvider,
+  isTeamProvider,
   isXaiSubscriptionProvider,
   preferredEndpoint,
   providerValidationRoute,
@@ -109,7 +109,7 @@ export type PiPlannedTarget = PlannedProviderTarget &
     wire: PiModelWire
     // Upstream URL for API-key providers. xAI subscription targets use the app OAuth bridge.
     endpoint?: string
-    oauth?: 'xai' | 'lab'
+    oauth?: 'xai' | 'team'
   }>
 type BackendTransportPlan =
   | Readonly<{ kind: 'direct' }>
@@ -168,7 +168,7 @@ const piWireFor = (
   if (isXaiSubscriptionProvider(target.provider.type)) {
     return { wire: 'chat-completions', oauth: 'xai' }
   }
-  if (isLabProvider(target.provider.type)) {
+  if (isTeamProvider(target.provider.type)) {
     const wire = preferredEndpoint(target.apiEndpoints, [
       'responses',
       'chat-completions',
@@ -182,7 +182,7 @@ const piWireFor = (
         wire === 'messages'
           ? resolveMessagesUrl(base)
           : `${base}/${wire === 'responses' ? 'responses' : 'chat/completions'}`,
-      oauth: 'lab'
+      oauth: 'team'
     }
   }
   if (target.provider.type !== 'custom' && target.provider.type !== 'official') return undefined
@@ -470,7 +470,7 @@ class BackendRoutePlanner {
       })
     }
     const model = active.effectiveModel ?? active.provider.model
-    return active.provider.type === 'custom' && model
+    return (active.provider.type === 'custom' || isTeamProvider(active.provider.type)) && model
       ? Object.freeze({
           kind: 'codex-native-responses',
           targets: this.plannedTargets(candidates, frameworkId, effortIntent),
@@ -517,13 +517,13 @@ class BackendRoutePlanner {
         !shareProviderTransportFamily(active.provider.type, candidate.provider.type)
       )
         return false
-      // A Pi session that is using a personal model must not start Lab's bridge. Lab forwarding is
-      // optional infrastructure; a Lab bridge failure must not take down an otherwise personal
-      // session. Lab is included only after the session has explicitly switched to Lab.
+      // A Pi session that is using a personal model must not start Team's bridge. Team forwarding is
+      // optional infrastructure; a Team bridge failure must not take down an otherwise personal
+      // session. Team is included only after the session has explicitly switched to Team.
       if (
         frameworkId === 'pi' &&
-        !isLabProvider(active.provider.type) &&
-        isLabProvider(candidate.provider.type)
+        !isTeamProvider(active.provider.type) &&
+        isTeamProvider(candidate.provider.type)
       )
         return false
       const endpoint =

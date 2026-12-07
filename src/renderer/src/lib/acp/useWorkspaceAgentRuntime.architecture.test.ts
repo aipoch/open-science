@@ -484,6 +484,7 @@ const directReturnObject = (arrow: ReturnType<typeof variableArrow>): Node => {
 }
 const hookKeys = [
   'actionError',
+  'sendPreview',
   'actionErrorCode',
   'clearActionError',
   'isConnecting',
@@ -503,11 +504,13 @@ const hookKeys = [
   'saveAsSkill',
   'sendMessage',
   'resendEditedMessage',
+  'retryMessage',
   'cancelRun',
   'deleteSession',
   'retrySessionCleanup',
   'steerFollowUp',
   'resumeInterruptedSession',
+  'recoverCodexSession',
   'respondToPermission',
   'setPermissionProfile',
   'setMemoryEnabled',
@@ -520,6 +523,10 @@ const sendIntentKeys = [
   'expectedFrameworkId',
   'sessionId',
   'messageId',
+  'retryStorageTimeout',
+  'composerSnapshot',
+  'onPreparationStarted',
+  'onMessagePersisted',
   'onMessageAppended',
   'onPromptAccepted',
   'branchSourceSessionId',
@@ -586,7 +593,7 @@ const privateOwnerBoundaryViolations = (path: string, source?: string): string[]
 }
 describe('workspace runtime architecture', () => {
   const facadeFile = sourceFileFor(facadePath)
-  it('keeps the established runtime interface plus readiness and the owned child transcripts', () => {
+  it('keeps the public runtime interface, including readiness, recovery and child transcripts', () => {
     const runtimeType = typeLiteralAlias(facadeFile, 'WorkspaceAgentRuntime')
     const owner = variableArrow(facadeFile, 'useOwnedWorkspaceAgentRuntime')
     const consumer = variableArrow(facadeFile, 'useWorkspaceAgentRuntime')
@@ -630,7 +637,7 @@ describe('workspace runtime architecture', () => {
       compact: 1,
       ensureReady: 1,
       reconfigureMemory: 1,
-      resume: 1,
+      resume: 2,
       cancel: 1
     })
     expect(Object.fromEntries(propertyCallCounts(facadeFile, 'runtime'))).toEqual({

@@ -1,3 +1,5 @@
+import type { CodexSubscriptionTransport } from '../../shared/settings-types'
+import { TEAM_PROVIDER_TYPE } from '../../shared/team'
 import {
   providerCatalogState,
   type ProviderCatalogState
@@ -454,7 +456,7 @@ class SettingsRepository {
         'lastValidatedAt' | 'lastValidatedTarget' | 'lastValidationFailure'
       >
     },
-    guard?: { expectedLabCatalogToken?: string; isCurrent?: () => boolean }
+    guard?: { expectedTeamCatalogToken?: string; isCurrent?: () => boolean }
   ): Promise<StoredSettings> {
     let previous!: StoredSettings
     const saved = await this.mutate((settings) => {
@@ -465,7 +467,7 @@ class SettingsRepository {
       )
         throw new BootstrapError('configuration_conflict')
       if (guard?.isCurrent && !guard.isCurrent()) {
-        throw new Error('Lab catalog changed. The stale catalog was not written.')
+        throw new Error('Team catalog changed. The stale catalog was not written.')
       }
       const index = settings.providers.findIndex((existing) => existing.id === provider.id)
       if (configEdit?.createOnly && index >= 0) throw new BootstrapError('configuration_conflict')
@@ -474,10 +476,10 @@ class SettingsRepository {
       const source = settings.providers.find(({ id }) => id === (existingId ?? provider.id))
       if (
         guard &&
-        Object.hasOwn(guard, 'expectedLabCatalogToken') &&
-        source?.labCatalogToken !== guard.expectedLabCatalogToken
+        Object.hasOwn(guard, 'expectedTeamCatalogToken') &&
+        source?.teamCatalogToken !== guard.expectedTeamCatalogToken
       ) {
-        throw new Error('Lab catalog changed. The stale catalog was not written.')
+        throw new Error('Team catalog changed. The stale catalog was not written.')
       }
       if (
         configEdit?.expectedConfigRevision !== undefined &&
@@ -519,8 +521,12 @@ class SettingsRepository {
             )
           : sameCatalogTarget(existing, provider) &&
             (existing.fetchedModels || existing.modelCatalog || existing.modelCatalogStatus)
-        // The Lab and CodeBuddy account owners supply their current model lists.
-        if (provider.type !== 'codebuddy-subscription' && provider.type !== 'lab' && keepCatalog) {
+        // The Team and CodeBuddy account owners supply their current model lists.
+        if (
+          provider.type !== 'codebuddy-subscription' &&
+          provider.type !== TEAM_PROVIDER_TYPE &&
+          keepCatalog
+        ) {
           provider = reconcileCatalogHealth(provider, { ...provider, ...catalog })
           // A concurrent refresh can move the model while its old route is being tested.
           if (configEdit?.validationMatches && !configEdit.validationMatches(provider)) {
@@ -529,17 +535,7 @@ class SettingsRepository {
             provider.lastValidationFailure = existing.lastValidationFailure
           }
         }
-        // Full-provider saves can be based on a snapshot read before the runtime learned its Auto
-        // fallback. Keep that main-owned state across Auto-to-Auto replacement; explicit transport
-        // changes still clear it because either side of this guard is no longer Auto.
-        providers[index] =
-          isCodexSubscriptionProvider(existing.type) &&
-          isCodexSubscriptionProvider(provider.type) &&
-          (existing.codexTransport ?? 'auto') === 'auto' &&
-          (provider.codexTransport ?? 'auto') === 'auto' &&
-          existing.codexAutoUseHttps === true
-            ? { ...provider, codexAutoUseHttps: true }
-            : provider
+        providers[index] = provider
       } else providers.push(provider)
       const networkDestination = configEdit?.networkDestination
       const rules = settings.notebookNetwork?.trustedPrivateDestinations ?? []
@@ -824,22 +820,37 @@ class SettingsRepository {
     return applied
   }
 
-  async rememberCodexAutoHttpsFallback(): Promise<boolean> {
-    let applied = false
+  async setCodexSubscriptionTransport(
+    providerId: string,
+    transport: CodexSubscriptionTransport,
+    expectedRevision: number
+  ): Promise<boolean> {
+    let changed = false
     await this.mutate((settings) => {
-      const index = settings.providers.findIndex(
-        (provider) =>
-          isCodexSubscriptionProvider(provider.type) &&
-          (provider.codexTransport ?? 'auto') === 'auto' &&
-          provider.codexAutoUseHttps !== true
+      const index = settings.providers.findIndex(({ id }) => id === providerId)
+      const provider = settings.providers[index]
+      if (
+        !provider ||
+        !isCodexSubscriptionProvider(provider.type) ||
+        (provider.configRevision ?? 0) !== expectedRevision
       )
-      if (index < 0) return settings
+        throw new Error('The Codex subscription configuration changed.')
+      if (
+        (provider.codexTransport ?? 'auto') === transport &&
+        provider.codexAutoUseHttps === undefined
+      )
+        return settings
+      if (expectedRevision >= Number.MAX_SAFE_INTEGER)
+        throw new Error('Provider revision limit reached.')
+
+      const next = { ...provider, codexTransport: transport, configRevision: expectedRevision + 1 }
+      delete next.codexAutoUseHttps
       const providers = [...settings.providers]
-      providers[index] = { ...providers[index], codexAutoUseHttps: true }
-      applied = true
+      providers[index] = next
+      changed = true
       return { ...settings, providers }
     })
-    return applied
+    return changed
   }
 
   // Updates the single claude-isolated provider record (id is fixed at builtin-claude-isolated).
@@ -974,7 +985,7 @@ class SettingsRepository {
     id: string,
     scenarioModelHandling: ProviderDeletionScenarioModelHandling = 'preserve',
     guard?: {
-      expectedLabCatalogToken?: string
+      expectedTeamCatalogToken?: string
       isCurrent?: () => boolean
       // Restore the active pointer atomically only when this mutation is the one that removed the
       // still-selected provider. A user selection written before/after this transaction wins.
@@ -986,9 +997,9 @@ class SettingsRepository {
       const deletingClaudeSubscription = isClaudeSubscriptionProviderId(id)
       if (
         guard &&
-        Object.hasOwn(guard, 'expectedLabCatalogToken') &&
-        settings.providers.find((provider) => provider.id === id)?.labCatalogToken !==
-          guard.expectedLabCatalogToken
+        Object.hasOwn(guard, 'expectedTeamCatalogToken') &&
+        settings.providers.find((provider) => provider.id === id)?.teamCatalogToken !==
+          guard.expectedTeamCatalogToken
       ) {
         return settings
       }

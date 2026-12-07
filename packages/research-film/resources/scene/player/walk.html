@@ -61,6 +61,35 @@
         --locator-line: #e6e9e8;
         --locator-halo: #151719de;
       }
+      #openingBrand {
+        position: absolute;
+        top: 3.65cqw;
+        left: 0;
+        display: flex;
+        align-items: center;
+        gap: 1.05cqw;
+        width: max-content;
+        height: 2.65cqw;
+      }
+      #openingBrand img {
+        display: block;
+        width: auto;
+        height: 100%;
+      }
+      #openingBrand img:last-child {
+        height: 85%;
+      }
+      #openingBrand [data-brand-divider] {
+        width: max(1px, 0.09cqw);
+        height: 79%;
+        background: var(--ink);
+      }
+      #openingBrand[data-review-hidden] {
+        visibility: hidden !important;
+      }
+      #stage[data-tone='dark'] #openingBrand img {
+        filter: brightness(0) invert(1);
+      }
       #stage.closing {
         background: var(--closing-bg);
       }
@@ -109,6 +138,7 @@
         pointer-events: none;
       }
       /* Equal travel and inset keep each clipping edge at its original screen position. */
+      #openingBrand,
       #titleBlock,
       #openingSession {
         translate: calc(0% - var(--exit-inset, 0%)) 0;
@@ -155,7 +185,6 @@
       }
       #series {
         font-size: clamp(7px, 0.88cqw, 17px);
-        text-transform: uppercase;
         letter-spacing: 0.16em;
         font-weight: 650;
         margin: 0.85cqw 0 1.05cqw;
@@ -245,11 +274,9 @@
           0.12em 0 #f5db91,
           -0.12em 0 #f5db91;
       }
-      @container (max-width:600px) {
-        #captions.opening-caption {
-          left: 66.25%;
-          max-width: 67.5%;
-        }
+      #captions.opening-caption {
+        left: 67.5%;
+        max-width: 63%;
       }
       @container (max-width:375px) {
         #captions {
@@ -339,6 +366,11 @@
         <!-- SCENE SURFACE -->
         <canvas id="leaders" aria-hidden="true"></canvas>
         <div id="opening">
+          <div id="openingBrand">
+            <img alt="Open-Science" src="__OPENING_PRODUCT_LOGO__" />
+            <span data-brand-divider aria-hidden="true"></span>
+            <img alt="AIPOCH" src="__OPENING_PARTNER_LOGO__" />
+          </div>
           <!-- OPENING WORKSPACE -->
           <div id="titleBlock">
             <div id="titleRule"></div>
@@ -400,7 +432,22 @@
                   ><svg viewBox="0 0 20 20"><path d="M16 4v5a3 3 0 0 1-3 3H4m4-4-4 4 4 4" /></svg
                 ></span>
               </a>
-              <!-- CLOSING NOTE -->
+              <p id="closingNote">
+                <strong class="note-heading"
+                  ><span class="note-emoji" aria-hidden="true">📸</span>Screenshot &amp; send to
+                  your AI agent</strong
+                >
+                <span
+                  >Read
+                  <a
+                    href="__SITE_URL__/Open-Science-Install.md"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    >__SITE_URL__/Open-Science-Install.md</a
+                  ></span
+                >
+                <span>and follow the instructions to install and Import in the current agent.</span>
+              </p>
             </nav>
           </div>
         </footer>

@@ -127,6 +127,7 @@ export const sanitizeTurnOutcome = (value: unknown): TurnOutcome | undefined => 
       settledAt,
       ...error,
       failure: readPersistedFailure(value),
+      ...(value.execution === 'not-started' ? { execution: 'not-started' as const } : {}),
       ...(value.recovery === 'retry-artifact-publication' ? { recovery: value.recovery } : {})
     }
   }
@@ -262,6 +263,16 @@ export const legacySessionStateForOutcome = (
       : undefined
 })
 
+// Called when a terminal outcome is replaced or cleared for another attempt. Distinct
+// attempts can settle in the same millisecond, so a timestamp cannot deduplicate them.
+export const retainPreviousTurnOutcome = (message: PersistedChatMessage): void => {
+  if (message.turnOutcome && message.turnOutcome.kind !== 'completed')
+    message.failureHistory = [
+      ...(message.failureHistory ?? []),
+      structuredClone(message.turnOutcome)
+    ]
+}
+
 // Main mutation helper: clone both representations, preserving every other historical node.
 export const setTurnOutcome = (
   session: PersistedChatSession,
@@ -271,6 +282,7 @@ export const setTurnOutcome = (
   const update = <T extends PersistedChatMessage>(message: T): T => {
     if (message.id !== promptMessageId || message.role !== 'user') return message
     const next = { ...message }
+    if (message.turnOutcome !== outcome) retainPreviousTurnOutcome(next)
     if (outcome) next.turnOutcome = structuredClone(outcome)
     else delete next.turnOutcome
     if (outcome?.kind === 'cancelled' || outcome?.kind === 'interrupted') next.interrupted = true

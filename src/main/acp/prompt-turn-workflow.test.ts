@@ -8,6 +8,9 @@ import { pathToFileURL } from 'node:url'
 import { describe, expect, it, vi, type Mock } from 'vitest'
 
 import type { AcpPromptRequest } from '../../shared/acp'
+import { CODEX_HISTORY_REPLAY_DESTINATION_CHANGED } from '../../shared/application-command-contract'
+import { assertCodexHistoryReplayDestination } from '../session-persistence/runtime-attachment-recovery'
+import type { PersistedChatSession } from '../../shared/session-persistence'
 import { NotebookExecutionIntent, withNotebookExecutionIntent } from '../notebook/execution-intent'
 import type { ActivePlanProjection } from '../../shared/session-plan/contract'
 import { getAgentFramework, opencodeFramework } from '../agent-framework'
@@ -154,6 +157,7 @@ const createHarness = (
     authorize?: () => TurnSkillHandle | Promise<TurnSkillHandle>
     notebookInterruptionCause?: AcpPromptTurnWorkflowOptions['environment']['notebookInterruptionCause']
     backend?: AcpBackendGenerationView
+    assertHistoryReplayDestination?: AcpPromptTurnWorkflowOptions['assertHistoryReplayDestination']
     beforePromptDispatch?: AcpPromptTurnWorkflowOptions['environment']['beforePromptDispatch']
     cancellationCheckpoint?: AcpPromptTurnWorkflowOptions['interactions']['cancellationCheckpoint']
     execute?: AcpPromptTurnWorkflowOptions['executor']['execute']
@@ -347,6 +351,7 @@ const createHarness = (
     serialization: input.serialization ?? new AcpProviderPromptSerializationOwner(),
     contextUsage,
     providerReconnectPending: input.providerReconnectPending ?? (() => false),
+    assertHistoryReplayDestination: input.assertHistoryReplayDestination,
     environment: {
       connection: input.connection,
       authorizedDirectories: input.authorizedDirectories,
@@ -425,6 +430,31 @@ const request = (sessionId = 's1'): AcpPromptRequest => ({
   text: 'analyze',
   forcedSkillIds: ['research'],
   provenanceContext: { promptMessageId: 'message-1' }
+})
+
+it('publishes both the automatic Skill selection and main prompt Team receipts', async () => {
+  const deployment = 'a'.repeat(64)
+  const selectorRef = `${deployment}:req_abcdefghijklmnop`
+  const mainRef = `${deployment}:req_qrstuvwxyzABCDEF`
+  const harness = createHarness({
+    prepare: ({ onTeamTurnBilling }) => {
+      onTeamTurnBilling?.({ recordRefs: [selectorRef] })
+      return Promise.resolve(harness.prepared)
+    },
+    execute: async ({ onTeamTurnBilling, captureStop }) => {
+      onTeamTurnBilling?.({ recordRefs: [mainRef] })
+      const response = { stopReason: 'end_turn' } as const
+      captureStop(response)
+      return { kind: 'stopped', response, facts: {} }
+    }
+  })
+
+  await harness.workflow.run(request(), { kind: 'user' })
+
+  expect(harness.finalizer).toHaveBeenCalledWith(
+    expect.objectContaining({ teamTurnBilling: { recordRefs: [selectorRef, mainRef] } }),
+    expect.objectContaining({ kind: 'stopped' })
+  )
 })
 
 describe('Task Run tracing authority', () => {
@@ -1193,6 +1223,27 @@ describe('AcpPromptTurnWorkflow', () => {
     expect(harness.executor.mock.calls[0][0].session).toBe(reloaded)
   })
 
+  it.each([null, 'a'.repeat(64)])(
+    'blocks history replay with an unknown or changed destination before provider dispatch (%s)',
+    async (destination) => {
+      const saved = { codexHistoryReplayDestination: destination } as PersistedChatSession
+      const harness = createHarness({
+        authorize: () => skillHandle('reload'),
+        backend: { ...backend, codexHistoryReplayDestination: 'b'.repeat(64) },
+        assertHistoryReplayDestination: async (_sessionId, _projectId, destination) =>
+          assertCodexHistoryReplayDestination(saved, destination)
+      })
+      harness.resumeAfterReload.mockResolvedValueOnce({ contextReset: true })
+      const turn = { ...request(), resumeFallback: { historyPreamble: 'previous conversation' } }
+
+      await expect(harness.workflow.run(turn, { kind: 'user' })).rejects.toMatchObject({
+        code: CODEX_HISTORY_REPLAY_DESTINATION_CHANGED
+      })
+      expect(harness.executor).not.toHaveBeenCalled()
+      expect(harness.interactions.activatePrompt).not.toHaveBeenCalled()
+    }
+  )
+
   it.each(['cancelled', 'superseded'] as const)(
     'does not reconnect a continuation %s during history preparation',
     async (action) => {
@@ -1405,7 +1456,7 @@ describe('AcpPromptTurnWorkflow', () => {
 
     expect(harness.finalizer).toHaveBeenCalledOnce()
     const [handles, outcome] = harness.finalizer.mock.calls[0]
-    expect(outcome).toEqual({ kind: 'failed', error: failure })
+    expect(outcome).toEqual({ kind: 'failed', error: failure, execution: 'not-started' })
     handles.emitUserMessage()
     handles.failPendingSkillActivities()
     handles.failPendingSkillActivities()
@@ -1838,3 +1889,40 @@ describe('authorization change notices at user prompt admission', () => {
     expect(commit).not.toHaveBeenCalled()
   })
 })
+
+it.each([false, true])(
+  'records definitive no-dispatch evidence only before the adapter boundary (adapter throws=%s)',
+  async (atAdapter) => {
+    const executor = new AcpProviderPromptExecutor({
+      backendGeneration: { current: backend, openCodeUsageApi: () => undefined }
+    })
+    const failure = new Error('request failure')
+    const providerPrompt = vi.fn(() => {
+      throw failure
+    })
+    const harness = createHarness({
+      ...(atAdapter
+        ? {}
+        : {
+            prepare: async () => {
+              throw failure
+            }
+          }),
+      execute: (input) => executor.execute(input)
+    })
+    harness.setSession({
+      sessionId: 'provider-1',
+      prompt: providerPrompt,
+      nextUpdate: async () => ({ kind: 'stop', response: { stopReason: 'end_turn' } })
+    } as unknown as ActiveSession)
+    await expect(harness.workflow.run(request(), { kind: 'user' })).rejects.toThrow(
+      'request failure'
+    )
+    const outcome = harness.finalizer.mock.calls[0][1]
+    expect(outcome).toMatchObject({ kind: 'failed' })
+    expect('execution' in outcome ? outcome.execution : undefined).toBe(
+      atAdapter ? undefined : 'not-started'
+    )
+    expect(providerPrompt).toHaveBeenCalledTimes(atAdapter ? 1 : 0)
+  }
+)

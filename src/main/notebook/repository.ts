@@ -78,6 +78,10 @@ const MIN_BATCHED_MANIFEST_BYTES = 4 * PENDING_RUN_BYTES
 const ENVIRONMENT_MANIFEST_DIRECTORY = 'runtime/provenance/environment-manifests'
 const MAX_ENVIRONMENT_MANIFEST_BYTES = 32 * 1024 * 1024
 const digestPattern = /^[a-f0-9]{64}$/
+const environmentManifestStorageKeyPattern = new RegExp(
+  `^${ENVIRONMENT_MANIFEST_DIRECTORY}/[a-f0-9]{64}\\.json$`,
+  'u'
+)
 
 const digest = (contents: string): string => createHash('sha256').update(contents).digest('hex')
 
@@ -95,6 +99,9 @@ const environmentManifestChecksumForRun = (run: NotebookRunRecord): string | und
 
 const environmentManifestStorageKey = (checksum: string): string =>
   `${ENVIRONMENT_MANIFEST_DIRECTORY}/${checksum}.json`
+
+const isEnvironmentManifestStorageKey = (key: string): boolean =>
+  environmentManifestStorageKeyPattern.test(key)
 
 const withoutEnvironmentManifest = (run: NotebookRunRecord): NotebookRunRecord => {
   if (!run.environmentManifest) return run
@@ -3692,7 +3699,8 @@ export {
   getNotebookFileEvidenceLocation,
   getNotebookRunJsonPath,
   getNotebookSessionRoot,
-  getRuntimeRoot
+  getRuntimeRoot,
+  isEnvironmentManifestStorageKey
 }
 export type { RecoveredBackgroundRun }
 export type {

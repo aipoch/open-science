@@ -64,7 +64,7 @@ import { useProjectStore } from '@/stores/project-store'
 import { useSessionStore } from '@/stores/session-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
-import { useOrgCaseStore } from '@/stores/org-cases-store'
+import { useTeamCaseStore } from '@/stores/team-cases-store'
 import { createSessionReplayItem } from '@/pages/workspace/workspace-session-actions'
 import { drainWorkspaceRuntimeEventsForPersistence } from '@/lib/acp/useWorkspaceAgentRuntime'
 import { forkSession } from '@/lib/session-fork'
@@ -607,14 +607,14 @@ export const SessionPackageOperation = ({
     useCaseSlug,
     browserReceipt,
     open,
-    orgCaseDraft,
-    retryOrgCaseUpload,
-    setOrgCaseDraft,
+    teamCaseDraft,
+    retryTeamCaseUpload,
+    setTeamCaseDraft,
     receive,
     setOpen,
     dismiss: dismissLocal
   } = usePackageOperationStore()
-  const lab = useSettingsStore((state) => state.lab)
+  const team = useSettingsStore((state) => state.team)
   const awayFromHome = useNavigationStore((state) => state.view !== 'home')
   const currentProjectId = useNavigationStore((state) => state.activeProjectId)
   const operation = packageOperationPresentation(
@@ -665,10 +665,10 @@ export const SessionPackageOperation = ({
       return
     refreshedUploadId.current = sourceOperation.id
     if (
-      useSettingsStore.getState().lab?.state === 'authenticated' &&
+      useSettingsStore.getState().team?.state === 'authenticated' &&
       typeof window.api?.sessions?.orgCasesList === 'function'
     ) {
-      void useOrgCaseStore.getState().loadCases({ page: 1 })
+      void useTeamCaseStore.getState().loadCases({ page: 1 })
     }
   }, [sourceOperation])
   const isWeb = document.documentElement.getAttribute(WEB_EVENT_SURFACE_ATTRIBUTE) === 'true'
@@ -756,8 +756,8 @@ export const SessionPackageOperation = ({
     operation.kind === 'export' &&
     operation.state === 'awaiting-selection' &&
     Boolean(operation.session && operation.sensitiveExportReview && !operation.cleanupPending)
-  const canUploadToOrg =
-    lab?.state === 'authenticated' && !isRemoteWeb && !operation.browserReceiptOnly
+  const canUploadToTeam =
+    team?.state === 'authenticated' && !isRemoteWeb && !operation.browserReceiptOnly
   const copiedUploadCode = copiedUploadOperationId === operation.id
   const copyUploadCode = (code: string): void => {
     const targetOperationId = operation.id
@@ -1201,9 +1201,7 @@ export const SessionPackageOperation = ({
                             {operation.state === 'succeeded' && operation.result?.uploadedCase ? (
                               <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/30 p-3">
                                 <div className="min-w-0 flex-1 space-y-0.5">
-                                  <p className="text-xs text-muted-foreground">
-                                    {t('Organization case')}
-                                  </p>
+                                  <p className="text-xs text-muted-foreground">{t('team case')}</p>
                                   <p className="break-words text-sm font-medium text-foreground">
                                     {operation.result.uploadedCase.name}
                                   </p>
@@ -1213,7 +1211,7 @@ export const SessionPackageOperation = ({
                                     {t('Share code')}
                                   </span>
                                   <code
-                                    data-testid="uploaded-org-case-code"
+                                    data-testid="uploaded-team-case-code"
                                     className="font-mono text-sm font-semibold tracking-wider text-foreground"
                                   >
                                     {operation.result.uploadedCase.code}
@@ -1363,9 +1361,9 @@ export const SessionPackageOperation = ({
                   files={operation.files ?? []}
                   summary={operation.summary}
                   defaultTitle={operation.sessionTitle ?? fallbackSessionTitle}
-                  canUploadToOrg={canUploadToOrg}
-                  initialOrgCase={orgCaseDraft}
-                  openOrgCaseByDefault={retryOrgCaseUpload}
+                  canUploadToTeam={canUploadToTeam}
+                  initialTeamCase={teamCaseDraft}
+                  openTeamCaseByDefault={retryTeamCaseUpload}
                   notice={
                     <>
                       {notices}
@@ -1386,7 +1384,7 @@ export const SessionPackageOperation = ({
                     includeResearchFilms,
                     uploadTarget
                   ) => {
-                    setOrgCaseDraft(
+                    setTeamCaseDraft(
                       uploadTarget
                         ? { name: uploadTarget.name, description: uploadTarget.description }
                         : null

@@ -134,8 +134,7 @@ const queueSessionIsSendable = (
   !session.conversationGraphSyncBlocked &&
   !session.compacting &&
   session.specialistBindingPending !== true &&
-  !options.isBarrierInFlight(session.id) &&
-  !options.isSideChatOpen(session.id)
+  !options.isBarrierInFlight(session.id)
 
 const queueItemIsBusy = (item: MessageQueueItem): boolean =>
   item.phase === 'sending' || item.phase === 'interrupting'

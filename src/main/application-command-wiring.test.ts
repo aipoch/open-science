@@ -451,7 +451,7 @@ describe('production application command wiring', () => {
     )
     expect(occurrences(electronOwner, 'exportConversationFromInvokingWindow')).toBe(1)
     expect(occurrences(electronOwner, 'stageLocalFileWithProgress')).toBe(1)
-    expect(compositionSource).toContain("'sessions:export-conversation'")
+    expect(compositionSource).not.toContain("'sessions:export-conversation'")
     expect(compositionSource).toContain("'uploads:stage-local-file'")
 
     const returnedViews = compact(

@@ -18,6 +18,8 @@ export type AcpBackendGenerationView = Readonly<{
   backendId?: string
   modelRoute?: AgentModelRoute
   providerContinuityToken?: string
+  codexConnection?: ResolvedAgentBackend['codexConnection']
+  codexHistoryReplayDestination?: string
   session: Readonly<{
     model?: string
     modelRequired: boolean
@@ -27,6 +29,7 @@ export type AcpBackendGenerationView = Readonly<{
   prompt: Readonly<{
     systemPromptAppends: readonly string[]
     persistentSystemPrompt?: string
+    beginTeamTurn?: NonNullable<ResolvedAgentBackend['providerTransportLease']>['beginTeamTurn']
   }>
   context: Readonly<{
     window?: number
@@ -71,6 +74,8 @@ const deepFreeze = <T>(value: T): T => {
 }
 
 const generationView = (backend: ResolvedAgentBackend): AcpBackendGenerationView => {
+  const beginTeamTurn =
+    backend.providerTransportLease?.beginTeamTurn ?? backend.messagesBridgeLease?.beginTeamTurn
   const claudeConfigDir =
     backend.framework.id === 'claude-code' && backend.env.CLAUDE_CONFIG_DIR?.trim()
       ? backend.env.CLAUDE_CONFIG_DIR
@@ -88,6 +93,12 @@ const generationView = (backend: ResolvedAgentBackend): AcpBackendGenerationView
     ...(backend.providerId ? { providerId: backend.providerId } : {}),
     ...(backend.backendId ? { backendId: backend.backendId } : {}),
     ...(backend.modelRoute ? { modelRoute: backend.modelRoute } : {}),
+    ...(backend.codexConnection
+      ? { codexConnection: Object.freeze({ ...backend.codexConnection }) }
+      : {}),
+    ...(backend.codexHistoryReplayDestination
+      ? { codexHistoryReplayDestination: backend.codexHistoryReplayDestination }
+      : {}),
     ...(backend.providerContinuityToken
       ? { providerContinuityToken: backend.providerContinuityToken }
       : {}),
@@ -101,6 +112,7 @@ const generationView = (backend: ResolvedAgentBackend): AcpBackendGenerationView
     }),
     prompt: Object.freeze({
       systemPromptAppends: Object.freeze([...(backend.systemPromptAppends ?? [])]),
+      ...(beginTeamTurn ? { beginTeamTurn } : {}),
       ...(backend.persistentSystemPrompt
         ? { persistentSystemPrompt: backend.persistentSystemPrompt }
         : {})

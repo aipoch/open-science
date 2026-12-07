@@ -247,18 +247,35 @@ const SpecialistMarketplace = ({
   )
 
   useEffect(() => {
-    if (typeof window.api?.specialist?.onMarketplaceDownloadProgress !== 'function') return
-    return window.api.specialist.onMarketplaceDownloadProgress((progress) => {
+    if (view.kind !== 'marketplace-release') return
+    const showProgress = (progress: MarketplaceDownloadProgress): void => {
       if (
-        view.kind === 'marketplace-release' &&
         progress.sourceId === view.sourceId &&
         progress.specialistId === view.id &&
         progress.version === view.version
-      ) {
+      )
         setDownloadProgress(progress)
+    }
+    const { onMarketplaceDownloadProgress, getMarketplaceDownloadProgress } = window.api.specialist
+    if (onMarketplaceDownloadProgress) return onMarketplaceDownloadProgress(showProgress)
+    if (!getMarketplaceDownloadProgress || !installBusy || installPreview) return
+
+    let active = true
+    const poll = async (): Promise<void> => {
+      try {
+        const progress = await getMarketplaceDownloadProgress()
+        if (active && progress) showProgress(progress)
+      } catch {
+        // A failed progress read must not interrupt the installation.
       }
-    })
-  }, [view])
+      if (active) timer = setTimeout(poll, 500)
+    }
+    let timer = setTimeout(poll, 500)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [view, installBusy, installPreview])
 
   // Entering the Marketplace view refreshes without forcing: the cached-root TTL in Main answers
   // from a fresh-enough cache with no network round trip. The toolbar Refresh button is the

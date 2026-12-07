@@ -765,6 +765,7 @@ const createPanelDefaults = (): PanelProps => ({
       sideChat: { start: vi.fn() },
       reportSessionSizeLimit: vi.fn(),
       resume: vi.fn().mockResolvedValue(undefined),
+      recoverCodexSession: vi.fn().mockResolvedValue(undefined),
       cancel: vi.fn(),
       delete: vi.fn()
     },
@@ -8904,10 +8905,10 @@ describe('ConversationPanel fix loop lock', () => {
       ).toBe(true)
 
       const controls = container.querySelector('[data-testid="mock-agent-controls"]')
-      const chooseButton = [...(notice?.querySelectorAll<HTMLButtonElement>('button') ?? [])].find(
-        (button) => button.textContent === 'Choose Specialist'
-      )
-      expect(chooseButton?.closest('[data-testid="specialist-unavailable-notice"]')).toBe(notice)
+      const chooseButton = notice
+        ?.closest('[role="dialog"]')
+        ?.querySelector<HTMLButtonElement>('[data-slot="popover-panel-footer"] button')
+      expect(chooseButton?.textContent).toBe('Choose Specialist')
       expect(controls?.getAttribute('data-open-request')).toBe('0')
       act(() => {
         chooseButton?.click()
@@ -9094,9 +9095,9 @@ describe('ConversationPanel fix loop lock', () => {
     const send = (): void =>
       act(() => container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!.click())
     send()
-    const choose = [...notice()!.querySelectorAll<HTMLButtonElement>('button')].find(
-      (button) => button.textContent === 'Choose Specialist'
-    )!
+    const choose = notice()!
+      .closest('[role="dialog"]')!
+      .querySelector<HTMLButtonElement>('[data-slot="popover-panel-footer"] button')!
     act(() => choose.focus())
     await act(async () => vi.advanceTimersByTimeAsync(7000))
     expect(notice()).not.toBeNull()
@@ -10498,7 +10499,7 @@ describe('ConversationPanel unified failure notices', () => {
     expect(action('report')).toBeNull()
   })
 
-  it('routes a Lab model configuration failure to the Lab settings panel', () => {
+  it('routes a Team model configuration failure to the Team settings panel', () => {
     const openSettingsToPanel = vi.fn()
     useSettingsStore.setState({
       openSettingsToPanel,
@@ -10506,8 +10507,8 @@ describe('ConversationPanel unified failure notices', () => {
         {
           id: 'builtin-lab',
           type: 'lab',
-          name: 'Lab',
-          models: ['lab:research-default'],
+          name: 'team',
+          models: ['team:research-default'],
           supportsImageInput: false,
           hasKey: false,
           needsKey: false,
@@ -10529,18 +10530,30 @@ describe('ConversationPanel unified failure notices', () => {
       agentControls: {
         modelConfiguration: {
           providerId: 'builtin-lab',
-          model: 'lab:research-default',
+          model: 'team:research-default',
           reasoningEffort: 'default'
         }
       }
     })
     act(() => action('open-provider-settings')?.click())
-    expect(openSettingsToPanel).toHaveBeenCalledWith('lab')
+    expect(openSettingsToPanel).toHaveBeenCalledWith('team')
   })
 
-  it('retries a service failure through the existing revision command and preserves the current draft', async () => {
+  it('retries a failed prompt through the recovery owner and preserves the draft and attachments', async () => {
     const revise = vi.fn().mockResolvedValue({ ok: true, disposition: 'sent' })
     const resume = vi.fn()
+    const retry = vi.fn().mockResolvedValue(undefined)
+    const changeDoc = vi.fn(),
+      removeAttachment = vi.fn()
+    const attachment = {
+      id: 'retained-file',
+      sessionId: 'session-err',
+      originalName: 'cohort.csv',
+      name: 'cohort.csv',
+      path: '/cohort.csv',
+      size: 23,
+      mimeType: 'text/csv'
+    }
     const prompt = {
       ...planOriginMessages()[0],
       content: 'Retry this prompt',
@@ -10552,13 +10565,175 @@ describe('ConversationPanel unified failure notices', () => {
     }
     renderPanel({
       view: { activeSession: { ...errorSession, messages: [prompt] } },
-      composer: { view: { doc: docFromText('Keep unsent draft') } },
-      conversation: { availability: { revise: true }, actions: { revise, resume } }
+      composer: {
+        view: { doc: docFromText('Keep unsent draft'), attachments: [attachment] },
+        actions: { changeDoc, removeAttachment }
+      },
+      conversation: {
+        availability: { revise: false, resume: true },
+        actions: { revise, resume, retry }
+      }
     })
     await act(async () => action('retry')?.click())
-    expect(revise).toHaveBeenCalledWith(prompt.id, docFromText(prompt.content), [])
+    expect(retry).toHaveBeenCalledExactlyOnceWith(prompt.id)
+    expect(revise).not.toHaveBeenCalled()
+    expect(changeDoc).not.toHaveBeenCalled()
+    expect(removeAttachment).not.toHaveBeenCalled()
+    expect(container.textContent).toContain('cohort.csv')
     expect(resume).not.toHaveBeenCalled()
     expect(getComposerEditor().textContent).toBe('Keep unsent draft')
+  })
+
+  it('keeps authentication-gated drafts editable while blocking mouse and keyboard sends', () => {
+    const submit = vi.fn(),
+      changeDoc = vi.fn()
+    renderPanel({
+      view: {
+        activeSession: { ...errorSession, status: 'idle', error: undefined },
+        authenticationRecovery: { required: true, openSettings: vi.fn() },
+        canEditDraft: true
+      },
+      composer: {
+        view: { doc: docFromText('Keep editing during sign-in') },
+        actions: { changeDoc }
+      },
+      conversation: { availability: { submit: true }, actions: { submit: { draft: submit } } }
+    })
+    const form = getComposerForm()
+    expect(form.hasAttribute('inert')).toBe(false)
+    expect(form.getAttribute('aria-hidden')).not.toBe('true')
+    expect(form.classList.contains('invisible')).toBe(false)
+    const editor = getComposerEditor()
+    expect(editor.getAttribute('contenteditable')).toBe('true')
+    expect(editor.textContent).toBe('Keep editing during sign-in')
+    const send = container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!
+    expect(send.disabled).toBe(true)
+    act(() => {
+      send.click()
+      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    expect(submit).not.toHaveBeenCalled()
+    expect(changeDoc).not.toHaveBeenCalled()
+  })
+
+  it('does not offer prompt Retry when the recovery command capability is missing', () => {
+    const revise = vi.fn()
+    renderPanel({
+      view: {
+        activeSession: {
+          ...errorSession,
+          messages: [
+            {
+              ...planOriginMessages()[0],
+              turnOutcome: {
+                kind: 'failed',
+                settledAt: 2,
+                failure: { category: 'service', diagnostics: {} }
+              }
+            }
+          ]
+        }
+      },
+      conversation: { actions: { revise, retry: undefined } }
+    })
+    expect(action('retry')).toBeNull()
+    expect(revise).not.toHaveBeenCalled()
+  })
+
+  it('keeps failed recovery available after rejection without editing or accepting the unsent draft', async () => {
+    const retry = vi.fn().mockRejectedValue(new Error('Recovery attempt failed'))
+    const revise = vi.fn(),
+      changeDoc = vi.fn()
+    const prompt = {
+      ...planOriginMessages()[0],
+      turnOutcome: {
+        kind: 'failed' as const,
+        settledAt: 2,
+        failure: { category: 'service' as const, diagnostics: {} }
+      }
+    }
+    renderPanel({
+      view: { activeSession: { ...errorSession, messages: [prompt] } },
+      composer: { view: { doc: docFromText('Still not delivered') }, actions: { changeDoc } },
+      conversation: { actions: { retry, revise } }
+    })
+    await act(async () => action('retry')?.click())
+    expect(retry).toHaveBeenCalledExactlyOnceWith(prompt.id)
+    expect(action('retry')?.disabled).toBe(false)
+    expect(slot()?.textContent).toContain('The action could not be completed.')
+    expect(getComposerEditor().textContent).toBe('Still not delivered')
+    expect(changeDoc).not.toHaveBeenCalled()
+    expect(revise).not.toHaveBeenCalled()
+  })
+
+  it('keeps an older failed publication in the transcript and retries only saving', async () => {
+    const request = vi.fn(),
+      retry = vi.fn(),
+      revise = vi.fn()
+    const olderPrompt = {
+      ...planOriginMessages()[0],
+      id: 'save-results',
+      turnOutcome: {
+        kind: 'failed' as const,
+        settledAt: 2,
+        error: 'EACCES while saving completed results',
+        failure: {
+          category: 'environment' as const,
+          reason: 'environment/filesystem' as const,
+          diagnostics: { raw: 'EACCES while saving completed results' }
+        },
+        recovery: 'retry-artifact-publication' as const
+      }
+    }
+    const laterPrompt = {
+      ...planOriginMessages()[0],
+      id: 'new-instruction',
+      content: 'Explain the findings',
+      createdAt: 3,
+      turnOutcome: { kind: 'completed' as const, settledAt: 4 }
+    }
+    const activeSession = {
+      ...errorSession,
+      status: 'idle' as const,
+      error: undefined,
+      messages: [olderPrompt, laterPrompt]
+    }
+    const original = structuredClone(activeSession)
+    renderPanel({
+      view: { activeSession },
+      conversation: { actions: { retry, revise } },
+      workflows: { artifactFinalization: { request } }
+    })
+    const historical = container.querySelector<HTMLDetailsElement>(
+      '[data-slot="historical-turn-outcome"][data-prompt-message-id="save-results"]'
+    )
+    expect(historical?.open).toBe(false)
+    const notices = [...container.querySelectorAll('[data-testid="composer-notice-slot"]')]
+    expect(notices).toEqual([historical?.querySelector('[data-testid="composer-notice-slot"]')])
+    act(() => historical?.querySelector('summary')?.click())
+    expect(historical?.open).toBe(true)
+    await act(async () =>
+      historical?.querySelector<HTMLButtonElement>('[data-notice-action="retry"]')?.click()
+    )
+    expect(request).toHaveBeenCalledExactlyOnceWith(activeSession.id, 'save-results')
+    expect(retry).not.toHaveBeenCalled()
+    expect(revise).not.toHaveBeenCalled()
+    expect(activeSession).toEqual(original)
+  })
+
+  it('routes a legacy failure with a recorded prompt through the synthesized recovery target', async () => {
+    const resume = vi.fn().mockResolvedValue(undefined),
+      retry = vi.fn(),
+      revise = vi.fn()
+    renderPanel({
+      view: { activeSession: { ...errorSession, messages: planOriginMessages() } },
+      conversation: { availability: { resume: true }, actions: { resume, retry, revise } }
+    })
+    expect(action('retry')?.disabled).toBe(false)
+    await act(async () => action('retry')?.click())
+    expect(retry).toHaveBeenCalledExactlyOnceWith('plan-origin')
+    expect(resume).not.toHaveBeenCalled()
+    expect(revise).not.toHaveBeenCalled()
   })
 
   it('deduplicates the same composer and operation error', () => {
@@ -10782,6 +10957,55 @@ describe('ConversationPanel unified failure notices', () => {
     expect(slot()?.querySelector('pre')?.textContent).toContain(raw.message)
     act(() => clearWorkspaceOperationError(activeSession.id))
   })
+
+  it.each([
+    {
+      transport: 'auto',
+      actionId: 'restore-codex-transport',
+      mode: 'restore-transport',
+      title: 'This conversation uses a different connection mode'
+    },
+    {
+      transport: undefined,
+      actionId: 'continue-with-current-setup',
+      mode: 'continue-with-current-setup',
+      title: 'This conversation uses a different setup'
+    }
+  ] as const)(
+    'offers the matching recovery and keeps the draft ($mode)',
+    async ({ transport, actionId, mode, title }) => {
+      const activeSession = { ...errorSession, status: 'idle' as const, error: undefined }
+      const recoverCodexSession = vi.fn(async () => undefined)
+      const rawError = {
+        code: 'CODEX_SESSION_PROVIDER_MISMATCH',
+        message: 'Internal error for open-science-chatgpt-https',
+        parameters: {
+          savedProvider: 'openai',
+          currentProvider: transport ? 'open-science-chatgpt-https' : 'imported',
+          ...(transport ? { recoverableTransport: transport } : {})
+        }
+      }
+      act(() => reportWorkspaceOperationError(activeSession.id, title, { rawError }))
+      renderPanel({
+        view: { activeSession, actionError: title },
+        composer: { view: { doc: docFromText('Keep the draft') } },
+        conversation: { actions: { recoverCodexSession } }
+      })
+
+      expect(slot()?.querySelector('h2')?.textContent).toBe(title)
+      expect(slot()?.querySelector('h2')?.textContent).not.toContain('provider')
+      expect(slot()?.querySelector('summary')?.textContent).toBe('Details')
+      expect(slot()?.querySelector('details pre')?.textContent).toContain(
+        'CODEX_SESSION_PROVIDER_MISMATCH'
+      )
+      if (!transport) expect(slot()?.textContent).toContain('will send your chat history')
+      expect(action(actionId)).not.toBeNull()
+      await act(async () => action(actionId)?.click())
+      expect(recoverCodexSession).toHaveBeenCalledWith(mode)
+      expect(getComposerEditor().textContent).toBe('Keep the draft')
+      act(() => clearWorkspaceOperationError(activeSession.id))
+    }
+  )
 
   it.each([false, true])(
     'keeps full operation diagnostics, copy retry and optional export (%s)',

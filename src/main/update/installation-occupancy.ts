@@ -13,6 +13,7 @@ import {
 } from '../windows-process-query'
 
 const requireNative = createRequire(__filename)
+const MAC_OCCUPANCY_PROBE_TIMEOUT_MS = 5_000
 
 // Request DELETE access without deleting anything. A successful handle shares all access
 // and closes immediately. Ask Restart Manager about conflicts and files whose ACL prevents
@@ -186,8 +187,8 @@ function installationPsOccupants(
   return pids
 }
 
-// Detect pre-registration runtimes as well as current protocol participants. Process-list failure is
-// unknown occupancy, never an empty list. The caller excludes only its own Desktop and exact Runtime.
+// Detect pre-registration runtimes as well as current protocol participants. Report failures
+// separately so callers can distinguish an unavailable scan from an empty result.
 export function inspectInstallationProcesses(installationRoot: string): number[] {
   try {
     installationRoot = realpathSync(installationRoot) || installationRoot
@@ -202,48 +203,54 @@ export function inspectInstallationProcesses(installationRoot: string): number[]
     )
   const result = spawnSync('/bin/ps', installationPsArgs(), {
     encoding: 'utf8',
-    maxBuffer: 16 * 1024 * 1024
+    maxBuffer: 16 * 1024 * 1024,
+    ...(process.platform === 'darwin' ? { timeout: MAC_OCCUPANCY_PROBE_TIMEOUT_MS } : {})
   })
   if (result.status !== 0)
     throw new UpdateLifecycleError(
       'installation-busy',
-      'Installation process occupancy could not be inspected.'
+      'Installation process occupancy could not be inspected.',
+      undefined,
+      { cause: result.error }
     )
   const pids = installationPsOccupants(result.stdout, installationRoot)
   if (process.platform === 'darwin') {
-    // Inspect executable and mapped files (dylib, asar mmap), not ordinary open descriptors.
-    // Only `txt` mappings can block a rename replacement or survive it.
     const mappings = spawnSync('/usr/sbin/lsof', ['-n', '-P', '-Fpfn'], {
       encoding: 'utf8',
-      maxBuffer: 32 * 1024 * 1024
+      maxBuffer: 32 * 1024 * 1024,
+      timeout: MAC_OCCUPANCY_PROBE_TIMEOUT_MS
     })
     if (mappings.status !== 0)
       throw new UpdateLifecycleError(
         'installation-busy',
-        'Mapped installation files could not be inspected.'
+        'Open installation files could not be inspected.',
+        undefined,
+        { cause: mappings.error }
       )
-    for (const pid of parseDarwinLsofMappings(mappings.stdout, installationRoot)) pids.add(pid)
+    for (const pid of parseDarwinOpenFiles(mappings.stdout, installationRoot)) pids.add(pid)
   }
   return [...pids]
 }
 
-function parseDarwinLsofMappings(lsofOutput: string, installationRoot: string): number[] {
+function parseDarwinOpenFiles(lsofOutput: string, installationRoot: string): number[] {
   const pids: number[] = []
   let pid = 0
-  let isTextMapping = false
+  let isFileReference = false
   for (const line of lsofOutput.split('\n')) {
     if (line.startsWith('p')) {
       pid = Number(line.slice(1))
-      isTextMapping = false
+      isFileReference = false
     } else if (line.startsWith('f')) {
-      isTextMapping = line === 'ftxt'
+      isFileReference = line === 'ftxt' || /^f\d+$/.test(line)
     } else if (
       line.startsWith('n') &&
-      isTextMapping &&
+      Number.isSafeInteger(pid) &&
+      pid > 0 &&
+      isFileReference &&
       (line.slice(1) === installationRoot || line.slice(1).startsWith(`${installationRoot}/`))
     ) {
       pids.push(pid)
-      isTextMapping = false
+      isFileReference = false
     }
   }
   return pids
@@ -256,7 +263,10 @@ export async function inspectInstallationProcessesAsync(
   signal?.throwIfAborted()
   const { runVerificationProcess } = await import('./verification-process.js')
   const run = (command: string, args: string[]): ReturnType<typeof runVerificationProcess> =>
-    runVerificationProcess(command, args, { signal, timeoutMs: 15_000 })
+    runVerificationProcess(command, args, {
+      signal,
+      timeoutMs: process.platform === 'darwin' ? MAC_OCCUPANCY_PROBE_TIMEOUT_MS : 15_000
+    })
   if (process.platform === 'win32') {
     // Query the actual files as Restart Manager resources. This is read-only: no RmShutdown,
     // process-name matching, or termination authority is granted by the returned PIDs.
@@ -378,7 +388,7 @@ export async function inspectInstallationProcessesAsync(
   const pids = installationPsOccupants(stdout, installationRoot, signal)
   if (process.platform === 'darwin') {
     const maps = await run('/usr/sbin/lsof', ['-n', '-P', '-Fpfn'])
-    for (const pid of parseDarwinLsofMappings(maps.stdout, installationRoot)) pids.add(pid)
+    for (const pid of parseDarwinOpenFiles(maps.stdout, installationRoot)) pids.add(pid)
   }
   return [...pids]
 }

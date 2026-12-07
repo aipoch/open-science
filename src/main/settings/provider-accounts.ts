@@ -1,4 +1,12 @@
-import { stageCodexSubscription, verifyCodexSubscriptionAuthentication } from './codex-auth'
+import type {
+  CodexSubscriptionTransport,
+  RestoreCodexSubscriptionTransportRequest
+} from '../../shared/settings-types'
+import {
+  CODEX_SUBSCRIPTION_MODEL_PROVIDERS,
+  codexSubscriptionTransportForProvider
+} from '../../shared/codex-runtime'
+import { inspectCodexAutoFallbackRollouts } from './codex-auto-fallback-migration'
 import { codexSubscriptionStorageDir } from './codex-paths'
 import { decodeLocalProviderModels } from '../../shared/local-provider-preset'
 import { decodeProviderModels } from '../../shared/configured-provider-model'
@@ -73,7 +81,7 @@ import {
   CLAUDE_ISOLATED_PROVIDER_ID,
   CLAUDE_SHARED_PROVIDER_ID,
   ENDPOINT_PATHS,
-  LAB_PROVIDER_ID,
+  TEAM_PROVIDER_ID,
   XAI_SUBSCRIPTION_PROVIDER_ID,
   claudeIsolatedProviderIdentity,
   claudeSharedProviderIdentity,
@@ -82,7 +90,7 @@ import {
   isCodexSubscriptionProvider,
   isProviderUsableByFramework,
   subscriptionFrameworks,
-  isLabProvider,
+  isTeamProvider,
   isXaiSubscriptionProvider,
   DEFAULT_ENDPOINT_ORDER,
   preferredEndpoint,
@@ -99,7 +107,14 @@ import {
 import { netFetchStandard } from '../network-fetch'
 import { type ClaudeIsolatedAuthControllerPort } from './claude-isolated-auth'
 import { type ClaudeSharedAuthControllerPort } from './claude-shared-auth'
-import { ensureCodexAuthHome, type CodexAuthControllerPort } from './codex-auth'
+import {
+  ensureCodexAuthHome,
+  readCodexSubscriptionRoute,
+  resolveEffectiveCodexSubscriptionTransport,
+  stageCodexSubscription,
+  verifyCodexSubscriptionAuthentication,
+  type CodexAuthControllerPort
+} from './codex-auth'
 import { encryptKey, maskKey, tryDecryptKey } from './crypto'
 import { requireConfiguredProviderConnection } from './manual-provider-target'
 import type { DeviceCredentialStore } from './device-credentials'
@@ -162,8 +177,8 @@ type ProviderAccountsModuleOptions = {
   claudeIsolatedAuth?: ClaudeIsolatedAuthControllerPort
   claudeSharedAuth?: ClaudeSharedAuthControllerPort
   xaiOAuth?: XaiOAuthControllerPort
-  // The optional Lab account owner; supplies the "signed in" probe without owning provider records.
-  lab?: { isUsable: () => Promise<boolean> }
+  // The optional Team account owner; supplies the "signed in" probe without owning provider records.
+  team?: { isUsable: () => Promise<boolean> }
 }
 type PreparedProvider = {
   provider: StoredProvider
@@ -188,7 +203,7 @@ type TaskProviderDraft = Extract<
 
 const log = createLogger('settings:provider-connection')
 
-const LAB_PROVIDER_MANAGED_MESSAGE = 'The Lab provider is managed in Settings → Lab.'
+const TEAM_PROVIDER_MANAGED_MESSAGE = 'Manage the team provider in Settings → team.'
 
 // Owns durable provider records and every provider-specific validation/authentication lifecycle;
 // executable installation, runtime spawn, live ACP reconnect, and transports remain outside.
@@ -611,7 +626,7 @@ class ProviderAccountsModule {
         authentication:
           provider.type === 'official' || provider.type === 'custom'
             ? 'api'
-            : isLabProvider(provider.type)
+            : isTeamProvider(provider.type)
               ? 'app-managed'
               : 'user-sign-in'
       })),
@@ -860,9 +875,92 @@ class ProviderAccountsModule {
       this.upsertProviderNow({ ...request, allowInsecureHttp: false })
     )
   }
+  initializeCodexAutoFallbackMigration(): Promise<void> {
+    return this.auth.serializeAccountMutation(async () => {
+      const { providers } = await this.repository.getSettings()
+      const provider = providers.find(({ type }) => isCodexSubscriptionProvider(type))
+      if (
+        !provider ||
+        (provider.codexTransport ?? 'auto') !== 'auto' ||
+        provider.codexAutoUseHttps !== true
+      )
+        return
+
+      const route = await readCodexSubscriptionRoute(this.options.storageRoot)
+      if (route.hasExternalRoute) return
+      const result = await inspectCodexAutoFallbackRollouts(
+        codexSubscriptionStorageDir(this.options.storageRoot)
+      )
+      if (result === 'safe')
+        await this.commitCodexSubscriptionTransport(provider, 'auto', 'legacy-auto-cleanup')
+      log.info('Checked legacy Codex automatic fallback', { result })
+    })
+  }
+
+  setCodexSubscriptionTransport(
+    request: RestoreCodexSubscriptionTransportRequest
+  ): Promise<boolean> {
+    return this.auth.serializeAccountMutation(async () => {
+      const { providers } = await this.repository.getSettings()
+      const provider = providers.find(({ type }) => isCodexSubscriptionProvider(type))
+      const route = await readCodexSubscriptionRoute(this.options.storageRoot)
+      if (
+        !provider ||
+        route.hasExternalRoute ||
+        !codexSubscriptionTransportForProvider(request.currentProvider) ||
+        (route.effectiveProviderId !== request.currentProvider &&
+          route.effectiveProviderId !== CODEX_SUBSCRIPTION_MODEL_PROVIDERS[request.transport])
+      )
+        throw new Error(
+          'The Codex subscription connection changed. Try to resume the conversation again.'
+        )
+
+      return this.commitCodexSubscriptionTransport(
+        provider,
+        request.transport,
+        'one-click-recovery'
+      )
+    })
+  }
+
+  private async commitCodexSubscriptionTransport(
+    provider: StoredProvider,
+    transport: CodexSubscriptionTransport,
+    reason: 'legacy-auto-cleanup' | 'one-click-recovery'
+  ): Promise<boolean> {
+    await ensureCodexAuthHome('isolated', this.options.storageRoot, transport, reason, true)
+    try {
+      return await this.repository.setCodexSubscriptionTransport(
+        provider.id,
+        transport,
+        provider.configRevision ?? 0
+      )
+    } catch (error) {
+      // Settings remains authoritative when its commit fails. Restore the prior projection so the
+      // next native launch sees the same transport even before the resolver reconciles the profile.
+      try {
+        const { providers } = await this.repository.getSettings()
+        const current = providers.find(({ id }) => id === provider.id)
+        if (current) {
+          await ensureCodexAuthHome(
+            'isolated',
+            this.options.storageRoot,
+            resolveEffectiveCodexSubscriptionTransport(current),
+            'profile-sync',
+            true,
+            current.codexAutoUseHttps === true
+          )
+        }
+      } catch {
+        log.warn('Codex subscription connection projection will be reconciled on next launch')
+      }
+      throw error
+    }
+  }
+
   private async prepareProvider(request: UpsertProviderRequest): Promise<PreparedProvider> {
-    if (isLabProvider(request.type) || request.id === LAB_PROVIDER_ID) {
-      throw new Error(LAB_PROVIDER_MANAGED_MESSAGE)
+    if (isTeamProvider(request.type) || request.id === TEAM_PROVIDER_ID) {
+      throw new Error(TEAM_PROVIDER_MANAGED_MESSAGE)
     }
     assertProviderDraftLimits(request)
     const settings = await this.repository.getSettings()
@@ -941,6 +1039,7 @@ class ProviderAccountsModule {
       provider.codexAuthMode = request.type === 'codex-shared' ? 'imported' : 'isolated'
       provider.codexTransport = request.codexTransport ?? existing?.codexTransport ?? 'auto'
       if (
+        request.codexTransport === undefined &&
         provider.codexTransport === 'auto' &&
         (existing?.codexTransport ?? 'auto') === 'auto' &&
         existing?.codexAutoUseHttps !== undefined
@@ -1318,8 +1417,10 @@ class ProviderAccountsModule {
     scenarioModelHandling?: ProviderDeletionScenarioModelHandling
   ): Promise<void> {
     const settings = await this.repository.getSettings()
-    if (settings.providers.some((provider) => provider.id === id && isLabProvider(provider.type))) {
-      throw new Error(LAB_PROVIDER_MANAGED_MESSAGE)
+    if (
+      settings.providers.some((provider) => provider.id === id && isTeamProvider(provider.type))
+    ) {
+      throw new Error(TEAM_PROVIDER_MANAGED_MESSAGE)
     }
     if (settings.providers.some((provider) => provider.id === id && isXaiRecord(provider))) {
       await this.xai.logout()
@@ -1573,7 +1674,7 @@ class ProviderAccountsModule {
       return result
     }
     if (request.draft) {
-      if (isLabProvider(request.draft.type)) throw new Error(LAB_PROVIDER_MANAGED_MESSAGE)
+      if (isTeamProvider(request.draft.type)) throw new Error(TEAM_PROVIDER_MANAGED_MESSAGE)
       assertProviderDraftLimits(request.draft)
       if (request.draft.type === 'custom') {
         const baseUrlError = getCustomProviderBaseUrlError(request.draft.baseUrl?.trim() ?? '', {
@@ -1585,11 +1686,11 @@ class ProviderAccountsModule {
     assertProviderModelLimit(request.model)
     const settings = await this.repository.getSettings()
     const stored = settings.providers.find((provider) => provider.id === request.providerId)
-    if (request.providerId === LAB_PROVIDER_ID || (stored && isLabProvider(stored.type))) {
+    if (request.providerId === TEAM_PROVIDER_ID || (stored && isTeamProvider(stored.type))) {
       return {
         ok: false,
         category: 'unknown',
-        message: LAB_PROVIDER_MANAGED_MESSAGE,
+        message: TEAM_PROVIDER_MANAGED_MESSAGE,
         applied: false
       }
     }
@@ -1952,7 +2053,7 @@ class ProviderAccountsModule {
       )
     }
     if (isXaiSubscriptionProvider(provider.type)) return this.xai.isUsable()
-    if (isLabProvider(provider.type)) return (await this.options.lab?.isUsable()) ?? false
+    if (isTeamProvider(provider.type)) return (await this.options.team?.isUsable()) ?? false
     if (!isCodexSubscriptionProvider(provider.type)) return this.auth.isProviderKeyUsable(provider)
     return this.auth.isProviderKeyUsable(
       provider,

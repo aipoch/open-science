@@ -1,9 +1,20 @@
 {
-  "ownerPaths": ["src/renderer/src/lib/upload-transfer.ts"],
-  "interfacePaths": ["src/renderer/src/lib/upload-transfer.ts"],
+  "ownerPaths": [
+    "src/renderer/src/lib/upload-transfer.ts",
+    "src/renderer/web/download-destination.ts",
+    "src/renderer/src/lib/save-browser-export.ts",
+    "src/renderer/src/pages/workspace/browser-artifact-download.ts",
+    "src/renderer/src/pages/workspace/browser-artifact-download.test.ts"
+  ],
+  "interfacePaths": [
+    "src/renderer/src/lib/upload-transfer.ts",
+    "src/renderer/web/download-destination.ts",
+    "src/renderer/src/lib/save-browser-export.ts",
+    "src/renderer/src/pages/workspace/browser-artifact-download.ts"
+  ],
   "consumerModules": [],
   "testFiles": {
-    "owner": [],
+    "owner": ["src/renderer/src/pages/workspace/browser-artifact-download.test.ts"],
     "contract": [
       "src/renderer/src/pages/workspace/composer-upload-transfer.test.ts",
       "src/renderer/src/lib/renderer-foundation-boundaries.test.ts",
@@ -64,5 +75,6 @@
     ]
   },
   "capabilityOverlays": [],
-  "fallbackCapability": "renderer_view"
+  "fallbackCapability": "renderer_view",
+  "fullTestReason": "Browser file destinations and download adapters extend the reviewed upload-only boundary. Run full CI until the transfer boundary is reclassified."
 }

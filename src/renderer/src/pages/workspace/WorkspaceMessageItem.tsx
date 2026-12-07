@@ -1,3 +1,4 @@
+import { providerDisplayName } from '@/lib/provider-display-name'
 import { ErrorNotice } from '@/components/error-notice'
 import { useSmoothStreamingContent } from '@/components/streamdown/use-smooth-streaming-content'
 import { MessageScrollerItem } from '@/components/ui/message-scroller'
@@ -34,6 +35,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode
@@ -59,6 +61,8 @@ import {
   isReviewerCorrectionAttribution
 } from '../../../../shared/session-persistence'
 import { getUploadedAttachmentName } from '../../../../shared/uploads'
+import type { TeamTurnBilling } from '../../../../shared/team'
+import { TeamPointsRow } from './TeamPointsRow'
 import {
   GeneratedFileCard,
   artifactCardClassName,
@@ -239,10 +243,12 @@ type TurnTokenUsageEntry = readonly [
 
 const TurnTokenUsage = ({
   usage,
-  runtimeIdentity
+  runtimeIdentity,
+  billing
 }: {
   usage?: AcpTurnTokenUsage
   runtimeIdentity?: MessageRuntimeIdentity
+  billing?: TeamTurnBilling
 }): React.JSX.Element => {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
@@ -256,6 +262,7 @@ const TurnTokenUsage = ({
   const frameworkName = framework?.displayName
   const providerId = resolveSessionProviderId(runtimeIdentity?.backendId)
   const provider = providers?.find((candidate) => candidate.id === providerId)
+  const providerName = provider ? providerDisplayName(provider, t) : undefined
   const kindKey = provider
     ? providerKindKey(provider.type, provider.vendorId, provider.localPresetId)
     : undefined
@@ -345,18 +352,18 @@ const TurnTokenUsage = ({
                     aria-label={
                       model
                         ? t('Model provider: {{name}}; model: {{model}}', {
-                            name: provider.name,
+                            name: providerName,
                             model
                           })
-                        : t('Model provider: {{name}}', { name: provider.name })
+                        : t('Model provider: {{name}}', { name: providerName })
                     }
                     title={
                       model
                         ? t('Model provider: {{name}}; model: {{model}}', {
-                            name: provider.name,
+                            name: providerName,
                             model
                           })
-                        : t('Model provider: {{name}}', { name: provider.name })
+                        : t('Model provider: {{name}}', { name: providerName })
                     }
                     className="inline-flex size-5 items-center justify-center rounded-full border border-border bg-background"
                   >
@@ -421,6 +428,12 @@ const TurnTokenUsage = ({
             {safeTotalTokens !== undefined ? formatDisplayNumber(safeTotalTokens) : '—'}
           </span>
         </div>
+        {open && billing ? (
+          <TeamPointsRow
+            className="mt-2 border-t border-border pt-2"
+            reference={billing.incomplete ? undefined : billing.recordRefs}
+          />
+        ) : null}
         {frameworkName || model ? (
           <div
             data-slot="turn-runtime-details"
@@ -492,7 +505,13 @@ const WorkspaceAssistantTurnCompletion = ({
   const { t } = useTranslation()
   const isCompleted = turnOutcome ? turnOutcome.kind === 'completed' : message.status === 'complete'
   const isFailed = turnOutcome ? turnOutcome.kind === 'failed' : message.status === 'error'
-  const hasTurnUsage = Boolean(message.turnUsage || message.turnUsageUnavailable)
+  const billing = useMemo(() => {
+    if (message.teamTurnBilling) return message.teamTurnBilling
+    // Messages saved before turn billing may already have an exact receipt for each call.
+    const refs = message.modelCallUsage?.map((call) => call.teamUsageRecordRef)
+    return refs?.length && refs.every((ref) => ref !== undefined) ? { recordRefs: refs } : undefined
+  }, [message.teamTurnBilling, message.modelCallUsage])
+  const hasTurnUsage = Boolean(message.turnUsage || message.turnUsageUnavailable || billing)
   const showTurnUsage = hasTurnUsage || (isCompleted && Boolean(runtimeIdentity))
   const timestamp =
     turnOutcome?.settledAt ??
@@ -575,7 +594,11 @@ const WorkspaceAssistantTurnCompletion = ({
         </span>
       ) : null}
       {showTurnUsage ? (
-        <TurnTokenUsage usage={message.turnUsage} runtimeIdentity={runtimeIdentity} />
+        <TurnTokenUsage
+          usage={message.turnUsage}
+          runtimeIdentity={runtimeIdentity}
+          billing={billing}
+        />
       ) : null}
     </div>
   )

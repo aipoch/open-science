@@ -18,12 +18,19 @@ export type ExportConversationRequest = {
   selectedPromptMessageIds?: string[]
   // Preview-based callers bind the export to the content the user reviewed.
   expectedContentHash?: string
+  browserDownload?: boolean
 }
 
-export type ExportConversationResult = {
-  saved: boolean
-  filePath?: string
-}
+export type ExportConversationResult =
+  | { saved: false }
+  | { saved: true; download?: false; filePath: string }
+  | {
+      saved: true
+      download: true
+      format: ConversationExportFormat
+      fileName: string
+      content: string
+    }
 
 export type ConversationExportAttachment = {
   name: string

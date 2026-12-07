@@ -7,6 +7,7 @@ import {
   ACP_PROMPT_FAILED_EVENT_TITLE,
   type AcpRuntimeEventInput
 } from '../../shared/acp'
+import { mergeTeamTurnBilling, type TeamTurnBilling } from '../../shared/team'
 import type {
   AcpModelCallUsage,
   AcpTerminalContextWindow,
@@ -31,7 +32,7 @@ type LogFields = Record<string, unknown>
 type LogLevel = 'error' | 'info' | 'warn'
 type RuntimeEventInput = AcpRuntimeEventInput
 export type AcpPromptFinalizationOutcome =
-  ProviderPromptOutcome | Readonly<{ kind: 'failed'; error: unknown }>
+  ProviderPromptOutcome | Readonly<{ kind: 'failed'; error: unknown; execution?: 'not-started' }>
 export type AcpPromptFinalizationHandles = Readonly<{
   sessionId: string
   promptMessageId?: string
@@ -46,6 +47,7 @@ export type AcpPromptFinalizationHandles = Readonly<{
   skill: Pick<TurnSkillHandle, 'close' | 'reloadDecision'>
   model?: string
   providerName?: string
+  teamTurnBilling?: TeamTurnBilling
   emitUserMessage: () => void
   emitArtifact: (onPublished: () => void) => Promise<void>
   disposeArtifact: () => Promise<void>
@@ -75,6 +77,7 @@ type ObservedPromptStop = Readonly<{
 type LogicalTurnUsage = Readonly<{
   turnUsage?: AcpTurnTokenUsage
   modelCalls?: ReadonlyArray<AcpProviderModelCallUsage>
+  teamTurnBilling?: TeamTurnBilling
   unavailable?: true
   modelCallsUnavailable?: true
 }>
@@ -133,12 +136,15 @@ export class AcpPromptOutcomeFinalizer {
     sessionId: string,
     promptMessageId: string | undefined,
     turnUsage: AcpTurnTokenUsage | undefined,
-    modelCalls: ReadonlyArray<AcpProviderModelCallUsage> | undefined
+    modelCalls: ReadonlyArray<AcpProviderModelCallUsage> | undefined,
+    teamTurnBilling: TeamTurnBilling | undefined
   ): LogicalTurnUsage {
-    if (!promptMessageId) return turnUsage ? { turnUsage } : { unavailable: true }
+    if (!promptMessageId)
+      return { ...(turnUsage ? { turnUsage } : { unavailable: true }), teamTurnBilling }
 
     const key = `${sessionId.length}:${sessionId}${promptMessageId}`
     const previous = this.logicalTurnUsage.get(key)
+    const billing = mergeTeamTurnBilling(previous?.teamTurnBilling, teamTurnBilling)
     const accumulated =
       !turnUsage || previous?.unavailable
         ? undefined
@@ -162,12 +168,13 @@ export class AcpPromptOutcomeFinalizer {
 
     // Refresh insertion order so an active continuation is never the oldest retained entry.
     this.logicalTurnUsage.delete(key)
-    this.logicalTurnUsage.set(key, next)
+    const usage = billing ? { ...next, teamTurnBilling: billing } : next
+    this.logicalTurnUsage.set(key, usage)
     if (this.logicalTurnUsage.size > MAX_LOGICAL_TURN_USAGE_ENTRIES) {
       const oldestKey = this.logicalTurnUsage.keys().next().value
       if (oldestKey) this.logicalTurnUsage.delete(oldestKey)
     }
-    return next
+    return usage
   }
 
   async finalize(
@@ -238,7 +245,8 @@ export class AcpPromptOutcomeFinalizer {
         sessionId,
         handles.promptMessageId,
         terminal.turnUsage,
-        observedStop.modelCalls
+        observedStop.modelCalls,
+        handles.teamTurnBilling
       )
       const modelCallUsage: AcpModelCallUsage[] | undefined =
         handles.promptMessageId && logicalUsage.modelCalls
@@ -255,13 +263,14 @@ export class AcpPromptOutcomeFinalizer {
         ...eventIdentity,
         timestamp: terminal.timestamp,
         title: failure === undefined ? 'Prompt stopped' : ACP_PROMPT_FAILED_EVENT_TITLE,
-        interruptionCause: handles.interruptionCause,
+        interruptionCause: failure === undefined ? handles.interruptionCause : undefined,
         text:
           failure === undefined
             ? observedStop.response.stopReason
             : describePromptError(failure, { model: handles.model }),
         turnUsage: logicalUsage.turnUsage,
         ...(modelCallUsage ? { modelCallUsage } : {}),
+        ...(logicalUsage.teamTurnBilling ? { teamTurnBilling: logicalUsage.teamTurnBilling } : {}),
         ...(observedStop.terminalContextWindow
           ? {
               terminalContextWindow:
@@ -398,9 +407,24 @@ export class AcpPromptOutcomeFinalizer {
             : undefined
       const terminal = interactions.settle(interaction, {})
       if (!terminal) throw error
+      const hasPreviousBilling =
+        handles.promptMessageId !== undefined &&
+        this.logicalTurnUsage.get(`${sessionId.length}:${sessionId}${handles.promptMessageId}`)
+          ?.teamTurnBilling !== undefined
+      const billing =
+        handles.teamTurnBilling || hasPreviousBilling
+          ? this.accumulateTurnUsage(
+              sessionId,
+              handles.promptMessageId,
+              undefined,
+              undefined,
+              handles.teamTurnBilling
+            ).teamTurnBilling
+          : undefined
       const failureEvent: RuntimeEventInput = {
         kind: 'error',
         level: 'error',
+        ...(outcome.kind === 'failed' && outcome.execution ? { execution: outcome.execution } : {}),
         recoverable,
         failure,
         sessionId,
@@ -408,6 +432,7 @@ export class AcpPromptOutcomeFinalizer {
         timestamp: terminal.timestamp,
         title: ACP_PROMPT_FAILED_EVENT_TITLE,
         text,
+        ...(billing ? { teamTurnBilling: billing } : {}),
         ...(capturedContext
           ? {
               terminalContextWindow: {

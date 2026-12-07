@@ -41,7 +41,8 @@ import {
   type AcpListener,
   type RemoveListener,
   EVENT,
-  ELECTRON_EVENT
+  LOCAL_EVENT,
+  LOCAL_METHOD
 } from './definition'
 
 export const settingsAddCustomServerContracts = {
@@ -110,10 +111,10 @@ export const settingsOnConnectorApprovalRequestContracts = {
   >()('settings', ['connectors:approval-settled', EVENT], { optionalMember: true }),
   'settings.onConnectorCredentialRequest': callable<
     (listener: AcpListener<ConnectorCredentialRequest>) => RemoveListener
-  >()('settings', ['connectors:credential-request', ELECTRON_EVENT], { optionalMember: true }),
+  >()('settings', ['connectors:credential-request', LOCAL_EVENT], { optionalMember: true }),
   'settings.onConnectorCredentialSettled': callable<
     (listener: AcpListener<string>) => RemoveListener
-  >()('settings', ['connectors:credential-settled', ELECTRON_EVENT], { optionalMember: true }),
+  >()('settings', ['connectors:credential-settled', LOCAL_EVENT], { optionalMember: true }),
   'settings.onConnectorRuntimeChanged': callable<
     (listener: AcpListener<undefined>) => RemoveListener
   >()('settings', ['settings:connector-runtime-changed', EVENT])
@@ -122,7 +123,7 @@ export const settingsOnConnectorApprovalRequestContracts = {
 export const settingsPreviewCustomServerTemplateExportContracts = {
   'settings.previewCustomServerTemplateExport': callable<
     (id: string) => Promise<ConnectorTemplateExportPreview>
-  >()('settings', ['settings:preview-custom-server-template-export', ELECTRON])
+  >()('settings', ['settings:preview-custom-server-template-export', LOCAL])
 } as const
 
 export const settingsRemoveCustomServerContracts = {
@@ -146,7 +147,7 @@ export const settingsRemoveCustomServerContracts = {
   ),
   'settings.replayPendingConnectorCredentialRequests': callable<() => Promise<void>>()(
     'settings',
-    ['connectors:credential-replay-pending', ELECTRON],
+    ['connectors:credential-replay-pending', LOCAL_METHOD],
     { optionalMember: true }
   )
 } as const
@@ -157,7 +158,7 @@ export const settingsRespondConnectorApprovalContracts = {
   >()('settings', ['connectors:approval-respond']),
   'settings.respondConnectorCredentialRequest': callable<
     (request: RespondConnectorCredentialRequest) => Promise<void>
-  >()('settings', ['connectors:credential-respond', ELECTRON], { optionalMember: true })
+  >()('settings', ['connectors:credential-respond', LOCAL_METHOD], { optionalMember: true })
 } as const
 
 export const settingsRetryConnectorProjectionContracts = {

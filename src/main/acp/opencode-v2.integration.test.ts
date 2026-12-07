@@ -10,20 +10,36 @@ import { AcpAgentConnectionAdapter, type AcpAgentConnectionHooks } from './agent
 import { AcpBackendGenerationOwner } from './backend-generation-owner'
 import { AcpConnectionResourceOwner } from './connection-resource-owner'
 import { AcpOpenCodeTurnAdapter } from './opencode-turn-adapter'
+import { AcpProviderPromptExecutor, type ProviderPromptOutcome } from './provider-prompt-executor'
 import { fetchOpenCodeUsageSnapshot } from './opencode-turn-usage'
 import { buildOpenCodeHttpFollowUpBody, parseOpenCodeHttpFollowUp } from './native-follow-up'
+import { ProtocolForwardingBridge } from '../settings/protocol-forwarding-bridge'
+import { TeamTurnReceipts } from '../settings/team-turn-receipts'
+import { TEAM_USAGE_SESSION_HEADER, type TeamTurnBilling } from '../../shared/team'
 
 const executablePath = process.env.OPENCODE_V2_TEST_PATH
 
 // Real pinned CLI, app-generated configuration/plugin, locked ACP SDK and public HTTP API.
 // The only external systems are deterministic loopback model/MCP fixtures; no account is used.
-it.runIf(executablePath)(
-  'preserves direct MCP approval, model-step usage and Send now with the OpenCode 2.x adapter',
-  async () => {
+it.runIf(executablePath).each([
+  [
+    'preserves direct MCP approval, model-step usage and Send now with the OpenCode 2.x adapter',
+    false
+  ],
+  [
+    'collects exact Team receipts for OpenCode 2.x tool steps without including title requests',
+    true
+  ]
+] as const)(
+  '%s',
+  async (_name, testTeamBilling) => {
     const root = await mkdtemp(join(tmpdir(), 'open-science-opencode-v2-'))
     const workspace = join(root, 'workspace')
     await mkdir(workspace)
     const modelRequests: Array<Record<string, unknown>> = []
+    const gatewayCalls: Array<{ id: string; text: string; title: boolean }> = []
+    const deploymentKey = 'f'.repeat(64)
+    const receipts = new TeamTurnReceipts()
     const toolCalls: unknown[] = []
     const mcpRequests: unknown[] = []
     const permissions: acp.RequestPermissionRequest[] = []
@@ -82,7 +98,17 @@ it.runIf(executablePath)(
       }
       modelRequests.push(body)
       const text = JSON.stringify(body.messages)
-      const title = text.includes('You name conversations')
+      const title =
+        text.includes('You name conversations') || (testTeamBilling && !body.tools?.length)
+      const id = `req_${String(modelRequests.length).padStart(16, '0')}`
+      if (testTeamBilling) {
+        gatewayCalls.push({ id, text, title })
+        if (request.headers[TEAM_USAGE_SESSION_HEADER] !== undefined) {
+          response.writeHead(400).end()
+          return
+        }
+        response.setHeader('x-request-id', id)
+      }
       if (
         !title &&
         text.includes('BLOCK_ORIGINAL') &&
@@ -154,14 +180,36 @@ it.runIf(executablePath)(
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    const bridge = testTeamBilling
+      ? new ProtocolForwardingBridge(
+          [
+            {
+              id: 'probe',
+              model: 'probe-model',
+              wire: 'chat-completions',
+              endpoint: `${baseUrl}/v1/chat/completions`,
+              allowInsecureHttp: true,
+              teamUsageDeploymentKey: deploymentKey,
+              captureTeamReceipt: receipts.forHeaders(TEAM_USAGE_SESSION_HEADER),
+              resolveConnection: async () => ({
+                endpoint: `${baseUrl}/v1/chat/completions`,
+                key: 'local-only'
+              })
+            }
+          ],
+          'probe',
+          fetch
+        )
+      : undefined
+    const transport = await bridge?.start()
     const config = opencodeFramework.prepareModelConfig(
       {
-        type: 'custom',
+        type: testTeamBilling ? 'lab' : 'custom',
         agentProviderId: 'probe',
-        baseUrl: `${baseUrl}/v1`,
+        baseUrl: `${transport?.baseUrl ?? baseUrl}/v1`,
         apiEndpoints: ['chat-completions'],
         model: 'probe-model',
-        key: 'local-only'
+        key: transport?.token ?? 'local-only'
       },
       { storageRoot: root, executablePath: executablePath!, nativeVersion: '2.1.4' }
     )
@@ -218,7 +266,16 @@ it.runIf(executablePath)(
                 OPENCODE_SERVER_PASSWORD: 'legacy-password'
               },
               args: [],
-              opencodeMajorVersion: 2
+              opencodeMajorVersion: 2,
+              ...(bridge
+                ? {
+                    providerTransportLease: {
+                      setTarget: () => false,
+                      beginTeamTurn: receipts.begin,
+                      release: () => bridge.close()
+                    }
+                  }
+                : {})
             }),
             prepareBackend: (backend) => backendOwner.prepare(attempt, backend),
             isCurrent: () => owner.epoch === attempt.epoch,
@@ -269,6 +326,60 @@ it.runIf(executablePath)(
       const adapter = new AcpOpenCodeTurnAdapter((id, cwd) =>
         fetchOpenCodeUsageSnapshot(api, id, cwd)
       )
+      if (testTeamBilling) {
+        const executor = new AcpProviderPromptExecutor({ backendGeneration: backendOwner })
+        const run = async (
+          nativeSession: acp.NewSessionResponse,
+          content: string
+        ): Promise<{ outcome: ProviderPromptOutcome; billing: TeamTurnBilling | undefined }> => {
+          const activeSession = (
+            ready.connection.agent as unknown as {
+              attachSession: (response: acp.NewSessionResponse) => acp.ActiveSession
+            }
+          ).attachSession(nativeSession)
+          let billing: TeamTurnBilling | undefined
+          const outcome = await executor.execute({
+            session: activeSession,
+            content,
+            cwd: workspace,
+            frameworkId: 'opencode',
+            isCurrent: () => true,
+            beforeDispatch: async () => 'active',
+            onAccepted: () => undefined,
+            captureStop: () => true,
+            routeNotification: () => undefined,
+            onTeamTurnBilling: (value) => {
+              billing = value
+            }
+          })
+          return { outcome, billing }
+        }
+        const { outcome, billing } = await run(session, 'CALL_TOOL')
+        expect(outcome).toMatchObject({ kind: 'stopped', facts: { modelTurnCount: 2 } })
+        expect(toolCalls).toHaveLength(1)
+        const primaryCalls = gatewayCalls.filter(
+          ({ text, title }) => text.includes('CALL_TOOL') && !title
+        )
+        expect(primaryCalls).toHaveLength(2)
+        expect(gatewayCalls.some(({ title }) => title)).toBe(true)
+        expect(billing).toEqual({
+          recordRefs: primaryCalls.map(({ id }) => `${deploymentKey}:${id}`)
+        })
+
+        const [first, second] = await Promise.all([start(), start()])
+        const markers = ['FIRST_SESSION', 'SECOND_SESSION']
+        const parallel = await Promise.all(
+          [first, second].map((native, index) => run(native, markers[index]))
+        )
+        for (const [index, marker] of markers.entries()) {
+          const calls = gatewayCalls.filter(({ title, text }) => !title && text.includes(marker))
+          expect(calls).toHaveLength(1)
+          expect(parallel[index].billing).toEqual({
+            recordRefs: [`${deploymentKey}:${calls[0].id}`]
+          })
+        }
+        return
+      }
       probe = await adapter.begin({ providerSessionId: session.sessionId, cwd: workspace })
       const result = await prompt(session.sessionId, 'CALL_TOOL')
       const usage = await probe.finalize({ response: result })
@@ -318,6 +429,7 @@ it.runIf(executablePath)(
       releaseModel?.()
       const shutdown = owner.beginAwaitableShutdown(false)
       await owner.teardown(owner.epoch)
+      await bridge?.close()
       server.closeAllConnections()
       await new Promise<void>((resolve) => server.close(() => resolve()))
       expect(await shutdown.finish()).toEqual({ reaped: true })

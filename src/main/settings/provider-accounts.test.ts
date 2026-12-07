@@ -3,7 +3,7 @@ import * as codeBuddyAuth from './codebuddy-auth'
 import { codeBuddyAccounts } from '../../shared/codebuddy-subscription'
 import { listAgentFrameworks } from '../agent-framework/registry'
 import {
-  LAB_PROVIDER_ID,
+  TEAM_PROVIDER_ID,
   providerValidationRoute,
   providerValidationSucceeded
 } from '../../shared/settings-runtime'
@@ -23,7 +23,8 @@ import type { StoredProvider, StoredSettings } from './types'
 import { getAgentFramework } from '../agent-framework'
 import { codexSubscriptionStorageDir } from '../agent-framework/codex'
 import { buildConfiguredModelCatalog } from '../../shared/configured-model-catalog'
-import { buildLabProviderRecord } from './lab-provider'
+import { buildTeamProviderRecord } from './team-provider'
+import { DeviceCredentialStore } from './device-credentials'
 
 vi.mock('electron', () => ({
   net: {
@@ -1745,24 +1746,40 @@ describe('ProviderAccountsModule', () => {
     ])
   })
 
-  it('protects the managed Lab record from generic saves and draft validation', async () => {
-    const lab = buildLabProviderRecord('https://lab.example.com', {
+  it('protects the managed Team record from generic saves and draft validation', async () => {
+    const team = buildTeamProviderRecord('https://lab.example.com', {
       user: { id: 'user' },
       device: { id: 'device' },
       models: [{ id: 'research', protocols: ['chat-completions'] }]
     })
-    await repository.upsertProvider(lab)
+    await repository.upsertProvider(team)
+    await expect(
+      module.bootstrapApiProvider({ action: 'provider-options' }, new DeviceCredentialStore(dir))
+    ).resolves.toMatchObject({
+      ok: true,
+      providerOptions: {
+        providers: [
+          {
+            id: TEAM_PROVIDER_ID,
+            name: 'team',
+            type: 'lab',
+            models: [{ id: 'team:research' }],
+            authentication: 'app-managed'
+          }
+        ]
+      }
+    })
     const before = await repository.getSettings()
     const fetchProvider = vi.fn()
     vi.stubGlobal('fetch', fetchProvider)
 
     const custom = {
-      id: LAB_PROVIDER_ID,
+      id: TEAM_PROVIDER_ID,
       type: 'custom' as const,
       baseUrl: 'https://api.example.com/v1',
       model: 'replacement'
     }
-    const managed = 'The Lab provider is managed in Settings → Lab.'
+    const managed = 'Manage the team provider in Settings → team.'
     await expect(module.upsertProvider({ type: 'lab' })).rejects.toThrow(managed)
     await expect(module.upsertProvider(custom)).rejects.toThrow(managed)
     await expect(module.saveValidatedProvider(custom)).rejects.toThrow(managed)
@@ -1772,29 +1789,33 @@ describe('ProviderAccountsModule', () => {
     expect(await repository.getSettings()).toEqual(before)
   })
 
-  it('redirects generic validation of saved or signed-out Lab to the Lab settings', async () => {
+  it('redirects generic validation of saved or signed-out Team to the Team settings', async () => {
     const fetchProvider = vi.fn()
     vi.stubGlobal('fetch', fetchProvider)
     const managed = {
       ok: false,
       category: 'unknown',
-      message: 'The Lab provider is managed in Settings → Lab.',
+      message: 'Manage the team provider in Settings → team.',
       applied: false
     }
-    await expect(module.validateProvider({ providerId: LAB_PROVIDER_ID })).resolves.toEqual(managed)
+    await expect(module.validateProvider({ providerId: TEAM_PROVIDER_ID })).resolves.toEqual(
+      managed
+    )
 
-    const lab = buildLabProviderRecord('https://lab.example.com', {
+    const team = buildTeamProviderRecord('https://lab.example.com', {
       user: { id: 'user' },
       device: { id: 'device' },
       models: [{ id: 'lab:research', protocols: ['chat-completions'] }],
       default_model_id: 'lab:research'
     })
-    await repository.upsertProvider(lab)
-    await repository.upsertProvider({ ...lab, id: 'legacy-lab' })
+    await repository.upsertProvider(team)
+    await repository.upsertProvider({ ...team, id: 'legacy-lab' })
     const before = await repository.getSettings()
-    await expect(module.validateProvider({ providerId: LAB_PROVIDER_ID })).resolves.toEqual(managed)
+    await expect(module.validateProvider({ providerId: TEAM_PROVIDER_ID })).resolves.toEqual(
+      managed
+    )
     await expect(
-      module.validateProvider({ providerId: LAB_PROVIDER_ID, model: 'lab:lab:research' })
+      module.validateProvider({ providerId: TEAM_PROVIDER_ID, model: 'team:lab:research' })
     ).resolves.toEqual(managed)
     await expect(module.validateProvider({ providerId: 'legacy-lab' })).resolves.toEqual(managed)
     expect(fetchProvider).not.toHaveBeenCalled()
@@ -2340,7 +2361,7 @@ describe('ProviderAccountsModule', () => {
     expect((await repository.getSettings()).providers[0].codexAutoUseHttps).toBeUndefined()
   })
 
-  it('preserves learned HTTPS while an Auto preference is resaved', async () => {
+  it('clears the legacy HTTPS fallback when Auto is explicitly resaved', async () => {
     await module.upsertProvider({ type: 'codex-isolated', codexTransport: 'auto' })
     const stored = (await repository.getSettings()).providers[0]
     await repository.upsertProvider({
@@ -2355,7 +2376,9 @@ describe('ProviderAccountsModule', () => {
       requireExisting: true
     })
 
-    expect((await repository.getSettings()).providers[0].codexAutoUseHttps).toBe(true)
+    const updated = (await repository.getSettings()).providers[0]
+    expect(updated.codexTransport).toBe('auto')
+    expect(updated).not.toHaveProperty('codexAutoUseHttps')
   })
 
   it.each([

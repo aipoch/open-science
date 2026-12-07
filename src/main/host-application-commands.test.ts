@@ -1037,21 +1037,36 @@ describe('Host application commands', () => {
   })
 })
 
-it('requires desktop authority for completion handoff and forwards the unchanged scoped request', async () => {
+it('limits session handoff history and actions to local humans and keeps retry internals off Web', async () => {
   const dependencies = createDependencies()
+  const record = { envelope: { value: 'private tool output' } }
+  dependencies.completionHandoff.retry = vi.fn(async () => record)
   const router = createApplicationCommandRouter()
   registerHostApplicationCommands(router.registrar, dependencies)
+  const { retry, cancel, getEvents } = hostApplicationCommands.completionHandoff
   const request = { id: 'handoff', sessionId: 'session' }
-  const channels = hostApplicationCommands.completionHandoff
-  for (const command of [channels.retry, channels.cancel]) {
+  for (const context of [
+    createWebCallerContext('remote', { location: 'remote' }),
+    createWebCallerContext('automated', { actionOrigin: 'automation' })
+  ]) {
     await expect(
-      router.dispatcher.invoke(command, invocation([request], createWebCallerContext('web')))
-    ).rejects.toThrow('desktop app')
-    await router.dispatcher.invoke(command, invocation([request]))
+      router.dispatcher.invoke(getEvents, invocation(['session'], context))
+    ).rejects.toThrow('local human')
+    for (const command of [retry, cancel]) {
+      await expect(
+        router.dispatcher.invoke(command, invocation([request], context))
+      ).rejects.toThrow('local human')
+    }
   }
+  const local = createWebCallerContext('local')
+  await expect(
+    router.dispatcher.invoke(retry, invocation([request], local))
+  ).resolves.toBeUndefined()
+  await router.dispatcher.invoke(cancel, invocation([request], local))
+  await router.dispatcher.invoke(getEvents, invocation(['session'], local))
   expect(dependencies.completionHandoff.retry).toHaveBeenCalledExactlyOnceWith(request)
   expect(dependencies.completionHandoff.cancel).toHaveBeenCalledExactlyOnceWith(request)
-  await router.dispatcher.invoke(channels.getEvents, invocation(['session']))
   expect(dependencies.completionHandoff.getEvents).toHaveBeenCalledExactlyOnceWith('session')
+  await expect(router.dispatcher.invoke(retry, invocation([request]))).resolves.toBe(record)
   router.dispose()
 })

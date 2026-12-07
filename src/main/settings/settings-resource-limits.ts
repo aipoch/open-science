@@ -1,7 +1,4 @@
-const SETTINGS_RESOURCE_LIMITS = Object.freeze({
-  credentialBytes: 16 * 1024,
-  documentBytes: 128 * 1024 * 1024
-})
+import { SETTINGS_RESOURCE_LIMITS } from '../../shared/settings-resource-limits'
 
 const characterCount = (value: string): number => Array.from(value).length
 

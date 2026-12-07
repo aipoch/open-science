@@ -22,6 +22,7 @@ import type { NotebookPromptInput } from '../../shared/notebook'
 import { hasCurrentPageIntent, hasFullDocumentIntent } from '../../shared/pdf-preparation-scope'
 import { imageAttachmentMimeType, type UploadedAttachment } from '../../shared/uploads'
 import type { ResolvedAgentBackend, SkillSelectorUsageObservation } from '../agent-framework/types'
+import type { TeamTurnBilling } from '../../shared/team'
 import { HARNESS_USER_TEXT_RANGE } from '../harness-acp/config'
 import type { NotebookHandoffContext } from '../notebook/session-read-model'
 import type { AcpBackendGenerationView } from './backend-generation-owner'
@@ -132,6 +133,7 @@ type AcpPromptPreparationInput = Readonly<{
   contextEstimateInput: SessionEstimateInput
   selectedContextWindow?: number
   onSkillImportAttachmentEligible?: (attachmentUri: string) => void
+  onTeamTurnBilling?: (billing: TeamTurnBilling) => void
 }>
 type CancelledPreparedPromptHandle = Readonly<{
   status: 'cancelled'
@@ -262,10 +264,12 @@ class AcpPromptPreparationOwner {
       const requestText = this.options.presentation.continuationText(input.request)
       const computeExecutionTargetReminder =
         this.options.presentation.computeExecutionTargetReminder(input.selectedComputeHostIds ?? [])
-      const observeSelectorUsage = ({
-        usage,
-        sourceInvocationId
-      }: SkillSelectorUsageObservation): void => {
+      const observeSelectorUsage = (observation: SkillSelectorUsageObservation): void => {
+        if (observation.teamBilling) {
+          input.onTeamTurnBilling?.(observation.teamBilling)
+          return
+        }
+        const { usage, sourceInvocationId } = observation
         const contextUsedTokens = usage.inputTokens + usage.cacheTokens
         preDispatchModelCalls.push({
           ...usage,

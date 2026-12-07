@@ -58,49 +58,57 @@ import type {
 
 import {
   callable,
-  ELECTRON,
+  ELECTRON_EVENT,
+  LOCAL_METHOD,
   LOCAL,
   MAPPED_NATIVE,
-  type RemoveListener,
-  ELECTRON_EVENT
+  type RemoveListener
 } from './definition'
 
 export const contracts = {
   'artifacts.cancelReproducibilityCheck': callable<
     (request: CancelArtifactReproducibilityCheckRequest) => Promise<void>
-  >()('artifacts', ['artifacts:cancel-reproducibility-check', ELECTRON], { optionalMember: true }),
+  >()('artifacts', ['artifacts:cancel-reproducibility-check', LOCAL_METHOD], {
+    optionalMember: true
+  }),
   'artifacts.exportEnvironmentLock': callable<
     (request: ExportArtifactEnvironmentLockRequest) => Promise<ExportArtifactEnvironmentLockResult>
-  >()('artifacts', ['artifacts:export-environment-lock', ELECTRON], { optionalMember: true }),
+  >()('artifacts', ['artifacts:export-environment-lock', LOCAL_METHOD], { optionalMember: true }),
   'artifacts.describeEnvironmentLock': callable<
     (request: DescribeArtifactEnvironmentLockRequest) => Promise<ArtifactEnvironmentLockBundleInfo>
-  >()('artifacts', ['artifacts:describe-environment-lock', ELECTRON], { optionalMember: true }),
+  >()('artifacts', ['artifacts:describe-environment-lock', LOCAL_METHOD], { optionalMember: true }),
   'artifacts.importEnvironmentLock': callable<
     (request: ImportArtifactEnvironmentLockRequest) => Promise<ImportArtifactEnvironmentLockResult>
-  >()('artifacts', ['artifacts:import-environment-lock', ELECTRON], { optionalMember: true }),
+  >()('artifacts', ['artifacts:import-environment-lock', LOCAL_METHOD], { optionalMember: true }),
   'artifacts.createEnvironmentFromLock': callable<
     (
       request: CreateArtifactEnvironmentFromLockRequest
     ) => Promise<CreateArtifactEnvironmentFromLockResult>
-  >()('artifacts', ['artifacts:create-environment-from-lock', ELECTRON], { optionalMember: true }),
+  >()('artifacts', ['artifacts:create-environment-from-lock', LOCAL_METHOD], {
+    optionalMember: true
+  }),
   'artifacts.readReproducibilityOutput': callable<
     (
       request: ReadArtifactReproducibilityOutputRequest
     ) => Promise<ArtifactReproducibilityOutputPreview>
-  >()('artifacts', ['artifacts:read-reproducibility-output', ELECTRON], { optionalMember: true }),
+  >()('artifacts', ['artifacts:read-reproducibility-output', LOCAL_METHOD], {
+    optionalMember: true
+  }),
   'artifacts.getReproducibilityOutputStorage': callable<
     (request: ArtifactReproducibilityReceiptScope) => Promise<ArtifactReproducibilityOutputStorage>
-  >()('artifacts', ['artifacts:get-reproducibility-output-storage', ELECTRON], {
+  >()('artifacts', ['artifacts:get-reproducibility-output-storage', LOCAL_METHOD], {
     optionalMember: true
   }),
   'artifacts.clearReproducibilityOutputs': callable<
     (request: ArtifactReproducibilityReceiptScope) => Promise<ArtifactReproducibilityOutputStorage>
-  >()('artifacts', ['artifacts:clear-reproducibility-outputs', ELECTRON], { optionalMember: true }),
+  >()('artifacts', ['artifacts:clear-reproducibility-outputs', LOCAL_METHOD], {
+    optionalMember: true
+  }),
   'artifacts.exportReproducibilityReceipt': callable<
     (
       request: ExportArtifactReproducibilityReceiptRequest
     ) => Promise<ExportArtifactReproducibilityReceiptResult>
-  >()('artifacts', ['artifacts:export-reproducibility-receipt', ELECTRON], {
+  >()('artifacts', ['artifacts:export-reproducibility-receipt', LOCAL_METHOD], {
     optionalMember: true
   }),
   'artifacts.finalizeRunArtifacts': callable<
@@ -121,12 +129,12 @@ export const contracts = {
     (
       request: GetArtifactReproducibilityCheckRequest
     ) => Promise<ArtifactReproducibilityCheckState | undefined>
-  >()('artifacts', ['artifacts:get-reproducibility-check', ELECTRON], { optionalMember: true }),
+  >()('artifacts', ['artifacts:get-reproducibility-check', LOCAL_METHOD], { optionalMember: true }),
   'artifacts.getReproducibilityCheckLog': callable<
     (
       request: GetArtifactReproducibilityCheckLogRequest
     ) => Promise<ArtifactReproducibilityCheckLogRecord | undefined>
-  >()('artifacts', ['artifacts:get-reproducibility-check-log', ELECTRON], {
+  >()('artifacts', ['artifacts:get-reproducibility-check-log', LOCAL_METHOD], {
     optionalMember: true
   }),
   'artifacts.getVersionExecution': callable<
@@ -158,7 +166,7 @@ export const contracts = {
     (
       request: ListArtifactReproducibilityReceiptsRequest
     ) => Promise<ArtifactReproducibilityReceiptPage>
-  >()('artifacts', ['artifacts:list-reproducibility-receipts', ELECTRON], {
+  >()('artifacts', ['artifacts:list-reproducibility-receipts', LOCAL_METHOD], {
     optionalMember: true
   }),
   'artifacts.openFile': callable<(request: OpenArtifactFileRequest) => Promise<void>>()(
@@ -185,10 +193,12 @@ export const contracts = {
   >()('artifacts', ['artifacts:resolve-version-descriptors']),
   'artifacts.startReproducibilityCheck': callable<
     (request: ArtifactReproducibilityCheckRequest) => Promise<ArtifactReproducibilityCheckState>
-  >()('artifacts', ['artifacts:start-reproducibility-check', ELECTRON], { optionalMember: true }),
+  >()('artifacts', ['artifacts:start-reproducibility-check', LOCAL_METHOD], {
+    optionalMember: true
+  }),
   'artifacts.sessionReproducibility': callable<
     (
       request: import('../session-reproducibility').SessionReproducibilityCommand
     ) => Promise<import('../session-reproducibility').SessionReproducibilityBatch | undefined>
-  >()('artifacts', ['artifacts:session-reproducibility', ELECTRON], { optionalMember: true })
+  >()('artifacts', ['artifacts:session-reproducibility', LOCAL_METHOD], { optionalMember: true })
 } as const

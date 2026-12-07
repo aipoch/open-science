@@ -1,3 +1,4 @@
+import { scenePlayerPolicy, scenePreviewHeader } from './managed-preview-policy'
 import { open } from 'node:fs/promises'
 import { MANAGED_PREVIEW_LOAD_ERROR } from '../shared/preview-resources'
 import type { ManagedPreviewResources } from './managed-preview-resources'
@@ -19,6 +20,7 @@ const HTML_PREVIEW_CSP = [
 
 type FetchManagedFile = (filePath: string, request: Request) => Promise<Response>
 type ManagedPreviewProtocolOptions = {
+  isolatedDesktopOrigin?: boolean
   isResourceAllowed?: (resourceId: string) => boolean
 }
 
@@ -191,12 +193,24 @@ const createManagedPreviewProtocolHandler = (
       const headers = new Headers(fileResponse.headers)
 
       // Preserve the streaming body and byte-range status while enforcing app-owned headers.
+      headers.delete(scenePreviewHeader)
       headers.set('content-type', resource.mimeType)
       headers.set('cache-control', 'no-store')
       headers.set('x-content-type-options', 'nosniff')
       headers.set('access-control-allow-origin', '*')
       if (resource.mimeType.split(';', 1)[0]?.trim().toLowerCase() === 'text/html') {
-        headers.set('content-security-policy', HTML_PREVIEW_CSP)
+        headers.set(
+          'content-security-policy',
+          resource.sceneFilmPlayer
+            ? options.isolatedDesktopOrigin
+              ? scenePlayerPolicy
+              : scenePlayerPolicy + '; sandbox allow-scripts'
+            : HTML_PREVIEW_CSP
+        )
+        // The HTTP sandbox also isolates direct visits. The desktop proxy translates this marker
+        // only when serving the verified bytes on their dedicated custom-protocol origin.
+        if (resource.sceneFilmPlayer && !options.isolatedDesktopOrigin)
+          headers.set(scenePreviewHeader, '1')
       }
 
       return new Response(fileResponse.body, {

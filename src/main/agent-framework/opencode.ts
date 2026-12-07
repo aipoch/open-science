@@ -12,7 +12,8 @@ import {
   type PermissionProfileApplication
 } from '../acp/permission-profile-controller'
 import type { PermissionProfileId } from '../../shared/permission-profiles'
-import { preferredEndpoint } from '../../shared/settings-runtime'
+import { isTeamProvider, preferredEndpoint } from '../../shared/settings-runtime'
+import { TEAM_USAGE_SESSION_HEADER } from '../../shared/team'
 import type { ModelReasoningEffort } from '@aipoch/providers'
 import {
   resolveMessagesBaseUrl,
@@ -278,24 +279,32 @@ const opencodeModelCatalog = (
   return [...models.values()]
 }
 
-const buildOpencodeGoSessionPlugin = (
+const buildOpencodeSessionPlugin = (
   provider: ResolvedProvider,
   reasoningEffort: ModelReasoningEffort | undefined,
   catalog: readonly AgentModelCatalogEntry[]
 ): string => {
+  const models = opencodeModelCatalog(provider, reasoningEffort, catalog)
   const providerIds = [
     ...new Set(
-      opencodeModelCatalog(provider, reasoningEffort, catalog)
+      models
         .filter((entry) => entry.provider.vendorId === 'opencode-go')
         .map((entry) => resolveOpencodeEndpoint(entry.provider).providerId)
     )
   ]
+  const teamProviderIds = models
+    .filter((entry) => isTeamProvider(entry.provider.type))
+    .map((entry) => resolveOpencodeEndpoint(entry.provider).providerId)
 
   return [
     `const providerIDs = new Set(${JSON.stringify(providerIds)})`,
+    `const teamProviderIDs = new Set(${JSON.stringify(teamProviderIds)})`,
     '',
     'export const OpenScienceOpencodeGoSession = async () => ({',
     '  "chat.headers": async (input, output) => {',
+    '    if (teamProviderIDs.has(input.model.providerID) && !["title", "summary", "compaction"].includes(input.agent)) {',
+    `      output.headers["${TEAM_USAGE_SESSION_HEADER}"] = input.sessionID`,
+    '    }',
     '    if (!providerIDs.has(input.model.providerID)) return',
     '    output.headers["x-opencode-session"] = input.sessionID',
     '  }',
@@ -305,13 +314,18 @@ const buildOpencodeGoSessionPlugin = (
 }
 
 const buildOpencodeV2Plugin = (provider: ResolvedProvider, ctx: ModelConfigContext): string => {
-  const providerIds = opencodeModelCatalog(provider, ctx.reasoningEffort, ctx.providerModelCatalog)
+  const models = opencodeModelCatalog(provider, ctx.reasoningEffort, ctx.providerModelCatalog)
+  const providerIds = models
     .filter((entry) => entry.provider.vendorId === 'opencode-go')
+    .map((entry) => resolveOpencodeEndpoint(entry.provider).providerId)
+  const teamProviderIds = models
+    .filter((entry) => isTeamProvider(entry.provider.type))
     .map((entry) => resolveOpencodeEndpoint(entry.provider).providerId)
   return [
     'import { Plugin } from "@opencode/plugin"',
     `const servers = new Set(${JSON.stringify(appMcpServerNames('opencode'))})`,
     `const providerIDs = new Set(${JSON.stringify(providerIds)})`,
+    `const teamProviderIDs = new Set(${JSON.stringify(teamProviderIds)})`,
     'export default Plugin.define({',
     '  id: "open-science-compatibility",',
     '  async setup(ctx) {',
@@ -334,6 +348,7 @@ const buildOpencodeV2Plugin = (provider: ResolvedProvider, ctx: ModelConfigConte
     '    })',
     '    await ctx.session.hook("model.request", event => {',
     '      if (providerIDs.has(event.model.providerID)) event.headers["x-opencode-session"] = event.sessionID',
+    `      if (event.kind === "primary" && teamProviderIDs.has(event.model.providerID)) event.headers["${TEAM_USAGE_SESSION_HEADER}"] = event.sessionID`,
     '    })',
     '  }',
     '})',
@@ -607,7 +622,7 @@ export const createOpencodeFramework = ({
         // away from Go cannot leave a previously generated provider match active on disk.
         content: v2PluginDir
           ? buildOpencodeV2Plugin(provider, ctx)
-          : buildOpencodeGoSessionPlugin(
+          : buildOpencodeSessionPlugin(
               provider,
               ctx.reasoningEffort,
               ctx.providerModelCatalog ?? []

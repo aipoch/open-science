@@ -4,10 +4,10 @@ import { PROJECT_NAME_MAX_LENGTH } from './projects'
 import { defineApplicationCommandContract, validationCodec } from './application-command-contract'
 import { packageWebOmissionSchema, type PackageWebOmission } from './session-package-web'
 import {
-  orgCaseUploadMetadataSchema,
-  orgCaseUploadedSummarySchema,
-  type OrgCaseUploadedSummary
-} from './org-cases'
+  teamCaseUploadMetadataSchema,
+  teamCaseUploadedSummarySchema,
+  type TeamCaseUploadedSummary
+} from './team-cases'
 
 export type SensitiveContentEvidence = {
   location: string
@@ -265,7 +265,7 @@ export type PackageOperationSnapshot = {
     filePath?: string
     fileDigest?: PackageFileDigest
     webOmissions?: PackageWebOmission[]
-    uploadedCase?: OrgCaseUploadedSummary
+    uploadedCase?: TeamCaseUploadedSummary
     imported?: SessionPackageRequest
     packageSummary?: SessionPackageSummary
     recovery?: SessionPackageRequest & { operationId: string; outcome: 'committed' | 'unconfirmed' }
@@ -363,7 +363,7 @@ export const packageOperationRequestSchema = z
         includePdfNotes: z.boolean().optional(),
         includeResearchFilms: z.boolean().optional(),
         destination: z.enum(['local', 'org-case']).optional(),
-        orgCase: orgCaseUploadMetadataSchema.optional()
+        orgCase: teamCaseUploadMetadataSchema.optional()
       })
       .strict()
   ])
@@ -373,7 +373,7 @@ export const packageOperationRequestSchema = z
       (request.destination === 'org-case'
         ? request.orgCase !== undefined
         : request.orgCase === undefined),
-    'Organization case metadata is required only for organization uploads.'
+    'team case metadata is required only for uploads to a team.'
   )
 export type PackageOperationRequest = z.infer<typeof packageOperationRequestSchema>
 
@@ -502,7 +502,7 @@ const exportResultSchema = z
   .object({
     saved: z.boolean(),
     filePath: z.string().optional(),
-    uploadedCase: orgCaseUploadedSummarySchema.optional()
+    uploadedCase: teamCaseUploadedSummarySchema.optional()
   })
   .strict()
 export type SessionPackageExportResult = z.infer<typeof exportResultSchema>
@@ -629,7 +629,7 @@ const packageOperationSnapshotSchema: z.ZodType<PackageOperationSnapshot> = z
         filePath: z.string().optional(),
         fileDigest: packageFileDigestSchema.optional(),
         webOmissions: z.array(packageWebOmissionSchema).max(100).optional(),
-        uploadedCase: orgCaseUploadedSummarySchema.optional(),
+        uploadedCase: teamCaseUploadedSummarySchema.optional(),
         imported: sessionPackageRequestSchema.optional(),
         packageSummary: sessionPackageSummarySchema.optional(),
         recovery: sessionPackageRequestSchema

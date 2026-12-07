@@ -1,3 +1,5 @@
+import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
+import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
 import { useImageComposerHost } from './image-edit/image-composer-bridge'
 import { imageEditorScope } from './image-edit/image-editor-state'
 import { usePromptOptimization } from './composer/use-prompt-optimization'
@@ -68,7 +70,7 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { ResizablePanel } from '@/components/ui/resizable'
-import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
+import { Popover, PopoverAnchor, PopoverPanel } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { sessionPackageImportAvailable } from '@/lib/session-package-capabilities'
 import { cn } from '@/lib/utils'
@@ -86,7 +88,6 @@ import type { ChatSession } from '@/stores/session-store-contract'
 import { useSettingsStore } from '@/stores/settings-store'
 import { useSpecialistStore } from '@/stores/specialist-store'
 import { resolveEffectiveSpecialistSkills } from '@aipoch/specialists'
-import { Popover as PopoverPrimitive } from 'radix-ui'
 import {
   ArrowUp,
   BookMarked,
@@ -189,8 +190,6 @@ import type { ComposerEditorHandle } from './composer/ComposerEditor'
 import {
   appendArtifactMention,
   docFromTemplate,
-  docFromText,
-  docFromMessageParts,
   docToSkillIds,
   docToText,
   pastedTextAttachmentDomId,
@@ -704,6 +703,7 @@ const ConversationPanel = ({
       sideChat: { start: onStartSideChat },
       reportSessionSizeLimit: onSessionSizeLimit,
       resume: onResumeSession,
+      recoverCodexSession: onRecoverCodexSession,
       cancel: onCancelRun
     },
     queue: messageQueue,
@@ -1002,12 +1002,6 @@ const ConversationPanel = ({
   const saveAsSkillDisabledReason = hasRunningSubagents
     ? t('Wait for all subagents to finish.')
     : saveAsSkillDisabledReasonFromParent
-  const effectiveCanSend =
-    canSendMessage &&
-    !specialistSwitchInFlight &&
-    !pendingInteractionFacts?.rootPermissionPending &&
-    !isStopping &&
-    !isResuming
   const activePendingPlan = activeBranchPlan?.approval === 'pending' ? activeBranchPlan : undefined
   // Keep the mounted editor stable across receipts and run completion. Only a
   // different Plan or an explicit review request owns a fresh draft/collapse state.
@@ -1109,6 +1103,9 @@ const ConversationPanel = ({
       ? state.failures?.[activeSession.id]
       : undefined
   )
+  const unconfirmedSendStorage = useWorkspaceOperationErrors((state) =>
+    activeSession ? state.unconfirmedSendStorage[activeSession.id] === true : false
+  )
   // An acknowledged first send belongs to the durable conversation, not its draft placeholder.
   const confirmedDestination = activeSession?.isPending
     ? operationFailure?.acceptedSessionId
@@ -1154,13 +1151,14 @@ const ConversationPanel = ({
         (finishedCheck?.check !== sendCheck || finishedCheck.epoch !== runtimeEpoch)))
   const optimizationProjectId = useNavigationStore((state) => state.activeProjectId)
   const promptOptimizationModel = useSettingsStore((state) => state.promptOptimizationModel)
-  const labStateExpired = useSettingsStore((state) => state.lab?.state === 'expired')
+  const teamStateExpired = useSettingsStore((state) => state.team?.state === 'expired')
   const providers = useSettingsStore((state) => state.providers)
-  const labSignInExpired =
-    labStateExpired &&
+  const teamSignInExpired =
+    teamStateExpired &&
     Boolean(
       modelConfiguration?.providerId &&
-      providers.find((provider) => provider.id === modelConfiguration.providerId)?.type === 'lab'
+      providers.find((provider) => provider.id === modelConfiguration.providerId)?.type ===
+        TEAM_PROVIDER_TYPE
     )
   const optimizationModelConfiguration =
     promptOptimizationModel.mode === 'fixed'
@@ -1192,7 +1190,7 @@ const ConversationPanel = ({
   const fileDropError = fileMentionDrop.error ? t('Could not resolve file version.') : undefined
   const composerNotices = useComposerNotices({
     sessionId: activeSession?.id,
-    authenticationResolved: !labSignInExpired && view.authenticationRecovery?.required === false,
+    authenticationResolved: !teamSignInExpired && view.authenticationRecovery?.required === false,
     compacting: activeSession?.compacting,
     turn: isImported ? undefined : currentTurnOutcome,
     recovery: showSessionRecovery ? (sessionRecovery ?? {}) : undefined,
@@ -1281,20 +1279,20 @@ const ConversationPanel = ({
         blocksSend: true
       },
       {
-        id: 'lab-auth-expired',
-        message: labSignInExpired ? t('Lab sign-in expired. Sign in again.') : undefined,
+        id: 'team-auth-expired',
+        message: teamSignInExpired ? t('team sign-in expired. Sign in again.') : undefined,
         blocksSend: true,
-        ...(labSignInExpired
+        ...(teamSignInExpired
           ? {
               summary: {
                 title: t('Model provider error'),
-                description: t('Lab sign-in expired. Sign in again.')
+                description: t('team sign-in expired. Sign in again.')
               },
               failure: {
                 category: 'configuration' as const,
                 reason: 'configuration/auth-failed' as const,
                 diagnostics: {},
-                responseMessage: t('Lab sign-in expired. Sign in again.')
+                responseMessage: t('team sign-in expired. Sign in again.')
               }
             }
           : {})
@@ -1312,7 +1310,15 @@ const ConversationPanel = ({
     ]
   })
   const authenticationRequired =
-    view.authenticationRecovery?.required ?? composerNotices.authenticationRequired
+    teamSignInExpired ||
+    (view.authenticationRecovery?.required ?? composerNotices.authenticationRequired)
+  const effectiveCanSend =
+    canSendMessage &&
+    !authenticationRequired &&
+    !specialistSwitchInFlight &&
+    !pendingInteractionFacts?.rootPermissionPending &&
+    !isStopping &&
+    !isResuming
   const activeSpecialist = specialistId
     ? specialistItems.find((item) => item.kind === 'custom' && item.id === specialistId)
     : undefined
@@ -1458,12 +1464,12 @@ const ConversationPanel = ({
     !blockingInteraction && !packageLocked && !authenticationRequired && !isImported
   )
   const ordinaryComposerBlocked = Boolean(
-    blockingInteraction || packageLocked || authenticationRequired || imageComposerActive
+    blockingInteraction || packageLocked || imageComposerActive
   )
   // Session wait state and request data arrive separately. Keep the draft in view and inert
   // until an actual card can take its place.
   const ordinaryComposerCovered = Boolean(
-    visibleBlockingInteraction || packageLocked || authenticationRequired || imageComposerActive
+    visibleBlockingInteraction || packageLocked || imageComposerActive
   )
   const pendingChoiceQuestions = resolveAgentUserChoiceQuestions(
     pendingElicitationRequest?.fields ?? pendingElicitation?.fields ?? []
@@ -1545,11 +1551,13 @@ const ConversationPanel = ({
     activeSession?.compacting ||
     activeSession?.fixLoopActive
   )
+  const recoveryDisabled =
+    !canResumeSession || authenticationRequired || isResuming || isStopping || rootTurnBusy
 
   // Re-attaches the interrupted session; on success the banner unmounts, so guard the state update.
   const handleResume = async (): Promise<void> => {
     const sessionId = activeSession?.id
-    if (!canResumeSession || !sessionId || isResuming || isStopping || rootTurnBusy) return
+    if (!sessionId || recoveryDisabled) return
 
     await submissions.submitResume(sessionId, onResumeSession)
   }
@@ -1584,6 +1592,15 @@ const ConversationPanel = ({
     [artifactRetryDisabled, artifactRetryingPromptMessageId, resolveRunError]
   )
 
+  const codexRecoveryBlocked =
+    !canResumeSession || isResuming || isStopping || rootTurnBusy || isImported
+  const handleCodexRecovery = async (
+    action: 'restore-transport' | 'continue-with-current-setup'
+  ): Promise<void> => {
+    if (codexRecoveryBlocked || !activeSession) return
+    await submissions.submitResume(activeSession.id, () => onRecoverCodexSession(action))
+  }
+
   const deliveryOwnsStorageNotice =
     persistenceBlocked &&
     Boolean(sendCheck) &&
@@ -1593,6 +1610,15 @@ const ConversationPanel = ({
       (composerNotices.notices[0]?.operation === 'action' &&
         Boolean(sessionTools.reviewPersistence)))
   const noticeHandlers: NoticeActionHandlers = {
+    'restore-codex-transport': {
+      available: () => !isRemoteWebSurface(),
+      run: () => handleCodexRecovery('restore-transport'),
+      disabled: () => codexRecoveryBlocked
+    },
+    'continue-with-current-setup': {
+      run: () => handleCodexRecovery('continue-with-current-setup'),
+      disabled: () => codexRecoveryBlocked
+    },
     'review-storage': {
       available: (notice) =>
         notice.operation === 'action' &&
@@ -1614,44 +1640,38 @@ const ConversationPanel = ({
     'send-again': {
       available: (notice) =>
         notice.operation === 'action' &&
-        operationFailure?.reason === 'internal/payload-prompt-not-sent',
-      disabled: () =>
-        !canEditDraft ||
-        !effectiveCanSend ||
-        authenticationRequired ||
-        ordinaryComposerBlocked ||
-        persistenceBlocked ||
-        submitMode === 'queue',
+        (notice.failure.reason === 'internal/payload-prompt-not-sent' ||
+          notice.failure.reason === 'session/send-storage-timeout'),
+      disabled: (notice) =>
+        notice.failure.reason === 'session/send-storage-timeout'
+          ? unconfirmedSendStorage || !effectiveCanSend || rootTurnBusy
+          : !canEditDraft ||
+            !effectiveCanSend ||
+            authenticationRequired ||
+            ordinaryComposerBlocked ||
+            persistenceBlocked ||
+            submitMode === 'queue',
       run: () => handleSubmit()
     },
     resume: {
       run: () => handleResume(),
       busy: isResuming,
-      disabled: () => !canResumeSession || isResuming || isStopping || rootTurnBusy
+      disabled: () => recoveryDisabled
     },
     retry: {
       available: (notice) =>
         notice.operation === 'reconfigure' ||
         notice.recovery === 'retry-artifact-publication' ||
-        Boolean(notice.promptMessageId) ||
+        Boolean(notice.promptMessageId && conversation.actions.retry && !isImported) ||
         (notice.operation === 'action' && operationDiagnostic?.operation === 'resume'),
       run: async (notice) => {
         if (notice.operation === 'reconfigure') return onReconfigureRetry()
         if (notice.recovery === 'retry-artifact-publication' && notice.promptMessageId)
           return transcriptHandlers.retryArtifact(notice.promptMessageId)
         if (notice.promptMessageId) {
-          const prompt = activeSession?.messages.find(({ id }) => id === notice.promptMessageId)
-          if (!prompt) return
-          const result = await conversation.actions.revise(
-            prompt.id,
-            prompt.parts?.length ? docFromMessageParts(prompt.parts) : docFromText(prompt.content),
-            prompt.annotations ?? []
-          )
-          if (!result.ok)
-            throw new Error(
-              result.displayMessage ??
-                t('The action could not be completed. See details and try again.')
-            )
+          if (!conversation.actions.retry)
+            throw new Error(t('The action could not be completed. See details and try again.'))
+          await conversation.actions.retry(notice.promptMessageId)
           return
         }
         return handleResume()
@@ -1661,14 +1681,12 @@ const ConversationPanel = ({
           ? specialistSwitchInFlight
           : notice.recovery === 'retry-artifact-publication'
             ? artifactRetryDisabled
-            : notice.promptMessageId
-              ? isImported || !conversation.availability.revise || rootTurnBusy
-              : !canResumeSession || isResuming || isStopping || rootTurnBusy
+            : recoveryDisabled
     },
     'open-provider-settings': {
       run: (notice) => {
-        if (labSignInExpired) {
-          openSettingsToPanel('lab')
+        if (teamSignInExpired) {
+          openSettingsToPanel('team')
           return
         }
         if (notice.failure.reason === 'configuration/auth-failed' && view.authenticationRecovery)
@@ -1678,8 +1696,8 @@ const ConversationPanel = ({
             .getState()
             .providers.find((provider) => provider.id === modelConfiguration?.providerId)
           openSettingsToPanel(
-            failedProvider?.type === 'lab'
-              ? 'lab'
+            failedProvider?.type === TEAM_PROVIDER_TYPE
+              ? 'team'
               : notice.failure.reason === 'configuration/claude-cli' ||
                   notice.failure.reason === 'configuration/codex-cli' ||
                   notice.failure.reason === 'configuration/codex-adapter'
@@ -1772,7 +1790,7 @@ const ConversationPanel = ({
       setSpecialistNoticeTarget({ sessionId: activeSession.id, specialistId })
       return
     }
-    if (!canEditDraft || !effectiveCanSend || authenticationRequired) return
+    if (!canEditDraft || !effectiveCanSend) return
     const flushedDoc = composerEditorHandleRef.current?.flush()
     if (docToText(flushedDoc ?? draftDoc).trim() === '/setup-wsl') {
       void handleWslSetupCommand()
@@ -1983,6 +2001,62 @@ const ConversationPanel = ({
     )
   }
 
+  const renderTranscript = (): React.JSX.Element => (
+    <ScheduleCardsProvider
+      projectId={activeSession?.projectId}
+      sessionId={activeSession?.id}
+      messages={activeSession?.messages}
+      activities={sessionActivities}
+    >
+      <WorkspaceMessageEditStateProvider canEditMessage={canEditMessage}>
+        <WorkspaceMessageScroller
+          activeSession={activeSession}
+          sessionImport={sessionImport}
+          onStartResearch={
+            canEditDraft && !draftDoc.nodes.some((node) => node.type !== 'text' || node.text.trim())
+              ? startResearchFromTranscript
+              : undefined
+          }
+          onOpenLibraryMention={layout.onOpenLibraryMention}
+          forkSourceContent={forkSourceContent}
+          credentialPending={pendingCredentialRequest !== undefined}
+          visiblePermissionPending={!isImported && pendingPermissions.length > 0}
+          optimisticMessage={optimisticMessage}
+          isResumingSession={isResuming}
+          sendPreparing={view.sendPreparing}
+          notebookReference={notebookReference}
+          onSendEditedMessage={onSendEditedMessage}
+          canBranchInNewSession={canBranchInNewSession}
+          onBranchInNewSession={onBranchFromAgentMessage}
+          pendingElicitations={sessionPendingElicitations}
+          pendingElicitationControl={
+            canRevealElicitation && pendingElicitationRequest
+              ? {
+                  activityId: pendingElicitationRequest.toolCallId,
+                  onReveal: () =>
+                    setElicitationPresentation((current) => ({
+                      key: elicitationPresentationKey,
+                      collapsed: false,
+                      focusRequestId: current.focusRequestId + 1
+                    }))
+                }
+              : undefined
+          }
+          handoffLifecycleSource={workspaceHandoffLifecycleClient}
+          onRetryHandoff={window.api?.specialist?.retryHandoff}
+          onCancelHandoff={window.api?.specialist?.cancelHandoff}
+          reportPresentationRevealing
+          turnOutcomeActions={turnOutcomeActions}
+          annotations={annotations}
+          onAddAnnotation={handleAddTranscriptAnnotation}
+          onUpdateAnnotationNote={handleUpdateTranscriptAnnotation}
+          onRemoveAnnotation={onRemoveAnnotation}
+          onAnnotationError={handleTranscriptAnnotationError}
+        />
+      </WorkspaceMessageEditStateProvider>
+    </ScheduleCardsProvider>
+  )
+
   return (
     <ResizablePanel id="main-content" defaultSize="60%" minSize="30%">
       <ProjectPackageDropZone
@@ -2126,63 +2200,13 @@ const ConversationPanel = ({
                 onRetry={onRetrySessionLoad}
               />
             </div>
+          ) : !importPending && optimisticMessage ? (
+            renderTranscript()
           ) : (
             <SessionSwitchSkeleton />
           )
         ) : (
-          <ScheduleCardsProvider
-            projectId={activeSession?.projectId}
-            sessionId={activeSession?.id}
-            messages={activeSession?.messages}
-            activities={sessionActivities}
-          >
-            <WorkspaceMessageEditStateProvider canEditMessage={canEditMessage}>
-              <WorkspaceMessageScroller
-                activeSession={activeSession}
-                sessionImport={sessionImport}
-                onStartResearch={
-                  canEditDraft &&
-                  !draftDoc.nodes.some((node) => node.type !== 'text' || node.text.trim())
-                    ? startResearchFromTranscript
-                    : undefined
-                }
-                onOpenLibraryMention={layout.onOpenLibraryMention}
-                forkSourceContent={forkSourceContent}
-                credentialPending={pendingCredentialRequest !== undefined}
-                visiblePermissionPending={!isImported && pendingPermissions.length > 0}
-                optimisticMessage={optimisticMessage}
-                isResumingSession={isResuming}
-                sendPreparing={view.sendPreparing}
-                notebookReference={notebookReference}
-                onSendEditedMessage={onSendEditedMessage}
-                canBranchInNewSession={canBranchInNewSession}
-                onBranchInNewSession={onBranchFromAgentMessage}
-                pendingElicitations={sessionPendingElicitations}
-                pendingElicitationControl={
-                  canRevealElicitation && pendingElicitationRequest
-                    ? {
-                        activityId: pendingElicitationRequest.toolCallId,
-                        onReveal: () =>
-                          setElicitationPresentation((current) => ({
-                            key: elicitationPresentationKey,
-                            collapsed: false,
-                            focusRequestId: current.focusRequestId + 1
-                          }))
-                      }
-                    : undefined
-                }
-                handoffLifecycleSource={workspaceHandoffLifecycleClient}
-                onRetryHandoff={(request) => workspaceHandoffLifecycleClient.retry(request)}
-                reportPresentationRevealing
-                turnOutcomeActions={turnOutcomeActions}
-                annotations={annotations}
-                onAddAnnotation={handleAddTranscriptAnnotation}
-                onUpdateAnnotationNote={handleUpdateTranscriptAnnotation}
-                onRemoveAnnotation={onRemoveAnnotation}
-                onAnnotationError={handleTranscriptAnnotationError}
-              />
-            </WorkspaceMessageEditStateProvider>
-          </ScheduleCardsProvider>
+          renderTranscript()
         )}
 
         <ComposerDock
@@ -2431,7 +2455,6 @@ const ConversationPanel = ({
                     className={cn(
                       'relative -mb-8 rounded-2xl bg-bg-200 pb-8',
                       (imageComposerActive ||
-                        authenticationRequired ||
                         packageLocked ||
                         hasPendingPermission ||
                         pendingElicitation ||
@@ -3959,13 +3982,26 @@ const ConversationPanel = ({
                                   </SplitButton>
                                 </>
                               )}
-                              <PopoverContent
+                              <PopoverPanel
                                 side="top"
                                 align="end"
-                                sideOffset={12}
+                                sideOffset={18}
                                 collisionPadding={16}
-                                className="w-80 max-w-[calc(100vw-2rem)] p-4"
+                                className="w-80 max-w-[calc(100vw-2rem)]"
                                 aria-label={t('This Specialist is no longer available')}
+                                footer={
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    className="h-auto min-h-6 max-w-full whitespace-normal focus-visible:transition-none"
+                                    onClick={() => {
+                                      setSpecialistNoticeTarget(undefined)
+                                      setAgentControlsOpenRequest((request) => request + 1)
+                                    }}
+                                  >
+                                    {t('Choose Specialist')}
+                                  </Button>
+                                }
                                 onOpenAutoFocus={(event) => event.preventDefault()}
                                 onCloseAutoFocus={(event) => event.preventDefault()}
                                 onInteractOutside={(event) => {
@@ -3987,18 +4023,9 @@ const ConversationPanel = ({
                                 }}
                               >
                                 <SpecialistUnavailableNotice
-                                  onChoose={() => {
-                                    setSpecialistNoticeTarget(undefined)
-                                    setAgentControlsOpenRequest((request) => request + 1)
-                                  }}
                                   onDismiss={() => setSpecialistNoticeTarget(undefined)}
                                 />
-                                <PopoverPrimitive.Arrow
-                                  width={12}
-                                  height={6}
-                                  className="fill-popover"
-                                />
-                              </PopoverContent>
+                              </PopoverPanel>
                             </Popover>
                             {hasRunningSubagents && !rootTurnBusy ? (
                               <>

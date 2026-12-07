@@ -362,6 +362,7 @@ describe('diagnostic session projection', () => {
         activities: [
           {
             providerToolName: 'Bash',
+            toolDisposition: 'cancelled',
             promptMessageId: 'msg-1',
             rawInput: 'PRIVATE',
             rawOutput: 'PRIVATE'
@@ -378,6 +379,7 @@ describe('diagnostic session projection', () => {
     expect(projected).toHaveProperty('session.resumeRecovery.promptMessageId', 'msg-1')
     expect(projected).toHaveProperty('session.messages.0.attribution.deliveryKey', 'delivery-1')
     expect(projected).toHaveProperty('session.messages.0.attribution.jobIds', ['job-1'])
+    expect(projected).toHaveProperty('session.activities.0.toolDisposition', 'cancelled')
     expect(projected).toHaveProperty('session.activities.0.providerToolName', 'Bash')
     expect(projected).toHaveProperty('session.activities.0.promptMessageId', 'msg-1')
     expect(projected).toHaveProperty(

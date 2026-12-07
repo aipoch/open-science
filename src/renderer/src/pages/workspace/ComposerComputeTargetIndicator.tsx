@@ -2,7 +2,7 @@ import { ArrowUpRight, Server } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { useComputeStore } from '@/stores/compute-store'
 
@@ -36,6 +36,11 @@ const ComposerComputeTargetIndicator = ({
   const targetNamesLabel = targetNames.join(', ')
   const targetCount = targetProviderIds.length
 
+  const label =
+    targetCount === 1
+      ? t('Compute execution target: {{name}}', { name: targetNamesLabel })
+      : t('Compute execution targets: {{names}}', { names: targetNamesLabel })
+
   return (
     <TooltipProvider>
       <Popover>
@@ -52,11 +57,7 @@ const ComposerComputeTargetIndicator = ({
                 variant="ghost"
                 size="icon"
                 className="relative text-primary hover:bg-bg-200 hover:text-primary"
-                aria-label={
-                  targetCount === 1
-                    ? t('Compute execution target: {{name}}', { name: targetNamesLabel })
-                    : t('Compute execution targets: {{names}}', { names: targetNamesLabel })
-                }
+                aria-label={label}
                 data-testid="composer-compute-target-trigger"
               >
                 <span
@@ -71,18 +72,16 @@ const ComposerComputeTargetIndicator = ({
               </Button>
             </PopoverTrigger>
           </TooltipTrigger>
-          <TooltipContent side="top">
-            {targetCount === 1
-              ? t('Compute execution target: {{name}}', { name: targetNamesLabel })
-              : t('Compute execution targets: {{names}}', { names: targetNamesLabel })}
-          </TooltipContent>
+          <TooltipContent side="top">{label}</TooltipContent>
         </Tooltip>
-        <PopoverContent
+        <PopoverPanel
+          aria-label={label}
           side="top"
           align="start"
           sideOffset={8}
           collisionPadding={8}
-          className="flex w-[min(16rem,calc(100vw-1rem))] flex-col gap-1 rounded-xl border border-border-200 bg-bg-000 p-1.5 text-text-000 shadow-menu"
+          className="w-[min(16rem,calc(100vw-1rem))]"
+          bodyClassName="flex flex-col gap-1 p-1.5"
           data-testid="composer-compute-target-content"
         >
           <div className="px-2 pt-1 pb-0.5 text-[11px] font-normal text-text-300">
@@ -130,7 +129,7 @@ const ComposerComputeTargetIndicator = ({
           >
             {t('Change execution targets')}
           </Button>
-        </PopoverContent>
+        </PopoverPanel>
       </Popover>
     </TooltipProvider>
   )

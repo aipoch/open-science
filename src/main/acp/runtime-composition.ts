@@ -43,8 +43,7 @@ import {
   MAIN_PERMISSION_WAIT_LIFECYCLE_CLIENT_ID
 } from '../../shared/lifecycle-events'
 import type { ShellRuntimeBinding } from '../../shared/notebook'
-import type { PersistedChatSession } from '../../shared/session-persistence'
-import { CODEX_SUBSCRIPTION_PROVIDER_ID } from '../../shared/settings-runtime'
+import { latestTurnAnchor, type PersistedChatSession } from '../../shared/session-persistence'
 import { filterSpecialistConnectorSkills } from '../../shared/specialist'
 import { imageAttachmentMimeType } from '../../shared/uploads'
 import type { ResolvedAgentBackend } from '../agent-framework'
@@ -403,7 +402,8 @@ const createAcpRuntime = ({
     if (!graph || !frame || frame.kind !== 'root')
       throw new Error('Web execution requires the active primary Session branch')
     const path = resolveMessageBranchPath(graph, frame.activeBranchId)
-    const prompt = path.findLast((message) => message.role === 'user')
+    const prompt =
+      path.find(({ id }) => id === session.activeRun?.promptMessageId) ?? latestTurnAnchor(path)
     if (!prompt?.runtimeSegmentId) throw new Error('Web execution has no durable prompt scope')
     return {
       ...binding,
@@ -594,20 +594,17 @@ const createAcpRuntime = ({
     : undefined
   const clientCallbacks = delegateCallbacks ?? runtimeCallbacks ?? defaultCallbacks
   const codexTransportFallbackLog = new CodexTransportFallbackLogObserver()
-  const rememberCodexHttps = (): void => {
-    void settingsService
-      .rememberCodexAutoHttpsFallback()
-      .then((remembered) =>
-        remembered
-          ? runtimeCoordinatorRef.current?.requestProviderReconnect(
-              [CODEX_SUBSCRIPTION_PROVIDER_ID],
-              true
-            )
-          : undefined
-      )
-      .catch((error) =>
-        log.warn('Codex automatic transport memory update failed', errorLogFields(error))
-      )
+  let fallbackCount = 0
+  const logCodexFallback = (
+    signalSource: 'stderr' | 'sqlite-log',
+    facts: Parameters<NonNullable<AcpRuntimeCallbacks['onCodexWebSocketFallback']>>[0]
+  ): void => {
+    log.info('Observed a Codex WebSocket fallback', {
+      signalSource,
+      configuredTransport: facts?.configuredTransport ?? 'unknown',
+      codexAutoUseHttps: facts?.codexAutoUseHttps ?? false,
+      fallbackCount: ++fallbackCount
+    })
   }
   const callbacks: AcpRuntimeCallbacks = {
     ...clientCallbacks,
@@ -644,13 +641,18 @@ const createAcpRuntime = ({
       clientCallbacks.onPromptStarted?.(sessionId, turnToken, promptAttemptId)
     },
     onPromptEnded: (sessionId, turnToken) => {
-      if (codexTransportFallbackLog.end(sessionId)) rememberCodexHttps()
+      if (codexTransportFallbackLog.end(sessionId)) {
+        logCodexFallback(
+          'sqlite-log',
+          runtimeCoordinatorRef.current?.captureSessionBackend(sessionId)?.codexConnection
+        )
+      }
       clientCallbacks.onPromptEnded?.(sessionId, turnToken)
     },
     // Retain compatibility with adapters that explicitly publish this diagnostic on stderr.
-    onCodexWebSocketFallback: () => {
-      rememberCodexHttps()
-      clientCallbacks.onCodexWebSocketFallback?.()
+    onCodexWebSocketFallback: (facts) => {
+      logCodexFallback('stderr', facts)
+      clientCallbacks.onCodexWebSocketFallback?.(facts)
     }
   }
 

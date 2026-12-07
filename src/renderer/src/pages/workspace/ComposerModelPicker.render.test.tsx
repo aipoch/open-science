@@ -20,7 +20,7 @@ import {
   resolveReasoningEffortControl
 } from '../../../../shared/reasoning-effort'
 import { createInitialSettingsState, useSettingsStore } from '@/stores/settings-store'
-import { LAB_PROVIDER_ID, type LabModelSummary } from '../../../../shared/lab'
+import { TEAM_PROVIDER_ID, type TeamModelSummary } from '../../../../shared/team'
 import { ComposerModelPicker } from './ComposerModelPicker'
 import { incompatibilityReason } from './composer-model-picker-utils'
 import * as bridgePolicy from '../../../../shared/provider-bridge-policy'
@@ -658,30 +658,30 @@ describe('ComposerModelPicker', () => {
     expect(trigger?.textContent).toContain('my-model')
   })
 
-  it('shows each Lab model’s points multiplier in the model menu', async () => {
-    const models: LabModelSummary[] = [
+  it('shows each Team model’s points multiplier in the model menu', async () => {
+    const models: TeamModelSummary[] = [
       {
-        id: 'lab:model-a',
+        id: 'team:model-a',
         name: 'Model A',
         protocols: ['responses'],
         streaming: true,
         pricing: { multiplier: 0.22, free: false }
       },
       {
-        id: 'lab:model-b',
+        id: 'team:model-b',
         name: 'Model B',
         protocols: ['responses'],
         streaming: true,
         pricing: { multiplier: 0, free: true }
       },
       {
-        id: 'lab:legacy',
+        id: 'team:legacy',
         name: 'Legacy',
         protocols: ['responses'],
         streaming: true
       },
       {
-        id: 'lab:non-streaming',
+        id: 'team:non-streaming',
         name: 'Non-streaming',
         protocols: ['responses'],
         streaming: false,
@@ -692,18 +692,18 @@ describe('ComposerModelPicker', () => {
       ...codexFramework,
       providers: [
         provider({
-          id: LAB_PROVIDER_ID,
-          name: 'Lab',
+          id: TEAM_PROVIDER_ID,
+          name: 'team',
           type: 'lab',
           apiEndpoints: ['responses'],
           models: models.map(({ id }) => id),
-          modelStreaming: { 'lab:non-streaming': false }
+          modelStreaming: { 'team:non-streaming': false }
         }),
-        provider({ models: ['lab:model-a'], apiEndpoints: ['responses'] })
+        provider({ models: ['team:model-a'], apiEndpoints: ['responses'] })
       ],
-      lab: { state: 'authenticated', models },
-      activeProviderId: LAB_PROVIDER_ID,
-      activeModel: 'lab:model-a'
+      team: { state: 'authenticated', models },
+      activeProviderId: TEAM_PROVIDER_ID,
+      activeModel: 'team:model-a'
     })
     render()
 
@@ -714,32 +714,33 @@ describe('ComposerModelPicker', () => {
       'model-a0.22x',
       'model-bFree',
       'legacy',
-      'lab:model-a'
+      'team:model-a'
     ])
     expect(radioItems()[0]?.getAttribute('aria-checked')).toBe('true')
+    expect(radioItems()[0]?.querySelector('svg.lucide-handshake')).not.toBeNull()
     const unsupported = menuItems().find((item) => item.getAttribute('aria-disabled') === 'true')
     expect(unsupported?.textContent).toBe('non-streaming1.00xunsupported')
 
     act(() => radioItems()[1]!.click())
     expect(onChange).toHaveBeenCalledWith({
-      providerId: LAB_PROVIDER_ID,
-      model: 'lab:model-b',
+      providerId: TEAM_PROVIDER_ID,
+      model: 'team:model-b',
       reasoningEffort: 'default'
     })
   })
 
-  it('lists incompatible Lab models even when the Agent cannot use any Lab model', async () => {
-    const model = 'lab:claude-haiku-5-5'
+  it('lists incompatible Team models even when the Agent cannot use any Team model', async () => {
+    const model = 'team:claude-haiku-5-5'
     useSettingsStore.setState({
       ...codexFramework,
       providers: [
         provider({
-          id: LAB_PROVIDER_ID,
-          name: 'Lab',
+          id: TEAM_PROVIDER_ID,
+          name: 'team',
           type: 'lab',
           apiEndpoints: ['messages'],
-          modelProtocols: { [model]: ['messages'], 'lab:gemini': [] },
-          models: [model, 'lab:gemini']
+          modelProtocols: { [model]: ['messages'], 'team:gemini': [] },
+          models: [model, 'team:gemini']
         })
       ]
     })
@@ -755,7 +756,7 @@ describe('ComposerModelPicker', () => {
     ])
     expect(rows[0]?.getAttribute('aria-label')).toContain('/v1/messages')
     expect(rows[1]?.getAttribute('aria-label')).toBe(
-      'This Lab model has no API protocol supported by the desktop app.'
+      'This team model has no API protocol supported by the desktop app.'
     )
     act(() => rows[0]!.click())
     expect(onChange).not.toHaveBeenCalled()

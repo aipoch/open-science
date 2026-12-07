@@ -20,6 +20,7 @@
     "src/main/research-video/session-app.test.ts",
     "src/main/research-video/session-app.ts",
     "src/main/research-video/scene-source.ts",
+    "src/main/research-video/session-evidence.ts",
     "src/main/research-video/session-images.test.ts",
     "src/main/research-video/session-images.ts",
     "src/main/research-video/session-source.ts",
@@ -46,7 +47,8 @@
     "src/shared/research-video-presentation.ts",
     "src/main/research-video/lifecycle.ts",
     "src/main/research-video/stored-presentation.ts",
-    "src/main/research-video/input-context.ts"
+    "src/main/research-video/input-context.ts",
+    "src/main/research-video/session-evidence.ts"
   ],
   "consumerModules": [
     "desktop_composition",

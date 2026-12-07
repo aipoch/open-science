@@ -1592,7 +1592,12 @@ class SessionPersistenceStateOwner {
               saveAuthority.callerSignal
             ),
             authority,
-            false
+            false,
+            options.conversationCommands.some(
+              (command) =>
+                command.kind === 'resume-run' ||
+                (command.kind === 'prepare-prompt' && command.mode === 'resume')
+            )
           )
         } catch (error) {
           // A renderer edit can arrive after the UI becomes idle but before Main commits the
@@ -1677,7 +1682,12 @@ class SessionPersistenceStateOwner {
             saveAuthority.callerSignal
           ),
           authority,
-          false
+          false,
+          options.conversationCommands.some(
+            (command) =>
+              command.kind === 'resume-run' ||
+              (command.kind === 'prepare-prompt' && command.mode === 'resume')
+          )
         )
       } catch (error) {
         if (!(error instanceof SessionConversationCommandDeferredError)) throw error
@@ -1783,6 +1793,7 @@ class SessionPersistenceStateOwner {
         : {}),
       ...(authority ? { computeConcurrencyLimit: authority.computeConcurrencyLimit } : {}),
       ...mainOwnedState,
+      codexHistoryReplayDestination: authority?.codexHistoryReplayDestination,
       promptPreparation: conversationAuthority
         ? conversationAuthority.promptPreparation
         : authority?.promptPreparation,

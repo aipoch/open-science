@@ -8,12 +8,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { bufferChatCompletionsToolNames } from '@aipoch/providers/protocol'
 
 import { adaptCodeBuddyChatCompletionsRequest } from './codebuddy-chat-request-adapter'
-import { LabApiError } from './lab-api'
+import { TeamApiError } from './team-api'
 import {
   ProtocolForwardingBridge,
   type ProtocolForwardingBridgeTarget
 } from './protocol-forwarding-bridge'
 import { OPENCODE_TOOL_IMAGE_REQUEST_FIXTURE } from './provider-tool-image-wire.test-fixtures'
+import { TeamTurnReceipts } from './team-turn-receipts'
+import { TEAM_USAGE_SESSION_HEADER } from '../../shared/team'
 
 type CapturedRequest = {
   authorization?: string
@@ -63,6 +65,69 @@ describe('ProtocolForwardingBridge', () => {
   afterEach(async () => {
     await Promise.all(bridges.splice(0).map((bridge) => bridge.close()))
     await Promise.all(servers.splice(0).map(close))
+  })
+
+  it('binds each Team receipt to the prompt that admitted the request', async () => {
+    const receipts = new TeamTurnReceipts()
+    const deploymentKey = 'f'.repeat(64)
+    const oldId = 'req_abcdefghijklmnop'
+    const newId = 'req_qrstuvwxyzABCDEF'
+    const started = Promise.withResolvers<void>()
+    const oldResponse = Promise.withResolvers<Response>()
+    const fetchUpstream = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(async () => {
+        started.resolve()
+        return oldResponse.promise
+      })
+      .mockResolvedValueOnce(new Response('{}', { headers: { 'x-request-id': newId } }))
+    const endpoint = 'https://team.example.com/v1/chat/completions'
+    const bridge = new ProtocolForwardingBridge(
+      [
+        {
+          id: 'team',
+          model: 'model',
+          wire: 'chat-completions',
+          endpoint,
+          teamUsageDeploymentKey: deploymentKey,
+          captureTeamReceipt: receipts.forHeaders(TEAM_USAGE_SESSION_HEADER),
+          resolveConnection: async () => ({ endpoint, key: 'local-only' })
+        }
+      ],
+      'team',
+      fetchUpstream
+    )
+    bridges.push(bridge)
+    const { baseUrl, token } = await bridge.start()
+    const send = (): Promise<string> =>
+      fetch(`${baseUrl}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, [TEAM_USAGE_SESSION_HEADER]: 'ses_x' },
+        body: JSON.stringify({ messages: [] })
+      }).then((response) => response.text())
+
+    const stopOld = receipts.begin('ses_x')
+    const pending = send()
+    await Promise.race([
+      started.promise,
+      pending.then(() => {
+        throw new Error('Request was not forwarded')
+      })
+    ])
+    expect(stopOld()).toEqual({ recordRefs: [], incomplete: true })
+    const stopNew = receipts.begin('ses_x')
+    try {
+      await send()
+    } finally {
+      oldResponse.resolve(new Response('{}', { headers: { 'x-request-id': oldId } }))
+      await pending
+    }
+    expect(stopNew()).toEqual({ recordRefs: [`${deploymentKey}:${newId}`] })
+    expect(
+      fetchUpstream.mock.calls.every(
+        ([, init]) => !new Headers(init?.headers).has(TEAM_USAGE_SESSION_HEADER)
+      )
+    ).toBe(true)
   })
 
   it.each([
@@ -480,7 +545,7 @@ describe('ProtocolForwardingBridge', () => {
     })
   })
 
-  it('turns a declared terminal Lab upstream status into a local 400', async () => {
+  it('turns a declared terminal Team upstream status into a local 400', async () => {
     const target: ProtocolForwardingBridgeTarget = {
       id: 'builtin-lab',
       wire: 'chat-completions',
@@ -595,24 +660,24 @@ describe('ProtocolForwardingBridge', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2)
   })
 
-  it('maps a Lab unauthorized connection error to a terminal local response', async () => {
+  it('maps a Team unauthorized connection error to a terminal local response', async () => {
     const target: ProtocolForwardingBridgeTarget = {
       id: 'builtin-lab',
       wire: 'chat-completions',
       endpoint: 'https://lab.example.test/v1/chat/completions',
       model: 'lab:research-default',
       resolveConnection: async () => {
-        throw new LabApiError('unauthorized', 'refresh failed')
+        throw new TeamApiError('unauthorized', 'refresh failed')
       },
       mapConnectionError: (error) =>
-        error instanceof LabApiError && error.code === 'unauthorized'
+        error instanceof TeamApiError && error.code === 'unauthorized'
           ? {
               status: 401,
               code: 'unauthorized',
-              message: 'Your Lab sign-in expired. Sign in again.'
+              message: 'Your team sign-in expired. Sign in again.'
             }
           : undefined,
-      privateCredentialsErrorMessage: 'The Lab request failed.'
+      privateCredentialsErrorMessage: 'The team request failed.'
     }
     const bridge = new ProtocolForwardingBridge([target], target.id)
     bridges.push(bridge)
@@ -631,12 +696,12 @@ describe('ProtocolForwardingBridge', () => {
       error: {
         type: 'authentication_error',
         code: 'unauthorized',
-        message: 'Your Lab sign-in expired. Sign in again.'
+        message: 'Your team sign-in expired. Sign in again.'
       }
     })
   })
 
-  it('keeps a non-auth Lab connection failure as a stable 502 without rethrowing', async () => {
+  it('keeps a non-auth Team connection failure as a stable 502 without rethrowing', async () => {
     const target: ProtocolForwardingBridgeTarget = {
       id: 'builtin-lab',
       wire: 'chat-completions',
@@ -645,7 +710,7 @@ describe('ProtocolForwardingBridge', () => {
       resolveConnection: async () => {
         throw new Error('secret network diagnostic')
       },
-      privateCredentialsErrorMessage: 'The Lab request failed.'
+      privateCredentialsErrorMessage: 'The team request failed.'
     }
     const bridge = new ProtocolForwardingBridge([target], target.id)
     bridges.push(bridge)
@@ -661,7 +726,7 @@ describe('ProtocolForwardingBridge', () => {
 
     expect(response.status).toBe(502)
     await expect(response.json()).resolves.toEqual({
-      error: { type: 'api_error', message: 'The Lab request failed.' }
+      error: { type: 'api_error', message: 'The team request failed.' }
     })
   })
 

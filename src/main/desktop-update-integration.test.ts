@@ -1,4 +1,5 @@
 import { tmpdir } from 'node:os'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { RuntimeStopError } from './runtime-stop-confirmation'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -12,6 +13,7 @@ const state = vi.hoisted(() => ({
   begin: vi.fn(),
   reboot: vi.fn(),
   advance: vi.fn(),
+  releasePreparing: vi.fn(),
   finish: vi.fn(),
   check: vi.fn(),
   availability: vi.fn(),
@@ -36,6 +38,7 @@ vi.mock('./update/installation-protection', () => ({
     canCancel: record.phase !== 'handoff'
   }),
   beginInstallationUpdateAsync: state.begin,
+  releasePreparingInstallationUpdate: state.releasePreparing,
   advanceInstallationUpdate: state.advance,
   advanceInstallationUpdateAsync: state.advance,
   finishInstallationRecoveryAsync: state.finish,
@@ -84,6 +87,7 @@ function setup(
   refresh: ReturnType<typeof vi.fn>
   reconnect: ReturnType<typeof vi.fn>
   progress: ReturnType<typeof vi.fn>
+  switchClient(client: DesktopRuntimeClient): void
 } {
   const invoke = vi.fn().mockResolvedValue({ completed: true, reaped: true })
   const stop = vi.fn().mockResolvedValue({ release: vi.fn() })
@@ -115,9 +119,10 @@ function setup(
   const setClosing = vi.fn()
   const verifyArtifact = vi.fn().mockResolvedValue({ version: '2', files: {} })
   const onHandoff = vi.fn()
+  let attached = client
   const hooks = createDesktopUpdateIntegration({
     location: { installationRoot: tmpdir() },
-    client: () => client,
+    client: () => attached,
     currentVersion: '1',
     allowedProcessIds: () => [],
     ...preparation,
@@ -144,7 +149,10 @@ function setup(
     progress,
     setClosing,
     verifyArtifact,
-    onHandoff
+    onHandoff,
+    switchClient: (replacement) => {
+      attached = replacement
+    }
   }
 }
 const status = { state: 'ready' as const, current: '1', latest: '2' }
@@ -155,6 +163,9 @@ beforeEach(() => {
   state.alive.mockReturnValue(false)
   state.availability.mockResolvedValue(undefined)
   state.begin.mockImplementation(async () => (state.record = { ...base }))
+  state.releasePreparing.mockImplementation(() => {
+    state.record = undefined
+  })
   state.advance.mockImplementation(
     (_location, _id, phase, stoppedClean, runtimeExited) =>
       (state.record = { ...state.record!, phase, stoppedClean, runtimeExited })
@@ -200,6 +211,21 @@ describe('Desktop installation orchestration', () => {
       expect.objectContaining({ startupOptions: config }),
       expect.any(AbortSignal)
     )
+  })
+  it('waits for control of the attached service before preparing a restart', async () => {
+    const { hooks, refresh, invoke, stop } = setup()
+    refresh.mockResolvedValueOnce({ control: 'held', controlReason: 'controller-held' })
+    await expect(hooks.prepareInstall!(status, {})).rejects.toMatchObject({
+      reason: 'runtime-not-controlled',
+      recovery: { detail: 'controller-held', runtime: 'running' }
+    })
+    expect(state.begin).not.toHaveBeenCalled()
+    expect(invoke).not.toHaveBeenCalled()
+    expect(stop).not.toHaveBeenCalled()
+
+    await hooks.prepareInstall!(status, {})
+    await hooks.installGate!({})
+    expect(stop).toHaveBeenCalledExactlyOnceWith('update')
   })
   it('retains the stop lease and retries stopped-clean installation without a dead task gate', async () => {
     const { hooks, invoke, stop, retainLease } = setup()
@@ -250,15 +276,34 @@ describe('Desktop installation orchestration', () => {
     expect(state.finish).not.toHaveBeenCalled()
     expect(stop).not.toHaveBeenCalled()
   })
-  it('leaves protection in place if task gate refuses and cancels through the live abort', async () => {
-    const { hooks, invoke, stop } = setup()
-    invoke.mockResolvedValueOnce({ completed: false, reaped: false, blockedBy: ['agent'] })
-    await hooks.prepareInstall!(status, {})
-    expect(await hooks.installGate!({})).toMatchObject({ blockedBy: ['agent'] })
-    expect(stop).not.toHaveBeenCalled()
-    await hooks.cancelInstall!()
-    expect(invoke).toHaveBeenLastCalledWith('desktop:update-abort')
-  })
+  it.each(['darwin', 'linux'] as const)(
+    'restores live work after a supervised gate refusal and supports retry (%s)',
+    async (platform) => {
+      const host = vi.spyOn(process, 'platform', 'get').mockReturnValue(platform)
+      try {
+        const { hooks, invoke, stop, setClosing } = setup()
+        invoke.mockResolvedValueOnce({ completed: false, reaped: false, blockedBy: ['agent'] })
+        await hooks.prepareInstall!(status, {})
+        expect(await hooks.installGate!({})).toMatchObject({ blockedBy: ['agent'] })
+        expect(stop).not.toHaveBeenCalled()
+        expect(setClosing).toHaveBeenLastCalledWith(false)
+        expect(invoke).toHaveBeenCalledExactlyOnceWith('desktop:update-gate', [{}])
+        if (platform === 'darwin') {
+          expect(state.releasePreparing).toHaveBeenCalledExactlyOnceWith(expect.anything(), 'op')
+          expect(state.record).toBeUndefined()
+        } else {
+          expect(state.releasePreparing).not.toHaveBeenCalled()
+          expect(state.record?.phase).toBe('preparing')
+        }
+
+        await hooks.prepareInstall!(status, {})
+        await hooks.installGate!({})
+        expect(stop).toHaveBeenCalledExactlyOnceWith('update')
+      } finally {
+        host.mockRestore()
+      }
+    }
+  )
   it('serializes cancellation against pending preparation', async () => {
     const { hooks } = setup()
     let done!: () => void
@@ -440,11 +485,12 @@ describe('supervised install admission release', () => {
 
   it('releases admission when the supervised handoff release cannot abort the gate', async () => {
     const { hooks, invoke, setClosing, progress } = setup()
-    invoke.mockResolvedValueOnce({ completed: false, reaped: false, blockedBy: ['agent'] })
     await hooks.prepareInstall!(status, {})
-    await hooks.installGate!({})
+    stopBeforeAbort(invoke)
+    await expect(hooks.installGate!({})).rejects.toThrow('gate unavailable')
     invoke.mockRejectedValue(new Error('abort unavailable'))
     setClosing.mockClear()
+    progress.mockClear()
     hooks.releaseInstallHandoff!()
     await vi.waitFor(() => expect(progress).toHaveBeenCalled())
     expect(setClosing).toHaveBeenLastCalledWith(false)
@@ -466,6 +512,49 @@ describe('legacy install for uncertified channels', () => {
     expect(stop).toHaveBeenCalledOnce()
     expect(onHandoff).toHaveBeenCalledOnce()
     expect(state.availability).not.toHaveBeenCalled()
+  })
+
+  it('uses the macOS occupancy policy for manual ZIP preparation, recheck, and stopped handoff', async () => {
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
+    const root = await mkdtemp(join(tmpdir(), 'mac-legacy-admission-'))
+    try {
+      const { inspectInstallationAvailability } = await vi.importActual<
+        typeof import('./update/installation-protection')
+      >('./update/installation-protection')
+      const scan = vi
+        .fn(async () => [process.pid + 100000])
+        .mockRejectedValueOnce(new Error('ps unavailable'))
+        .mockRejectedValueOnce(new Error('lsof timeout'))
+      const allowedProcessIds = vi.fn(() => {
+        throw new Error('Crash reporter ownership could not be inspected.')
+      })
+      state.availability.mockImplementation((options, signal) =>
+        inspectInstallationAvailability(
+          {
+            ...options,
+            installationRoot: root,
+            stateRoot: join(root, 'state'),
+            inspectProcesses: scan
+          },
+          signal
+        )
+      )
+      const { hooks, onHandoff, stop } = setup('desktop', undefined, legacy, { allowedProcessIds })
+      expect(await hooks.recheckInstall!()).toMatchObject({
+        reason: undefined,
+        recovery: { canRetryInstall: true }
+      })
+      await hooks.prepareInstall!(status, {})
+      await hooks.installGate!({})
+      await hooks.beforeInstallHandoff!(status)
+      expect(scan).toHaveBeenCalledTimes(3)
+      expect(allowedProcessIds).toHaveBeenCalledTimes(3)
+      expect(stop).toHaveBeenCalledOnce()
+      expect(onHandoff).toHaveBeenCalledOnce()
+    } finally {
+      platform.mockRestore()
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   it('stops and confirms the runtime without a supervised record or artifact verification', async () => {
@@ -496,12 +585,26 @@ describe('legacy install for uncertified channels', () => {
   })
 
   it('releases admission when the task gate refuses', async () => {
-    const { hooks, invoke, setClosing, stop } = setup('desktop', undefined, legacy)
-    invoke.mockResolvedValue({ completed: false, reaped: false, blockedBy: ['agent'] })
+    const { hooks, invoke, setClosing, stop, progress, onHandoff } = setup(
+      'desktop',
+      undefined,
+      legacy
+    )
+    invoke.mockResolvedValueOnce({ completed: false, reaped: false, blockedBy: ['agent'] })
     await hooks.prepareInstall!(status, {})
     expect(await hooks.installGate!({})).toMatchObject({ completed: false, blockedBy: ['agent'] })
     expect(setClosing).toHaveBeenLastCalledWith(false)
     expect(stop).not.toHaveBeenCalled()
+    progress.mockClear()
+    hooks.releaseInstallHandoff!()
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('desktop:update-gate', [{}])
+    expect(progress).not.toHaveBeenCalled()
+
+    await hooks.prepareInstall!(status, {})
+    await hooks.installGate!({})
+    await hooks.beforeInstallHandoff!(status)
+    expect(stop).toHaveBeenCalledExactlyOnceWith('update')
+    expect(onHandoff).toHaveBeenCalledOnce()
   })
 
   it('refuses a live occupant before touching the runtime', async () => {
@@ -525,6 +628,7 @@ describe('legacy install for uncertified channels', () => {
       invoke.mockResolvedValue({ completed: false, reaped: false, stopAuthorized: true })
       await hooks.prepareInstall!(status, {})
       expect(await hooks.installGate!({})).toMatchObject({ runtimeStopped: true, reaped: false })
+      refresh.mockClear()
       const busy = new UpdateLifecycleError(
         'installation-busy',
         'Another process is using this installation.',
@@ -679,8 +783,10 @@ describe('legacy install for uncertified channels', () => {
 // Both native installers and the supervised executor must save before stopping Node.
 it.each([true, false])('saves before stopping the runtime (legacy=%s)', async (legacy) => {
   const order: string[] = []
+  const finalSaved = Promise.withResolvers<void>()
   const flushRenderer = vi.fn(async (phase: string) => {
     order.push(phase)
+    if (phase === 'final') await finalSaved.promise
   })
   const h = setup('desktop', undefined, () => legacy, { flushRenderer })
   h.invoke.mockImplementation(async () => {
@@ -692,7 +798,11 @@ it.each([true, false])('saves before stopping the runtime (legacy=%s)', async (l
     return { release: vi.fn() }
   })
   await h.hooks.prepareInstall!(status, {})
-  await h.hooks.installGate!({})
+  const gate = h.hooks.installGate!({})
+  await vi.waitFor(() => expect(order).toEqual(['preflight', 'drain', 'final']))
+  expect(h.stop).not.toHaveBeenCalled()
+  finalSaved.resolve()
+  await gate
   expect(order).toEqual(['preflight', 'drain', 'final', 'stop'])
   await h.hooks.beforeInstallHandoff!(status)
   if (legacy)
@@ -721,8 +831,42 @@ it.each([true, false])(
       expect(h.onHandoff).not.toHaveBeenCalled()
       expect(h.setClosing).toHaveBeenLastCalledWith(false)
       h.hooks.releaseInstallHandoff!()
-      await vi.waitFor(() => expect(h.invoke).toHaveBeenCalledWith('desktop:update-abort'))
+      if (failedPhase === 'final')
+        await vi.waitFor(() => expect(h.invoke).toHaveBeenCalledWith('desktop:update-abort'))
+      else expect(h.invoke).not.toHaveBeenCalled()
       expect(h.restart).not.toHaveBeenCalled()
     }
+  }
+)
+
+it.each([true, false])(
+  'does not stop a different profile attached during final save (legacy=%s)',
+  async (legacy) => {
+    const replacement = {
+      invokeHost: vi.fn(),
+      stopRuntime: vi.fn(),
+      processId: () => 789,
+      refreshControl: vi.fn(async () => ({
+        control: 'granted',
+        generation: 'other-generation',
+        startupOptions: { ...config, configRoot: join(tmpdir(), 'other-config') }
+      }))
+    }
+    const h = setup('desktop', undefined, () => legacy, {
+      flushRenderer: async (phase) => {
+        if (phase === 'final') h.switchClient(replacement as unknown as DesktopRuntimeClient)
+      }
+    })
+    await h.hooks.prepareInstall!(status, {})
+    await expect(h.hooks.installGate!({})).rejects.toMatchObject({
+      reason: 'runtime-not-controlled'
+    })
+    h.hooks.releaseInstallHandoff!()
+    await vi.waitFor(() => expect(h.invoke).toHaveBeenLastCalledWith('desktop:update-abort'))
+    expect(h.stop).not.toHaveBeenCalled()
+    expect(replacement.invokeHost).not.toHaveBeenCalled()
+    expect(replacement.stopRuntime).not.toHaveBeenCalled()
+    expect(h.setClosing).toHaveBeenLastCalledWith(false)
+    expect(h.onHandoff).not.toHaveBeenCalled()
   }
 )

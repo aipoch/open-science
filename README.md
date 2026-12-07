@@ -51,17 +51,17 @@
   <a href="./docs/es/README.md"><img alt="Español README" src="https://img.shields.io/badge/Español-d9d9d9"></a>
 </p>
 
-### 💡 AIPOCH Open-Science v1.4.1 updates
+### 💡 AIPOCH Open-Science v1.4.2 updates
 
-_December 2, 2026_
+_December 4, 2026_
 
-- **Research films in 3D**: Turn a finished conversation branch into a narrated 3D scene video, with a new authoring skill that prepares the exhibit assets.
-- **Research films in the browser**: Generate and export session films from the local web app, and play them back in a paired browser through an isolated viewer.
-- **A workbench for every session**: A new Artifacts tab lists what a session produced, grouped by turn, with grid or list layout and a download-all action.
-- **Quick tasks you can preview**: Research quick tasks now carry templated prompts — hover to preview them, fill in the placeholders, and edit the wording before sending.
-- **See and stop your Notebooks**: Local Notebook resources are grouped by project and session with open and stop controls, and a closed session resumes with one click.
+- **Correct the agent mid-run**: **Send now** delivers a follow-up to the built-in Agent while a turn is still running, so a correction lands before the turn goes any further.
+- **Retry a failed turn without a new branch**: Retrying the latest failed turn continues the original conversation and message, keeping the earlier output, the failure diagnostics, and the draft that had not been sent.
+- **A team skill marketplace**: Browse, preview, install, and update the skills your team publishes, and share a local skill back to your team.
+- **Team points in the call history**: When a model is served by a Team server, the points each call — and each turn — used are shown in the message footer and in the context window dialog.
+- **Lab is now Team**: The team feature is renamed across navigation, model pickers, and settings; existing servers, cases, and skills keep working.
 
-[View the full v1.4.1 release notes](https://github.com/aipoch/open-science/releases/tag/v1.4.1)
+[View the full v1.4.2 release notes](https://github.com/aipoch/open-science/releases/tag/v1.4.2)
 
 <a id="share-your-research"></a>
 

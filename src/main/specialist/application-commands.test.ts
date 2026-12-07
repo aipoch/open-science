@@ -22,6 +22,7 @@ import { createCallerContext, createWebCallerContext } from '../caller-context'
 import { createUploadCommandOwner } from '../uploads/command-owner'
 import { UploadRepository } from '../uploads/repository'
 import { SpecialistService } from './service'
+import { SessionBindingService } from './session-binding'
 import { SpecialistPackageService } from '@aipoch/specialists/node'
 import {
   SPECIALIST_PACKAGE_ARCHIVE_LIMITS,
@@ -78,12 +79,14 @@ type Fixture = {
   packages: SpecialistPackageService
   root: string
   service: SpecialistService
+  bindings: SessionBindingService
   marketplace: {
     list: ReturnType<typeof vi.fn>
     getRelease: ReturnType<typeof vi.fn>
     dispose: ReturnType<typeof vi.fn>
     inspectGitHubSource: ReturnType<typeof vi.fn>
     prepareInstall: ReturnType<typeof vi.fn>
+    removeSource: ReturnType<typeof vi.fn>
     addSource: ReturnType<typeof vi.fn>
     install: ReturnType<typeof vi.fn>
     cancel: ReturnType<typeof vi.fn>
@@ -93,13 +96,15 @@ type Fixture = {
 }
 const fixture = async (
   beforeCatalog: () => Promise<void> = async () => {},
-  desktop = false
+  desktop = false,
+  location: 'remote' | 'local' = 'remote'
 ): Promise<Fixture> => {
   const root = await mkdtemp(join(tmpdir(), 'specialist-web-'))
   cleanup.push(() => rm(root, { recursive: true, force: true }))
   const uploads = createUploadCommandOwner(new UploadRepository(root))
   const repository = new SpecialistStorageFixture(root)
   const service = repository.domain.catalog
+  const bindings = new SessionBindingService(service)
   const packages = createHostSpecialistPackages({
     storageDir: root,
     domain: repository.domain,
@@ -134,15 +139,11 @@ const fixture = async (
     packages,
     uploads,
     marketplace,
-    sessionReconfiguration: { requestSwitch },
+    sessionReconfiguration: { requestSwitch, resolveCurrent: (id) => bindings.resolve(id) },
     onProfilesChanged,
-    disposeMarketplace: marketplace.dispose,
     desktop: {
-      service,
       packages,
-      marketplace,
       translate: englishNativeTranslator,
-      bindings: { resolve: vi.fn() },
       reportProgress: vi.fn()
     }
   })
@@ -161,7 +162,7 @@ const fixture = async (
           principalKind: 'human',
           actionOrigin: 'human'
         })
-      : createWebCallerContext(id, { location: 'remote' })
+      : createWebCallerContext(id, { location })
     const lease = leases.acquire(context)
     cleanup.push(() => lease.release())
     const invocation = <const Args extends readonly unknown[]>(
@@ -208,6 +209,7 @@ const fixture = async (
     first,
     second,
     third,
+    bindings,
     upload,
     uploads,
     packages,
@@ -713,31 +715,153 @@ describe('Web Specialist Marketplace lifecycle', () => {
 })
 
 describe('Specialist desktop document ownership', () => {
+  it('allows a local Web user to create a Specialist and prepare a duplicate without saving it', async () => {
+    const f = await fixture(undefined, false, 'local')
+    const input = {
+      name: 'web-author',
+      description: 'A local specialist',
+      systemPrompt: 'Assist with research.'
+    }
+    const created = await f.first.invoke<{ id: string }>('specialist:create', input)
+    const before = await f.service.listForSettingsSnapshot()
+    const draft = await f.first.invoke<{ name: string }>('specialist:duplicate', { id: created.id })
+    expect(draft.name).not.toEqual(input.name)
+    const snapshot = await f.service.listForSettingsSnapshot()
+    expect(snapshot.items.some((item) => item.id === created.id)).toBe(true)
+    expect(snapshot.items).toEqual(before.items)
+    const remote = await fixture()
+    await expect(remote.first.invoke('specialist:create', input)).rejects.toThrow('local human')
+    await expect(remote.first.invoke('specialist:duplicate', { id: created.id })).rejects.toThrow(
+      'local human'
+    )
+  })
+
+  it('resolves only the requested session for a local Web caller', async () => {
+    const command = 'specialist:resolve-session-specialist'
+    const local = await fixture(undefined, false, 'local')
+    const profile = await local.service.create({
+      name: 'Query test',
+      description: 'Readback',
+      systemPrompt: 'Review results.'
+    })
+    local.bindings.setBinding('bound-session', profile.id)
+    await expect(
+      local.first.invoke(command, { sessionId: 'bound-session' })
+    ).resolves.toMatchObject({ kind: 'bound', profile: { id: profile.id } })
+    await expect(local.first.invoke(command, { sessionId: 's' })).resolves.toEqual({ kind: 'main' })
+    await expect(
+      local.first.invoke(command, { sessionId: 's', specialistId: 'override' })
+    ).rejects.toThrow()
+    const remote = await fixture()
+    await expect(remote.first.invoke(command, { sessionId: 's' })).rejects.toThrow('local human')
+  })
+
+  it('round-trips a local Web export, checks revision and selection, and rejects remote exports', async () => {
+    const f = await fixture(undefined, false, 'local')
+    const { id } = await f.first.invoke<{ id: string }>('specialist:create', {
+      name: 'web-reviewer',
+      description: 'Reviews results.',
+      systemPrompt: 'Review results.'
+    })
+    const preview = await f.first.invoke<{ expectedRevision: number; fileName: string }>(
+      'specialist:export-preview',
+      { specialistId: id }
+    )
+    const request = {
+      specialistId: id,
+      expectedRevision: preview.expectedRevision,
+      includedSkillIds: []
+    }
+    const archive = await f.first.invoke<{ suggestedName: string; dataBase64: string }>(
+      'specialist:export-save',
+      request
+    )
+    expect(archive.suggestedName).toBe(preview.fileName)
+    const imported = await f.packages.preview(Buffer.from(archive.dataBase64, 'base64'))
+    expect(imported.installable).toBe(true)
+    await expect(
+      f.first.invoke('specialist:export-save', {
+        ...request,
+        expectedRevision: request.expectedRevision + 1
+      })
+    ).rejects.toThrow('changed during export')
+    await expect(
+      f.first.invoke('specialist:export-save', { ...request, includedSkillIds: ['unreferenced'] })
+    ).rejects.toThrow('does not reference')
+    const remote = await fixture()
+    await expect(
+      remote.first.invoke('specialist:export-preview', { specialistId: id })
+    ).rejects.toThrow('local human')
+    await expect(remote.first.invoke('specialist:export-save', request)).rejects.toThrow(
+      'local human'
+    )
+  })
+
   it('rejects Web authority for every native workflow before invoking an owner', async () => {
     const f = await fixture()
     for (const command of specialistDesktopCommandGroup.commands) {
       await expect(f.first.invoke(command.name, {})).rejects.toThrow('desktop app')
     }
+    for (const action of ['inspect-github', 'add', 'remove']) {
+      await expect(f.first.invoke(`specialist:marketplace-source-${action}`, {})).rejects.toThrow(
+        'local human'
+      )
+    }
+    expect(f.marketplace.addSource).not.toHaveBeenCalled()
+    expect(f.marketplace.removeSource).not.toHaveBeenCalled()
     expect(f.marketplace.inspectGitHubSource).not.toHaveBeenCalled()
     expect(f.marketplace.prepareInstall).not.toHaveBeenCalled()
   })
 
-  it('shares candidate identity across inspection, addition, preparation and installation', async () => {
-    const f = await fixture(undefined, true)
-    await f.first.invoke('specialist:marketplace-source-inspect-github', {})
-    await f.first.invoke('specialist:marketplace-source-add', { candidateToken: 'source' })
-    await f.first.invoke('specialist:marketplace-install-prepare', {})
-    await f.first.invoke('specialist:marketplace-install', { candidateToken: 'install' })
-    const id = f.marketplace.inspectGitHubSource.mock.calls[0][1]
-    expect(id).toBeLessThan(0)
-    expect(f.marketplace.addSource.mock.calls[0][1]).toBe(id)
-    expect(f.marketplace.prepareInstall.mock.calls[0][1]).toBe(id)
-    expect(f.marketplace.install.mock.calls[0][1]).toBe(id)
-    await f.second.invoke('specialist:marketplace-source-inspect-github', {})
-    expect(f.marketplace.inspectGitHubSource.mock.calls[1][1]).not.toBe(id)
-    f.first.release()
-    expect(f.marketplace.dispose).toHaveBeenCalledWith(id)
+  it('returns in-flight Marketplace progress only to the local caller that started it', async () => {
+    const f = await fixture(undefined, false, 'local')
+    const channel = 'specialist:marketplace-download-progress-get'
+    const progress = {
+      sourceId: 'source',
+      specialistId: 'reviewer',
+      version: '1',
+      transferred: 40,
+      total: 100,
+      percent: 40
+    }
+    let finish!: () => void
+    const waiting = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    f.marketplace.prepareInstall.mockImplementation((_request, _owner, report) => {
+      report(progress)
+      return waiting
+    })
+    const download = f.first.invoke('specialist:marketplace-install-prepare', {})
+    await vi.waitFor(() => expect(f.marketplace.prepareInstall).toHaveBeenCalledOnce())
+    await expect(f.first.invoke(channel)).resolves.toEqual(progress)
+    await expect(f.second.invoke(channel)).resolves.toBeNull()
+    const remote = await fixture()
+    await expect(remote.first.invoke(channel)).rejects.toThrow('local human')
+    finish()
+    await download
+    await expect(f.first.invoke(channel)).resolves.toBeNull()
   })
+
+  it.each([true, false])(
+    'shares candidate identity across Marketplace actions (desktop=%s)',
+    async (desktop) => {
+      const f = await fixture(undefined, desktop, 'local')
+      await f.first.invoke('specialist:marketplace-source-inspect-github', {})
+      await f.first.invoke('specialist:marketplace-source-add', { candidateToken: 'source' })
+      await f.first.invoke('specialist:marketplace-install-prepare', {})
+      await f.first.invoke('specialist:marketplace-install', { candidateToken: 'install' })
+      const id = f.marketplace.inspectGitHubSource.mock.calls[0][1]
+      expect(id).toBeLessThan(0)
+      expect(f.marketplace.addSource.mock.calls[0][1]).toBe(id)
+      expect(f.marketplace.prepareInstall.mock.calls[0][1]).toBe(id)
+      expect(f.marketplace.install.mock.calls[0][1]).toBe(id)
+      await f.second.invoke('specialist:marketplace-source-inspect-github', {})
+      expect(f.marketplace.inspectGitHubSource.mock.calls[1][1]).not.toBe(id)
+      f.first.release()
+      expect(f.marketplace.dispose).toHaveBeenCalledWith(id)
+    }
+  )
 
   it.each([
     'specialist:marketplace-source-inspect-github',

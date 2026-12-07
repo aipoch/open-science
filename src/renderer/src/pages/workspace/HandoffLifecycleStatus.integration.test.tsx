@@ -152,6 +152,29 @@ describe('same-turn handoff transcript', () => {
     expect(onRetry).toHaveBeenCalledOnce()
   })
 
+  it('allows cancellation during an approved switch and leaves pending approvals to their approval card', async () => {
+    const onCancel = vi.fn(async () => undefined)
+    const renderPhase = async (phase: HandoffLifecycleEvent['phase']): Promise<void> => {
+      await act(async () =>
+        root.render(
+          <HandoffLifecycleStatus
+            handoff={projectHandoffLifecycle([statusEvent(phase, 1)])[0]!}
+            onCancel={onCancel}
+          />
+        )
+      )
+    }
+    await renderPhase('awaiting-approval')
+    expect(container.querySelector('button')).toBeNull()
+    await renderPhase('switching')
+    const cancel = container.querySelector('button')
+    expect(cancel?.textContent).toBe('Cancel')
+    await act(async () => cancel?.click())
+    expect(onCancel).toHaveBeenCalledOnce()
+    await renderPhase('continued')
+    expect(container.querySelector('button')).toBeNull()
+  })
+
   it('keeps a failed handoff visible when the retry IPC request rejects', async () => {
     const onRetry = vi.fn(async () => Promise.reject(new Error('runtime unavailable')))
     const failed = projectHandoffLifecycle([

@@ -14,7 +14,7 @@ import {
 } from './SessionPackageOperation'
 import { sessionExportLocked, usePackageOperationStore } from '@/stores/package-operation-store'
 import { useSettingsStore } from '@/stores/settings-store'
-import { useOrgCaseStore } from '@/stores/org-cases-store'
+import { useTeamCaseStore } from '@/stores/team-cases-store'
 import type { PackageOperationSnapshot } from '../../../shared/session-package'
 
 vi.mock('@/lib/acp/useWorkspaceAgentRuntime', () => ({
@@ -201,11 +201,11 @@ beforeEach(() => {
     excludedStorageKeys: null,
     selectionPreset: 'full',
     threshold: '256',
-    orgCaseDraft: null,
-    retryOrgCaseUpload: false
+    teamCaseDraft: null,
+    retryTeamCaseUpload: false
   })
-  useSettingsStore.setState({ lab: undefined, isLoaded: true, onboardingCompletedAt: 1 })
-  useOrgCaseStore.getState().reset()
+  useSettingsStore.setState({ team: undefined, isLoaded: true, onboardingCompletedAt: 1 })
+  useTeamCaseStore.getState().reset()
 })
 
 it('releases measured layout when the dialog changes to a fork', async () => {
@@ -682,8 +682,8 @@ afterEach(() => {
   vi.unstubAllGlobals()
   document.documentElement.removeAttribute(WEB_EVENT_SURFACE_ATTRIBUTE)
   document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE)
-  useSettingsStore.setState({ lab: undefined })
-  useOrgCaseStore.getState().reset()
+  useSettingsStore.setState({ team: undefined })
+  useTeamCaseStore.getState().reset()
 })
 
 it('starts with a simple export summary and reveals optional controls on request', async () => {
@@ -2985,9 +2985,9 @@ it('shows terminal Web omissions after large selection summaries have been relea
   expect(document.body.textContent).toContain('/exports/research.science')
 })
 
-it('hides Export and upload when Lab is not authenticated', async () => {
+it('hides Export and upload when Team is not authenticated', async () => {
   vi.stubGlobal('api', { sessions: { packageOperation: vi.fn(async () => undefined) } })
-  useSettingsStore.setState({ lab: { state: 'signedOut', serverUrl: 'https://lab.example.com' } })
+  useSettingsStore.setState({ team: { state: 'signedOut', serverUrl: 'https://lab.example.com' } })
   usePackageOperationStore.getState().receive({
     ...snapshot,
     sessionTitle: 'My Research Session'
@@ -3019,7 +3019,7 @@ it('expands editable case name and description, uploads when confirmed, displays
     }
   })
   useSettingsStore.setState({
-    lab: {
+    team: {
       state: 'authenticated',
       serverUrl: 'https://lab.example.com',
       accountName: 'Alice',
@@ -3102,7 +3102,7 @@ it('expands editable case name and description, uploads when confirmed, displays
 
   expect(document.body.textContent).toContain('Session package uploaded')
   expect(document.body.textContent).toContain('Curated Org Case')
-  expect(document.querySelector('[data-testid="uploaded-org-case-code"]')?.textContent).toBe(
+  expect(document.querySelector('[data-testid="uploaded-team-case-code"]')?.textContent).toBe(
     '7Q2M9X4B'
   )
   expect(
@@ -3131,7 +3131,7 @@ it('preserves edited org-case draft across Try again on upload failure and clear
     }
   })
   useSettingsStore.setState({
-    lab: {
+    team: {
       state: 'authenticated',
       serverUrl: 'https://lab.example.com',
       accountName: 'Alice',

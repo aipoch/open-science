@@ -29,6 +29,7 @@ import {
 import { createRuntimeAgentMessageId } from './runtime-message-identity'
 import { resolveRuntimeToolActivityId } from './runtime-tool-identity'
 import {
+  retainPreviousTurnOutcome,
   isInLatestTurn,
   legacySessionStateForOutcome,
   retainRecentSessionEventIds,
@@ -294,7 +295,9 @@ const terminalize = (
     delete message.turnUsage
     delete message.turnUsageUnavailable
     delete message.modelCallUsage
+    delete message.teamTurnBilling
     if (message === usageOwner) {
+      if (event.teamTurnBilling) message.teamTurnBilling = structuredClone(event.teamTurnBilling)
       if (event.turnUsage) {
         message.turnUsage = structuredClone(event.turnUsage)
         message.modelCallUsage = event.modelCallUsage?.map((usage) => structuredClone(usage))
@@ -368,6 +371,7 @@ const terminalize = (
         : failed
           ? {
               kind: 'failed',
+              ...(event.execution ? { execution: event.execution } : {}),
               settledAt: event.timestamp,
               error: event.text || event.title,
               failure: event.failure,
@@ -385,6 +389,7 @@ const terminalize = (
             }
           : { kind: 'completed', settledAt: event.timestamp }
     if (prompt && !blocked) {
+      retainPreviousTurnOutcome(prompt)
       prompt.turnOutcome = outcome
       if (outcome.kind === 'completed' || outcome.kind === 'failed') delete prompt.interrupted
     }
@@ -518,10 +523,11 @@ const applyRuntimeSessionEventsWithCollector = (
       )
         continue
     }
-    // A cancelled or unrecoverable provider turn cannot regain transcript ownership through queued
-    // chunks. Native artifact publication remains admissible because finalization may complete late.
+    const steering = event.kind === 'message' && event.role === 'user' && event.steering
+    // A cancelled turn still owns confirmed steering and artifacts from before the cancellation.
     if (
       event.kind !== 'artifact' &&
+      !steering &&
       (session.resumeRecovery?.cause === 'cancelled' ||
         session.resumeRecovery?.cause === 'notebook-authority-lost') &&
       session.resumeRecovery.promptMessageId === scope.promptMessageId
@@ -541,7 +547,35 @@ const applyRuntimeSessionEventsWithCollector = (
       session = attached.session
       continue
     }
-    if (event.kind === 'message' && event.role === 'assistant') {
+    if (steering) {
+      const id = event.messageId
+      const content = event.text.trim()
+      if (
+        event.promptMessageId !== scope.promptMessageId ||
+        !id ||
+        !content ||
+        graph.messages.some((message) => message.id === id)
+      )
+        continue
+      graph.messages.push({
+        id,
+        role: 'user',
+        content,
+        status: 'complete',
+        responseToMessageId: scope.promptMessageId,
+        eventIds: [event.id],
+        createdAt: event.timestamp,
+        updatedAt: event.timestamp,
+        agentFrameId: scope.agentFrameId,
+        introducedOnBranchId: scope.messageBranchId,
+        parentMessageId: branch.headMessageId,
+        revisionRootMessageId: id,
+        runtimeSegmentId: scope.runtimeSegmentId,
+        ...(event.parts?.length ? { parts: structuredClone(event.parts) } : {})
+      })
+      branch.headMessageId = id
+      branch.updatedAt = Math.max(branch.updatedAt, event.timestamp)
+    } else if (event.kind === 'message' && event.role === 'assistant') {
       const text = getAcpRuntimeEventText(event) ?? ''
       let image = getAcpRuntimeEventImage(event)
       const hasImage = Boolean(image) || event.image !== undefined

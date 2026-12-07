@@ -40,6 +40,7 @@ import {
   notebookUserOperation,
   type NotebookExecutionIntent,
   type NotebookExecutionIntentDeletion,
+  type NotebookExecutionOriginScope,
   type NotebookExecutionIntentScope,
   type NotebookExecutionContinuation
 } from './execution-intent'
@@ -575,7 +576,7 @@ class NotebookRuntimeService {
   }
 
   rememberExecutionIntent(
-    scope: NotebookExecutionIntentScope,
+    scope: NotebookExecutionOriginScope,
     promptId: string,
     intent: NotebookExecutionIntent
   ): void {
@@ -1666,7 +1667,7 @@ class NotebookRuntimeService {
       promptMessageId === current?.scope.promptMessageId
         ? current
         : promptMessageId
-          ? this.executionIntents.resolve(scope, promptMessageId)
+          ? this.executionIntents.resolve(request, promptMessageId)
           : undefined
     // A Session summary follows the composer marker. Task interactions keep their own refusal.
     const currentStop = request.includeSessionRefusal && current?.refusalId ? current : undefined
@@ -3290,6 +3291,7 @@ class NotebookRuntimeService {
   // scoped to whichever data kernel was most recently active when repl ran.
   async exportIpynb(request: ExportNotebookKernelRequest): Promise<ExportNotebookResult> {
     const file = await this.exportReader.readKernel(request)
+    if (request.browserDownload) return { saved: true, download: true, file }
     if (this.options.saveIpynb) return this.options.saveIpynb(file.name, file.data)
     return saveIpynbWithDialog(file.name, file.data, this.options.translate)
   }
@@ -3300,6 +3302,13 @@ class NotebookRuntimeService {
   // main button, so the renderer gates the secondary button on `kindsWithRuns.has('python') && has('r')`.
   async exportIpynbAll(request: ExportNotebookAllRequest): Promise<ExportNotebookAllResult> {
     const files = await this.exportReader.readAll(request)
+    if (request.browserDownload) {
+      return {
+        saved: true,
+        download: true,
+        files: files.map(({ kernel, name, data }) => ({ kernel, name, data }))
+      }
+    }
     if (this.options.saveIpynbAll) return this.options.saveIpynbAll(files)
     return saveIpynbAll(files, undefined, this.options.translate)
   }

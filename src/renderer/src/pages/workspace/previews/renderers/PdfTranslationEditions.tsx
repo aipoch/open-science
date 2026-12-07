@@ -19,7 +19,7 @@ import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 import { ErrorNotice } from '@/components/error-notice'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import {
   Select,
   SelectContent,
@@ -28,6 +28,7 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { TEAM_PROVIDER_ID } from '../../../../../../shared/team'
 import { PdfTranslationActionHint } from './PdfTranslationActionHint'
 
 export function PdfTranslationEditions({
@@ -151,12 +152,13 @@ export function PdfTranslationEditions({
                       </TooltipContent>
                     </Tooltip>
                   </TooltipProvider>
-                  <PopoverContent
+                  <PopoverPanel
+                    layout="custom"
                     align="end"
                     side="bottom"
                     collisionPadding={12}
                     aria-labelledby={parametersId}
-                    className="z-[130] max-h-[min(28rem,var(--radix-popover-content-available-height))] w-80 max-w-[calc(100vw-24px)] overflow-y-auto border border-border bg-popover p-4 text-popover-foreground shadow-lg"
+                    className="z-[130] max-h-[min(28rem,var(--radix-popover-content-available-height))] w-80 max-w-[calc(100vw-24px)] overflow-y-auto p-4"
                   >
                     <h3 id={parametersId} className="mb-4 text-sm font-medium">
                       {t('Saved translation parameters')}
@@ -202,9 +204,11 @@ export function PdfTranslationEditions({
                       <div className="col-span-2">
                         <dt>{t('Provider')}</dt>
                         <dd>
-                          {selected.model.providerName ??
-                            providers.find(({ id }) => id === selected.model.providerId)?.name ??
-                            t('Not recorded')}
+                          {selected.model.providerId === TEAM_PROVIDER_ID
+                            ? t('team')
+                            : (selected.model.providerName ??
+                              providers.find(({ id }) => id === selected.model.providerId)?.name ??
+                              t('Not recorded'))}
                         </dd>
                       </div>
                       <div className="col-span-2">
@@ -224,7 +228,7 @@ export function PdfTranslationEditions({
                         </dd>
                       </div>
                     </dl>
-                  </PopoverContent>
+                  </PopoverPanel>
                 </Popover>
               ) : null}
               {selected && onDelete ? (

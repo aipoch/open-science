@@ -1,4 +1,5 @@
 import { providerErrorExcerpt } from '@aipoch/providers/errors'
+import type { AgentFrameworkId } from '../../../../shared/settings'
 import { redactSensitiveText } from '@aipoch/diagnostics'
 import {
   readProviderErrorCode,
@@ -14,6 +15,8 @@ export type NoticeActionId =
   | 'check-send'
   | 'send-again'
   | 'resume'
+  | 'restore-codex-transport'
+  | 'continue-with-current-setup'
   | 'open-provider-settings'
   | 'open-agent-settings'
   | 'export-diagnostics'
@@ -30,6 +33,7 @@ export type NoticePresentation = Readonly<{
   titleKey: string
   descriptionKey: string
   informationalOnly?: boolean
+  diagnosticsInDetailsOnly?: boolean
   primaryAction?: NoticeActionId
   secondaryActions: readonly NoticeActionId[]
   feedback: 'link' | 'primary' | 'none'
@@ -89,6 +93,13 @@ export const noticeCatalog = {
 
 // Unknown reasons retain category copy.
 export const reasonCatalog: Partial<Record<FailureReason, NoticePresentation>> = {
+  'session/send-storage-timeout': {
+    ...noticeCatalog.session,
+    level: 'warning',
+    titleKey: 'Message not sent',
+    descriptionKey: 'Review your draft below, then select Send again.',
+    primaryAction: 'send-again'
+  },
   'configuration/model-http-destination-not-allowed': {
     level: 'warning',
     titleKey: 'Model request blocked',
@@ -117,7 +128,7 @@ export const reasonCatalog: Partial<Record<FailureReason, NoticePresentation>> =
   'configuration/lab-no-compatible-model': {
     ...noticeCatalog.configuration,
     titleKey: 'No compatible model',
-    descriptionKey: 'Lab has no models compatible with the current agent.'
+    descriptionKey: 'team has no models compatible with the current agent.'
   },
   'service/unavailable': noticeCatalog.service,
   'configuration/endpoint-invalid': {
@@ -140,6 +151,24 @@ export const reasonCatalog: Partial<Record<FailureReason, NoticePresentation>> =
     descriptionKey: 'Check the model provider plan, quota or account balance, then retry.',
     primaryAction: 'open-provider-settings',
     secondaryActions: ['retry']
+  },
+  'configuration/codex-session-transport-mismatch': {
+    ...noticeCatalog.configuration,
+    titleKey: 'This conversation uses a different connection mode',
+    descriptionKey:
+      'Restore the original connection to continue. Your chat history and draft will be kept.',
+    diagnosticsInDetailsOnly: true,
+    primaryAction: 'restore-codex-transport',
+    secondaryActions: ['new-session']
+  },
+  'configuration/codex-session-provider-mismatch': {
+    ...noticeCatalog.configuration,
+    titleKey: 'This conversation uses a different setup',
+    descriptionKey:
+      'Continuing will send your chat history to the model service in your current setup. You can also start a new conversation.',
+    diagnosticsInDetailsOnly: true,
+    primaryAction: 'continue-with-current-setup',
+    secondaryActions: ['new-session', 'open-provider-settings']
   },
   'configuration/request-invalid': {
     ...noticeCatalog.configuration,
@@ -304,7 +333,8 @@ const isUnattributedRequest = ({ category, reason, diagnostics }: ClassifiedFail
 
 export const noticePresentation = (
   failure: ClassifiedFailure,
-  operation?: string
+  operation?: string,
+  agentFrameworkId?: AgentFrameworkId
 ): NoticePresentation => {
   // Attachment recovery belongs to the transfer row or the editable draft.
   if (operation === 'attachment' || operation === 'stop')
@@ -323,6 +353,20 @@ export const noticePresentation = (
     }
   const presentation =
     (failure.reason && reasonCatalog[failure.reason]) || noticeCatalog[failure.category]
+  if (
+    agentFrameworkId &&
+    agentFrameworkId !== 'codex' &&
+    (failure.reason === 'configuration/codex-session-provider-mismatch' ||
+      failure.reason === 'configuration/codex-session-transport-mismatch')
+  ) {
+    return {
+      ...presentation,
+      descriptionKey:
+        'Switch to Codex in Agent settings to continue this conversation. Your chat history and draft will be kept.',
+      primaryAction: 'open-agent-settings',
+      secondaryActions: ['new-session']
+    }
+  }
   if (!failure.responseMessage) return presentation
   return {
     ...presentation,

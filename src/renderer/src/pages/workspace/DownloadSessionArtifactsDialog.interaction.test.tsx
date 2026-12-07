@@ -4,6 +4,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ProjectFileItem } from '../../../../shared/project-files'
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../shared/web-caller-location'
+import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../../shared/web-event-connection'
 import type { ChatSession } from '@/stores/session-store'
 import { i18next } from '../../i18n'
 import { DownloadSessionArtifactsDialog } from './DownloadSessionArtifactsDialog'
@@ -54,6 +56,7 @@ let container: HTMLElement
 let root: Root
 let readExportFiles: ReturnType<typeof vi.fn>
 let saveSessionArtifacts: ReturnType<typeof vi.fn>
+let saveManagedFile: ReturnType<typeof vi.fn>
 
 beforeEach(() => {
   readExportFiles = vi.fn().mockResolvedValue(artifacts)
@@ -61,6 +64,7 @@ beforeEach(() => {
     saved: true,
     filePaths: ['/downloads/report.csv']
   })
+  saveManagedFile = vi.fn().mockResolvedValue({ saved: true })
   ;(window as unknown as { api: unknown }).api = {
     projectFiles: {
       getOverview: vi.fn().mockResolvedValue({
@@ -73,7 +77,8 @@ beforeEach(() => {
       readExportFiles,
       repairIndex: vi.fn().mockResolvedValue(undefined)
     },
-    saveSessionArtifacts
+    saveSessionArtifacts,
+    saveManagedFile
   }
   container = document.createElement('div')
   document.body.appendChild(container)
@@ -84,9 +89,43 @@ afterEach(() => {
   act(() => root.unmount())
   container.remove()
   vi.restoreAllMocks()
+  document.documentElement.removeAttribute(WEB_EVENT_SURFACE_ATTRIBUTE)
+  document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE)
 })
 
 describe('DownloadSessionArtifactsDialog', () => {
+  it('downloads the selected immutable versions through the local Web save bridge', async () => {
+    document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
+    document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'local')
+    const onClose = vi.fn()
+    await act(async () => {
+      root.render(<DownloadSessionArtifactsDialog session={session} onClose={onClose} />)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    await act(async () => {
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="download-session-artifacts-confirm"]')
+        ?.click()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(saveSessionArtifacts).not.toHaveBeenCalled()
+    expect(saveManagedFile).toHaveBeenCalledTimes(2)
+    expect(saveManagedFile).toHaveBeenNthCalledWith(1, {
+      signal: expect.any(AbortSignal),
+      source: 'artifact',
+      projectId: 'project-1',
+      fileId: 'artifact-1',
+      versionId: 'artifact-version-1',
+      suggestedName: 'report.csv',
+      browserDownload: true
+    })
+    expect(onClose).toHaveBeenCalledOnce()
+  })
+
   it('loads the scoped Artifact selection and reports an incomplete Session on the same dialog', async () => {
     const repairIndex = vi.fn().mockResolvedValue(undefined)
     let sessionIndexComplete = true

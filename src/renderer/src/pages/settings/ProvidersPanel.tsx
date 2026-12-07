@@ -1,4 +1,4 @@
-import { isDesktopRenderer } from '@/lib/interface-scale'
+import { localSettingsCommandsAvailable } from '@/lib/session-package-capabilities'
 import { resolveProviderEffectiveModel } from '../../../../shared/provider-reasoning-effort'
 import { ErrorNotice } from '@/components/error-notice'
 import { useRetainedDialogValue } from '@/components/ui/use-retained-dialog-value'
@@ -34,7 +34,7 @@ import {
   CLAUDE_SHARED_PROVIDER_ID,
   isClaudeSubscriptionProvider,
   isCodexSubscriptionProvider,
-  isLabProvider
+  isTeamProvider
 } from '../../../../shared/settings-runtime'
 import { DiagnosticDetails } from '@/components/diagnostic-details'
 import { errorDetail } from '@/lib/error-detail'
@@ -231,11 +231,12 @@ const ProvidersPanel = ({
   }, [cancelXaiOAuthLogin])
 
   // Subscription accounts stay visible for the frameworks that own their authentication transport.
-  const showCodeBuddyAccounts = agentFrameworkId === 'codebuddy' && isDesktopRenderer()
+  const showCodeBuddyAccounts =
+    agentFrameworkId === 'codebuddy' && localSettingsCommandsAvailable('codeBuddyAccount')
   const visibleProviders = providers.filter((provider) => {
-    // Lab is a separate enterprise surface with its own Settings panel; it is never an editable
+    // Team is a separate enterprise surface with its own Settings panel; it is never an editable
     // personal provider and must not offer Add/Edit/Delete/Test controls here.
-    if (isLabProvider(provider.type)) return false
+    if (isTeamProvider(provider.type)) return false
     if (provider.type === 'codebuddy-subscription') return showCodeBuddyAccounts
     if (provider.type === 'claude-isolated' || provider.type === 'claude-shared')
       return agentFrameworkId === 'claude-code'
@@ -543,7 +544,7 @@ const ProvidersPanel = ({
   }
 
   const recoveryProvider = providers.find(
-    (provider) => provider.id === recoveryProviderId && !isLabProvider(provider.type)
+    (provider) => provider.id === recoveryProviderId && !isTeamProvider(provider.type)
   )
   const [recoveryBaseline, setRecoveryBaseline] = useState({
     id: recoveryProviderId,

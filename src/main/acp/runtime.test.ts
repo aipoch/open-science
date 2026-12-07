@@ -124,7 +124,7 @@ import { composeApplicationRuntime } from '../application-runtime'
 import { composeBackgroundResults } from '../composition/background-results'
 
 import { HeadlessTaskApi } from '../web-service/task-api'
-import type { ActivePlanProjection } from '../../shared/session-plan/contract'
+import { createPlanDocumentV1, type ActivePlanProjection } from '../../shared/session-plan/contract'
 import { UploadRepository } from '../uploads/repository'
 import { stageUploadFixtures } from '../uploads/repository.test-utils'
 import { MAX_INLINE_IMAGE_TOTAL_BASE64_BYTES } from '../uploads/attachment-media'
@@ -22762,11 +22762,11 @@ describe('ACP runtime session management', () => {
     expect(fakeAgent.newSessions).toEqual([])
   })
 
-  it('adopts a fresh session when the ACP agent wraps a resume failure in Internal error details', async () => {
+  it('adopts a fresh session when Internal error details identify a missing conversation', async () => {
     infoLogSpy.mockClear()
     const process = new FakeAgentProcess()
     const fakeAgent = startFakeAgent(process, ['adopted-session-1'], {
-      resumeInternalErrorDetails: 'Failed to restore the previous conversation'
+      resumeInternalErrorDetails: 'The previous conversation was not found'
     })
     const runtime = new AcpRuntime({
       appVersion: '0.1.0',
@@ -22937,6 +22937,7 @@ describe('ACP runtime session management', () => {
   })
 
   it.each([
+    'Failed to restore the previous conversation',
     'Authentication failed while configuring the provider',
     'Failed to load session provider credentials',
     'Unable to load Model Context Protocol server for this session',
@@ -22980,9 +22981,9 @@ describe('ACP runtime session management', () => {
     expect(fakeAgent.newSessions).toEqual([])
   })
 
-  it('adopts a fresh session when opencode tags a lost session with its failing service', async () => {
+  it('preserves the original failure when OpenCode identifies only the failing service', async () => {
     const process = new FakeAgentProcess()
-    const fakeAgent = startFakeAgent(process, ['adopted-session-1'], {
+    const fakeAgent = startFakeAgent(process, [], {
       resumeServiceFailure: { service: 'session', message: 'OpenCode service failure' }
     })
     const runtime = new AcpRuntime({
@@ -22993,11 +22994,8 @@ describe('ACP runtime session management', () => {
 
     await expect(
       runtime.resumeSession({ sessionId: 'restarted-session', cwd: '/workspace' })
-    ).resolves.toMatchObject({ sessionId: 'restarted-session', contextReset: true })
-    expect(fakeAgent.newSessions).toHaveLength(1)
-
-    await runtime.sendPrompt({ sessionId: 'restarted-session', text: 'keep going' })
-    expect(fakeAgent.prompts).toEqual([{ sessionId: 'adopted-session-1', text: 'keep going' }])
+    ).rejects.toMatchObject({ code: -32603, data: { service: 'session' } })
+    expect(fakeAgent.newSessions).toEqual([])
   })
 
   it('keeps an Internal error from a non-session service visible', async () => {
@@ -34097,6 +34095,7 @@ it.each([
   'task',
   'task-relay',
   'task-invalid-runtime',
+  'plan-feedback',
   'schedule',
   'schedule-without-origin'
 ] as const)(
@@ -34165,12 +34164,31 @@ it.each([
       beforePrompt.push(await call('state'), await call('executeControl'))
     }
     let promptResult: string | undefined
+    let stopApprovedPlan: ReturnType<typeof createDeferred<PromptResponse>> | undefined
+    const planRepository = entry === 'plan-feedback' ? new SessionRepository(root) : undefined
+    const planSessions =
+      planRepository &&
+      new SessionPersistenceCoordinator(planRepository, {
+        syncSession: async () => [],
+        softDeleteSession: async () => 'deleted',
+        restoreSession: async () => undefined,
+        softDeleteProject: async () => 'deleted',
+        reconcileActiveSessions: async () => undefined,
+        reconcileProjectSessions: async () => undefined,
+        markReconciliationIncomplete: () => undefined
+      })
     const agent = startFakeAgent(child, [scope.sessionId], {
       supportsResume: true,
       onNewSession: bootstrap,
       onResumeRequest: bootstrap,
-      onPrompt: async () => {
+      onPrompt: async ({ text }) => {
+        if (
+          entry === 'plan-feedback' &&
+          text.includes('The user provided review feedback for the pending Session Plan.')
+        )
+          return
         promptResult = await call('executeControl')
+        return stopApprovedPlan?.promise
       }
     })
     const runtime = new AcpRuntime({
@@ -34181,6 +34199,27 @@ it.each([
         executablePath: '/agent',
         env: {}
       }),
+      ...(planSessions
+        ? {
+            artifacts: {
+              configRoot: root,
+              dataRoot: root,
+              projectId: scope.projectId,
+              mcpEntryPath: '/app/main.js',
+              managedFileVersions: {
+                openLatest: vi.fn(),
+                openVersion: vi.fn(),
+                openUnpublishedVersion: vi.fn()
+              }
+            },
+            plan: {
+              sessions: planSessions,
+              mcpEntryPath: '/app/main.js',
+              getRpcConnection: async () => ({ endpoint: 'http://127.0.0.1:1', token: 'unused' })
+            },
+            permissionWait: { sessions: planSessions }
+          }
+        : {}),
       notebook: {
         projectId: scope.projectId,
         mcpEntryPath: '/app/main.js',
@@ -34213,6 +34252,143 @@ it.each([
       expect(execute).not.toHaveBeenCalled()
       expect(service.currentExecutionIntent(scope)).toBeUndefined()
 
+      if (entry === 'plan-feedback') {
+        const document = createPlanDocumentV1({
+          task_summary: 'Analyze the data.',
+          phases: [
+            {
+              name: 'Analysis',
+              delegations: [
+                { name: 'Main', steps: [{ title: 'Analyze', description: 'Check the data.' }] }
+              ]
+            }
+          ],
+          desired_outputs: ['Result'],
+          feasibility: { confidence: 'high', rationale: 'Ready.' }
+        })
+        const record = await planRepository!.saveSession(
+          materializeSessionConversationGraph({
+            id: scope.sessionId,
+            projectId: scope.projectId,
+            cwd: root,
+            title: 'Plan',
+            status: 'idle',
+            createdAt: 1,
+            updatedAt: 1,
+            messages: [
+              {
+                id: 'A',
+                role: 'user',
+                content: 'Plan the analysis.',
+                status: 'complete',
+                eventIds: [],
+                createdAt: 1,
+                updatedAt: 1
+              }
+            ],
+            runtimeContext: {
+              version: 1,
+              revision: 1,
+              plan: {
+                artifactId: 'plan',
+                artifactVersionId: 'version-1',
+                originatingPromptMessageId: 'A',
+                artifactChecksum: createHash('sha256')
+                  .update(JSON.stringify(document, null, 2))
+                  .digest('hex'),
+                approval: 'pending',
+                stepStatuses: {},
+                document
+              }
+            }
+          })
+        )
+        const branch = {
+          ...scope,
+          messageBranchId: getActiveConversationContext(record.conversationGraph!, 'A')
+            .messageBranchId
+        }
+        await runtime.sendPrompt(
+          withNotebookUserOperation(
+            {
+              sessionId: scope.sessionId,
+              text: 'Plan the analysis.',
+              provenanceContext: { ...branch, promptMessageId: 'A' }
+            },
+            { assertCurrent: () => undefined }
+          )
+        )
+        const original = service.resolveExecutionIntent(branch, 'A')!
+        const feedback = await runtime.respondSessionPlan({
+          ...scope,
+          feedback: 'Check both cohorts.'
+        })
+        if (!('message' in feedback)) throw new Error('Expected a committed feedback message.')
+        const feedbackId = feedback.message.id
+        expect(feedback.message.responseToMessageId).toBe('A')
+        expect(service.resolveExecutionIntent(branch, feedbackId)).toBe(original)
+        await vi.waitFor(
+          async () => {
+            expect(
+              (await planSessions!.readSessionRuntimeContext(scope.projectId, scope.sessionId)).plan
+                ?.delivery
+            ).toBeUndefined()
+            expect(runtime.getState().promptInFlightSessionIds).not.toContain(scope.sessionId)
+          },
+          { timeout: 5000 }
+        )
+        const run = (
+          text: string,
+          messageBranchId = branch.messageBranchId
+        ): Promise<PromptResponse> =>
+          runtime.sendAppContinuation({
+            sessionId: scope.sessionId,
+            text,
+            suppressUserMessage: true,
+            provenanceContext: {
+              messageBranchId,
+              promptMessageId: feedbackId,
+              messageAncestry: ['A', feedbackId]
+            }
+          })
+        const stopExecution = async (
+          messageBranchId: string,
+          hasAuthority: boolean
+        ): Promise<void> => {
+          stopApprovedPlan = createDeferred<PromptResponse>()
+          promptResult = undefined
+          const execution = run('Execute the approved revision.', messageBranchId)
+          try {
+            await vi.waitFor(() =>
+              expect(promptResult).toContain(
+                hasAuthority ? '"status":"completed"' : 'NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION'
+              )
+            )
+            if (!hasAuthority)
+              await runtime.cancelPrompt({ sessionId: scope.sessionId, userInitiated: false })
+            await runtime.cancelPrompt({ sessionId: scope.sessionId, userInitiated: true })
+          } finally {
+            stopApprovedPlan.resolve({ stopReason: 'cancelled' })
+            stopApprovedPlan = undefined
+            await execution
+          }
+          const stop = runtime
+            .getSnapshot()
+            .events.findLast(
+              (event) => event.kind === 'stop' && event.promptMessageId === feedbackId
+            )
+          expect(stop?.text).toBe('cancelled')
+          expect(stop?.interruptionCause).toBe(hasAuthority ? undefined : 'notebook-authority-lost')
+        }
+        await stopExecution(branch.messageBranchId, true)
+        promptResult = undefined
+        await run('Continue the interrupted turn from where it stopped.')
+        expect(promptResult).toContain('"status":"completed"')
+        expect(service.currentExecutionIntent(scope)).toBe(original)
+        await stopExecution('sibling', false)
+        expect(execute).toHaveBeenCalledTimes(3)
+        return
+      }
       if (entry === 'schedule' || entry === 'schedule-without-origin') {
         const scheduledPrompt = (promptMessageId?: string): Promise<unknown> =>
           runtime.sendApplicationPrompt(

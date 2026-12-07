@@ -1,4 +1,5 @@
-import { OrgSkillService } from '../org-skills/service'
+import type { RestoreCodexSubscriptionTransportRequest } from '../../shared/settings-types'
+import { TeamSkillService } from '../team-skills/service'
 import type { CodeBuddyAccountRequest } from '../../shared/codebuddy-subscription'
 import { ProviderAcpValidator } from './provider-acp-validation'
 import { SkillSourceRepository } from '../skills/source-repository'
@@ -42,13 +43,13 @@ import { ClassificationSettingsOwner } from './classification-settings'
 import { ClassificationUsageRecorder } from './classification-usage'
 import { ProviderRuntimeHealthOwner } from './provider-runtime-health-owner'
 import type {
-  ListOrgCasesQuery,
-  OrgCaseDetail,
-  OrgCaseDownloadTicket,
-  OrgCasesPage
-} from '../../shared/org-cases'
-import { LabAccountOwner } from './lab-account-owner'
-import type { UploadOrgCaseInput } from './lab-api'
+  ListTeamCasesQuery,
+  TeamCaseDetail,
+  TeamCaseDownloadTicket,
+  TeamCasesPage
+} from '../../shared/team-cases'
+import { TeamAccountOwner } from './team-account-owner'
+import type { UploadTeamCaseInput } from './team-api'
 import { ProviderTransportOwner } from './provider-transport-owner'
 import { providerNetworkDestinationIsTrusted } from '../../shared/provider-network-authorization'
 import {
@@ -83,12 +84,12 @@ import type { NotebookNetworkSettings } from '../../shared/notebook-network-sett
 import type { RuntimeEnablement } from '../../shared/notebook-runtime'
 import type { PermissionProfileId } from '../../shared/permission-profiles'
 import type {
-  LabCheckRequest,
-  LabSignInChallenge,
-  LabView,
-  SetLabServerRequest
-} from '../../shared/lab'
-import { LAB_PROVIDER_ID } from '../../shared/lab'
+  TeamCheckRequest,
+  TeamSignInChallenge,
+  TeamView,
+  SetTeamServerRequest
+} from '../../shared/team'
+import { TEAM_PROVIDER_ID } from '../../shared/team'
 
 import type {
   AddCustomServerRequest,
@@ -223,6 +224,7 @@ import type {
   CustomServerRuntimeProjectionProvider,
   DeviceCredentialConsumerMutation
 } from './connector-settings'
+import type { ConnectorTemplateExport } from './connector-template'
 import { ConnectorSettingsModule, type CustomServerSecurityChangeGuard } from './connector-settings'
 import { getCredentialStore } from './credential-store-mode'
 import { isCredentialStorageAvailable, isEncryptionAvailable } from './crypto'
@@ -285,8 +287,8 @@ export type SettingsServiceOptions = {
   withMarketplaceImpactLock?: <T>(operation: () => Promise<T>) => Promise<T>
   // OpenAlex validation transport. Production injects Electron net.fetch so proxy settings apply.
   onProviderHealthChanged?: () => Promise<void>
-  // Fired after a background Lab status change so the renderer receives a fresh settings snapshot.
-  onLabStateChanged?: () => Promise<void>
+  // Fired after a background Team status change so the renderer receives a fresh settings snapshot.
+  onTeamStateChanged?: () => Promise<void>
   onNotebookNetworkDomainAllowed?: () => Promise<void>
   openAlexFetch?: typeof fetch
   // One-shot Claude command runner, injectable so validation tests can inspect the exact auth env.
@@ -503,8 +505,8 @@ class SettingsService {
   private readonly notebookRuntimeSettings: NotebookRuntimeSettingsModule
   private readonly skills: SkillCatalogModule
   private readonly connectors: ConnectorSettingsModule
-  private readonly organizationSkills: OrgSkillService
-  private readonly lab: LabAccountOwner
+  private readonly teamSkills: TeamSkillService
+  private readonly team: TeamAccountOwner
   private readonly providers: ProviderAccountsModule
   private readonly deviceCredentials: DeviceCredentialStore
   private readonly runtimeManager: AgentRuntimeManager
@@ -559,12 +561,12 @@ class SettingsService {
   private readonly detachSkillDiagnostics: () => void
 
   async dispose(): Promise<void> {
-    this.organizationSkills.dispose()
+    this.teamSkills.dispose()
     const outcomes = await Promise.allSettled([
       this.skillMarketplaceQueue.dispose(),
       this.providerAcpValidator.dispose(),
       this.providers.dispose(),
-      this.lab.dispose(),
+      this.team.dispose(),
       this.classification.flushUsage(false),
       this.runtimeManager.dispose(),
       this.harnessSessions.dispose()
@@ -673,17 +675,17 @@ class SettingsService {
       probeRegistry: options.probeRegistry,
       resolveCodexProxyEnvironment: options.resolveCodexProxyEnvironment
     })
-    this.lab = new LabAccountOwner({
+    this.team = new TeamAccountOwner({
       configRoot: this.configRoot,
       repository: this.repository,
       onChange: () => {
-        this.organizationSkills?.handleLabViewChanged()
+        this.teamSkills?.handleTeamViewChanged()
         Promise.resolve()
-          .then(() => options.onLabStateChanged?.())
+          .then(() => options.onTeamStateChanged?.())
           .catch(() => undefined)
       }
     })
-    this.organizationSkills = new OrgSkillService(this.lab, this.skills, this.configRoot)
+    this.teamSkills = new TeamSkillService(this.team, this.skills, this.configRoot)
     this.providers = new ProviderAccountsModule({
       commitSharedDestination: (write) => this.notebookNetwork.commitSharedDestination(write),
       repository: this.repository,
@@ -710,7 +712,7 @@ class SettingsService {
       codexAuth: options.codexAuth,
       claudeIsolatedAuth: options.claudeIsolatedAuth,
       claudeSharedAuth: options.claudeSharedAuth,
-      lab: { isUsable: () => this.lab.isUsable() }
+      team: { isUsable: () => this.team.isUsable() }
     })
     const providerHealth = new ProviderRuntimeHealthOwner(
       this.repository,
@@ -730,8 +732,8 @@ class SettingsService {
         },
         getXaiOAuthAccessToken: (forceRefresh) =>
           this.providers.getXaiOAuthAccessToken(forceRefresh),
-        getLabAccessToken: (forceRefresh, expectedServerUrl) =>
-          this.lab.getAccessToken(forceRefresh, expectedServerUrl)
+        getTeamAccessToken: (forceRefresh, expectedServerUrl) =>
+          this.team.getAccessToken(forceRefresh, expectedServerUrl)
       })
     )
     this.backendResolver = new AgentBackendResolver({
@@ -745,8 +747,8 @@ class SettingsService {
       skillRuntimeMcpEntryPath: options.skillRuntimeMcpEntryPath ?? process.argv[1] ?? '',
       bindCodexHarnessConnection: (target) => this.providers.bindCodexHarnessConnection(target),
       getXaiOAuthAccessToken: (forceRefresh) => this.providers.getXaiOAuthAccessToken(forceRefresh),
-      getLabAccessToken: (forceRefresh, expectedServerUrl) =>
-        this.lab.getAccessToken(forceRefresh, expectedServerUrl)
+      getTeamAccessToken: (forceRefresh, expectedServerUrl) =>
+        this.team.getAccessToken(forceRefresh, expectedServerUrl)
     })
     this.providerAcpValidator = new ProviderAcpValidator(
       this.configRoot,
@@ -786,7 +788,7 @@ class SettingsService {
       const snapshot = {
         ...buildSettingsSnapshot(settings, this.runtimeManager, this.providers),
         credentialStore: getCredentialStore(),
-        lab: this.lab.getView()
+        lab: this.team.getView()
       }
       await Promise.all(
         snapshot.providers.map(async (view) => {
@@ -1914,8 +1916,18 @@ class SettingsService {
     }
   }
 
-  async rememberCodexAutoHttpsFallback(): Promise<boolean> {
-    return this.repository.rememberCodexAutoHttpsFallback()
+  async initializeCodexAutoFallbackMigration(): Promise<void> {
+    try {
+      await this.providers.initializeCodexAutoFallbackMigration()
+    } catch {
+      this.log.warn('Legacy Codex automatic fallback could not be reconciled')
+    }
+  }
+
+  setCodexSubscriptionTransport(
+    request: RestoreCodexSubscriptionTransportRequest
+  ): Promise<boolean> {
+    return this.providers.setCodexSubscriptionTransport(request)
   }
 
   async deleteProvider(
@@ -1943,66 +1955,70 @@ class SettingsService {
     return this.getSettingsView()
   }
 
-  // Optional Lab enterprise provider. Every method is local-only and bounded; failures are returned
-  // as LabView status instead of throwing a global error.
-  initializeLab(): Promise<void> {
-    return this.lab.initialize()
+  // Optional Team enterprise provider. Every method is local-only and bounded; failures are returned
+  // as TeamView status instead of throwing a global error.
+  initializeTeam(): Promise<void> {
+    return this.team.initialize()
   }
 
-  getLabView(): LabView {
-    return this.lab.getView()
+  getTeamView(): TeamView {
+    return this.team.getView()
   }
 
-  executeOrganizationSkill(
+  getTeamCallPoints(reference: unknown, signal: AbortSignal): Promise<number | undefined> {
+    return this.team.callPoints(reference, signal)
+  }
+
+  executeTeamSkill(
     request: unknown,
     connection: string,
     signal: AbortSignal
-  ): ReturnType<OrgSkillService['execute']> {
-    return this.organizationSkills.execute(request, connection, signal)
+  ): ReturnType<TeamSkillService['execute']> {
+    return this.teamSkills.execute(request, connection, signal)
   }
 
-  listLabCases(query: ListOrgCasesQuery = {}, signal?: AbortSignal): Promise<OrgCasesPage> {
-    return this.lab.listCases(query, signal)
+  listTeamCases(query: ListTeamCasesQuery = {}, signal?: AbortSignal): Promise<TeamCasesPage> {
+    return this.team.listCases(query, signal)
   }
 
-  getLabCase(caseId: string, signal?: AbortSignal): Promise<OrgCaseDetail> {
-    return this.lab.getCase(caseId, signal)
+  getTeamCase(caseId: string, signal?: AbortSignal): Promise<TeamCaseDetail> {
+    return this.team.getCase(caseId, signal)
   }
 
-  getLabCaseDownload(caseId: string, signal?: AbortSignal): Promise<OrgCaseDownloadTicket> {
-    return this.lab.getCaseDownload(caseId, signal)
+  getTeamCaseDownload(caseId: string, signal?: AbortSignal): Promise<TeamCaseDownloadTicket> {
+    return this.team.getCaseDownload(caseId, signal)
   }
 
-  uploadLabCase(input: UploadOrgCaseInput, signal?: AbortSignal): Promise<OrgCaseDetail> {
-    return this.lab.uploadCase(input, signal)
+  uploadTeamCase(input: UploadTeamCaseInput, signal?: AbortSignal): Promise<TeamCaseDetail> {
+    return this.team.uploadCase(input, signal)
   }
 
-  async setLabServer(request: SetLabServerRequest): Promise<LabView> {
-    return this.lab.setServerUrl(request.serverUrl)
+  async setTeamServer(request: SetTeamServerRequest): Promise<TeamView> {
+    return this.team.setServerUrl(request.serverUrl)
   }
 
-  checkLab(request?: LabCheckRequest): Promise<LabView> {
-    return this.lab.check(request)
+  checkTeam(request?: TeamCheckRequest): Promise<TeamView> {
+    return this.team.check(request)
   }
 
-  beginLabLogin(): Promise<LabSignInChallenge> {
-    return this.lab.beginLogin()
+  beginTeamLogin(openBrowser = true, signal?: AbortSignal): Promise<TeamSignInChallenge> {
+    return this.team.beginLogin(openBrowser, signal)
   }
 
-  waitLabLogin(): Promise<LabView> {
-    return this.lab.waitLogin()
+  waitTeamLogin(): Promise<TeamView> {
+    return this.team.waitLogin()
   }
 
-  cancelLabLogin(): Promise<LabView> {
-    return this.lab.cancelLogin()
+  cancelTeamLogin(): Promise<TeamView> {
+    return this.team.cancelLogin()
   }
 
-  refreshLab(): Promise<LabView> {
-    return this.lab.refreshCatalog()
+  refreshTeam(): Promise<TeamView> {
+    return this.team.refreshCatalog()
   }
 
-  logoutLab(): Promise<LabView> {
-    return this.lab.logout()
+  logoutTeam(): Promise<TeamView> {
+    return this.team.logout()
   }
 
   cancelCodexLogin(signInInstallId?: string): void | Promise<void> {
@@ -2054,10 +2070,10 @@ class SettingsService {
   }
 
   async setActiveProvider(id: string, model?: string): Promise<SettingsSnapshot> {
-    if (id === LAB_PROVIDER_ID) {
+    if (id === TEAM_PROVIDER_ID) {
       const settings = await this.repository.getSettings()
-      if (settings.activeProviderId && settings.activeProviderId !== LAB_PROVIDER_ID) {
-        await this.lab.capturePreviousSelection({
+      if (settings.activeProviderId && settings.activeProviderId !== TEAM_PROVIDER_ID) {
+        await this.team.capturePreviousSelection({
           providerId: settings.activeProviderId,
           ...(settings.activeModel ? { model: settings.activeModel } : {})
         })
@@ -2164,13 +2180,11 @@ class SettingsService {
   }
 
   async previewCustomServerTemplateExport(id: string): Promise<ConnectorTemplateExportPreview> {
-    return (await this.connectors.buildCustomServerTemplateExport(id)).preview
+    const { preview, contents, mcpClientContents } = await this.buildCustomServerTemplateExport(id)
+    return { ...preview, contents, mcpClientContents }
   }
 
-  async buildCustomServerTemplateExport(id: string): Promise<{
-    preview: ConnectorTemplateExportPreview
-    contents?: string
-  }> {
+  async buildCustomServerTemplateExport(id: string): Promise<ConnectorTemplateExport> {
     return this.connectors.buildCustomServerTemplateExport(id)
   }
 

@@ -82,10 +82,8 @@ import type {
   TextAnnotation
 } from '../../../../shared/annotation-contract'
 import type { AnnotationValidationError } from '../../../../shared/annotations'
-import type {
-  HandoffLifecycleEventSource,
-  HandoffRetryRequest
-} from '../../../../shared/handoff-lifecycle'
+import type { HandoffLifecycleEventSource } from '../../../../shared/handoff-lifecycle'
+import type { CompletionHandoffCommand } from '../../../../shared/specialist'
 import type { NotebookSessionReference } from '../../../../shared/notebook'
 import type { GoToTranscriptIntent, ReviewWithChecks } from '../../../../shared/reviewer'
 import { isHumanUserMessage } from '../../../../shared/session-persistence'
@@ -94,6 +92,7 @@ import { EmptyConversationBanner } from './EmptyConversationBanner'
 import { HandoffLifecycleStatus } from './HandoffLifecycleStatus'
 import { HistoricalTurnOutcome, type TurnOutcomeActions } from './TurnOutcomeNotice'
 import { WorkspaceActivityGroup } from './WorkspaceActivityGroup'
+import { WorkspaceCollapsibleAnimationProvider } from './WorkspaceCollapsiblePanel'
 import { WorkspaceAgentLoadingRow } from './WorkspaceAgentLoadingRow'
 import { createMessageFileReferenceResolver } from './message-working-files'
 import { useWorkspaceArtifactVisibility, type MessageArtifact } from './WorkspaceArtifactVisibility'
@@ -135,6 +134,12 @@ import { setWorkspacePresentationRevealing } from './workspace-presentation-reve
 import { hasTerminalNotebookReceipt, isNotebookExecutionActivity } from './tool-execution-phase'
 import { getNotebookRunIdFromActivity } from './workspace-tool-activity-details'
 import type { ActivityExpansionOverrides } from './workspace-tool-activity-groups'
+import {
+  registerWindowFindParticipant,
+  resolveWindowFindMatches,
+  type WindowFindParticipantHandle,
+  type WindowFindParticipantHandlers
+} from './workspace-window-find'
 
 import { TranscriptEndSync, MessageScrollerFollowIntent } from './use-transcript-window'
 
@@ -168,7 +173,8 @@ type WorkspaceMessageScrollerProps = {
   pendingElicitationControl?: { activityId: string; onReveal: () => void }
   // Events are read-only projections; retry sends an intent that main validates against its state.
   handoffLifecycleSource?: HandoffLifecycleEventSource
-  onRetryHandoff?: (request: HandoffRetryRequest) => Promise<void>
+  onRetryHandoff?: (request: CompletionHandoffCommand) => Promise<unknown>
+  onCancelHandoff?: (request: CompletionHandoffCommand) => Promise<void>
   // Opt-in (main panel only): report smooth-streaming reveal activity so the workspace
   // message queue can hold queued sends until the transcript finishes presenting.
   reportPresentationRevealing?: boolean
@@ -225,6 +231,166 @@ type SessionScopedMessagePresentationState = {
 type VisibleMessageSnapshot = {
   scopeId: string | undefined
   messageIds: Set<string>
+}
+
+type QueryScrollAnchor = {
+  scopeId: string | undefined
+  atBottom: boolean
+  messageId?: string
+  offset: number
+}
+
+const captureViewportScrollAnchor = (
+  scopeId: string | undefined,
+  viewport: HTMLElement | null
+): QueryScrollAnchor | undefined => {
+  if (!viewport) return undefined
+  if (
+    viewport.scrollHeight > viewport.clientHeight &&
+    viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 0.5
+  ) {
+    return { scopeId, atBottom: true, offset: 0 }
+  }
+  const viewportTop = viewport.getBoundingClientRect().top
+  for (const row of viewport.querySelectorAll<HTMLElement>('[data-message-id]')) {
+    const rect = row.getBoundingClientRect()
+    if (rect.bottom <= viewportTop) continue
+    const messageId = row.dataset.messageId
+    if (!messageId) continue
+    return { scopeId, atBottom: false, messageId, offset: rect.top - viewportTop }
+  }
+  return undefined
+}
+
+const restoreViewportScrollAnchor = (
+  viewport: HTMLElement | null,
+  anchor: QueryScrollAnchor
+): void => {
+  if (!viewport) return
+  let nextTop: number | undefined
+  if (anchor.atBottom) {
+    if (viewport.scrollHeight > viewport.clientHeight) {
+      nextTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight)
+    }
+  } else if (anchor.messageId) {
+    for (const row of viewport.querySelectorAll<HTMLElement>('[data-message-id]')) {
+      if (row.dataset.messageId !== anchor.messageId) continue
+      nextTop = Math.max(
+        0,
+        viewport.scrollTop +
+          row.getBoundingClientRect().top -
+          viewport.getBoundingClientRect().top -
+          anchor.offset
+      )
+      break
+    }
+  }
+  if (nextTop !== undefined && Math.abs(nextTop - viewport.scrollTop) > 0.5) {
+    if (typeof viewport.scrollTo === 'function')
+      viewport.scrollTo({ top: nextTop, behavior: 'auto' })
+    else viewport.scrollTop = nextTop
+  }
+}
+
+const findVisibleMatchInViewport = (
+  viewport: HTMLElement | null,
+  query: string
+): { node: Text; offset: number } | undefined => {
+  if (!viewport || query.length === 0) return undefined
+  const ownerDocument = viewport.ownerDocument
+  const needle = query.toLocaleLowerCase()
+  const viewportRect = viewport.getBoundingClientRect()
+  const hasLayoutGeometry = viewportRect.height > 0
+  const messageRows = Array.from(viewport.querySelectorAll<HTMLElement>('[data-message-id]'))
+  const candidates =
+    messageRows.length > 0
+      ? hasLayoutGeometry
+        ? messageRows.filter((row) => {
+            const rect = row.getBoundingClientRect()
+            return (
+              rect.height > 0 && rect.bottom > viewportRect.top && rect.top < viewportRect.bottom
+            )
+          })
+        : messageRows
+      : [viewport]
+
+  let partialFallback: { node: Text; offset: number } | undefined
+  for (const container of candidates) {
+    const walker = ownerDocument.createTreeWalker(container, NodeFilter.SHOW_TEXT)
+    let current = walker.nextNode()
+    while (current) {
+      const textNode = current as Text
+      current = walker.nextNode()
+      const text = textNode.nodeValue
+      if (!text || textNode.parentElement?.closest('.sr-only')) continue
+      const lowerText = text.toLocaleLowerCase()
+      let searchFrom = 0
+      while (searchFrom <= lowerText.length - needle.length) {
+        const offset = lowerText.indexOf(needle, searchFrom)
+        if (offset < 0) break
+        searchFrom = offset + Math.max(1, needle.length)
+        if (!hasLayoutGeometry) return { node: textNode, offset }
+        const range = ownerDocument.createRange()
+        range.setStart(textNode, offset)
+        range.setEnd(textNode, offset + query.length)
+        const rect = range.getBoundingClientRect()
+        if (rect.width <= 0 || rect.height <= 0) continue
+        if (rect.top >= viewportRect.top && rect.bottom <= viewportRect.bottom) {
+          return { node: textNode, offset }
+        }
+        if (!partialFallback && rect.bottom > viewportRect.top && rect.top < viewportRect.bottom) {
+          partialFallback = { node: textNode, offset }
+        }
+      }
+    }
+  }
+  return partialFallback
+}
+
+type FindRefreshTarget = { kind: 'turn' | 'group' | 'row'; id: string }
+
+const expandedTargetContainsQuery = (
+  viewport: HTMLElement | null,
+  target: FindRefreshTarget,
+  query: string,
+  turnProcesses: ReadonlyMap<string, { promptMessageId: string; itemIds: readonly string[] }>
+): boolean => {
+  if (!viewport || query.length === 0) return false
+  const needle = query.toLocaleLowerCase()
+  if (target.kind === 'row') {
+    const sanitizedId = target.id.replace(/[^A-Za-z0-9_-]/gu, '_') || 'row'
+    const panel = viewport.ownerDocument.getElementById(`tool-details-${sanitizedId}`)
+    if (panel) return Boolean(panel.textContent?.toLocaleLowerCase().includes(needle))
+    return Array.from(
+      viewport.querySelectorAll<HTMLElement>('[data-testid="manage-packages-details"]')
+    ).some((el) => Boolean(el.textContent?.toLocaleLowerCase().includes(needle)))
+  }
+  if (target.kind === 'group') {
+    const row = Array.from(viewport.querySelectorAll<HTMLElement>('[data-message-id]')).find(
+      (el) => el.dataset.messageId === target.id
+    )
+    const groupEl = row?.querySelector<HTMLElement>('[data-testid="tool-group"]')
+    if (!groupEl) return false
+    return Array.from(groupEl.children).some(
+      (child) =>
+        child.getAttribute('data-testid') !== 'tool-group-header' &&
+        Boolean(child.textContent?.toLocaleLowerCase().includes(needle))
+    )
+  }
+  let itemIds: ReadonlySet<string> | undefined
+  for (const process of turnProcesses.values()) {
+    if (process.promptMessageId === target.id) {
+      itemIds = new Set(process.itemIds)
+      break
+    }
+  }
+  if (!itemIds) return false
+  return Array.from(viewport.querySelectorAll<HTMLElement>('[data-message-id]')).some(
+    (el) =>
+      el.dataset.messageId !== undefined &&
+      itemIds.has(el.dataset.messageId) &&
+      Boolean(el.textContent?.toLocaleLowerCase().includes(needle))
+  )
 }
 
 const VisibleMessageSnapshotCommit = ({
@@ -564,6 +730,7 @@ const WorkspaceMessageScrollerImpl = ({
   pendingElicitationControl,
   handoffLifecycleSource,
   onRetryHandoff,
+  onCancelHandoff,
   reportPresentationRevealing = false,
   turnOutcomeActions
 }: WorkspaceMessageScrollerProps): React.JSX.Element => {
@@ -695,10 +862,28 @@ const WorkspaceMessageScrollerImpl = ({
   )
   const handoffEvents = useHandoffLifecycleEvents(handoffLifecycleSource, currentSessionId)
   // The whole-window find bar is an Electron overlay owned by main. Announce that this transcript is
-  // searchable, and expand a bounded transcript before native find scans the main renderer document.
+  // searchable via the shared participant coordinator so auxiliary preview scrollers neither
+  // tear down primary readiness on close nor acknowledge queries before all mounted views expand.
+  const windowFindParticipantRef = useRef<WindowFindParticipantHandle | undefined>(undefined)
+  const windowFindHandlersRef = useRef<WindowFindParticipantHandlers>({
+    onShow: () => {},
+    onHide: () => {},
+    onQuery: () => {},
+    onRefreshDone: () => {}
+  })
   useEffect(() => {
-    const stop = window.api?.window?.announceWindowFindReady?.()
-    return () => stop?.()
+    const handle = registerWindowFindParticipant(
+      () => windowFindHandlersRef.current,
+      (attached) => {
+        windowFindParticipantRef.current = attached
+      }
+    )
+    return () => {
+      if (windowFindParticipantRef.current === handle) {
+        windowFindParticipantRef.current = undefined
+      }
+      handle.unregister()
+    }
   }, [])
   const loadReviewsForSession = useReviewStore((state) => state.loadReviewsForSession)
   const reviewLoadError = useReviewStore((state) =>
@@ -789,15 +974,101 @@ const WorkspaceMessageScrollerImpl = ({
     [activeSession, handoffEvents]
   )
   const showTurnOutcomes = turnOutcomeActions !== undefined
-  const fullConversationItems = useMemo(
+  const historyItems = useMemo(
     () => createWorkspaceConversationTimeline(activeSession, handoffEvents, showTurnOutcomes),
     [activeSession, handoffEvents, showTurnOutcomes]
   )
+  const fullConversationItems = useMemo(() => {
+    if (!optimisticMessage || historyItems.some(({ id }) => id === optimisticMessage.id))
+      return historyItems
+    // Insert the pending bubble into the list so the saved row with the same ID inherits its scroll anchor.
+    return [
+      ...historyItems,
+      {
+        id: optimisticMessage.id,
+        type: 'message' as const,
+        createdAt: optimisticMessage.createdAt,
+        sortIndex: optimisticMessage.sortIndex ?? 0,
+        message: optimisticMessage
+      }
+    ]
+  }, [historyItems, optimisticMessage])
   const [expandedTurnState, setExpandedTurnState] = useState<{
     scopeId: string | undefined
     ids: Set<string>
   }>({ scopeId: undefined, ids: new Set() })
   const [windowFindOpen, setWindowFindOpen] = useState(false)
+  const [windowFindQueryState, setWindowFindQueryState] = useState<{
+    queryId: number
+    text: string
+    reexpanded: boolean
+  }>({ queryId: 0, text: '', reexpanded: false })
+  const windowFindQuery = windowFindOpen ? windowFindQueryState.text : ''
+  const [windowFindTurnOverrides, setWindowFindTurnOverrides] = useState<{
+    scopeId: string | undefined
+    query: string
+    overrides: Map<string, boolean>
+  }>({ scopeId: undefined, query: '', overrides: new Map() })
+  const [windowFindGroupOverrides, setWindowFindGroupOverrides] = useState<{
+    sessionId: string | undefined
+    query: string
+    overrides: Map<string, boolean>
+  }>({ sessionId: undefined, query: '', overrides: new Map() })
+  const [windowFindRowOverrides, setWindowFindRowOverrides] = useState<{
+    sessionId: string | undefined
+    query: string
+    overrides: Map<string, boolean>
+  }>({ sessionId: undefined, query: '', overrides: new Map() })
+  const pendingQueryScrollAnchorRef = useRef<QueryScrollAnchor | undefined>(undefined)
+  const acknowledgedFindQueryIdRef = useRef(0)
+  const pendingFindRefreshTargetRef = useRef<FindRefreshTarget | undefined>(undefined)
+  const awaitingFindRefreshResetRef = useRef(false)
+  const pendingFindRefreshFrameRef = useRef<number | undefined>(undefined)
+  const findRefreshScrollLockRef = useRef<
+    { scrollTop: number; timer: ReturnType<typeof setTimeout> } | undefined
+  >(undefined)
+  const windowFindSyncRef = useRef({
+    open: false,
+    query: '',
+    hasCollapsed: false,
+    ready: false
+  })
+  const clearFindRefreshScrollLock = useCallback((): void => {
+    const lock = findRefreshScrollLockRef.current
+    if (!lock) return
+    clearTimeout(lock.timer)
+    findRefreshScrollLockRef.current = undefined
+  }, [])
+  const cancelPendingFindRefresh = useCallback((): void => {
+    pendingFindRefreshTargetRef.current = undefined
+    awaitingFindRefreshResetRef.current = false
+    if (pendingFindRefreshFrameRef.current !== undefined) {
+      window.cancelAnimationFrame(pendingFindRefreshFrameRef.current)
+      pendingFindRefreshFrameRef.current = undefined
+    }
+    clearFindRefreshScrollLock()
+  }, [clearFindRefreshScrollLock])
+  const armFindRefreshScrollLock = useCallback(
+    (viewport: HTMLElement | null): void => {
+      clearFindRefreshScrollLock()
+      if (!viewport) return
+      const maxScrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight)
+      const clampedScrollTop = Math.max(0, Math.min(viewport.scrollTop, maxScrollTop))
+      if (Math.abs(clampedScrollTop - viewport.scrollTop) > 0.5) {
+        if (typeof viewport.scrollTo === 'function') {
+          viewport.scrollTo({ top: clampedScrollTop, behavior: 'auto' })
+        } else {
+          viewport.scrollTop = clampedScrollTop
+        }
+        previousMessageScrollerScrollTopRef.current = clampedScrollTop
+      }
+      const timer = setTimeout(() => {
+        findRefreshScrollLockRef.current = undefined
+      }, 250)
+      findRefreshScrollLockRef.current = { scrollTop: clampedScrollTop, timer }
+    },
+    [clearFindRefreshScrollLock]
+  )
   const presentingMessageIds = useMemo(
     () =>
       messagePresentationState.scopeId === currentPresentationScopeId
@@ -814,46 +1085,35 @@ const WorkspaceMessageScrollerImpl = ({
       ),
     [showTurnOutcomes, activeSession, fullConversationItems, presentingMessageIds]
   )
-  const isTurnExpanded = (promptId: string): boolean =>
-    windowFindOpen ||
-    (expandedTurnState.scopeId === currentPresentationScopeId &&
-      expandedTurnState.ids.has(promptId))
-  const setTurnExpanded = useCallback(
-    (promptId: string, expanded: boolean): void => {
-      setExpandedTurnState((current) => {
-        const ids = new Set(current.scopeId === currentPresentationScopeId ? current.ids : [])
-        if (expanded === ids.has(promptId)) return current
-        if (expanded) ids.add(promptId)
-        else ids.delete(promptId)
-        return { scopeId: currentPresentationScopeId, ids }
-      })
-    },
-    [currentPresentationScopeId]
-  )
-  const conversationItems = useMemo(
-    () =>
-      fullConversationItems.filter((item) => {
-        const group = turnProcesses.get(item.id)
-        return (
-          !group ||
-          windowFindOpen ||
-          (expandedTurnState.scopeId === currentPresentationScopeId &&
-            expandedTurnState.ids.has(group.promptMessageId)) ||
-          group.itemIds[0] === item.id
-        )
-      }),
-    [
-      fullConversationItems,
-      turnProcesses,
-      windowFindOpen,
-      expandedTurnState,
-      currentPresentationScopeId
-    ]
-  )
+  // Build a map from job_id → JobSummary for all session jobs (used in binding and find matching)
+  const sessionJobs = useMemo((): JobSummary[] => {
+    if (!currentSessionId) return []
+    return Array.from(jobsById.values()).filter((j) => j.session_id === currentSessionId)
+  }, [jobsById, currentSessionId])
+
+  // Build a map from job_id → JobSummary for quick lookup in WorkspaceActivityGroup
+  // Also track which job_ids are bound to activities so we know which are unbound (CompletedJobCard)
+  const { jobsByActivityId, boundJobIds } = useMemo(() => {
+    const byActivityId = new Map<string, JobSummary>()
+    const bound = new Set<string>()
+    const jobsByJobId = new Map(sessionJobs.map((job) => [job.job_id, job]))
+
+    for (const activity of activeSession?.activities ?? []) {
+      const jobId = extractJobIdFromActivity(activity)
+      if (!jobId) continue
+      const job = jobsByJobId.get(jobId)
+      if (!job) continue
+      byActivityId.set(jobId, job)
+      bound.add(jobId)
+    }
+
+    return { jobsByActivityId: byActivityId, boundJobIds: bound }
+  }, [sessionJobs, activeSession?.activities])
+
   const notebookRunIdByActivityId = useMemo(
     () =>
       new Map(
-        conversationItems.flatMap((item) => {
+        fullConversationItems.flatMap((item) => {
           const activities =
             item.type === 'activity-group'
               ? item.activities
@@ -866,7 +1126,7 @@ const WorkspaceMessageScrollerImpl = ({
           })
         })
       ),
-    [conversationItems]
+    [fullConversationItems]
   )
   const requestedNotebookRunIds = useMemo(() => {
     const expandedRunIds = Object.entries(activityExpansionOverrides).flatMap(
@@ -875,17 +1135,25 @@ const WorkspaceMessageScrollerImpl = ({
         return runId ? [runId] : []
       }
     )
-    return [...new Set([...expandedRunIds, ...nearViewportNotebookRunIds])]
-  }, [activityExpansionOverrides, nearViewportNotebookRunIds, notebookRunIdByActivityId])
+    const findRunIds =
+      windowFindOpen && windowFindQuery.length > 0 ? notebookRunIdByActivityId.values() : []
+    return [...new Set([...expandedRunIds, ...nearViewportNotebookRunIds, ...findRunIds])]
+  }, [
+    activityExpansionOverrides,
+    nearViewportNotebookRunIds,
+    notebookRunIdByActivityId,
+    windowFindOpen,
+    windowFindQuery
+  ])
   // Only activity groups consume Notebook previews. A text-only transcript can open without
   // transferring recent Run outputs, including when the Session has standalone Notebook cells.
   const hasActivityGroup = useMemo(
-    () => conversationItems.some((item) => item.type === 'activity-group'),
-    [conversationItems]
+    () => fullConversationItems.some((item) => item.type === 'activity-group'),
+    [fullConversationItems]
   )
   const needsRecentRuns = useMemo(
     () =>
-      conversationItems.some((item) => {
+      fullConversationItems.some((item) => {
         const activities =
           item.type === 'activity-group'
             ? item.activities
@@ -897,12 +1165,145 @@ const WorkspaceMessageScrollerImpl = ({
             isNotebookExecutionActivity(activity) && !hasTerminalNotebookReceipt(activity)
         )
       }),
-    [conversationItems]
+    [fullConversationItems]
   )
-  const { runsById: notebookRunsById, retries: notebookRunRetries } = useNotebookRunsById(
+  const {
+    runsById: notebookRunsById,
+    retries: notebookRunRetries,
+    isHydratingRequestedRuns
+  } = useNotebookRunsById(
     hasActivityGroup ? notebookReference : undefined,
     requestedNotebookRunIds,
     needsRecentRuns
+  )
+  const isHydratingFindNotebookRuns =
+    windowFindOpen && windowFindQuery.length > 0 && isHydratingRequestedRuns
+  const windowFindMatches = useMemo(
+    () =>
+      resolveWindowFindMatches({
+        query: windowFindQuery,
+        fullConversationItems,
+        turnProcesses,
+        notebookRunsById,
+        jobsByActivityId,
+        permission: activeSession?.runtimeContext?.permission,
+        t
+      }),
+    [
+      windowFindQuery,
+      fullConversationItems,
+      turnProcesses,
+      notebookRunsById,
+      jobsByActivityId,
+      activeSession?.runtimeContext?.permission,
+      t
+    ]
+  )
+  const effectiveActivityExpansionOverrides = useMemo(() => {
+    if (!windowFindOpen) return activityExpansionOverrides
+    const rowOverrides =
+      windowFindRowOverrides.sessionId === currentSessionId &&
+      windowFindRowOverrides.query === windowFindQuery
+        ? windowFindRowOverrides.overrides
+        : undefined
+    if (
+      windowFindMatches.matchedActivityIds.size === 0 &&
+      (!rowOverrides || rowOverrides.size === 0)
+    ) {
+      return activityExpansionOverrides
+    }
+    let nextOverrides: ActivityExpansionOverrides | undefined
+    for (const activityId of windowFindMatches.matchedActivityIds) {
+      if (rowOverrides?.has(activityId)) continue
+      if (activityExpansionOverrides[activityId] !== true) {
+        nextOverrides ??= { ...activityExpansionOverrides }
+        nextOverrides[activityId] = true
+      }
+    }
+    if (rowOverrides) {
+      for (const [activityId, expanded] of rowOverrides.entries()) {
+        if (activityExpansionOverrides[activityId] !== expanded) {
+          nextOverrides ??= { ...activityExpansionOverrides }
+          nextOverrides[activityId] = expanded
+        }
+      }
+    }
+    return nextOverrides ?? activityExpansionOverrides
+  }, [
+    activityExpansionOverrides,
+    currentSessionId,
+    windowFindMatches.matchedActivityIds,
+    windowFindOpen,
+    windowFindQuery,
+    windowFindRowOverrides
+  ])
+  const getWindowFindTurnOverride = useCallback(
+    (promptId: string): boolean | undefined =>
+      windowFindOpen &&
+      windowFindTurnOverrides.scopeId === currentPresentationScopeId &&
+      windowFindTurnOverrides.query === windowFindQuery
+        ? windowFindTurnOverrides.overrides.get(promptId)
+        : undefined,
+    [currentPresentationScopeId, windowFindOpen, windowFindQuery, windowFindTurnOverrides]
+  )
+  const isTurnExpanded = useCallback(
+    (promptId: string): boolean => {
+      const findOverride = getWindowFindTurnOverride(promptId)
+      if (findOverride !== undefined) return findOverride
+      return (
+        (windowFindOpen && windowFindMatches.matchedTurnPromptIds.has(promptId)) ||
+        (expandedTurnState.scopeId === currentPresentationScopeId &&
+          expandedTurnState.ids.has(promptId))
+      )
+    },
+    [
+      currentPresentationScopeId,
+      expandedTurnState,
+      getWindowFindTurnOverride,
+      windowFindMatches.matchedTurnPromptIds,
+      windowFindOpen
+    ]
+  )
+  const setTurnExpanded = useCallback(
+    (promptId: string, expanded: boolean, refresh = true): void => {
+      if (
+        refresh &&
+        expanded &&
+        windowFindSyncRef.current.open &&
+        windowFindSyncRef.current.query.length > 0
+      ) {
+        pendingFindRefreshTargetRef.current = { kind: 'turn', id: promptId }
+      }
+      if (windowFindOpen) {
+        setWindowFindTurnOverrides((current) => {
+          const overrides = new Map(
+            current.scopeId === currentPresentationScopeId && current.query === windowFindQuery
+              ? current.overrides
+              : []
+          )
+          if (overrides.get(promptId) === expanded) return current
+          overrides.set(promptId, expanded)
+          return { scopeId: currentPresentationScopeId, query: windowFindQuery, overrides }
+        })
+        return
+      }
+      setExpandedTurnState((current) => {
+        const ids = new Set(current.scopeId === currentPresentationScopeId ? current.ids : [])
+        if (expanded === ids.has(promptId)) return current
+        if (expanded) ids.add(promptId)
+        else ids.delete(promptId)
+        return { scopeId: currentPresentationScopeId, ids }
+      })
+    },
+    [currentPresentationScopeId, windowFindOpen, windowFindQuery]
+  )
+  const conversationItems = useMemo(
+    () =>
+      fullConversationItems.filter((item) => {
+        const group = turnProcesses.get(item.id)
+        return !group || isTurnExpanded(group.promptMessageId) || group.itemIds[0] === item.id
+      }),
+    [fullConversationItems, turnProcesses, isTurnExpanded]
   )
   const handleNotebookRunNearViewport = useCallback(
     (runId: string, isNearViewport: boolean): void => {
@@ -1000,7 +1401,7 @@ const WorkspaceMessageScrollerImpl = ({
         )
       ) {
         pendingProcessReveal.current = { scopeId: currentPresentationScopeId, id }
-        setTurnExpanded(group.promptMessageId, true)
+        setTurnExpanded(group.promptMessageId, true, false)
       } else revealWindowMessage(id)
     },
     [
@@ -1181,7 +1582,7 @@ const WorkspaceMessageScrollerImpl = ({
       presentationBarrierIndex < 0 &&
       transcriptWindow.entries.length === conversationItems.length
     ) {
-      window.api?.window?.announceWindowFindContentReady?.()
+      windowFindParticipantRef.current?.reportContentReady(currentPresentationScopeId)
       return
     }
     windowFindAcknowledgedScopeRef.current = undefined
@@ -1196,18 +1597,140 @@ const WorkspaceMessageScrollerImpl = ({
     partialHistory,
     ensureFullHistory
   ])
-  useEffect(() => {
-    return window.api?.window?.onShowWindowFind?.(showWindowFind)
-  }, [showWindowFind])
+  const hasWindowFindCollapsedTurns =
+    windowFindTurnOverrides.scopeId === currentPresentationScopeId &&
+    windowFindTurnOverrides.query === windowFindQuery &&
+    Array.from(windowFindTurnOverrides.overrides.entries()).some(
+      ([promptId, expanded]) => !expanded && windowFindMatches.matchedTurnPromptIds.has(promptId)
+    )
+  const hasWindowFindCollapsedGroups =
+    windowFindGroupOverrides.sessionId === currentSessionId &&
+    windowFindGroupOverrides.query === windowFindQuery &&
+    Array.from(windowFindGroupOverrides.overrides.entries()).some(
+      ([groupId, expanded]) => !expanded && windowFindMatches.matchedActivityGroupIds.has(groupId)
+    )
+  const hasWindowFindCollapsedRows =
+    windowFindRowOverrides.sessionId === currentSessionId &&
+    windowFindRowOverrides.query === windowFindQuery &&
+    Array.from(windowFindRowOverrides.overrides.entries()).some(
+      ([activityId, expanded]) => !expanded && windowFindMatches.matchedActivityIds.has(activityId)
+    )
+  useLayoutEffect(() => {
+    windowFindSyncRef.current = {
+      open: windowFindOpen,
+      query: windowFindQuery,
+      hasCollapsed:
+        hasWindowFindCollapsedTurns || hasWindowFindCollapsedGroups || hasWindowFindCollapsedRows,
+      ready:
+        !partialHistory &&
+        presentationBarrierIndex < 0 &&
+        transcriptWindow.entries.length === conversationItems.length &&
+        !isHydratingFindNotebookRuns
+    }
+  }, [
+    conversationItems.length,
+    hasWindowFindCollapsedGroups,
+    hasWindowFindCollapsedRows,
+    hasWindowFindCollapsedTurns,
+    isHydratingFindNotebookRuns,
+    partialHistory,
+    presentationBarrierIndex,
+    transcriptWindow.entries.length,
+    windowFindOpen,
+    windowFindQuery
+  ])
   const restoreTranscriptWindow = transcriptWindow.restoreWindow
   const hideWindowFind = useCallback((): void => {
     windowFindAcknowledgedScopeRef.current = undefined
+    pendingQueryScrollAnchorRef.current = undefined
+    acknowledgedFindQueryIdRef.current = 0
+    cancelPendingFindRefresh()
     setWindowFindOpen(false)
+    setWindowFindQueryState({ queryId: 0, text: '', reexpanded: false })
+    setWindowFindTurnOverrides({ scopeId: undefined, query: '', overrides: new Map() })
+    setWindowFindGroupOverrides({ sessionId: undefined, query: '', overrides: new Map() })
+    setWindowFindRowOverrides({ sessionId: undefined, query: '', overrides: new Map() })
     restoreTranscriptWindow()
-  }, [restoreTranscriptWindow])
-  useEffect(() => {
-    return window.api?.window?.onHideWindowFind?.(hideWindowFind)
-  }, [hideWindowFind])
+  }, [cancelPendingFindRefresh, restoreTranscriptWindow])
+  useEffect(() => cancelPendingFindRefresh, [cancelPendingFindRefresh])
+  const handleWindowFindRefreshDone = useCallback(
+    (phase: 'reset' | 'scan'): void => {
+      if (phase === 'reset') {
+        if (!awaitingFindRefreshResetRef.current) return
+        awaitingFindRefreshResetRef.current = false
+        if (pendingFindRefreshFrameRef.current !== undefined) {
+          window.cancelAnimationFrame(pendingFindRefreshFrameRef.current)
+        }
+        pendingFindRefreshFrameRef.current = window.requestAnimationFrame(() => {
+          pendingFindRefreshFrameRef.current = undefined
+          const snapshot = windowFindSyncRef.current
+          if (!snapshot.open || snapshot.query.length === 0) return
+          const viewport = messageScrollerViewportRef.current
+          const match = findVisibleMatchInViewport(viewport, snapshot.query)
+          if (!match) return
+          viewport?.ownerDocument.defaultView?.getSelection()?.collapse(match.node, match.offset)
+          armFindRefreshScrollLock(viewport)
+          window.api?.window?.refreshWindowFind?.('scan')
+        })
+        return
+      }
+      const lock = findRefreshScrollLockRef.current
+      if (!lock) return
+      const viewport = messageScrollerViewportRef.current
+      if (viewport) {
+        const maxScrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight)
+        const restoredTop = Math.max(0, Math.min(lock.scrollTop, maxScrollTop))
+        if (Math.abs(restoredTop - viewport.scrollTop) > 0.5) {
+          if (typeof viewport.scrollTo === 'function') {
+            viewport.scrollTo({ top: restoredTop, behavior: 'auto' })
+          } else {
+            viewport.scrollTop = restoredTop
+          }
+        }
+        previousMessageScrollerScrollTopRef.current = viewport.scrollTop
+      }
+      clearFindRefreshScrollLock()
+    },
+    [armFindRefreshScrollLock, clearFindRefreshScrollLock]
+  )
+  const handleWindowFindQuery = useCallback(
+    (query: { queryId: number; text: string }): void => {
+      cancelPendingFindRefresh()
+      const snapshot = windowFindSyncRef.current
+      if (
+        query.queryId > 0 &&
+        snapshot.open &&
+        snapshot.ready &&
+        query.text === snapshot.query &&
+        !snapshot.hasCollapsed
+      ) {
+        acknowledgedFindQueryIdRef.current = query.queryId
+        windowFindParticipantRef.current?.reportQueryReady({
+          queryId: query.queryId,
+          reexpanded: false
+        })
+        return
+      }
+      const reexpanded = query.text.length > 0 && snapshot.hasCollapsed
+      setWindowFindTurnOverrides({ scopeId: undefined, query: '', overrides: new Map() })
+      setWindowFindGroupOverrides({ sessionId: undefined, query: '', overrides: new Map() })
+      setWindowFindRowOverrides({ sessionId: undefined, query: '', overrides: new Map() })
+      pendingQueryScrollAnchorRef.current = captureViewportScrollAnchor(
+        currentPresentationScopeId,
+        messageScrollerViewportRef.current
+      )
+      setWindowFindQueryState({ queryId: query.queryId, text: query.text, reexpanded })
+    },
+    [cancelPendingFindRefresh, currentPresentationScopeId]
+  )
+  useLayoutEffect(() => {
+    windowFindHandlersRef.current = {
+      onShow: showWindowFind,
+      onHide: hideWindowFind,
+      onQuery: handleWindowFindQuery,
+      onRefreshDone: handleWindowFindRefreshDone
+    }
+  }, [handleWindowFindQuery, handleWindowFindRefreshDone, hideWindowFind, showWindowFind])
   useLayoutEffect(() => {
     if (windowFindOpen) revealFullTranscript()
   }, [currentPresentationScopeId, revealFullTranscript, windowFindOpen])
@@ -1221,16 +1744,64 @@ const WorkspaceMessageScrollerImpl = ({
       return
     }
     const acknowledgedScope = windowFindAcknowledgedScopeRef.current
-    if (acknowledgedScope && acknowledgedScope.scopeId === currentPresentationScopeId) return
-    windowFindAcknowledgedScopeRef.current = { scopeId: currentPresentationScopeId }
-    window.api?.window?.announceWindowFindContentReady?.()
+    if (!acknowledgedScope || acknowledgedScope.scopeId !== currentPresentationScopeId) {
+      windowFindAcknowledgedScopeRef.current = { scopeId: currentPresentationScopeId }
+      windowFindParticipantRef.current?.reportContentReady(currentPresentationScopeId)
+    }
+    if (isHydratingFindNotebookRuns) return
+    const pendingAnchor = pendingQueryScrollAnchorRef.current
+    if (pendingAnchor && pendingAnchor.scopeId === currentPresentationScopeId) {
+      pendingQueryScrollAnchorRef.current = undefined
+      restoreViewportScrollAnchor(messageScrollerViewportRef.current, pendingAnchor)
+    }
+    if (
+      windowFindQueryState.queryId > 0 &&
+      acknowledgedFindQueryIdRef.current !== windowFindQueryState.queryId
+    ) {
+      acknowledgedFindQueryIdRef.current = windowFindQueryState.queryId
+      windowFindParticipantRef.current?.reportQueryReady({
+        queryId: windowFindQueryState.queryId,
+        reexpanded: windowFindQueryState.reexpanded
+      })
+    }
   }, [
     conversationItems.length,
     currentPresentationScopeId,
+    isHydratingFindNotebookRuns,
     presentationBarrierIndex,
     transcriptWindow.entries.length,
     partialHistory,
-    windowFindOpen
+    windowFindOpen,
+    windowFindQueryState
+  ])
+  useLayoutEffect(() => {
+    const target = pendingFindRefreshTargetRef.current
+    if (!target) return
+    pendingFindRefreshTargetRef.current = undefined
+    if (!windowFindOpen || windowFindQuery.length === 0) return
+    const viewport = messageScrollerViewportRef.current
+    if (
+      !expandedTargetContainsQuery(viewport, target, windowFindQuery, turnProcesses) ||
+      !findVisibleMatchInViewport(viewport, windowFindQuery)
+    ) {
+      return
+    }
+    if (pendingFindRefreshFrameRef.current !== undefined) {
+      window.cancelAnimationFrame(pendingFindRefreshFrameRef.current)
+      pendingFindRefreshFrameRef.current = undefined
+    }
+    awaitingFindRefreshResetRef.current = true
+    window.api?.window?.refreshWindowFind?.('reset')
+  }, [
+    expandedTurnState,
+    windowFindTurnOverrides,
+    expandedActivityGroupState,
+    windowFindGroupOverrides,
+    windowFindRowOverrides,
+    activityExpansionOverrideState,
+    windowFindOpen,
+    windowFindQuery,
+    turnProcesses
   ])
   // Brand-new conversation (nothing presented, no resume in flight): invite the first prompt with
   // a centered placeholder banner over the empty transcript area.
@@ -1317,6 +1888,21 @@ const WorkspaceMessageScrollerImpl = ({
   const handleMessageScrollerScroll = (): void => {
     const viewport = messageScrollerViewportRef.current
     if (!viewport) return
+
+    const lock = findRefreshScrollLockRef.current
+    if (lock) {
+      const maxScrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight)
+      const restoredTop = Math.max(0, Math.min(lock.scrollTop, maxScrollTop))
+      if (Math.abs(restoredTop - viewport.scrollTop) > 0.5) {
+        if (typeof viewport.scrollTo === 'function') {
+          viewport.scrollTo({ top: restoredTop, behavior: 'auto' })
+        } else {
+          viewport.scrollTop = restoredTop
+        }
+      }
+      previousMessageScrollerScrollTopRef.current = viewport.scrollTop
+      return
+    }
 
     const previousScrollTop = previousMessageScrollerScrollTopRef.current
     previousMessageScrollerScrollTopRef.current = viewport.scrollTop
@@ -1500,31 +2086,6 @@ const WorkspaceMessageScrollerImpl = ({
     return counts
   }, [activeSession?.messages])
 
-  // Build a map from job_id → JobSummary for all session jobs (used in binding)
-  const sessionJobs = useMemo((): JobSummary[] => {
-    if (!currentSessionId) return []
-    return Array.from(jobsById.values()).filter((j) => j.session_id === currentSessionId)
-  }, [jobsById, currentSessionId])
-
-  // Build a map from activity_id → JobSummary for quick lookup in WorkspaceActivityGroup
-  // Also track which job_ids are bound to activities so we know which are unbound (CompletedJobCard)
-  const { jobsByActivityId, boundJobIds } = useMemo(() => {
-    const byActivityId = new Map<string, JobSummary>()
-    const bound = new Set<string>()
-    const jobsByJobId = new Map(sessionJobs.map((job) => [job.job_id, job]))
-
-    for (const activity of activeSession?.activities ?? []) {
-      const jobId = extractJobIdFromActivity(activity)
-      if (!jobId) continue
-      const job = jobsByJobId.get(jobId)
-      if (!job) continue
-      byActivityId.set(jobId, job)
-      bound.add(jobId)
-    }
-
-    return { jobsByActivityId: byActivityId, boundJobIds: bound }
-  }, [sessionJobs, activeSession?.activities])
-
   // Unbound completed jobs: jobs not found in any activity rawOutput — go into timeline
   const unboundCompletedJobs = useMemo((): JobSummary[] => {
     const terminalStatuses = new Set(['success', 'failed', 'timeout', 'error'])
@@ -1696,10 +2257,49 @@ const WorkspaceMessageScrollerImpl = ({
     [showMentionNotice]
   )
 
+  const getWindowFindGroupOverride = (groupId: string): boolean | undefined =>
+    windowFindOpen &&
+    windowFindGroupOverrides.sessionId === currentSessionId &&
+    windowFindGroupOverrides.query === windowFindQuery
+      ? windowFindGroupOverrides.overrides.get(groupId)
+      : undefined
+
+  const isActivityGroupExpanded = (groupId: string): boolean => {
+    const findOverride = getWindowFindGroupOverride(groupId)
+    if (findOverride !== undefined) return findOverride
+    return (
+      (windowFindOpen && windowFindMatches.matchedActivityGroupIds.has(groupId)) ||
+      expandedActivityGroups.has(groupId)
+    )
+  }
+
   // Toggles a whole adjacent tool-activity group without affecting other sessions.
   const toggleActivityGroup = (groupId: string): void => {
-    // Find temporarily reveals groups without changing the reader’s saved expansion choices.
-    if (windowFindOpen) return
+    const nextExpanded = !isActivityGroupExpanded(groupId)
+    if (
+      nextExpanded &&
+      windowFindSyncRef.current.open &&
+      windowFindSyncRef.current.query.length > 0
+    ) {
+      pendingFindRefreshTargetRef.current = { kind: 'group', id: groupId }
+    }
+    if (windowFindOpen) {
+      setWindowFindGroupOverrides((currentState) => {
+        const overrides = new Map(
+          currentState.sessionId === currentSessionId && currentState.query === windowFindQuery
+            ? currentState.overrides
+            : []
+        )
+        if (overrides.get(groupId) === nextExpanded) return currentState
+        overrides.set(groupId, nextExpanded)
+        return {
+          sessionId: currentSessionId,
+          query: windowFindQuery,
+          overrides
+        }
+      })
+      return
+    }
     setExpandedActivityGroupState((currentState) => {
       const currentGroupIds =
         currentState.sessionId === currentSessionId ? currentState.groupIds : new Set<string>()
@@ -1721,6 +2321,30 @@ const WorkspaceMessageScrollerImpl = ({
   // Records the user's explicit expansion choice for a single tool-activity detail row.
   const toggleActivityRow = useCallback(
     (activityId: string, nextExpanded: boolean): void => {
+      if (
+        nextExpanded &&
+        windowFindSyncRef.current.open &&
+        windowFindSyncRef.current.query.length > 0
+      ) {
+        pendingFindRefreshTargetRef.current = { kind: 'row', id: activityId }
+      }
+      if (windowFindOpen) {
+        setWindowFindRowOverrides((currentState) => {
+          const overrides = new Map(
+            currentState.sessionId === currentSessionId && currentState.query === windowFindQuery
+              ? currentState.overrides
+              : []
+          )
+          if (overrides.get(activityId) === nextExpanded) return currentState
+          overrides.set(activityId, nextExpanded)
+          return {
+            sessionId: currentSessionId,
+            query: windowFindQuery,
+            overrides
+          }
+        })
+        return
+      }
       setActivityExpansionOverrideState((currentState) => {
         const currentOverrides =
           currentState.sessionId === currentSessionId ? currentState.overrides : {}
@@ -1734,7 +2358,7 @@ const WorkspaceMessageScrollerImpl = ({
         }
       })
     },
-    [currentSessionId]
+    [currentSessionId, windowFindOpen, windowFindQuery]
   )
 
   // Opens the Session reviewer panel positioned at the finding the user clicked.
@@ -1787,860 +2411,860 @@ const WorkspaceMessageScrollerImpl = ({
   })
 
   return (
-    <TooltipProvider
-      key={activeSession?.id ?? 'empty-conversation'}
-      delayDuration={200}
-      skipDelayDuration={300}
-    >
-      <MessageScrollerProvider
+    <WorkspaceCollapsibleAnimationProvider enabled={!windowFindOpen}>
+      <TooltipProvider
         key={activeSession?.id ?? 'empty-conversation'}
-        autoScroll={autoScroll}
-        defaultScrollPosition="last-anchor"
-        scrollPreviousItemPeek={64}
+        delayDuration={200}
+        skipDelayDuration={300}
       >
-        <MessageScrollerFollowIntent
-          active={scrollIntentActive}
-          onChange={onScrollFollowingChange}
-          onScrollStateChange={handleScrollStateChange}
-        />
-        <MessageScroller className="relative min-h-0 flex-1 bg-bg-10">
-          <AnnotationMessageReveal
-            target={
-              annotationScrollTarget?.sessionId === currentSessionId
-                ? annotationScrollTarget
-                : undefined
-            }
+        <MessageScrollerProvider
+          key={activeSession?.id ?? 'empty-conversation'}
+          autoScroll={autoScroll}
+          defaultScrollPosition="last-anchor"
+          scrollPreviousItemPeek={64}
+        >
+          <MessageScrollerFollowIntent
+            active={scrollIntentActive}
+            onChange={onScrollFollowingChange}
+            onScrollStateChange={handleScrollStateChange}
           />
-          <SearchMessageReveal
-            target={
-              searchFocus?.navigationRevision === navigationRevision &&
-              searchFocus.projectId === currentProjectId &&
-              searchFocus.sessionId === currentSessionId &&
-              (!turnProcesses.has(searchFocus.messageId) ||
-                isTurnExpanded(turnProcesses.get(searchFocus.messageId)!.promptMessageId)) &&
-              transcriptWindow.entries.some(
-                ({ item }) => item.type === 'message' && item.message.id === searchFocus.messageId
-              )
-                ? searchFocus
-                : undefined
-            }
-            viewport={messageScrollerViewport}
-            onRevealed={handleMessageScrollerScroll}
-          />
-          <WorkspaceRunMarks
-            key={currentPresentationScopeId}
-            items={presentedConversationItems}
-            viewport={messageScrollerViewport}
-            onRevealMessage={presentationBarrierIndex >= 0 ? undefined : revealTranscriptItem}
-          />
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-0 z-10 h-6 bg-gradient-to-b from-bg-10 to-bg-10/0"
-          />
-          {showEmptyConversationBanner ? (
-            <EmptyConversationBanner
-              onStartResearch={onStartResearch}
-              researchTitle={researchTitle}
-              sessionImport={sessionImport}
+          <MessageScroller className="relative min-h-0 flex-1 bg-bg-10">
+            <AnnotationMessageReveal
+              target={
+                annotationScrollTarget?.sessionId === currentSessionId
+                  ? annotationScrollTarget
+                  : undefined
+              }
             />
-          ) : null}
-          <MessageScrollerViewport
-            ref={handleMessageScrollerViewportRef}
-            aria-label={t('Conversation')}
-            onScroll={(event) => {
-              if (event.target === event.currentTarget) handleMessageScrollerScroll()
-            }}
-            onWheel={(event) => {
-              if (!event.defaultPrevented && !event.ctrlKey && event.deltaY < 0) {
-                transcriptWindow.recordUserScroll()
+            <SearchMessageReveal
+              target={
+                searchFocus?.navigationRevision === navigationRevision &&
+                searchFocus.projectId === currentProjectId &&
+                searchFocus.sessionId === currentSessionId &&
+                (!turnProcesses.has(searchFocus.messageId) ||
+                  isTurnExpanded(turnProcesses.get(searchFocus.messageId)!.promptMessageId)) &&
+                transcriptWindow.entries.some(
+                  ({ item }) => item.type === 'message' && item.message.id === searchFocus.messageId
+                )
+                  ? searchFocus
+                  : undefined
               }
-            }}
-            onTouchMove={(event) => {
-              if (!event.defaultPrevented) transcriptWindow.recordUserScroll()
-            }}
-            onPointerDown={(event) => {
-              if (!event.defaultPrevented && event.target === event.currentTarget) {
-                transcriptWindow.recordUserScroll(true)
-              }
-            }}
-            onPointerUp={transcriptWindow.finishUserScroll}
-            onPointerCancel={transcriptWindow.finishUserScroll}
-            onKeyDown={(event) => {
-              if (
-                event.defaultPrevented ||
-                (event.target instanceof HTMLElement &&
-                  event.target.closest(
-                    'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]'
-                  ))
-              )
-                return
-              if (
-                ['ArrowUp', 'PageUp', 'Home'].includes(event.key) ||
-                (event.key === ' ' && event.shiftKey)
-              ) {
-                transcriptWindow.recordUserScroll()
-              }
-            }}
-          >
-            {/* No wrapper div: message-scroller only measures/anchors Content's direct children. */}
-            <MessageScrollerContent
-              ref={messageScrollerContentRef}
-              className={cn(
-                'mx-auto w-full max-w-4xl gap-0 px-4 pb-[56px]',
-                // Find and history navigation need final row heights. History remains
-                // bounded by the transcript window; the following tail still defers layout.
-                (windowFindOpen || !transcriptWindow.isFollowingEnd) &&
-                  '[&>[data-message-id]]:[content-visibility:visible]'
-              )}
-            >
-              {historyLoadFailedSessionId && historyLoadFailedSessionId === currentSessionId ? (
-                <MessageScrollerItem
-                  messageId={`history-error-${currentSessionId}`}
-                  className="min-w-0"
-                >
-                  <ErrorNotice
-                    description={t('Could not load conversation history.')}
-                    primaryButton={{ label: t('Retry'), onClick: () => void ensureFullHistory() }}
-                  />
-                </MessageScrollerItem>
-              ) : null}
-              {activeSession?.historyPage ? (
-                <MessageScrollerItem
-                  messageId={`history-load-${activeSession.id}`}
-                  className="min-w-0"
-                >
-                  <SessionHistoryLoadButton
-                    onRequestEarlier={() => {
-                      requestedEarlierPage.current = {
-                        scopeId: currentPresentationScopeId,
-                        page: activeSession.historyPage
-                      }
-                    }}
-                    viewport={messageScrollerViewport}
-                    key={currentPresentationScopeId}
-                    session={activeSession}
-                  />
-                </MessageScrollerItem>
-              ) : null}
-              {reviewLoadError ? (
-                <MessageScrollerItem
-                  messageId={`review-load-error-${currentSessionId ?? 'unknown'}`}
-                  className="min-w-0"
-                >
-                  <ErrorNotice
-                    role="alert"
-                    className="mx-4 mb-2 w-auto md:mx-6"
-                    description={t('Could not load review history.')}
-                    primaryButton={{
-                      label: t('Retry'),
-                      onClick: () => {
-                        if (currentSessionId)
-                          void loadReviewsForSession(currentSessionId, currentProjectId)
-                      }
-                    }}
-                  />
-                </MessageScrollerItem>
-              ) : null}
-              {jobHydration.error ? (
-                <MessageScrollerItem
-                  messageId={`job-load-error-${currentSessionId ?? 'unknown'}`}
-                  className="min-w-0"
-                >
-                  <ErrorNotice
-                    role="alert"
-                    className="mx-4 mb-2 w-auto md:mx-6"
-                    description={t('Unable to load remote jobs.')}
-                    primaryButton={{ label: t('Retry'), onClick: jobHydration.retry }}
-                  />
-                </MessageScrollerItem>
-              ) : null}
-              <VisibleMessageSnapshotCommit
-                scopeId={currentPresentationScopeId}
-                messageIdsKey={visibleMessageIdsKey}
-                onCommit={handleVisibleMessageSnapshotCommit}
+              viewport={messageScrollerViewport}
+              onRevealed={handleMessageScrollerScroll}
+            />
+            <WorkspaceRunMarks
+              key={currentPresentationScopeId}
+              items={presentedConversationItems}
+              viewport={messageScrollerViewport}
+              onRevealMessage={presentationBarrierIndex >= 0 ? undefined : revealTranscriptItem}
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 top-0 z-10 h-6 bg-gradient-to-b from-bg-10 to-bg-10/0"
+            />
+            {showEmptyConversationBanner ? (
+              <EmptyConversationBanner
+                onStartResearch={onStartResearch}
+                researchTitle={researchTitle}
+                sessionImport={sessionImport}
               />
-              {/* Messages and tool activities share one sorted transcript timeline. */}
-              {transcriptEntries.map(({ item, itemIndex, processHeader }, entryIndex) => {
-                const process = turnProcesses.get(item.id)
-                const expanded = process ? isTurnExpanded(process.promptMessageId) : false
-                const disclosure =
-                  processHeader && process ? (
-                    <MessageScrollerItem
-                      key={`process-${process.promptMessageId}`}
-                      messageId={expanded ? `process-${process.promptMessageId}` : item.id}
-                      className="min-w-0"
-                    >
-                      <div className="mx-4 border-b border-border-200 py-2 md:mx-6">
-                        <button
-                          type="button"
-                          aria-expanded={expanded}
-                          onClick={() => setTurnExpanded(process.promptMessageId, !expanded)}
-                          className="inline-flex items-center gap-2 rounded-sm py-1 text-sm text-text-300 hover:text-text-100 focus-visible:keyboard-focus"
-                        >
-                          <ChevronRight
-                            aria-hidden="true"
-                            className={cn(
-                              'size-4 transition-transform motion-reduce:transition-none',
-                              expanded && 'rotate-90'
-                            )}
-                          />
-                          {t('{{count}} previous messages', {
-                            count: process.messageCount,
-                            defaultValue_one: '{{count}} previous message'
-                          })}
-                          {process.outcome === 'failed' ? (
-                            <span className="text-status-failure-foreground dark:text-status-failure-dark-foreground">
-                              {t('Failed')}
-                            </span>
-                          ) : null}
-                        </button>
-                      </div>
-                    </MessageScrollerItem>
-                  ) : null
-                if (processHeader) return disclosure
-                // Later text messages and their config-change dividers stay behind the
-                // presentation barrier. Tool, activity, and other non-message rows render
-                // in real time so their running state stays visible while the reply paces
-                // above them.
-                if (
-                  presentationBarrierIndex >= 0 &&
-                  itemIndex > presentationBarrierIndex &&
-                  hidesBehindPresentationBarrier(item)
-                ) {
-                  return null
+            ) : null}
+            <MessageScrollerViewport
+              ref={handleMessageScrollerViewportRef}
+              aria-label={t('Conversation')}
+              onScroll={(event) => {
+                if (event.target === event.currentTarget) handleMessageScrollerScroll()
+              }}
+              onWheel={(event) => {
+                if (!event.defaultPrevented && !event.ctrlKey) {
+                  clearFindRefreshScrollLock()
+                  if (event.deltaY < 0) transcriptWindow.recordUserScroll()
                 }
+              }}
+              onTouchMove={(event) => {
+                if (!event.defaultPrevented) {
+                  clearFindRefreshScrollLock()
+                  transcriptWindow.recordUserScroll()
+                }
+              }}
+              onPointerDown={(event) => {
+                if (!event.defaultPrevented && event.target === event.currentTarget) {
+                  clearFindRefreshScrollLock()
+                  transcriptWindow.recordUserScroll(true)
+                }
+              }}
+              onPointerUp={transcriptWindow.finishUserScroll}
+              onPointerCancel={transcriptWindow.finishUserScroll}
+              onKeyDown={(event) => {
+                if (
+                  event.defaultPrevented ||
+                  (event.target instanceof HTMLElement &&
+                    event.target.closest(
+                      'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]'
+                    ))
+                )
+                  return
+                if (
+                  ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(
+                    event.key
+                  ) ||
+                  event.key === ' '
+                ) {
+                  clearFindRefreshScrollLock()
+                }
+                if (
+                  ['ArrowUp', 'PageUp', 'Home'].includes(event.key) ||
+                  (event.key === ' ' && event.shiftKey)
+                ) {
+                  transcriptWindow.recordUserScroll()
+                }
+              }}
+            >
+              {/* No wrapper div: message-scroller only measures/anchors Content's direct children. */}
+              <MessageScrollerContent
+                ref={messageScrollerContentRef}
+                className={cn(
+                  'mx-auto w-full max-w-4xl gap-0 px-4 pb-[56px]',
+                  // Find and history navigation need final row heights. History remains
+                  // bounded by the transcript window; the following tail still defers layout.
+                  (windowFindOpen || !transcriptWindow.isFollowingEnd) &&
+                    '[&>[data-message-id]]:[content-visibility:visible]'
+                )}
+              >
+                {historyLoadFailedSessionId && historyLoadFailedSessionId === currentSessionId ? (
+                  <MessageScrollerItem
+                    messageId={`history-error-${currentSessionId}`}
+                    className="min-w-0"
+                  >
+                    <ErrorNotice
+                      description={t('Could not load conversation history.')}
+                      primaryButton={{ label: t('Retry'), onClick: () => void ensureFullHistory() }}
+                    />
+                  </MessageScrollerItem>
+                ) : null}
+                {activeSession?.historyPage ? (
+                  <MessageScrollerItem
+                    messageId={`history-load-${activeSession.id}`}
+                    className="min-w-0"
+                  >
+                    <SessionHistoryLoadButton
+                      onRequestEarlier={() => {
+                        requestedEarlierPage.current = {
+                          scopeId: currentPresentationScopeId,
+                          page: activeSession.historyPage
+                        }
+                      }}
+                      viewport={messageScrollerViewport}
+                      key={currentPresentationScopeId}
+                      session={activeSession}
+                    />
+                  </MessageScrollerItem>
+                ) : null}
+                {reviewLoadError ? (
+                  <MessageScrollerItem
+                    messageId={`review-load-error-${currentSessionId ?? 'unknown'}`}
+                    className="min-w-0"
+                  >
+                    <ErrorNotice
+                      role="alert"
+                      className="mx-4 mb-2 w-auto md:mx-6"
+                      description={t('Could not load review history.')}
+                      primaryButton={{
+                        label: t('Retry'),
+                        onClick: () => {
+                          if (currentSessionId)
+                            void loadReviewsForSession(currentSessionId, currentProjectId)
+                        }
+                      }}
+                    />
+                  </MessageScrollerItem>
+                ) : null}
+                {jobHydration.error ? (
+                  <MessageScrollerItem
+                    messageId={`job-load-error-${currentSessionId ?? 'unknown'}`}
+                    className="min-w-0"
+                  >
+                    <ErrorNotice
+                      role="alert"
+                      className="mx-4 mb-2 w-auto md:mx-6"
+                      description={t('Unable to load remote jobs.')}
+                      primaryButton={{ label: t('Retry'), onClick: jobHydration.retry }}
+                    />
+                  </MessageScrollerItem>
+                ) : null}
+                <VisibleMessageSnapshotCommit
+                  scopeId={currentPresentationScopeId}
+                  messageIdsKey={visibleMessageIdsKey}
+                  onCommit={handleVisibleMessageSnapshotCommit}
+                />
+                {/* Messages and tool activities share one sorted transcript timeline. */}
+                {transcriptEntries.map(({ item, itemIndex, processHeader }, entryIndex) => {
+                  const process = turnProcesses.get(item.id)
+                  const expanded = process ? isTurnExpanded(process.promptMessageId) : false
+                  const disclosure =
+                    processHeader && process ? (
+                      <MessageScrollerItem
+                        key={`process-${process.promptMessageId}`}
+                        messageId={expanded ? `process-${process.promptMessageId}` : item.id}
+                        className="min-w-0"
+                      >
+                        <div className="mx-4 border-b border-border-200 py-2 md:mx-6">
+                          <button
+                            type="button"
+                            aria-expanded={expanded}
+                            onClick={() => setTurnExpanded(process.promptMessageId, !expanded)}
+                            className="inline-flex items-center gap-2 rounded-sm py-1 text-sm text-text-300 hover:text-text-100 focus-visible:keyboard-focus"
+                          >
+                            <ChevronRight
+                              aria-hidden="true"
+                              className={cn(
+                                'size-4 transition-transform motion-reduce:transition-none',
+                                expanded && 'rotate-90'
+                              )}
+                            />
+                            {t('{{count}} previous messages', {
+                              count: process.messageCount,
+                              defaultValue_one: '{{count}} previous message'
+                            })}
+                            {process.outcome === 'failed' ? (
+                              <span className="text-status-failure-foreground dark:text-status-failure-dark-foreground">
+                                {t('Failed')}
+                              </span>
+                            ) : null}
+                          </button>
+                        </div>
+                      </MessageScrollerItem>
+                    ) : null
+                  if (processHeader) return disclosure
+                  // Later text messages and their config-change dividers stay behind the
+                  // presentation barrier. Tool, activity, and other non-message rows render
+                  // in real time so their running state stays visible while the reply paces
+                  // above them.
+                  if (
+                    presentationBarrierIndex >= 0 &&
+                    itemIndex > presentationBarrierIndex &&
+                    hidesBehindPresentationBarrier(item)
+                  ) {
+                    return null
+                  }
 
-                if (item.type === 'message') {
-                  const artifacts = artifactsForMessage(item.message)
-                  // Jobs pre-assigned to this slot: each job appears in exactly one slot.
-                  const jobsBeforeMessage = jobSlotsByItemIndex.get(itemIndex) ?? []
-                  const messageNode = conversationMessageById.get(item.message.id)
-                  const runtimeSegment = messageNode?.runtimeSegmentId
-                    ? runtimeSegmentById.get(messageNode.runtimeSegmentId)
-                    : undefined
-                  // Legacy sessions synthesize this segment with a fallback framework. Keep only
-                  // the session-level values that were actually persisted.
-                  const synthesizedLegacyRuntime =
-                    runtimeSegment?.id === `runtime-segment-${activeSession?.id}` &&
-                    !activeSession?.agentFrameworkId
-                  const runtimeIdentity = synthesizedLegacyRuntime
-                    ? legacyRuntimeIdentity
-                    : runtimeSegment
-                  const isHumanUser = isHumanUserMessage(item.message)
-                  const revisionRootMessageId = isHumanUser
-                    ? messageNode?.revisionRootMessageId
-                    : undefined
-                  const revisions = revisionRootMessageId
-                    ? (revisionsByRootMessageId.get(revisionRootMessageId) ?? [])
-                    : []
-                  const revisionIndex = revisions.findIndex(
-                    (message) => message.id === item.message.id
-                  )
-                  const activateRevision = (index: number): (() => void) | undefined => {
-                    if (packageLocked) return undefined
-                    const revision = revisions[index]
-                    return revision && activeSession
-                      ? () =>
-                          useSessionStore
-                            .getState()
-                            .activateMessageBranch(activeSession.id, revision.introducedOnBranchId)
+                  if (item.type === 'message') {
+                    const artifacts = artifactsForMessage(item.message)
+                    // Jobs pre-assigned to this slot: each job appears in exactly one slot.
+                    const jobsBeforeMessage = jobSlotsByItemIndex.get(itemIndex) ?? []
+                    const messageNode = conversationMessageById.get(item.message.id)
+                    const runtimeSegment = messageNode?.runtimeSegmentId
+                      ? runtimeSegmentById.get(messageNode.runtimeSegmentId)
                       : undefined
-                  }
-                  const messageItemProps: EditableWorkspaceMessageItemProps = {
-                    message: item.message,
-                    contentPaddingClassName: transcriptEntries[entryIndex - 1]?.processHeader
-                      ? 'pt-2'
-                      : undefined,
-                    projectId: currentProjectId,
-                    workspaceCwd: activeSession?.cwd,
-                    notebookReference,
-                    isPackageSession: Boolean(activeSession?.packageOrigin),
-                    deletedDiscussionSourceId: activeSession?.deletedDiscussionSourceId,
-                    onPreviewArtifact,
-                    onPreviewArtifactModal,
-                    onPreviewUploadAttachment,
-                    onOpenSkillMention,
-                    onOpenLibraryMention,
-                    onPreviewMentionArtifact,
-                    onSendEditedMessage,
-                    onEditAnnotationTargetChange: isHumanUser
-                      ? handleEditAnnotationTargetChange
-                      : undefined,
-                    annotationPort: annotationPortFor(
-                      annotationsByMessageId.get(item.message.id) ?? EMPTY_TEXT_ANNOTATIONS
-                    ),
-                    canBranchInNewSession,
-                    onBranchInNewSession,
-                    turnStartedAt: item.message.responseToMessageId
-                      ? transcriptMessageById.get(item.message.responseToMessageId)?.createdAt
-                      : undefined,
-                    runtimeIdentity,
-                    showAssistantFooter: item.message.role !== 'agent',
-                    showUserInterruption: !showTurnOutcomes,
-                    subsequentTurns: subsequentTurnCountByMessageId.get(item.message.id) ?? 0,
-                    revisionNavigation:
-                      revisionIndex >= 0 && revisions.length > 1
-                        ? {
-                            index: revisionIndex,
-                            total: revisions.length,
-                            disabledReason: revisionNavigationDisabledReason,
-                            onPrevious: activateRevision(revisionIndex - 1),
-                            onNext: activateRevision(revisionIndex + 1)
-                          }
+                    // Legacy sessions synthesize this segment with a fallback framework. Keep only
+                    // the session-level values that were actually persisted.
+                    const synthesizedLegacyRuntime =
+                      runtimeSegment?.id === `runtime-segment-${activeSession?.id}` &&
+                      !activeSession?.agentFrameworkId
+                    const runtimeIdentity = synthesizedLegacyRuntime
+                      ? legacyRuntimeIdentity
+                      : runtimeSegment
+                    const isHumanUser = isHumanUserMessage(item.message)
+                    const isPendingSend = item.message.id === optimisticMessage?.id
+                    const revisionRootMessageId = isHumanUser
+                      ? messageNode?.revisionRootMessageId
+                      : undefined
+                    const revisions = revisionRootMessageId
+                      ? (revisionsByRootMessageId.get(revisionRootMessageId) ?? [])
+                      : []
+                    const revisionIndex = revisions.findIndex(
+                      (message) => message.id === item.message.id
+                    )
+                    const activateRevision = (index: number): (() => void) | undefined => {
+                      if (packageLocked) return undefined
+                      const revision = revisions[index]
+                      return revision && activeSession
+                        ? () =>
+                            useSessionStore
+                              .getState()
+                              .activateMessageBranch(
+                                activeSession.id,
+                                revision.introducedOnBranchId
+                              )
+                        : undefined
+                    }
+                    const messageItemProps: EditableWorkspaceMessageItemProps = {
+                      message: item.message,
+                      ...(isPendingSend ? { sending: true, showUserActions: false } : {}),
+                      contentPaddingClassName: transcriptEntries[entryIndex - 1]?.processHeader
+                        ? 'pt-2'
                         : undefined,
-                    artifacts,
-                    fileReferences:
-                      fileReferencesByMessage.get(item.message.id) ?? EMPTY_FILE_REFERENCES,
-                    reviewerCorrectionState: (() => {
-                      const response = responseByPromptMessageId.get(item.message.id)
-                      if (response?.status === 'complete') return 'completed'
-                      if (response?.status === 'error') return 'failed'
+                      projectId: currentProjectId,
+                      workspaceCwd: activeSession?.cwd,
+                      notebookReference,
+                      isPackageSession: Boolean(activeSession?.packageOrigin),
+                      deletedDiscussionSourceId: activeSession?.deletedDiscussionSourceId,
+                      onPreviewArtifact,
+                      onPreviewArtifactModal,
+                      onPreviewUploadAttachment,
+                      onOpenSkillMention,
+                      onOpenLibraryMention,
+                      onPreviewMentionArtifact,
+                      onSendEditedMessage,
+                      onEditAnnotationTargetChange: isHumanUser
+                        ? handleEditAnnotationTargetChange
+                        : undefined,
+                      annotationPort: annotationPortFor(
+                        annotationsByMessageId.get(item.message.id) ?? EMPTY_TEXT_ANNOTATIONS
+                      ),
+                      canBranchInNewSession,
+                      onBranchInNewSession,
+                      turnStartedAt: item.message.responseToMessageId
+                        ? transcriptMessageById.get(item.message.responseToMessageId)?.createdAt
+                        : undefined,
+                      runtimeIdentity,
+                      showAssistantFooter: item.message.role !== 'agent',
+                      showUserInterruption: !showTurnOutcomes,
+                      subsequentTurns: subsequentTurnCountByMessageId.get(item.message.id) ?? 0,
+                      revisionNavigation:
+                        revisionIndex >= 0 && revisions.length > 1
+                          ? {
+                              index: revisionIndex,
+                              total: revisions.length,
+                              disabledReason: revisionNavigationDisabledReason,
+                              onPrevious: activateRevision(revisionIndex - 1),
+                              onNext: activateRevision(revisionIndex + 1)
+                            }
+                          : undefined,
+                      artifacts,
+                      fileReferences:
+                        fileReferencesByMessage.get(item.message.id) ?? EMPTY_FILE_REFERENCES,
+                      reviewerCorrectionState: (() => {
+                        const response = responseByPromptMessageId.get(item.message.id)
+                        if (response?.status === 'complete') return 'completed'
+                        if (response?.status === 'error') return 'failed'
 
-                      const runIsActive =
-                        activeSession?.activeRun?.promptMessageId === item.message.id &&
-                        activeSession.status !== 'idle' &&
-                        activeSession.status !== 'error'
-                      if (runIsActive) return response ? 'responding' : 'waiting'
-                      return 'failed'
-                    })(),
-                    disableScrollAnchor: windowFindOpen,
-                    skipScrollAnchorOnMount
-                  }
-                  if (item.message.role === 'agent') {
-                    const nextConversationItem = conversationItems[itemIndex + 1]
-                    // Completed activity rows remain visible too. Any following activity row means
-                    // this message is not replacing the trailing loading row and needs no reserve.
-                    const hasFollowingActivityRow =
-                      nextConversationItem?.type === 'activity' ||
-                      nextConversationItem?.type === 'activity-group'
-                    messageItemProps.onPresentationChange = handleMessagePresentationChange
-                    messageItemProps.presentationSourceOpen =
-                      itemIndex === conversationItems.length - 1
-                    messageItemProps.presentationAnimateOnMount =
-                      presentationScopeRemainedVisible &&
-                      !visibleMessageSnapshot.messageIds.has(item.message.id)
-                    messageItemProps.reserveLoadingRowHeight =
-                      !hasFollowingActivityRow &&
-                      !isResumingSession &&
-                      agentLoadingPhase === 'hidden'
+                        const runIsActive =
+                          activeSession?.activeRun?.promptMessageId === item.message.id &&
+                          activeSession.status !== 'idle' &&
+                          activeSession.status !== 'error'
+                        if (runIsActive) return response ? 'responding' : 'waiting'
+                        return 'failed'
+                      })(),
+                      disableScrollAnchor: windowFindOpen,
+                      skipScrollAnchorOnMount
+                    }
+                    if (item.message.role === 'agent') {
+                      const nextConversationItem = conversationItems[itemIndex + 1]
+                      // Completed activity rows remain visible too. Any following activity row means
+                      // this message is not replacing the trailing loading row and needs no reserve.
+                      const hasFollowingActivityRow =
+                        nextConversationItem?.type === 'activity' ||
+                        nextConversationItem?.type === 'activity-group'
+                      messageItemProps.onPresentationChange = handleMessagePresentationChange
+                      messageItemProps.presentationSourceOpen =
+                        itemIndex === conversationItems.length - 1
+                      messageItemProps.presentationAnimateOnMount =
+                        presentationScopeRemainedVisible &&
+                        !visibleMessageSnapshot.messageIds.has(item.message.id)
+                      messageItemProps.reserveLoadingRowHeight =
+                        !hasFollowingActivityRow &&
+                        !isResumingSession &&
+                        agentLoadingPhase === 'hidden'
+                    }
+
+                    return (
+                      <Fragment key={item.id}>
+                        {/* Unbound completed jobs that belong chronologically before this message */}
+                        {jobsBeforeMessage.map((job) => (
+                          <MessageScrollerItem
+                            key={`completed-job-${job.job_id}`}
+                            messageId={`completed-job-${job.job_id}`}
+                            className="min-w-0"
+                          >
+                            <div className="px-4 py-1 md:px-6">
+                              <div className="mx-auto w-full max-w-4xl">
+                                <CompletedJobCard job={job} onOpen={handleOpenJobDetail} />
+                              </div>
+                            </div>
+                          </MessageScrollerItem>
+                        ))}
+                        {/* #1124: the composite key remounts the message row when the presentation
+                          scope changes; the surrounding fragment keeps sibling rows stable. */}
+                        {isHumanUser ? (
+                          <EditableWorkspaceMessageItem
+                            key={JSON.stringify([currentPresentationScopeId, item.id])}
+                            {...messageItemProps}
+                          />
+                        ) : (
+                          <WorkspaceMessageItem
+                            key={JSON.stringify([currentPresentationScopeId, item.id])}
+                            {...messageItemProps}
+                            canEditMessage={false}
+                          />
+                        )}
+                        {currentSessionId &&
+                        item.message.role === 'agent' &&
+                        !assistantFooterMessageIds.has(item.message.id) &&
+                        !presentingMessageIds.has(item.message.id) ? (
+                          <WorkspaceMessageReview
+                            projectId={currentProjectId}
+                            sessionId={currentSessionId}
+                            turnMessageId={item.message.id}
+                            activeBranchMessageIds={activeBranchMessageIds}
+                            onGoToTranscript={handleGoToTranscript}
+                            onRerun={handleRerunReview}
+                          />
+                        ) : null}
+                        {forkDivider(item.id)}
+                      </Fragment>
+                    )
                   }
 
-                  return (
-                    <Fragment key={item.id}>
-                      {/* Unbound completed jobs that belong chronologically before this message */}
-                      {jobsBeforeMessage.map((job) => (
+                  if (item.type === 'turn-completion') {
+                    const promptMessage = item.message.responseToMessageId
+                      ? transcriptMessageById.get(item.message.responseToMessageId)
+                      : undefined
+                    const messageNode = conversationMessageById.get(item.message.id)
+                    const runtimeSegment = messageNode?.runtimeSegmentId
+                      ? runtimeSegmentById.get(messageNode.runtimeSegmentId)
+                      : undefined
+                    const synthesizedLegacyRuntime =
+                      runtimeSegment?.id === `runtime-segment-${activeSession?.id}` &&
+                      !activeSession?.agentFrameworkId
+                    const runtimeIdentity = synthesizedLegacyRuntime
+                      ? legacyRuntimeIdentity
+                      : runtimeSegment
+
+                    return presentingMessageIds.has(item.message.id) ? null : (
+                      <Fragment key={item.id}>
                         <MessageScrollerItem
-                          key={`completed-job-${job.job_id}`}
-                          messageId={`completed-job-${job.job_id}`}
+                          messageId={item.id}
                           className="min-w-0"
+                          disableContainment
                         >
-                          <div className="px-4 py-1 md:px-6">
-                            <div className="mx-auto w-full max-w-4xl">
-                              <CompletedJobCard job={job} onOpen={handleOpenJobDetail} />
+                          {/* Match the loading row's 60px minimum so completion cannot pull
+                            bottom-follow back after the final text has appeared. */}
+                          <div className="min-h-[60px] px-4 pb-1 md:px-6">
+                            <div className="mx-auto w-full max-w-[56rem]">
+                              {item.message.responseToMessageId && (
+                                <ScheduleMessageCards promptId={item.message.responseToMessageId} />
+                              )}
+                              <WorkspaceAssistantTurnCompletion
+                                message={item.message}
+                                // Only Main conversation opts into explicit turn authority; legacy
+                                // and isolated Subagent footers retain their Message lifecycle.
+                                turnOutcome={
+                                  showTurnOutcomes ? promptMessage?.turnOutcome : undefined
+                                }
+                                turnStartedAt={promptMessage?.createdAt}
+                                runtimeIdentity={runtimeIdentity}
+                                canBranchInNewSession={canBranchInNewSession}
+                                onBranchInNewSession={onBranchInNewSession}
+                              />
+                              {(item.id === latestScheduleFooterId ||
+                                promptMessage?.attribution?.feature === 'schedule') && (
+                                <SessionScheduleBanner
+                                  promptId={item.message.responseToMessageId}
+                                  latest={item.id === latestScheduleFooterId}
+                                />
+                              )}
                             </div>
                           </div>
                         </MessageScrollerItem>
-                      ))}
-                      {/* #1124: the composite key remounts the message row when the presentation
-                          scope changes; the surrounding fragment keeps sibling rows stable. */}
-                      {isHumanUser ? (
-                        <EditableWorkspaceMessageItem
-                          key={JSON.stringify([currentPresentationScopeId, item.id])}
-                          {...messageItemProps}
-                        />
-                      ) : (
-                        <WorkspaceMessageItem
-                          key={JSON.stringify([currentPresentationScopeId, item.id])}
-                          {...messageItemProps}
-                          canEditMessage={false}
-                        />
-                      )}
-                      {currentSessionId &&
-                      item.message.role === 'agent' &&
-                      !assistantFooterMessageIds.has(item.message.id) &&
-                      !presentingMessageIds.has(item.message.id) ? (
-                        <WorkspaceMessageReview
-                          projectId={currentProjectId}
-                          sessionId={currentSessionId}
-                          turnMessageId={item.message.id}
-                          activeBranchMessageIds={activeBranchMessageIds}
-                          onGoToTranscript={handleGoToTranscript}
-                          onRerun={handleRerunReview}
-                        />
-                      ) : null}
-                      {forkDivider(item.id)}
-                    </Fragment>
-                  )
-                }
+                        {currentSessionId ? (
+                          <WorkspaceMessageReview
+                            projectId={currentProjectId}
+                            sessionId={currentSessionId}
+                            turnMessageId={item.message.id}
+                            activeBranchMessageIds={activeBranchMessageIds}
+                            onGoToTranscript={handleGoToTranscript}
+                            onRerun={handleRerunReview}
+                          />
+                        ) : null}
+                        {forkDivider(item.id)}
+                      </Fragment>
+                    )
+                  }
 
-                if (item.type === 'turn-completion') {
-                  const promptMessage = item.message.responseToMessageId
-                    ? transcriptMessageById.get(item.message.responseToMessageId)
-                    : undefined
-                  const messageNode = conversationMessageById.get(item.message.id)
-                  const runtimeSegment = messageNode?.runtimeSegmentId
-                    ? runtimeSegmentById.get(messageNode.runtimeSegmentId)
-                    : undefined
-                  const synthesizedLegacyRuntime =
-                    runtimeSegment?.id === `runtime-segment-${activeSession?.id}` &&
-                    !activeSession?.agentFrameworkId
-                  const runtimeIdentity = synthesizedLegacyRuntime
-                    ? legacyRuntimeIdentity
-                    : runtimeSegment
+                  if (item.type === 'permission-denial') {
+                    return (
+                      <MessageScrollerItem key={item.id} messageId={item.id} className="min-w-0">
+                        <div className="px-4 pb-1 pt-2 md:px-6">
+                          <p className="mx-auto w-full max-w-[56rem] text-sm text-text-300">
+                            {t('Permission was denied. The blocked actions were not performed.')}
+                          </p>
+                        </div>
+                      </MessageScrollerItem>
+                    )
+                  }
 
-                  return presentingMessageIds.has(item.message.id) ? null : (
-                    <Fragment key={item.id}>
-                      <MessageScrollerItem
-                        messageId={item.id}
-                        className="min-w-0"
-                        disableContainment
-                      >
-                        {/* Match the loading row's 60px minimum so completion cannot pull
-                            bottom-follow back after the final text has appeared. */}
-                        <div className="min-h-[60px] px-4 pb-1 md:px-6">
+                  if (item.type === 'turn-outcome') {
+                    // Main-panel notices are opt-in; isolated Subagent transcripts keep their own
+                    // Attempt status and error presentation.
+                    if (!turnOutcomeActions) return null
+                    return (
+                      <MessageScrollerItem key={item.id} messageId={item.id} className="min-w-0">
+                        <div className="px-4 pb-1 md:px-6">
                           <div className="mx-auto w-full max-w-[56rem]">
-                            {item.message.responseToMessageId && (
-                              <ScheduleMessageCards promptId={item.message.responseToMessageId} />
-                            )}
-                            <WorkspaceAssistantTurnCompletion
-                              message={item.message}
-                              // Only Main conversation opts into explicit turn authority; legacy
-                              // and isolated Subagent footers retain their Message lifecycle.
-                              turnOutcome={
-                                showTurnOutcomes ? promptMessage?.turnOutcome : undefined
-                              }
-                              turnStartedAt={promptMessage?.createdAt}
-                              runtimeIdentity={runtimeIdentity}
-                              canBranchInNewSession={canBranchInNewSession}
-                              onBranchInNewSession={onBranchInNewSession}
+                            <HistoricalTurnOutcome
+                              promptMessageId={item.promptMessageId}
+                              outcome={item.outcome}
+                              actions={turnOutcomeActions}
                             />
-                            {(item.id === latestScheduleFooterId ||
-                              promptMessage?.attribution?.feature === 'schedule') && (
-                              <SessionScheduleBanner
-                                promptId={item.message.responseToMessageId}
-                                latest={item.id === latestScheduleFooterId}
-                              />
-                            )}
                           </div>
                         </div>
                       </MessageScrollerItem>
-                      {currentSessionId ? (
-                        <WorkspaceMessageReview
-                          projectId={currentProjectId}
-                          sessionId={currentSessionId}
-                          turnMessageId={item.message.id}
-                          activeBranchMessageIds={activeBranchMessageIds}
-                          onGoToTranscript={handleGoToTranscript}
-                          onRerun={handleRerunReview}
-                        />
-                      ) : null}
-                      {forkDivider(item.id)}
-                    </Fragment>
-                  )
-                }
-
-                if (item.type === 'permission-denial') {
-                  return (
-                    <MessageScrollerItem key={item.id} messageId={item.id} className="min-w-0">
-                      <div className="px-4 pb-1 pt-2 md:px-6">
-                        <p className="mx-auto w-full max-w-[56rem] text-sm text-text-300">
-                          {t('Permission was denied. The blocked actions were not performed.')}
-                        </p>
-                      </div>
-                    </MessageScrollerItem>
-                  )
-                }
-
-                if (item.type === 'turn-outcome') {
-                  // Main-panel notices are opt-in; isolated Subagent transcripts keep their own
-                  // Attempt status and error presentation.
-                  if (!turnOutcomeActions) return null
-                  return (
-                    <MessageScrollerItem key={item.id} messageId={item.id} className="min-w-0">
-                      <div className="px-4 pb-1 md:px-6">
-                        <div className="mx-auto w-full max-w-[56rem]">
-                          <HistoricalTurnOutcome
-                            promptMessageId={item.promptMessageId}
-                            outcome={item.outcome}
-                            actions={turnOutcomeActions}
-                          />
-                        </div>
-                      </div>
-                    </MessageScrollerItem>
-                  )
-                }
-
-                if (item.type === 'subagent-message') {
-                  return (
-                    <MessageScrollerItem key={item.id} messageId={item.id} className="min-w-0">
-                      <div className="px-4 pb-1 pt-3 md:px-6">
-                        <div className="mx-auto w-full max-w-[56rem]">
-                          <WorkspaceSubagentMessageRow
-                            message={item.message}
-                            revealRequest={
-                              sessionItemRevealRequest?.itemType === 'subagent-message' &&
-                              sessionItemRevealRequest.itemId === item.message.messageId
-                                ? sessionItemRevealRequest
-                                : undefined
-                            }
-                            annotationPort={annotationPortFor(activeTextAnnotations)}
-                            onOpenSource={() => {
-                              if (!currentSessionId) return
-                              usePreviewWorkbenchStore
-                                .getState()
-                                .upsertAndActivateItem(
-                                  createSessionSubagentsPreviewItem(
-                                    currentSessionId,
-                                    currentProjectId,
-                                    item.message.sourceFrameId
-                                  )
-                                )
-                            }}
-                          />
-                        </div>
-                      </div>
-                    </MessageScrollerItem>
-                  )
-                }
-
-                if (item.type === 'handoff') {
-                  return (
-                    <MessageScrollerItem key={item.id} messageId={item.id} className="min-w-0">
-                      <div className="px-4 pb-1 pt-3 md:px-6">
-                        <div className="mx-auto w-full max-w-[56rem]">
-                          <HandoffLifecycleStatus
-                            handoff={item}
-                            onRetry={
-                              item.phase === 'failed' && onRetryHandoff
-                                ? async () =>
-                                    onRetryHandoff({
-                                      sessionId: item.sessionId,
-                                      originatingTurnId: item.originatingTurnId
-                                    })
-                                : undefined
-                            }
-                          />
-                        </div>
-                      </div>
-                    </MessageScrollerItem>
-                  )
-                }
-
-                if (item.type === 'plan-activity') {
-                  return (
-                    <WorkspacePlanActivityRecord
-                      key={item.id}
-                      activity={item.activity}
-                      hasDurablePlanAuthority={item.activity.id === durablePlanOwnerActivityId}
-                      revealRequest={
-                        sessionItemRevealRequest?.itemType === 'plan' &&
-                        sessionItemRevealRequest.itemId === item.activity.id
-                          ? sessionItemRevealRequest
-                          : undefined
-                      }
-                      annotationPort={annotationPortFor(activeTextAnnotations)}
-                    />
-                  )
-                }
-
-                if (item.type === 'compaction-activity') {
-                  return (
-                    <WorkspaceContextCompactionActivityRow key={item.id} activity={item.activity} />
-                  )
-                }
-
-                if (item.type === 'session-config-change') {
-                  return (
-                    <WorkspaceSessionConfigChangeRow
-                      key={item.id}
-                      id={item.id}
-                      agentTarget={item.agentTarget}
-                    />
-                  )
-                }
-
-                if (item.type === 'activity') {
-                  if (!item.activity.elicitation) return null
-                  const elicitationRequest =
-                    pendingElicitations.find(
-                      (request) => request.toolCallId === item.activity.id
-                    ) ??
-                    (activeSession && item.activity.elicitation.durable
-                      ? {
-                          requestId: item.activity.elicitation.durable.requestId,
-                          sessionId: activeSession.id,
-                          toolCallId: item.activity.id,
-                          message: item.activity.elicitation.message,
-                          fields: item.activity.elicitation.fields,
-                          durable: item.activity.elicitation.durable
-                        }
-                      : undefined)
-                  return (
-                    <MessageScrollerItem key={item.id} messageId={item.id} className="min-w-0">
-                      <div className="px-4 pb-1 pt-3 md:px-6">
-                        <div className="mx-auto w-full max-w-4xl">
-                          <WorkspaceElicitationCard
-                            key={elicitationRequest?.requestId ?? item.activity.id}
-                            elicitation={item.activity.elicitation}
-                            request={elicitationRequest}
-                            onReveal={
-                              pendingElicitationControl?.activityId === item.activity.id
-                                ? pendingElicitationControl.onReveal
-                                : undefined
-                            }
-                            variant={
-                              item.activity.elicitation.state === 'pending'
-                                ? 'pending-placeholder'
-                                : 'default'
-                            }
-                            annotationPort={
-                              item.activity.elicitation.durable
-                                ? annotationPortFor(activeTextAnnotations)
-                                : undefined
-                            }
-                            annotationItemId={item.activity.id}
-                            revealRequest={
-                              sessionItemRevealRequest?.itemType === 'elicitation' &&
-                              sessionItemRevealRequest.itemId === item.activity.id
-                                ? sessionItemRevealRequest
-                                : undefined
-                            }
-                          />
-                        </div>
-                      </div>
-                    </MessageScrollerItem>
-                  )
-                }
-
-                return (
-                  <ImageToolPreviewContext.Provider
-                    key={item.id}
-                    value={{
-                      projectId: activeSession?.projectId,
-                      sessionId: activeSession?.id
-                    }}
-                  >
-                    <WorkspaceActivityGroup
-                      allowFolderAccess={Boolean(
-                        activeSession &&
-                        activeSession.contentLoaded !== false &&
-                        !activeSession.packageOrigin
-                      )}
-                      group={item}
-                      isExpanded={windowFindOpen || expandedActivityGroups.has(item.id)}
-                      onToggleGroup={toggleActivityGroup}
-                      expansionOverrides={activityExpansionOverrides}
-                      onToggleRow={toggleActivityRow}
-                      notebookRunRetries={notebookRunRetries}
-                      notebookReference={notebookReference}
-                      notebookRunsById={notebookRunsById}
-                      onNotebookRunNearViewport={handleNotebookRunNearViewport}
-                      permission={activeSession?.runtimeContext?.permission}
-                      jobsByActivityId={jobsByActivityId}
-                      onOpenJobDetail={handleOpenJobDetail}
-                      annotationPort={activityAnnotationPort}
-                      revealRequest={
-                        sessionItemRevealRequest?.itemType === 'tool-activity'
-                          ? sessionItemRevealRequest
-                          : undefined
-                      }
-                    />
-                  </ImageToolPreviewContext.Provider>
-                )
-              })}
-
-              {/* Render any remaining unbound completed jobs after all conversation items */}
-              {transcriptWindow.end === conversationItems.length
-                ? trailingJobs.map((job) => (
-                    <MessageScrollerItem
-                      key={`completed-job-${job.job_id}`}
-                      messageId={`completed-job-${job.job_id}`}
-                      className="min-w-0"
-                    >
-                      <div className="px-4 py-1 md:px-6">
-                        <div className="mx-auto w-full max-w-4xl">
-                          <CompletedJobCard job={job} onOpen={handleOpenJobDetail} />
-                        </div>
-                      </div>
-                    </MessageScrollerItem>
-                  ))
-                : null}
-
-              {optimisticMessage ? (
-                <WorkspaceMessageItem
-                  message={optimisticMessage}
-                  isPackageSession={Boolean(activeSession?.packageOrigin)}
-                  deletedDiscussionSourceId={activeSession?.deletedDiscussionSourceId}
-                  disableScrollAnchor={windowFindOpen}
-                  skipScrollAnchorOnMount={skipScrollAnchorOnMount}
-                  projectId={currentProjectId}
-                  onPreviewArtifact={onPreviewArtifact}
-                  onPreviewArtifactModal={onPreviewArtifactModal}
-                  onPreviewUploadAttachment={onPreviewUploadAttachment}
-                  onOpenSkillMention={onOpenSkillMention}
-                  onOpenLibraryMention={onOpenLibraryMention}
-                  onPreviewMentionArtifact={onPreviewMentionArtifact}
-                  showUserActions={false}
-                  sending
-                />
-              ) : null}
-
-              {presentationBarrierIndex < 0 ? trailingContent : null}
-
-              {transcriptWindow.end === conversationItems.length &&
-              isResumingSession &&
-              activeSession ? (
-                <WorkspaceAgentLoadingRow
-                  sessionId={activeSession.id}
-                  phase="resuming"
-                  visiblePermissionPending={visiblePermissionPending}
-                />
-              ) : transcriptWindow.end === conversationItems.length &&
-                agentLoadingPhase !== 'hidden' &&
-                activeSession ? (
-                <WorkspaceAgentLoadingRow
-                  sessionId={activeSession.id}
-                  phase={agentLoadingPhase}
-                  agentStatus={activeSession.agentStatus}
-                  visiblePermissionPending={
-                    visiblePermissionPending || activeSession.status === 'waiting-plan-approval'
+                    )
                   }
-                />
-              ) : null}
-            </MessageScrollerContent>
-          </MessageScrollerViewport>
-          <TranscriptEndSync
-            scopeId={currentPresentationScopeId}
-            itemCount={conversationItems.length}
-            mountedItemCount={transcriptWindow.entries.length}
-            following={transcriptWindow.isFollowingEnd}
-          />
 
-          {showScrollToFirstMessage ? (
+                  if (item.type === 'subagent-message') {
+                    return (
+                      <MessageScrollerItem key={item.id} messageId={item.id} className="min-w-0">
+                        <div className="px-4 pb-1 pt-3 md:px-6">
+                          <div className="mx-auto w-full max-w-[56rem]">
+                            <WorkspaceSubagentMessageRow
+                              message={item.message}
+                              revealRequest={
+                                sessionItemRevealRequest?.itemType === 'subagent-message' &&
+                                sessionItemRevealRequest.itemId === item.message.messageId
+                                  ? sessionItemRevealRequest
+                                  : undefined
+                              }
+                              annotationPort={annotationPortFor(activeTextAnnotations)}
+                              onOpenSource={() => {
+                                if (!currentSessionId) return
+                                usePreviewWorkbenchStore
+                                  .getState()
+                                  .upsertAndActivateItem(
+                                    createSessionSubagentsPreviewItem(
+                                      currentSessionId,
+                                      currentProjectId,
+                                      item.message.sourceFrameId
+                                    )
+                                  )
+                              }}
+                            />
+                          </div>
+                        </div>
+                      </MessageScrollerItem>
+                    )
+                  }
+
+                  if (item.type === 'handoff') {
+                    const request = { sessionId: item.sessionId, id: item.handoffId }
+                    return (
+                      <MessageScrollerItem key={item.id} messageId={item.id} className="min-w-0">
+                        <div className="px-4 pb-1 pt-3 md:px-6">
+                          <div className="mx-auto w-full max-w-[56rem]">
+                            <HandoffLifecycleStatus
+                              key={JSON.stringify([item.handoffId, item.phase === 'failed'])}
+                              handoff={item}
+                              onRetry={onRetryHandoff && (() => onRetryHandoff(request))}
+                              onCancel={onCancelHandoff && (() => onCancelHandoff(request))}
+                            />
+                          </div>
+                        </div>
+                      </MessageScrollerItem>
+                    )
+                  }
+
+                  if (item.type === 'plan-activity') {
+                    return (
+                      <WorkspacePlanActivityRecord
+                        key={item.id}
+                        activity={item.activity}
+                        hasDurablePlanAuthority={item.activity.id === durablePlanOwnerActivityId}
+                        revealRequest={
+                          sessionItemRevealRequest?.itemType === 'plan' &&
+                          sessionItemRevealRequest.itemId === item.activity.id
+                            ? sessionItemRevealRequest
+                            : undefined
+                        }
+                        annotationPort={annotationPortFor(activeTextAnnotations)}
+                      />
+                    )
+                  }
+
+                  if (item.type === 'compaction-activity') {
+                    return (
+                      <WorkspaceContextCompactionActivityRow
+                        key={item.id}
+                        activity={item.activity}
+                      />
+                    )
+                  }
+
+                  if (item.type === 'session-config-change') {
+                    return (
+                      <WorkspaceSessionConfigChangeRow
+                        key={item.id}
+                        id={item.id}
+                        agentTarget={item.agentTarget}
+                      />
+                    )
+                  }
+
+                  if (item.type === 'activity') {
+                    if (!item.activity.elicitation) return null
+                    const elicitationRequest =
+                      pendingElicitations.find(
+                        (request) => request.toolCallId === item.activity.id
+                      ) ??
+                      (activeSession && item.activity.elicitation.durable
+                        ? {
+                            requestId: item.activity.elicitation.durable.requestId,
+                            sessionId: activeSession.id,
+                            toolCallId: item.activity.id,
+                            message: item.activity.elicitation.message,
+                            fields: item.activity.elicitation.fields,
+                            durable: item.activity.elicitation.durable
+                          }
+                        : undefined)
+                    return (
+                      <MessageScrollerItem key={item.id} messageId={item.id} className="min-w-0">
+                        <div className="px-4 pb-1 pt-3 md:px-6">
+                          <div className="mx-auto w-full max-w-4xl">
+                            <WorkspaceElicitationCard
+                              key={elicitationRequest?.requestId ?? item.activity.id}
+                              elicitation={item.activity.elicitation}
+                              request={elicitationRequest}
+                              onReveal={
+                                pendingElicitationControl?.activityId === item.activity.id
+                                  ? pendingElicitationControl.onReveal
+                                  : undefined
+                              }
+                              variant={
+                                item.activity.elicitation.state === 'pending'
+                                  ? 'pending-placeholder'
+                                  : 'default'
+                              }
+                              annotationPort={
+                                item.activity.elicitation.durable
+                                  ? annotationPortFor(activeTextAnnotations)
+                                  : undefined
+                              }
+                              annotationItemId={item.activity.id}
+                              revealRequest={
+                                sessionItemRevealRequest?.itemType === 'elicitation' &&
+                                sessionItemRevealRequest.itemId === item.activity.id
+                                  ? sessionItemRevealRequest
+                                  : undefined
+                              }
+                            />
+                          </div>
+                        </div>
+                      </MessageScrollerItem>
+                    )
+                  }
+
+                  return (
+                    <ImageToolPreviewContext.Provider
+                      key={item.id}
+                      value={{
+                        projectId: activeSession?.projectId,
+                        sessionId: activeSession?.id
+                      }}
+                    >
+                      <WorkspaceActivityGroup
+                        allowFolderAccess={Boolean(
+                          activeSession &&
+                          activeSession.contentLoaded !== false &&
+                          !activeSession.packageOrigin
+                        )}
+                        group={item}
+                        isExpanded={isActivityGroupExpanded(item.id)}
+                        animate={!windowFindOpen}
+                        onToggleGroup={toggleActivityGroup}
+                        expansionOverrides={effectiveActivityExpansionOverrides}
+                        onToggleRow={toggleActivityRow}
+                        notebookRunRetries={notebookRunRetries}
+                        notebookReference={notebookReference}
+                        notebookRunsById={notebookRunsById}
+                        onNotebookRunNearViewport={handleNotebookRunNearViewport}
+                        permission={activeSession?.runtimeContext?.permission}
+                        jobsByActivityId={jobsByActivityId}
+                        onOpenJobDetail={handleOpenJobDetail}
+                        annotationPort={activityAnnotationPort}
+                        revealRequest={
+                          sessionItemRevealRequest?.itemType === 'tool-activity'
+                            ? sessionItemRevealRequest
+                            : undefined
+                        }
+                      />
+                    </ImageToolPreviewContext.Provider>
+                  )
+                })}
+
+                {/* Render any remaining unbound completed jobs after all conversation items */}
+                {transcriptWindow.end === conversationItems.length
+                  ? trailingJobs.map((job) => (
+                      <MessageScrollerItem
+                        key={`completed-job-${job.job_id}`}
+                        messageId={`completed-job-${job.job_id}`}
+                        className="min-w-0"
+                      >
+                        <div className="px-4 py-1 md:px-6">
+                          <div className="mx-auto w-full max-w-4xl">
+                            <CompletedJobCard job={job} onOpen={handleOpenJobDetail} />
+                          </div>
+                        </div>
+                      </MessageScrollerItem>
+                    ))
+                  : null}
+
+                {presentationBarrierIndex < 0 ? trailingContent : null}
+
+                {transcriptWindow.end === conversationItems.length &&
+                isResumingSession &&
+                activeSession ? (
+                  <WorkspaceAgentLoadingRow
+                    sessionId={activeSession.id}
+                    phase="resuming"
+                    visiblePermissionPending={visiblePermissionPending}
+                  />
+                ) : transcriptWindow.end === conversationItems.length &&
+                  agentLoadingPhase !== 'hidden' &&
+                  activeSession ? (
+                  <WorkspaceAgentLoadingRow
+                    sessionId={activeSession.id}
+                    phase={agentLoadingPhase}
+                    agentStatus={activeSession.agentStatus}
+                    visiblePermissionPending={
+                      visiblePermissionPending || activeSession.status === 'waiting-plan-approval'
+                    }
+                  />
+                ) : null}
+              </MessageScrollerContent>
+            </MessageScrollerViewport>
+            <TranscriptEndSync
+              scopeId={currentPresentationScopeId}
+              itemCount={conversationItems.length}
+              mountedItemCount={transcriptWindow.entries.length}
+              following={transcriptWindow.isFollowingEnd}
+            />
+
+            {showScrollToFirstMessage ? (
+              <MessageScrollerButton
+                ref={scrollToFirstMessageButtonRef}
+                direction="start"
+                behavior="instant"
+                onClick={() => {
+                  const firstMessage = conversationItems.find((item) => item.type === 'message')
+                  if (firstMessage?.type === 'message') {
+                    transcriptWindow.revealMessage(firstMessage.message.id)
+                  }
+                }}
+                onPointerEnter={() => {
+                  scrollToFirstMessageHoveredRef.current = true
+                  clearScrollToFirstMessageHideTimeout()
+                }}
+                onPointerLeave={() => {
+                  scrollToFirstMessageHoveredRef.current = false
+                  scheduleScrollToFirstMessageHide()
+                }}
+                onFocusCapture={() => {
+                  scrollToFirstMessageFocusedRef.current = true
+                  setScrollToFirstMessageFocused(true)
+                  clearScrollToFirstMessageHideTimeout()
+                }}
+                onBlurCapture={(event) => {
+                  if (event.currentTarget.contains(event.relatedTarget)) return
+                  scrollToFirstMessageFocusedRef.current = false
+                  setScrollToFirstMessageFocused(false)
+                  scheduleScrollToFirstMessageHide()
+                }}
+                aria-label={t('Scroll to first message')}
+                aria-hidden="true"
+                data-revealed="false"
+                tabIndex={-1}
+                size="default"
+                className="z-20 gap-1 rounded-full border-transparent bg-bg-000 px-3 text-sm shadow-card transition-[translate,scale,opacity] hover:bg-bg-200 data-[direction=start]:top-3 data-[revealed=false]:pointer-events-none data-[revealed=false]:-translate-y-2 data-[revealed=false]:opacity-0 motion-reduce:transition-none [&_svg]:size-3.5"
+              >
+                <ArrowDownIcon aria-hidden="true" />
+                <span>{t('First message')}</span>
+              </MessageScrollerButton>
+            ) : null}
+
             <MessageScrollerButton
-              ref={scrollToFirstMessageButtonRef}
-              direction="start"
+              aria-label={t('Scroll to end')}
               behavior="instant"
               onClick={() => {
-                const firstMessage = conversationItems.find((item) => item.type === 'message')
-                if (firstMessage?.type === 'message') {
-                  transcriptWindow.revealMessage(firstMessage.message.id)
-                }
+                // The primitive's click handler measures the end immediately after this callback.
+                flushSync(() => {
+                  onScrollFollowingChange?.(true)
+                  transcriptWindow.followEnd()
+                })
               }}
-              onPointerEnter={() => {
-                scrollToFirstMessageHoveredRef.current = true
-                clearScrollToFirstMessageHideTimeout()
-              }}
-              onPointerLeave={() => {
-                scrollToFirstMessageHoveredRef.current = false
-                scheduleScrollToFirstMessageHide()
-              }}
-              onFocusCapture={() => {
-                scrollToFirstMessageFocusedRef.current = true
-                setScrollToFirstMessageFocused(true)
-                clearScrollToFirstMessageHideTimeout()
-              }}
-              onBlurCapture={(event) => {
-                if (event.currentTarget.contains(event.relatedTarget)) return
-                scrollToFirstMessageFocusedRef.current = false
-                setScrollToFirstMessageFocused(false)
-                scheduleScrollToFirstMessageHide()
-              }}
-              aria-label={t('Scroll to first message')}
-              aria-hidden="true"
-              data-revealed="false"
-              tabIndex={-1}
-              size="default"
-              className="z-20 gap-1 rounded-full border-transparent bg-bg-000 px-3 text-sm shadow-card transition-[translate,scale,opacity] hover:bg-bg-200 data-[direction=start]:top-3 data-[revealed=false]:pointer-events-none data-[revealed=false]:-translate-y-2 data-[revealed=false]:opacity-0 motion-reduce:transition-none [&_svg]:size-3.5"
+              size="icon-lg"
+              className="group/scroll-end z-10 rounded-full border-transparent bg-bg-000 shadow-card hover:bg-bg-200 data-[direction=end]:bottom-3"
             >
-              <ArrowDownIcon aria-hidden="true" />
-              <span>{t('First message')}</span>
+              {optimisticMessage || agentLoadingPhase !== 'hidden' || presentationRevealing ? (
+                <>
+                  <span
+                    aria-hidden="true"
+                    className="flex items-center gap-0.5 group-hover/scroll-end:hidden group-focus-visible/scroll-end:hidden"
+                  >
+                    {[0, 1, 2].map((index) => (
+                      <span
+                        key={index}
+                        className="size-1 rounded-full bg-current motion-safe:animate-[scroll-indicator-wave_1.2s_ease-in-out_infinite]"
+                        style={{ animationDelay: `${index * 120}ms` }}
+                      />
+                    ))}
+                  </span>
+                  <ArrowDownIcon
+                    aria-hidden="true"
+                    className="hidden group-hover/scroll-end:block group-focus-visible/scroll-end:block"
+                  />
+                </>
+              ) : undefined}
             </MessageScrollerButton>
-          ) : null}
-
-          <MessageScrollerButton
-            aria-label={t('Scroll to end')}
-            behavior="instant"
-            onClick={() => {
-              // The primitive's click handler measures the end immediately after this callback.
-              flushSync(() => {
-                onScrollFollowingChange?.(true)
-                transcriptWindow.followEnd()
-              })
-            }}
-            size="icon-lg"
-            className="group/scroll-end z-10 rounded-full border-transparent bg-bg-000 shadow-card hover:bg-bg-200 data-[direction=end]:bottom-3"
-          >
-            {optimisticMessage || agentLoadingPhase !== 'hidden' || presentationRevealing ? (
-              <>
-                <span
-                  aria-hidden="true"
-                  className="flex items-center gap-0.5 group-hover/scroll-end:hidden group-focus-visible/scroll-end:hidden"
-                >
-                  {[0, 1, 2].map((index) => (
-                    <span
-                      key={index}
-                      className="size-1 rounded-full bg-current motion-safe:animate-[scroll-indicator-wave_1.2s_ease-in-out_infinite]"
-                      style={{ animationDelay: `${index * 120}ms` }}
-                    />
-                  ))}
+            <div
+              data-testid="message-completion-live-region"
+              aria-live="polite"
+              aria-atomic="true"
+              className="sr-only"
+            >
+              {terminalAnnouncement?.status === 'complete' ? (
+                <span key={`${terminalAnnouncement.messageId}:complete`}>
+                  {t('Response completed.')}
                 </span>
-                <ArrowDownIcon
-                  aria-hidden="true"
-                  className="hidden group-hover/scroll-end:block group-focus-visible/scroll-end:block"
-                />
-              </>
-            ) : undefined}
-          </MessageScrollerButton>
-          <div
-            data-testid="message-completion-live-region"
-            aria-live="polite"
-            aria-atomic="true"
-            className="sr-only"
-          >
-            {terminalAnnouncement?.status === 'complete' ? (
-              <span key={`${terminalAnnouncement.messageId}:complete`}>
-                {t('Response completed.')}
-              </span>
-            ) : null}
-          </div>
-          <div
-            data-testid="message-failure-live-region"
-            aria-live="assertive"
-            aria-atomic="true"
-            className="sr-only"
-          >
-            {terminalAnnouncement?.status === 'error' ? (
-              <span key={`${terminalAnnouncement.messageId}:error`}>{t('Response failed.')}</span>
-            ) : null}
-          </div>
+              ) : null}
+            </div>
+            <div
+              data-testid="message-failure-live-region"
+              aria-live="assertive"
+              aria-atomic="true"
+              className="sr-only"
+            >
+              {terminalAnnouncement?.status === 'error' ? (
+                <span key={`${terminalAnnouncement.messageId}:error`}>{t('Response failed.')}</span>
+              ) : null}
+            </div>
 
-          {/* Transient warning shown when a mention target no longer resolves to a file or skill. */}
-          <div
-            data-testid="mention-notice-live-region"
-            aria-live="assertive"
-            aria-atomic="true"
-            className="pointer-events-none absolute inset-x-0 bottom-14 z-10 flex justify-center px-4"
-          >
-            {mentionNotice ? (
-              <span className="rounded-full border border-border-200 bg-bg-000 px-3 py-1 text-[13px] text-text-100 shadow-card">
-                {mentionNotice}
-              </span>
-            ) : null}
-          </div>
-        </MessageScroller>
-      </MessageScrollerProvider>
+            {/* Transient warning shown when a mention target no longer resolves to a file or skill. */}
+            <div
+              data-testid="mention-notice-live-region"
+              aria-live="assertive"
+              aria-atomic="true"
+              className="pointer-events-none absolute inset-x-0 bottom-14 z-10 flex justify-center px-4"
+            >
+              {mentionNotice ? (
+                <span className="rounded-full border border-border-200 bg-bg-000 px-3 py-1 text-[13px] text-text-100 shadow-card">
+                  {mentionNotice}
+                </span>
+              ) : null}
+            </div>
+          </MessageScroller>
+        </MessageScrollerProvider>
 
-      {/* Job detail modal — opened from RemoteJobRow or CompletedJobCard */}
-      {currentSessionId && (
-        <JobDetailModal
-          open={modalOpen}
-          sessionId={currentSessionId}
-          initialJob={modalJob}
-          onClose={handleCloseModal}
-        />
-      )}
-    </TooltipProvider>
+        {/* Job detail modal — opened from RemoteJobRow or CompletedJobCard */}
+        {currentSessionId && (
+          <JobDetailModal
+            open={modalOpen}
+            sessionId={currentSessionId}
+            initialJob={modalJob}
+            onClose={handleCloseModal}
+          />
+        )}
+      </TooltipProvider>
+    </WorkspaceCollapsibleAnimationProvider>
   )
 }
 

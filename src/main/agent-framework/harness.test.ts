@@ -257,7 +257,7 @@ it.each([
   }
 )
 
-it.each(['MiniMax-M3', 'MiniMax-M3.1-Flash', 'MiniMax-M2.7'])(
+it.each(['MiniMax-M4', 'MiniMax-M3', 'MiniMax-M3.1-Flash', 'MiniMax-M2.7'])(
   'narrows native media capabilities for documented MiniMax model %s',
   (model) => {
     const config = harnessFramework.prepareModelConfig(
@@ -275,7 +275,7 @@ it.each(['MiniMax-M3', 'MiniMax-M3.1-Flash', 'MiniMax-M2.7'])(
       images: false,
       files: false,
       audio: false,
-      video: model.startsWith('MiniMax-M3')
+      video: model !== 'MiniMax-M2.7'
     })
   }
 )

@@ -372,7 +372,7 @@ const createDependencies = () => {
     projectFiles,
     projects,
     sessions,
-    orgCases: {
+    teamCases: {
       listCases: vi.fn(async () => ({
         ok: true as const,
         page: { items: [], total: 0, page: 1, page_size: 20 }
@@ -402,7 +402,7 @@ const createDependencies = () => {
     projects,
     session,
     sessions,
-    orgCases: {
+    teamCases: {
       listCases: vi.fn(async () => ({
         ok: true as const,
         page: { items: [], total: 0, page: 1, page_size: 20 }
@@ -453,10 +453,10 @@ const WRAPPED_COMMAND_KEYS = [
   'sessionPackageOperation',
   'useCaseCatalog',
   'useCaseIntroduction',
-  'orgCasesList',
-  'orgCaseDetail',
-  'orgCaseImport',
-  'orgCaseCancelImport',
+  'teamCasesList',
+  'teamCaseDetail',
+  'teamCaseImport',
+  'teamCaseCancelImport',
   'sessionInspectDiagnostics',
   'sessionExportDiagnostics',
   'sessionCancelDiagnostics',
@@ -571,18 +571,18 @@ describe('Data and content application commands', () => {
     )
   })
 
-  it('routes organization case commands to orgCases for local callers and rejects remote or malformed requests', async () => {
+  it('routes organization case commands to teamCases for local callers and rejects remote or malformed requests', async () => {
     const deps = createDependencies()
     const router = createApplicationCommandRouter()
     registerDataContentApplicationCommands(router.registrar, deps.dependencies)
 
     await expect(
       router.dispatcher.invoke(
-        dataContentApplicationCommands.orgCasesList,
+        dataContentApplicationCommands.teamCasesList,
         invocation([{ q: '7Q2M9X4B', page: 1, pageSize: 20 }], electronCaller)
       )
     ).resolves.toEqual({ ok: true, page: { items: [], total: 0, page: 1, page_size: 20 } })
-    expect(deps.dependencies.orgCases.listCases).toHaveBeenCalledWith({
+    expect(deps.dependencies.teamCases.listCases).toHaveBeenCalledWith({
       q: '7Q2M9X4B',
       page: 1,
       pageSize: 20
@@ -590,62 +590,62 @@ describe('Data and content application commands', () => {
 
     await expect(
       router.dispatcher.invoke(
-        dataContentApplicationCommands.orgCasesList,
+        dataContentApplicationCommands.teamCasesList,
         invocation([{ q: '7Q2M9X4B' }], remoteCaller)
       )
     ).rejects.toThrow()
 
     await expect(
       router.dispatcher.invoke(
-        dataContentApplicationCommands.orgCasesList,
+        dataContentApplicationCommands.teamCasesList,
         invocation([{ q: '7Q2M9X4B' }], createTaskCallerContext())
       )
     ).rejects.toThrow()
 
     await expect(
       router.dispatcher.invoke(
-        dataContentApplicationCommands.orgCaseImport,
+        dataContentApplicationCommands.teamCaseImport,
         invocation(['case_1'], createTaskCallerContext())
       )
     ).rejects.toThrow()
 
     await expect(
       router.dispatcher.invoke(
-        dataContentApplicationCommands.orgCasesList,
+        dataContentApplicationCommands.teamCasesList,
         invocation([{ q: '7Q2M9X4B' }], createWebCallerContext('local-web'))
       )
     ).resolves.toEqual({ ok: true, page: { items: [], total: 0, page: 1, page_size: 20 } })
 
     await expect(
       router.dispatcher.invoke(
-        dataContentApplicationCommands.orgCaseDetail,
+        dataContentApplicationCommands.teamCaseDetail,
         invocation(['../evil'], electronCaller)
       )
     ).rejects.toThrow()
 
     await expect(
       router.dispatcher.invoke(
-        dataContentApplicationCommands.orgCaseDetail,
+        dataContentApplicationCommands.teamCaseDetail,
         invocation(['case_1'], electronCaller)
       )
     ).resolves.toEqual({ ok: false, errorCode: 'not-found' })
-    expect(deps.dependencies.orgCases.getCase).toHaveBeenCalledWith('case_1')
+    expect(deps.dependencies.teamCases.getCase).toHaveBeenCalledWith('case_1')
 
     await expect(
       router.dispatcher.invoke(
-        dataContentApplicationCommands.orgCaseImport,
+        dataContentApplicationCommands.teamCaseImport,
         invocation(['case_1'], electronCaller)
       )
     ).resolves.toEqual({ status: 'handed-off', caseId: 'case_1' })
-    expect(deps.dependencies.orgCases.importCase).toHaveBeenCalledWith('case_1')
+    expect(deps.dependencies.teamCases.importCase).toHaveBeenCalledWith('case_1')
 
     await expect(
       router.dispatcher.invoke(
-        dataContentApplicationCommands.orgCaseCancelImport,
+        dataContentApplicationCommands.teamCaseCancelImport,
         invocation(['case_1'], electronCaller)
       )
     ).resolves.toEqual({ cancelled: false })
-    expect(deps.dependencies.orgCases.cancelImport).toHaveBeenCalledWith('case_1')
+    expect(deps.dependencies.teamCases.cancelImport).toHaveBeenCalledWith('case_1')
   })
 
   it('loads bounded history pages and transports stale cursors without falling back to full reads', async () => {
@@ -2931,11 +2931,12 @@ describe('Data and content application commands', () => {
     await expect(
       router.dispatcher.invoke(
         dataContentApplicationCommands.sessionExportConversation,
-        invocation([
-          { projectId: 'project-1', sessionId: 'session-1', format: 'markdown' }
-        ] as const)
+        invocation(
+          [{ projectId: 'project-1', sessionId: 'session-1', format: 'markdown' }] as const,
+          remoteCaller
+        )
       )
-    ).rejects.toThrow('Channel only available from the Electron app: sessions:export-conversation')
+    ).rejects.toThrow('Channel only available from the local app: sessions:export-conversation')
     await expect(
       router.dispatcher.invoke(
         dataContentApplicationCommands.uploadStageLocalPath,

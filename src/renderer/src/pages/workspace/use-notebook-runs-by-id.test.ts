@@ -310,3 +310,110 @@ it('AUDIT: discards an older historical response after a completion notification
     unmount()
   }
 })
+
+it('tracks isHydratingRequestedRuns until requested historical runs settle or fail', async () => {
+  let resolveHistorical!: (state: NotebookSessionState) => void
+  const state = vi.fn(async (request: { runIds?: string[] }) =>
+    request.runIds
+      ? new Promise<NotebookSessionState>((resolve) => {
+          resolveHistorical = resolve
+        })
+      : makeState([])
+  )
+  window.api = {
+    notebook: {
+      state,
+      onChanged: () => () => undefined
+    }
+  } as unknown as Window['api']
+
+  const { result, rerender, unmount } = renderHook(
+    ({ runIds }: { runIds: string[] }) => useNotebookRunsById(reference, runIds, false),
+    { initialProps: { runIds: ['old-run-1', 'missing-run'] } }
+  )
+
+  try {
+    expect(result.current.isHydratingRequestedRuns).toBe(true)
+
+    await act(async () => {
+      resolveHistorical(makeState([makeRun('old-run-1', 'output')]))
+    })
+    await waitFor(() => expect(result.current.isHydratingRequestedRuns).toBe(false))
+    expect(result.current.runsById.has('old-run-1')).toBe(true)
+    expect(result.current.retries.has('missing-run')).toBe(true)
+
+    state.mockRejectedValueOnce(new Error('disk error'))
+    rerender({ runIds: ['old-run-1', 'failing-run'] })
+    await waitFor(() => expect(result.current.retries.has('failing-run')).toBe(true))
+    expect(result.current.isHydratingRequestedRuns).toBe(false)
+  } finally {
+    unmount()
+  }
+})
+
+it('treats cached queued/running historical runs as hydrating until rehydration settles', async () => {
+  let listener!: (event: NotebookChangedEvent) => void
+  let resolveRehydration!: (state: NotebookSessionState) => void
+  const runningHistorical = { ...makeRun('old-running', ''), status: 'running' as const }
+  const queuedHistorical = { ...makeRun('old-queued', ''), status: 'queued' as const }
+  let callCount = 0
+  const state = vi.fn(async (request: { runIds?: string[] }) => {
+    if (!request.runIds) return makeState([])
+    callCount += 1
+    if (callCount === 1) return makeState([runningHistorical])
+    return new Promise<NotebookSessionState>((resolve) => {
+      resolveRehydration = resolve
+    })
+  })
+  window.api = {
+    notebook: {
+      state,
+      onChanged: (callback: typeof listener) => {
+        listener = callback
+        return () => undefined
+      }
+    }
+  } as unknown as Window['api']
+
+  const { result, rerender, unmount } = renderHook(
+    ({ runIds }: { runIds: string[] }) => useNotebookRunsById(reference, runIds, true),
+    { initialProps: { runIds: ['old-running'] } }
+  )
+
+  try {
+    await waitFor(() => expect(result.current.runsById.get('old-running')?.status).toBe('running'))
+    expect(result.current.isHydratingRequestedRuns).toBe(false)
+
+    // Rehydration is triggered when find requests an already-cached queued run alongside the running one,
+    // or on a notebook change event; both cached in-flight runs report hydrating until settled.
+    rerender({ runIds: ['old-running', 'old-queued'] })
+    expect(result.current.isHydratingRequestedRuns).toBe(true)
+
+    await act(async () => {
+      resolveRehydration(
+        makeState([
+          { ...runningHistorical, status: 'completed' },
+          { ...queuedHistorical, status: 'running' }
+        ])
+      )
+    })
+
+    // Even though old-queued settled with status 'running', the hydration attempt itself settled.
+    await waitFor(() => expect(result.current.isHydratingRequestedRuns).toBe(false))
+    expect(result.current.runsById.get('old-running')?.status).toBe('completed')
+    expect(result.current.runsById.get('old-queued')?.status).toBe('running')
+
+    // A subsequent completion notification marks the cached running run as hydrating until resolved.
+    await act(async () => listener(reference))
+    expect(result.current.isHydratingRequestedRuns).toBe(true)
+    await act(async () => {
+      resolveRehydration(makeState([makeRun('old-queued', 'done')]))
+    })
+    await waitFor(() => expect(result.current.isHydratingRequestedRuns).toBe(false))
+    expect(result.current.runsById.get('old-queued')?.outputs).toEqual(
+      makeRun('old-queued', 'done').outputs
+    )
+  } finally {
+    unmount()
+  }
+})

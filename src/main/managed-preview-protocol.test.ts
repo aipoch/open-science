@@ -4,7 +4,8 @@ import { join } from 'node:path'
 
 import { describe, expect, it, vi } from 'vitest'
 
-import type { ManagedPreviewResources } from './managed-preview-resources'
+import { scenePlayerPolicy, scenePreviewHeader } from './managed-preview-policy'
+import type { LocalPreviewFile, ManagedPreviewResources } from './managed-preview-resources'
 import {
   createManagedPreviewProtocolBridge,
   createManagedPreviewProtocolHandler,
@@ -171,6 +172,53 @@ describe('managed preview protocol', () => {
 
     expect(response.status).toBe(404)
     expect(resources.resolveProtocolResource).not.toHaveBeenCalled()
+  })
+
+  it('grants offline scene frames only to the verified film on its desktop origin', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'scene-preview-'))
+    const path = join(directory, 'player.html')
+    const { ManagedPreviewResources } = await import('./managed-preview-resources')
+    const verify = vi.fn(
+      async (file: LocalPreviewFile) => file.sessionId === 'published-session' && file.path === path
+    )
+    const resources = new ManagedPreviewResources({
+      resolvePath: async () => path,
+      isSceneVideoFile: verify
+    })
+    try {
+      await writeFile(path, '<title>Scene film</title>')
+      for (const sessionId of ['published-session', 'ordinary-session']) {
+        const resource = await resources.acquire(1, {
+          source: 'local',
+          projectId: 'project',
+          sessionId,
+          path
+        })
+        const published = sessionId === 'published-session'
+        expect(!!resource.sceneFilmPlayer).toBe(published)
+        for (const isolatedDesktopOrigin of [true, false]) {
+          const handle = createManagedPreviewProtocolHandler(resources, undefined, {
+            isolatedDesktopOrigin
+          })
+          const response = await handle(new Request(resource.url))
+          expect(await response.text()).toBe('<title>Scene film</title>')
+          expect(response.headers.get(scenePreviewHeader)).toBe(
+            published && !isolatedDesktopOrigin ? '1' : null
+          )
+          const policy = response.headers.get('content-security-policy')
+          if (published)
+            expect(policy).toBe(
+              isolatedDesktopOrigin
+                ? scenePlayerPolicy
+                : scenePlayerPolicy + '; sandbox allow-scripts'
+            )
+          else expect(policy).toContain("connect-src 'none'")
+        }
+      }
+    } finally {
+      resources.releaseOwner(1)
+      await rm(directory, { recursive: true, force: true })
+    }
   })
 
   it('streams the capability URL with constrained HTML response headers', async () => {

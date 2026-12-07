@@ -516,7 +516,10 @@ class AcpRuntime {
         )
         return artifactPublicationContinuationText(files, tool)
       },
-      onPromptEnded: (sessionId, turnToken) => this.nativeFollowUp.releaseTurn(sessionId, turnToken)
+      onPromptEnded: (sessionId, turnToken) =>
+        this.nativeFollowUp.releaseTurn(sessionId, turnToken),
+      acceptBuiltInSteeringReceipt: (sessionId, notification) =>
+        this.nativeFollowUp.acceptBuiltInReceipt(sessionId, notification)
     })
     this.contextCompactionWorkflow = prompt.contextCompactionWorkflow
     this.promptTurnWorkflow = prompt.promptTurnWorkflow
@@ -545,7 +548,7 @@ class AcpRuntime {
       ...(this.options.notebook?.prepareTurnInputs
         ? { prepareTurnInputs: this.options.notebook.prepareTurnInputs }
         : {}),
-      publishUserMessage: ({ sessionId, messageId, text, uploads, parts }) => {
+      publishUserMessage: ({ sessionId, messageId, text, steeringOrigin, uploads, parts }) => {
         // Native injection clarifies the currently running dispatch. It never mints another
         // Notebook grant, including when its original intent has already been refused.
         const intent = base.sessionCapabilities.notebookExecutionIntentFor(sessionId)
@@ -562,6 +565,13 @@ class AcpRuntime {
           messageId,
           role: 'user',
           text,
+          ...(steeringOrigin
+            ? {
+                steering: true as const,
+                promptMessageId: steeringOrigin.promptMessageId,
+                promptExecutionId: steeringOrigin.executionId
+              }
+            : {}),
           ...(uploads && uploads.length > 0 ? { uploads: [...uploads] } : {}),
           ...(parts && parts.length > 0 ? { parts: [...parts] } : {})
         })
@@ -1617,6 +1627,15 @@ class AcpRuntime {
   }
 
   // Side-band follow-up into the live prompt. Does not open a second prompt interaction.
+  captureBuiltInSteeringTurn(sessionId: string): (() => boolean) | undefined {
+    if (this.framework.id !== 'open-science-agent') return undefined
+    const live = this.sessionInteractions.current(sessionId)
+    return () =>
+      live?.kind === 'prompt' &&
+      !live.signal.aborted &&
+      this.sessionInteractions.current(sessionId) === live
+  }
+
   async steerFollowUp(
     request: AcpSteerFollowUpRequest,
     isCurrent: () => boolean = () => true
@@ -2535,7 +2554,7 @@ class AcpRuntime {
       return
     }
     try {
-      this.options.callbacks?.onCodexWebSocketFallback?.()
+      this.options.callbacks?.onCodexWebSocketFallback?.(this.backend.codexConnection)
     } catch (error) {
       safeLogError('Codex WebSocket fallback observation failed', errorLogFields(error))
     }

@@ -127,6 +127,10 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
   )
   const renderedFrameUrl =
     mode === 'render' && resourceState.status === 'ready' ? resourceState.resource.url : ''
+  const sceneFilm =
+    resourceState.status === 'ready' && resourceState.resource.sceneFilmPlayer === true
+  const isolatedDesktopFilm =
+    sceneFilm && resourceState.resource.url.startsWith('open-science-preview://')
   useRegisterPreviewContextMenuFrame({
     id: `html-preview:${requestKey}`,
     frameUrl: renderedFrameUrl,
@@ -303,7 +307,7 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
     document.documentElement.getAttribute(WEB_CALLER_LOCATION_ATTRIBUTE) === 'local'
       ? item.researchFilmDuration
       : undefined
-  const canExportFilm = video?.key === requestKey || savedFilmDuration !== undefined
+  const canExportFilm = sceneFilm || video?.key === requestKey || savedFilmDuration !== undefined
   const resolutionLabel = (resolution: ResearchVideoResolution): string => {
     const estimate = researchVideoExportEstimate(resolution, savedFilmDuration ?? video?.duration)
     const values = { ...estimate, resolution: RESEARCH_VIDEO_EXPORT_OPTIONS[resolution].label }
@@ -513,7 +517,8 @@ const HtmlPreviewContent = (props: PreviewFileRendererProps): React.JSX.Element 
       <iframe
         ref={iframeRef}
         title={t('Preview of {{name}}', { name: item.name })}
-        sandbox="allow-scripts"
+        sandbox={isolatedDesktopFilm ? 'allow-scripts allow-same-origin' : 'allow-scripts'}
+        allowFullScreen={sceneFilm}
         referrerPolicy="no-referrer"
         src={resourceState.resource.url}
         className="min-h-0 flex-1 border-0 bg-bg-000"

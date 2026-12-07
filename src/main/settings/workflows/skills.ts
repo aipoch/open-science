@@ -1,4 +1,4 @@
-import type { OrgSkillsRequest } from '../../../shared/org-skills'
+import type { TeamSkillsRequest } from '../../../shared/team-skills'
 import type {
   CreateSkillRequest,
   DeleteSkillRequest,
@@ -28,7 +28,7 @@ type SkillSettingsWorkflowStore = Pick<
   | 'importSkill'
   | 'importSkillZip'
   | 'installSkillMarketplace'
-  | 'executeOrganizationSkill'
+  | 'executeTeamSkill'
   | 'startSkillMarketplaceBatch'
   | 'importSkillZipBatch'
   | 'importAgentHomeSkills'
@@ -107,12 +107,12 @@ class SkillSettingsWorkflows {
     return result
   }
 
-  async executeOrganizationSkill(
-    request: OrgSkillsRequest,
+  async executeTeamSkill(
+    request: TeamSkillsRequest,
     connection: string,
     signal: AbortSignal
-  ): WorkflowResult<'executeOrganizationSkill'> {
-    const result = await this.settings.executeOrganizationSkill(request, connection, signal)
+  ): WorkflowResult<'executeTeamSkill'> {
+    const result = await this.settings.executeTeamSkill(request, connection, signal)
     if (result.ok && request.action === 'install') {
       try {
         this.effects.notifySkillCatalogChanged()

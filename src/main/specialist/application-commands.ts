@@ -1,12 +1,14 @@
 import { createLogger } from '@aipoch/diagnostics/node'
 import {
   createSpecialistDesktopCommands,
+  saveDesktopSpecialistExport,
   specialistDesktopCommandGroup,
   type SpecialistDesktopDependencies,
   type SpecialistDesktopCommands
 } from './desktop-commands'
 import { readFile, stat } from 'node:fs/promises'
 import { z } from 'zod'
+import { requireLocalHumanCaller } from '../caller-context'
 import { ApplicationCommandError } from '../../shared/application-command-contract'
 import {
   SPECIALIST_PACKAGE_ARCHIVE_LIMITS,
@@ -15,6 +17,8 @@ import {
   type SpecialistPackageInstallResult,
   type SpecialistDeleteRequest,
   type SpecialistDeletePreview,
+  type SpecialistExportRequest,
+  type SpecialistExportPreview,
   type SpecialistDeleteResult
 } from '@aipoch/specialists'
 import {
@@ -23,15 +27,26 @@ import {
   type UploadTransferStatus
 } from '../../shared/uploads'
 import type {
+  SpecialistExportResult,
+  CreateSpecialistRequest,
+  DuplicateSpecialistRequest,
+  ResolveSessionSpecialistRequest,
+  SessionSpecialistResolution,
   UpdateSpecialistRequest,
   SetSpecialistEnabledRequest,
   SetSessionSpecialistRequest,
   SetSessionSpecialistResponse
 } from '../../shared/specialist'
 import type {
+  AddMarketplaceSourceRequest,
+  InspectGitHubMarketplaceSourceRequest,
+  MarketplaceSourceCandidate,
+  MarketplaceSourceView,
+  RemoveMarketplaceSourceRequest,
   GetMarketplaceReleaseRequest,
   ListMarketplaceRequest,
   MarketplaceSnapshot,
+  MarketplaceDownloadProgress,
   MarketplaceSpecialistRelease,
   PrepareMarketplaceInstallRequest,
   MarketplaceInstallPreview,
@@ -54,7 +69,10 @@ import type { MarketplaceService } from './marketplace/service'
 import type { SessionSpecialistReconfiguration } from './session-reconfiguration'
 
 type Dependencies = {
-  service: Pick<SpecialistService, 'listForSettingsSnapshot' | 'update' | 'setEnabled'>
+  service: Pick<
+    SpecialistService,
+    'listForSettingsSnapshot' | 'create' | 'duplicate' | 'update' | 'setEnabled'
+  >
   packages: Pick<
     SpecialistPackageService,
     | 'preview'
@@ -62,20 +80,40 @@ type Dependencies = {
     | 'cancel'
     | 'dispose'
     | 'report'
+    | 'previewExport'
+    | 'export'
     | 'previewSpecialistDelete'
     | 'deleteSpecialist'
   >
   uploads: UploadCommandOwner
   marketplace: Pick<
     MarketplaceService,
-    'list' | 'getRelease' | 'prepareInstall' | 'install' | 'cancel'
+    | 'list'
+    | 'getRelease'
+    | 'prepareInstall'
+    | 'install'
+    | 'cancel'
+    | 'inspectGitHubSource'
+    | 'addSource'
+    | 'removeSource'
+    | 'dispose'
   > &
     Partial<Pick<MarketplaceService, 'installedSpecialistProvenance'>>
-  sessionReconfiguration: Pick<SessionSpecialistReconfiguration, 'requestSwitch'>
+  sessionReconfiguration: Pick<SessionSpecialistReconfiguration, 'requestSwitch' | 'resolveCurrent'>
   onProfilesChanged: () => void
   desktop: SpecialistDesktopDependencies
-  disposeMarketplace: (ownerId: number) => void
 }
+
+const exportPreview = z
+  .object({ specialistId: z.string().min(1), includedSkillIds: z.array(z.string()).optional() })
+  .strict()
+const exportRequest = z
+  .object({
+    specialistId: z.string(),
+    expectedRevision: z.number().int(),
+    includedSkillIds: z.array(z.string())
+  })
+  .strict()
 
 const beginRequest = z
   .object({
@@ -108,7 +146,16 @@ const parseListMarketplaceRequest = (request: unknown): { forceRefresh?: boolean
 let nextOwnerId = -1
 const LIFETIME_MS = 10 * 60 * 1000
 
+type OwnedCommand<Request, Result> = (
+  invocation: ApplicationInvocation<readonly [Request]>
+) => Promise<Result>
+
 export type SpecialistApplicationOwner = {
+  previewExport: SpecialistPackageService['previewExport']
+  exportSpecialist: OwnedCommand<SpecialistExportRequest, SpecialistExportResult>
+  create: Dependencies['service']['create']
+  resolveSessionSpecialist: (sessionId: string) => Promise<SessionSpecialistResolution>
+  duplicate: Dependencies['service']['duplicate']
   list: Dependencies['service']['listForSettingsSnapshot']
   update: Dependencies['service']['update']
   setEnabled: (
@@ -121,34 +168,28 @@ export type SpecialistApplicationOwner = {
   getMarketplaceRelease: (
     request: GetMarketplaceReleaseRequest
   ) => Promise<MarketplaceSpecialistRelease>
-  beginUpload: (
-    invocation: ApplicationInvocation<readonly [BeginUploadTransferRequest]>
-  ) => Promise<UploadTransferStatus>
-  previewUpload: (
-    invocation: ApplicationInvocation<readonly [UploadTransferRequest]>
-  ) => Promise<SpecialistPackageCandidatePreview>
-  abortUpload: (
-    invocation: ApplicationInvocation<readonly [UploadTransferRequest]>
-  ) => Promise<void>
-  install: (
-    invocation: ApplicationInvocation<readonly [SpecialistPackageInstallRequest]>
-  ) => Promise<SpecialistPackageInstallResult>
+  beginUpload: OwnedCommand<BeginUploadTransferRequest, UploadTransferStatus>
+  previewUpload: OwnedCommand<UploadTransferRequest, SpecialistPackageCandidatePreview>
+  abortUpload: OwnedCommand<UploadTransferRequest, void>
+  install: OwnedCommand<SpecialistPackageInstallRequest, SpecialistPackageInstallResult>
   cancel: (invocation: ApplicationInvocation<readonly [SpecialistPackageInstallRequest]>) => void
-  prepareMarketplaceInstall: (
-    invocation: ApplicationInvocation<readonly [PrepareMarketplaceInstallRequest]>
-  ) => Promise<MarketplaceInstallPreview>
-  installMarketplace: (
-    invocation: ApplicationInvocation<readonly [MarketplaceInstallRequest]>
-  ) => Promise<MarketplaceInstallResult>
-  cancelMarketplaceCandidate: (
-    invocation: ApplicationInvocation<readonly [{ candidateToken: string }]>
-  ) => Promise<void>
-  previewDelete: (
-    invocation: ApplicationInvocation<readonly [{ id: string }]>
-  ) => Promise<SpecialistDeletePreview>
-  delete: (
-    invocation: ApplicationInvocation<readonly [SpecialistDeleteRequest]>
-  ) => Promise<SpecialistDeleteResult>
+  inspectGitHubSource: OwnedCommand<
+    InspectGitHubMarketplaceSourceRequest,
+    MarketplaceSourceCandidate
+  >
+  addSource: OwnedCommand<AddMarketplaceSourceRequest, MarketplaceSourceView>
+  removeSource: OwnedCommand<RemoveMarketplaceSourceRequest, void>
+  getMarketplaceDownloadProgress: (
+    lease: ApplicationCallerLease
+  ) => MarketplaceDownloadProgress | null
+  prepareMarketplaceInstall: OwnedCommand<
+    PrepareMarketplaceInstallRequest,
+    MarketplaceInstallPreview
+  >
+  installMarketplace: OwnedCommand<MarketplaceInstallRequest, MarketplaceInstallResult>
+  cancelMarketplaceCandidate: OwnedCommand<{ candidateToken: string }, void>
+  previewDelete: OwnedCommand<{ id: string }, SpecialistDeletePreview>
+  delete: OwnedCommand<SpecialistDeleteRequest, SpecialistDeleteResult>
   desktop: SpecialistDesktopCommands
   dispose: () => void
 }
@@ -160,11 +201,11 @@ export const createSpecialistApplicationOwner = ({
   marketplace,
   sessionReconfiguration,
   onProfilesChanged,
-  desktop,
-  disposeMarketplace
+  desktop
 }: Dependencies): SpecialistApplicationOwner => {
   type Caller = {
     ownerId: number
+    download?: { progress?: MarketplaceDownloadProgress }
     transferId?: string
     candidateToken?: string
     busy: boolean
@@ -202,7 +243,7 @@ export const createSpecialistApplicationOwner = ({
           callers.delete(callerLease)
           callerLease.signal.removeEventListener('abort', current.release)
           packages.dispose(current.ownerId)
-          disposeMarketplace(current.ownerId)
+          marketplace.dispose(current.ownerId)
           if (!current.busy) webImports.delete(current)
           if (current.transferId && !current.busy) {
             void uploads
@@ -230,12 +271,12 @@ export const createSpecialistApplicationOwner = ({
   // caller expires must not leave a usable package behind.
   const owned = async <T>(
     invocation: ApplicationInvocation<readonly unknown[]>,
-    work: (id: number) => Promise<T>
+    work: (id: number, caller: Caller) => Promise<T>
   ): Promise<T> => {
     const caller = callerFor(invocation)
     refreshExpiry(caller)
     try {
-      const result = await work(caller.ownerId)
+      const result = await work(caller.ownerId, caller)
       invocation.callerLease.signal.throwIfAborted()
       if (!invocation.callerLease.isCurrent())
         throw new Error('Specialist caller is no longer current.')
@@ -247,24 +288,48 @@ export const createSpecialistApplicationOwner = ({
         !invocation.callerLease.isCurrent() ||
         invocation.callerLease.signal.aborted
       ) {
-        disposeMarketplace(caller.ownerId)
+        marketplace.dispose(caller.ownerId)
         packages.dispose(caller.ownerId)
       }
     }
   }
 
+  const localOwned: typeof owned = (invocation, work) => {
+    requireLocalHumanCaller(invocation.callerContext)
+    return owned(invocation, work)
+  }
+
   return {
+    inspectGitHubSource: (invocation) =>
+      localOwned(invocation, (id) => marketplace.inspectGitHubSource(invocation.args[0], id)),
+    addSource: (invocation) =>
+      localOwned(invocation, (id) => marketplace.addSource(invocation.args[0], id)),
+    removeSource: (invocation) =>
+      localOwned(invocation, () => marketplace.removeSource(invocation.args[0])),
+    getMarketplaceDownloadProgress: (lease) => callers.get(lease)?.download?.progress ?? null,
     prepareMarketplaceInstall: (invocation) =>
-      owned(invocation, (id) =>
-        marketplace.prepareInstall(invocation.args[0], id, (progress) => {
-          if (
-            invocation.callerContext.surface === 'electron' &&
-            invocation.callerLease.isCurrent() &&
-            !invocation.callerLease.signal.aborted
-          )
-            desktop.reportProgress(invocation.callerContext.clientId, progress)
-        })
-      ),
+      owned(invocation, async (id, caller) => {
+        const { callerContext, callerLease } = invocation
+        if (callerContext.surface !== 'web' || callerContext.location !== 'local') {
+          return marketplace.prepareInstall(invocation.args[0], id, (progress) => {
+            if (
+              callerContext.surface === 'electron' &&
+              callerLease.isCurrent() &&
+              !callerLease.signal.aborted
+            )
+              desktop.reportProgress(callerContext.clientId, progress)
+          })
+        }
+        const download: NonNullable<Caller['download']> = {}
+        caller.download = download
+        try {
+          return await marketplace.prepareInstall(invocation.args[0], id, (progress) => {
+            download.progress = progress
+          })
+        } finally {
+          if (caller.download === download) caller.download = undefined
+        }
+      }),
     installMarketplace: (invocation) =>
       owned(invocation, (id) => marketplace.install(invocation.args[0], id)),
     cancelMarketplaceCandidate: (invocation) =>
@@ -278,11 +343,7 @@ export const createSpecialistApplicationOwner = ({
         )
       ),
     delete: (invocation) => owned(invocation, () => packages.deleteSpecialist(invocation.args[0])),
-    desktop: createSpecialistDesktopCommands(desktop, (invocation) => {
-      const caller = callerFor(invocation)
-      refreshExpiry(caller)
-      return caller.ownerId
-    }),
+    desktop: createSpecialistDesktopCommands(desktop, owned),
     list: async () => {
       const snapshot = await service.listForSettingsSnapshot()
       if (!marketplace.installedSpecialistProvenance) return snapshot
@@ -315,6 +376,30 @@ export const createSpecialistApplicationOwner = ({
         return snapshot
       }
     },
+    previewExport: (id, skillIds) => packages.previewExport(id, skillIds),
+    exportSpecialist: async (invocation) => {
+      const archive = await packages.export(exportRequest.parse(invocation.args[0]))
+      invocation.callerLease.signal.throwIfAborted()
+      if (!invocation.callerLease.isCurrent())
+        throw new Error('Specialist caller is no longer current.')
+      requireLocalHumanCaller(invocation.callerContext)
+      if (invocation.callerContext.surface === 'electron')
+        return saveDesktopSpecialistExport(invocation, archive, desktop.translate)
+      if (archive.archiveBytes.byteLength > SPECIALIST_PACKAGE_ARCHIVE_LIMITS.compressedBytes)
+        throw new Error('Specialist archive exceeds the export limit.')
+      return {
+        suggestedName: archive.fileName,
+        mimeType: 'application/zip',
+        dataBase64: Buffer.from(
+          archive.archiveBytes.buffer,
+          archive.archiveBytes.byteOffset,
+          archive.archiveBytes.byteLength
+        ).toString('base64')
+      }
+    },
+    create: (input) => service.create(input),
+    resolveSessionSpecialist: (sessionId) => sessionReconfiguration.resolveCurrent(sessionId),
+    duplicate: (id) => service.duplicate(id),
     update: async (request: UpdateSpecialistRequest) => {
       const result = await service.update(request)
       if (
@@ -460,6 +545,24 @@ const command = <const Name extends string, Args extends readonly unknown[], Res
 ): ApplicationCommand<Name, Args, Result> => defineApplicationCommand<Name, Args, Result>(name)
 const commands = [
   command<
+    'specialist:marketplace-download-progress-get',
+    readonly [],
+    MarketplaceDownloadProgress | null
+  >('specialist:marketplace-download-progress-get'),
+  command<
+    'specialist:marketplace-source-inspect-github',
+    readonly [InspectGitHubMarketplaceSourceRequest],
+    MarketplaceSourceCandidate
+  >('specialist:marketplace-source-inspect-github'),
+  command<
+    'specialist:marketplace-source-add',
+    readonly [AddMarketplaceSourceRequest],
+    MarketplaceSourceView
+  >('specialist:marketplace-source-add'),
+  command<'specialist:marketplace-source-remove', readonly [RemoveMarketplaceSourceRequest], void>(
+    'specialist:marketplace-source-remove'
+  ),
+  command<
     'specialist:marketplace-install-prepare',
     readonly [PrepareMarketplaceInstallRequest],
     MarketplaceInstallPreview
@@ -480,6 +583,27 @@ const commands = [
   ),
   command<'specialist:list', readonly [], Awaited<ReturnType<SpecialistApplicationOwner['list']>>>(
     'specialist:list'
+  ),
+  command<
+    'specialist:create',
+    readonly [CreateSpecialistRequest],
+    Awaited<ReturnType<SpecialistApplicationOwner['create']>>
+  >('specialist:create'),
+  command<
+    'specialist:export-preview',
+    readonly [{ specialistId: string; includedSkillIds?: readonly string[] }],
+    SpecialistExportPreview
+  >('specialist:export-preview'),
+  command<'specialist:export-save', readonly [SpecialistExportRequest], SpecialistExportResult>(
+    'specialist:export-save'
+  ),
+  command<
+    'specialist:resolve-session-specialist',
+    readonly [ResolveSessionSpecialistRequest],
+    SessionSpecialistResolution
+  >('specialist:resolve-session-specialist'),
+  command<'specialist:duplicate', readonly [DuplicateSpecialistRequest], CreateSpecialistRequest>(
+    'specialist:duplicate'
   ),
   command<
     'specialist:update',
@@ -540,6 +664,15 @@ export const registerSpecialistApplicationCommands = (
   const scope = registrar.createScope()
   try {
     scope.registerGroup(specialistApplicationCommandGroup, {
+      'specialist:marketplace-source-inspect-github': (invocation) =>
+        owner.inspectGitHubSource(invocation),
+      'specialist:marketplace-source-add': (invocation) => owner.addSource(invocation),
+      'specialist:marketplace-source-remove': (invocation) => owner.removeSource(invocation),
+      'specialist:marketplace-download-progress-get': ({ callerContext, callerLease, args }) => {
+        requireLocalHumanCaller(callerContext)
+        z.tuple([]).parse(args)
+        return owner.getMarketplaceDownloadProgress(callerLease)
+      },
       'specialist:marketplace-install-prepare': (invocation) =>
         owner.prepareMarketplaceInstall(invocation),
       'specialist:marketplace-install': (invocation) => owner.installMarketplace(invocation),
@@ -547,6 +680,39 @@ export const registerSpecialistApplicationCommands = (
         owner.cancelMarketplaceCandidate(invocation),
       'specialist:delete-preview': (invocation) => owner.previewDelete(invocation),
       'specialist:delete': (invocation) => owner.delete(invocation),
+      'specialist:create': (invocation) => {
+        requireLocalHumanCaller(invocation.callerContext)
+        return owner.create(invocation.args[0])
+      },
+      'specialist:export-preview': (invocation) => {
+        requireLocalHumanCaller(invocation.callerContext)
+        const request = exportPreview.parse(invocation.args[0])
+        return owner.previewExport(request.specialistId, request.includedSkillIds)
+      },
+      'specialist:export-save': (invocation) => {
+        requireLocalHumanCaller(invocation.callerContext)
+        return owner.exportSpecialist(invocation)
+      },
+      'specialist:resolve-session-specialist': async ({ callerContext, callerLease, args }) => {
+        requireLocalHumanCaller(callerContext)
+        const [{ sessionId }] = z
+          .tuple([z.object({ sessionId: z.string().min(1) }).strict()])
+          .parse(args)
+        const resolution = await owner.resolveSessionSpecialist(sessionId)
+        requireLocalHumanCaller(callerContext)
+        if (callerLease.signal.aborted || !callerLease.isCurrent())
+          throw new Error('Specialist caller is no longer current.')
+        return resolution
+      },
+      'specialist:duplicate': (invocation) => {
+        requireLocalHumanCaller(invocation.callerContext)
+        return owner.duplicate(
+          z
+            .object({ id: z.string().min(1) })
+            .strict()
+            .parse(invocation.args[0]).id
+        )
+      },
       'specialist:list': () => owner.list(),
       'specialist:update': ({ args }) => owner.update(args[0]),
       'specialist:set-enabled': ({ args }) => owner.setEnabled(args[0]),
