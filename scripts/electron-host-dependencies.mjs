@@ -15,7 +15,6 @@ export const backendOnlyElectronDependencies = [
   '@aipoch/skills',
   '@aipoch/specialists',
   '@aipoch/journal-catalog',
-  '@aipoch/research-sources',
   '@aipoch/literature-citations',
   '@aipoch/literature-discovery',
   '@aipoch/literature-library',
