@@ -17,6 +17,10 @@ import type {
 import type { UploadedAttachment } from '../../../../shared/uploads'
 import { resetSessionConversationIntentsForTests } from '../../stores/session-conversation-intents'
 import {
+  createInitialPreviewWorkbenchState,
+  usePreviewWorkbenchStore
+} from '../../stores/preview-workbench-store'
+import {
   createInitialSessionState,
   hydrateSession,
   toPersistedSession,
@@ -151,6 +155,7 @@ beforeEach(() => {
   resetSessionConversationIntentsForTests()
   resetSessionPersistenceWriteFailuresForTests()
   useSessionStore.setState(createInitialSessionState())
+  usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
   useWorkspaceOperationErrors.setState({ errors: {} })
 })
 afterEach(() => vi.unstubAllGlobals())
@@ -215,6 +220,57 @@ describe('prompt admission across Main preparation and pending binding', () => {
     expect(agent.sendPrompt).toHaveBeenCalledOnce()
     expect(useSessionStore.getState().sessions[0].contentLoaded).toBeUndefined()
     expect(useSessionStore.getState().sessions[0].historyPage).toBeUndefined()
+  })
+
+  it('tracks staged uploads as publishing from send start through finalization', async () => {
+    mainBoundary()
+    const agent = runtime()
+    const staged: UploadedAttachment = {
+      id: 'pdf-upload',
+      sessionId: '.pending',
+      path: '/uploads/.pending/paper.pdf',
+      name: 'paper.pdf',
+      originalName: 'paper.pdf',
+      mimeType: 'application/pdf',
+      size: 3
+    }
+    let releaseFinalize!: () => void
+    const finalizeGate = new Promise<void>((resolve) => {
+      releaseFinalize = resolve
+    })
+    const finalizeSession = vi.fn(async () => {
+      await finalizeGate
+      return [
+        {
+          ...staged,
+          sessionId: 'bound-session',
+          path: 'upload-version:project/bound-session/pdf-upload/pdf-v1',
+          versionId: 'pdf-v1',
+          versionNumber: 1,
+          checksum: 'a'.repeat(64)
+        }
+      ]
+    })
+    Object.assign(window.api, { uploads: { finalizeSession } })
+    const sending = sendWorkspaceMessage(
+      agent,
+      {
+        text: 'Read my PDF',
+        attachments: [staged],
+        projectId: 'project',
+        cwd: '/workspace'
+      },
+      { awaitPendingPreparation: true }
+    )
+
+    await vi.waitFor(() => expect(finalizeSession).toHaveBeenCalledOnce())
+    expect(usePreviewWorkbenchStore.getState().publishingUploadIds).toContain('pdf-upload')
+
+    releaseFinalize()
+    expect(await sending).toBeDefined()
+    await vi.waitFor(() =>
+      expect(usePreviewWorkbenchStore.getState().publishingUploadIds).not.toContain('pdf-upload')
+    )
   })
 
   it('deduplicates a Main seed push before binding and dispatches the exact tagged prompt', async () => {
