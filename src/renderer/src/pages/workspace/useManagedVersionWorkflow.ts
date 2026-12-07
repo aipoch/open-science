@@ -108,13 +108,13 @@ const useManagedVersionWorkflow = ({
       )
     return (
       (item.sessionId === PENDING_UPLOAD_SESSION_ID && draftStagedUploadIds.includes(uploadId)) ||
+      // A draft preview keeps `.pending` as its tab session while the optimistic send already has
+      // its own generated id, so match the upload id inside any live send rather than the session
+      // id. Only a live send can publish these bytes; a settled or failed run keeps the ordinary
+      // missing-file error instead of waiting forever on a stale staged record.
       state.sessions.some(
         (session) =>
-          (session.id === item.sessionId || session.pendingBindingSessionId === item.sessionId) &&
-          // Only a live send can publish these bytes. A settled or failed run keeps the ordinary
-          // missing-file error instead of waiting forever on a stale staged record.
-          (session.status === 'running' || session.isPending === true) &&
-          ownsStagedUpload(session)
+          (session.status === 'running' || session.isPending === true) && ownsStagedUpload(session)
       )
     )
   })

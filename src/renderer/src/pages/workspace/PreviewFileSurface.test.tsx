@@ -580,6 +580,80 @@ describe('PreviewFileSurface staged upload publication', () => {
     expect(container.textContent).not.toContain('Version check failed.')
     expect(container.textContent).toContain('Preparing document')
   })
+
+  it('waits when a draft-origin preview outlives its attachment into the optimistic send', async () => {
+    const inspect = vi.mocked(window.api.managedFileVersions.inspect)
+    inspect.mockClear()
+    inspect.mockResolvedValue({
+      ok: false,
+      error: { code: 'FILE_NOT_FOUND', message: 'Managed Upload was not found.' }
+    })
+    // The composer clears its draft ids as soon as the optimistic send owns the attachment, while
+    // the already-open tab still carries `.pending` as its session id.
+    useSessionStore.setState({
+      sessions: [
+        {
+          id: 'optimistic-session',
+          projectId: 'project-1',
+          title: 'Session',
+          cwd: '/workspace',
+          status: 'running',
+          isPending: true,
+          messages: [
+            {
+              id: 'message-1',
+              role: 'user',
+              content: 'Review this file',
+              status: 'complete',
+              eventIds: [],
+              sortIndex: 0,
+              uploads: [stagedUpload as never],
+              createdAt: 1,
+              updatedAt: 1
+            }
+          ],
+          createdAt: 1,
+          updatedAt: 1
+        }
+      ],
+      selectedSessionId: 'optimistic-session'
+    })
+    expect(usePreviewWorkbenchStore.getState().draftStagedUploadIds).toEqual([])
+
+    await act(async () => {
+      root.render(
+        <PreviewFileSurface item={{ ...stagedItem, sessionId: '.pending' }} onClose={vi.fn()} />
+      )
+    })
+
+    expect(inspect).toHaveBeenCalled()
+    expect(container.textContent).not.toContain('Version check failed.')
+    expect(container.textContent).toContain('Preparing document')
+
+    inspect.mockResolvedValue({ ok: true, value: managedInspect })
+    await act(async () => {
+      useSessionStore.setState((state) => ({
+        sessions: state.sessions.map((session) => ({
+          ...session,
+          messages: session.messages.map((message) => ({
+            ...message,
+            uploads: [
+              {
+                ...stagedUpload,
+                sessionId: 'optimistic-session',
+                versionId: 'upload-v2',
+                versionNumber: 2
+              } as never
+            ]
+          }))
+        }))
+      }))
+      await Promise.resolve()
+    })
+
+    expect(container.textContent).not.toContain('Preparing document')
+    expect(container.querySelector('[data-testid="preview-content"]')).not.toBeNull()
+  })
 })
 
 describe('PreviewFileSurface managed text versions', () => {
