@@ -124,6 +124,128 @@ describe('Responses conversion matrix', () => {
     ).toThrow(/content parts must be objects/)
   })
 
+  it('validates base64 image data URLs identically across native setFromBase64 and fallback lookup paths', () => {
+    const chunkChars = 65_536
+    const validUrls: Array<[string, string]> = [
+      ['no padding', 'data:image/png;base64,QUFB'],
+      ['single = padding', 'data:image/png;base64,aGVsbG8='],
+      ['double == padding', 'data:image/png;base64,YQ=='],
+      ['uppercase MIME and BASE64', 'data:IMAGE/SVG+XML;BASE64,aGVsbG8='],
+      ['dotted/hyphenated MIME', 'data:image/x-icon;base64,YQ=='],
+      [
+        'exact single chunk boundary (no padding)',
+        `data:image/png;base64,${'A'.repeat(chunkChars)}`
+      ],
+      [
+        'exact single chunk boundary (single =)',
+        `data:image/png;base64,${'A'.repeat(chunkChars - 4)}aG8=`
+      ],
+      [
+        'exact single chunk boundary (double ==)',
+        `data:image/png;base64,${'A'.repeat(chunkChars - 4)}YQ==`
+      ],
+      ['multi-chunk > 64 KiB (no padding)', `data:image/jpeg;base64,${'A'.repeat(chunkChars + 4)}`],
+      [
+        'multi-chunk > 64 KiB (single =)',
+        `data:image/png;base64,${'A'.repeat(chunkChars * 2)}aG8=`
+      ],
+      [
+        'multi-chunk > 64 KiB (double ==)',
+        `data:image/png;base64,${'A'.repeat(chunkChars * 2)}YQ==`
+      ]
+    ]
+
+    const invalidUrls: Array<[string, string]> = [
+      ['empty payload', 'data:image/png;base64,'],
+      ['length not multiple of 4', 'data:image/png;base64,abc'],
+      ['all padding ====', 'data:image/png;base64,===='],
+      ['triple padding A===', 'data:image/png;base64,A==='],
+      ['mid-string padding', 'data:image/png;base64,AA==AAAA'],
+      [
+        'padding at non-final chunk boundary',
+        `data:image/png;base64,${'A'.repeat(chunkChars - 4)}AA==AAAA`
+      ],
+      ['single space inside quantum', 'data:image/png;base64,AA A'],
+      ['four consecutive spaces only', 'data:image/png;base64,    '],
+      ['four consecutive trailing spaces', 'data:image/png;base64,AAAA    '],
+      ['four spaces before == padding', 'data:image/png;base64,AA    =='],
+      ['newline in payload', 'data:image/png;base64,AAAA\n'],
+      ['four whitespace chars (CRLFCRLF)', 'data:image/png;base64,AAAA\r\n\r\n'],
+      ['illegal punctuation !', 'data:image/png;base64,AAA!'],
+      ['base64url underscore _', 'data:image/png;base64,AAA_'],
+      ['base64url hyphen -', 'data:image/png;base64,AAA-'],
+      ['non-ASCII character', 'data:image/png;base64,AAAé'],
+      ['non-zero padding bits (single =)', 'data:image/png;base64,aGVsbG9='],
+      ['non-zero padding bits (double ==)', 'data:image/png;base64,AR=='],
+      ['non-image MIME type', 'data:text/plain;base64,aGVsbG8='],
+      ['oversized header (> 128 chars)', `data:image/${'a'.repeat(120)};base64,AAAA`],
+      ['missing comma', 'data:image/png;base64'],
+      ['missing ;base64 marker', 'data:image/png,AAAA']
+    ]
+
+    const assertMatrix = (): void => {
+      for (const [label, url] of validUrls) {
+        const result = inputToMessages({
+          input: [
+            { type: 'function_call', call_id: 'img', name: 'view_image', arguments: '{}' },
+            {
+              type: 'function_call_output',
+              call_id: 'img',
+              output: [{ type: 'input_image', image_url: url, detail: 'high' }]
+            }
+          ]
+        })
+        expect(result, `valid case "${label}"`).toContainEqual({
+          role: 'user',
+          content: [
+            { type: 'text', text: 'Images from tool call img:' },
+            { type: 'image_url', image_url: { url, detail: 'high' } }
+          ]
+        })
+      }
+
+      for (const [label, url] of invalidUrls) {
+        expect(
+          () =>
+            inputToMessages({
+              input: [
+                {
+                  type: 'message',
+                  role: 'user',
+                  content: [{ type: 'input_image', image_url: url }]
+                }
+              ]
+            }),
+          `invalid case "${label}"`
+        ).toThrow('Responses image data URL must contain valid base64 image data')
+      }
+    }
+
+    const proto = Uint8Array.prototype as Uint8Array & { setFromBase64?: unknown }
+    const originalDescriptor = Object.getOwnPropertyDescriptor(proto, 'setFromBase64')
+
+    // 1. Exercise native setFromBase64 path when available in the current runtime (Node 25+/26).
+    if (typeof proto.setFromBase64 === 'function') {
+      assertMatrix()
+    }
+
+    // 2. Exercise Node 22 fallback lookup-table path deterministically.
+    Object.defineProperty(proto, 'setFromBase64', {
+      value: undefined,
+      configurable: true,
+      writable: true
+    })
+    try {
+      assertMatrix()
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(proto, 'setFromBase64', originalDescriptor)
+      } else {
+        delete proto.setFromBase64
+      }
+    }
+  })
+
   it('coalesces parallel tool calls into one assistant message so each tool result pairs correctly', () => {
     expect(
       inputToMessages({

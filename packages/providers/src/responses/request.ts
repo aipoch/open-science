@@ -73,6 +73,105 @@ const FILTERABLE_TOOL_TYPES = new Set([
   'tool_search'
 ])
 
+const DATA_IMAGE_HEADER_PATTERN = /^data:image\/[a-z0-9.+-]+;base64$/i
+const MAX_DATA_IMAGE_HEADER_LENGTH = 128
+const BASE64_SCRATCH_BYTES = 48 * 1024
+const BASE64_CHUNK_CHARS = (BASE64_SCRATCH_BYTES / 3) * 4
+const BASE64_DECODE_OPTIONS = {
+  alphabet: 'base64',
+  lastChunkHandling: 'strict'
+} as const
+
+type SetFromBase64Fn = (
+  this: Uint8Array,
+  input: string,
+  options?: {
+    alphabet?: 'base64' | 'base64url'
+    lastChunkHandling?: 'loose' | 'strict' | 'stop-before-partial'
+  }
+) => { read: number; written: number }
+
+const base64Scratch = new Uint8Array(BASE64_SCRATCH_BYTES)
+
+const BASE64_DECODE_TABLE = ((): Uint8Array => {
+  const table = new Uint8Array(128).fill(0xff)
+  for (let i = 0; i < 26; i++) {
+    table[0x41 + i] = i // A-Z
+    table[0x61 + i] = 26 + i // a-z
+  }
+  for (let i = 0; i < 10; i++) {
+    table[0x30 + i] = 52 + i // 0-9
+  }
+  table[0x2b] = 62 // +
+  table[0x2f] = 63 // /
+  return table
+})()
+
+const isValidBase64WithSetFromBase64 = (
+  url: string,
+  start: number,
+  setFromBase64: SetFromBase64Fn
+): boolean => {
+  try {
+    for (let offset = start; offset < url.length; offset += BASE64_CHUNK_CHARS) {
+      const end = Math.min(offset + BASE64_CHUNK_CHARS, url.length)
+      const chunk = url.slice(offset, end)
+      const isLast = end === url.length
+      const pad =
+        isLast && chunk.charCodeAt(chunk.length - 1) === 0x3d
+          ? chunk.charCodeAt(chunk.length - 2) === 0x3d
+            ? 2
+            : 1
+          : 0
+      const expectedWritten = (chunk.length >>> 2) * 3 - pad
+      const { read, written } = setFromBase64.call(base64Scratch, chunk, BASE64_DECODE_OPTIONS)
+      if (read !== chunk.length || written !== expectedWritten) return false
+    }
+    return true
+  } catch (error) {
+    if (error instanceof SyntaxError) return false
+    throw error
+  }
+}
+
+const isValidBase64WithLookupTable = (url: string, start: number): boolean => {
+  let end = url.length
+  let pad = 0
+  if (url.charCodeAt(end - 1) === 0x3d) {
+    pad = 1
+    end -= 1
+    if (url.charCodeAt(end - 1) === 0x3d) {
+      pad = 2
+      end -= 1
+    }
+  }
+
+  for (let index = start; index < end; index++) {
+    const code = url.charCodeAt(index)
+    if (code >= 128 || BASE64_DECODE_TABLE[code] === 0xff) return false
+  }
+
+  if (pad === 1 && (BASE64_DECODE_TABLE[url.charCodeAt(end - 1)] & 0x03) !== 0) return false
+  if (pad === 2 && (BASE64_DECODE_TABLE[url.charCodeAt(end - 1)] & 0x0f) !== 0) return false
+  return true
+}
+
+const isValidBase64ImageDataUrl = (url: string): boolean => {
+  const commaIndex = url.indexOf(',')
+  if (commaIndex <= 0 || commaIndex > MAX_DATA_IMAGE_HEADER_LENGTH) return false
+  if (!DATA_IMAGE_HEADER_PATTERN.test(url.slice(0, commaIndex))) return false
+
+  const start = commaIndex + 1
+  const payloadLength = url.length - start
+  if (payloadLength === 0 || (payloadLength & 3) !== 0) return false
+
+  const setFromBase64 = (Uint8Array.prototype as Uint8Array & { setFromBase64?: SetFromBase64Fn })
+    .setFromBase64
+  return typeof setFromBase64 === 'function'
+    ? isValidBase64WithSetFromBase64(url, start, setFromBase64)
+    : isValidBase64WithLookupTable(url, start)
+}
+
 const imageUrlFromPart = (part: JsonObject): JsonObject => {
   if (part.file_id !== undefined && part.file_id !== null) {
     throw new Error('Responses image file_id is not supported by this gateway')
@@ -97,8 +196,7 @@ const imageUrlFromPart = (part: JsonObject): JsonObject => {
   }
 
   if (url.startsWith('data:')) {
-    const match = /^data:image\/[a-z0-9.+-]+;base64,([a-z0-9+/]+={0,2})$/i.exec(url)
-    if (!match || match[1].length % 4 !== 0) {
+    if (!isValidBase64ImageDataUrl(url)) {
       throw new Error('Responses image data URL must contain valid base64 image data')
     }
   } else {

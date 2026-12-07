@@ -1,9 +1,11 @@
 import { flushLogs, initLogger } from '@aipoch/diagnostics/node'
+import { execFile } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { createServer, request as httpRequest, type ServerResponse } from 'node:http'
 import { createConnection, type AddressInfo } from 'node:net'
+import { promisify } from 'node:util'
 
 import { Agent, fetch as nodeFetch } from 'undici'
 import { describe, expect, it, vi } from 'vitest'
@@ -2990,4 +2992,173 @@ it('exports and returns the same safe provider explanation for HTTP, JSON and st
     await flushLogs()
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+describe('FIX-14 large base64 image validation regressions', () => {
+  const execFileAsync = promisify(execFile)
+
+  it('forwards large (> 4.2M chars) tool output images and replayed image history through HTTP without stack overflow', async () => {
+    const largePayload = 'A'.repeat(4_400_000)
+    const toolImageUrl = `data:image/png;base64,${largePayload}`
+    const historyImageUrl = `data:image/jpeg;base64,${'B'.repeat(4_400_000 - 4)}aG8=`
+    const upstreamFetch = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        id: 'chat-large-image',
+        model: 'deepseek-v4-flash-vision-exp',
+        choices: [{ message: { role: 'assistant', content: 'ok' } }]
+      })
+    )
+    const bridge = new ResponsesToChatCompletionsBridge(
+      { baseUrl: 'https://vendor.example/v1', model: 'deepseek-v4-flash-vision-exp' },
+      upstreamFetch
+    )
+    const connection = await bridge.start()
+    try {
+      const response = await fetch(`${connection.baseUrl}/responses`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${connection.token}`,
+          'content-type': 'application/json'
+        },
+        body: JSON.stringify({
+          model: 'deepseek-v4-flash-vision-exp',
+          stream: false,
+          input: [
+            {
+              type: 'message',
+              role: 'user',
+              content: [
+                { type: 'input_text', text: '复查历史图片和当前工具输出图片' },
+                { type: 'input_image', image_url: historyImageUrl, detail: 'original' }
+              ]
+            },
+            { type: 'function_call', call_id: 'view-1', name: 'view_image', arguments: '{}' },
+            {
+              type: 'function_call_output',
+              call_id: 'view-1',
+              output: [{ type: 'input_image', image_url: toolImageUrl, detail: 'original' }]
+            }
+          ]
+        })
+      })
+      expect(response.status).toBe(200)
+      expect(upstreamFetch).toHaveBeenCalledOnce()
+      const forwarded = JSON.parse(String(upstreamFetch.mock.calls[0]![1]!.body)) as {
+        messages: Array<{ role: string; content?: unknown }>
+      }
+      expect(forwarded.messages).toContainEqual(
+        expect.objectContaining({
+          role: 'user',
+          content: expect.arrayContaining([
+            { type: 'image_url', image_url: { url: historyImageUrl, detail: 'high' } }
+          ])
+        })
+      )
+      expect(forwarded.messages).toContainEqual({
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Images from tool call view-1:' },
+          { type: 'image_url', image_url: { url: toolImageUrl, detail: 'high' } }
+        ]
+      })
+    } finally {
+      await bridge.close()
+    }
+  })
+
+  it('returns local 400 invalid_request_error for malformed large (> 4.2M chars) base64 image URLs', async () => {
+    const upstreamFetch = vi.fn<typeof fetch>()
+    const bridge = new ResponsesToChatCompletionsBridge(
+      { baseUrl: 'https://vendor.example/v1', model: 'deepseek-v4-flash-vision-exp' },
+      upstreamFetch
+    )
+    const connection = await bridge.start()
+    try {
+      const malformedUrl = `data:image/png;base64,${'A'.repeat(4_400_000 - 1)}!`
+      const response = await fetch(`${connection.baseUrl}/responses`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${connection.token}`,
+          'content-type': 'application/json'
+        },
+        body: JSON.stringify({
+          model: 'deepseek-v4-flash-vision-exp',
+          stream: false,
+          input: [
+            { type: 'function_call', call_id: 'view-bad', name: 'view_image', arguments: '{}' },
+            {
+              type: 'function_call_output',
+              call_id: 'view-bad',
+              output: [{ type: 'input_image', image_url: malformedUrl, detail: 'high' }]
+            }
+          ]
+        })
+      })
+      expect(response.status).toBe(400)
+      expect(await response.json()).toEqual({
+        error: {
+          type: 'invalid_request_error',
+          message: 'Responses image data URL must contain valid base64 image data'
+        }
+      })
+      expect(upstreamFetch).not.toHaveBeenCalled()
+    } finally {
+      await bridge.close()
+    }
+  })
+
+  it('does not throw RangeError under --no-regexp-optimization across native and Node 22 fallback paths', async () => {
+    const requestModulePath = resolve(
+      __dirname,
+      '../../../packages/providers/dist/responses/request.js'
+    )
+    const script = `
+      const assert = require('node:assert/strict');
+      const { inputToMessages } = require(${JSON.stringify(requestModulePath)});
+      const largeValid = 'data:image/png;base64,' + 'A'.repeat(4_400_000);
+      const largeInvalid = 'data:image/png;base64,' + 'A'.repeat(4_400_000 - 1) + '!';
+      const runCheck = () => {
+        const messages = inputToMessages({
+          input: [
+            { type: 'function_call', call_id: 'view-1', name: 'view_image', arguments: '{}' },
+            {
+              type: 'function_call_output',
+              call_id: 'view-1',
+              output: [{ type: 'input_image', image_url: largeValid, detail: 'original' }]
+            }
+          ]
+        });
+        assert.equal(messages.at(-1).content[1].image_url.url.length, largeValid.length);
+        assert.throws(
+          () => inputToMessages({
+            input: [
+              { type: 'function_call', call_id: 'view-bad', name: 'view_image', arguments: '{}' },
+              {
+                type: 'function_call_output',
+                call_id: 'view-bad',
+                output: [{ type: 'input_image', image_url: largeInvalid, detail: 'high' }]
+              }
+            ]
+          }),
+          /Responses image data URL must contain valid base64 image data/
+        );
+      };
+      // Run native path (if setFromBase64 exists)
+      runCheck();
+      // Force Node 22 lookup-table fallback path
+      Object.defineProperty(Uint8Array.prototype, 'setFromBase64', {
+        value: undefined,
+        configurable: true,
+        writable: true
+      });
+      runCheck();
+      console.log('OK');
+    `
+    const { stdout } = await execFileAsync(process.execPath, [
+      '--no-regexp-optimization',
+      '-e',
+      script
+    ])
+    expect(stdout.trim()).toBe('OK')
+  })
 })

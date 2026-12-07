@@ -625,6 +625,8 @@ export async function startOrAttachDesktopBackend(options: {
   // launch without a fresh snapshot read or remove that unrelated file.
   delete env.OPEN_SCIENCE_CREDENTIAL_INVENTORY_PATH
   delete env.OPEN_SCIENCE_CREDENTIAL_INVENTORY_SHA256
+  // Do not inherit host NODE_OPTIONS (which may disable V8 optimizations or preload arbitrary code).
+  delete env.NODE_OPTIONS
   if (options.credentialInventory) {
     credentialInventoryPath = join(options.configRoot, `.credential-inventory-${attemptId}.json`)
     try {
