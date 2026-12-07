@@ -163,7 +163,7 @@ describe('xAI protocol projection', () => {
     }
     const body = {
       tools: [functionTool, cachedSearch],
-      additional_tools: [{ ...liveSearch, external_web_access: true }],
+      additional_tools: [{ ...liveSearch, external_web_access: true, search_context_size: 'high' }],
       tool_choice: 'auto',
       include: ['reasoning.encrypted_content'],
       input: [{ ...sealed, content: null }, plaintext, unsealed, toolResult]
@@ -177,6 +177,15 @@ describe('xAI protocol projection', () => {
       input: [sealed, plaintext, unsealed, toolResult]
     })
     expect(body).toEqual(original)
+  })
+
+  it('removes an xAI web search context size with no explicit web access setting', () => {
+    const filters = { allowed_domains: ['example.test'] }
+    expect(
+      sanitizeXaiResponsesRequest({
+        tools: [{ type: 'web_search', search_context_size: 'low', filters }]
+      }).tools
+    ).toEqual([{ type: 'web_search', filters }])
   })
 
   it('keeps the cached-only requirement when the caller explicitly selects web search', () => {

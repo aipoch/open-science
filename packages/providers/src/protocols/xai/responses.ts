@@ -24,16 +24,12 @@ export const sanitizeXaiResponsesRequest = (body: Json): Json => {
     const forcesWebSearch =
       isObject(sanitized.tool_choice) && sanitized.tool_choice.type === 'web_search'
     sanitized.tools = sanitized.tools.flatMap((tool: unknown) => {
-      if (
-        !isObject(tool) ||
-        tool.type !== 'web_search' ||
-        !Object.hasOwn(tool, 'external_web_access')
-      ) {
-        return [tool]
-      }
-      const { external_web_access: externalWebAccess, ...nativeTool } = tool
+      if (!isObject(tool) || tool.type !== 'web_search') return [tool]
       // xAI offers live search only. Explicitly selected cached search must fail upstream.
-      if (externalWebAccess === false) return forcesWebSearch ? [tool] : []
+      if (tool.external_web_access === false) return forcesWebSearch ? [tool] : []
+      const nativeTool = { ...tool }
+      delete nativeTool.external_web_access
+      delete nativeTool.search_context_size
       return [nativeTool]
     })
   }
