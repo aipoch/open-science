@@ -43,8 +43,14 @@ type StorageProbe = {
   sendTrace: SendAttemptEvent[]
 }
 
-for (const phase of ['earlier-save', 'prepare-prompt', 'append-user', 'stop-and-resend'] as const) {
-  test(`recovers a slow ${phase} acknowledgement across projects without submitting twice`, async ({
+for (const [phase, stop] of [
+  ['earlier-save', undefined],
+  ['prepare-prompt', undefined],
+  ['append-user', undefined],
+  ['append-user', 'after commit'],
+  ['prepare-prompt', 'before commit']
+] as const) {
+  test(`recovers a slow ${phase} acknowledgement${stop ? ` with Stop ${stop}` : ''} across projects without submitting twice`, async ({
     app
   }, testInfo) => {
     const requests: string[] = []
@@ -121,7 +127,7 @@ for (const phase of ['earlier-save', 'prepare-prompt', 'append-user', 'stop-and-
 
       const electron = (app as unknown as { application: ElectronApplication }).application
       await electron.evaluate(
-        ({ ipcMain }, { sessionId, phase }) => {
+        ({ ipcMain }, { sessionId, phase, stop }) => {
           const handlers = (
             ipcMain as unknown as {
               _invokeHandlers: Map<
@@ -176,22 +182,30 @@ for (const phase of ['earlier-save', 'prepare-prompt', 'append-user', 'stop-and-
               if (command.kind === 'append-user' && command.message)
                 state.appendIds.push(command.message.id)
             }
+            const matches = commands.some((command) => command.kind === phase)
+            if (stop === 'before commit' && matches && !state.held) {
+              state.held = true
+              await gate.promise
+              try {
+                return await original(event, request, options)
+              } finally {
+                state.released = true
+              }
+            }
             const result = await original(event, request, options)
             if (commands.some((command) => command.kind === 'rollback-prompt')) state.cleanups += 1
             // Delay the database acknowledgement so the message can be durable while the sender still awaits confirmation.
             if (
               !state.held &&
               request.id === sessionId &&
-              (commands.some(
-                (command) => command.kind === (phase === 'stop-and-resend' ? 'append-user' : phase)
-              ) ||
+              (matches ||
                 (phase === 'earlier-save' && options?.conflictRebaseFields?.includes('pinned')))
             )
               await delayAcknowledgement()
             return result
           })
         },
-        { sessionId: a, phase }
+        { sessionId: a, phase, stop }
       )
       releaseWrite = () =>
         electron.evaluate(() => {
@@ -240,9 +254,7 @@ for (const phase of ['earlier-save', 'prepare-prompt', 'append-user', 'stop-and-
       }
       await submitPromptViaUi(page, promptA)
       await expect.poll(async () => (await probe()).held).toBe(true)
-      expect(await persisted()).toHaveLength(
-        phase === 'append-user' || phase === 'stop-and-resend' ? 1 : 0
-      )
+      expect(await persisted()).toHaveLength(phase === 'append-user' ? 1 : 0)
 
       await openProjectSession(page, projectB, b)
       await submitPromptViaUi(page, promptB)
@@ -253,7 +265,7 @@ for (const phase of ['earlier-save', 'prepare-prompt', 'append-user', 'stop-and-
       const operation =
         phase === 'earlier-save'
           ? 'flush-before-send'
-          : phase === 'append-user' || phase === 'stop-and-resend'
+          : phase === 'append-user'
             ? 'flush-before-dispatch'
             : phase
       await expect
@@ -269,13 +281,15 @@ for (const phase of ['earlier-save', 'prepare-prompt', 'append-user', 'stop-and-
       await expect(page.getByTestId('composer-running-control-slot')).toBeVisible()
       await expect(page.getByRole('heading', { name: 'Message not sent' })).toHaveCount(0)
       expect(requests.filter((marker) => marker === promptA)).toHaveLength(0)
-      if (phase === 'stop-and-resend') {
+      if (stop) {
         await page.getByRole('button', { name: 'Cancel run' }).click()
         await expect(page.getByRole('textbox', { name: 'Ask anything' })).toHaveText(promptA)
         await page.getByRole('button', { name: 'Send message', exact: true }).click()
         await expect(reply(page, promptA)).toBeVisible()
         expect((await probe()).released).toBe(false)
-        await page.screenshot({ path: testInfo.outputPath('resent-before-original-ack.png') })
+        if (stop === 'after commit') {
+          await page.screenshot({ path: testInfo.outputPath('resent-before-original-ack.png') })
+        }
         await releaseWrite()
         await expect.poll(async () => (await probe()).released).toBe(true)
         expect(await persisted()).toEqual([
