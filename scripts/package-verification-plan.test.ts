@@ -70,10 +70,14 @@ describe('independent package verification', () => {
     expect(verificationCommands(sources)).toEqual([
       { script: 'check:package-isolation', packages: ['research-sources'] }
     ])
+    expect(verificationPlanFromArguments(['--packages=connector-core'], {})).toEqual({
+      builds: ['packages/research-sources', 'packages/connector-core'],
+      tests: ['packages/connector-core']
+    })
     expect(verificationPlanFromArguments(['--packages=connector-builtins'], {})).toEqual({
       builds: [
-        'packages/connector-core',
         'packages/research-sources',
+        'packages/connector-core',
         'packages/connector-builtins'
       ],
       tests: ['packages/connector-builtins']

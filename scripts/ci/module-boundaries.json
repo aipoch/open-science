@@ -625,8 +625,7 @@
         "parse5",
         "typescript/lib/tsc.js",
         "vitest/config",
-        "zod",
-        "@aipoch/research-sources/pubmed"
+        "zod"
       ],
       "resourcePaths": [
         "packages/connector-builtins/LICENSE",
@@ -713,9 +712,7 @@
     },
     "connector_core": {
       "sources": [
-        "packages/connector-core/src/abortable-delay.ts",
         "packages/connector-core/src/registry.ts",
-        "packages/connector-core/src/request-policy.ts",
         "packages/connector-core/src/types.ts",
         "packages/connector-core/src/engine.ts",
         "packages/connector-core/tsconfig.test.json",
@@ -1938,8 +1935,7 @@
         "node:sqlite",
         "sharp",
         "zod",
-        "fflate",
-        "@aipoch/research-sources/pubmed"
+        "fflate"
       ]
     },
     "main_local_fs": {
@@ -10539,8 +10535,7 @@
         "@modelcontextprotocol/sdk/server/auth/errors.js",
         "node:crypto",
         "node:fs/promises",
-        "node:path",
-        "@aipoch/research-sources/errors"
+        "node:path"
       ]
     },
     "host_credential_identity": {
@@ -11643,7 +11638,7 @@
         "src/shared/settings.test.ts",
         "src/main/host-layer-dependencies.architecture.test.ts"
       ],
-      "externalImports": ["node:crypto", "node:path", "@aipoch/research-sources/pubmed"],
+      "externalImports": ["node:crypto", "node:path"],
       "sourceLayers": {
         "src/main/settings/types.ts": "record-contract",
         "src/main/settings/document-read-error.ts": "record-contract",
@@ -11760,7 +11755,10 @@
         "packages/research-sources/tsconfig.test.json",
         "packages/research-sources/vitest.config.ts",
         "packages/research-sources/test/packed-runtime.mjs",
-        "packages/research-sources/src/errors.ts"
+        "packages/research-sources/src/errors.ts",
+        "packages/research-sources/src/http.ts",
+        "packages/research-sources/src/abortable-delay.ts",
+        "packages/research-sources/src/request-policy.ts"
       ],
       "layer": "package",
       "sourceLayers": {},
@@ -11769,7 +11767,8 @@
         "main_connectors",
         "desktop_composition",
         "main_literature",
-        "settings_record_contracts"
+        "settings_record_contracts",
+        "connector_core"
       ],
       "requiredTests": [
         "packages/research-sources/src/pubmed.test.ts",
@@ -11777,18 +11776,16 @@
         "src/main/composition/connector-application.test.ts",
         "src/main/composition/research-sources.test.ts",
         "packages/research-sources/src/errors.test.ts",
-        "src/main/literature/source-search.test.ts"
+        "src/main/literature/source-search.test.ts",
+        "packages/connector-core/src/engine.test.ts",
+        "packages/connector-core/src/request-policy.test.ts"
       ],
       "externalImports": [
-        "@aipoch/research-sources/pubmed",
         "@xmldom/xmldom",
-        "vitest",
         "vitest/config",
         "zod",
-        "node:assert/strict",
         "node:module",
-        "typescript/lib/tsc.js",
-        "@aipoch/research-sources/errors"
+        "typescript/lib/tsc.js"
       ],
       "resourcePaths": ["packages/research-sources/LICENSE", "packages/research-sources/README.md"],
       "resourceTests": ["packages/research-sources/src/pubmed.test.ts"],

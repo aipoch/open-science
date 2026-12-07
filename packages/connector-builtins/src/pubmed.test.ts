@@ -48,18 +48,29 @@ describe('pubmed connector', () => {
     expect(fetchImpl).not.toHaveBeenCalled()
   })
 
-  it('search_articles accepts max_results zero for a count-only query', async () => {
-    const descriptor = tool('search_articles')
-    const args = { query: 'crispr', max_results: 0 }
-    const fetchImpl = vi
-      .fn()
-      .mockResolvedValue(jsonRes({ esearchresult: { count: '37', idlist: [] } }))
-    createConnectorRegistry(PUBMED_TOOLS).validateToolArguments(descriptor, args)
-    const result = await new ParserEngine({ fetchImpl }).call(descriptor, args, {})
-    expect(fetchImpl).toHaveBeenCalledTimes(1)
-    expect(new URL(fetchImpl.mock.calls[0][0]).searchParams.get('retmax')).toBe('0')
-    expect(result).toMatchObject({ total_count: 37, returned_count: 0, pmids: [] })
-  })
+  it.each([
+    [0, true],
+    [37, false]
+  ] as const)(
+    'reports remaining matches for a count-only query at offset %i',
+    async (retstart, hasMore) => {
+      const descriptor = tool('search_articles')
+      const args = { query: 'crispr', retstart, max_results: 0 }
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValue(jsonRes({ esearchresult: { count: '37', idlist: [] } }))
+      createConnectorRegistry(PUBMED_TOOLS).validateToolArguments(descriptor, args)
+      const result = await new ParserEngine({ fetchImpl }).call(descriptor, args, {})
+      expect(fetchImpl).toHaveBeenCalledTimes(1)
+      expect(new URL(fetchImpl.mock.calls[0][0]).searchParams.get('retmax')).toBe('0')
+      expect(result).toMatchObject({
+        total_count: 37,
+        returned_count: 0,
+        pmids: [],
+        has_more: hasMore
+      })
+    }
+  )
 
   it('search_articles: esearch page + total_count/has_more, threads email', async () => {
     const fetchImpl = vi.fn().mockResolvedValueOnce(

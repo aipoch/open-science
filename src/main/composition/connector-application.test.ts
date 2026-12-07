@@ -244,7 +244,6 @@ describe('Connector application composition', () => {
     expect(application.mcpClientManager).toBe(mcpClientManager)
     expect(application.connectorApprovals).toBe(connectorApprovals)
     expect(application.connectorService).toBeDefined()
-    expect(application).not.toHaveProperty('manualPubmedTransport')
     expect(application.runtimeSettings).toBeDefined()
     expect(settings.setCustomServerRuntimeProjectionProvider).toHaveBeenCalledOnce()
     expect(settings.setCustomServerAuthenticator).toHaveBeenCalledOnce()
@@ -335,12 +334,9 @@ describe('Connector application composition', () => {
     await module.dispose?.()
   })
 
-  it.each([
-    ['expired', 'approval_unavailable'],
-    ['rejected', 'user_denied']
-  ] as const)(
-    'classifies a real %s approval before any PubMed request',
-    async (state, category) => {
+  it.each(['rejected', 'expired'] as const)(
+    'keeps %s approval out of Notebook error codes',
+    async (state) => {
       const { settings, deps } = createHarness()
       settings.getConnectors.mockResolvedValue({
         enabledIds: [],
@@ -361,12 +357,14 @@ describe('Connector application composition', () => {
           { query: 'sleep' },
           { origin: 'internal' }
         )
-        const rejected = expect(result).rejects.toMatchObject({ category })
-        await vi.advanceTimersByTimeAsync(0)
+        const failure = result.catch((error: unknown) => error)
+        await vi.waitFor(() => expect(deps.broadcastConnectorApproval).toHaveBeenCalledOnce())
         const [[{ id }]] = vi.mocked(deps.broadcastConnectorApproval).mock.calls
-        if (state === 'expired') vi.runOnlyPendingTimers()
+        if (state === 'expired') await vi.runOnlyPendingTimersAsync()
         else module.capability.connectorApprovals.respond(id, 'deny')
-        await rejected
+        const error = await failure
+        expect(error).toMatchObject({ category: 'user_denied' })
+        expect(service.errorCategory(error)).toBeUndefined()
         expect(deps.onConnectorApprovalSettled).toHaveBeenCalledWith(id, state)
         expect(module.capability.connectorApprovals.getPending(id)).toBeNull()
         expect(deps.fetchImpl).not.toHaveBeenCalled()

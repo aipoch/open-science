@@ -9494,7 +9494,7 @@
     "{{count}} existing references reused_many": "Se reutilizaron {{count}} referencias existentes",
     "{{count}} existing references reused_other": "Se reutilizaron {{count}} referencias existentes",
     "Destination: {{destination}}": "Destino: {{destination}}",
-    "Enter keywords or a PubMed query to find references.": "Introduce palabras clave o una consulta de PubMed para buscar referencias.",
+    "Enter keywords or a PubMed query to find references.": "Introduzca palabras clave o una consulta de PubMed para buscar referencias.",
     "Search PubMed and import references": "Buscar en PubMed e importar referencias",
     "Select {{number}} on this page": "Seleccionar {{number}} en esta página",
     "Clear selection on this page": "Quitar la selección de esta página",

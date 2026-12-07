@@ -15,10 +15,7 @@ import type { ConnectorCredentials, ToolDescriptor } from '@aipoch/connector-cor
 import type { StoredConnectors, StoredCustomMcpServer } from '../settings/types'
 import { customServerSecurityFingerprint } from '../settings/custom-server-identity'
 import type { PermissionGrantRegistry } from '../permission-grants/registry'
-import {
-  ConnectorPermissionBroker,
-  ConnectorPermissionError
-} from '../permission-grants/connector-broker'
+import { ConnectorPermissionBroker } from '../permission-grants/connector-broker'
 import type {
   ConnectorPermissionPrompt,
   ConnectorPermissionRequest
@@ -293,8 +290,7 @@ export class ConnectorService {
   }
 
   errorCategory(error: unknown): string | undefined {
-    if (error instanceof ConnectorGateError || error instanceof ConnectorPermissionError)
-      return error.category
+    if (error instanceof ConnectorGateError) return error.category
     if (error instanceof ConnectorArgumentsError) return 'invalid_arguments'
     return undefined
   }

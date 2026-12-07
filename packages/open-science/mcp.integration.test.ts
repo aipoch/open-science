@@ -585,55 +585,55 @@ it.skipIf(process.platform === 'win32')(
   }
 )
 
-it.each([false, true])(
-  'exposes external database search only in Literature and returns the page without importing (book diagnostics: %s)',
-  async (withBooks) => {
-    const calls: unknown[] = []
-    const page = {
-      source: 'pubmed',
-      query: 'sleep',
-      total: 40_000,
-      searchableTotal: 9_999,
-      offset: 9998,
-      nextOffset: null,
-      items: withBooks ? [] : [{ title: 'Example' }],
-      omittedPmids: withBooks ? ['2'] : [],
-      ...(withBooks ? { unsupportedBookPmids: ['2'] } : {}),
-      unmatchedTerms: ['unknownphrase']
-    }
-    const agent = await resourceAgents(async (request, response) => {
-      const chunks: Buffer[] = []
-      for await (const chunk of request) chunks.push(chunk)
-      calls.push([request.url, JSON.parse(Buffer.concat(chunks).toString()).args])
-      response.end(JSON.stringify({ ok: true, result: page }))
-    })
-    const literature = await connectMcp(agent.profile, undefined, cli, 'literature')
-    const core = await connectMcp(agent.profile, undefined, cli, 'core')
-    const research = await connectMcp(agent.profile, undefined, cli, 'research')
-    const name = 'search_literature_source'
-    expect((await research.listTools()).tools.map((tool) => tool.name)).not.toContain(name)
-    expect((await core.listTools()).tools.map((tool) => tool.name)).not.toContain(name)
-    const tool = (await literature.listTools()).tools.find((tool) => tool.name === name)
-    expect(tool?.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: true })
-    expect(tool?.inputSchema.properties).toMatchObject({ offset: { maximum: 9998 } })
-    expect(
-      (await literature.callTool({ name, arguments: { source: 'other', query: 'sleep' } })).isError
-    ).toBe(true)
-    expect(
-      (
-        await literature.callTool({
-          name,
-          arguments: { source: 'pubmed', query: 'sleep', offset: 9999 }
-        })
-      ).isError
-    ).toBe(true)
-    const args = { source: 'pubmed', query: 'sleep', offset: 9998, limit: 1 }
-    expect((await literature.callTool({ name, arguments: args })).structuredContent).toEqual({
-      result: page
-    })
-    expect(calls).toEqual([['/rpc/literature%3Asearch-source', [args]]])
+it('exposes external database search only in Literature and returns pages without importing', async () => {
+  const calls: unknown[] = []
+  const page = {
+    source: 'pubmed',
+    query: 'sleep',
+    total: 40_000,
+    searchableTotal: 9_999,
+    offset: 9998,
+    nextOffset: null,
+    items: [{ title: 'Example' }],
+    omittedPmids: [],
+    unmatchedTerms: ['unknownphrase']
   }
-)
+  const bookPage = { ...page, items: [], omittedPmids: ['2'], unsupportedBookPmids: ['2'] }
+  const pages = [page, bookPage]
+  const agent = await resourceAgents(async (request, response) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of request) chunks.push(chunk)
+    calls.push([request.url, JSON.parse(Buffer.concat(chunks).toString()).args])
+    response.end(JSON.stringify({ ok: true, result: pages[calls.length - 1] }))
+  })
+  const literature = await connectMcp(agent.profile, undefined, cli, 'literature')
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  const research = await connectMcp(agent.profile, undefined, cli, 'research')
+  const name = 'search_literature_source'
+  expect((await research.listTools()).tools.map((tool) => tool.name)).not.toContain(name)
+  expect((await core.listTools()).tools.map((tool) => tool.name)).not.toContain(name)
+  const tool = (await literature.listTools()).tools.find((tool) => tool.name === name)
+  expect(tool?.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: true })
+  expect(tool?.inputSchema.properties).toMatchObject({ offset: { maximum: 9998 } })
+  expect(
+    (await literature.callTool({ name, arguments: { source: 'other', query: 'sleep' } })).isError
+  ).toBe(true)
+  expect(
+    (
+      await literature.callTool({
+        name,
+        arguments: { source: 'pubmed', query: 'sleep', offset: 9999 }
+      })
+    ).isError
+  ).toBe(true)
+  const args = { source: 'pubmed', query: 'sleep', offset: 9998, limit: 1 }
+  for (const result of pages) {
+    expect((await literature.callTool({ name, arguments: args })).structuredContent).toEqual({
+      result
+    })
+  }
+  expect(calls).toEqual(pages.map(() => ['/rpc/literature%3Asearch-source', [args]]))
+})
 
 it('offers a destination-free Literature preview and links only the confirmed import', async () => {
   const commands: Array<{ url?: string; args: unknown }> = []

@@ -7,6 +7,13 @@ cancellation, response limits and retries. The adapters construct requests, vali
 responses and return source records. Connector owns tool schemas and authorization. Literature
 owns catalog mapping, deduplication, collection membership and persistence.
 
+## HTTP transport
+
+Use `ResearchHttpClient` from `@aipoch/research-sources/http` to run an operation with
+`withTransport(credentials, operation, { signal })`. The managed request methods share retries,
+deadlines, response limits and cancellation with Connector tools. The host injects its fetch
+implementation for network policy and supplies credentials for the operation.
+
 ## PubMed
 
 Import from `@aipoch/research-sources/pubmed`. Pass resolved `PubmedCredentials` to

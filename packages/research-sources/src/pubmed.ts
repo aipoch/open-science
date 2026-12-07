@@ -116,17 +116,16 @@ const parseSearchResult = (payload: unknown): z.infer<typeof esearchResultSchema
           )
         )
       : diagnostics
-  if (
-    [
-      envelope?.error,
-      envelope?.ERROR,
-      envelope?.errorlist,
-      nested?.error,
-      nested?.ERROR,
-      otherErrors
-    ].some(hasErrorContent)
-  ) {
-    const rateLimited = /rate.?limit|too many requests/iu.test(JSON.stringify(envelope))
+  const errors = [
+    envelope?.error,
+    envelope?.ERROR,
+    envelope?.errorlist,
+    nested?.error,
+    nested?.ERROR,
+    otherErrors
+  ]
+  if (errors.some(hasErrorContent)) {
+    const rateLimited = /rate.?limit|too many requests/iu.test(JSON.stringify(errors))
     throw new ResearchSourceError(
       'pubmed',
       rateLimited ? 'rate_limited' : 'upstream_error',
@@ -305,18 +304,8 @@ const articleFromXml = (articleEl: Element): Json => {
   if (iss !== null) citation.issue = iss
   if (pages !== null) citation.pages = pages
 
-  // Abstract: multi-paragraph blocks join with newline; a single block is its own text.
-  const absEl = pathFirst(articleEl, ['MedlineCitation', 'Article', 'Abstract'])
-  let abstract: string | null = null
-  if (absEl) {
-    const parts = pathAll(articleEl, ['MedlineCitation', 'Article', 'Abstract', 'AbstractText'])
-      .map(text)
-      .filter((t): t is string => Boolean(t))
-    abstract =
-      parts.length > 1
-        ? parts.join('\n')
-        : text(pathFirst(articleEl, ['MedlineCitation', 'Article', 'Abstract', 'AbstractText']))
-  }
+  const abstract =
+    pathAll(art, ['Abstract', 'AbstractText']).map(text).filter(Boolean).join('\n') || null
 
   const record: Json = {
     identifiers,
@@ -395,7 +384,7 @@ async function searchArticles(
     query,
     query_translation: res.querytranslation ?? null,
     has_more:
-      window.length > 0 &&
+      (maxResults === 0 || window.length > 0) &&
       retstart + window.length < Math.min(count, PUBMED_SEARCH_ACCESSIBLE_LIMIT),
     ...(unmatchedTerms.length > 0 ? { unmatched_terms: unmatchedTerms } : {})
   }
@@ -458,7 +447,7 @@ export function getPubmedArticleMetadata(
 }
 
 const optionalText = z.string().nullable().optional()
-export const pubmedArticleSchema = z.object({
+const pubmedArticleSchema = z.object({
   identifiers: z.object({ pmid: z.string().regex(/^\d+$/u), doi: optionalText, pmc: optionalText }),
   title: z.string().trim().min(1),
   abstract: optionalText,
@@ -554,7 +543,8 @@ export async function searchPubmedSource(
       'PubMed returned an inconsistent search page.'
     )
   }
-  const pmids = [...new Set(page.pmids)]
+  const requestedPmids = new Set(page.pmids)
+  const pmids = [...requestedPmids]
   const byPmid = new Map<string, PubmedArticle>()
   let unsupportedBookPmids: string[] = []
   if (pmids.length > 0) {
@@ -567,12 +557,11 @@ export async function searchPubmedSource(
       })
       .safeParse(rawMetadata)
     if (!metadata.success) throw new ResearchSourceError('pubmed', 'invalid_response')
-    const expected = new Set(pmids)
     for (const raw of metadata.data.articles) {
       const article = pubmedArticleSchema.safeParse(raw)
       if (
         article.success &&
-        expected.has(article.data.identifiers.pmid) &&
+        requestedPmids.has(article.data.identifiers.pmid) &&
         !byPmid.has(article.data.identifiers.pmid)
       ) {
         byPmid.set(article.data.identifiers.pmid, article.data)
@@ -587,7 +576,7 @@ export async function searchPubmedSource(
     total: page.total_count,
     searchableTotal,
     offset,
-    nextOffset: consumed < searchableTotal && page.pmids.length > 0 ? consumed : null,
+    nextOffset: consumed < searchableTotal ? consumed : null,
     ...(page.unmatched_terms?.length ? { unmatchedTerms: page.unmatched_terms } : {}),
     articles: pmids.flatMap((pmid) => (byPmid.has(pmid) ? [byPmid.get(pmid)!] : [])),
     omittedPmids: pmids.filter((pmid) => !byPmid.has(pmid)),

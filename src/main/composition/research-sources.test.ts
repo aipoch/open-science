@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import { composeResearchSources } from './research-sources'
 
+// Manual PubMed search must work even when the Connector runtime is unavailable.
+vi.mock('@aipoch/connector-core', () => {
+  throw new Error('Manual PubMed search loaded connector-core')
+})
+
 const articleXml = `<PubmedArticleSet><PubmedArticle>
   <MedlineCitation><PMID>42</PMID><Article><ArticleTitle>Research source result</ArticleTitle>
   <Journal><Title>Research Journal</Title></Journal></Article></MedlineCitation>

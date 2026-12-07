@@ -1,5 +1,23 @@
 import { normalizeLiteratureIdentifierValue } from '@aipoch/literature-citations/contracts'
 import type { LiteratureItemInput } from '@aipoch/literature-library/item'
+import type { LiteratureRecordImportEntry } from '@aipoch/literature-library/contracts'
+import type { TFunction } from 'i18next'
+
+export const recordImportWarningLabel = (
+  warning: LiteratureRecordImportEntry['warnings'][number],
+  t: TFunction
+): string => {
+  switch (warning) {
+    case 'missing-authors':
+      return t('Missing authors')
+    case 'missing-year':
+      return t('Missing year')
+    case 'missing-container-title':
+      return t('Missing journal or venue')
+    case 'uncertain-author-name':
+      return t('Check author names. Original text is kept in Extra.')
+  }
+}
 
 const creatorNames = (item: LiteratureItemInput): string[] =>
   item.creators.map((creator) =>

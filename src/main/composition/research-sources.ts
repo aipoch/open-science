@@ -1,4 +1,4 @@
-import { ParserEngine, type ToolContext } from '@aipoch/connector-core'
+import { ResearchHttpClient, type HttpContext } from '@aipoch/research-sources/http'
 import { withSourceErrors } from '@aipoch/research-sources/errors'
 import { redactSensitiveText } from '@aipoch/diagnostics'
 import {
@@ -18,14 +18,14 @@ const RESEARCH_SOURCE_USER_AGENT =
 /** Human-initiated database search owns its permission boundary. Only the two read-only PubMed
  * operations are exposed here; the shared HTTP pipeline owns deadlines, limits and cancellation. */
 export const createManualPubmedTransport = ({
-  engine,
+  transport,
   readCredentials
 }: {
-  engine: ParserEngine
+  transport: ResearchHttpClient
   readCredentials: () => Promise<PubmedCredentials>
 }): PubmedSearchProvider => {
   const invoke = async (
-    operation: (context: ToolContext, credentials: PubmedCredentials) => Promise<unknown>,
+    operation: (context: HttpContext, credentials: PubmedCredentials) => Promise<unknown>,
     signal?: AbortSignal
   ): Promise<unknown> => {
     signal?.throwIfAborted()
@@ -34,7 +34,7 @@ export const createManualPubmedTransport = ({
     return withSourceErrors(
       'pubmed',
       () =>
-        engine.withTransport(
+        transport.withTransport(
           { ncbiEmail: credentials.ncbiEmail, ncbiApiKey: credentials.ncbiApiKey },
           (ctx) => operation(ctx, credentials),
           { signal, target: 'PubMed literature search' }
@@ -59,13 +59,13 @@ export function composeResearchSources({
   fetchImpl?: typeof fetch
   resolveApiKey?: (ref?: string) => string | undefined
 }): { manualLiteratureSourceSearch: LiteratureSourceSearch } {
-  const engine = new ParserEngine({
+  const transport = new ResearchHttpClient({
     userAgent: RESEARCH_SOURCE_USER_AGENT,
     fetchImpl,
     redactDiagnosticText: redactSensitiveText
   })
   const provider = createManualPubmedTransport({
-    engine,
+    transport,
     readCredentials: async () => {
       const settings = (await settingsRepository.getSettings()).connectors
       return resolvePubmedCredentials(settings, resolveApiKey)

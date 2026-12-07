@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
+import { ResearchHttpClient } from '@aipoch/research-sources/http'
 import {
   getPubmedArticleMetadata,
   searchPubmedArticles,
@@ -14,19 +15,28 @@ import {
 const require = createRequire(import.meta.url)
 assert.equal(require('@aipoch/research-sources/pubmed').searchPubmedArticles, searchPubmedArticles)
 const urls = []
-const transport = {
-  async fetchJson(url) {
-    urls.push(new URL(url))
-    return { esearchresult: { count: '1', idlist: ['1'] } }
-  },
-  async fetchText(url) {
-    urls.push(new URL(url))
-    return '<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>1</PMID><Article><ArticleTitle>Packed metadata</ArticleTitle></Article></MedlineCitation></PubmedArticle></PubmedArticleSet>'
+const client = new ResearchHttpClient({
+  async fetchImpl(input) {
+    const url = new URL(input)
+    urls.push(url)
+    if (url.pathname.endsWith('/esearch.fcgi')) {
+      return Response.json({ esearchresult: { count: '1', idlist: ['1'] } })
+    }
+    assert.ok(url.pathname.endsWith('/efetch.fcgi'))
+    return new Response(
+      '<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>1</PMID><Article><ArticleTitle>Packed metadata</ArticleTitle></Article></MedlineCitation></PubmedArticle></PubmedArticleSet>'
+    )
   }
+})
+const provider = {
+  searchArticles: (options) =>
+    client.withTransport({}, (ctx) => searchPubmedArticles(ctx, options)),
+  getArticleMetadata: (options) =>
+    client.withTransport({}, (ctx) => getPubmedArticleMetadata(ctx, options))
 }
-assert.deepEqual((await searchPubmedArticles(transport, { query: 'gene' })).pmids, ['1'])
+assert.deepEqual((await provider.searchArticles({ query: 'gene' })).pmids, ['1'])
 assert.equal(
-  (await getPubmedArticleMetadata(transport, { pmids: ['1'] })).articles[0].title,
+  (await provider.getArticleMetadata({ pmids: ['1'] })).articles[0].title,
   'Packed metadata'
 )
 assert.deepEqual(
@@ -37,7 +47,6 @@ assert.deepEqual(Object.keys(require('@aipoch/research-sources/pubmed')).sort(),
   'PUBMED_SEARCH_ACCESSIBLE_LIMIT',
   'PUBMED_TOOL_ID',
   'getPubmedArticleMetadata',
-  'pubmedArticleSchema',
   'pubmedEutilsUrl',
   'pubmedNcbiEtiquette',
   'searchPubmedArticles',
@@ -56,12 +65,6 @@ await assert.rejects(
     !error.message.includes('secret')
 )
 
-const page = await searchPubmedSource(
-  {
-    searchArticles: (options) => searchPubmedArticles(transport, options),
-    getArticleMetadata: (options) => getPubmedArticleMetadata(transport, options)
-  },
-  { query: 'gene' }
-)
+const page = await searchPubmedSource(provider, { query: 'gene' })
 assert.equal(page.articles[0].title, 'Packed metadata')
 assert.equal(page.nextOffset, null)

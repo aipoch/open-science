@@ -193,6 +193,53 @@ it('checks existing references in one batch and never offers a write for members
   expect(api.literature.transact).not.toHaveBeenCalled()
 })
 
+it.each([
+  { initial: { name: 'All references' }, settled: false },
+  { initial: { name: 'Project', projectId: 'project-1' }, settled: true }
+])(
+  'checks membership only for a collection and refreshes after leaving it ($initial.name, settled=$settled)',
+  async ({ initial, settled }) => {
+    const collection = { name: 'Collection', collectionId: 'collection-1' }
+    const old = deferred<LiteratureCatalogSearchPage>()
+    const fresh = deferred<LiteratureCatalogSearchPage>()
+    api.literature.importRecords.mockResolvedValueOnce(existingPreview([item('1')]))
+    api.literature.search.mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise)
+    open(initial, [initial, collection])
+    await search()
+    expect(api.literature.search).not.toHaveBeenCalled()
+    expect(screen.getByText('Already in library')).not.toBeNull()
+    const abstract = screen.getByRole('button', { name: 'Abstract' })
+    fireEvent.click(abstract)
+    const chooseTarget = async (name: string): Promise<void> => {
+      fireEvent.keyDown(screen.getByRole('button', { name: /^Import to:/u }), { key: 'ArrowDown' })
+      fireEvent.click(await screen.findByRole('menuitemradio', { name }))
+    }
+    const oldResult = {
+      entries: [existingView('existing-1', ['collection-1'])],
+      totalCount: 1
+    }
+    await chooseTarget(collection.name)
+    expect(api.literature.search).toHaveBeenCalledOnce()
+    if (settled) {
+      await act(async () => old.resolve(oldResult))
+      await screen.findByText('Already in this collection')
+    }
+    await chooseTarget('projectId' in initial ? initial.name : 'Library')
+    if (!settled) await act(async () => old.resolve(oldResult))
+    expect(screen.getByText('Already in library')).not.toBeNull()
+    expect(screen.queryByText('Already in this collection')).toBeNull()
+    expect(api.literature.search).toHaveBeenCalledOnce()
+    await chooseTarget(collection.name)
+    expect(api.literature.search).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText('Already in this collection')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Add to this collection' })).toBeNull()
+    await act(async () => fresh.resolve({ entries: [existingView('existing-1')], totalCount: 1 }))
+    await screen.findByRole('button', { name: 'Add to this collection' })
+    expect(abstract.getAttribute('aria-expanded')).toBe('true')
+    expect(api.literature.searchSource).toHaveBeenCalledOnce()
+  }
+)
+
 it('shows identifiers directly when a result has no abstract', async () => {
   api.literature.searchSource.mockResolvedValueOnce(
     page([{ ...item('1'), abstract: '   ' }, item('2')])
@@ -554,6 +601,33 @@ it('discards late library previews after a query change', async () => {
   ).toBe(true)
 })
 
+it('keeps a replacement search busy when an invalidated library preview rejects', async () => {
+  const oldPreview = deferred<LiteratureRecordImportResult>()
+  const replacement = deferred<LiteratureSourceSearchResult>()
+  api.literature.importRecords.mockReturnValueOnce(oldPreview.promise)
+  api.literature.searchSource.mockResolvedValueOnce(page()).mockReturnValueOnce(replacement.promise)
+  open()
+  enter()
+  fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+  await waitFor(() => expect(api.literature.importRecords).toHaveBeenCalledOnce())
+  const oldRequestId = api.literature.searchSource.mock.calls[0][0].requestId
+  enter('different')
+  fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+  expect(api.literature.cancelRelated).toHaveBeenCalledWith({ requestId: oldRequestId })
+  await act(async () => oldPreview.reject(new Error('late preview failure')))
+  expect(screen.getByRole('button', { name: 'Searching…' })).toMatchObject({ disabled: true })
+  expect(screen.getByRole('status').textContent).toBe('Searching…')
+  expect(
+    screen.queryByText(
+      'Search results could not be checked against your library. Please try again.'
+    )
+  ).toBeNull()
+  await act(async () => replacement.resolve(page([item('2')], { query: 'different' })))
+  await screen.findByRole('checkbox', { name: 'Paper 2' })
+  expect(screen.queryByRole('checkbox', { name: 'Paper 1' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Search' })).toMatchObject({ disabled: false })
+})
+
 it('returns to each visited offset after a short result page', async () => {
   api.literature.searchSource.mockImplementation(async ({ offset = 0 }) =>
     page([item(String(offset + 1))], {
@@ -578,6 +652,41 @@ it('returns to each visited offset after a short result page', async () => {
     await screen.findByRole('checkbox', { name: `Paper ${offset + 1}` })
   }
 })
+
+it.each([0, 18])(
+  'shows an empty page after the total shrinks to %s and retains Previous without an inverted range',
+  async (total) => {
+    api.literature.searchSource
+      .mockResolvedValueOnce(page([item('1')], { total: 41, searchableTotal: 41, nextOffset: 20 }))
+      .mockResolvedValueOnce(page([], { total, searchableTotal: total, offset: 20 }))
+      .mockResolvedValueOnce(page([item('1')], { total: 18, searchableTotal: 18 }))
+    open()
+    await search()
+    select()
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
+    await screen.findByText(
+      total ? 'No references on this page' : 'No references matched this query.'
+    )
+    expect(screen.queryByText(/^Showing /u)).toBeNull()
+    expect(
+      screen.queryByText(
+        'Some records lack the information needed for import or are temporarily unavailable.'
+      )
+    ).toBeNull()
+    const previous = screen.getByRole('button', { name: 'Previous page' })
+    expect(previous).toMatchObject({ disabled: false })
+    expect(screen.getByRole('button', { name: 'Next page' })).toMatchObject({ disabled: true })
+    expect(screen.getByRole('button', { name: 'Import 1 reference' })).toMatchObject({
+      disabled: false
+    })
+    fireEvent.click(previous)
+    await screen.findByRole('checkbox', { name: 'Paper 1' })
+    expect(api.literature.searchSource).toHaveBeenLastCalledWith(
+      expect.objectContaining({ offset: 0 })
+    )
+    expect(screen.getByRole('checkbox', { name: 'Paper 1' })).toMatchObject({ checked: true })
+  }
+)
 
 it('preserves cross-page selections while editing and resets them on a different submitted query', async () => {
   api.literature.searchSource
@@ -1170,19 +1279,25 @@ it.each([false, true])(
   }
 )
 
-it('allows cancellation during search, cancels the request, and ignores its late result', async () => {
-  const pending = deferred<LiteratureSourceSearchResult>()
-  api.literature.searchSource.mockReturnValueOnce(pending.promise)
-  open()
-  enter()
-  fireEvent.click(screen.getByRole('button', { name: 'Search' }))
-  fireEvent.click(screen.getByText('Close', { selector: 'button' }))
-  expect(onClose).toHaveBeenCalledExactlyOnceWith(false)
-  expect(api.literature.cancelRelated).toHaveBeenCalledOnce()
-  await act(async () => pending.resolve(page()))
-  expect(api.literature.importRecords).not.toHaveBeenCalled()
-  expect(onImported).not.toHaveBeenCalled()
-})
+it.each(['close', 'unmount'] as const)(
+  'cancels a pending search on %s and ignores its late result',
+  async (exit) => {
+    const pending = deferred<LiteratureSourceSearchResult>()
+    api.literature.searchSource.mockReturnValueOnce(pending.promise)
+    const view = open()
+    enter()
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    const requestId = api.literature.searchSource.mock.calls[0][0].requestId
+    if (exit === 'close') {
+      fireEvent.click(screen.getByText('Close', { selector: 'button' }))
+      expect(onClose).toHaveBeenCalledExactlyOnceWith(false)
+    } else view.unmount()
+    expect(api.literature.cancelRelated).toHaveBeenCalledExactlyOnceWith({ requestId })
+    await act(async () => pending.resolve(page()))
+    expect(api.literature.importRecords).not.toHaveBeenCalled()
+    expect(onImported).not.toHaveBeenCalled()
+  }
+)
 
 it('shows a true empty result and the provider access limit without offering an empty import', async () => {
   const pending = deferred<LiteratureSourceSearchResult>()
@@ -1216,16 +1331,24 @@ it('shows a true empty result and the provider access limit without offering an 
   expect(screen.getByRole('heading', { name: '12000 matching references' })).toBeTruthy()
   expect(screen.getByText('Showing 9981–9999 of 9999')).toBeTruthy()
   expect(screen.queryByText('No references matched this query.')).toBeNull()
+  expect(screen.queryByText('No references on this page')).toBeNull()
 })
 
 it('shows import warnings while keeping incomplete references selectable', async () => {
   const result = preview([item('1')], ['warning'])
-  result.entries[0].warnings = ['missing-authors', 'missing-year', 'missing-container-title']
+  result.entries[0].warnings = [
+    'missing-authors',
+    'missing-year',
+    'missing-container-title',
+    'uncertain-author-name'
+  ]
   api.literature.importRecords.mockResolvedValueOnce(result)
   open()
   await search()
   expect(
-    screen.getByText('Missing authors · Missing year · Missing journal or venue')
+    screen.getByText(
+      'Missing authors · Missing year · Missing journal or venue · Check author names. Original text is kept in Extra.'
+    )
   ).not.toBeNull()
   expect(screen.getByRole('checkbox', { name: 'Paper 1' }).hasAttribute('disabled')).toBe(false)
 })

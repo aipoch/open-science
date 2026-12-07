@@ -1,4 +1,3 @@
-import type { ConnectorApprovalResult } from '../permission-grants/connector-broker'
 import type { ApprovalDecision, ConnectorApprovalRequest } from '../../shared/settings'
 
 export type ApprovalInfo = Omit<ConnectorApprovalRequest, 'id'>
@@ -21,7 +20,7 @@ type ApprovalBrokerDeps = {
 
 type PendingApproval = {
   request: ConnectorApprovalRequest
-  resolve: (decision: ConnectorApprovalResult) => void
+  resolve: (decision: ApprovalDecision) => void
   timer?: ReturnType<typeof setTimeout>
   remainingMs: number
   timerStartedAt?: number
@@ -48,12 +47,12 @@ export class ApprovalBroker {
   }
 
   // Broadcasts an approval request and resolves once the renderer responds (or the timeout denies it).
-  request(info: ApprovalInfo, signal?: AbortSignal): Promise<ConnectorApprovalResult> {
+  request(info: ApprovalInfo, signal?: AbortSignal): Promise<ApprovalDecision> {
     signal?.throwIfAborted()
     const id = this.deps.generateId()
     const request = { id, ...info, availableScopes: info.availableScopes ?? ['once'] }
 
-    return new Promise<ConnectorApprovalResult>((resolve) => {
+    return new Promise<ApprovalDecision>((resolve) => {
       const entry: PendingApproval = { request, resolve, remainingMs: this.timeoutMs, signal }
       this.pending.set(id, entry)
       if (signal) {
@@ -109,16 +108,16 @@ export class ApprovalBroker {
     const sessionId = entry.request.sessionId
     if (sessionId && this.pausedSessions.has(sessionId)) return
     if (entry.remainingMs <= 0) {
-      this.settle(id, 'expired', 'expired')
+      this.settle(id, 'deny', 'expired')
       return
     }
     entry.timerStartedAt = this.now()
-    entry.timer = this.setTimer(() => this.settle(id, 'expired', 'expired'), entry.remainingMs)
+    entry.timer = this.setTimer(() => this.settle(id, 'deny', 'expired'), entry.remainingMs)
   }
 
   private settle(
     id: string,
-    decision: ConnectorApprovalResult,
+    decision: ApprovalDecision,
     state: 'resolved' | 'rejected' | 'expired' | 'cancelled'
   ): void {
     const entry = this.pending.get(id)

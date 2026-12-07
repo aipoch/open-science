@@ -3,7 +3,7 @@
   "packages": [
     {
       "root": "packages/connector-core",
-      "dependencies": []
+      "dependencies": ["packages/research-sources"]
     },
     {
       "root": "packages/research-sources",

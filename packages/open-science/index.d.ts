@@ -1118,6 +1118,26 @@ export type CitationLocale = 'en-US' | 'zh-CN'
 
 export type LiteratureDuplicatePolicy = 'reuse' | 'separate' | 'fill-missing'
 
+type LiteratureImportRequest = { selectedItemIndexes?: number[] } & (
+  { content: string; items?: never } | { items: Record<string, unknown>[]; content?: never }
+) &
+  (
+    | {
+        mode: 'preview'
+        duplicatePolicy?: never
+        onTrashedMatch?: never
+        collectionId?: never
+        projectId?: never
+      }
+    | {
+        mode: 'commit'
+        duplicatePolicy?: LiteratureDuplicatePolicy
+        onTrashedMatch?: 'reject'
+        collectionId?: string
+        projectId?: string
+      }
+  )
+
 export type LiteratureReadingStatus = 'unread' | 'reading' | 'read'
 
 export type LiteratureReceipt = { kind: 'item' | 'collection' | 'candidate'; id: string } & Record<
@@ -1757,14 +1777,7 @@ export class OpenScienceClient {
   ): Promise<Record<string, unknown>>
   /** Preview never saves. Commit links imported records to projectId after import when supplied. */
   importLiterature(
-    request: { mode: 'preview' | 'commit'; selectedItemIndexes?: number[] } & (
-      { content: string; items?: never } | { items: Record<string, unknown>[]; content?: never }
-    ) & {
-        duplicatePolicy?: LiteratureDuplicatePolicy
-        onTrashedMatch?: 'reject'
-        collectionId?: string
-        projectId?: string
-      },
+    request: LiteratureImportRequest,
     options?: RequestOptions
   ): Promise<LiteratureImportResult>
   /** Resolves metadata, then adds or reuses the matching library record. */

@@ -8,8 +8,6 @@ import type { PermissionGrantRegistry } from './registry'
 import { logPermissionDiagnostic, type PermissionDiagnostic } from './diagnostics'
 import { randomUUID } from 'node:crypto'
 
-export type ConnectorApprovalResult = ApprovalDecision | 'expired'
-
 type ConnectorPermissionPrompt = (
   info: {
     connector: string
@@ -20,7 +18,7 @@ type ConnectorPermissionPrompt = (
     approvalTarget?: ConnectorApprovalTarget
   },
   signal?: AbortSignal
-) => Promise<ConnectorApprovalResult>
+) => Promise<ApprovalDecision>
 
 type ConnectorApprovalTarget = {
   connectorId: string
@@ -175,11 +173,11 @@ class ConnectorPermissionBroker {
       ? await this.prompt(prompt, options.signal)
       : await this.prompt(prompt)
     options.signal?.throwIfAborted()
-    if (decision === 'deny' || decision === 'expired' || !availableScopes.includes(decision)) {
+    if (decision === 'deny' || !availableScopes.includes(decision)) {
       this.trace(request, {
         stage: 'settlement',
         requestId,
-        authority: decision === 'expired' ? 'system' : 'human',
+        authority: 'human',
         outcome: 'rejected'
       })
       if (decision === 'deny') {
@@ -190,9 +188,7 @@ class ConnectorPermissionBroker {
       }
       throw new ConnectorPermissionError(
         'approval_unavailable',
-        decision === 'expired'
-          ? `approval expired: ${request.connector}/${request.method}`
-          : `approval scope unavailable: ${request.connector}/${request.method}`
+        `approval scope unavailable: ${request.connector}/${request.method}`
       )
     }
     if (decision === 'once') {

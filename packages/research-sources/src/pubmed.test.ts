@@ -137,6 +137,13 @@ describe('PubMed data access without Connector dispatch', () => {
     }
   )
 
+  it('keeps a nonempty abstract paragraph following an empty section', async () => {
+    const xml = article('1', 'Example').replace('First paragraph.', '')
+    const http = transport(null, `<PubmedArticleSet>${xml}</PubmedArticleSet>`)
+    const result = await getPubmedArticleMetadata(http, { pmids: ['1'] })
+    expect(result.articles[0].abstract).toBe('Second paragraph.')
+  })
+
   it('parses rich metadata, preserves requested order and omits absent PubMed records', async () => {
     const http = transport(
       null,
@@ -361,6 +368,21 @@ describe('PubMed safe source errors', () => {
       code
     })
     await expect(searchPubmedArticles(http, { query: 'gene' })).rejects.not.toThrow('private')
+  })
+
+  it('uses only error diagnostics to classify a rate limit', async () => {
+    const http = transport({
+      esearchresult: {
+        ERROR: 'Invalid field',
+        querytranslation: 'rate limiting enzymes',
+        errorlist: { phrasesnotfound: ['too many requests'] }
+      }
+    })
+    await expect(
+      searchPubmedArticles(http, { query: 'rate limiting enzymes' })
+    ).rejects.toMatchObject({
+      code: 'upstream_error'
+    })
   })
 
   it('classifies an NCBI rate-limit payload separately from an invalid response', async () => {

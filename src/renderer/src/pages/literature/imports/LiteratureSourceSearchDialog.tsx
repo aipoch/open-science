@@ -43,9 +43,14 @@ import {
 } from '@/components/ui/select'
 import { dialogFooterClassName } from '@/components/ui/dialog-chrome'
 import { LiteratureErrorNotice } from '../LiteratureErrorNotice'
-import { fullCreatorLabel, typeFieldText } from '../literature-item-display'
+import {
+  fullCreatorLabel,
+  recordImportWarningLabel,
+  typeFieldText
+} from '../literature-item-display'
 import { useLiteratureHost } from '../renderer-host'
 import { LiteratureImportDialogFrame } from './LiteratureImportDialogFrame'
+import { linkImportedProjectItems } from './link-imported-project-items'
 import {
   canToggleSourceRow,
   getPageSelection,
@@ -88,7 +93,6 @@ type CollectionMembership = {
   page: SearchPage
   collectionIds: Map<string, string[]>
   failed?: boolean
-  pending: Set<string>
   failures: Set<string>
 }
 export type SourceSearchDestination = { name: string; projectId?: string; collectionId?: string }
@@ -223,9 +227,9 @@ export function LiteratureSourceSearchDialog({
   const [membership, setMembership] = useState<CollectionMembership>()
   const [membershipRetry, setMembershipRetry] = useState(0)
   const [libraryChanged, setLibraryChanged] = useState(false)
-  const [linkingBusy, setLinkingBusy] = useState(false)
-  const linking = useRef(new Set<string>())
-  const generation = useRef(0)
+  const [linkingKey, setLinkingKey] = useState<string>()
+  const linkingBusy = Boolean(linkingKey)
+  const linking = useRef(false)
   const requestId = useRef<string | undefined>(undefined)
   const closed = useRef(false)
   const importingRef = useRef(false)
@@ -236,9 +240,10 @@ export function LiteratureSourceSearchDialog({
     closed.current = false
     return () => {
       closed.current = true
-      generation.current += 1
-      if (requestId.current)
-        void api.literature.cancelRelated({ requestId: requestId.current }).catch(() => undefined)
+      const cancelledRequestId = requestId.current
+      requestId.current = undefined
+      if (cancelledRequestId)
+        void api.literature.cancelRelated({ requestId: cancelledRequestId }).catch(() => undefined)
     }
   }, [api])
   useEffect(() => {
@@ -261,8 +266,9 @@ export function LiteratureSourceSearchDialog({
     else resultsRef.current?.focus()
   }, [page])
   const collectionTarget = Boolean(destination.collectionId)
+  if (!collectionTarget && membership) setMembership(undefined)
   useEffect(() => {
-    if (!page) return
+    if (!page || !collectionTarget) return
     const itemIds = [
       ...new Set(
         page.rows.flatMap((row) =>
@@ -293,14 +299,13 @@ export function LiteratureSourceSearchDialog({
           if (result.nextOffset <= offset) throw new Error('Collection membership did not advance.')
           offset = result.nextOffset
         }
-        if (active) setMembership({ page, collectionIds, pending: new Set(), failures: new Set() })
+        if (active) setMembership({ page, collectionIds, failures: new Set() })
       } catch {
         if (active)
           setMembership({
             page,
             collectionIds: new Map(),
             failed: true,
-            pending: new Set(),
             failures: new Set()
           })
       }
@@ -309,20 +314,20 @@ export function LiteratureSourceSearchDialog({
     return () => {
       active = false
     }
-  }, [api, page, membershipRetry])
+  }, [api, page, membershipRetry, collectionTarget])
   const cancelSearch = (): void => {
-    generation.current += 1
     resultFocusOrigin.current = null
     searchFailureFocusOrigin.current = null
     setSearchFailure(undefined)
-    if (requestId.current)
-      void api.literature.cancelRelated({ requestId: requestId.current }).catch(() => undefined)
+    const cancelledRequestId = requestId.current
     requestId.current = undefined
+    if (cancelledRequestId)
+      void api.literature.cancelRelated({ requestId: cancelledRequestId }).catch(() => undefined)
     setSearching(false)
     setError(undefined)
   }
   const close = (): void => {
-    if (importingRef.current || linking.current.size || closed.current) return
+    if (importingRef.current || linking.current || closed.current) return
     closed.current = true
     cancelSearch()
     onClose(libraryChanged || Boolean(saved))
@@ -333,7 +338,7 @@ export function LiteratureSourceSearchDialog({
     pageSize = limit,
     location: SearchFailure['location'] = 'form'
   ): Promise<void> => {
-    if (closed.current || importingRef.current || linking.current.size || requestId.current) return
+    if (closed.current || importingRef.current || linking.current || requestId.current) return
     if (!searchQuery || searchQuery.length > LITERATURE_SOURCE_QUERY_MAX_LENGTH) {
       queryRef.current?.focus()
       return
@@ -346,10 +351,9 @@ export function LiteratureSourceSearchDialog({
       element: document.activeElement,
       dialog: document.activeElement?.closest('[role="dialog"]') ?? null
     }
-    const current = ++generation.current
-    const active = (): boolean => !closed.current && generation.current === current
     const nextRequestId = crypto.randomUUID()
     requestId.current = nextRequestId
+    const active = (): boolean => !closed.current && requestId.current === nextRequestId
     setSearching(true)
     setError(undefined)
     setSearchFailure(undefined)
@@ -501,16 +505,15 @@ export function LiteratureSourceSearchDialog({
     )
       return
     const key = `${collectionId}:${itemId}`
-    if (linking.current.size) return
-    linking.current.add(key)
-    setLinkingBusy(true)
+    if (linking.current) return
+    linking.current = true
+    setLinkingKey(key)
     const update = (change: (current: CollectionMembership) => CollectionMembership): void => {
       if (!closed.current)
         setMembership((current) => (current?.page === page ? change(current) : current))
     }
     update((current) => ({
       ...current,
-      pending: new Set(current.pending).add(key),
       failures: new Set([...current.failures].filter((failure) => failure !== key))
     }))
     try {
@@ -534,19 +537,15 @@ export function LiteratureSourceSearchDialog({
     } catch {
       update((current) => ({ ...current, failures: new Set(current.failures).add(key) }))
     } finally {
-      linking.current.delete(key)
-      if (!closed.current) setLinkingBusy(false)
-      update((current) => ({
-        ...current,
-        pending: new Set([...current.pending].filter((pending) => pending !== key))
-      }))
+      linking.current = false
+      if (!closed.current) setLinkingKey(undefined)
     }
   }
   const commit = async (): Promise<void> => {
     if (
       closed.current ||
       importingRef.current ||
-      linking.current.size ||
+      linking.current ||
       searching ||
       (!selected.size && !saved)
     )
@@ -592,14 +591,7 @@ export function LiteratureSourceSearchDialog({
         setSaved(receipt)
       }
       if (destination.projectId) {
-        for (let offset = 0; offset < receipt.itemIds.length; offset += 200)
-          await api.literature.transact({
-            kind: 'set-project-items',
-            projectId: destination.projectId,
-            itemIds: receipt.itemIds.slice(offset, offset + 200),
-            included: true,
-            source: 'library'
-          })
+        await linkImportedProjectItems(api.literature, destination.projectId, receipt.itemIds)
       }
       // The receipt contains unique IDs in input order. Concurrent deduplication can
       // collapse several inputs into one ID; resolve ambiguous rows locally in that case.
@@ -695,10 +687,10 @@ export function LiteratureSourceSearchDialog({
   const pagination = page && (hasPageNavigation || page.searchableTotal > pageSizes[0]) && (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-        {hasPageNavigation && (
+        {hasPageNavigation && page.offset < page.searchableTotal && (
           <span className="tabular-nums text-muted-foreground">
             {t('Showing {{from}}–{{to}} of {{total}}', {
-              from: page.total ? page.offset + 1 : 0,
+              from: page.offset + 1,
               to: page.nextOffset ?? page.searchableTotal,
               total: page.searchableTotal
             })}
@@ -1161,9 +1153,7 @@ export function LiteratureSourceSearchDialog({
                       destination.collectionId && collections?.includes(destination.collectionId)
                     )
                     const relationKey = `${destination.collectionId}:${row.existingItemId}`
-                    const adding = Boolean(
-                      membership?.page === page && membership.pending.has(relationKey)
-                    )
+                    const adding = linkingKey === relationKey
                     const addFailed = Boolean(
                       membership?.page === page && membership.failures.has(relationKey)
                     )
@@ -1227,15 +1217,7 @@ export function LiteratureSourceSearchDialog({
                           {row.warnings.length ? (
                             <p className="text-xs leading-5 text-status-warning-foreground dark:text-status-warning-dark-foreground">
                               {row.warnings
-                                .map((warning) =>
-                                  warning === 'missing-authors'
-                                    ? t('Missing authors')
-                                    : warning === 'missing-year'
-                                      ? t('Missing year')
-                                      : warning === 'missing-container-title'
-                                        ? t('Missing journal or venue')
-                                        : t('Check author names. Original text is kept in Extra.')
-                                )
+                                .map((warning) => recordImportWarningLabel(warning, t))
                                 .join(' · ')}
                             </p>
                           ) : null}
@@ -1300,13 +1282,15 @@ export function LiteratureSourceSearchDialog({
                   })}
                 </div>
               </fieldset>
-            ) : page.total === 0 ? (
+            ) : page.offset >= page.searchableTotal ? (
               <p
                 role="status"
                 className="flex flex-1 flex-col items-center justify-center gap-3 py-6 text-center text-sm text-muted-foreground"
               >
                 <SearchX aria-hidden="true" className="size-10 opacity-60" />
-                {t('No references matched this query.')}
+                {page.total === 0
+                  ? t('No references matched this query.')
+                  : t('No references on this page')}
               </p>
             ) : null}
             {searchFailure?.location === 'pagination' ? searchFailureNotice : null}

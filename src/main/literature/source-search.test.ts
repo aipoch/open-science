@@ -1,3 +1,4 @@
+import { ResearchHttpClient } from '@aipoch/research-sources/http'
 import { createConnectorRegistry, ParserEngine } from '@aipoch/connector-core'
 import { PUBMED_TOOLS } from '@aipoch/connector-builtins/pubmed'
 import { LiteratureCitationFormatter } from '@aipoch/literature-citations'
@@ -229,7 +230,10 @@ it('allows manual database search while the same disabled Connector remains bloc
   })
   const connectorSearch = new LiteratureSourceSearch(connectorPubmedSearchProvider(connectors))
   const manualSearch = new LiteratureSourceSearch(
-    createManualPubmedTransport({ engine, readCredentials: async () => ({}) })
+    createManualPubmedTransport({
+      transport: new ResearchHttpClient({ fetchImpl, retries: 0 }),
+      readCredentials: async () => ({})
+    })
   )
   const request = { source: 'pubmed' as const, query: 'manual test' }
   await expect(connectorSearch.run(request)).rejects.toMatchObject({
@@ -257,7 +261,7 @@ it('stops manual database search before metadata when its caller cancels the sea
   })
   const search = new LiteratureSourceSearch(
     createManualPubmedTransport({
-      engine: new ParserEngine({ fetchImpl, retries: 0 }),
+      transport: new ResearchHttpClient({ fetchImpl, retries: 0 }),
       readCredentials: async () => ({})
     })
   )
@@ -273,7 +277,7 @@ it('propagates manual PubMed HTTP failures without starting a metadata request',
     .mockResolvedValue(new Response('Unavailable', { status: 503 }))
   const search = new LiteratureSourceSearch(
     createManualPubmedTransport({
-      engine: new ParserEngine({ fetchImpl, retries: 0 }),
+      transport: new ResearchHttpClient({ fetchImpl, retries: 0 }),
       readCredentials: async () => ({})
     })
   )
@@ -369,30 +373,6 @@ it('rechecks permission for metadata after the search request completes', async 
   expect(fetchImpl).toHaveBeenCalledTimes(1)
 })
 
-it('keeps search order, omits missing/invalid/foreign metadata, and advances by raw page size', async () => {
-  const call = vi
-    .fn()
-    .mockResolvedValueOnce(page(['2', '1', '3', '2', '4'], 9))
-    .mockResolvedValueOnce({
-      articles: [
-        article('1'),
-        article('2'),
-        article('2', 'Duplicate'),
-        article('3', ''),
-        article('999', 'Foreign')
-      ]
-    })
-  const result = await new LiteratureSourceSearch(connectorPubmedSearchProvider({ call })).run({
-    source: 'pubmed',
-    query: 'test'
-  })
-  expect(result.items.map((item) => item.title)).toEqual(['Paper 2', 'Paper 1'])
-  expect(result.omittedPmids).toEqual(['3', '4'])
-  expect(result).not.toHaveProperty('unsupportedBookPmids')
-  expect(result.nextOffset).toBe(5)
-  expect(call.mock.calls[1][2]).toEqual({ pmids: ['2', '1', '3', '4'] })
-})
-
 it('preserves unsupported book diagnostics through Connector hydration and the public result contract', async () => {
   const fetchImpl = vi.fn<typeof fetch>(async (input) => {
     const url = new URL(String(input))
@@ -432,51 +412,38 @@ it('preserves unsupported book diagnostics through Connector hydration and the p
   expect(literatureSourceSearchResultSchema.parse(legacyResult)).toEqual(legacyResult)
 })
 
-it.each([
-  [9980, 19],
-  [9998, 1]
-])(
-  'stops at PubMed’s accessible 9,999-record boundary (offset %i, count %i)',
-  async (offset, count) => {
-    const pmids = Array.from({ length: count }, (_, index) => String(index + 1))
-    const call = vi
-      .fn()
-      .mockResolvedValueOnce(page(pmids, 40_000))
-      .mockResolvedValueOnce({ articles: pmids.map((pmid) => article(pmid)) })
-    const result = await new LiteratureSourceSearch(connectorPubmedSearchProvider({ call })).run({
-      source: 'pubmed',
-      query: 'test',
-      offset,
-      limit: 50
-    })
-    expect(call.mock.calls[0][2]).toEqual({ query: 'test', retstart: offset, max_results: count })
-    expect(result).toMatchObject({ total: 40_000, searchableTotal: 9_999, nextOffset: null })
-  }
-)
-
-it.each([{ ...page(['1', '1'], 1) }, { ...page(['1']), returned_count: 2 }, page([], 5)])(
-  'rejects inconsistent raw pages before metadata filtering: %j',
-  async (response) => {
-    const call = vi.fn().mockResolvedValue(response)
-    await expect(
-      new LiteratureSourceSearch(connectorPubmedSearchProvider({ call })).run({
-        source: 'pubmed',
-        query: 'test'
-      })
-    ).rejects.toThrow(/inconsistent/)
-    expect(call).toHaveBeenCalledTimes(1)
-  }
-)
-
-it('returns an empty result without metadata requests when no matches remain', async () => {
-  const call = vi.fn().mockResolvedValue(page([], 0))
-  expect(
-    await new LiteratureSourceSearch(connectorPubmedSearchProvider({ call })).run({
-      source: 'pubmed',
-      query: 'none'
-    })
-  ).toMatchObject({ total: 0, items: [], nextOffset: null, omittedPmids: [] })
-  expect(call).toHaveBeenCalledTimes(1)
+it('translates bounded source search options and metadata requests to Connector arguments', async () => {
+  const call = vi
+    .fn()
+    .mockResolvedValueOnce(page(['42'], 40_000))
+    .mockResolvedValueOnce({ articles: [article('42')] })
+  const controller = new AbortController()
+  const result = await new LiteratureSourceSearch(connectorPubmedSearchProvider({ call })).run(
+    { source: 'pubmed', query: ' test ', offset: 9998, limit: 50 },
+    controller.signal
+  )
+  expect(call.mock.calls).toEqual([
+    [
+      'pubmed',
+      'search_articles',
+      { query: 'test', retstart: 9998, max_results: 1 },
+      { origin: 'internal' },
+      controller.signal
+    ],
+    ['pubmed', 'get_article_metadata', { pmids: ['42'] }, { origin: 'internal' }, controller.signal]
+  ])
+  expect(result).toMatchObject({
+    source: 'pubmed',
+    query: 'test',
+    total: 40_000,
+    searchableTotal: 9_999,
+    offset: 9998,
+    nextOffset: null,
+    items: [{ title: 'Paper 42', identifiers: [{ scheme: 'pmid', value: '42' }] }],
+    omittedPmids: []
+  })
+  expect(result).not.toHaveProperty('unsupportedBookPmids')
+  expect(literatureSourceSearchResultSchema.parse(result)).toEqual(result)
 })
 
 it('propagates cancellation between search and metadata requests', async () => {
@@ -635,14 +602,17 @@ it.each(['manual', 'connector'] as const)(
           signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
         })
     )
-    const engine = new ParserEngine({ fetchImpl, retries: 0, totalTimeoutMs: 10 })
+    const options = { fetchImpl, retries: 0, totalTimeoutMs: 10 }
     const provider =
       access === 'manual'
-        ? createManualPubmedTransport({ engine, readCredentials: async () => ({}) })
+        ? createManualPubmedTransport({
+            transport: new ResearchHttpClient(options),
+            readCredentials: async () => ({})
+          })
         : connectorPubmedSearchProvider(
             new ConnectorService({
               registry: createConnectorRegistry(PUBMED_TOOLS),
-              engine,
+              engine: new ParserEngine(options),
               getConnectors: () => ({ enabledIds: [], autoAllowIds: ['pubmed'] }),
               resolveApiKey: () => undefined
             })

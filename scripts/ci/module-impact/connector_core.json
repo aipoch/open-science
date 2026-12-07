@@ -1,9 +1,7 @@
 {
   "ownerPaths": [
-    "packages/connector-core/src/abortable-delay.ts",
     "packages/connector-core/src/registry.test.ts",
     "packages/connector-core/src/registry.ts",
-    "packages/connector-core/src/request-policy.ts",
     "packages/connector-core/src/types.ts",
     "packages/connector-core/src/engine.ts",
     "packages/connector-core/LICENSE",
@@ -18,9 +16,7 @@
     "packages/connector-core/tsc.cjs"
   ],
   "interfacePaths": [
-    "packages/connector-core/src/abortable-delay.ts",
     "packages/connector-core/src/registry.ts",
-    "packages/connector-core/src/request-policy.ts",
     "packages/connector-core/src/types.ts",
     "packages/connector-core/src/engine.ts",
     "packages/connector-core/package.json",

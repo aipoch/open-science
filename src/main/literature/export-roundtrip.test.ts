@@ -1,3 +1,4 @@
+import { ResearchHttpClient } from '@aipoch/research-sources/http'
 import { createConnectorRegistry, ParserEngine } from '@aipoch/connector-core'
 import { PUBMED_TOOLS } from '@aipoch/connector-builtins/pubmed'
 import { LiteratureCitationFormatter } from '@aipoch/literature-citations'
@@ -61,7 +62,10 @@ describe('Literature export round trips', () => {
           connectorPubmedSearchProvider(connectors)
         ),
         manualLiteratureSourceSearch: new LiteratureSourceSearch(
-          createManualPubmedTransport({ engine, readCredentials: async () => ({}) })
+          createManualPubmedTransport({
+            transport: new ResearchHttpClient({ fetchImpl, retries: 0 }),
+            readCredentials: async () => ({})
+          })
         )
       } as unknown as Parameters<typeof createLiteratureCommandOwner>[0])
       const request = { source: 'pubmed' as const, query: 'Manual PubMed import' }
