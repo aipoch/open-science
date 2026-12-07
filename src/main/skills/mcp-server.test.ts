@@ -10,6 +10,27 @@ import {
 } from './mcp-server'
 
 describe('Skill import MCP server', () => {
+  it('keeps the system guidance to one route for explicit external Skill imports', () => {
+    expect(SKILL_IMPORT_SYSTEM_PROMPT_APPEND).toMatch(
+      /explicitly asks to import or install.*exact GitHub Skill URL or current eligible attachment directly to request_skill_import without searching or fetching first/
+    )
+    expect(SKILL_IMPORT_SYSTEM_PROMPT_APPEND).toMatch(
+      /explicit import request with only a name or keywords, search first and wait for results before calling request_skill_import\. Call it only after finding one unambiguous Skill URL or after the user selects a candidate/
+    )
+    expect(SKILL_IMPORT_SYSTEM_PROMPT_APPEND).toContain(
+      'If multiple candidates match, show them and ask the user to choose.'
+    )
+    expect(SKILL_IMPORT_SYSTEM_PROMPT_APPEND).toContain(
+      'If search is unavailable or finds no match, ask for the exact URL.'
+    )
+    expect(SKILL_IMPORT_SYSTEM_PROMPT_APPEND).toMatch(
+      /ordinary ZIP or pasted Skill content, ask for an eligible package or exact GitHub Skill URL\. Do not inspect the ZIP or search for a substitute/
+    )
+    expect(SKILL_IMPORT_SYSTEM_PROMPT_APPEND).toContain(
+      'Never run an external installer or copy packages into a Skill directory yourself.'
+    )
+  })
+
   it('projects supplied import receipts, groups repeated errors, and forwards handler failures', async () => {
     const partial = {
       status: 'partial' as const,
@@ -79,15 +100,32 @@ describe('Skill import MCP server', () => {
     expect(tools.tools).toEqual([
       expect.objectContaining({
         name: REQUEST_SKILL_IMPORT_TOOL_NAME,
+        description: expect.stringContaining('Pass github_url alone'),
         inputSchema: expect.objectContaining({
           properties: expect.objectContaining({
-            attachment_uri: expect.any(Object),
-            turn_token: expect.any(Object),
-            github_url: expect.any(Object)
+            attachment_uri: expect.objectContaining({
+              description: expect.stringMatching(
+                /application-provided <attached_skill_package>.*current turn.*skillImportEligible: true.*<attached_local_archive>.*ineligible/
+              )
+            }),
+            turn_token: expect.objectContaining({
+              description: expect.stringContaining(
+                'skillImportTurnToken from the same attachment reference'
+              )
+            }),
+            github_url: expect.objectContaining({
+              description: expect.stringMatching(/public HTTPS github\.com.*directory.*SKILL\.md/)
+            })
           })
         })
       })
     ])
+    const { description } = tools.tools[0]
+    expect(description).toContain('explicit user request to import or install an external Skill')
+    expect(description).toContain('attachment_uri with turn_token')
+    expect(description).toContain('The application fetches GitHub sources')
+    expect(description).toContain('imports only after user confirmation')
+    expect(description).toContain('the next user turn')
 
     const result = await client.callTool({
       name: REQUEST_SKILL_IMPORT_TOOL_NAME,
@@ -117,15 +155,6 @@ describe('Skill import MCP server', () => {
     })
     expect(invalidGitHubResult).toMatchObject({ isError: true })
     expect(requestGitHubImport).toHaveBeenCalledOnce()
-    expect(SKILL_IMPORT_SYSTEM_PROMPT_APPEND).toContain(
-      'When the user supplies only a Skill name or keywords'
-    )
-    expect(SKILL_IMPORT_SYSTEM_PROMPT_APPEND).toContain('first use available web search')
-    expect(SKILL_IMPORT_SYSTEM_PROMPT_APPEND).toContain(
-      'Do not download GitHub content into a temporary attachment'
-    )
-    expect(SKILL_IMPORT_SYSTEM_PROMPT_APPEND).toContain('install-skill-from-github.py')
-    expect(SKILL_IMPORT_SYSTEM_PROMPT_APPEND).toContain('do not write to codex/skills')
     expect(SKILL_IMPORT_MCP_SERVER_NAME).toBe('open-science-skills')
 
     await client.close()

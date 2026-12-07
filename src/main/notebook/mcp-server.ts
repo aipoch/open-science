@@ -69,7 +69,6 @@ const NOTEBOOK_SYSTEM_PROMPT_APPEND = [
   'Never bypass protection/TLS. Check settings for setup failures.',
   'Reads send URLs; grants permit uploads. Once: next matching command/session/runtime. Reconnect; side effects persist.',
   'Dependency status is not an execution verdict: `clear` means unchanged; `stale` means a tracked dependency changed after that run; `unknown` means incomplete tracking. `stale` does not mean the run failed or its captured output is incorrect; rerun only for current state.',
-  'Call `write_artifact_file({ "filename": "plot.png", "source": { "kind": "localPath", "path": "plot.png" }, "producerRunId": "<runId>" })` from `open-science-artifacts`. Reuse saved relative filename and runId; inline small text.',
   '</open_science_notebook_instructions>'
 ].join('\n')
 
@@ -343,7 +342,7 @@ const buildShellExecuteDoc = (
     'For exitCode:null follow status and recovery. Verify remote completion before retrying a timeout.',
     'Use background:true for independent work. Accepted Runs survive turn end and disconnect; cancel with background_run.',
     'Never detach with &, nohup, setsid, disown, Start-Process, Start-Job or equivalents.',
-    'Publish Notebook files by relative filename with `write_artifact_file`. Do not copy them via Shell.',
+    'When `write_artifact_file` is available, publish user-facing Notebook files by relative filename. Do not copy them via Shell.',
     'One managed command. Python/R: notebook_execute; JavaScript: repl_execute; installs: manage_packages. Never run analysis scripts, inline code or installers here.'
   ].join('\n')
 }

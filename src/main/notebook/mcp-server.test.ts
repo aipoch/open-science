@@ -286,24 +286,7 @@ describe('notebook MCP server config', () => {
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain(
       'does not mean the run failed or its captured output is incorrect'
     )
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('write_artifact_file')
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('open-science-artifacts')
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain(
-      '`open-science-artifacts.write_artifact_file`'
-    )
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('"kind": "localPath"')
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain(
-      'for binary final outputs, read base64 content'
-    )
-    // write_artifact_file now resolves a relative name against the notebook data dir, so the guidance
-    // must steer the model to the saved relative filename — not to a rebuilt absolute path. Guard the
-    // old "use an ABSOLUTE path" / "will not resolve a bare relative name" wording from regressing.
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('Reuse saved relative filename and runId')
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain(
-      '`write_artifact_file({ "filename": "plot.png", "source": { "kind": "localPath", "path": "plot.png" }, "producerRunId": "<runId>" })`'
-    )
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain('use an ABSOLUTE path')
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain('will not resolve a bare relative name')
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain('write_artifact_file')
   })
 
   it('keeps retry decisions tied to side effects without a global kernel failure stop rule', () => {
@@ -2395,12 +2378,9 @@ describe('bash_execute tool', () => {
       expect(windowsDoc).toContain('cmdlet failure')
       expect(windowsDoc).toContain('unhandled cmdlet failure')
       expect(windowsDoc).toContain('native programs must emit UTF-8')
-      expect(windowsDoc).toContain('write_artifact_file')
+      expect(windowsDoc).toContain('When `write_artifact_file` is available')
       expect(windowsDoc).toContain('Do not copy them via Shell')
-      // Aligned with the relative-path artifact flow: point at the saved relative filename, not the
-      // old "generated file's absolute local path" wording.
-      expect(windowsDoc).toContain('Publish Notebook files by relative filename')
-      expect(windowsDoc).not.toContain("generated file's absolute local path")
+      expect(windowsDoc).toContain('publish user-facing Notebook files by relative filename')
     }
   )
 

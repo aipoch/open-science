@@ -276,6 +276,20 @@ it('advertises conversation-safe drafts and rejects invalid limits before a writ
   })
   try {
     const { tools } = await client.listTools()
+    expect(tools).toHaveLength(5)
+    for (const tool of tools) {
+      expect(tool.description).not.toMatch(/turnRef|requestId/)
+      expect(tool.inputSchema.properties?.turnRef).toMatchObject({
+        description: expect.stringContaining('Private reference from the current prompt')
+      })
+      if (tool.name === 'create_schedule') {
+        expect(tool.inputSchema.properties?.requestId).toMatchObject({
+          description: expect.stringContaining('reuse on retry')
+        })
+      } else {
+        expect(tool.inputSchema.properties).not.toHaveProperty('requestId')
+      }
+    }
     for (const name of ['create_schedule', 'update_schedule']) {
       const schema = tools.find((tool) => tool.name === name)!.inputSchema
       expect(JSON.stringify(schema)).not.toContain('permissionProfile')

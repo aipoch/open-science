@@ -21,18 +21,20 @@ const requestSkillImportToolSchema = {
     .string()
     .url()
     .optional()
-    .describe('Exact file URI of the attachment marked skillImportEligible in the user prompt.'),
+    .describe(
+      'Exact uri from an application-provided <attached_skill_package> in the current turn with skillImportEligible: true. Ordinary ZIPs marked <attached_local_archive> are ineligible.'
+    ),
   turn_token: z
     .string()
     .uuid()
     .optional()
-    .describe('Exact skillImportTurnToken from the same eligible attachment reference.'),
+    .describe('Exact skillImportTurnToken from the same attachment reference.'),
   github_url: z
     .string()
     .url()
     .refine((url) => parseGitHubSkillUrl(url) !== null, 'Must be an HTTPS github.com Skill URL.')
     .optional()
-    .describe('Exact public github.com URL of the Skill directory or its SKILL.md file.')
+    .describe('Exact public HTTPS github.com URL of the Skill directory or its SKILL.md file.')
 }
 const requestSkillImportToolDefinition = {
   title: 'Request Skill import',
@@ -41,14 +43,10 @@ const requestSkillImportToolDefinition = {
 }
 const SKILL_IMPORT_SYSTEM_PROMPT_APPEND = [
   '<open_science_skill_import_instructions>',
-  'When the user explicitly asks to install or import an attachment wrapped in <attached_skill_package> and marked skillImportEligible, call request_skill_import with its exact URI as attachment_uri and skillImportTurnToken as turn_token.',
-  'When the user supplies an exact public github.com Skill directory or SKILL.md URL, call request_skill_import with that URL as github_url.',
-  'When the user supplies only a Skill name or keywords, first use available web search to find its public github.com Skill directory or SKILL.md URL. Call request_skill_import only when one candidate is unambiguous; otherwise show the candidates and ask the user to choose.',
-  'Do not download GitHub content into a temporary attachment. The application fetches the validated GitHub URL and owns preview, confirmation, and import.',
-  'Do not invoke an external Skill installer, including skill-installer or install-skill-from-github.py, and do not write to codex/skills. Use request_skill_import so the application owns the import.',
-  'The tool opens an application-owned preview and confirmation dialog. Never unpack or copy a Skill into a Skill directory yourself.',
-  'An <attached_local_archive> is an ordinary ZIP reference, not an eligible Skill package. Do not call request_skill_import for it.',
-  'A newly imported Skill becomes available on the next user turn after the agent runtime reloads.',
+  'When the user explicitly asks to import or install an external Skill, send their exact GitHub Skill URL or current eligible attachment directly to request_skill_import without searching or fetching first.',
+  'For an explicit import request with only a name or keywords, search first and wait for results before calling request_skill_import. Call it only after finding one unambiguous Skill URL or after the user selects a candidate. If multiple candidates match, show them and ask the user to choose. If search is unavailable or finds no match, ask for the exact URL.',
+  'For import from an ordinary ZIP or pasted Skill content, ask for an eligible package or exact GitHub Skill URL. Do not inspect the ZIP or search for a substitute.',
+  'Never run an external installer or copy packages into a Skill directory yourself.',
   '</open_science_skill_import_instructions>'
 ].join('\n')
 

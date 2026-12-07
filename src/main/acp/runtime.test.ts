@@ -14084,6 +14084,7 @@ describe('ACP runtime session management', () => {
     expect(fakeAgent.prompts[0].text).toContain('`ask_user_question`')
     expect(fakeAgent.prompts[0].text).toContain('app-owned `ask_user_question`')
     expect(fakeAgent.prompts[0].text).not.toContain('<open_science_artifact_instructions>')
+    expect(fakeAgent.prompts[0].text).not.toContain('write_artifact_file')
   })
 
   it('gives native Codex the blocking choice tool without relying on Plan mode', async () => {
@@ -14891,7 +14892,13 @@ describe('ACP runtime session management', () => {
       expect(artifactServer?.headers?.[0]).toMatchObject({ name: 'authorization' })
       const skillImportServer = servers.find((server) => server.name === 'open_science_skills')
       expect(skillImportServer?.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp\/skill-import\//)
-      expect(fakeAgent.prompts[0].text).toContain('request_skill_import')
+      const { text } = fakeAgent.prompts[0]
+      expect(text).toContain('request_skill_import')
+      expect(text).toContain('<open_science_notebook_instructions>')
+      expect(text).toContain('<open_science_artifact_instructions>')
+      expect(text).toContain('write_artifact_file')
+      expect(text).toContain('`producerRunId` with the exact `runId`')
+      expect(text).toContain('pass the complete text inline')
 
       const skillImportRoutingId = decodeURIComponent(
         new URL(skillImportServer?.url ?? '').pathname.split('/').at(-1) ?? ''

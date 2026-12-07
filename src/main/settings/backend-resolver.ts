@@ -97,7 +97,7 @@ const userSkillDirectorySystemPromptAppend = (storageRoot: string): string =>
     '<open_science_user_skill_directories>',
     `When the user explicitly asks you to author a new Skill, write its complete \`<name>/SKILL.md\` package under \`${join(storageRoot, 'skills', 'personal')}\`.`,
     `Externally obtained Skill packages that the user or application has directly copied are discovered under \`${join(storageRoot, 'skills', 'imported')}\`. This path is informational; do not download, unpack, or copy an external Skill there yourself.`,
-    'For a GitHub URL, eligible attachment, Skill name or keywords, or any source requiring preview or confirmation, use `request_skill_import` when it is available; otherwise direct the user to the application import flow.',
+    'If the user explicitly asks to import or install an external Skill and the Open-Science import tool is unavailable, direct the user to the import flow in Settings > Skills.',
     'Use a stable name of 1–64 lowercase letters or numbers separated by single hyphens.',
     'Changes in either directory are discovered automatically.',
     '</open_science_user_skill_directories>'
