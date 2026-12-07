@@ -4,6 +4,7 @@ import type { RendererContractDescriptor } from '../../shared/renderer-contract'
 type Listener = (payload: unknown) => void
 
 type WebRendererAdapters = Readonly<{
+  remote?: boolean
   availableRpcChannels: ReadonlySet<string>
   restrictedRpcChannels: ReadonlySet<string>
   invoke: (channel: string, args: unknown[]) => Promise<unknown>
@@ -84,7 +85,10 @@ export const installWebRendererContracts = (
           new Error(`This action is only available in the local desktop app (${channel}).`)
         )
       )
-    } else if (channel !== null && contract.surfaceInstallation.localWeb === 'web-event') {
+    } else if (
+      channel !== null &&
+      contract.surfaceInstallation[adapters.remote ? 'remoteWeb' : 'localWeb'] === 'web-event'
+    ) {
       assignApiPath(api, publicPath, (listener: Listener) => adapters.subscribe(channel, listener))
     } else if (contract.surfaceInstallation.localWeb === 'browser-native') {
       const nativeAdapter = adapters.nativeAdapters[publicPath]

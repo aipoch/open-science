@@ -84,7 +84,12 @@ for (const queued of [false, true]) {
       }
       await expect.poll(() => acknowledged, { timeout: 45_000 }).toBe(true)
       await expect(phone.getByText(text, { exact: true })).toHaveCount(1)
-      await expect(phone.getByText('Sending…', { exact: true })).toHaveCount(0)
+      // The transcript owns the pending status until the real save acknowledgement is released.
+      const pendingMessage = phone.locator('[data-message-id]').filter({
+        has: phone.getByText(text, { exact: true })
+      })
+      const sending = pendingMessage.getByRole('status').filter({ hasText: 'Sending…' })
+      await expect(sending).toBeVisible()
       await expect(phone.getByRole('button', { name: 'Sending…', exact: true })).toHaveCount(0)
       await phone.screenshot({
         path: testInfo.outputPath('pending-save-acknowledgement.png'),
@@ -98,6 +103,7 @@ for (const queued of [false, true]) {
       expect(
         saved?.messages.filter((message) => message.role === 'user' && message.content === text)
       ).toHaveLength(1)
+      await expect(sending).toHaveCount(0)
       await expect(phone.getByText(reply, { exact: true })).toHaveCount(6)
       await expect.poll(() => desktop.evaluate(() => window.api.storage.detectActive())).toEqual([])
       await phone.unroute(routePattern)

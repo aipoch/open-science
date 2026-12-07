@@ -57,7 +57,7 @@ describe('renderer contract catalog', () => {
       })
     }
   })
-  it('restricts organization Skill operations to the Electron preload', () => {
+  it('exposes organization Skill operations to local Web and Electron', () => {
     expect(
       RENDERER_CONTRACT_CATALOG.find(
         ({ publicPath }) => publicPath === 'settings.organizationSkill'
@@ -65,11 +65,11 @@ describe('renderer contract catalog', () => {
     ).toMatchObject({
       surfaceInstallation: {
         electron: 'preload',
-        localWeb: 'unavailable',
+        localWeb: 'web-rpc',
         remoteWeb: 'unavailable'
       }
     })
-    expect(Object.values(WEB_INVOKE_CHANNELS)).not.toContain('settings:organization-skill')
+    expect(Object.values(WEB_INVOKE_CHANNELS)).toContain('settings:organization-skill')
   })
   it('exposes managed file inspection to remote Web without exposing edits', () => {
     const contracts = new Map(
@@ -88,12 +88,18 @@ describe('renderer contract catalog', () => {
       expect(contracts.get(publicPath)?.surfaceInstallation.remoteWeb).not.toBe('web-rpc')
     }
     expect(WEB_INVOKE_CHANNELS['managedFileVersions.inspect']).toBe('managed-file-versions:inspect')
-    expect(Object.values(WEB_INVOKE_CHANNELS)).not.toContain('managed-file-versions:save-text-edit')
-    expect(Object.values(WEB_INVOKE_CHANNELS)).not.toContain(
+    expect(WEB_INVOKE_CHANNELS['managedFileVersions.saveTextEdit']).toBe(
+      'managed-file-versions:save-text-edit'
+    )
+    expect(WEB_INVOKE_CHANNELS['managedFileVersions.saveBinaryEdit']).toBe(
       'managed-file-versions:save-binary-edit'
     )
-    expect(Object.values(WEB_INVOKE_CHANNELS)).not.toContain('managed-file-versions:diff-text')
-    expect(Object.values(WEB_INVOKE_CHANNELS)).not.toContain('managed-file-versions:cancel-diff')
+    expect(WEB_INVOKE_CHANNELS['managedFileVersions.diffText']).toBe(
+      'managed-file-versions:diff-text'
+    )
+    expect(WEB_INVOKE_CHANNELS['managedFileVersions.cancelDiff']).toBe(
+      'managed-file-versions:cancel-diff'
+    )
   })
 
   it('does not expose the retired Runtime Selection API', () => {
@@ -323,7 +329,7 @@ describe('renderer contract catalog', () => {
     const specialist = RENDERER_CONTRACT_CATALOG.filter(({ publicPath }) =>
       publicPath.startsWith('specialist.')
     )
-    expect(specialist).toHaveLength(34)
+    expect(specialist).toHaveLength(35)
     expect(
       specialist
         .filter(({ surfaceInstallation }) => surfaceInstallation.remoteWeb !== 'unavailable')

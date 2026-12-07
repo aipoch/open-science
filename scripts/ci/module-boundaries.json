@@ -5012,6 +5012,7 @@
         "src/renderer/src/components/FieldHelp.tsx",
         "src/renderer/src/components/FileDropOverlay.tsx",
         "src/renderer/src/components/GitHubStarBadge.tsx",
+        "src/renderer/src/components/HostPathButton.tsx",
         "src/renderer/src/components/OpenScienceLogoLoader.tsx",
         "src/renderer/src/components/OpenScienceThinkingIndicator.tsx",
         "src/renderer/src/components/diagnostic-details.tsx",
@@ -5030,6 +5031,7 @@
         "src/renderer/src/components/FieldHelp.tsx": "presentation-adapter",
         "src/renderer/src/components/FileDropOverlay.tsx": "presentation-adapter",
         "src/renderer/src/components/GitHubStarBadge.tsx": "presentation-adapter",
+        "src/renderer/src/components/HostPathButton.tsx": "presentation-adapter",
         "src/renderer/src/components/OpenScienceLogoLoader.tsx": "presentation-adapter",
         "src/renderer/src/components/OpenScienceThinkingIndicator.tsx": "presentation-adapter",
         "src/renderer/src/components/diagnostic-details.tsx": "presentation-adapter",
@@ -6168,7 +6170,8 @@
         "src/renderer/src/pages/settings/specialist-skill-conflicts.ts",
         "src/renderer/src/pages/settings/use-resource-selection.ts",
         "src/renderer/src/pages/settings/useSpecialistEditorForm.ts",
-        "src/renderer/src/pages/settings/ResourceAvailability.tsx"
+        "src/renderer/src/pages/settings/ResourceAvailability.tsx",
+        "src/renderer/src/lib/download-specialist-template.ts"
       ],
       "layer": "presentation-runtime",
       "sourceLayers": {
@@ -6255,14 +6258,21 @@
         "@aipoch/connector-mcp-client/oauth-redirect",
         "@aipoch/skills/document",
         "@aipoch/specialists",
+        "@aipoch/specialists/contribution-template",
         "lucide-react",
         "motion/react",
         "radix-ui",
         "react",
         "react-i18next"
       ],
-      "resourcePaths": ["src/renderer/src/pages/settings/skill-marketplace.css"],
-      "resourceImports": ["src/renderer/src/pages/settings/skill-marketplace.css"],
+      "resourcePaths": [
+        "src/renderer/src/pages/settings/skill-marketplace.css",
+        "resources/specialists/template/v1/README.txt"
+      ],
+      "resourceImports": [
+        "src/renderer/src/pages/settings/skill-marketplace.css",
+        "resources/specialists/template/v1/README.txt"
+      ],
       "resourceTests": [
         "src/renderer/src/pages/settings/ConnectorAddForm.render.test.tsx",
         "src/renderer/src/pages/settings/ConnectorApprovalDialog.render.test.tsx",
@@ -8536,7 +8546,8 @@
         "src/renderer/src/pages/workspace/artifact-environment-lock-store.ts",
         "src/renderer/src/pages/workspace/artifact-preview.tsx",
         "src/renderer/src/pages/workspace/project-artifact-download-data.ts",
-        "src/renderer/src/pages/workspace/use-artifact-save-progress.ts"
+        "src/renderer/src/pages/workspace/use-artifact-save-progress.ts",
+        "src/renderer/src/pages/workspace/browser-project-archive.ts"
       ],
       "layer": "presentation-runtime",
       "sourceLayers": {
@@ -8562,7 +8573,14 @@
         "src/renderer/src/pages/workspace/project-artifact-download-data.test.ts",
         "src/main/host-layer-dependencies.architecture.test.ts"
       ],
-      "externalImports": ["lucide-react", "papaparse", "react", "react-i18next", "zustand"]
+      "externalImports": [
+        "fflate",
+        "lucide-react",
+        "papaparse",
+        "react",
+        "react-i18next",
+        "zustand"
+      ]
     },
     "workspace_composer": {
       "sources": [
@@ -9571,7 +9589,12 @@
       "externalImports": []
     },
     "renderer_upload_transfer": {
-      "sources": ["src/renderer/src/lib/upload-transfer.ts"],
+      "sources": [
+        "src/renderer/src/lib/upload-transfer.ts",
+        "src/renderer/web/download-destination.ts",
+        "src/renderer/src/lib/save-browser-export.ts",
+        "src/renderer/src/pages/workspace/browser-artifact-download.ts"
+      ],
       "layer": "presentation-runtime",
       "sourceLayers": {},
       "consumerModules": [],
@@ -9581,7 +9604,8 @@
         "src/main/host-layer-dependencies.architecture.test.ts",
         "src/renderer/src/pages/workspace/WorkspacePage.image-staging.test.tsx",
         "src/renderer/web/api-installer.test.ts",
-        "src/renderer/src/stores/specialist-store.upload.test.ts"
+        "src/renderer/src/stores/specialist-store.upload.test.ts",
+        "src/renderer/src/pages/workspace/browser-artifact-download.test.ts"
       ],
       "externalImports": []
     },
@@ -11432,7 +11456,8 @@
       "sources": [
         "src/main/settings/connector-resource-limits.ts",
         "src/main/settings/device-credential-resource-limits.ts",
-        "src/main/settings/settings-resource-limits.ts"
+        "src/main/settings/settings-resource-limits.ts",
+        "src/shared/settings-resource-limits.ts"
       ],
       "consumerModules": []
     },
@@ -11620,7 +11645,8 @@
         "src/main/settings/document-shape.ts",
         "src/main/settings/provider-validation-state.ts",
         "src/main/settings/types.ts",
-        "src/shared/model-protocol-storage.ts"
+        "src/shared/model-protocol-storage.ts",
+        "src/shared/connector-template.ts"
       ],
       "layer": "record-codec",
       "consumerModules": [
@@ -11636,15 +11662,21 @@
         "src/main/settings/file-credential-storage.test.ts",
         "src/main/settings/connector-credential-recovery.integration.test.ts",
         "src/shared/settings.test.ts",
-        "src/main/host-layer-dependencies.architecture.test.ts"
+        "src/main/host-layer-dependencies.architecture.test.ts",
+        "src/renderer/src/pages/settings/ConnectorTemplateViews.render.test.tsx"
       ],
-      "externalImports": ["node:crypto", "node:path"],
+      "externalImports": [
+        "@aipoch/connector-mcp-client/oauth-redirect",
+        "node:crypto",
+        "node:path"
+      ],
       "sourceLayers": {
         "src/main/settings/types.ts": "record-contract",
         "src/main/settings/document-read-error.ts": "record-contract",
         "src/main/settings/credential-store-mode.ts": "bootstrap-state",
         "src/main/settings/provider-validation-state.ts": "record-contract",
-        "src/shared/model-protocol-storage.ts": "shared-contract"
+        "src/shared/model-protocol-storage.ts": "shared-contract",
+        "src/shared/connector-template.ts": "domain-contract"
       }
     },
     "settings_provider_accounts": {

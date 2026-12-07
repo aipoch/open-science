@@ -33,7 +33,7 @@ import { createDefaultUploadRepository } from '../uploads/ipc'
 const permissionGrantsLog = createLogger('permission-grants')
 
 export async function composeConnectors({
-  canRequestDesktopCredential,
+  canRequestCredential,
   settingsService,
   uploadRepository,
   managedFileVersionService,
@@ -47,7 +47,7 @@ export async function composeConnectors({
   modules,
   composition
 }: {
-  canRequestDesktopCredential?: () => boolean
+  canRequestCredential?: () => boolean
   settingsService: SettingsService
   uploadRepository: ReturnType<typeof createDefaultUploadRepository>
   managedFileVersionService: ManagedFileVersionService
@@ -139,7 +139,7 @@ export async function composeConnectors({
       fetchImpl: netFetchStandard,
       resolveApiKey: (ref) => tryDecryptKey(ref),
       canRequestCredential:
-        canRequestDesktopCredential ??
+        canRequestCredential ??
         (() => !headless && desktopInteraction('Connector credential dialog').hasWindow()),
       permissionGrantRegistry,
       resolveSpecialistProfile: async (specialistId) => {

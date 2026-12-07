@@ -891,7 +891,7 @@ it.each([true, false])(
     const send = await startHealthyRuntime()
     await waitForReady(send)
     const options = f.createRuntime.mock.calls[0][0]
-    expect(options.canRequestDesktopCredential?.()).toBe(true)
+    expect(options.canRequestCredential?.()).toBe(true)
     f.desktop.requestNative.mockResolvedValueOnce(false)
     expect(await options.confirmRendererDurability?.('data-root-handoff')).toBe(false)
     expect(f.desktop.requestNative).toHaveBeenLastCalledWith({

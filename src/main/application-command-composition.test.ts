@@ -140,7 +140,7 @@ const expectedRemoteRejections = (): string[] =>
     channel !== null &&
     kind === 'method' &&
     surfaceInstallation.localWeb === 'web-rpc' &&
-    surfaceInstallation.remoteWeb === 'rejecting-stub'
+    surfaceInstallation.remoteWeb !== 'web-rpc'
       ? [channel]
       : []
   ).sort()
@@ -601,7 +601,7 @@ describe('application command composition', () => {
         })
       ).resolves.toEqual({
         ok: true,
-        value: { ...value, canEdit: surface === 'electron', canDiff: surface === 'electron' }
+        value: { ...value, canEdit: location === 'local', canDiff: location === 'local' }
       })
       expect(inspect).toHaveBeenCalledWith(request)
       await composition.dispose()
@@ -677,7 +677,7 @@ describe('application command composition', () => {
       'preview-resources:release'
     ])
     await expect(
-      composition.localWeb.invoke('sessions:export-conversation', invocation())
+      composition.task.invoke('sessions:export-conversation', invocation())
     ).rejects.toThrow(
       'Application command is unavailable in this view: sessions:export-conversation'
     )

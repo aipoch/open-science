@@ -105,7 +105,11 @@ export const WINDOWS_TEST_EXACT_SHARDS: Readonly<Record<string, number>> = {
   'scripts/ci/module-impact-inputs.test.ts': 2,
   'scripts/ci/windows-e2e-regression.test.ts': 7,
   'scripts/ci/module-test-impact.test.ts': 3,
-  'src/main/settings/classification-usage.test.ts': 3
+  'src/main/settings/classification-usage.test.ts': 3,
+  // Run 47704427221 exhausted shard 6. Shards 5 and 7 each had over 35 minutes free.
+  'src/main/acp/permission-broker-registry.test.ts': 5,
+  'src/main/compute/cancellation-persistence.integration.test.ts': 7,
+  'src/main/acp/specialist-capability-resolution.test.ts': 7
 }
 
 export function windowsTestShard(path: string): number {
