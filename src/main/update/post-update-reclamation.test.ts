@@ -72,7 +72,7 @@ type Fixture = {
 }
 
 function fixture(channel: Channel = 'supervised-mac'): Fixture {
-  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'post-update-reclaim-')))
+  const directory = realpathSync.native(mkdtempSync(join(tmpdir(), 'post-update-reclaim-')))
   directories.push(directory)
   const mac = channel === 'supervised-mac'
   const installationRoot = join(directory, mac ? 'Open-Science.app' : 'Open-Science.AppImage')
