@@ -105,7 +105,8 @@ import { paceFileIo } from '../file-io-pacing'
 import { encodeRunDocumentDataPaths } from '../notebook/run-document-data-path-codec'
 import {
   environmentManifestChecksumForRun,
-  environmentManifestStorageKey
+  environmentManifestStorageKey,
+  isEnvironmentManifestStorageKey
 } from '../notebook/repository'
 import { ensureWorkingFileEvidenceProject } from '../notebook/working-file-observer'
 import type { PublishedSessionHandoff } from '../session-persistence/coordinator'
@@ -216,8 +217,6 @@ import {
 } from './web-evidence'
 
 const activeLogImports = new Set<string>()
-const ENVIRONMENT_MANIFEST_STORAGE_KEY =
-  /^runtime\/provenance\/environment-manifests\/[a-f0-9]{64}\.json$/u
 const importJournalSchema = sessionPackageRequestSchema
   .extend({
     schemaVersion: z.literal(1),
@@ -2607,7 +2606,7 @@ export class SessionPackageService {
         verified?.files
       )
       for (const entry of manifest.inventory) {
-        if (!entry.storageKey || !ENVIRONMENT_MANIFEST_STORAGE_KEY.test(entry.storageKey)) continue
+        if (!entry.storageKey || !isEnvironmentManifestStorageKey(entry.storageKey)) continue
         const source = resolveStorageKey(
           destinationRoot,
           remapStorageKey(entry.storageKey, native.identities)
