@@ -837,6 +837,33 @@ describe('HomePage activity overview', () => {
     ])
   })
 
+  it('bounds the Projects list height with internal scrolling so many projects do not stretch Home', async () => {
+    const projects: Project[] = Array.from({ length: 20 }, (_, index) => ({
+      ...project,
+      id: `project-${index + 1}`,
+      name: `Project ${index + 1}`,
+      updatedAt: 1_000 + index
+    }))
+    useProjectStore.setState({
+      ...createInitialProjectState(),
+      projects,
+      isLoaded: true
+    })
+
+    await act(async () =>
+      root.render(
+        <HomePage canDeleteProjects hasCompleteSessionCatalog onOpenGlobalSearch={vi.fn()} />
+      )
+    )
+
+    const projectsList = container.querySelector<HTMLElement>('[data-projects-list]')
+    expect(projectsList).not.toBeNull()
+    expect(projectsList?.classList.contains('max-h-[304px]')).toBe(true)
+    expect(projectsList?.classList.contains('overflow-y-auto')).toBe(true)
+    expect(projectsList?.classList.contains('scrollbar-auto-hide')).toBe(true)
+    expect(projectsList?.querySelectorAll('[aria-label^="Open actions for "]')).toHaveLength(20)
+  })
+
   it('shows complete artifact counts only while the entire Recent sessions list is empty', async () => {
     getProjectFilesOverview.mockResolvedValue({
       totalCount: 114,

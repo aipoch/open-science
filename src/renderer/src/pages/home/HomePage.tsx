@@ -1044,7 +1044,15 @@ const HomePage = ({
                         </Button>
                       </div>
                     ) : (
-                      <div className={listCardClassName}>
+                      // Cap the projects card to roughly the height of the 5-item Recent sessions
+                      // list so large project catalogs scroll internally instead of stretching Home.
+                      <div
+                        data-projects-list
+                        className={cn(
+                          listCardClassName,
+                          'scrollbar-auto-hide max-h-[304px] overflow-y-auto'
+                        )}
+                      >
                         {projectSummaries.map(
                           ({
                             project,
