@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto'
+import { createServer } from 'node:http'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Agent, fetch as undiciFetch } from 'undici'
 import {
   DownloadChecksumError,
   DownloadSourceError,
@@ -37,6 +39,53 @@ const response = (bytes: Buffer = body): Response =>
 const downloadNow = resilientDownload
 const isProbe = (init?: RequestInit): boolean =>
   new Headers(init?.headers).get('Range') === `bytes=0-${body.length - 1}`
+
+it.each(['verified', 'corrupt'] as const)(
+  'checks %s speech engine bytes from a connection-closing mirror',
+  async (kind) => {
+    const bytes = Buffer.alloc(697344, 0x35)
+    const dispatcher = new Agent()
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { Connection: 'close', 'Content-Length': bytes.length })
+      res.end(kind === 'verified' ? bytes : Buffer.alloc(bytes.length))
+    })
+    await new Promise<void>((ready, reject) =>
+      server.once('error', reject).listen(0, '127.0.0.1', ready)
+    )
+    try {
+      const address = server.address()
+      if (!address || typeof address === 'string') throw new Error('Missing loopback port')
+      const path = await target()
+      const result = downloadLocalModelAsset(
+        {
+          file: 'sherpa-onnx.node',
+          url: `http://127.0.0.1:${address.port}/sherpa-onnx.node`,
+          size: bytes.length,
+          sha256: sha(bytes)
+        },
+        path,
+        { namespace: 'speech-recognition' },
+        {
+          fetchImpl: (url, init) =>
+            undiciFetch(String(url), { ...init, dispatcher } as Parameters<
+              typeof undiciFetch
+            >[1]) as unknown as Promise<Response>
+        }
+      )
+      if (kind === 'verified') {
+        await result
+        expect(sha(await readFile(path))).toBe(sha(bytes))
+      } else {
+        await expect(result).rejects.toBeInstanceOf(DownloadChecksumError)
+        await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' })
+      }
+    } finally {
+      await dispatcher.destroy()
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  }
+)
 
 afterEach(async () => {
   vi.useRealTimers()
