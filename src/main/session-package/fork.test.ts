@@ -1130,7 +1130,13 @@ const setupImportPublication = async (
     service,
     translate: englishNativeTranslator,
     withDataRootWrite: async (work) => work(),
-    afterImport
+    afterImport,
+    onOperationChanged: (snapshot) => {
+      if (snapshot.state === 'awaiting-selection' && snapshot.importPreview)
+        queueMicrotask(() =>
+          desktop.respond({ action: 'confirm-import', operationId: snapshot.id })
+        )
+    }
   })
   const archive = join(fixture.storageRoot, 'research.science')
   await service.exportTo({ projectId: 'source', sessionId: 'source-session' }, archive)
